@@ -878,6 +878,7 @@ fn sampled_marks_restore_early_depth_only_when_safe_in_pixel_shaders() {
         0x06 << 25 | (vdst as u32) << 17 | (vsrc1 as u32) << 9 | (256 + vsrc0 as u32)
     };
     let exp_mrt0_done = [0xF800_180Fu32, 0x0404_0404]; // exp mrt0, v4, v4, v4, v4 done vm
+    let exp_depth = [0xF800_0081u32, 0x0000_0004]; // exp depth, v4, off, off, off
     let buf_store: [u32; 2] = [0x38 << 26 | 0x1C << 18, 0x80 << 24 | (20u32 >> 2) << 16 | 4 << 8];
     let buf_load: [u32; 2] = [0x38 << 26 | 0x0C << 18, 0x80 << 24 | (20u32 >> 2) << 16 | 5 << 8];
     let samp: [u32; 4] = [0x0000_0092, 0x00C0_0000, 0x1850_0000, 0];
@@ -1099,8 +1100,15 @@ fn sampled_marks_restore_early_depth_only_when_safe_in_pixel_shaders() {
     // 4. PS with pixel_mask discard: must NOT force Early-Z.
     assert!(!lower_ps(&opaque, EARLY_Z, vec![target.clone()], true, true, false).1);
 
-    // 5. PS exporting SV_Depth: must NOT force Early-Z.
-    assert!(!lower_ps(&opaque, EARLY_Z, vec![target.clone(), depth_out], true, false, false).1);
+    // 5. PS exporting SV_Depth: must NOT force Early-Z. The fixture must really
+    // write depth: DXIL validation rejects a declared SV_Depth output that the
+    // shader never exports.
+    let mut depth_exporting = ps_preamble();
+    depth_exporting.extend_from_slice(&sample_lz(4, 8));
+    depth_exporting.extend_from_slice(&exp_depth);
+    depth_exporting.extend_from_slice(&exp_mrt0_done);
+    depth_exporting.push(0xBF81_0000);
+    assert!(!lower_ps(&depth_exporting, EARLY_Z, vec![target.clone(), depth_out], true, false, false).1);
 
     // 6. PS with a real discard branch (LaneExit::End without done export): must NOT force Early-Z.
     let mut discarding = ps_preamble();

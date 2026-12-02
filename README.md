@@ -87,6 +87,7 @@ One PC: RTX 3080 10 GB with resizable BAR, Ryzen 9 7900X3D.
 |---|---|---|
 | Series S, 1280x720, no DLSS, standing still | 21.7-22.7 fps, 1% low about 10 | **28.9 fps** (0.2.0: 26.0) |
 | Series X, DLSS Performance to 2560x1440 | | about **21 fps** |
+| Series X, DLSS Quality to 2560x1440, the prison yard (a diagnostics build) | 0.3.0 could hang at the start | **23-24 fps**, 1% low about 12 |
 
 It also uses less memory: about 7.1 GB of video memory and 18.5 GB of RAM in
 that scene. A frame takes as long as the slower of the CPU and the card; here
@@ -95,6 +96,10 @@ your card and frame rate. Details: [docs/memory.md](docs/memory.md#measured-resu
 
 ## Known issues
 
+- Series X with DLSS could fail to start, or freeze so hard that only a restart
+  of Windows ended it (#6, #17). Fixed in 0.3.1: DLSS's CUDA no longer takes
+  52 GB of the game's address space, and a full address space is refused at once
+  instead of searched without end.
 - Some faces may still load gray at times (likely video memory on a 10 GB card).
   Faces that stayed frozen in their rest pose (#8, #9, #11) move again since 0.3.0.
 - Smeared reflections, and indoor reflections that show only the sky for a moment

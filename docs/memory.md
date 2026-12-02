@@ -85,6 +85,19 @@ is linked with `/HIGHENTROPYVA:NO` (`apps/victory/build.rs`). With it on, the
 driver's ranges lie above 2^40, outside the title's window, and card pools are
 not made (the log says so).
 
+The same setting lets other libraries' reservations land in the title's
+window, [4 GiB, 2^37), the reach of the translated shaders. CUDA is the
+largest. Only the layer uses it: NVIDIA's DLSS starts it when its device is
+handed over. When it starts, it reserves 36 GB at 0xf00000000 and 16 GB at
+0x1800000000. On Series X the title's heaps then found no room (#6, #17). The
+layer now starts CUDA itself while Streamline loads, before the title runs,
+with every free run of the window reserved for those few milliseconds
+(`crates/victory-gpu/src/window.rs`), so CUDA's room lies above the window.
+`VICTORY_CUDA_PRELOAD=0` turns that off. If CUDA cannot be started then, the
+window is held the same way while DLSS starts (`VICTORY_FENCE_DLSS_START=0`:
+not). The log line `the title's window around DLSS's start` says how much of
+the window DLSS's start took: 0 when this works.
+
 Card pools need a resizable BAR, a recent Windows 11 (24H2 or newer; Windows
 10 has no GPU upload heaps, resizable BAR on or not) and a driver that offers
 them. When the device says it offers none (`D3D12_OPTIONS16`), the log says

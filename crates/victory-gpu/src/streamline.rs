@@ -802,6 +802,9 @@ fn load_and_init(asked: &Asked, require_line: bool, mfg_loaded: bool) -> Result<
         preset = plan::preset_name(asked.preset),
         "Streamline loaded (manual hooking, no downloads)"
     );
+    if dlss || framegen {
+        preload_cuda();
+    }
     let _ = PLAN.set(Plan { asked: asked.clone(), dlss, framegen });
     Ok(InitOutcome { available: Available { dlss, framegen, fsr_framegen: false }, no_dlss, no_dlss_fg })
 }
@@ -1234,6 +1237,48 @@ pub fn upscaling() -> bool {
     PLAN.get().is_some_and(|p| p.dlss)
 }
 
+/// CUDA started by [`preload_cuda`], before the title ran.
+static CUDA_PRELOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// CUDA, which NGX starts through NVAPI when DLSS starts, reserves 36 GB and
+/// 16 GB for its own addressing once, when it starts (`cuInit`), at fixed
+/// addresses in the title's window [4 GiB, 2^37) (`crate::window::Fence`).
+/// Only the layer uses it, never the title. Started here, while Streamline
+/// loads and before the title has run, with the window held: no thread of
+/// the title's waits, and its reservations land above the window. DLSS's
+/// start then finds it started. The library stays loaded.
+/// `VICTORY_CUDA_PRELOAD=0`: not; DLSS's start holds the window instead.
+fn preload_cuda() {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    if !crate::toggled!("VICTORY_CUDA_PRELOAD") {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let fence = crate::window::fence_title();
+    let name = wide(Path::new("nvcuda.dll"));
+    // SAFETY: a NUL-terminated name, System32 only. Never freed.
+    let module = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    let code = if module.is_null() {
+        None
+    } else {
+        // SAFETY: a loaded module and a NUL-terminated name.
+        unsafe { GetProcAddress(module, c"cuInit".as_ptr().cast()) }.map(|f| {
+            // SAFETY: `CUresult cuInit(unsigned int Flags)`, flags 0.
+            let cu_init: unsafe extern "system" fn(u32) -> i32 = unsafe { std::mem::transmute(f) };
+            unsafe { cu_init(0) }
+        })
+    };
+    drop(fence);
+    let ok = code == Some(0);
+    CUDA_PRELOADED.store(ok, std::sync::atomic::Ordering::Relaxed);
+    tracing::info!(
+        loaded = !module.is_null(),
+        cu_init = ?code,
+        millis = started.elapsed().as_millis() as u64,
+        "CUDA started before the title, its room above the title's window (VICTORY_CUDA_PRELOAD=0: at DLSS's start instead)"
+    );
+}
+
 /// The host device is made: Streamline is given it (`slSetD3DDevice`), the
 /// feature functions are fetched, and, for frame generation, the direct
 /// queue is made through Streamline's device proxy. The native queue to use
@@ -1241,8 +1286,23 @@ pub fn upscaling() -> bool {
 pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     let plan = PLAN.get()?;
     let sl = SL.get()?;
+    // DLSS starts here, and with it CUDA, which would reserve 52 GB in the
+    // title's window: held meanwhile (`crate::window::Fence`), unless CUDA
+    // was started already, before the title ran ([`preload_cuda`]).
+    let free_before = crate::window::title_free();
+    let fence = (!CUDA_PRELOADED.load(std::sync::atomic::Ordering::Relaxed)).then(crate::window::fence_title).flatten();
+    let held = fence.is_some();
     // SAFETY: the native device.
     let code = unsafe { (sl.set_d3d_device)(device.as_raw()) };
+    drop(fence);
+    let free_after = crate::window::title_free();
+    tracing::info!(
+        before_mb = free_before >> 20,
+        after_mb = free_after >> 20,
+        taken_mb = free_before.saturating_sub(free_after) >> 20,
+        held,
+        "the title's window around DLSS's start (slSetD3DDevice)"
+    );
     if code != 0 {
         tracing::warn!(
             "Streamline: slSetD3DDevice failed: {} ({code}); DLSS and frame generation stay off",
