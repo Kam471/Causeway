@@ -230,6 +230,33 @@ generation (untested at 3x), foxhound's card steps recorded aside (unmeasured de
 cache-flush submission (measured on AMD only), 16 or 64 MiB sections for the title's physical pages (in-place
 landing needs ranges in one section; smaller here because of `VICTORY_SOFT_VIEWS=copies`).
 
+### 32:9 at 5120x1440 (`Play-Wide.cmd`, 2026-12-02)
+
+SandBar PR #20 (applied as it is; only with `VICTORY_NATIVE_SIZE` or `VICTORY_NATIVE_WIDE`) draws the world at 5120x1440:
+no bars, no seam in the one place looked at. `Play-Wide.cmd` (`scripts\play-wide.ps1`) starts `wideictory.exe` with it, DLSS
+Performance and frame generation off, and puts the saved DLSS and frame generation settings and the remembered
+victory.exe back afterwards (`-FrameGen 2`, `-Dlss`, `-Size`, `-Extra VICTORY_NAME=value`). Measured on this PC, Series X:
+
+- Frame generation 2x, 40 minutes played (18:24): 17 to 23 fps at first, then the card's memory passed its budget at minute
+  14 (12.0 GB at the start, 15.0 at the end, budget 13.2 to 13.6; 23,111 Streamline warnings) and it stayed at 14 to 16 fps:
+  at like draws a frame took about 45 % longer (7,000 to 9,000: 49 against 71 ms). 22,000 textures waited for room.
+- Frame generation off, standing at the save: 36 ms a frame against 43 to 45 with it (6,000 to 7,000 draws), one short run.
+- Frame generation off, 16 minutes played (19:58): 20 to 33 fps, 11.1 to 11.3 GB of card memory, no warning. 15 seconds had
+  a freeze over 250 ms (8 over 500, the longest 2.0 s); 6 stand beside a logged wait for a screen pass's pipeline, and all
+  over 1 s do. In busy places 50 to 100 MB/s came back from the page file (798 MB of RAM free at the least).
+- The same with `VICTORY_PRESSURE_RELATIVE=1`, `VICTORY_POOL_TIGHTEST=1`, `VICTORY_SCREEN_EARLY=1` and a preload, 15 minutes
+  played (20:39; 34 in all): 24 to 36 fps, 5 freezes over 250 ms (4 over 500, the longest 1.75 s), 18 seconds with a frame over
+  100 ms against 35. Other places than the run before, so not a clean A/B; by draws 5 to 15 % faster from 4,000 to 9,000,
+  none above. Card memory reached 12.7 GB of 13.1, so longer busy play could still pass it. At 20:39:43 Windows emptied every
+  program's working set (the game 26 to 5 GB); no RAM cleaner was found. `VICTORY_KEEP_RAM_GB` is there for that, untested.
+- `VICTORY_WINDOWS_BAR_MB=0` did not lower the card's memory (11.1 GB against 11.4: its copies go to the card another way).
+
+`VICTORY_PRESSURE_RELATIVE=1` (off; foxhound 804431e, `crates/victory-gpu/src/residency.rs`): host memory pressure by the
+PC's own sizes, and half the texture budget under it, not a flat 64 MB a frame. With the fixed rule this PC entered pressure in
+the first minute of the 18:24 run and never left it. Unset: as before. Their number: none alone (with three more settings
+19.9 to 25.1 fps on a 12 GB RTX card). Here: no number of its own. Left out: foxhound 6b06f67 (stale slots made null; its
+record keys are not ours), Darner's page buffers mode 3 (about 2.8 GB less commit there; about 3,200 lines).
+
 ## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
 
 Read-only, at below-normal priority, every 5 s: the newest play log, Windows' commit, the game's
