@@ -420,6 +420,12 @@ fn stuck_since(
     waiting.iter().copied().filter(|&q| before.get(&q) == Some(&progress(q))).collect()
 }
 
+/// `VICTORY_RELEASE_LOCKED` (on; `0` off): see where [`release_where`] uses it.
+fn release_locked() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RELEASE_LOCKED").is_none_or(|v| v != "0"))
+}
+
 /// [`release_held`], running all that queue `q` holds where `force(q)`.
 #[cfg(windows)]
 fn release_where(force: &dyn Fn(usize) -> bool) {
@@ -537,9 +543,17 @@ fn release_where(force: &dyn Fn(usize) -> bool) {
                 }
                 moved = true;
             }
+            // Taken off the list while still locked: a thread that adds to
+            // the line in between found it listed, did not list it again,
+            // and its work then stood off the list for good (from Darner
+            // 7679e3e; `VICTORY_RELEASE_LOCKED=0`: as before).
             if held.is_empty() {
-                drop(held);
-                unregister(&line);
+                if release_locked() {
+                    unregister(&line);
+                } else {
+                    drop(held);
+                    unregister(&line);
+                }
             }
         }
         if !moved {

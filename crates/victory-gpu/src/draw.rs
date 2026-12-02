@@ -865,6 +865,31 @@ impl Drop for State {
     }
 }
 
+/// The step and records of a window of the title's walked records: `walked`, as many as
+/// `fit` before the arguments end. With none left a window of one would read past them, so
+/// `plain` is kept (from Darner ff80a7a; `VICTORY_INDIRECT_FIT=0`: one, as before).
+fn walked_window((step, asked): (u32, u32), fit: u32, plain: (u32, u32), guard: bool) -> (u32, u32) {
+    if fit == 0 && guard { plain } else { (step, asked.min(fit).max(1)) }
+}
+
+fn indirect_fit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_FIT").is_none_or(|v| v != "0"))
+}
+
+#[cfg(test)]
+mod walked_window_tests {
+    use super::walked_window;
+
+    #[test]
+    fn a_walked_window_never_reads_past_the_arguments() {
+        assert_eq!(walked_window((40, 16), 9, (20, 1), true), (40, 9));
+        assert_eq!(walked_window((40, 16), 100, (20, 1), true), (40, 16));
+        assert_eq!(walked_window((40, 16), 0, (20, 1), true), (20, 1));
+        assert_eq!(walked_window((40, 16), 0, (20, 1), false), (40, 1));
+    }
+}
+
 impl State {
     /// Gives back only dynamic slots once this detached list's host fence
     /// has completed. Leave backing state to the original cleanup point.
@@ -7229,7 +7254,8 @@ impl State {
                             && (w.records == 1 || step == u64::from(w.step));
                         if walks {
                             let fit = (args.left(arguments) / step).min(WINDOW_MOST) as u32;
-                            (step as u32, (if w.records == 1 { 16 } else { w.records * 2 }).min(fit).max(1))
+                            let asked = if w.records == 1 { 16 } else { w.records * 2 };
+                            walked_window((step as u32, asked), fit, (stride, max), indirect_fit())
                         } else {
                             (stride, max)
                         }

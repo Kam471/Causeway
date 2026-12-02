@@ -3444,7 +3444,12 @@ pub(crate) fn let_go_idle() {
     {
         let mut replaced = REPLACED.lock().unwrap_or_else(|e| e.into_inner());
         let (gone, keep): (Vec<_>, Vec<_>) =
-            replaced.drain(..).partition(|(at, _)| crate::host::long_ago(*at, 1000, IDLE_FRAMES));
+            // Also held only here: a slot that still shows the copy keeps it (`HostHeap::kept`),
+            // and a copy with tiles of ours gives them back when it is dropped, not at the
+            // texture's last release (from Darner 3b2560f; `VICTORY_REPLACED_SHOWN=0`: as before).
+            replaced.drain(..).partition(|(at, (host, _))| {
+                crate::host::long_ago(*at, 1000, IDLE_FRAMES) && (!replaced_shown() || crate::host::references(&host.texture) == 1)
+            });
         *replaced = keep;
         drop(replaced);
         for (_, made) in gone {
@@ -5404,13 +5409,48 @@ pub(crate) fn at_title_address(this: This) -> bool {
     !this.is_null() && matches!(resource(this).backing, Backing::Address(_))
 }
 
+/// `VICTORY_REPLACED_SHOWN` (on; `0` off): a replaced copy waits until no slot shows it.
+fn replaced_shown() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_REPLACED_SHOWN").is_none_or(|v| v != "0"))
+}
+
 /// A buffer's host memory and size; `None` for textures.
 pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {
         return None;
     }
+    if !plausible_object(this as usize) && copy_guard() {
+        // A copy named 0xc000000258a98ace (a tagged value, not an object),
+        // and reading it ended the process after 93 minutes (Darner 8d4ca16,
+        // Codeberg #120; `VICTORY_COPY_GUARD=0`: as before).
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!(resource = ?this, "copy names no resource; left out"));
+        return None;
+    }
     let r = resource(this);
     (r.desc.dimension == BUFFER).then(|| (r.data(), r.desc.width))
+}
+
+fn copy_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_GUARD").is_none_or(|v| v != "0"))
+}
+
+/// Whether `at` can be a runtime object at all: a user-mode address
+/// (canonical, below the 47-bit line) on an 8-byte boundary.
+fn plausible_object(at: usize) -> bool {
+    at >> 47 == 0 && at % align_of::<usize>() == 0
+}
+
+#[cfg(test)]
+mod plausible_tests {
+    #[test]
+    fn tagged_values_are_no_objects() {
+        assert!(!super::plausible_object(0xc000_0002_58a9_8ace));
+        assert!(!super::plausible_object(0x0000_0258_aae7_2b04));
+        assert!(super::plausible_object(0x0000_0258_aae7_2b00));
+    }
 }
 
 // Keep the nonblocking remap guard through detachment, but not through staging cleanup.
