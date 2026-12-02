@@ -281,6 +281,12 @@ pub(crate) fn place_process() {
 /// (and never with `VICTORY_SUBMIT_CORE=0`): on that laptop, median fps 19.0 with it against 19.6
 /// without (one run each, inside the run-to-run noise of about 1.5 fps), 20.2-20.5 with it and
 /// `VICTORY_WAIT_SPIN=500`; not shown to help yet.
+///
+/// With two kinds of core, the same switch keeps the last fast core the title's threads are not
+/// mapped onto ([`free_fast_core`]) for the submitting thread, where there is one: an i7-14700K's
+/// eighth fast core, since the title's processors 0-13 are its first seven (two threads each).
+/// Before, a hybrid processor was left alone here: the submitting thread was only asked onto the
+/// fast cores, all of them, beside the title's busiest workers at "highest" and our own helpers.
 fn carve_submit_core_alone() {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask, SetProcessDefaultCpuSets};
     if submit_core_mode() == SubmitCore::Off || std::env::var_os("VICTORY_SUBMIT_CORE_ALONE").is_none_or(|v| v != "1") {
@@ -288,19 +294,29 @@ fn carve_submit_core_alone() {
     }
     let sets = cpu_sets();
     let classes: Vec<(u32, u8)> = sets.iter().map(|s| (s.0, s.1)).collect();
-    // Two kinds of cores: the submitting thread is kept on the fast ones already.
-    if !fast_of(&classes).is_empty() {
-        return;
-    }
-    let mut cores: Vec<u8> = sets.iter().map(|s| s.3).collect();
-    cores.sort_unstable();
-    cores.dedup();
-    if cores.len() < 6 || sets.len() < cores.len() * 2 {
-        tracing::info!(cores = cores.len(), logical = sets.len(), "no core kept for the submitting thread: fewer than six cores, or no SMT");
-        return;
-    }
-    let core = *cores.last().expect("six cores or more");
-    let Some(&(id, ..)) = sets.iter().filter(|s| s.3 == core).min_by_key(|s| s.2) else { return };
+    let (core, id, kept) = if fast_of(&classes).is_empty() {
+        let mut cores: Vec<u8> = sets.iter().map(|s| s.3).collect();
+        cores.sort_unstable();
+        cores.dedup();
+        if cores.len() < 6 || sets.len() < cores.len() * 2 {
+            tracing::info!(cores = cores.len(), logical = sets.len(), "no core kept for the submitting thread: fewer than six cores, or no SMT");
+            return;
+        }
+        let core = *cores.last().expect("six cores or more");
+        let Some(&(id, ..)) = sets.iter().filter(|s| s.3 == core).min_by_key(|s| s.2) else { return };
+        (core, id, sets.iter().filter(|s| s.3 == core).map(|s| s.0).collect::<Vec<u32>>())
+    } else {
+        // Two kinds of cores: a fast one the title's processors do not reach, if there is one.
+        let Some((core, kept)) = free_fast_core(&sets) else {
+            tracing::info!(
+                fast = fast_of(&classes).len(),
+                title = TITLE_PROCESSORS,
+                "no core kept for the submitting thread: the title's processors reach every fast core"
+            );
+            return;
+        };
+        (core, kept[0], kept)
+    };
     let others: Vec<u32> = sets.iter().filter(|s| s.3 != core).map(|s| s.0).collect();
     let every = sets.iter().fold(0usize, |m, s| m | 1 << s.2);
     let (mut ours, mut all) = (0usize, 0usize);
@@ -315,6 +331,7 @@ fn carve_submit_core_alone() {
         return;
     }
     let _ = PROCESS_SETS.set(others);
+    let _ = KEPT_FOR_SUBMIT.set(kept);
     SUBMIT_SET.store(id, std::sync::atomic::Ordering::Release);
     SUBMIT_ALONE.store(true, std::sync::atomic::Ordering::Release);
     tracing::info!(core, set = id, "a physical core kept for the submitting thread alone, every other thread off it (VICTORY_SUBMIT_CORE_ALONE=1)");
@@ -322,6 +339,54 @@ fn carve_submit_core_alone() {
 
 /// Whether [`carve_submit_core_alone`] kept a core for the submitting thread.
 static SUBMIT_ALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The sets of the core [`carve_submit_core_alone`] kept (both logical processors with SMT): the
+/// threads asked onto the fast cores ([`select_fast_cores`], [`hold_on_fast_cores`]) leave them out,
+/// since a thread's own selection goes over the process's default sets.
+static KEPT_FOR_SUBMIT: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+
+/// The sets [`carve_submit_core_alone`] kept for the submitting thread, once it has kept them.
+fn kept_for_submit() -> &'static [u32] {
+    if SUBMIT_ALONE.load(std::sync::atomic::Ordering::Acquire) { KEPT_FOR_SUBMIT.get().map_or(&[], Vec::as_slice) } else { &[] }
+}
+
+/// How many processor numbers the title's threads use: the console gives a title seven cores of two
+/// threads each, 0 to 13 (`victory-hle`'s `kernel`: its busiest workers on 0-7, pools on 8-12 and
+/// 8-13, one thread at "time critical" alone on 13). With `VICTORY_TITLE_AFFINITY=fast`, the default,
+/// they are the first 14 of the host's processors ordered fastest first; with `keep`, the host's 0-13.
+const TITLE_PROCESSORS: usize = 14;
+
+/// On a processor with two kinds of core: the last fast physical core none of whose logical
+/// processors the title's threads are put on, by either mapping of [`TITLE_PROCESSORS`] (the first
+/// 14 of the host's processors by efficiency class, then by number, as `victory-hle` orders them; or
+/// the host's 0-13 as they are), and its sets' ids, lowest logical processor first.
+///
+/// An i7-14700K (8 fast cores with 2 threads each, logical processors 0-15, then 12 slow ones): the
+/// title's 0-13 are fast cores 0-6, so core 7 (14 and 15) is free. An i9-14900K the same. `None`
+/// where the title's numbers reach every fast core: an i5-13600K's 6 (12 threads), a Core Ultra 7
+/// 265K's 8 without SMT; and where all cores are of one class.
+fn free_fast_core(sets: &[(u32, u8, u8, u8)]) -> Option<(u8, Vec<u32>)> {
+    let classes: Vec<(u32, u8)> = sets.iter().map(|s| (s.0, s.1)).collect();
+    let fast = fast_of(&classes);
+    if fast.is_empty() {
+        return None;
+    }
+    let mut order: Vec<&(u32, u8, u8, u8)> = sets.iter().collect();
+    order.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
+    let reached: Vec<u8> = order
+        .iter()
+        .take(TITLE_PROCESSORS)
+        .map(|s| s.3)
+        .chain(sets.iter().filter(|s| usize::from(s.2) < TITLE_PROCESSORS).map(|s| s.3))
+        .collect();
+    let core = sets.iter().filter(|s| fast.contains(&s.0) && !reached.contains(&s.3)).map(|s| s.3).max()?;
+    let mut on: Vec<&(u32, u8, u8, u8)> = sets.iter().filter(|s| s.3 == core).collect();
+    // A core of two kinds of processor is not one to keep (a fast class is a core's, as Windows reports it).
+    if on.iter().any(|s| !fast.contains(&s.0)) {
+        return None;
+    }
+    on.sort_by_key(|s| s.2);
+    Some((core, on.iter().map(|s| s.0).collect()))
+}
 
 /// The runtime's "D3D Background Thread"s (shaders compiled again, for minutes after pipelines are
 /// made or loaded) on the other half too: as threads of the process they take its default sets.
@@ -417,6 +482,8 @@ pub(crate) fn hold_on_fast_cores(hold: bool) {
         if let Some((_, rest)) = placed() {
             fast.retain(|id| rest.contains(id));
         }
+        let kept = kept_for_submit();
+        fast.retain(|id| !kept.contains(id));
         tracing::info!(fast = fast.len(), from, "long pipelines are kept on the fast cores");
         fast
     });
@@ -571,12 +638,24 @@ fn select_fast_cores(what: &str, from: u32) {
     if fast.is_empty() {
         return;
     }
+    // The core kept for the submitting thread is left out: this selection goes over the process's.
+    let kept = kept_for_submit();
+    let without: Vec<u32>;
+    let list: &[u32] = if kept.is_empty() {
+        fast
+    } else {
+        without = fast.iter().copied().filter(|id| !kept.contains(id)).collect();
+        &without
+    };
+    if list.is_empty() {
+        return;
+    }
     // SAFETY: our own thread and a list of the system's own set ids.
-    let ok = unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), fast.as_ptr(), fast.len() as u32) };
+    let ok = unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), list.as_ptr(), list.len() as u32) };
     if ok == 0 {
         tracing::warn!(what, error = %std::io::Error::last_os_error(), "the thread could not be kept on the fast cores");
     } else {
-        tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)");
+        tracing::info!(what, fast = list.len(), of, "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)");
     }
 }
 
@@ -740,6 +819,41 @@ pub(crate) mod log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Synthetic processors as Windows reports them: (set id, efficiency class, logical processor,
+    /// core index), the core index being the core's first logical processor.
+    fn hybrid(fast_cores: u8, smt: bool, slow: u8) -> Vec<(u32, u8, u8, u8)> {
+        let per = if smt { 2 } else { 1 };
+        let fast = (0..fast_cores * per).map(|lp| (256 + u32::from(lp), 1u8, lp, lp - lp % per));
+        let first = fast_cores * per;
+        let slow = (first..first + slow).map(|lp| (256 + u32::from(lp), 0u8, lp, lp));
+        fast.chain(slow).collect()
+    }
+
+    #[test]
+    fn the_submitting_thread_gets_the_fast_core_the_title_does_not_reach() {
+        // i7-14700K: 8 fast cores with SMT (0-15), 12 slow; the title's 0-13 are fast cores 0-6.
+        assert_eq!(free_fast_core(&hybrid(8, true, 12)), Some((14, vec![270, 271])));
+        // i9-14900K: the same fast part, 16 slow.
+        assert_eq!(free_fast_core(&hybrid(8, true, 16)), Some((14, vec![270, 271])));
+        // i5-13600K: 6 fast cores with SMT (12 threads): the title reaches all of them.
+        assert_eq!(free_fast_core(&hybrid(6, true, 8)), None);
+        // 8 fast cores without SMT (Core Ultra 7 265K-like): the title's first 8 are all of them.
+        assert_eq!(free_fast_core(&hybrid(8, false, 12)), None);
+        // Core Ultra 7 265K as numbered: fast cores at 0, 1, 6-9, 18 and 19.
+        let arrow: Vec<(u32, u8, u8, u8)> =
+            (0..20u8).map(|lp| (256 + u32::from(lp), u8::from(matches!(lp, 0 | 1 | 6..=9 | 18 | 19)), lp, lp)).collect();
+        assert_eq!(free_fast_core(&arrow), None);
+        // One class: nothing here (the other branch of carve_submit_core_alone).
+        let alike: Vec<(u32, u8, u8, u8)> = (0..16u8).map(|lp| (256 + u32::from(lp), 0, lp, lp - lp % 2)).collect();
+        assert_eq!(free_fast_core(&alike), None);
+        // Slow cores numbered first (0-11), 8 fast with SMT after: the fast-first mapping reaches
+        // 12-25 and `keep` 0-13, so only the last fast core (26, 27) is free.
+        let slow_first: Vec<(u32, u8, u8, u8)> = (0..28u8)
+            .map(|lp| if lp < 12 { (256 + u32::from(lp), 0, lp, lp) } else { (256 + u32::from(lp), 1, lp, lp - lp % 2) })
+            .collect();
+        assert_eq!(free_fast_core(&slow_first), Some((26, vec![282, 283])));
+    }
 
     #[test]
     fn the_fast_cores_are_those_of_the_best_class_if_there_is_a_worse_one() {

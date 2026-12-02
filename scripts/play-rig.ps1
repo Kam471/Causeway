@@ -7,6 +7,7 @@
 #   .\scripts\play-rig.ps1 -Check                      only the checks, the settings and the command it would run
 #   .\scripts\play-rig.ps1 -Summary                    what the newest run's log says (fps, stalls, memory, crash)
 #   .\scripts\play-rig.ps1 -Cores pcores               also keep the title's threads on the fast cores (try A/B)
+#   .\scripts\play-rig.ps1 -Try submit                 A/B: a fast core of its own for the submitting thread, or not
 #   .\scripts\play-rig.ps1 -NoFrameGen -Dlss dlaa      override what it picked
 #   .\scripts\play-rig.ps1 -Set VICTORY_X=1            add or override any switch (as often as needed)
 #
@@ -39,9 +40,14 @@ param(
     # layer: the layer's own placement (its threads a frame waits for on the fast cores; the default).
     # pcores: the title's threads too, through the process's default CPU sets (a preference, not a hard mask).
     [ValidateSet('layer', 'pcores')][string]$Cores = 'layer',
+    # auto: one fast core kept for the submitting thread alone (VICTORY_SUBMIT_CORE_ALONE=1) where the title's
+    # threads leave one free (an i7-14700K's eighth); on / off: as given. Needs a victory.exe with the hybrid
+    # part of cores.rs (this branch); an older one ignores the switch on a hybrid CPU.
+    [ValidateSet('auto', 'on', 'off')][string]$SubmitCore = 'auto',
     [ValidateSet('auto', 'off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'auto',
     [ValidateSet('auto', '1440', '1080to1440', '4k')][string]$Res = 'auto',
-    # Frames shown for each one rendered, 2 to 6 (0: off). Not given: 2 on an RTX 40 or 50 with GPU scheduling on.
+    # Frames shown for each one rendered, 2 to 6 (0: off). Not given: 2 on an RTX 40 or 50 with GPU scheduling on,
+    # 3 on an RTX 50 with a monitor of 120 Hz or more.
     [ValidateRange(-1, 6)][int]$FrameGen = -1,
     [switch]$NoFrameGen,
     [switch]$SeriesS,
@@ -51,8 +57,9 @@ param(
     # yes: now; no: not this time.
     [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'auto',
     # An A/B test: this start takes whichever variant has the fewer runs of a minute or more in rig-runs.csv.
-    # cores: -Cores layer or pcores; room: the launcher's texture room (80 %) or the one worked out for the card.
-    [ValidateSet('', 'cores', 'room')][string]$Try = '',
+    # cores: -Cores layer or pcores; room: the launcher's texture room (80 %) or the one worked out for the card;
+    # submit: a fast core kept for the submitting thread alone, or not (-SubmitCore on / off).
+    [ValidateSet('', 'cores', 'room', 'submit')][string]$Try = '',
     # Only the comparison of the runs in rig-runs.csv, by settings, and what they say about the memory needed.
     [switch]$Compare,
     [switch]$NoFullscreen,
@@ -201,6 +208,23 @@ function Get-Rig([string]$gameExe, [string]$victoryExe) {
     $slow = @($sets | Where-Object { $_[4] -ne $best })
     $hybrid = $slow.Count -gt 0
 
+    # The last fast core the title's threads are not put on (cores.rs, free_fast_core): its 14 processor numbers
+    # land on the first 14 processors ordered fastest first (and on 0-13 as they are, with VICTORY_TITLE_AFFINITY=keep).
+    # An i7-14700K: fast cores 0-6 for the title, the eighth (logical processors 14 and 15) free.
+    $freeCore = $null; $freeIds = [uint32[]]@()
+    if ($hybrid) {
+        $order = @($sets | Sort-Object @{ Expression = { $_[4] }; Descending = $true }, @{ Expression = { $_[2] } })
+        $reached = @($order | Select-Object -First 14 | ForEach-Object { [int]$_[3] }) + @($sets | Where-Object { $_[2] -lt 14 } | ForEach-Object { [int]$_[3] })
+        $free = @($fast | Where-Object { $reached -notcontains [int]$_[3] } | ForEach-Object { [int]$_[3] } | Sort-Object -Descending)
+        if ($free.Count) {
+            $on = @($sets | Where-Object { [int]$_[3] -eq $free[0] })
+            if (-not @($on | Where-Object { $_[4] -ne $best }).Count) {
+                $freeCore = $free[0]
+                $freeIds = [uint32[]]@($on | Sort-Object { $_[2] } | ForEach-Object { $_[0] })
+            }
+        }
+    }
+
     # The card: nvidia-smi where there is one, else what Windows says.
     $gpu = [pscustomobject]@{ Name = ''; VramMB = 0; Driver = ''; Nvidia = $false; Refresh = 0; Width = 0; Height = 0 }
     $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
@@ -271,6 +295,8 @@ function Get-Rig([string]$gameExe, [string]$victoryExe) {
         SlowLogical = $slow.Count
         SlowCores = @($slow | ForEach-Object { $_[3] } | Sort-Object -Unique).Count
         Hybrid = $hybrid
+        SubmitCore = $freeCore
+        SubmitCoreIds = $freeIds
         Gpu = $gpu
         RtxGeneration = $generation
         Hags = $hags
@@ -318,6 +344,7 @@ function Show-Rig($rig) {
         "{0} fast cores ({1} threads) + {2} slow cores ({3} threads)" -f $rig.FastCores, $rig.FastLogical, $rig.SlowCores, $rig.SlowLogical
     } else { "{0} threads, all alike" -f $rig.Logical }
     Write-Host ("  CPU      {0}: {1}" -f $rig.CpuName, $cores)
+    if ($rig.Hybrid -and $null -ne $rig.SubmitCore) { Write-Host ("           fast core {0} is beyond the title's 14 processors: free for the submitting thread" -f $rig.SubmitCore) }
     $vram = if ($rig.Gpu.VramMB) { '{0:N0} GB' -f ($rig.Gpu.VramMB / 1024) } else { 'memory unknown' }
     Write-Host ("  GPU      {0}, {1}, driver {2}" -f $rig.Gpu.Name, $vram, $rig.Gpu.Driver)
     $rated = if ($rig.RamRated -gt $rig.RamSpeed) { " (sticks rated {0})" -f $rig.RamRated } else { '' }
@@ -444,10 +471,13 @@ function Get-RigSettings($rig) {
     elseif ($rig.Gpu.Nvidia -and $rig.RtxGeneration -ge 20) { $o.Dlss = 'quality' }
     else { $o.Dlss = 'off'; $why.Add('DLSS off: no RTX card') }
 
-    # Frame generation: DLSS's on an RTX 40/50 with GPU scheduling on. 2x: what an RTX 40 does, and the least
-    # latency on an RTX 50. The layer is CPU-bound near 30 frames a second, so this is where smoothness comes from.
+    # Frame generation: DLSS's on an RTX 40/50 with GPU scheduling on. 2x: what an RTX 40 does. The layer is
+    # CPU-bound near 30 frames a second, so this is where smoothness comes from. An RTX 50 on a monitor of 120 Hz
+    # or more: 3x, near 90 shown, still under the refresh rate. 4x and above make three of every four frames or
+    # more from a base near 30, where the made ones show most (-FrameGen 4 to try it).
     if ($NoFrameGen) { $o.FrameGen = 0 }
     elseif ($FrameGen -ge 0) { $o.FrameGen = if ($FrameGen -eq 1) { 2 } else { $FrameGen } }
+    elseif ($o.Dlss -ne 'off' -and $rig.RtxGeneration -ge 50 -and $rig.Hags -and $rig.Gpu.Refresh -ge 120) { $o.FrameGen = 3 }
     elseif ($o.Dlss -ne 'off' -and $rig.RtxGeneration -ge 40 -and $rig.Hags) { $o.FrameGen = 2 }
     if ($o.FrameGen -ge 2) {
         $why.Add(("DLSS frame generation {0}x: RTX {1} with GPU scheduling on; the layer renders near 30 fps, shown {2}" -f $o.FrameGen, $rig.RtxGeneration, $(if ($o.FrameGen -eq 2) { 'near 60' } else { 'more' })))
@@ -480,6 +510,14 @@ function Get-RigSettings($rig) {
 
     if ($Cores -eq 'pcores' -and $rig.Hybrid) {
         $why.Add("-Cores pcores: the title's threads prefer the $($rig.FastLogical) fast threads too")
+    }
+
+    # The submitting thread, which a frame waits for, on a fast core of its own, every other thread of the process
+    # off it (cores.rs, carve_submit_core_alone). auto: where the title's threads leave a fast core free.
+    $alone = switch ($SubmitCore) { 'on' { $true } 'off' { $false } default { $rig.Hybrid -and $null -ne $rig.SubmitCore } }
+    if ($alone) {
+        $switchSet.VICTORY_SUBMIT_CORE_ALONE = '1'
+        $why.Add($(if ($null -ne $rig.SubmitCore) { "VICTORY_SUBMIT_CORE_ALONE=1 : fast core $($rig.SubmitCore) kept for the submitting thread alone (the title's threads are on the fast cores before it)" } else { 'VICTORY_SUBMIT_CORE_ALONE=1 : given with -SubmitCore on' }))
     }
 
     foreach ($pair in $Set) {
@@ -751,6 +789,13 @@ if ($Try -eq 'cores') {
         $Cores = $t.Pick; $variant = "cores=$Cores"
     } else { Write-Line 'WARN' '-Try cores: this CPU has one kind of core; nothing to compare' }
 }
+if ($Try -eq 'submit') {
+    if ($rig.Hybrid -and $null -eq $rig.SubmitCore) { Write-Line 'WARN' '-Try submit: the title''s threads reach every fast core here; nothing to compare' }
+    else {
+        $t = Get-TryVariant 'submit' @('on', 'off')
+        $SubmitCore = $t.Pick; $variant = "submit=$SubmitCore"
+    }
+}
 $settings = Get-RigSettings $rig
 if ($Try -eq 'room') {
     $ours = $settings.Set['VICTORY_TEXTURE_ROOM_PERCENT']
@@ -807,6 +852,10 @@ Save-State $state
 $sync = [hashtable]::Synchronized(@{ Stop = $false; Notes = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
     PreloadExit = $null; MinCommitMB = $null; PeakGameMB = 0 })
 $pin = if ($Cores -eq 'pcores' -and $rig.Hybrid) { $rig.FastIds } else { $null }
+# The process's default sets go over the ones the layer gave it: leave out the core it keeps for the submitting thread.
+if ($pin -and $settings.Set['VICTORY_SUBMIT_CORE_ALONE'] -eq '1' -and $rig.SubmitCoreIds.Count) {
+    $pin = [uint32[]]@($pin | Where-Object { $rig.SubmitCoreIds -notcontains $_ })
+}
 # (Not $watch: names are not case-sensitive, and -Watch is the script's switch; assigned to it, this
 # script block became the word False.)
 $watchScript = {

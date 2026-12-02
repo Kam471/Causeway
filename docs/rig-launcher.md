@@ -93,6 +93,36 @@ against: they came from one crashed run.
 The summary's numbers come from the layer's own once-a-second frame-time lines. Seconds drawn faster
 than 125 frames a second (menus, loading screens) are left out; "under 10 fps" counts the stalls.
 
+## A fast core of its own for the submitting thread (`-SubmitCore`, branch `rig/14700kf-5070ti`)
+
+The title's threads ask for its processors 0-13 (the console's seven cores of two threads each), and
+`VICTORY_TITLE_AFFINITY=fast` puts those on the host's first 14 processors, fastest first. On an
+i7-14700K(F) or i9-14900K (8 fast cores with two threads each, logical processors 0-15) that is fast
+cores 0-6: the eighth (14 and 15) is not one of them. `victory-submit`, the one thread every frame waits
+for, was only asked onto all 16 fast threads, beside the title's busiest workers at "highest" and the
+layer's helpers, and `VICTORY_SUBMIT_CORE_ALONE=1` did nothing on a processor with two kinds of core.
+
+On this branch it keeps that eighth core for `victory-submit` alone: the process's default sets leave
+it out, the threads the layer asks onto the fast cores leave it out, and the submitting thread is put on
+its first logical processor at `THREAD_PRIORITY_HIGHEST`, as the V-Cache placement does on a 9950X3D.
+Where the title's numbers reach every fast core (an i5-13600K's 12 fast threads, a Core Ultra 7 265K's 8)
+nothing is kept and the log says why. The launcher turns it on where such a core exists (`-SubmitCore
+auto`, the default; `on` / `off` override it) and says so under "Settings for this PC".
+
+**Not measured yet.** It is the reasoning above and a unit test of the core choice, not a run. Measure it:
+
+```powershell
+.\scripts\play-rig.ps1 -Try submit     # alternates on / off, one per start; play the same stretch each time
+.\scripts\play-rig.ps1 -Compare        # a verdict once each side has three runs of a minute or more
+```
+
+If it loses, `-SubmitCore off` (or remove `VICTORY_SUBMIT_CORE_ALONE` from
+`%LOCALAPPDATA%\victory\victory-settings.txt` if the F1 menu saved it) puts things back as they were.
+
+The branch also builds for this processor (`.cargo/config.toml`: `-C target-cpu=raptorlake`) and, on an
+RTX 50 with a monitor of 120 Hz or more, picks frame generation 3x (near 90 shown from near 30 rendered)
+in place of 2x.
+
 ## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
 
 Read-only, at below-normal priority, every 5 s: the newest play log, Windows' commit, the game's
@@ -135,7 +165,8 @@ fast-core preference (see above for those).
 | `-Cores layer` / `pcores` | see above |
 | `-Dlss`, `-Res`, `-FrameGen 0..6`, `-NoFrameGen`, `-SeriesS`, `-Fps` | override what it picked |
 | `-Preload auto` / `yes` / `no` | the shader preload. Auto asks yes / no this time / skip for this version (remembered). It counts as done only when victory.exe's preload process exits with 0; stopped early, the next start says how many pipelines are built and offers to go on |
-| `-Try cores` / `room`, `-Compare` | A/B tests and their comparison (above) |
+| `-SubmitCore auto` / `on` / `off` | a fast core kept for the submitting thread alone (above) |
+| `-Try cores` / `room` / `submit`, `-Compare` | A/B tests and their comparison (above) |
 | `-NoFullscreen` | leave the window as the layer makes it |
 | `-Watch` | a second window with `scripts\watch-rig.ps1` (below) |
 | `-Set VICTORY_X=1` | add or override any switch (`-Set "VICTORY_A=1,VICTORY_B=2"` from cmd) |
