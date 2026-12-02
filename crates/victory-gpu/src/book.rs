@@ -76,7 +76,7 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| {
         std::env::var_os("VICTORY_BOOK").is_none_or(|v| v != "0")
             && !cfg!(test)
-            && (crate::host::dred_any() || checks())
+            && ((cfg!(feature = "diagnostics") && crate::host::dred_any()) || checks())
     })
 }
 

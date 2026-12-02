@@ -137,6 +137,32 @@ the numbers are the source's, on the hardware named.
 | The view heaps' table of strides and guest addresses is back in write-combined upload memory (`descriptor/host.rs` `strides_wb`). SandBar's lineage moved it to write-back (26d1d102) for a lock-free lookup on the CPU; every shader that picks a buffer by a computed index reads it on the card, and reads from write-back memory are slow there. Write-combined, the CPU lookup `copied_view_address_sync` takes its slower path: not measured | Darner `DARNER_STRIDES_WB` | RTX 5090, the game's opening: 26 compute programs (skinning, the compute graph, hair, meshlet culling) 6.9 to 1.0 ms of the card a frame, the title's lists 23 to 15 ms, the card 97 to 72 % busy at the same power | `VICTORY_STRIDES_WB=1`, or `-Try strides` |
 | A group of resources placed one after another is padded to its largest member's alignment, as the native driver answers (a 4 MiB-aligned MSAA texture and two 64 KiB buffers: 8 MiB, not 4 MiB + 128 KiB); a title that sized its heap by the old answer ran out of room it thought it had (`resource.rs` `place`) | SandBar PR SandBar-developer/VIctory-SandBar#13 (open), by pwu2775-dev, after fxceless/victory-fork#1449 | the native D3D12 driver on its author's PC: 8, 12 and 8 MiB for the three positions of the texture; unit tests | `VICTORY_GROUP_PAD=0` |
 
+Added 2026-12-02 (evening). Frame rate effect on this PC: not measured yet.
+
+| Change | Source | What is known | Off with |
+|---|---|---|---|
+| The DualSense's own buttons in the title's prompts (`VICTORY_PROMPTS=dualsense`), in pad mode too | the player's VIctory-NVIDIA commits d2726409 and f2048103 | unit tests; the prompt movie is redrawn and loaded (log); not seen on screen yet on this base | remove the line, or `VICTORY_PROMPTS=gamepad` |
+| A list's own view is made without a raw twin where heaps have none (`raw_twins=false`, NVIDIA) | a player's write-up (RTX 3080, Linux), done here for the whole program instead of per heap | this PC, Series S: 14,676 to 18,712 twins made a frame in the world, read by nothing | `VICTORY_LISTED_TWINS=1` |
+| Table entries already brought up to date are found by slot, not by going through up to 256 | the same write-up; here an epoch forgets the earlier ones, as before | unit tests | `VICTORY_SAME_DIRECT=0` |
+| The launcher asks Windows whether GPU scheduling is on (the registry value is missing where it is on by default) | this fork | this PC: reported off, is on | none |
+| SandBar 0.3.1 merged: reservations in the title's window never left to the system's search (#25), CUDA started before the title so DLSS does not take 52 GB of that window (#26) | SandBar `d16230da` | its author, RTX 3080, Series X 1440p DLSS Quality: 23.1 to 23.9 fps against 21.4 and 21.9 with the window held instead | `VICTORY_XMEM_OWN_SEARCH=0`, `VICTORY_CUDA_PRELOAD=0` |
+| `VICTORY_D3D12_DRED=faults` works in release builds (it was diagnostics only), and the launcher sets it: a hung card leaves the address it faulted at | this fork; upstream VIctory-NVIDIA kept the address in every build | not seen at work yet | `-Set VICTORY_D3D12_DRED=0` |
+| The launcher sets `VICTORY_D3D12_BACKGROUND=0` on NVIDIA: the driver's background shader work off | VIctory-Neo 9230ed4; mandy issue #2781 | Neo: 0.25 fps slower standing (33.47 against 33.72), longest load frame under 0.3 s. mandy #2781, RTX 4070 Ti SUPER: device lost after 33 min on average against 15, few runs | `-Set VICTORY_D3D12_BACKGROUND=1` |
+| The launcher sets `VICTORY_BURY_LAG=64`: the wait of a PC with more RAM (32 GB: 16) | the layer's own default elsewhere | a precaution, no measurement | `-Set VICTORY_BURY_LAG=16` |
+
+Runs on this PC, 2026-12-02:
+
+- 16:41, the build before these (`fad04b7f`'s zip): Series S, 1440, DLSS Quality, 2x, 552 s in game, menus partly
+  counted: median 31.8 fps, slowest 5 % 22.2, no out-of-memory error.
+- 17:05, with the first four rows and #25 alone: Series X, 1440, DLSS Quality, 2x, 438 s in game: median 25.8 fps,
+  slowest 5 % 21.0, then the card hung (`0x887A0006`, three nvlddmkm 153 events, driver 621.24). 27 submissions were
+  in the air, nothing of ours was running on the submitting thread, 11.4 of 14.4 GB of card memory and 5.2 GB shared in
+  use, no faulting address kept. SandBar issue #21 is the same crash, line for line, on an RTX 5070 Ti with the
+  unchanged 0.3.0 (Series S, 16 min in, 29 submissions in the air), so these changes are probably not its cause;
+  one run does not rule them out. Not a comparison of the two builds: other console, other scene.
+- After that crash, on this PC only (victory-settings.txt, not a default): `VICTORY_LISTED_TWINS=1` and
+  `VICTORY_SAME_DIRECT=0`, so that the next run tells whether these two had a part in it.
+
 The launcher also sets, on this PC:
 
 - `VICTORY_WINDOWS_BAR_MB=4096` on an NVIDIA card of 16 GB with 24 GB of RAM or more. The layer puts title memory

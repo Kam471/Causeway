@@ -1319,7 +1319,7 @@ pub(crate) fn log_removal_context() {
 
 /// What device-removed data the runtime is asked to keep, at the device's
 /// making: `(faulting address, breadcrumbs)`, only as asked for with
-/// `VICTORY_D3D12_DRED` (`faults`, `light` or on; diagnostics builds). Upstream
+/// `VICTORY_D3D12_DRED` (`faults`; `light` or on: diagnostics builds). Upstream
 /// keeps the faulting address in every build and breadcrumbs with hardware ray
 /// tracing; in SandBar new diagnostics stay off unless asked for, so a removed
 /// device's reason is always logged, its data only when kept.
@@ -3252,12 +3252,13 @@ pub(crate) fn dred_any() -> bool {
 
 /// Whether only the faulting address of a removed device is kept
 /// (`VICTORY_D3D12_DRED=faults`): no breadcrumbs, no markers and no texts, so
-/// it costs next to nothing and can stay on while the title is played.
+/// it costs next to nothing and can stay on while the title is played. In every
+/// build, not only diagnostics ones: the rig launcher asks for it, so that a
+/// hung card (0x887A0006) leaves the address it faulted at and the names of the
+/// allocations there. (The book of objects stays with diagnostics builds.)
 pub(crate) fn dred_faults() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "faults")
-    })
+    *ON.get_or_init(|| std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "faults"))
 }
 
 /// The lists alive while device-removed data is on, by the number their name

@@ -631,6 +631,17 @@ function Get-RigSettings($rig) {
     $switchSet.VICTORY_DUE_INDEX = '1'
     $why.Add('VICTORY_DUE_INDEX=1 : texture queue indexed by due frame (less time under its lock)')
 
+    # The "device hung" crash (0x887A0006). Three of the layer's own switches: the faulting address kept for the crash
+    # line, the driver's background shader work off, and objects kept alive for longer after their last use.
+    if ($rig.Gpu.Nvidia) {
+        $switchSet.VICTORY_D3D12_DRED = 'faults'
+        $switchSet.VICTORY_D3D12_BACKGROUND = '0'
+        $switchSet.VICTORY_BURY_LAG = '64'
+        $why.Add('VICTORY_D3D12_DRED=faults : a hung card leaves the address it faulted at in the log')
+        $why.Add("VICTORY_D3D12_BACKGROUND=0 : the driver's background shader work off (other forks' reports tie it to device hung; -Set VICTORY_D3D12_BACKGROUND=1 turns it back on)")
+        $why.Add('VICTORY_BURY_LAG=64 : objects let go wait 64 submissions, not the 16 of a 32 GB PC')
+    }
+
     # Full screen's shape (lifecycle.rs, VICTORY_ASPECT). auto: the picture's own, black bars at the sides of a wider
     # screen (before this branch the launcher stretched the 16:9 picture over the whole monitor).
     $wider = $rig.Gpu.Width -gt 0 -and $rig.Gpu.Height -gt 0 -and $rig.Gpu.Width * 9 -gt $rig.Gpu.Height * 16 * 1.05
