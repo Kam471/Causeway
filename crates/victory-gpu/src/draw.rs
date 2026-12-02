@@ -210,13 +210,127 @@ thread_local! {
     /// Entries of tables not made afresh that the list of this epoch
     /// ([`HostList::epoch`]) brought up to date, and whether that read the
     /// tested depth target ([`table_same`]).
-    static SAME_ENTRIES: std::cell::RefCell<(u64, Vec<(SameEntry, bool)>)> =
-        const { std::cell::RefCell::new((0, Vec::new())) };
+    static SAME_ENTRIES: std::cell::RefCell<SameEntries> = const { std::cell::RefCell::new(SameEntries::new()) };
 }
 
 /// A table entry as [`SAME_ENTRIES`] knows it: its handle, the heap, read as
 /// what, the record, the depth target the draw only tests.
 type SameEntry = (u64, usize, ResourceType, [u64; 4], usize);
+
+/// [`SAME_ENTRIES`]' store: what is known at one epoch. Looked up by slot
+/// (`VICTORY_SAME_DIRECT=0`: by going through up to 256 of them, as before).
+struct SameEntries {
+    epoch: u64,
+    /// Counts the epochs seen: a slot of an earlier one is empty.
+    round: u64,
+    slots: Vec<Option<(u64, SameEntry, bool)>>,
+    line: Vec<(SameEntry, bool)>,
+}
+
+impl SameEntries {
+    const SLOTS: usize = 512;
+
+    const fn new() -> SameEntries {
+        SameEntries { epoch: 0, round: 0, slots: Vec::new(), line: Vec::new() }
+    }
+
+    fn at(&mut self, epoch: u64) {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.round += 1;
+            self.line.clear();
+        }
+    }
+
+    fn slot(key: &SameEntry) -> usize {
+        let kind = match key.2 {
+            ResourceType::Srv => 0,
+            ResourceType::Sampler => 1,
+            ResourceType::Cbv => 2,
+            ResourceType::Uav => 3,
+            ResourceType::Other(n) => 4 + u64::from(n),
+        };
+        let mixed = (key.0 >> 2) ^ (key.0 >> 11) ^ (key.0 >> 20) ^ kind * 131 ^ (key.4 as u64 >> 6);
+        mixed as usize % Self::SLOTS
+    }
+
+    fn get(&mut self, epoch: u64, key: &SameEntry, direct: bool) -> Option<bool> {
+        self.at(epoch);
+        if !direct {
+            return self.line.iter().find(|(k, _)| k == key).map(|&(_, depth)| depth);
+        }
+        match self.slots.get(Self::slot(key)) {
+            Some(&Some((round, ref k, depth))) if round == self.round && k == key => Some(depth),
+            _ => None,
+        }
+    }
+
+    fn put(&mut self, epoch: u64, key: SameEntry, depth: bool, direct: bool) {
+        self.at(epoch);
+        if !direct {
+            if self.line.len() < 256 {
+                self.line.push((key, depth));
+            }
+            return;
+        }
+        if self.slots.is_empty() {
+            self.slots.resize(Self::SLOTS, None);
+        }
+        self.slots[Self::slot(&key)] = Some((self.round, key, depth));
+    }
+}
+
+fn same_direct() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_SAME_DIRECT").map_or(true, |v| v.trim() != "0"))
+}
+
+#[cfg(test)]
+mod same_entries_tests {
+    use super::{ResourceType, SameEntries, SameEntry};
+
+    fn key(handle: u64) -> SameEntry {
+        (handle, 7, ResourceType::Srv, [handle, 1, 2, 3], 0)
+    }
+
+    #[test]
+    fn an_entry_is_known_at_its_epoch_only() {
+        for direct in [false, true] {
+            let mut seen = SameEntries::new();
+            assert_eq!(seen.get(5, &key(64), direct), None);
+            seen.put(5, key(64), true, direct);
+            assert_eq!(seen.get(5, &key(64), direct), Some(true));
+            assert_eq!(seen.get(6, &key(64), direct), None);
+            // Back at the first epoch: forgotten, as the list did.
+            assert_eq!(seen.get(5, &key(64), direct), None);
+        }
+    }
+
+    #[test]
+    fn every_part_of_the_key_counts_and_a_shared_slot_never_answers_for_another() {
+        for direct in [false, true] {
+            let mut seen = SameEntries::new();
+            let k = key(64);
+            seen.put(1, k, true, direct);
+            for other in [
+                (k.0 + (1 << 40), k.1, k.2, k.3, k.4),
+                (k.0, k.1 + 1, k.2, k.3, k.4),
+                (k.0, k.1, ResourceType::Cbv, k.3, k.4),
+                (k.0, k.1, k.2, [64, 1, 2, 4], k.4),
+                (k.0, k.1, k.2, k.3, k.4 + 1),
+            ] {
+                assert_eq!(seen.get(1, &other, direct), None);
+            }
+        }
+        let mut seen = SameEntries::new();
+        let (a, b) = (key(64), (64, 8, ResourceType::Srv, [9; 4], 0));
+        assert_eq!(SameEntries::slot(&a), SameEntries::slot(&b));
+        seen.put(1, a, true, true);
+        seen.put(1, b, false, true);
+        assert_eq!(seen.get(1, &a, true), None);
+        assert_eq!(seen.get(1, &b, true), Some(false));
+    }
+}
 
 /// Whether [`State::bring_bake_sources`] synchronously uploads the exact
 /// textures referenced by a decoration bake draw (`VICTORY_BAKE_SOURCES=0`: off).
@@ -5982,13 +6096,7 @@ impl State {
         });
         if let Some(key) = &key {
             let epoch = list.epoch();
-            let known = SAME_ENTRIES.with_borrow_mut(|(at, seen)| {
-                if *at != epoch {
-                    *at = epoch;
-                    seen.clear();
-                }
-                seen.iter().find(|(k, _)| k == key).map(|&(_, depth)| depth)
-            });
+            let known = SAME_ENTRIES.with_borrow_mut(|seen| seen.get(epoch, key, same_direct()));
             if let Some(depth) = known {
                 if depth {
                     TESTED_DEPTH.set((key.4, true));
@@ -6041,15 +6149,7 @@ impl State {
                 // (The epoch as it is now: what this entry changed itself it
                 // need not do again.)
                 let epoch = list.epoch();
-                SAME_ENTRIES.with_borrow_mut(|(at, seen)| {
-                    if *at != epoch {
-                        *at = epoch;
-                        seen.clear();
-                    }
-                    if seen.len() < 256 {
-                        seen.push((key, depth));
-                    }
-                });
+                SAME_ENTRIES.with_borrow_mut(|seen| seen.put(epoch, key, depth, same_direct()));
             }
         } else if key.is_some() {
             TESTED_DEPTH.set(depth_before);

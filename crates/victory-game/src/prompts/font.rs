@@ -242,9 +242,9 @@ fn contours(bytes: &[u8]) -> Option<Vec<Contour<EmPoint>>> {
 
 #[cfg(test)]
 mod tests {
-    use victory_core::pad::fallback_key;
+    use victory_core::pad::{PadControl, fallback_key};
 
-    use super::super::{ICONS, key_label};
+    use super::super::{ICONS, key_label, pad_label};
     use victory_formats::gfx::{Contour, Edge};
 
     use super::{EM_PIXELS, Fonts, contours};
@@ -252,10 +252,15 @@ mod tests {
     #[test]
     fn the_host_font_outlines_every_label_character_within_its_advance() {
         let fonts = Fonts::open();
-        let characters: Vec<char> = ICONS
-            .iter()
-            .flat_map(|(_, controls)| controls.iter())
-            .filter_map(|&control| key_label(fallback_key(control)))
+        // The labels of both styles: a key's and a DualSense button's.
+        let labels = |picture: fn(PadControl) -> Option<&'static str>| {
+            ICONS
+                .iter()
+                .flat_map(|(_, controls)| controls.iter())
+                .filter_map(move |&control| picture(control))
+        };
+        let characters: Vec<char> = labels(|control| key_label(fallback_key(control)))
+            .chain(labels(pad_label))
             .flat_map(str::chars)
             .collect();
 

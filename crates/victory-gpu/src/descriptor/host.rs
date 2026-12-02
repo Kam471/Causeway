@@ -5591,7 +5591,10 @@ impl HostHeap {
                 return None;
             }
             let twin = twinned(&view);
-            let kept = make_twinned(&view, views.slot(at), Some(views.slot(at + 1)))?;
+            // (Asked of the program, not of this heap: the view is kept for other
+            // heaps of this recording too.)
+            let place = listed_twin_wanted(victory_shader::emit::raw_views(), listed_twins_always()).then(|| views.slot(at + 1));
+            let kept = make_twinned(&view, views.slot(at), place)?;
             let stride_word = view_stride_word(&view);
             let listed = Listed {
                 kind: crate::draw::view_kind(&view),
@@ -7343,6 +7346,31 @@ fn constant_twinned(
 /// views, or `None` if it cannot.
 fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
     make_twinned(view, at, None)
+}
+
+/// Whether a list's own view ([`ListViews`]) gets a raw twin: only where heaps have
+/// them at all (`raw_views`: where they start, 0 for none, set by [`probe_view_limit`]
+/// before the first view heap is made). On a card capped at a million views (NVIDIA)
+/// they have none and nothing reads it.
+fn listed_twin_wanted(raw_views: u32, always: bool) -> bool {
+    raw_views != 0 || always
+}
+
+/// `VICTORY_LISTED_TWINS=1`: lists make the raw twin all the same, as before.
+fn listed_twins_always() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_LISTED_TWINS").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(test)]
+mod listed_twin_tests {
+    #[test]
+    fn a_listed_twin_is_made_only_where_heaps_have_them_or_when_asked() {
+        assert!(!super::listed_twin_wanted(0, false));
+        assert!(super::listed_twin_wanted(0, true));
+        assert!(super::listed_twin_wanted(1 << 21, false));
+        assert!(super::listed_twin_wanted(1 << 21, true));
+    }
 }
 
 /// [`make`]; `twin`: where the raw twin of a buffer view goes

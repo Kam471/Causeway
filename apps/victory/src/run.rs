@@ -701,12 +701,13 @@ pub fn run(
     show(&exe_name, image.bind_imports(&interposed, policy)?);
     // Prompts follow the settings only, nothing is detected: keyboard keys
     // when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, the title's own
-    // Xbox pictures otherwise. (Keys used to be drawn unless
-    // VICTORY_PROMPTS said otherwise, so players on a pad saw keys.)
-    if execute && keyboard_selected() {
-        show_keys_in_prompts(&image, build);
-    } else if execute {
-        println!("prompts        gamepad pictures: CONTROLS is not KEYBOARD and MOUSE AND KEYBOARD is off");
+    // Xbox pictures otherwise. `VICTORY_PROMPTS` asks for one explicitly,
+    // including the DualSense's own buttons.
+    if execute {
+        match asked_prompts() {
+            Some(style) => show_prompts(&image, build, style),
+            None => println!("prompts        gamepad pictures"),
+        }
     }
     if execute {
         let size = image.info().size_of_image as usize;
@@ -868,23 +869,40 @@ mod prompt_choice_tests {
     }
 }
 
+/// The pictures the title's prompts show: `VICTORY_PROMPTS` when it names a
+/// style (`keys`, `dualsense`/`playstation`/`ps`, `gamepad`), otherwise the
+/// settings' choice (keyboard keys when CONTROLS is KEYBOARD or MOUSE AND
+/// KEYBOARD is on, the title's own Xbox pictures otherwise).
 #[cfg(windows)]
-fn show_keys_in_prompts(
+fn asked_prompts() -> Option<victory_game::prompts::Style> {
+    use victory_game::prompts::Style;
+    match std::env::var_os("VICTORY_PROMPTS") {
+        None => keyboard_selected().then_some(Style::Keys),
+        // Empty is unset. A value that is not text names nothing this build knows.
+        Some(mode) if mode.is_empty() => keyboard_selected().then_some(Style::Keys),
+        Some(mode) => Style::asked(&mode.to_str()?.trim().to_ascii_lowercase()),
+    }
+}
+
+#[cfg(windows)]
+fn show_prompts(
     image: &victory_loader::LoadedImage,
     build: Option<&victory_game::KnownBuild>,
+    style: victory_game::prompts::Style,
 ) {
     let Some(build) = build else {
-        println!("prompts        gamepad pictures: keyboard prompts require a known build");
+        println!("prompts        gamepad pictures: other prompts require a known build");
         return;
     };
-    if !victory_hle::modules::gameinput::uses_stock_key_prompts() {
+    // Keys need a keyboard mode with the title's own keys; a pad's own buttons do not.
+    if style == victory_game::prompts::Style::Keys && !victory_hle::modules::gameinput::uses_stock_key_prompts() {
         println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
         return;
     }
     // SAFETY: the original executable's hash matched this build. The mapped
     // image is bound and no title thread is running yet.
-    match unsafe { victory_game::prompts::hook::install(image, build.key_prompts) } {
-        Ok(()) => println!("prompts        keyboard keys: hook placed"),
+    match unsafe { victory_game::prompts::hook::install(image, build.key_prompts, style) } {
+        Ok(()) => println!("prompts        {}: hook placed", style.name()),
         Err(refused) => println!("prompts        gamepad pictures: {refused}"),
     }
 }

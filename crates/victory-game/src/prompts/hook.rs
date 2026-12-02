@@ -6,7 +6,9 @@
 //! when that movie is the icon movie, a redrawn copy is kept. A movie that
 //! later loads the icon movie by name is answered with the copy's address;
 //! one that asks while the copy is still being drawn gets the original.
-//! Nothing else about a request changes.
+//! Nothing else about a request changes. The pictures are the [`Style`] that
+//! [`install`] was given: every movie kept is drawn with it, since a switch
+//! changed later is not read.
 
 use std::cell::OnceCell;
 use std::ffi::{CString, c_char, c_void};
@@ -17,7 +19,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use victory_formats::gfx;
 use victory_loader::{LoadedImage, SlotError};
 
-use super::{HookOffsets, Refusal, font::Fonts, key_caps};
+use super::{HookOffsets, Refusal, Style, draw_prompts, font::Fonts};
 
 /// The size of the buffer a string's text is read into: text of 511 bytes
 /// and its NUL at most.
@@ -81,6 +83,9 @@ type AssignString = unsafe extern "system" fn(*mut UiString, *const c_char);
 struct Title {
     build_address: BuildAddress,
     assign_string: AssignString,
+    /// The pictures the icon movie is redrawn with, chosen before the title
+    /// runs: prompts do not follow a switch changed mid-run.
+    style: Style,
 }
 
 static TITLE: OnceLock<Title> = OnceLock::new();
@@ -155,15 +160,19 @@ pub enum Refused {
     Slot(#[from] SlotError),
 }
 
-/// Replaces the title's movie address pointer with [`movie_address`]. The
-/// pointer is read and checked, and the title's functions kept, before it
-/// is written.
+/// Replaces the title's movie address pointer with [`movie_address`], and
+/// keeps the pictures `style` asks for. The pointer is read and checked, and
+/// the title's functions kept, before it is written.
 ///
 /// # Safety
 ///
 /// `image` is the mapped and bound image of the build `offsets` belong to,
 /// and no title thread runs yet.
-pub unsafe fn install(image: &LoadedImage, offsets: HookOffsets) -> Result<(), Refused> {
+pub unsafe fn install(
+    image: &LoadedImage,
+    offsets: HookOffsets,
+    style: Style,
+) -> Result<(), Refused> {
     let assign_string = image.code_address(offsets.string_assign.0)?;
     let slot = offsets.movie_address_builder.0;
     // SAFETY: no title thread runs, per the caller.
@@ -182,6 +191,7 @@ pub unsafe fn install(image: &LoadedImage, offsets: HookOffsets) -> Result<(), R
         Title {
             build_address: std::mem::transmute::<usize, BuildAddress>(build_address),
             assign_string: std::mem::transmute::<usize, AssignString>(assign_string),
+            style,
         }
     };
     TITLE.set(title).map_err(|_| Refused::AlreadyPlaced)?;
@@ -296,10 +306,10 @@ unsafe fn copy_of(memory: &InMemory) -> Option<Box<[u8]>> {
     Some(copy.into_boxed_slice())
 }
 
-/// The redrawn copy of `original`, drawn once for each distinct original.
-/// `None` when it is not the icon movie or cannot be drawn; an icon movie
-/// that cannot be drawn is remembered, and not tried again.
-fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
+/// The redrawn copy of `original`, drawn in `style`, once for each distinct
+/// original. `None` when it is not the icon movie or cannot be drawn; an icon
+/// movie that cannot be drawn is remembered, and not tried again.
+fn redrawn(original: Box<[u8]>, style: Style) -> Option<&'static [u8]> {
     let drawn_before = |kept: &Kept| {
         kept.drawn
             .iter()
@@ -322,7 +332,7 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
     }
     let fonts = OnceCell::new();
     let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
-    let warning = match key_caps(&original, &glyph) {
+    let warning = match draw_prompts(&original, style, &glyph) {
         Ok(drawn) => {
             let drawn = drawn.into_boxed_slice();
             let mut kept = kept();
@@ -334,7 +344,8 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
             drop(kept);
             tracing::info!(
                 bytes = redrawn.len(),
-                "prompts: key caps drawn into the icon movie"
+                prompts = style.name(),
+                "prompts: the icon movie redrawn"
             );
             return Some(redrawn);
         }
@@ -357,9 +368,9 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
 /// # Safety
 ///
 /// `memory` names bytes the title holds readable for this call.
-unsafe fn keep(memory: &InMemory) {
+unsafe fn keep(memory: &InMemory, style: Style) {
     // SAFETY: forwarded from the caller.
-    let redrawn = unsafe { copy_of(memory) }.and_then(redrawn);
+    let redrawn = unsafe { copy_of(memory) }.and_then(|original| redrawn(original, style));
     let mut kept = kept();
     kept.stored.retain(|stored| stored.tag != memory.tag);
     let Some(redrawn) = redrawn else {
@@ -402,7 +413,7 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
     // way the title's function has just assigned it; the text is copied.
     unsafe { (title.assign_string)(out, text.as_ptr()) };
     if !SERVED.swap(true, Ordering::Relaxed) {
-        tracing::info!("prompts: the title loads the icon movie with key caps");
+        tracing::info!("prompts: the title loads the redrawn icon movie");
     }
 }
 
@@ -437,7 +448,7 @@ extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location
     };
     match request {
         // SAFETY: the store has just read the movie into the bytes it names.
-        Request::HandedOver => unsafe { keep(&memory) },
+        Request::HandedOver => unsafe { keep(&memory, title.style) },
         Request::LoadedByAMovie => serve(title, out, name, &memory),
     }
 }
@@ -447,6 +458,7 @@ mod tests {
     use std::ffi::{CStr, c_char, c_void};
     use std::sync::Mutex;
 
+    use super::super::Style;
     use super::super::fixtures::{icon_movie, known_icons};
     use super::{
         InMemory, LARGEST_MOVIE_BYTES, Location, Request, TEXT_BUFFER_BYTES, TITLE, Title,
@@ -611,6 +623,7 @@ mod tests {
                 .set(Title {
                     build_address,
                     assign_string,
+                    style: Style::Keys,
                 })
                 .is_ok()
         );

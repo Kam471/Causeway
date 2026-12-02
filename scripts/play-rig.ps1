@@ -237,6 +237,48 @@ function Set-StateValue($state, [string]$name, $value) {
 # ---------------------------------------------------------------------------------------------------------------
 # The PC
 # ---------------------------------------------------------------------------------------------------------------
+# Whether hardware-accelerated GPU scheduling is on for the primary display's card (D3DKMT, WDDM 2.7 caps);
+# $null where Windows does not say.
+function Get-GpuScheduling {
+    try {
+        if (-not ('RigHags' -as [type])) {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RigHags {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Open {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name;
+        public uint Adapter; public uint Low; public int High; public uint Source;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Query { public uint Adapter; public uint Type; public IntPtr Data; public uint Size; }
+    [StructLayout(LayoutKind.Sequential)] struct Close { public uint Adapter; }
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern int D3DKMTOpenAdapterFromGdiDisplayName(ref Open o);
+    [DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(ref Query q);
+    [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref Close c);
+    // 1: on, 0: off, -1: not known.
+    public static int On(string display) {
+        var o = new Open { Name = display };
+        if (D3DKMTOpenAdapterFromGdiDisplayName(ref o) != 0) return -1;
+        IntPtr data = Marshal.AllocHGlobal(4);
+        try {
+            Marshal.WriteInt32(data, 0);
+            var q = new Query { Adapter = o.Adapter, Type = 70, Data = data, Size = 4 };
+            return D3DKMTQueryAdapterInfo(ref q) != 0 ? -1 : (Marshal.ReadInt32(data) >> 1) & 1;
+        } finally {
+            Marshal.FreeHGlobal(data);
+            var c = new Close { Adapter = o.Adapter };
+            D3DKMTCloseAdapter(ref c);
+        }
+    }
+}
+'@
+        }
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        switch ([RigHags]::On([System.Windows.Forms.Screen]::PrimaryScreen.DeviceName)) { 1 { return $true } 0 { return $false } }
+    } catch { }
+    return $null
+}
+
 function Get-Rig([string]$gameExe, [string]$victoryExe) {
     $os = Get-CimInstance Win32_OperatingSystem
     $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
@@ -293,7 +335,9 @@ function Get-Rig([string]$gameExe, [string]$victoryExe) {
     }
     $generation = if ($gpu.Name -match 'RTX\s*(\d{2})\d{2}') { [int]$Matches[1] } else { 0 }
 
-    $hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction SilentlyContinue).HwSchMode -eq 2
+    # As Windows runs it now; the registry value is missing where it is on by default, and changes before a restart.
+    $hags = Get-GpuScheduling
+    if ($null -eq $hags) { $hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction SilentlyContinue).HwSchMode -eq 2 }
 
     $sticks = @(Get-CimInstance Win32_PhysicalMemory)
     $ramSpeed = ($sticks | ForEach-Object { if ($_.ConfiguredClockSpeed) { $_.ConfiguredClockSpeed } else { $_.Speed } } | Measure-Object -Minimum).Minimum

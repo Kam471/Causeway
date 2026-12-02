@@ -102,7 +102,9 @@ In F1, **CONTROLS** selects Auto, Keyboard, Gamepad, or DualSense (Native). Save
 Prompts follow the F1 settings only, nothing is detected: Xbox button prompts
 by default, keyboard keys when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on.
 Animated hold prompts keep their original icons. A custom mouse-and-keyboard
-bindings file keeps the gamepad pictures.
+bindings file keeps the gamepad pictures. `VICTORY_PROMPTS` names one outright:
+`dualsense` (or `playstation`, `ps`: the DualSense's own buttons), `keys` or
+`gamepad` (Xbox). Anything else gives the Xbox pictures; empty is the settings' choice.
 
 ## The F1 menu: every setting explained
 
