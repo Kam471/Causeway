@@ -494,6 +494,16 @@ function Test-Rig($rig, [string]$victoryExe) {
 # ---------------------------------------------------------------------------------------------------------------
 # Settings for this PC
 # ---------------------------------------------------------------------------------------------------------------
+# -Aspect as width over height: -1 for the picture's own shape (auto), 0 for the whole screen (fill), $null for a
+# shape outside 1:1 to 4:1, which the layer refuses (it keeps the picture's shape then; lifecycle.rs parse_shape).
+function Get-AspectRatio([string]$aspect) {
+    if ($aspect -match '^(auto|picture)$') { return -1.0 }
+    if ($aspect -match '^(fill|stretch)$') { return 0.0 }
+    $r = if ($aspect -match '^(\d+(?:\.\d+)?)[:/](\d+(?:\.\d+)?)$') { [double]$Matches[1] / [double]$Matches[2] } else { [double]$aspect }
+    if ([double]::IsNaN($r) -or [double]::IsInfinity($r) -or $r -lt 1.0 -or $r -gt 4.0) { return $null }
+    return $r
+}
+
 function Get-RigSettings($rig) {
     $o = [ordered]@{ Console = 'series-x'; Res = '1440'; Dlss = 'quality'; FrameGen = 0; Fps = 1000 }
     $switchSet = [ordered]@{}   # (not $set: names are not case-sensitive, and -Set is the script's parameter)
@@ -580,7 +590,9 @@ function Get-RigSettings($rig) {
     # Full screen's shape (lifecycle.rs, VICTORY_ASPECT). auto: the picture's own, black bars at the sides of a wider
     # screen (before this branch the launcher stretched the 16:9 picture over the whole monitor).
     $wider = $rig.Gpu.Width -gt 0 -and $rig.Gpu.Height -gt 0 -and $rig.Gpu.Width * 9 -gt $rig.Gpu.Height * 16 * 1.05
-    if ($Aspect -ne 'auto') {
+    if ($null -eq (Get-AspectRatio $Aspect)) {
+        Write-Line 'WARN' "-Aspect $Aspect is not a shape from 1:1 to 4:1; full screen keeps the picture's shape"
+    } elseif ($Aspect -ne 'auto') {
         $switchSet.VICTORY_ASPECT = $Aspect
         $why.Add("VICTORY_ASPECT=$Aspect : full screen in that shape (F6 steps through the others while playing)")
     } elseif ($wider -and -not $Wide) {
@@ -915,10 +927,8 @@ if (-not $NoFullscreen) { Write-Host ("  - borderless full screen once frames ar
 
 # The shape for a victory.exe that does not answer the launcher's message (no bars then): width over height, 0 for the
 # whole monitor. auto: 16:9, the picture's (with -Wide, the monitor's own).
-$fallbackRatio = 16.0 / 9.0
-if ($Aspect -match '^(fill|stretch)$' -or ($Wide -and $Aspect -match '^(auto|picture)$')) { $fallbackRatio = 0.0 }
-elseif ($Aspect -match '^(\d+(?:\.\d+)?)[:/](\d+(?:\.\d+)?)$') { $fallbackRatio = [double]$Matches[1] / [double]$Matches[2] }
-elseif ($Aspect -match '^\d+(\.\d+)?$') { $fallbackRatio = [double]$Aspect }
+$fallbackRatio = Get-AspectRatio $Aspect
+if ($null -eq $fallbackRatio -or $fallbackRatio -lt 0) { $fallbackRatio = if ($Wide) { 0.0 } else { 16.0 / 9.0 } }
 
 $playArgs = Get-PlayArgs $game $settings $doPreload
 Write-Host ''

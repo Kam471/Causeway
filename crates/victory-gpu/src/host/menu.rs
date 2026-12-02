@@ -763,6 +763,18 @@ fn get(var: &str) -> String {
     std::env::var(var).unwrap_or_default()
 }
 
+/// PICTURE SHAPE's row for a value of `VICTORY_ASPECT`: the words the layer
+/// takes for the picture's own shape (lifecycle.rs, `parse_shape`) are the
+/// row's AS DRAWN, those for the whole screen its FILL, so an unchanged shape
+/// reads as unchanged.
+fn aspect_row(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "picture" | "auto" | "native" | "off" => String::new(),
+        "fill" | "stretch" | "screen" => "fill".to_owned(),
+        _ => value.trim().to_owned(),
+    }
+}
+
 /// Where the menu saves: the file `VICTORY_MENU_FILE` names (`victory play` sets it); else,
 /// however the game was started (a script, another launcher), the one `victory play` reads at
 /// every start, `victory-settings.txt` in `VICTORY_HOME` or `%LOCALAPPDATA%\victory`.
@@ -1514,6 +1526,8 @@ impl Menu {
                 let v = get(i.var);
                 if i.var == "VICTORY_VEHICLE_AUTO_CENTER" && v != "1" {
                     String::new()
+                } else if i.var == "VICTORY_ASPECT" {
+                    aspect_row(&v)
                 } else if i.var == PAGE && v.is_empty() {
                     // Never saved: every start opens on the first page, shown by its name.
                     "picture".to_owned()
@@ -1858,7 +1872,10 @@ impl Menu {
         // std::env::var at each use; Windows' environment block is locked by
         // the process heap's routines, and std holds its own lock.
         unsafe {
-            if value.is_empty() {
+            if value.is_empty() && var == "VICTORY_ASPECT" {
+                // AS DRAWN said outright: unset, VICTORY_FULLSCREEN=stretch would still stretch.
+                std::env::set_var(var, "picture");
+            } else if value.is_empty() {
                 std::env::remove_var(var);
             } else {
                 std::env::set_var(var, value);
@@ -2437,8 +2454,7 @@ impl Menu {
                     }
                     // F6 may have stepped the shape since (lifecycle.rs writes it here).
                     if let Some(i) = ITEMS.iter().position(|item| item.var == "VICTORY_ASPECT") {
-                        let now = get(ITEMS[i].var);
-                        self.values[i] = if now == "picture" { String::new() } else { now };
+                        self.values[i] = aspect_row(&get(ITEMS[i].var));
                     }
                     self.last_cursor = self.cursor();
                     self.changed = true;
@@ -2831,6 +2847,19 @@ mod tests {
 
     /// Every setting says what it does under the list, in lines that fit the box and that
     /// can be drawn.
+    #[test]
+    fn picture_shape_rows_name_the_shape_not_the_word() {
+        use super::aspect_row;
+        for v in ["", "picture", " Auto ", "native", "off"] {
+            assert_eq!(aspect_row(v), "", "{v}");
+        }
+        for v in ["fill", "STRETCH", "screen"] {
+            assert_eq!(aspect_row(v), "fill", "{v}");
+        }
+        assert_eq!(aspect_row(" 21:9 "), "21:9");
+        assert_eq!(aspect_row("2.8"), "2.8");
+    }
+
     #[test]
     fn every_line_says_what_it_does() {
         use super::{ABOUT_CLOSE, ABOUT_RESET, ABOUT_SAVE_NEXT, ABOUT_SAVE_RESTART, COLUMNS, ITEMS, about_item};

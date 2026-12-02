@@ -1239,9 +1239,11 @@ extern "system" fn window_proc(
         _ => {}
     }
     // The F1 menu's PICTURE SHAPE changed: a borderless window takes it at once.
+    // Only that window takes the change (every window of the title has this
+    // procedure; another one's message must not use it up).
     static SHAPE_SEEN: AtomicU32 = AtomicU32::new(0);
     let shape_changed = victory_gpu::PICTURE_SHAPE_CHANGED.load(Ordering::Relaxed);
-    if SHAPE_SEEN.swap(shape_changed, Ordering::Relaxed) != shape_changed && is_borderless(hwnd) {
+    if is_borderless(hwnd) && SHAPE_SEEN.swap(shape_changed, Ordering::Relaxed) != shape_changed {
         // SAFETY: `is_borderless` holds only for the top-level window made borderless on this thread.
         unsafe { fit_borderless(hwnd) };
     }
