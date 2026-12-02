@@ -150,6 +150,9 @@ Added 2026-12-02 (evening). Frame rate effect on this PC: not measured yet.
 | The launcher sets `VICTORY_D3D12_BACKGROUND=0` on NVIDIA: the driver's background shader work off | VIctory-Neo 9230ed4; mandy issue #2781 | **Refused on this PC** (17:27 run, `ok=false`): Microsoft's reference gives the mode as available in Windows developer mode only, which is off here, so it has had no effect; the refusal is a warning in the log now. Neo: 0.25 fps slower standing (33.47 against 33.72), longest load frame under 0.3 s. mandy #2781, RTX 4070 Ti SUPER: device lost after 33 min on average against 15, few runs | `-Set VICTORY_D3D12_BACKGROUND=1` |
 | `VICTORY_PRELOAD_COMPUTE=1`: `preload` also makes every known compute pipeline, so none is compiled in game for the first time | SandBar PR SandBar-developer/VIctory-SandBar#28 (open) | its author: one 12.6 s stop of the game in 5 runs before it, none in 2 after. This PC, the 17:27 run below: 4.0 and 3.8 s waits for compute pipelines back to back | off by default; unset it for `preload` |
 | The launcher sets `VICTORY_BURY_LAG=64`: the wait of a PC with more RAM (32 GB: 16) | the layer's own default elsewhere | a precaution, no measurement | `-Set VICTORY_BURY_LAG=16` |
+| `VICTORY_POOL_WORDS=1`: the changed dwords of the pool mirror's coherent set (`VICTORY_POOL_COHERENT_DIFF`) go to the card as one scatter dispatch per window, not a copy command and 256 bytes of upload memory for each run | this fork (`arena/mirror.rs`, `host/arena_uploads.rs`, with `host/send.rs`'s scatter pass) | this PC, 5120x1440, 2026-12-02, standing at the save: 7,000 to 15,000 runs of about 15 bytes a frame; sending to the mirrors 4.9 to 7.9 ms of the submit thread without, 2.5 with; picture the same in the screenshots. Fps hardly moves where the card is the limit | off by default, Play-Wide sets it; unset it |
+| `VICTORY_PRELOAD_FAMILIES=1`: `preload` also makes the other known states of every shader family drawn here (for the driver's cache, not the pipeline library) | this fork (`apps/victory/src/warm.rs`, `pipeline/known.rs`) | every wait over 0.5 s in the 20:39 run was such a one; 16,588 pipelines of 233,016 known. Not measured in play yet | off by default; unset it for `preload` |
+| Four small fixes from Darner: a queue's line is taken off the waiting list while locked (7679e3e, `VICTORY_RELEASE_LOCKED=0` off; only without async submit), replaced texture copies wait until no slot shows them (3b2560f, `VICTORY_REPLACED_SHOWN=0` off), a copy that names no object is left out (8d4ca16, `VICTORY_COPY_GUARD=0` off), an indirect window does not read past the arguments (ff80a7a, `VICTORY_INDIRECT_FIT=0` off) | Darner (CodeFloe PRs #151, #190 and main) | theirs: a crash after 93 minutes for the third; the others no numbers. Here: tests only | the four switches |
 
 Runs on this PC, 2026-12-02:
 
@@ -233,7 +236,7 @@ landing needs ranges in one section; smaller here because of `VICTORY_SOFT_VIEWS
 ### 32:9 at 5120x1440 (`Play-Wide.cmd`, 2026-12-02)
 
 SandBar PR #20 (applied as it is; only with `VICTORY_NATIVE_SIZE` or `VICTORY_NATIVE_WIDE`) draws the world at 5120x1440:
-no bars, no seam in the one place looked at. `Play-Wide.cmd` (`scripts\play-wide.ps1`) starts `wideictory.exe` with it, DLSS
+no bars, no seam in the one place looked at. `Play-Wide.cmd` (`scripts\play-wide.ps1`) starts `victory.exe` with it, DLSS
 Performance and frame generation off, and puts the saved DLSS and frame generation settings and the remembered
 victory.exe back afterwards (`-FrameGen 2`, `-Dlss`, `-Size`, `-Extra VICTORY_NAME=value`). Measured on this PC, Series X:
 
@@ -256,6 +259,19 @@ PC's own sizes, and half the texture budget under it, not a flat 64 MB a frame. 
 the first minute of the 18:24 run and never left it. Unset: as before. Their number: none alone (with three more settings
 19.9 to 25.1 fps on a 12 GB RTX card). Here: no number of its own. Left out: foxhound 6b06f67 (stale slots made null; its
 record keys are not ours), Darner's page buffers mode 3 (about 2.8 GB less commit there; about 3,200 lines).
+
+Night of 2026-12-02, 5120x1440, frame generation off, DLSS Performance, Series X, standing at the save (8,100 draws), 3 to 4
+minutes a run, runs one after the other:
+
+- More room for geometry on the card (`VICTORY_TEXTURE_ROOM_PERCENT=92`, `VICTORY_CARD_WINDOWS_PERCENT=97`,
+  `VICTORY_CARD_WINDOWS_MB=5120`): the card's time with heavy reads over the bus in the vertex and mesh stage 15.4 to 2.0 % (nsys),
+  24.3 to 26.3 fps in one pair of runs (9,059 against 8,648 draws). Not driven for long yet.
+- The card's time is flat: 1,135 pipelines, the largest 1.2 ms a frame, about 2,800 transitions and 900 UAV waits.
+- No gain, measured with controls between (31.3 to 31.7 fps): `VICTORY_NARROW_BARRIERS` (27.9 and 29.2 against 30.1),
+  `VICTORY_WIDE_SPIN=150`, `VICTORY_WIDE_THREADS=12`, `VICTORY_ASK_FIRST=1`, `VICTORY_SEND_BESIDE=1`, `VICTORY_SEND_BAR=1`,
+  `VICTORY_SCRATCH_WB=0`. A run an hour earlier is no control: the same settings gave 30.1 fps then.
+- `VICTORY_SUBMIT_SPLIT=1` + `VICTORY_OFF_LINE=1` with `VICTORY_COMING_AT_SUBMIT=0`: the submit thread 29.6 to 25.1 ms, the fps the
+  same where the card is the limit. SandBar saw picture glitches with the third on; that is why it is off.
 
 ## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
 
