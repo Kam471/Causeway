@@ -117,6 +117,24 @@ fn compute_too() -> bool {
     std::env::var_os("VICTORY_PRELOAD_COMPUTE").is_some_and(|v| v == "1")
 }
 
+/// `VICTORY_PRELOAD_FAMILIES=1` (off by default): `preload` and `warm` also make every known
+/// pipeline with the programs of one earlier runs met, in its other states (for the driver's
+/// cache, not for the host pipeline library). All the waits of over half a second in a session
+/// of 2026-12-02 (RTX 5070 Ti) were for such ones: 16,588 of the 233,016 known.
+fn families_too() -> bool {
+    std::env::var_os("VICTORY_PRELOAD_FAMILIES").is_some_and(|v| v == "1")
+}
+
+/// The known pipelines made beside those earlier runs met (`early`): [`compute_too`]'s and
+/// [`families_too`]'s.
+fn beside(dir: &Path, early: &HashSet<&str>) -> HashSet<usize> {
+    let mut all = if compute_too() { known::computes(dir) } else { HashSet::new() };
+    if families_too() {
+        all.extend(known::siblings(dir, early));
+    }
+    all
+}
+
 fn used_list_min() -> usize {
     std::env::var("VICTORY_PRELOAD_USED_MIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(USED_LIST_MIN)
 }
@@ -188,12 +206,12 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let bad = bad_keys(&listed_bad, &fingerprint);
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
-    let computes = if compute_too() { known::computes(&dir) } else { HashSet::new() };
+    let beside = if used { beside(&dir, &early) } else { HashSet::new() };
     // Those earlier runs drew with first, the others in no order (by key).
     let mut candidates: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
-            !bad.contains(key) && (!used || early.contains(key) || computes.contains(&n))
+            !bad.contains(key) && (!used || early.contains(key) || beside.contains(&n))
         })
         .collect();
     candidates.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
@@ -469,6 +487,8 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     let bad = bad_keys(&bad, &fingerprint().0);
     let early: HashSet<&str> = early.lines().collect();
     let slow: HashSet<&str> = slow.lines().filter_map(|l| l.split(' ').next()).filter(|k| !k.is_empty()).collect();
+    // (Not the families' others, [`families_too`]: the driver's cache has them from `run`, and a
+    // library three times as big is written again by every save of a run.)
     let computes = if compute_too() { known::computes(&dir) } else { HashSet::new() };
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {

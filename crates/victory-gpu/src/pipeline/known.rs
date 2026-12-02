@@ -436,6 +436,37 @@ fn is_compute(entry: &[u8]) -> bool {
     entry.get(16..18) == Some(&[1, COMPUTE][..])
 }
 
+/// The numbers of the pipelines known in `dir` with the same programs as one of `drawn`
+/// (keys as [`keys`] has them): the other states of what was drawn here.
+pub fn siblings(dir: &Path, drawn: &HashSet<&str>) -> HashSet<usize> {
+    let mut entries: Vec<([u8; 16], [u8; 16])> = Vec::new();
+    if walk_pipelines(dir, |_, e| entries.push((e.first_chunk().copied().unwrap_or_default(), family(e)))).is_err() {
+        return HashSet::new();
+    }
+    same_family(&entries, drawn)
+}
+
+/// The places in `entries` (each one's key and family) whose family has a drawn one.
+fn same_family(entries: &[([u8; 16], [u8; 16])], drawn: &HashSet<&str>) -> HashSet<usize> {
+    let families: HashSet<[u8; 16]> = entries
+        .iter()
+        .filter(|(key, _)| drawn.contains(key.iter().map(|b| format!("{b:02x}")).collect::<String>().as_str()))
+        .map(|&(_, family)| family)
+        .filter(|family| *family != [0; 16])
+        .collect();
+    (0..entries.len()).filter(|&n| families.contains(&entries[n].1)).collect()
+}
+
+/// What the programs of a pipeline entry are: a hash of each one's stage and hash, without
+/// the key before them or the state after; zeros for an entry cut short.
+fn family(entry: &[u8]) -> [u8; 16] {
+    let Some(&count) = entry.get(16) else { return [0; 16] };
+    let Some(programs) = entry.get(16..17 + usize::from(count) * 33) else { return [0; 16] };
+    let mut family = [0; 16];
+    family.copy_from_slice(&blake3::hash(programs).as_bytes()[..16]);
+    family
+}
+
 /// How many pipelines are known in `dir`.
 pub fn count(dir: &Path) -> usize {
     let mut n = 0;
@@ -798,6 +829,35 @@ mod tests {
         assert!(!is_compute(&entry(&[2, 7])));
         assert!(!is_compute(&entry(&[1, 0])));
         assert!(!is_compute(&[0u8; 17]));
+    }
+
+    /// Pipelines with the same programs are one family whatever their key or state; only
+    /// families with a drawn member count, and entries cut short are in none.
+    #[test]
+    fn siblings_share_their_programs() {
+        let entry = |key: u8, programs: &[u8], state: u8| {
+            let mut e = vec![key; 16];
+            e.push(programs.len() as u8);
+            for &p in programs {
+                e.push(p);
+                e.extend([p; 32]);
+            }
+            e.extend([1, state]);
+            e
+        };
+        let all = [
+            entry(1, &[6, 7], 1),                // drawn
+            entry(2, &[6, 7], 2),                // its sibling
+            entry(3, &[6, 8], 1),                // another family
+            entry(4, &[6], 1),                   // a part of it is not it
+            entry(5, &[6, 7], 1)[..40].to_vec(), // cut short
+        ];
+        let entries: Vec<_> = all.iter().map(|e| (*e.first_chunk().unwrap(), family(e))).collect();
+        let (one, short) = ("01".repeat(16), "05".repeat(16));
+        assert_eq!(same_family(&entries, &HashSet::from([one.as_str()])), HashSet::from([0, 1]));
+        // A drawn key not in the book, or an entry without a family, brings none.
+        assert!(same_family(&entries, &HashSet::from(["ff", short.as_str()])).is_empty());
+        assert!(same_family(&entries, &HashSet::new()).is_empty());
     }
 
     #[test]
