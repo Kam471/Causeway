@@ -9,7 +9,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -228,28 +228,262 @@ fn ensure_dpi_aware() {
     });
 }
 
-/// Computes the centred `(x, y, w, h)` box for `content_w` x `content_h`
-/// inside `screen_w` x `screen_h`, preserving proportions unless `stretch`.
-fn fullscreen_box(
-    screen_w: i32,
-    screen_h: i32,
-    content_w: i32,
-    content_h: i32,
-    stretch: bool,
-) -> (i32, i32, i32, i32) {
-    if stretch || content_w <= 0 || content_h <= 0 || screen_w <= 0 || screen_h <= 0 {
-        return (0, 0, screen_w, screen_h);
+/// The shape the picture is shown in, borderless full screen (`VICTORY_ASPECT`,
+/// the F1 menu's PICTURE SHAPE, F6 while playing). The swap chain keeps the
+/// title's size whatever the window's; the system scales it to the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// The picture's own shape (the swap chain's, 16:9 at 2560x1440): black
+    /// bars where the screen's shape differs, nothing stretched.
+    Picture,
+    /// The whole screen: the picture stretched over it.
+    Fill,
+    /// Width over height (1 to 4), as large as the screen holds, centred,
+    /// the picture stretched to it (21:9 on a 32:9 screen: half the bars).
+    Ratio(f64),
+}
+
+/// `VICTORY_ASPECT`'s value: empty, `auto`, `picture`, `native` or `off`: the
+/// picture's shape; `fill`, `stretch` or `screen`: the whole screen; `W:H`
+/// (or `W/H`, `WxH`) or a number from 1 to 4: that shape. Anything else:
+/// `None`. Pure, for testing.
+fn parse_shape(value: &str) -> Option<Shape> {
+    let v = value.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "" | "auto" | "picture" | "native" | "off" => return Some(Shape::Picture),
+        "fill" | "stretch" | "screen" => return Some(Shape::Fill),
+        _ => {}
     }
-    let scale = f64::min(
-        f64::from(screen_w) / f64::from(content_w),
-        f64::from(screen_h) / f64::from(content_h),
-    );
-    let w = ((f64::from(content_w) * scale).round() as i32).clamp(1, screen_w);
-    let h = ((f64::from(content_h) * scale).round() as i32).clamp(1, screen_h);
+    let ratio = match v.split_once([':', '/', 'x']) {
+        Some((w, h)) => {
+            let (w, h) = (w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?);
+            if h <= 0.0 {
+                return None;
+            }
+            w / h
+        }
+        None => v.parse::<f64>().ok()?,
+    };
+    (ratio.is_finite() && (1.0..=4.0).contains(&ratio)).then_some(Shape::Ratio(ratio))
+}
+
+/// The shape asked for now: `VICTORY_ASPECT`, else the whole screen with
+/// `VICTORY_FULLSCREEN=stretch`, else the picture's.
+fn shape() -> Shape {
+    match std::env::var("VICTORY_ASPECT") {
+        Ok(v) if !v.trim().is_empty() => parse_shape(&v).unwrap_or_else(|| {
+            tracing::warn!(value = %v, "VICTORY_ASPECT not understood (W:H, a number from 1 to 4, fill or picture): the picture's shape");
+            Shape::Picture
+        }),
+        _ if std::env::var_os("VICTORY_FULLSCREEN").is_some_and(|v| v == "stretch") => Shape::Fill,
+        _ => Shape::Picture,
+    }
+}
+
+/// How `shape` is written in `VICTORY_ASPECT` (F6 writes it back there, so
+/// the F1 menu shows it).
+fn shape_value(shape: Shape) -> String {
+    match shape {
+        Shape::Picture => "picture".to_owned(),
+        Shape::Fill => "fill".to_owned(),
+        Shape::Ratio(r) => [(21.0, 9.0), (32.0, 9.0), (16.0, 10.0), (16.0, 9.0), (4.0, 3.0)]
+            .into_iter()
+            .find(|&(w, h)| !ratios_differ(r, w / h))
+            .map_or_else(|| format!("{r:.3}"), |(w, h)| format!("{w}:{h}")),
+    }
+}
+
+/// Two shapes more than 1 % apart.
+fn ratios_differ(a: f64, b: f64) -> bool {
+    (a - b).abs() > b * 0.01
+}
+
+/// The centred `(x, y, w, h)` box `shape` takes in a screen of `screen_w` x
+/// `screen_h`, for a picture of `picture_w` x `picture_h` (its shape is
+/// [`Shape::Picture`]'s; unknown: the whole screen). Pure, for testing.
+fn shape_box(screen_w: i32, screen_h: i32, picture_w: i32, picture_h: i32, shape: Shape) -> (i32, i32, i32, i32) {
+    let ratio = match shape {
+        Shape::Fill => None,
+        Shape::Picture => (picture_w > 0 && picture_h > 0).then(|| f64::from(picture_w) / f64::from(picture_h)),
+        Shape::Ratio(r) => Some(r),
+    };
+    let Some(ratio) = ratio.filter(|_| screen_w > 0 && screen_h > 0) else {
+        return (0, 0, screen_w, screen_h);
+    };
+    let (w, h) = if f64::from(screen_w) > f64::from(screen_h) * ratio {
+        (((f64::from(screen_h) * ratio).round() as i32).clamp(1, screen_w), screen_h)
+    } else {
+        (screen_w, ((f64::from(screen_w) / ratio).round() as i32).clamp(1, screen_h))
+    };
     ((screen_w - w) / 2, (screen_h - h) / 2, w, h)
 }
 
-fn spawn_backdrop(hwnd: HWND, screen_w: i32, screen_h: i32) {
+/// The box of `content_w` x `content_h` kept in its shape (or the whole
+/// screen with `stretch`), as before the shapes: the tests' name for it.
+#[cfg(test)]
+fn fullscreen_box(screen_w: i32, screen_h: i32, content_w: i32, content_h: i32, stretch: bool) -> (i32, i32, i32, i32) {
+    shape_box(screen_w, screen_h, content_w, content_h, if stretch { Shape::Fill } else { Shape::Picture })
+}
+
+/// The shapes F6 steps through on a screen of shape `screen`, for a picture
+/// of shape `picture`: the picture's, then 21:9, 32:9 and the one asked for
+/// (`asked`) where more than 5 % narrower than the screen (21:9 on a
+/// 3440x1440 screen would leave 40 px bars) and not the picture's, then the
+/// whole screen (unless the picture already has its shape). Pure, for testing.
+fn shape_steps(screen: f64, picture: f64, asked: Shape) -> Vec<Shape> {
+    let mut ratios = vec![21.0 / 9.0, 32.0 / 9.0];
+    if let Shape::Ratio(r) = asked
+        && ratios.iter().all(|&x| ratios_differ(r, x))
+    {
+        ratios.push(r);
+        ratios.sort_by(f64::total_cmp);
+    }
+    let mut steps = vec![Shape::Picture];
+    steps.extend(
+        ratios
+            .into_iter()
+            .filter(|&r| r < screen * 0.95 && ratios_differ(r, picture))
+            .map(Shape::Ratio),
+    );
+    if ratios_differ(picture, screen) {
+        steps.push(Shape::Fill);
+    }
+    steps
+}
+
+/// The step after `now` among `steps` (the first when `now` is none of them).
+fn next_shape(steps: &[Shape], now: Shape) -> Shape {
+    let same = |s: &Shape| match (*s, now) {
+        (Shape::Ratio(a), Shape::Ratio(b)) => !ratios_differ(a, b),
+        (a, b) => a == b,
+    };
+    steps.iter().position(same).map_or(steps[0], |i| steps[(i + 1) % steps.len()])
+}
+
+/// The size the title asked its window to be, width in the high half (the
+/// picture's size until the swap chain is made).
+static ASKED_SIZE: AtomicU64 = AtomicU64::new(0);
+
+fn pack_size(w: i32, h: i32) -> u64 {
+    (u64::from(w.max(0) as u32) << 32) | u64::from(h.max(0) as u32)
+}
+
+fn unpack_size(packed: u64) -> (i32, i32) {
+    ((packed >> 32) as u32 as i32, packed as u32 as i32)
+}
+
+/// The picture's size: the swap chain's (`victory_gpu::PICTURE_SIZE`), else
+/// the size the title asked its window to be.
+fn picture_size() -> (i32, i32) {
+    let (w, h) = unpack_size(victory_gpu::PICTURE_SIZE.load(Ordering::Relaxed));
+    if w > 0 && h > 0 { (w, h) } else { unpack_size(ASKED_SIZE.load(Ordering::Relaxed)) }
+}
+
+/// The screen the window is shown on: `VICTORY_FULLSCREEN_RES` at the main
+/// monitor's corner, else the monitor the window is mostly on.
+///
+/// # Safety
+/// `hwnd` is a window of this process.
+unsafe fn screen_of(hwnd: HWND) -> RECT {
+    use windows_sys::Win32::Graphics::Gdi as gdi;
+    if let Some((w, h)) = std::env::var("VICTORY_FULLSCREEN_RES").ok().as_deref().and_then(parse_window_limit) {
+        return RECT { left: 0, top: 0, right: w, bottom: h };
+    }
+    // SAFETY: plain queries with a local out-structure.
+    unsafe {
+        let mut info: gdi::MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<gdi::MONITORINFO>() as u32;
+        let monitor = gdi::MonitorFromWindow(hwnd, gdi::MONITOR_DEFAULTTONEAREST);
+        if !monitor.is_null() && gdi::GetMonitorInfoW(monitor, &mut info) != 0 {
+            return info.rcMonitor;
+        }
+        RECT { left: 0, top: 0, right: wm::GetSystemMetrics(wm::SM_CXSCREEN), bottom: wm::GetSystemMetrics(wm::SM_CYSCREEN) }
+    }
+}
+
+/// Whether `hwnd` is borderless full screen now (by `VICTORY_FULLSCREEN`,
+/// Alt+Enter or the launcher's message).
+fn is_borderless(hwnd: HWND) -> bool {
+    WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|w| w.window == hwnd as usize)
+}
+
+/// Makes `hwnd` borderless in the shape asked for ([`shape`]), centred on its
+/// screen, with a black backdrop behind it where the screen would show; a
+/// window already borderless is fitted to the shape again.
+///
+/// # Safety
+/// `hwnd` is a top-level window of this thread.
+unsafe fn fit_borderless(hwnd: HWND) {
+    // SAFETY: the caller's window; the backdrop is ours.
+    unsafe {
+        let screen = screen_of(hwnd);
+        let (sw, sh) = (screen.right - screen.left, screen.bottom - screen.top);
+        let shape = shape();
+        let (pw, ph) = picture_size();
+        let (x, y, w, h) = shape_box(sw, sh, pw, ph, shape);
+        let area = RECT { left: screen.left + x, top: screen.top + y, right: screen.left + x + w, bottom: screen.top + y + h };
+        if is_borderless(hwnd) {
+            wm::SetWindowPos(hwnd, std::ptr::null_mut(), area.left, area.top, w, h, wm::SWP_NOZORDER | wm::SWP_NOACTIVATE);
+        } else {
+            enter_borderless(hwnd, area);
+        }
+        let backdrop = wm::GetPropW(hwnd, BACKDROP_PROP);
+        let bars = std::env::var_os("VICTORY_FULLSCREEN_BARS").is_none_or(|v| v != "0");
+        if !backdrop.is_null() {
+            wm::SetWindowPos(backdrop, hwnd, screen.left, screen.top, sw, sh, wm::SWP_NOACTIVATE | wm::SWP_SHOWWINDOW);
+        } else if bars && pw >= 320 && ph >= 200 && (w < sw || h < sh) {
+            spawn_backdrop(hwnd, &screen);
+        }
+        tracing::info!(
+            screen = ?(sw, sh),
+            picture = ?(pw, ph),
+            shape = %shape_value(shape),
+            placed = ?(x, y, w, h),
+            "borderless fullscreen applied"
+        );
+    }
+}
+
+/// F6: the next shape ([`shape_steps`]), written to `VICTORY_ASPECT` and,
+/// when the window is borderless, shown at once.
+///
+/// # Safety
+/// `hwnd` is a top-level window of this thread.
+unsafe fn next_shape_now(hwnd: HWND) {
+    // SAFETY: the caller's window.
+    unsafe {
+        let screen = screen_of(hwnd);
+        let (sw, sh) = (screen.right - screen.left, screen.bottom - screen.top);
+        let (pw, ph) = picture_size();
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        let screen_ratio = f64::from(sw) / f64::from(sh);
+        let picture_ratio = if pw > 0 && ph > 0 { f64::from(pw) / f64::from(ph) } else { 16.0 / 9.0 };
+        let now = shape();
+        let next = next_shape(&shape_steps(screen_ratio, picture_ratio, now), now);
+        let value = shape_value(next);
+        // SAFETY: read with std::env::var at each use (the F1 menu changes
+        // live settings the same way).
+        std::env::set_var("VICTORY_ASPECT", &value);
+        if is_borderless(hwnd) {
+            fit_borderless(hwnd);
+        } else {
+            tracing::info!(shape = %value, "picture shape (F6): shown in borderless full screen (Alt+Enter)");
+        }
+    }
+}
+
+/// The message the launcher posts to make the window borderless in the
+/// shape asked for (`scripts\play-rig.ps1`, once frames are shown).
+fn borderless_message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    // SAFETY: a plain registration of a constant name.
+    *MESSAGE.get_or_init(|| unsafe { wm::RegisterWindowMessageW(w!("victory.borderless")) })
+}
+
+fn spawn_backdrop(hwnd: HWND, screen: &RECT) {
+    let (screen_w, screen_h) = (screen.right - screen.left, screen.bottom - screen.top);
     use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     static CLASS: std::sync::Once = std::sync::Once::new();
@@ -279,8 +513,8 @@ fn spawn_backdrop(hwnd: HWND, screen_w: i32, screen_h: i32) {
             CLASS_NAME,
             w!(""),
             wm::WS_POPUP | wm::WS_DISABLED,
-            0,
-            0,
+            screen.left,
+            screen.top,
             screen_w,
             screen_h,
             std::ptr::null_mut(),
@@ -293,8 +527,8 @@ fn spawn_backdrop(hwnd: HWND, screen_w: i32, screen_h: i32) {
             wm::SetWindowPos(
                 backdrop,
                 hwnd,
-                0,
-                0,
+                screen.left,
+                screen.top,
                 screen_w,
                 screen_h,
                 wm::SWP_NOACTIVATE | wm::SWP_SHOWWINDOW,
@@ -304,42 +538,24 @@ fn spawn_backdrop(hwnd: HWND, screen_w: i32, screen_h: i32) {
 }
 
 fn fullscreen(hwnd: HWND, orig_w: i32, orig_h: i32) {
+    // SAFETY: this thread owns the newly created top-level window.
+    let (cw, ch) = if orig_w > 0 && orig_h > 0 {
+        (orig_w, orig_h)
+    } else {
+        let mut client = RECT::default();
+        if unsafe { wm::GetClientRect(hwnd, &mut client) } != 0 {
+            (client.right - client.left, client.bottom - client.top)
+        } else {
+            (0, 0)
+        }
+    };
+    ASKED_SIZE.store(pack_size(cw, ch), Ordering::Relaxed);
     if !enabled("VICTORY_FULLSCREEN") {
         return;
     }
     ensure_dpi_aware();
-    let stretch = std::env::var_os("VICTORY_FULLSCREEN").is_some_and(|v| v == "stretch");
-    // SAFETY: this thread owns the newly created top-level window.
-    unsafe {
-        let (cw, ch) = if orig_w > 0 && orig_h > 0 {
-            (orig_w, orig_h)
-        } else {
-            let mut client = RECT::default();
-            if wm::GetClientRect(hwnd, &mut client) != 0 {
-                (client.right - client.left, client.bottom - client.top)
-            } else {
-                (0, 0)
-            }
-        };
-        let (sw, sh) = std::env::var("VICTORY_FULLSCREEN_RES")
-            .ok()
-            .as_deref()
-            .and_then(parse_window_limit)
-            .unwrap_or_else(|| (wm::GetSystemMetrics(wm::SM_CXSCREEN), wm::GetSystemMetrics(wm::SM_CYSCREEN)));
-        let (x, y, width, height) = fullscreen_box(sw, sh, cw, ch, stretch);
-        enter_borderless(hwnd, RECT { left: x, top: y, right: x + width, bottom: y + height });
-        let bars = std::env::var_os("VICTORY_FULLSCREEN_BARS").is_none_or(|v| v != "0");
-        if bars && cw >= 320 && ch >= 200 && (width < sw || height < sh) {
-            spawn_backdrop(hwnd, sw, sh);
-        }
-        tracing::info!(
-            screen = ?(sw, sh),
-            content = ?(cw, ch),
-            placed = ?(x, y, width, height),
-            stretch,
-            "borderless fullscreen applied"
-        );
-    }
+    // SAFETY: as above.
+    unsafe { fit_borderless(hwnd) };
 }
 
 /// The style bits of a borderless full-screen window: no frame or title
@@ -381,13 +597,14 @@ unsafe fn enter_borderless(hwnd: HWND, area: RECT) {
     }
 }
 
-/// Alt+Enter: borderless over the window's monitor, or back to the style and
-/// rectangle it had. The swap chain keeps its size (the title's render
-/// size); the system scales it to the window. Exclusive full screen is not used.
+/// Alt+Enter: borderless on the window's monitor in the shape asked for
+/// ([`fit_borderless`]; it filled the monitor before, stretching a 16:9
+/// picture over a 32:9 screen), or back to the style and rectangle it had.
+/// The swap chain keeps its size (the title's render size); the system
+/// scales it to the window. Exclusive full screen is not used.
 /// Going back also removes the black backdrop `VICTORY_FULLSCREEN` may have
 /// put behind an aspect-fitted window.
 fn toggle_fullscreen(hwnd: HWND) {
-    use windows_sys::Win32::Graphics::Gdi as gdi;
     // SAFETY: runs on the window's thread; local structures.
     unsafe {
         let saved = {
@@ -406,13 +623,8 @@ fn toggle_fullscreen(hwnd: HWND) {
                 wm::SWP_FRAMECHANGED | wm::SWP_NOZORDER | wm::SWP_NOACTIVATE);
             return;
         }
-        let mut info: gdi::MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<gdi::MONITORINFO>() as u32;
-        let monitor = gdi::MonitorFromWindow(hwnd, gdi::MONITOR_DEFAULTTONEAREST);
-        if monitor.is_null() || gdi::GetMonitorInfoW(monitor, &mut info) == 0 {
-            return;
-        }
-        enter_borderless(hwnd, info.rcMonitor);
+        ensure_dpi_aware();
+        fit_borderless(hwnd);
     }
 }
 
@@ -966,6 +1178,12 @@ extern "system" fn window_proc(
                 crate::mousehook::toggle_vehicle_auto_center();
                 return 0;
             }
+            0x75 if unsafe { wm::GetParent(hwnd) }.is_null() => {
+                // VK_F6: the next picture shape (`next_shape_now`).
+                // SAFETY: a top-level window of this thread.
+                unsafe { next_shape_now(hwnd) };
+                return 0;
+            }
             0x78 => {
                 // VK_F9 toggles manual capture override
                 super::gameinput::toggle_user_mouse_capture(hwnd);
@@ -1019,6 +1237,21 @@ extern "system" fn window_proc(
             super::gameinput::refresh_cursor_clip(hwnd);
         }
         _ => {}
+    }
+    // The F1 menu's PICTURE SHAPE changed: a borderless window takes it at once.
+    static SHAPE_SEEN: AtomicU32 = AtomicU32::new(0);
+    let shape_changed = victory_gpu::PICTURE_SHAPE_CHANGED.load(Ordering::Relaxed);
+    if SHAPE_SEEN.swap(shape_changed, Ordering::Relaxed) != shape_changed && is_borderless(hwnd) {
+        // SAFETY: `is_borderless` holds only for the top-level window made borderless on this thread.
+        unsafe { fit_borderless(hwnd) };
+    }
+    // The launcher's message: borderless in the shape asked for (not a toggle).
+    // SAFETY: a plain query on the window of this call.
+    if message != 0 && message == borderless_message() && unsafe { wm::GetParent(hwnd) }.is_null() {
+        ensure_dpi_aware();
+        // SAFETY: a top-level window of this thread.
+        unsafe { fit_borderless(hwnd) };
+        return 0;
     }
     // Alt+Enter toggles borderless full screen; the title does not see it,
     // and the system's own switch to exclusive full screen is off
@@ -1676,6 +1909,81 @@ mod tests {
         assert_eq!(fullscreen_box(2560, 1600, 2560, 1440, false), (0, 80, 2560, 1440));
         // Explicit stretch fills the screen.
         assert_eq!(fullscreen_box(5120, 2160, 3840, 2160, true), (0, 0, 5120, 2160));
+    }
+
+    #[test]
+    fn picture_shapes_are_read_from_the_setting() {
+        assert_eq!(parse_shape(""), Some(Shape::Picture));
+        assert_eq!(parse_shape("auto"), Some(Shape::Picture));
+        assert_eq!(parse_shape(" Picture "), Some(Shape::Picture));
+        assert_eq!(parse_shape("fill"), Some(Shape::Fill));
+        assert_eq!(parse_shape("STRETCH"), Some(Shape::Fill));
+        assert_eq!(parse_shape("21:9"), Some(Shape::Ratio(21.0 / 9.0)));
+        assert_eq!(parse_shape("32/9"), Some(Shape::Ratio(32.0 / 9.0)));
+        assert_eq!(parse_shape("3440x1440"), Some(Shape::Ratio(3440.0 / 1440.0)));
+        assert_eq!(parse_shape("2.4"), Some(Shape::Ratio(2.4)));
+        for bad in ["wide", "0:9", "9:0", "1:2", "5:1", "nan", "inf", "-2", "21:", ":9"] {
+            assert_eq!(parse_shape(bad), None, "{bad}");
+        }
+        for (shape, value) in [
+            (Shape::Picture, "picture"),
+            (Shape::Fill, "fill"),
+            (Shape::Ratio(21.0 / 9.0), "21:9"),
+            (Shape::Ratio(32.0 / 9.0), "32:9"),
+            (Shape::Ratio(16.0 / 10.0), "16:10"),
+            (Shape::Ratio(2.8), "2.800"),
+        ] {
+            assert_eq!(shape_value(shape), value);
+            assert!(matches!((parse_shape(value), shape), (Some(Shape::Ratio(a)), Shape::Ratio(b)) if !ratios_differ(a, b))
+                || parse_shape(value) == Some(shape), "{value}");
+        }
+    }
+
+    #[test]
+    fn shapes_on_a_32_by_9_screen() {
+        // 2560x1440 (16:9) on 5120x1440: as drawn, 1280 px bars each side.
+        assert_eq!(shape_box(5120, 1440, 2560, 1440, Shape::Picture), (1280, 0, 2560, 1440));
+        // 21:9: 3360 wide, 880 px bars, the picture stretched 1.31 times.
+        assert_eq!(shape_box(5120, 1440, 2560, 1440, Shape::Ratio(21.0 / 9.0)), (880, 0, 3360, 1440));
+        // 32:9 and fill: the whole screen.
+        assert_eq!(shape_box(5120, 1440, 2560, 1440, Shape::Ratio(32.0 / 9.0)), (0, 0, 5120, 1440));
+        assert_eq!(shape_box(5120, 1440, 2560, 1440, Shape::Fill), (0, 0, 5120, 1440));
+        // The same at 3840x1080 (32:9, 1080 lines).
+        assert_eq!(shape_box(3840, 1080, 2560, 1440, Shape::Picture), (960, 0, 1920, 1080));
+        // A shape wider than the screen: bars above and below.
+        assert_eq!(shape_box(2560, 1440, 2560, 1440, Shape::Ratio(21.0 / 9.0)), (0, 171, 2560, 1097));
+        // A picture of unknown size: the whole screen.
+        assert_eq!(shape_box(5120, 1440, 0, 0, Shape::Picture), (0, 0, 5120, 1440));
+        // A wide picture (VICTORY_NATIVE_WIDE, 5120x1440) fills the 32:9 screen as drawn.
+        assert_eq!(shape_box(5120, 1440, 5120, 1440, Shape::Picture), (0, 0, 5120, 1440));
+    }
+
+    #[test]
+    fn f6_steps_through_the_shapes_a_screen_has_room_for() {
+        let r = |w: f64, h: f64| w / h;
+        // 32:9: as drawn, 21:9, the whole screen (32:9 is the whole screen).
+        let steps = shape_steps(r(32.0, 9.0), r(16.0, 9.0), Shape::Picture);
+        assert_eq!(steps, vec![Shape::Picture, Shape::Ratio(21.0 / 9.0), Shape::Fill]);
+        assert_eq!(next_shape(&steps, Shape::Picture), Shape::Ratio(21.0 / 9.0));
+        assert_eq!(next_shape(&steps, Shape::Ratio(21.0 / 9.0)), Shape::Fill);
+        assert_eq!(next_shape(&steps, Shape::Fill), Shape::Picture);
+        // A shape asked for is among them, in its place.
+        let steps = shape_steps(r(32.0, 9.0), r(16.0, 9.0), Shape::Ratio(2.8));
+        assert_eq!(steps, vec![Shape::Picture, Shape::Ratio(21.0 / 9.0), Shape::Ratio(2.8), Shape::Fill]);
+        assert_eq!(next_shape(&steps, Shape::Ratio(2.8)), Shape::Fill);
+        // 21:9 (3440x1440): as drawn, the whole screen.
+        assert_eq!(shape_steps(r(3440.0, 1440.0), r(16.0, 9.0), Shape::Picture), vec![Shape::Picture, Shape::Fill]);
+        // 16:9: nothing to step to.
+        assert_eq!(shape_steps(r(16.0, 9.0), r(16.0, 9.0), Shape::Picture), vec![Shape::Picture]);
+        assert_eq!(next_shape(&[Shape::Picture], Shape::Picture), Shape::Picture);
+        // A shape none of them: back to the first.
+        assert_eq!(next_shape(&[Shape::Picture, Shape::Fill], Shape::Ratio(3.9)), Shape::Picture);
+    }
+
+    #[test]
+    fn sizes_pack_both_ways() {
+        assert_eq!(unpack_size(pack_size(5120, 1440)), (5120, 1440));
+        assert_eq!(unpack_size(pack_size(-1, 0)), (0, 0));
     }
 
     #[test]

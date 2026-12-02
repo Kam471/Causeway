@@ -50,7 +50,7 @@ Both runs used `victory.exe` on its own (Series X, native 1440p, DLSS Quality, n
 | DLSS frame generation 2x | an RTX 40 with GPU scheduling on; the layer renders near 30 fps, so this is where smoothness comes from |
 | `VICTORY_TEXTURE_ROOM_PERCENT=84` | the launcher's 80 keeps a fifth of the card's budget for frame generation, sized for a 12 GB card; it needs about 2 GB, so a 16 GB card keeps 2.4 GB and gives the rest to textures |
 | Series X at native 1440p, DLSS Quality, no frame cap | the monitor is 2560x1440 at 240 Hz |
-| Makes the window borderless full screen 15 s after the game's log shows frames being presented, and again after an F1 restart (done 3 s after the window appeared, a start froze in its DirectStorage set-up; `-NoFullscreen` leaves the window alone) | the layer fits its window inside the screen (2488x1400 here), which scales a 2560x1440 picture down; full screen shows it pixel for pixel. Frame generation also needs the window in focus |
+| Makes the window borderless full screen 15 s after the game's log shows frames being presented, and again after an F1 restart (done 3 s after the window appeared, a start froze in its DirectStorage set-up; `-NoFullscreen` leaves the window alone). In the picture's own shape, black bars on a wider monitor (see "Full screen on a wider monitor") | the layer fits its window inside the screen (2488x1400 here), which scales a 2560x1440 picture down; full screen shows it pixel for pixel. Frame generation also needs the window in focus |
 | Writes a summary after each run and a line in `%LOCALAPPDATA%\victory\rig-runs.csv` | so a change of settings can be measured, not guessed |
 
 The settings go to `victory.exe play` as options and `--set` switches, so the F1 menu's SAVE AND
@@ -134,6 +134,8 @@ the numbers are the source's, on the hardware named.
 | With the relay on, the submitting thread no longer resets landed lists and buries retired objects itself after every send: the helper thread already poked on each landing does it | Darner `DARNER_ASYNC_LAND` (`host.rs` `helper_handles_landing`) | Core Ultra 9 275HX + RTX 5080 Laptop: 2.3 to 3.8 ms a frame of the submitting thread's `AFTER_SEND` was this | `VICTORY_ASYNC_LAND=0`, or `-Try land` |
 | Texture memory is hashed with AES-NI, eight lanes (`texture.rs` `digest_aes`) | mandy ProjectLeonida/mandy#2802 | 117 to 143 GB/s from cache against 23.5 on a 7800X3D; here (an Intel Xeon) 59 to 72 GB/s against 13 to 18. The digests only meet each other within one run | `VICTORY_DIGEST_AES=0` |
 | A DirectStorage or Bink write over memory with nothing guarded no longer takes the guards' lock (`watch.rs` `lock_trim`) | foxhound `VICTORY_LOCK_TRIM`, after readmet3xt-lab/foxhound#413 patch 09 | its author, another base, 5700X + RTX 5080: the lock's wait 1.80 to 0.90 ms, worst frame 155.9 to 73.1 ms | `VICTORY_LOCK_TRIM=0` |
+| The view heaps' table of strides and guest addresses is back in write-combined upload memory (`descriptor/host.rs` `strides_wb`). SandBar's lineage moved it to write-back (26d1d102) for a lock-free lookup on the CPU; every shader that picks a buffer by a computed index reads it on the card, and reads from write-back memory are slow there. Write-combined, the CPU lookup `copied_view_address_sync` takes its slower path: not measured | Darner `DARNER_STRIDES_WB` | RTX 5090, the game's opening: 26 compute programs (skinning, the compute graph, hair, meshlet culling) 6.9 to 1.0 ms of the card a frame, the title's lists 23 to 15 ms, the card 97 to 72 % busy at the same power | `VICTORY_STRIDES_WB=1`, or `-Try strides` |
+| A group of resources placed one after another is padded to its largest member's alignment, as the native driver answers (a 4 MiB-aligned MSAA texture and two 64 KiB buffers: 8 MiB, not 4 MiB + 128 KiB); a title that sized its heap by the old answer ran out of room it thought it had (`resource.rs` `place`) | SandBar PR SandBar-developer/VIctory-SandBar#13 (open), by pwu2775-dev, after fxceless/victory-fork#1449 | the native D3D12 driver on its author's PC: 8, 12 and 8 MiB for the three positions of the texture; unit tests | `VICTORY_GROUP_PAD=0` |
 
 The launcher also sets, on this PC:
 
@@ -149,7 +151,40 @@ The launcher also sets, on this PC:
 And two more A/B tests: `-Try fills` (`VICTORY_PLACED_FILLS`, off by default upstream: on an RTX 3060 it took
 the median frame from 192.6 to 100.8 ms where the card steps refused submissions, but the F1 menu still calls it a
 test, so watch for wrong constants: flicker, skin) and `-Try land` (the second change above, on or off).
-`-Compare` now gives a verdict for `-Try submit`, `fills` and `land` as well (it knew only `cores` and `room`).
+`-Compare` now gives a verdict for `-Try submit`, `fills`, `land` and `strides` as well (it knew only `cores` and
+`room`). `-Try strides` takes `wc` (this branch) or `wb` (`VICTORY_STRIDES_WB=1`, as SandBar had it).
+
+## Full screen on a wider monitor (21:9, 32:9)
+
+Before this branch the launcher made the window borderless over the whole monitor 15 s into play. The swap chain
+keeps the title's size (2560x1440, 16:9) whatever the window is, and the system scales it to the window, so on a
+5120x1440 monitor the picture was stretched twice as wide. Alt+Enter did the same. Now both keep a shape:
+
+| Shape (`-Aspect`, `VICTORY_ASPECT`, F1 PICTURE SHAPE) | On 5120x1440 (32:9) | The picture |
+|---|---|---|
+| `auto` / `picture` (default) | 2560x1440 in the middle, 1280 px black bars each side | as drawn, pixel for pixel |
+| `21:9` | 3360x1440, 880 px bars | stretched 1.31 times across |
+| `32:9` or `fill` | the whole 5120x1440 | stretched 2 times across |
+| any `W:H` (or a number from 1 to 4) | that shape, as large as fits, centred | stretched to it |
+
+- **F6** while playing steps through the shapes the screen has room for: as drawn, 21:9, 32:9, a shape `-Aspect`
+  asked for, the whole screen (one more than 5 % narrower than the screen is left out: on 3440x1440, 21:9 would leave
+  40 px bars). In a window, F6 only picks the shape Alt+Enter will use.
+- **Alt+Enter** goes borderless in the shape asked for, on the monitor the window is on, with a black window
+  behind it for the bars, and back.
+- The launcher no longer resizes the window itself: it posts the layer a message (`victory.borderless`, in
+  `lifecycle.rs`), which does what Alt+Enter does. A victory.exe that does not answer within 3 s gets the launcher's
+  own resize in the same shape, without the black bars.
+- F1's PICTURE SHAPE changes it live and saves it for the next start (what the menu saved wins over `-Aspect`).
+
+Drawing the monitor's own shape, not stretching a 16:9 one, is `-Wide` (`VICTORY_NATIVE_WIDE=1`; `-Set
+VICTORY_NATIVE_SIZE=5120x1440` for an exact size). SandBar left it off by default: past 2560 columns the title's
+upscaler and window stayed 2560 wide, and players saw a seam at 74 % of the width and a ghosted half-head
+(`apps/victory/src/native_1440p.rs`). Darner keeps it off for the same reason (`DARNER_NATIVE_WIDE`). foxhound ships a 3440x1440 output
+(`VICTORY_NATIVE_ULTRAWIDE`, its README says it fills the screen; whether the seam is gone there it does not say),
+drawn at 0.7 of the output without an upscaler. mandy's notes (`docs/ultrawide.md`) list what is still unread in the
+executable (the camera's projection, where the HUD anchors). None of them reports 5120x1440 working, and it is twice
+the pixels of 1440p. Worth one run to look at; judge it by the picture, not the fps.
 
 Looked at and left out for now: Darner's graphics-heap twin (conflicts with the card pools), mandy's 4 KiB
 refresh blocks (SandBar turned the same mechanism off for its faces), Darner's present on the sender with frame
@@ -200,8 +235,10 @@ fast-core preference (see above for those).
 | `-Dlss`, `-Res`, `-FrameGen 0..6`, `-NoFrameGen`, `-SeriesS`, `-Fps` | override what it picked |
 | `-Preload auto` / `yes` / `no` | the shader preload. Auto asks yes / no this time / skip for this version (remembered). It counts as done only when victory.exe's preload process exits with 0; stopped early, the next start says how many pipelines are built and offers to go on |
 | `-SubmitCore auto` / `on` / `off` | a fast core kept for the submitting thread alone (above) |
-| `-Try cores` / `room` / `submit` / `fills` / `land`, `-Compare` | A/B tests and their comparison (above) |
+| `-Try cores` / `room` / `submit` / `fills` / `land` / `strides`, `-Compare` | A/B tests and their comparison (above) |
 | `-NoFullscreen` | leave the window as the layer makes it |
+| `-Aspect auto` / `fill` / `21:9` / `32:9` / any `W:H` | full screen's shape (above); F6 steps through them in game |
+| `-Wide` | EXPERIMENTAL: the title draws the monitor's shape (above) |
 | `-Watch` | a second window with `scripts\watch-rig.ps1` (below) |
 | `-Set VICTORY_X=1` | add or override any switch (`-Set "VICTORY_A=1,VICTORY_B=2"` from cmd) |
 | `-Yes` | take the default answer to every question |

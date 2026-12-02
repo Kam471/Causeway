@@ -9,6 +9,10 @@
 #   .\scripts\play-rig.ps1 -Cores pcores               also keep the title's threads on the fast cores (try A/B)
 #   .\scripts\play-rig.ps1 -Try submit                 A/B: a fast core of its own for the submitting thread, or not
 #   .\scripts\play-rig.ps1 -Try fills / land           A/B: constant fills behind placed copies on the card; landing on the helper
+#   .\scripts\play-rig.ps1 -Try strides                A/B: the strides table write-combined (card time) or write-back (CPU)
+#   .\scripts\play-rig.ps1 -Aspect 21:9               full screen in another shape: auto (as drawn, black bars), 21:9, 32:9,
+#                                                      fill (stretched) or any W:H; F6 steps through them while playing
+#   .\scripts\play-rig.ps1 -Wide                       EXPERIMENTAL: the title draws the monitor's shape (5120x1440 on 32:9)
 #   .\scripts\play-rig.ps1 -NoFrameGen -Dlss dlaa      override what it picked
 #   .\scripts\play-rig.ps1 -Set VICTORY_X=1            add or override any switch (as often as needed)
 #
@@ -19,9 +23,10 @@
 #      to commit memory (the E_OUTOFMEMORY "no shared buffer" crash).
 #   3. Picks the options and switches for this PC and starts `victory.exe play` with them (`--set`, so the F1
 #      menu's SAVE AND RESTART keeps them). Preloads shaders the first time for this victory.exe and driver.
-#   4. While the game runs: makes its window borderless full screen at the monitor's size (one game pixel per
-#      screen pixel) and, with -Cores pcores, keeps the title's threads on the fast cores; again after a
-#      restart from the F1 menu.
+#   4. While the game runs: makes its window borderless full screen on its monitor, in the shape -Aspect asks
+#      for (the picture's own by default, black bars at the sides of a wider screen; F6 steps through 21:9, 32:9
+#      and fill while playing) and, with -Cores pcores, keeps the title's threads on the fast cores; again after
+#      a restart from the F1 menu.
 #   5. After it closes: a summary of the run's log, and a line in %LOCALAPPDATA%\victory\rig-runs.csv so runs
 #      with different settings can be compared.
 #
@@ -61,10 +66,20 @@ param(
     # cores: -Cores layer or pcores; room: the launcher's texture room (80 %) or the one worked out for the card;
     # submit: a fast core kept for the submitting thread alone, or not (-SubmitCore on / off).
     # fills: VICTORY_PLACED_FILLS off or on; land: landed lists reset on the helper thread (VICTORY_ASYNC_LAND) or not.
-    [ValidateSet('', 'cores', 'room', 'submit', 'fills', 'land')][string]$Try = '',
+    # strides: the view heaps' strides table in write-combined upload memory (wc, this branch) or write-back (wb,
+    # VICTORY_STRIDES_WB=1, as SandBar had it): card time against the CPU's lookups.
+    [ValidateSet('', 'cores', 'room', 'submit', 'fills', 'land', 'strides')][string]$Try = '',
     # Only the comparison of the runs in rig-runs.csv, by settings, and what they say about the memory needed.
     [switch]$Compare,
     [switch]$NoFullscreen,
+    # Full screen's shape (lifecycle.rs, VICTORY_ASPECT): auto (the picture's own, 16:9, with black bars at the sides
+    # of a wider screen), fill (the whole screen, the picture stretched), or a shape: 21:9, 32:9, 16:10, any W:H, or a
+    # number from 1 to 4 (stretched to it, centred). F6 steps through them while playing; F1's PICTURE SHAPE keeps one.
+    [ValidatePattern('^(auto|fill|stretch|picture|\d+(\.\d+)?([:/]\d+(\.\d+)?)?)$')][string]$Aspect = 'auto',
+    # EXPERIMENTAL: the title draws a picture of the monitor's shape (VICTORY_NATIVE_WIDE=1: 3440x1440 on 21:9,
+    # 5120x1440 on 32:9) instead of 2560x1440. Upstream left it off: past 2560 columns it showed a seam at 74 % of
+    # the width and a ghosted half-head. Twice the pixels of 1440p on 32:9.
+    [switch]$Wide,
     # A second window with scripts\watch-rig.ps1: fps, memory and GPU every minute, alerts at once, until the game ends.
     [switch]$Watch,
     # Add or override a switch: -Set VICTORY_X=1,VICTORY_Y=2
@@ -149,18 +164,42 @@ public static class RigNative {
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string name);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
 
-    // The window borderless and the size of its monitor (scripts\fullscreen.ps1 does the same once).
-    public static string Borderless(IntPtr window) {
+    // Asks the layer to make its window borderless in the shape VICTORY_ASPECT asks for, centred on its monitor,
+    // with black bars behind it (lifecycle.rs, borderless_message). False: the message was not sent.
+    public static bool AskBorderless(IntPtr window) {
+        uint message = RegisterWindowMessageW("victory.borderless");
+        return message != 0 && PostMessageW(window, message, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    // The window still has its title bar (WS_CAPTION): not made borderless yet.
+    public static bool HasFrame(IntPtr window) {
+        return (GetWindowLongPtr(window, -16).ToInt64() & 0x00C00000L) == 0x00C00000L;
+    }
+
+    public static void Focus(IntPtr window) { SetForegroundWindow(window); }
+
+    // The window borderless on its monitor in a box of width over height `ratio` (0: the whole monitor), centred,
+    // with nothing drawn around it: for a victory.exe that does not know the message above
+    // (scripts\fullscreen.ps1 does the whole monitor once).
+    public static string Borderless(IntPtr window, double ratio) {
         IntPtr monitor = MonitorFromWindow(window, 2);
         MONITORINFO info = new MONITORINFO();
         info.cbSize = Marshal.SizeOf(info);
         if (!GetMonitorInfo(monitor, ref info)) return "no monitor";
         RECT r = info.rcMonitor;
+        int x = r.Left, y = r.Top, w = r.Right - r.Left, h = r.Bottom - r.Top;
+        if (ratio > 0 && w > 0 && h > 0) {
+            if (w > h * ratio) { int fit = (int)Math.Round(h * ratio); x += (w - fit) / 2; w = fit; }
+            else { int fit = (int)Math.Round(w / ratio); y += (h - fit) / 2; h = fit; }
+        }
         SetWindowLongPtr(window, -16, new IntPtr(0x90000000L));              // WS_POPUP | WS_VISIBLE
-        SetWindowPos(window, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, 0x0060);   // FRAMECHANGED | SHOWWINDOW
+        SetWindowPos(window, IntPtr.Zero, x, y, w, h, 0x0060);               // FRAMECHANGED | SHOWWINDOW
         SetForegroundWindow(window);
-        return (r.Right - r.Left) + "x" + (r.Bottom - r.Top);
+        return w + "x" + h + " at " + x + "," + y;
     }
 }
 '@
@@ -538,6 +577,20 @@ function Get-RigSettings($rig) {
     $switchSet.VICTORY_DUE_INDEX = '1'
     $why.Add('VICTORY_DUE_INDEX=1 : texture queue indexed by due frame (less time under its lock)')
 
+    # Full screen's shape (lifecycle.rs, VICTORY_ASPECT). auto: the picture's own, black bars at the sides of a wider
+    # screen (before this branch the launcher stretched the 16:9 picture over the whole monitor).
+    $wider = $rig.Gpu.Width -gt 0 -and $rig.Gpu.Height -gt 0 -and $rig.Gpu.Width * 9 -gt $rig.Gpu.Height * 16 * 1.05
+    if ($Aspect -ne 'auto') {
+        $switchSet.VICTORY_ASPECT = $Aspect
+        $why.Add("VICTORY_ASPECT=$Aspect : full screen in that shape (F6 steps through the others while playing)")
+    } elseif ($wider -and -not $Wide) {
+        $why.Add(("a {0}x{1} monitor, wider than 16:9: full screen keeps the 16:9 picture with black bars at the sides; F6 in game steps through 21:9, 32:9 and fill (stretched), -Aspect picks one at the start" -f $rig.Gpu.Width, $rig.Gpu.Height))
+    }
+    if ($Wide) {
+        $switchSet.VICTORY_NATIVE_WIDE = '1'
+        $why.Add($(if ($wider) { "VICTORY_NATIVE_WIDE=1 (EXPERIMENTAL): the title draws the monitor's shape at 1440 lines; upstream saw a seam at 74 % of the width and a ghosted half-head past 2560 columns" } else { "VICTORY_NATIVE_WIDE=1 given, but the monitor is not wider than 16:9: the title draws 2560x1440 as before" }))
+    }
+
     foreach ($pair in $Set) {
         # Split before each further VICTORY_ name only: a value can hold commas (VICTORY_LEAVE_OUT).
         foreach ($item in ($pair -split ',(?=\s*VICTORY_)')) {
@@ -708,7 +761,7 @@ function Show-Compare {
     }
     $table | Format-Table -AutoSize | Out-String | Write-Host
     # The A/B pairs: a verdict only with three runs of each, and a difference larger than run-to-run noise.
-    foreach ($kind in 'cores', 'room', 'submit', 'fills', 'land') {
+    foreach ($kind in 'cores', 'room', 'submit', 'fills', 'land', 'strides') {
         # Only rows an A/B start tagged ("cores=pcores"), not the settings key of untagged runs.
         $pair = @($table | Where-Object { $_.Settings -match "^$kind=\S+$" })
         if ($pair.Count -lt 2) { if ($pair.Count) { Write-Host "  -Try ${kind}: only $($pair[0].Settings) so far; the next -Try $kind start takes the other." }; continue }
@@ -832,6 +885,11 @@ if ($Try -eq 'land') {
     if ($t.Pick -eq 'off') { $settings.Set['VICTORY_ASYNC_LAND'] = '0' }
     $variant = "land=$($t.Pick)"
 }
+if ($Try -eq 'strides') {
+    $t = Get-TryVariant 'strides' @('wc', 'wb')
+    if ($t.Pick -eq 'wb') { $settings.Set['VICTORY_STRIDES_WB'] = '1' }
+    $variant = "strides=$($t.Pick)"
+}
 if ($variant) {
     $settings.Why.Add(("A/B test {0} this start (long runs so far: {1}); play the same part of the game as in the other runs" -f $variant, (($t.Counts.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', ')))
 }
@@ -853,7 +911,14 @@ if ($Preload -eq 'auto') {
     elseif ($builtBefore) { Write-Host ("  - shader preload: partly done ({0:N0} pipelines built so far); it goes on from there" -f $builtBefore) }
     else { Write-Host "  - shader preload: not done yet for this victory.exe and driver $($rig.Gpu.Driver) (the last run sat at 2-3 fps while the world's pipelines were made)" }
 }
-if (-not $NoFullscreen) { Write-Host '  - borderless full screen at the monitor''s size once frames are being shown (15 s after the first; the layer fits a window inside the screen, scaling the picture)' }
+if (-not $NoFullscreen) { Write-Host ("  - borderless full screen once frames are being shown (15 s after the first), {0}; F6 steps through the shapes, Alt+Enter goes back to a window" -f $(if ($Aspect -eq 'auto') { 'in the picture''s own shape (black bars on a wider screen)' } else { "in the shape $Aspect" })) }
+
+# The shape for a victory.exe that does not answer the launcher's message (no bars then): width over height, 0 for the
+# whole monitor. auto: 16:9, the picture's (with -Wide, the monitor's own).
+$fallbackRatio = 16.0 / 9.0
+if ($Aspect -match '^(fill|stretch)$' -or ($Wide -and $Aspect -match '^(auto|picture)$')) { $fallbackRatio = 0.0 }
+elseif ($Aspect -match '^(\d+(?:\.\d+)?)[:/](\d+(?:\.\d+)?)$') { $fallbackRatio = [double]$Matches[1] / [double]$Matches[2] }
+elseif ($Aspect -match '^\d+(\.\d+)?$') { $fallbackRatio = [double]$Aspect }
 
 $playArgs = Get-PlayArgs $game $settings $doPreload
 Write-Host ''
@@ -887,7 +952,7 @@ if ($pin -and $settings.Set['VICTORY_SUBMIT_CORE_ALONE'] -eq '1' -and $rig.Submi
 # (Not $watch: names are not case-sensitive, and -Watch is the script's switch; assigned to it, this
 # script block became the word False.)
 $watchScript = {
-    param($RunnerPath, $PinIds, $MakeBorderless, $Sync, $LogsDir, $SettleSeconds)
+    param($RunnerPath, $PinIds, $MakeBorderless, $Sync, $LogsDir, $SettleSeconds, $Ratio)
     $seen = @{}
     $tick = 0
     while (-not $Sync.Stop) {
@@ -901,7 +966,7 @@ $watchScript = {
                 $cmd = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction SilentlyContinue).CommandLine
                 # preload: `victory preload`; warm: its pipeline workers; game: `play` or `run`.
                 $kind = if ($cmd -match '\spreload\s') { 'preload' } elseif ($cmd -match '\swarm(\s|$)') { 'warm' } else { 'game' }
-                $st = @{ Kind = $kind; Proc = $null; Reported = $false; Pinned = $false; Window = [IntPtr]::Zero; WindowAt = $null; FramesAt = $null; Done = $false }
+                $st = @{ Kind = $kind; Proc = $null; Reported = $false; Pinned = $false; Window = [IntPtr]::Zero; WindowAt = $null; FramesAt = $null; AskedAt = $null; Done = $false }
                 # The preload's own process is held, so that its exit code can be read once it ends: 0 when every
                 # step ran to the end, anything else when it stopped early (closed, killed, failed).
                 if ($kind -eq 'preload') { $st.Proc = $p; try { [void]$p.Handle } catch { } }
@@ -927,9 +992,19 @@ $watchScript = {
                 if ($st.FramesAt -and $h -ne [IntPtr]::Zero) {
                     if ($st.Window -ne $h) { $st.Window = $h; $st.WindowAt = Get-Date }
                     elseif (((Get-Date) - $st.WindowAt).TotalSeconds -ge 3 -and ((Get-Date) - $st.FramesAt).TotalSeconds -ge $SettleSeconds) {
-                        $size = [RigNative]::Borderless($h)
-                        $st.Done = $true
-                        [void]$Sync.Notes.Add("pid $($p.Id): window made borderless full screen ($size)")
+                        # The layer makes it borderless itself, in the shape asked for, with black bars behind it; a
+                        # victory.exe without that message gets the launcher's own (no bars) 3 s later.
+                        if (-not $st.AskedAt) {
+                            $st.AskedAt = if ([RigNative]::AskBorderless($h)) { Get-Date } else { (Get-Date).AddSeconds(-10) }
+                        } elseif (-not [RigNative]::HasFrame($h)) {
+                            [RigNative]::Focus($h)
+                            $st.Done = $true
+                            [void]$Sync.Notes.Add("pid $($p.Id): window made borderless full screen by the layer, in the shape asked for (F6 steps through the others)")
+                        } elseif (((Get-Date) - $st.AskedAt).TotalSeconds -ge 3) {
+                            $size = [RigNative]::Borderless($h, [double]$Ratio)
+                            $st.Done = $true
+                            [void]$Sync.Notes.Add("pid $($p.Id): window made borderless full screen ($size); this victory.exe did not answer the launcher's message, so no black bars")
+                        }
                     }
                 }
             }
@@ -949,7 +1024,7 @@ $watchScript = {
     }
 }
 $ps = [powershell]::Create()
-[void]$ps.AddScript($watchScript).AddArgument($runner).AddArgument($pin).AddArgument(-not $NoFullscreen).AddArgument($sync).AddArgument((Join-Path $vhome 'logs')).AddArgument(15)
+[void]$ps.AddScript($watchScript).AddArgument($runner).AddArgument($pin).AddArgument(-not $NoFullscreen).AddArgument($sync).AddArgument((Join-Path $vhome 'logs')).AddArgument(15).AddArgument($fallbackRatio)
 $handle = $ps.BeginInvoke()
 
 # ---------------------------------------------------------------------------------------------------------------

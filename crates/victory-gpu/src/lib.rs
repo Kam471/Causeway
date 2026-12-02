@@ -116,6 +116,12 @@ pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic
 /// Counts the times F1's KEY BINDINGS wrote the mouse and keyboard bindings file: the input
 /// module reads the file again when it changes.
 pub static MNK_BINDINGS_CHANGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Counts the F1 menu's changes of PICTURE SHAPE (`VICTORY_ASPECT`): the window procedure fits
+/// a borderless window to the new shape at its next message.
+pub static PICTURE_SHAPE_CHANGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The swap chain's size, width in the high 32 bits and height in the low (0 until it is made):
+/// the shape of the picture a borderless window keeps (`VICTORY_ASPECT` unset or `picture`).
+pub static PICTURE_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Accumulated `WM_MOUSEWHEEL` delta (`WHEEL_DELTA = 120` per notch) while [`SETTINGS_MENU_OPEN`]
 /// is true (pushed by the window procedure, drained by `host/menu.rs`).
 pub static SETTINGS_MENU_WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);

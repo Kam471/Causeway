@@ -217,6 +217,7 @@ input gets slightly more delay.
 | **WHAT LIMITS FPS (F2)** *(live)* | OFF, ON | **OFF** | A line at the top says what holds your frame rate back (the card, the CPU, or shaders still being built) and what may help. **F2** turns it on or off while playing. | Negligible. The best first step when the game runs slowly. |
 | **FPS AT THE TOP** *(live)* | ON, OFF | **ON** | The line at the top of the screen with the frame rate and how long each frame takes. | Negligible. |
 | **FULLSCREEN (NO BORDER)** | OFF, ON | **OFF** | ON fills the screen with a borderless window. OFF is a normal window you can move and resize. | No real difference. |
+| **PICTURE SHAPE (F6)** | AS DRAWN (BARS), 21:9, 32:9, 16:10, FILL (STRETCHED) | **AS DRAWN** | The window's shape in borderless full screen. AS DRAWN keeps the picture's 16:9 with black bars at the sides of a wider screen; the others stretch it to that shape, FILL to the whole screen. Live; F6 steps through them while playing. `VICTORY_ASPECT` takes any W:H. | None. |
 
 ### STATS PANEL
 

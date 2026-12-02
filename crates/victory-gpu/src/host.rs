@@ -17609,6 +17609,7 @@ impl Host {
                         frame,
                         "the swap chain's buffers were made again for another size or format"
                     );
+                    crate::PICTURE_SIZE.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
                     self.log_video_memory("right after the swap chain's buffers were made again");
                 }
                 Err(e) => {
@@ -18142,6 +18143,7 @@ impl Host {
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
+            crate::PICTURE_SIZE.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
                 swap_chain,

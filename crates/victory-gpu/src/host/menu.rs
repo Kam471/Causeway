@@ -173,7 +173,7 @@ fn page_of(var: &str) -> &'static str {
         "VICTORY_INPLACE_VIEW" | "VICTORY_VRAM_BUDGET_MB" | "VICTORY_SOFT_VIEWS" | "VICTORY_TEXTURE_NO_WAIT"
         | "VICTORY_WC_NO_BACK" => "memory",
         FRAMEGEN | "VICTORY_MENU_FG_TYPE" | "VICTORY_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
-        "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | "VICTORY_FULLSCREEN" => "display",
+        "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | "VICTORY_FULLSCREEN" | "VICTORY_ASPECT" => "display",
         v if v == "VICTORY_PANEL" || v.starts_with("VICTORY_PANEL_") => "stats",
         "VICTORY_CONTROLS" | "VICTORY_MOUSE_CAPTURE" | "VICTORY_MNK" | BINDS | "VICTORY_VEHICLE_AUTO_CENTER"
         | "VICTORY_IME_ENGLISH" => "controls",
@@ -332,6 +332,8 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_PANEL_GRAPHS", label: "GRAPHS", values: SHOWN_HIDDEN, live: true },
     Item { var: "VICTORY_PANEL_COST", label: "WHAT THE PANEL COSTS", values: UNSET_ON, live: true },
     Item { var: "VICTORY_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
+    // The window's shape in full screen (lifecycle.rs, `Shape`); F6 steps through them too.
+    Item { var: "VICTORY_ASPECT", label: "PICTURE SHAPE (F6)", values: &[("", "AS DRAWN (BARS)"), ("21:9", "21:9"), ("32:9", "32:9"), ("16:10", "16:10"), ("fill", "FILL (STRETCHED)")], live: true },
     Item { var: "VICTORY_CONTROLS", label: "CONTROLS", values: &[("", "AUTO"), ("keyboard", "KEYBOARD"), ("gamepad", "GAMEPAD"), ("dualsense", "DUALSENSE (NATIVE)")], live: false },
     Item { var: "VICTORY_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
     // Keys and sensitivity in bindings.ini in %LOCALAPPDATA%\victory (apps\victory\src\play.rs).
@@ -500,6 +502,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "ON: THE GAME FILLS THE SCREEN IN A WINDOW WITH NO BORDER.",
             "OFF: A NORMAL WINDOW YOU CAN MOVE AND RESIZE.",
             "",
+        ],
+        "VICTORY_ASPECT" => [
+            "FULL SCREEN: AS DRAWN KEEPS THE PICTURE'S SHAPE, BLACK BARS",
+            "AT THE SIDES OF A WIDER SCREEN. 21:9, 32:9, FILL STRETCH IT",
+            "WIDER. F6 SWITCHES WHILE YOU PLAY; ALT+ENTER: FULL SCREEN.",
         ],
         "VICTORY_CONTROLS" => [
             "AUTO: CONTROLLER PROMPTS, KEYBOARD ONES WHEN MOUSE AND",
@@ -1863,6 +1870,9 @@ impl Menu {
             "VICTORY_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
             "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             "VICTORY_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
+            "VICTORY_ASPECT" => {
+                crate::PICTURE_SHAPE_CHANGED.fetch_add(1, Ordering::Relaxed);
+            }
             _ => {}
         }
     }
@@ -2424,6 +2434,11 @@ impl Menu {
                     self.read_imports();
                     if let Some(i) = ITEMS.iter().position(|item| item.var == "VICTORY_VEHICLE_AUTO_CENTER") {
                         self.values[i] = if get(ITEMS[i].var) == "1" { "1" } else { "" }.to_owned();
+                    }
+                    // F6 may have stepped the shape since (lifecycle.rs writes it here).
+                    if let Some(i) = ITEMS.iter().position(|item| item.var == "VICTORY_ASPECT") {
+                        let now = get(ITEMS[i].var);
+                        self.values[i] = if now == "picture" { String::new() } else { now };
                     }
                     self.last_cursor = self.cursor();
                     self.changed = true;
