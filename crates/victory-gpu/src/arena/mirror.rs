@@ -1933,6 +1933,8 @@ struct Coherent {
     /// them, by address; and their bytes.
     candidates: BTreeMap<usize, Box<[u32]>>,
     candidate_bytes: usize,
+    /// Copies of blocks of no more use, to read the next ones into.
+    spare: Vec<Box<[u32]>>,
     /// [`quiet_ms`]: the set's blocks (address: end, when the title's CPU
     /// last wrote them), and when they were last looked over.
     last: BTreeMap<usize, (usize, u64)>,
@@ -1963,6 +1965,7 @@ impl Coherent {
             shadows: BTreeMap::new(),
             candidates: BTreeMap::new(),
             candidate_bytes: 0,
+            spare: Vec::new(),
             last: BTreeMap::new(),
             expired_at: 0,
         }
@@ -2153,13 +2156,136 @@ fn coalesce(runs: &[(usize, usize)], gap: usize, gpu: &BTreeMap<usize, usize>) -
     out
 }
 
+/// `VICTORY_POOL_WORDS=1` (off by default): the changed dwords the coherent
+/// set's compare finds ([`Mode::Diff`]) go into the mirror as pairs of offset
+/// and value, stored by one dispatch per window of the submission, instead of
+/// a copy command and 256 bytes of upload memory for each run. A frame of a
+/// busy place had 14,500 such runs of 15 bytes (0.2 MB in all), and sending
+/// to the mirrors took 8.3 ms of the submitting thread (RTX 5070 Ti,
+/// i7-14700KF, 2026-12-02).
+fn words_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_WORDS").is_some_and(|v| v == "1"))
+}
+
+/// A run of changed dwords of at most this many goes as words.
+const WORDS_RUN: usize = 64;
+
+/// The words to store at the next submission (title address, value), as the
+/// compare read them: taken with the ranges to send, in the same submission
+/// as the sweep that found them.
+static WORDS: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
+
+/// The dwords of `runs` (of `cur`, the block at `a`) as words, but the long
+/// runs, which are given back as byte ranges ([`words_on`]).
+fn split_words(a: usize, cur: &[u32], runs: &[(usize, usize)], words: &mut Vec<(usize, u32)>) -> Vec<(usize, usize)> {
+    let mut long = Vec::new();
+    for &(x, y) in runs {
+        if y - x > WORDS_RUN {
+            long.push((a + x * 4, a + y * 4));
+        } else {
+            words.extend((x..y).map(|i| (a + i * 4, cur[i])));
+        }
+    }
+    long
+}
+
+/// Words of one window of the mirror: its buffer, its address, pairs of byte
+/// offset and value, and the title address of the first word in each 64 KiB
+/// block of theirs.
+pub(crate) struct Words {
+    pub(crate) window: ID3D12Resource,
+    pub(crate) gpu: u64,
+    pub(crate) pairs: Vec<[u32; 2]>,
+    pub(crate) blocks: Vec<usize>,
+}
+
+/// `words` in order of address, the last of those for the same one (the
+/// dispatch has no order of its own). A sweep's words are so already.
+fn last_of_each(mut words: Vec<(usize, u32)>) -> Vec<(usize, u32)> {
+    if words.windows(2).any(|w| w[0].0 >= w[1].0) {
+        words.reverse();
+        words.sort_by_key(|w| w.0);
+        words.dedup_by_key(|w| w.0);
+    }
+    words
+}
+
+/// The words to store, taken: those in tiles with memory (the others' tiles
+/// are sent whole when they get it, as [`mark`] has it), by window.
+pub(crate) fn take_words() -> Vec<Words> {
+    let taken = last_of_each(std::mem::take(&mut *WORDS.lock().unwrap_or_else(|e| e.into_inner())));
+    let Some(made) = POOL.get().and_then(Option::as_ref).filter(|_| !taken.is_empty()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(usize, Words)> = Vec::new();
+    let (mut tile, mut there, mut at_window, mut block) = (usize::MAX, false, 0, usize::MAX);
+    for (at, value) in taken {
+        let Some(from) = at.checked_sub(made.at).filter(|from| from + 4 <= made.len) else {
+            continue;
+        };
+        if from / TILE != tile {
+            tile = from / TILE;
+            there = made.is_committed(tile);
+            let number = from / WINDOW;
+            at_window = match out.iter().position(|(n, _)| *n == number) {
+                Some(i) => i,
+                None => match made.window_of(at).filter(|_| there) {
+                    Some((window, _)) => {
+                        out.push((number, Words { window: window.buffer.clone(), gpu: window.gpu, pairs: Vec::new(), blocks: Vec::new() }));
+                        out.len() - 1
+                    }
+                    None => {
+                        there = false;
+                        0
+                    }
+                },
+            };
+        }
+        if !there {
+            continue;
+        }
+        let words = &mut out[at_window].1;
+        if at / (64 << 10) != block {
+            block = at / (64 << 10);
+            words.blocks.push(at);
+        }
+        words.pairs.push([(from % WINDOW) as u32, value]);
+    }
+    out.into_iter().map(|(_, words)| words).filter(|words| !words.pairs.is_empty()).collect()
+}
+
+/// Words a submission could not store: to be sent as ranges at the next.
+pub(crate) fn words_again(words: &[Words]) {
+    let Some(made) = POOL.get().and_then(Option::as_ref) else {
+        return;
+    };
+    refused(Refused::NoUpload);
+    for w in words {
+        let Some(number) = (0..made.windows.len()).find(|&i| made.windows[i].get().and_then(Option::as_ref).is_some_and(|x| x.gpu == w.gpu)) else {
+            continue;
+        };
+        for &[offset, _] in &w.pairs {
+            mark(made, made.at + number * WINDOW + offset as usize, 4);
+        }
+    }
+}
+
 /// Title memory `[a, b)` of the pool read now, a dword each (as the sends
 /// read it: pages the arena does not show read as zeros).
 fn read_title(a: usize, b: usize) -> Box<[u32]> {
     let mut words = vec![0u32; (b - a) / 4].into_boxed_slice();
-    crate::host::copy_mapped(words.as_mut_ptr().cast(), a as *const u8, words.len() * 4, false);
+    read_title_into(a, &mut words);
     words
 }
+
+/// [`read_title`] from `a` on, into `words`.
+fn read_title_into(a: usize, words: &mut [u32]) {
+    crate::host::copy_mapped(words.as_mut_ptr().cast(), a as *const u8, std::mem::size_of_val(words), false);
+}
+
+/// The most blocks' copies kept for the next compares ([`Coherent::spare`]).
+const SPARE_MOST: usize = 64;
 
 /// The title's CPU wrote `[at, end)` of the pool: the parts to send, and of
 /// their bytes those [`GPU_WRITTEN`] would have left out (the bytes the set
@@ -2210,7 +2336,7 @@ fn mark_cpu_in(co: &Coherent, made: &Made, at: usize, len: usize) {
 /// bytes, bytes refused past the cap, bytes of CPU writes sent that would
 /// have been left out (H2), bytes of declared shader writes copied back in
 /// the set, bytes pulled, bytes the pulls put into title memory, pulls.
-static COH: [AtomicU64; 18] = [const { AtomicU64::new(0) }; 18];
+static COH: [AtomicU64; 19] = [const { AtomicU64::new(0) }; 19];
 const COH_JOINS: usize = 0;
 const COH_JOINED: usize = 1;
 const COH_REFUSED: usize = 2;
@@ -2241,6 +2367,8 @@ const COH_DIFF_READ: usize = 14;
 const COH_DIFF_RUNS: usize = 15;
 const COH_EXPIRED: usize = 16;
 const COH_CONFLICTS: usize = 17;
+/// Changed dwords sent as words ([`words_on`]).
+const COH_WORDS: usize = 18;
 
 /// `VICTORY_POOL_COHERENT_PULL=1` (off by default): a range that joins is
 /// pulled out of the mirror and merged into title memory before it is synced
@@ -2375,6 +2503,8 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
     // byte runs to send; and joins sent whole ([`Mode::Diff`]).
     let mut diffed: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
     let mut whole: Vec<(usize, usize)> = Vec::new();
+    // [`words_on`]: the changed dwords to store.
+    let mut words: Vec<(usize, u32)> = Vec::new();
     // [`narrow_on`]: the blocks seen in conflict, their copy now and runs.
     let mut fresh: BTreeMap<usize, (Box<[u32]>, Vec<(usize, usize)>)> = BTreeMap::new();
     let mut joinable: Vec<(usize, usize)> = Vec::with_capacity(blocks.len());
@@ -2384,13 +2514,22 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
                 co.last.insert(a, (b, now));
             }
             if mode == Mode::Diff {
-                let cur = read_title(a, b);
+                let mut cur = co.spare.pop().filter(|s| s.len() * 4 == b - a).unwrap_or_else(|| vec![0; (b - a) / 4].into_boxed_slice());
+                read_title_into(a, &mut cur);
                 read += cur.len() * 4;
                 match co.shadows.get_mut(&a) {
                     Some(old) => {
-                        let runs = diff_runs(old, &cur).into_iter().map(|(x, y)| (a + x * 4, a + y * 4)).collect();
-                        *old = cur;
+                        let runs = diff_runs(old, &cur);
+                        let runs = if words_on() {
+                            split_words(a, &cur, &runs, &mut words)
+                        } else {
+                            runs.into_iter().map(|(x, y)| (a + x * 4, a + y * 4)).collect()
+                        };
+                        std::mem::swap(old, &mut cur);
                         diffed.push((a, runs));
+                        if co.spare.len() < SPARE_MOST {
+                            co.spare.push(cur);
+                        }
                     }
                     // (None: not met; kept from now on, sent as outside the set.)
                     None => {
@@ -2409,12 +2548,16 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
         if co.not_held(a, b).is_empty() || !meets(&GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()), a, b) {
             continue;
         }
-        let cur = read_title(a, b);
+        let mut cur = co.spare.pop().filter(|s| s.len() * 4 == b - a).unwrap_or_else(|| vec![0; (b - a) / 4].into_boxed_slice());
+        read_title_into(a, &mut cur);
         read += cur.len() * 4;
         match co.candidates.remove(&a) {
             Some(old) => {
                 co.candidate_bytes -= old.len() * 4;
                 let runs: Vec<(usize, usize)> = diff_runs(&old, &cur).into_iter().map(|(x, y)| (a + x * 4, a + y * 4)).collect();
+                if co.spare.len() < SPARE_MOST {
+                    co.spare.push(old);
+                }
                 let conflict = {
                     let gpu = GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
                     runs.iter().any(|&(x, y)| meets(&gpu, x, y))
@@ -2501,6 +2644,16 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
         COH[COH_SENT].fetch_add(sent as u64, Relaxed);
         COH[COH_BROUGHT].fetch_add(brought as u64, Relaxed);
         COH[COH_DIFF_RUNS].fetch_add(count as u64, Relaxed);
+    }
+    if !words.is_empty() {
+        COH[COH_SENT].fetch_add(words.len() as u64 * 4, Relaxed);
+        COH[COH_WORDS].fetch_add(words.len() as u64, Relaxed);
+        let mut to_store = WORDS.lock().unwrap_or_else(|e| e.into_inner());
+        if to_store.is_empty() {
+            *to_store = words;
+        } else {
+            to_store.extend(words);
+        }
     }
     for &(from, to) in blocks {
         if !sent_here.contains(&from) {
@@ -2742,7 +2895,7 @@ fn coherent_line(frames: f64) {
         return;
     }
     let per = |n: u64| n as f64 / frames;
-    let [joins, joined, refused, brought, back, pulled, merged, pulls, air_joins, wait_us, gave_up, land_us, sent, diff_us, diff_read, diff_runs, expired, conflicts] =
+    let [joins, joined, refused, brought, back, pulled, merged, pulls, air_joins, wait_us, gave_up, land_us, sent, diff_us, diff_read, diff_runs, expired, conflicts, words] =
         std::array::from_fn(|i| COH[i].swap(0, Relaxed));
     let co = COHERENT.lock().unwrap_or_else(|e| e.into_inner());
     let mb = |set: &BTreeMap<usize, usize>| set.iter().map(|(a, b)| b - a).sum::<usize>() as f64 / f64::from(1 << 20);
@@ -2757,7 +2910,7 @@ fn coherent_line(frames: f64) {
         Mode::Diff => "changed dwords (VICTORY_POOL_COHERENT_DIFF=1)",
     };
     tracing::info!(
-        "pool coherent set (VICTORY_POOL_COHERENT): mode {mode}, narrow {}, quiet {} s; {:.1} MB in {ranges} ranges ({synced:.1} synced, {joining:.1} joining, {pulling:.1} pulling; at most {} MB);          {shadow_mb:.1} MB of copies of its blocks and {candidate_mb:.1} MB of candidates' in the PC's memory;          a frame: {:.2} blocks joined ({:.3} MB, {:.2} on a conflict seen), {:.3} MB refused past the cap, {:.3} MB left quiet;          {:.3} MB of the title's CPU writes in it sent ({:.3} MB of them over declared shader writes, left out before; {:.1} ranges sent by compare), {:.2} ms comparing ({:.2} MB read);          {:.2} MB of declared shader writes copied back in it, {:.2} ms landing (pull and copy-back, before the title's fence); {:.2} pulls ({:.3} MB), {:.4} MB put into title memory by them;          since the last line: {air_joins} joins over ranges flights in the air were declared to write (their writes there do not land), {:.1} ms waited for them, {gave_up} waits gave up (VICTORY_POOL_COHERENT_JOIN_WAIT)",
+        "pool coherent set (VICTORY_POOL_COHERENT): mode {mode}, narrow {}, quiet {} s; {:.1} MB in {ranges} ranges ({synced:.1} synced, {joining:.1} joining, {pulling:.1} pulling; at most {} MB);          {shadow_mb:.1} MB of copies of its blocks and {candidate_mb:.1} MB of candidates' in the PC's memory;          a frame: {:.2} blocks joined ({:.3} MB, {:.2} on a conflict seen), {:.3} MB refused past the cap, {:.3} MB left quiet;          {:.3} MB of the title's CPU writes in it sent ({:.3} MB of them over declared shader writes, left out before; {:.1} ranges sent by compare, {:.1} words stored (VICTORY_POOL_WORDS)), {:.2} ms comparing ({:.2} MB read);          {:.2} MB of declared shader writes copied back in it, {:.2} ms landing (pull and copy-back, before the title's fence); {:.2} pulls ({:.3} MB), {:.4} MB put into title memory by them;          since the last line: {air_joins} joins over ranges flights in the air were declared to write (their writes there do not land), {:.1} ms waited for them, {gave_up} waits gave up (VICTORY_POOL_COHERENT_JOIN_WAIT)",
         narrow_on(),
         quiet_ms() / 1000,
         synced + joining + pulling,
@@ -2770,6 +2923,7 @@ fn coherent_line(frames: f64) {
         per(sent) / 1e6,
         per(brought) / 1e6,
         per(diff_runs),
+        per(words),
         per(diff_us) / 1e3,
         per(diff_read) / 1e6,
         per(back) / 1e6,
@@ -3579,6 +3733,30 @@ mod tests {
         assert_eq!(coalesce(&runs, 0, &gpu), runs);
         assert_eq!(coalesce(&runs, 4096, &BTreeMap::new()), [(0, 2004)]);
         assert!(coalesce(&[], 256, &gpu).is_empty());
+    }
+
+    /// Short runs of changed dwords become words with the values the compare read, in
+    /// order; a run past the limit stays a byte range, and nothing is lost or doubled.
+    #[test]
+    fn short_runs_become_words_and_long_ones_stay_ranges() {
+        let cur: Vec<u32> = (0..256).map(|i| 1000 + i).collect();
+        let a = 0x7000_0000;
+        let runs = [(0, 1), (4, 6), (10, 10 + WORDS_RUN), (100, 101 + WORDS_RUN), (255, 256)];
+        let mut words = vec![(1, 2)];
+        let long = split_words(a, &cur, &runs, &mut words);
+        assert_eq!(long, [(a + 400, a + 400 + (WORDS_RUN + 1) * 4)]);
+        assert_eq!(words[..5], [(1, 2), (a, 1000), (a + 16, 1004), (a + 20, 1005), (a + 40, 1010)]);
+        assert_eq!(words.last(), Some(&(a + 1020, 1255)));
+        assert_eq!(words.len(), 1 + 1 + 2 + WORDS_RUN + 1);
+    }
+
+    /// A word is stored once, with the value that came last, whatever order they came in.
+    #[test]
+    fn the_last_value_of_a_word_is_stored() {
+        assert_eq!(last_of_each(vec![(8, 1), (4, 2), (8, 3), (12, 4), (4, 5)]), [(4, 5), (8, 3), (12, 4)]);
+        assert_eq!(last_of_each(vec![(4, 1), (8, 2)]), [(4, 1), (8, 2)]);
+        assert_eq!(last_of_each(vec![(4, 1), (4, 2)]), [(4, 2)]);
+        assert!(last_of_each(Vec::new()).is_empty());
     }
 
     /// Quiet blocks leave the set with their copies; written ones and those

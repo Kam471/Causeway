@@ -81,14 +81,16 @@ pub(super) fn send(host: &Host, first: &HostList) -> Option<ID3D12CommandList> {
     // Taken before the mappings are put on the queue: every range taken lies
     // in tiles given out before it was marked, so mapped here at the latest.
     let taken = crate::arena::mirror::take_dirty();
+    let words = crate::arena::mirror::take_words();
     crate::arena::mirror::map_pending(&host.device, host.queue());
-    if taken.is_empty() {
+    if taken.is_empty() && words.is_empty() {
         return None;
     }
     let ranges = taken;
     let started = std::time::Instant::now();
     let mut copies: Vec<Copy> = Vec::new();
     let mut bytes = 0u64;
+    let (stores, stored) = stores(host, first, &words);
     'ranges: for (i, (at, len, window, offset)) in ranges.iter().enumerate() {
         let (at, len, offset) = (*at, *len, *offset);
         let mut done = 0;
@@ -110,21 +112,72 @@ pub(super) fn send(host: &Host, first: &HostList) -> Option<ID3D12CommandList> {
         }
     }
     crate::arena::mirror::sent(copies.len() as u64, bytes, started.elapsed().as_micros() as u64);
-    if copies.is_empty() {
+    if copies.is_empty() && stores.is_empty() {
         return None;
     }
-    let Some(list) = record(host, &copies) else {
+    let Some(list) = record(host, &copies, &stores) else {
         // Not sent after all: at the next submission.
         let ranges: Vec<(usize, usize)> = copies.iter().map(|c| (c.5, c.4 as usize)).collect();
         crate::arena::mirror::again(&ranges);
+        crate::arena::mirror::words_again(&words);
         return None;
     };
     // (See the module's notes: a texture that looked since the notice is
-    // detiled again.)
+    // detiled again. Counted by 64 KiB block: once for the ranges that lie
+    // in the same one, one after the other.)
+    let mut last = u64::MAX;
     for c in &copies {
-        crate::cardpool::card_written(c.5 as u64, c.4);
+        let (from, to) = (c.5 as u64 >> 16, (c.5 as u64 + c.4.max(1) - 1) >> 16);
+        if (from, to) != (last, last) {
+            crate::cardpool::card_written(c.5 as u64, c.4);
+        }
+        last = to;
+    }
+    for &at in &stored {
+        crate::cardpool::card_written(at as u64, 4);
     }
     Some(list)
+}
+
+/// Words to store into one window of the mirror: their window's buffer and
+/// address, the pairs' address in upload memory, and how many.
+struct Store {
+    window: ID3D12Resource,
+    card: u64,
+    pairs: u64,
+    count: u32,
+}
+
+/// The pairs of `words` in `first`'s upload memory, a part per dispatch.
+/// Those that find none, or no pass, go as ranges at the next submission.
+/// Also a title address in each 64 KiB block of what is stored.
+fn stores(host: &Host, first: &HostList, words: &[crate::arena::mirror::Words]) -> (Vec<Store>, Vec<usize>) {
+    let (mut out, mut stored) = (Vec::new(), Vec::new());
+    if words.is_empty() {
+        return (out, stored);
+    }
+    if super::send::pass(host).is_none() {
+        crate::arena::mirror::words_again(words);
+        return (out, stored);
+    }
+    for w in words {
+        // (A part holds in one chunk of the upload memory.)
+        for part in w.pairs.chunks((1 << 20) / 8) {
+            let bytes = std::mem::size_of_val(part);
+            let Some((_, pairs, _, data)) = first.scratch_alloc(bytes as u64, false) else {
+                // No upload memory now: these at the next submission.
+                let rest = crate::arena::mirror::Words { window: w.window.clone(), gpu: w.gpu, pairs: part.to_vec(), blocks: Vec::new() };
+                crate::arena::mirror::words_again(&[rest]);
+                continue;
+            };
+            // SAFETY: `bytes` of upload memory of this list's own, mapped
+            // until its submission has landed.
+            unsafe { std::ptr::copy_nonoverlapping(part.as_ptr().cast::<u8>(), data, bytes) };
+            out.push(Store { window: w.window.clone(), card: w.gpu, pairs, count: part.len() as u32 });
+        }
+        stored.extend_from_slice(&w.blocks);
+    }
+    (out, stored)
 }
 
 /// Records `copies` into a list of ours: each of the mirror's window buffers
@@ -134,7 +187,7 @@ pub(super) fn send(host: &Host, first: &HostList) -> Option<ID3D12CommandList> {
 /// last, which also makes the copies seen by
 /// whatever reads the mirror behind them. The list is retired behind the
 /// submission now being prepared.
-fn record(host: &Host, copies: &[Copy]) -> Option<ID3D12CommandList> {
+fn record(host: &Host, copies: &[Copy], stores: &[Store]) -> Option<ID3D12CommandList> {
     let taken = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
     let copier = match taken {
         Some(copier) => copier,
@@ -167,6 +220,33 @@ fn record(host: &Host, copies: &[Copy]) -> Option<ID3D12CommandList> {
         copier.allocator.Reset().map_err(|e| ("ID3D12CommandAllocator::Reset", e)).and_then(|()| {
             copier.list.Reset(&copier.allocator, None).map_err(|e| ("ID3D12GraphicsCommandList::Reset", e))?;
             let mut windows: Vec<&ID3D12Resource> = Vec::new();
+            // The words first (the window's buffer promoted to unordered
+            // access by its first dispatch): a range that holds one of them
+            // was read later, and is newer or the same.
+            let mut stored: Vec<&ID3D12Resource> = Vec::new();
+            if !stores.is_empty() && let Some(pass) = super::send::pass(host) {
+                copier.list.SetComputeRootSignature(&pass.root);
+                copier.list.SetPipelineState(&pass.pso);
+                for store in stores {
+                    copier.list.SetComputeRootShaderResourceView(1, store.pairs);
+                    copier.list.SetComputeRootUnorderedAccessView(2, store.card);
+                    let constants = [0u32, store.count];
+                    copier.list.SetComputeRoot32BitConstants(0, 2, constants.as_ptr().cast(), 0);
+                    copier.list.Dispatch(store.count.div_ceil(64), 1, 1);
+                    if !stored.iter().any(|w| w.as_raw() == store.window.as_raw()) {
+                        stored.push(&store.window);
+                    }
+                }
+                let after: Vec<D3D12_RESOURCE_BARRIER> = stored
+                    .iter()
+                    .map(|w| {
+                        let copied = copies.iter().any(|c| c.2.as_raw() == w.as_raw());
+                        let to = if copied { D3D12_RESOURCE_STATE_COPY_DEST } else { D3D12_RESOURCE_STATE_COMMON };
+                        transition(w, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, to)
+                    })
+                    .collect();
+                crate::barstat::rb(&copier.list, &after);
+            }
             for (from, at, window, to, len, _) in copies {
                 copier.list.CopyBufferRegion(window, *to, from, *at, *len);
                 if !windows.iter().any(|w| w.as_raw() == window.as_raw()) {
@@ -175,7 +255,9 @@ fn record(host: &Host, copies: &[Copy]) -> Option<ID3D12CommandList> {
             }
             let back: Vec<D3D12_RESOURCE_BARRIER> =
                 windows.iter().map(|w| transition(w, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)).collect();
-            crate::barstat::rb(&copier.list, &back);
+            if !back.is_empty() {
+                crate::barstat::rb(&copier.list, &back);
+            }
             copier.list.Close().map_err(|e| ("ID3D12GraphicsCommandList::Close (an invalid copy or barrier)", e))
         })
     };
