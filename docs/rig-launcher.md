@@ -147,7 +147,8 @@ Added 2026-12-02 (evening). Frame rate effect on this PC: not measured yet.
 | The launcher asks Windows whether GPU scheduling is on (the registry value is missing where it is on by default) | this fork | this PC: reported off, is on | none |
 | SandBar 0.3.1 merged: reservations in the title's window never left to the system's search (#25), CUDA started before the title so DLSS does not take 52 GB of that window (#26) | SandBar `d16230da` | its author, RTX 3080, Series X 1440p DLSS Quality: 23.1 to 23.9 fps against 21.4 and 21.9 with the window held instead | `VICTORY_XMEM_OWN_SEARCH=0`, `VICTORY_CUDA_PRELOAD=0` |
 | `VICTORY_D3D12_DRED=faults` works in release builds (it was diagnostics only), and the launcher sets it: a hung card leaves the address it faulted at | this fork; upstream VIctory-NVIDIA kept the address in every build | not seen at work yet | `-Set VICTORY_D3D12_DRED=0` |
-| The launcher sets `VICTORY_D3D12_BACKGROUND=0` on NVIDIA: the driver's background shader work off | VIctory-Neo 9230ed4; mandy issue #2781 | Neo: 0.25 fps slower standing (33.47 against 33.72), longest load frame under 0.3 s. mandy #2781, RTX 4070 Ti SUPER: device lost after 33 min on average against 15, few runs | `-Set VICTORY_D3D12_BACKGROUND=1` |
+| The launcher sets `VICTORY_D3D12_BACKGROUND=0` on NVIDIA: the driver's background shader work off | VIctory-Neo 9230ed4; mandy issue #2781 | **Refused on this PC** (17:27 run, `ok=false`): Microsoft's reference gives the mode as available in Windows developer mode only, which is off here, so it has had no effect; the refusal is a warning in the log now. Neo: 0.25 fps slower standing (33.47 against 33.72), longest load frame under 0.3 s. mandy #2781, RTX 4070 Ti SUPER: device lost after 33 min on average against 15, few runs | `-Set VICTORY_D3D12_BACKGROUND=1` |
+| `VICTORY_PRELOAD_COMPUTE=1`: `preload` also makes every known compute pipeline, so none is compiled in game for the first time | SandBar PR SandBar-developer/VIctory-SandBar#28 (open) | its author: one 12.6 s stop of the game in 5 runs before it, none in 2 after. This PC, the 17:27 run below: 4.0 and 3.8 s waits for compute pipelines back to back | off by default; unset it for `preload` |
 | The launcher sets `VICTORY_BURY_LAG=64`: the wait of a PC with more RAM (32 GB: 16) | the layer's own default elsewhere | a precaution, no measurement | `-Set VICTORY_BURY_LAG=16` |
 
 Runs on this PC, 2026-12-02:
@@ -160,6 +161,17 @@ Runs on this PC, 2026-12-02:
   use, no faulting address kept. SandBar issue #21 is the same crash, line for line, on an RTX 5070 Ti with the
   unchanged 0.3.0 (Series S, 16 min in, 29 submissions in the air), so these changes are probably not its cause;
   one run does not rule them out. Not a comparison of the two builds: other console, other scene.
+- 17:27, with everything in the table but #28, and the two switches below: Series X, 1440, DLSS Quality, 2x, 1,401 s in game,
+  closed by the player, no GPU error: median 26.9 fps, slowest 5 % 20.4. By draws a frame it is the 17:05 run again
+  (4,000 to 6,000: 28.3 against 27.7; 6,000 to 8,000: 24.9 against 24.8), so nothing got faster or slower that shows.
+  10 freezes over 1 s, the longest 4.7 s; 9 of the 10 stand beside a logged wait for a pipeline being made (screen passes
+  0.9 to 1.9 s, compute 3.8 and 4.0 s). Under memory pressure (3.0 GB of RAM free) from 17:36:49 to the end.
+- 18:01 to 18:15, unattended (`bench.ps1`, not in the repo: load the save, stand still, 75 s measured), with #28's preload
+  done (14,320 of 14,329 pipelines in the library, 58 s): `VICTORY_LISTED_TWINS` and `VICTORY_SAME_DIRECT` as before
+  the change, then as changed, twice each. Median fps 24.3 and 25.7 before, 24.2 and 25.4 changed: no difference that
+  shows. The idle camera moved, so draws a frame were 7,900 to 12,500 in the mean of a run; only seconds with like draws
+  compare (8,000 to 9,000: 24.7 and 25.8 before, 25.5 and 24.9 changed). No GPU error, no logged wait for a pipeline,
+  longest frame 400 ms. A place the save had already been in, so this does not show what #28 does in new places.
 - After that crash, on this PC only (victory-settings.txt, not a default): `VICTORY_LISTED_TWINS=1` and
   `VICTORY_SAME_DIRECT=0`, so that the next run tells whether these two had a part in it.
 

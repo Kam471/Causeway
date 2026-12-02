@@ -1848,7 +1848,10 @@ fn create() -> anyhow::Result<Host> {
                 None,
                 None,
             );
-            tracing::info!(ok = set.is_ok(), "the host's background shader work is switched off (VICTORY_D3D12_BACKGROUND=0)");
+            match set {
+                Ok(()) => tracing::info!("the host's background shader work is switched off (VICTORY_D3D12_BACKGROUND=0)"),
+                Err(e) => tracing::warn!("the host's background shader work stays on: switching it off (VICTORY_D3D12_BACKGROUND=0) was refused: {e}"),
+            }
         }
         // `VICTORY_DRIVER_CACHE=0`: the driver's own shader cache (and the
         // runtime's, for a driver without one) is not used by this run, so a
