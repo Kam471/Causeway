@@ -8,6 +8,7 @@
 #   .\scripts\play-rig.ps1 -Summary                    what the newest run's log says (fps, stalls, memory, crash)
 #   .\scripts\play-rig.ps1 -Cores pcores               also keep the title's threads on the fast cores (try A/B)
 #   .\scripts\play-rig.ps1 -Try submit                 A/B: a fast core of its own for the submitting thread, or not
+#   .\scripts\play-rig.ps1 -Try fills / land           A/B: constant fills behind placed copies on the card; landing on the helper
 #   .\scripts\play-rig.ps1 -NoFrameGen -Dlss dlaa      override what it picked
 #   .\scripts\play-rig.ps1 -Set VICTORY_X=1            add or override any switch (as often as needed)
 #
@@ -59,7 +60,8 @@ param(
     # An A/B test: this start takes whichever variant has the fewer runs of a minute or more in rig-runs.csv.
     # cores: -Cores layer or pcores; room: the launcher's texture room (80 %) or the one worked out for the card;
     # submit: a fast core kept for the submitting thread alone, or not (-SubmitCore on / off).
-    [ValidateSet('', 'cores', 'room', 'submit')][string]$Try = '',
+    # fills: VICTORY_PLACED_FILLS off or on; land: landed lists reset on the helper thread (VICTORY_ASYNC_LAND) or not.
+    [ValidateSet('', 'cores', 'room', 'submit', 'fills', 'land')][string]$Try = '',
     # Only the comparison of the runs in rig-runs.csv, by settings, and what they say about the memory needed.
     [switch]$Compare,
     [switch]$NoFullscreen,
@@ -520,6 +522,22 @@ function Get-RigSettings($rig) {
         $why.Add($(if ($null -ne $rig.SubmitCore) { "VICTORY_SUBMIT_CORE_ALONE=1 : fast core $($rig.SubmitCore) kept for the submitting thread alone (the title's threads are on the fast cores before it)" } else { 'VICTORY_SUBMIT_CORE_ALONE=1 : given with -SubmitCore on' }))
     }
 
+    # Title memory in card memory the CPU maps (resizable BAR), shadow.rs window_mapped_most: the layer puts up to
+    # 4096 MB of it there only while the card's budget reads 14 GB or more. A 16 GB card reads about 15 GB with an
+    # idle desktop and less with a browser or a second screen on it, so it can fall under and turn it off (on an
+    # RTX 5080 16 GB with 32 GB of RAM, shared GPU memory was 1.6-2.4 GB higher without). Pinned on such a card;
+    # the layer still refuses a window once the card is 80 % full.
+    if ($rig.Gpu.Nvidia -and $rig.Gpu.VramMB -ge 15000 -and $rig.RamGB -ge 24) {
+        $switchSet.VICTORY_WINDOWS_BAR_MB = '4096'
+        $why.Add(("VICTORY_WINDOWS_BAR_MB=4096 : {0:N0} GB card with resizable BAR; title memory written straight into the card even when the budget dips under 14 GB" -f ($rig.Gpu.VramMB / 1024)))
+    }
+
+    # The texture queue indexed by the frame each entry is due (descriptor/host.rs, VICTORY_DUE_INDEX): the pass
+    # stops scanning 25-33 thousand entries under the queue's lock. RTX 3060 A/B: the lock held for that 75 -> 41 ms
+    # per 5 s, 3D frames p95 125 -> 109 ms, the longest 641 -> 269 ms.
+    $switchSet.VICTORY_DUE_INDEX = '1'
+    $why.Add('VICTORY_DUE_INDEX=1 : texture queue indexed by due frame (less time under its lock)')
+
     foreach ($pair in $Set) {
         # Split before each further VICTORY_ name only: a value can hold commas (VICTORY_LEAVE_OUT).
         foreach ($item in ($pair -split ',(?=\s*VICTORY_)')) {
@@ -690,7 +708,7 @@ function Show-Compare {
     }
     $table | Format-Table -AutoSize | Out-String | Write-Host
     # The A/B pairs: a verdict only with three runs of each, and a difference larger than run-to-run noise.
-    foreach ($kind in 'cores', 'room') {
+    foreach ($kind in 'cores', 'room', 'submit', 'fills', 'land') {
         # Only rows an A/B start tagged ("cores=pcores"), not the settings key of untagged runs.
         $pair = @($table | Where-Object { $_.Settings -match "^$kind=\S+$" })
         if ($pair.Count -lt 2) { if ($pair.Count) { Write-Host "  -Try ${kind}: only $($pair[0].Settings) so far; the next -Try $kind start takes the other." }; continue }
@@ -803,6 +821,16 @@ if ($Try -eq 'room') {
         $t = Get-TryVariant 'room' @('80', [string]$ours)
         $settings.Set['VICTORY_TEXTURE_ROOM_PERCENT'] = $t.Pick; $variant = "room=$($t.Pick)"
     } else { Write-Line 'WARN' '-Try room: needs frame generation on and a card with more than 12 GB; nothing to compare' }
+}
+if ($Try -eq 'fills') {
+    $t = Get-TryVariant 'fills' @('off', 'on')
+    if ($t.Pick -eq 'on') { $settings.Set['VICTORY_PLACED_FILLS'] = '1' }
+    $variant = "fills=$($t.Pick)"
+}
+if ($Try -eq 'land') {
+    $t = Get-TryVariant 'land' @('on', 'off')
+    if ($t.Pick -eq 'off') { $settings.Set['VICTORY_ASYNC_LAND'] = '0' }
+    $variant = "land=$($t.Pick)"
 }
 if ($variant) {
     $settings.Why.Add(("A/B test {0} this start (long runs so far: {1}); play the same part of the game as in the other runs" -f $variant, (($t.Counts.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', ')))

@@ -1400,11 +1400,133 @@ pub(crate) fn fill_ahead_line(frames: f64) {
     );
 }
 
-/// A 128-bit digest of `bytes`, to tell a texture's memory changed: four
-/// lanes of folded multiplications over 64 bytes at a time. (Not a
+/// A 128-bit digest of `bytes`, to tell a texture's memory changed. (Not a
 /// cryptographic one, which took 0.27 ms a megabyte, four times the detiling
-/// it was to spare; nobody makes up textures to collide.)
+/// it was to spare; nobody makes up textures to collide.) With AES-NI, which
+/// every processor the title runs on has, [`digest_aes`]; without,
+/// [`digest_folded`]. Digests are only compared with one another inside one
+/// run, none is written out, and which of the two is used cannot change
+/// during it, so they need not agree on a value. (`VICTORY_DIGEST_AES=0`
+/// keeps the folded one.)
 pub(crate) fn digest(bytes: &[u8]) -> Digest {
+    #[cfg(target_arch = "x86_64")]
+    if digest_aes_on() {
+        // SAFETY: the processor has AES-NI (and SSE2, which every x86-64 one has).
+        return unsafe { digest_aes(bytes) };
+    }
+    digest_folded(bytes)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn digest_aes_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("aes") && std::env::var_os("VICTORY_DIGEST_AES").is_none_or(|v| v != "0")
+    })
+}
+
+/// [`digest`] of eight 128-bit lanes of AES rounds over 128 bytes at a time
+/// (from mandy, ProjectLeonida/mandy#2802): lane `i` takes the block's `i`-th
+/// 16 bytes with `aesenc`, eight independent chains that hide the rounds'
+/// latency. Before the lanes meet each goes through two more rounds of its
+/// own, so that a change in one of the last blocks has spread over all 16
+/// bytes of its lane (met by one round, two one-bit changes in two lanes
+/// cancelled about once in 2^7). The length is mixed in at the end. There:
+/// 117-143 GB/s from cache and 70 GB/s from memory on a Ryzen 7 7800X3D,
+/// where [`digest_folded`] is 23.5 GB/s at every size.
+///
+/// # Safety
+/// The processor has AES-NI and SSE2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes,sse2")]
+unsafe fn digest_aes(bytes: &[u8]) -> Digest {
+    use std::arch::x86_64::{
+        __m128i, _mm_aesenc_si128, _mm_loadu_si128, _mm_set_epi64x, _mm_storeu_si128, _mm_xor_si128,
+    };
+    // SAFETY: the intrinsics need the features this function enables, and the
+    // loads and the store are of 16 bytes inside the block, the padded block
+    // and `out`.
+    unsafe {
+        // Round keys, a different one for every `i`: two multiplications of
+        // the splitmix constants by `i + 1`, folded.
+        let key = |i: u64| {
+            let x = (i + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let lo = (x ^ x >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let hi = (x ^ x >> 31).wrapping_mul(0x94d0_49bb_1331_11eb);
+            _mm_set_epi64x((hi ^ hi >> 32) as i64, (lo ^ lo >> 32) as i64)
+        };
+        let mut lane: [__m128i; 8] = std::array::from_fn(|i| key(i as u64));
+        let mut absorb = |block: &[u8; 128]| {
+            let at = block.as_ptr().cast::<__m128i>();
+            for (i, one) in lane.iter_mut().enumerate() {
+                *one = _mm_aesenc_si128(*one, _mm_loadu_si128(at.add(i)));
+            }
+        };
+        let mut blocks = bytes.chunks_exact(128);
+        for block in &mut blocks {
+            absorb(block.try_into().unwrap_or(&[0; 128]));
+        }
+        let rest = blocks.remainder();
+        let mut last = [0u8; 128];
+        last[..rest.len()].copy_from_slice(rest);
+        absorb(&last);
+        let mut met = _mm_set_epi64x(bytes.len() as i64, !(bytes.len() as i64));
+        for (i, one) in lane.iter().enumerate() {
+            let own = _mm_aesenc_si128(_mm_aesenc_si128(*one, key(8 + i as u64)), key(16 + i as u64));
+            met = _mm_xor_si128(met, own);
+        }
+        let met = _mm_aesenc_si128(_mm_aesenc_si128(met, key(24)), key(25));
+        let mut out = [0u8; 16];
+        _mm_storeu_si128(out.as_mut_ptr().cast(), met);
+        Digest(u128::from_le_bytes(out))
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod digest_aes_tests {
+    /// Pairs of one-bit changes, in 520 bytes of noise and of zeros (four
+    /// 128-byte blocks and a tail, where one lane's change meets another's):
+    /// no two pairs, and no pair and the bytes unchanged, share a digest.
+    #[test]
+    fn no_two_changes_cancel_in_the_aes_digest() {
+        if !std::arch::is_x86_feature_detected!("aes") {
+            return;
+        }
+        let mut state = 0x1234_5678_9abc_def1_u64;
+        let noise: Vec<u8> = (0..520)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect();
+        let bits: Vec<usize> = (0..520 * 8).filter(|b| b % 11 == 0).collect();
+        for base in [noise, vec![0u8; 520]] {
+            // SAFETY: the processor has AES-NI.
+            let d = |bytes: &[u8]| unsafe { super::digest_aes(bytes) }.0;
+            let mut seen = std::collections::HashSet::new();
+            assert!(seen.insert(d(&base)));
+            let mut bytes = base.clone();
+            for (n, &a) in bits.iter().enumerate() {
+                for &b in &bits[n + 1..] {
+                    bytes[a / 8] ^= 1 << (a % 8);
+                    bytes[b / 8] ^= 1 << (b % 8);
+                    assert!(seen.insert(d(&bytes)), "bits {a} and {b}");
+                    bytes[a / 8] ^= 1 << (a % 8);
+                    bytes[b / 8] ^= 1 << (b % 8);
+                }
+            }
+            for len in 0..300 {
+                assert!(seen.insert(d(&vec![0u8; len])) || len == 520, "length {len}");
+            }
+        }
+    }
+}
+
+/// [`digest`] of four lanes of folded multiplications over 64 bytes at a
+/// time.
+fn digest_folded(bytes: &[u8]) -> Digest {
     const K: [u64; 8] = [
         0xa076_1d64_78bd_642f,
         0xe703_7ed1_a0b4_28db,

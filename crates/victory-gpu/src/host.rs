@@ -6942,6 +6942,36 @@ unsafe fn wait_host_fence(fence: &ID3D12Fence, target: u64, event: HANDLE, conte
     }
 }
 
+/// True once `victory-late-wait` ([`late_helper`]) has entered its loop: from
+/// then on it resets the landed lists and buries on every landing's poke.
+static LATE_HELPER_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether [`Host::send_late`] leaves resetting landed lists and burying to
+/// [`late_helper`] when the relay is on (`VICTORY_ASYNC_LAND=0` keeps both
+/// inline on the submitting thread, as before). From Darner (2026-11-30,
+/// `DARNER_ASYNC_LAND`, on there): on an RTX 5080 Laptop with a Core Ultra 9
+/// 275HX, `send_late` spent 2.3-3.8 ms a frame calling [`land`] and [`bury`]
+/// for about 200 host lists, although the relay already pokes the helper
+/// on every landing to do the same.
+fn async_land() -> bool {
+    crate::toggled!("VICTORY_ASYNC_LAND")
+}
+
+/// Whether [`Host::send_late`] may skip its own [`land`] and [`bury`].
+fn helper_handles_landing(apart: bool, relay_on: bool, helper_up: bool, async_on: bool) -> bool {
+    apart || (relay_on && helper_up && async_on)
+}
+
+#[cfg(test)]
+#[test]
+fn landing_goes_to_the_helper_only_when_it_is_poked_and_up() {
+    assert!(helper_handles_landing(true, false, false, false));
+    assert!(helper_handles_landing(false, true, true, true));
+    assert!(!helper_handles_landing(false, false, true, true));
+    assert!(!helper_handles_landing(false, true, false, true));
+    assert!(!helper_handles_landing(false, true, true, false));
+}
+
 /// The thread that settles the flights once the card has run them all
 /// ([`late`]): without it a bottom-of-pipe write would reach the title only
 /// at the next call that settles, and a title thread that polls such a
@@ -6957,6 +6987,7 @@ fn late_helper() {
         tracing::warn!("no event for the thread that settles submissions sent ahead");
         return;
     };
+    LATE_HELPER_UP.store(true, Ordering::Release);
     loop {
         let target = {
             let mut line = line();
@@ -10114,9 +10145,10 @@ impl Host {
             LINE_MOVED.notify_one();
         }
         drop(submitted);
-        // Published: the helper thread does it, poked by every landing
-        // ([`late_helper`]), and this one goes on to the next submission.
-        if !apart {
+        // Published, or with the relay on (`VICTORY_ASYNC_LAND`): the helper
+        // thread does it, poked by every landing ([`late_helper`]), and this
+        // one goes on to the next submission.
+        if !helper_handles_landing(apart, relay(), LATE_HELPER_UP.load(Ordering::Acquire), async_land()) {
             let _landing = crate::timeline::span("landed lists reset and given back");
             land();
             bury(FINISHED.load(Ordering::Acquire));

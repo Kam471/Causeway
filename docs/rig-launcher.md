@@ -123,6 +123,40 @@ The branch also builds for this processor (`.cargo/config.toml`: `-C target-cpu=
 RTX 50 with a monitor of 120 Hz or more, picks frame generation 3x (near 90 shown from near 30 rendered)
 in place of 2x.
 
+## Taken from the other forks (branch `rig/14700kf-5070ti`, 2026-12-02)
+
+Each one is behind a switch that puts the old behaviour back. None is measured on SandBar or on this PC yet;
+the numbers are the source's, on the hardware named.
+
+| Change | Source | Their measurement | Off with |
+|---|---|---|---|
+| The title is never told it uses more than 85 % of its memory limit. It was told the whole process's commit (mostly the layer's own memory), read 0 MB available and stopped itself at its own breakpoint 10 to 80 minutes in | Darner 55722bd9 (`crates/victory-hle/src/modules/xmem.rs` `title_used`) | Darner #63 (RTX 5090, 64 GB, stop after 77 min), #70 (i7-14700K + RTX 4070 Ti + 32 GB, after 13 min) | `VICTORY_TITLE_MEMORY=process` |
+| With the relay on, the submitting thread no longer resets landed lists and buries retired objects itself after every send: the helper thread already poked on each landing does it | Darner `DARNER_ASYNC_LAND` (`host.rs` `helper_handles_landing`) | Core Ultra 9 275HX + RTX 5080 Laptop: 2.3 to 3.8 ms a frame of the submitting thread's `AFTER_SEND` was this | `VICTORY_ASYNC_LAND=0`, or `-Try land` |
+| Texture memory is hashed with AES-NI, eight lanes (`texture.rs` `digest_aes`) | mandy ProjectLeonida/mandy#2802 | 117 to 143 GB/s from cache against 23.5 on a 7800X3D; here (an Intel Xeon) 59 to 72 GB/s against 13 to 18. The digests only meet each other within one run | `VICTORY_DIGEST_AES=0` |
+| A DirectStorage or Bink write over memory with nothing guarded no longer takes the guards' lock (`watch.rs` `lock_trim`) | foxhound `VICTORY_LOCK_TRIM`, after readmet3xt-lab/foxhound#413 patch 09 | its author, another base, 5700X + RTX 5080: the lock's wait 1.80 to 0.90 ms, worst frame 155.9 to 73.1 ms | `VICTORY_LOCK_TRIM=0` |
+
+The launcher also sets, on this PC:
+
+- `VICTORY_WINDOWS_BAR_MB=4096` on an NVIDIA card of 16 GB with 24 GB of RAM or more. The layer puts title memory
+  straight into the card (resizable BAR) only while the card's budget reads 14 GB or more; a 16 GB card reads about
+  15 GB idle and less with a browser or a second screen, so it could turn off. On an RTX 5080 16 GB with 32 GB of
+  RAM, shared GPU memory was 1.6 to 2.4 GB higher without it (`shadow.rs` `window_mapped_default`). On a 32 GB PC
+  the shared budget (about half the RAM) is what runs out first in the forks' reports, so less of it matters.
+- `VICTORY_DUE_INDEX=1`: the texture queue indexed by the frame each entry is due, so its pass stops scanning 25 to
+  33 thousand entries under the queue's lock (RTX 3060 A/B in `descriptor/host.rs`: the lock held 75 to 41 ms per
+  5 s, 3D frames p95 125 to 109 ms, the longest 641 to 269 ms).
+
+And two more A/B tests: `-Try fills` (`VICTORY_PLACED_FILLS`, off by default upstream: on an RTX 3060 it took
+the median frame from 192.6 to 100.8 ms where the card steps refused submissions, but the F1 menu still calls it a
+test, so watch for wrong constants: flicker, skin) and `-Try land` (the second change above, on or off).
+`-Compare` now gives a verdict for `-Try submit`, `fills` and `land` as well (it knew only `cores` and `room`).
+
+Looked at and left out for now: Darner's graphics-heap twin (conflicts with the card pools), mandy's 4 KiB
+refresh blocks (SandBar turned the same mechanism off for its faces), Darner's present on the sender with frame
+generation (untested at 3x), foxhound's card steps recorded aside (unmeasured design), the title-patch merge of the
+cache-flush submission (measured on AMD only), 16 or 64 MiB sections for the title's physical pages (in-place
+landing needs ranges in one section; smaller here because of `VICTORY_SOFT_VIEWS=copies`).
+
 ## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
 
 Read-only, at below-normal priority, every 5 s: the newest play log, Windows' commit, the game's
@@ -166,7 +200,7 @@ fast-core preference (see above for those).
 | `-Dlss`, `-Res`, `-FrameGen 0..6`, `-NoFrameGen`, `-SeriesS`, `-Fps` | override what it picked |
 | `-Preload auto` / `yes` / `no` | the shader preload. Auto asks yes / no this time / skip for this version (remembered). It counts as done only when victory.exe's preload process exits with 0; stopped early, the next start says how many pipelines are built and offers to go on |
 | `-SubmitCore auto` / `on` / `off` | a fast core kept for the submitting thread alone (above) |
-| `-Try cores` / `room` / `submit`, `-Compare` | A/B tests and their comparison (above) |
+| `-Try cores` / `room` / `submit` / `fills` / `land`, `-Compare` | A/B tests and their comparison (above) |
 | `-NoFullscreen` | leave the window as the layer makes it |
 | `-Watch` | a second window with `scripts\watch-rig.ps1` (below) |
 | `-Set VICTORY_X=1` | add or override any switch (`-Set "VICTORY_A=1,VICTORY_B=2"` from cmd) |

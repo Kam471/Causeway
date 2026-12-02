@@ -4092,7 +4092,7 @@ fn title_memory() -> (usize, usize) {
     let (gpu_optimal, standard) = victory_gpu::console::current().title_memory();
     let limit = gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed);
     let own = title_memory_own().then(victory_gpu::procmem::title_own).flatten();
-    (limit, title_used(counters.PagefileUsage, own))
+    (limit, title_used(counters.PagefileUsage, own, limit, title_memory_process()))
 }
 
 /// `VICTORY_TITLE_MEMORY=own`: the title is told what it holds itself, not
@@ -4108,10 +4108,32 @@ fn title_memory_own() -> bool {
     *OWN.get_or_init(|| std::env::var("VICTORY_TITLE_MEMORY").is_ok_and(|v| v.trim().eq_ignore_ascii_case("own")))
 }
 
+/// `VICTORY_TITLE_MEMORY=process`: the title is told all the process has
+/// committed, past its limit too, as before (see [`title_used`]).
+fn title_memory_process() -> bool {
+    static PROCESS: OnceLock<bool> = OnceLock::new();
+    *PROCESS.get_or_init(|| std::env::var("VICTORY_TITLE_MEMORY").is_ok_and(|v| v.trim().eq_ignore_ascii_case("process")))
+}
+
 /// What the title is told it uses: its own memory when that is asked for and
-/// known (a process-memory walk has run), else the process's commit.
-fn title_used(process_commit: usize, own: Option<u64>) -> usize {
-    own.map_or(process_commit, |own| usize::try_from(own).unwrap_or(usize::MAX))
+/// known (a process-memory walk has run); else the process's commit, held to
+/// 85 % of the title's limit unless `VICTORY_TITLE_MEMORY=process`.
+///
+/// The process's commit is mostly the layer's (host copies of title memory,
+/// translated shaders, the driver) and passes the title's limit within
+/// minutes, so the title was told nothing was available at a load of 100,
+/// and stopped itself at its own breakpoint 10 to 80 minutes in (Darner
+/// 55722bd9, "xmem: never tell the title it is past its memory limit";
+/// codeberg TrustNo1-Coder/Darner #63: RTX 5090, 64 GB, after 77 min,
+/// `total_mb=13824 available_mb=0 load=100`; #70: i7-14700K, RTX 4070 Ti,
+/// 32 GB, after 13 min). A console never reports itself past its limit, so
+/// neither do we.
+fn title_used(process_commit: usize, own: Option<u64>, limit: usize, process: bool) -> usize {
+    match own {
+        Some(own) => usize::try_from(own).unwrap_or(usize::MAX),
+        None if process => process_commit,
+        None => process_commit.min(limit / 100 * 85),
+    }
 }
 
 /// `GlobalMemoryStatusEx`, with the physical memory the title's: its limit
@@ -4995,13 +5017,16 @@ mod tests {
     #[test]
     fn the_title_is_told_its_own_memory_when_asked() {
         let (limit, process, own) = (7776u64 << 20, 29750usize << 20, 1300u64 << 20);
-        assert_eq!(title_used(process, None), process, "unknown: the process's commit, as before");
-        assert_eq!(title_used(process, Some(own)), own as usize);
+        let limit_usize = limit as usize;
+        assert_eq!(title_used(process, None, limit_usize, true), process, "=process: the process's commit, as before");
+        assert_eq!(title_used(process, None, limit_usize, false), limit_usize / 100 * 85, "unknown: held under the limit");
+        assert_eq!(title_used(1 << 30, None, limit_usize, false), 1 << 30, "under the limit: as it is");
+        assert_eq!(title_used(process, Some(own), limit_usize, false), own as usize);
         // SAFETY: plain data; zero is a valid value.
         let mut s: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         title_memory_status(&mut s, limit, process as u64);
         assert_eq!((s.ullAvailPhys, s.dwMemoryLoad), (0, 100), "the process's commit: no room at all");
-        title_memory_status(&mut s, limit, title_used(process, Some(own)) as u64);
+        title_memory_status(&mut s, limit, title_used(process, Some(own), limit_usize, false) as u64);
         assert_eq!((s.ullAvailPhys >> 20, s.dwMemoryLoad), (6476, 16), "its own: the room it has");
     }
 
