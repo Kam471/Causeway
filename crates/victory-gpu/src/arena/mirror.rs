@@ -76,8 +76,21 @@
 //! With the copy-back off (`VICTORY_POOL_BACK=0`), `VICTORY_POOL_COHERENT=1`
 //! keeps the ranges the title's CPU writes beside shader writes coherent
 //! both ways, as the copy-back would, and nothing else ([`coherent_on`]).
+//!
+//! For a long session, two things of the arena's mirror (not the pool's, not
+//! with the pages at home on the card), each on unless its switch is 0:
+//! - `VICTORY_ARENA_MIRROR_GIVE_BACK` ([`give_back_on`]): a tile no placement
+//!   holds any more ([`Hold`]) for `VICTORY_ARENA_MIRROR_KEEP_S` seconds (20)
+//!   gives its memory back for other tiles ([`release`]), oldest first, while
+//!   the mirror holds more than `VICTORY_ARENA_MIRROR_FLOOR_MB` (1024) or
+//!   refused a range as full. Without it every tile ever asked for keeps its
+//!   memory, and the mirror is full some minutes into the world.
+//! - `VICTORY_ARENA_MIRROR_FRESH` ([`fresh_on`]): a placement has only the
+//!   tiles it newly gave memory sent; the others are kept up to date by the
+//!   notices, which go by the tiles with memory and not by the placements.
+//!   Without it every placement has its whole range sent again.
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -175,10 +188,54 @@ fn most_tiles() -> u64 {
     })
 }
 
+/// Whether the arena's tiles nobody holds give their memory back
+/// (`VICTORY_ARENA_MIRROR_GIVE_BACK`, on unless 0; never with the pages at
+/// home on the card, whose tiles show homes). Asked once, when the arena's
+/// mirror is made ([`Made::gives_back`] from then on).
+fn give_back_on() -> bool {
+    !super::homes::asked() && std::env::var_os("VICTORY_ARENA_MIRROR_GIVE_BACK").is_none_or(|v| v != "0")
+}
+
+/// Whether a placement over the arena has only the tiles it newly gave
+/// memory sent (`VICTORY_ARENA_MIRROR_FRESH`, on unless 0), not its whole
+/// range: a tile with memory is kept up to date by the writers' notices
+/// whether a placement is over it or not ([`mark`], and [`sweep`] for the
+/// due blocks).
+fn fresh_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !super::homes::asked() && std::env::var_os("VICTORY_ARENA_MIRROR_FRESH").is_none_or(|v| v != "0"))
+}
+
+/// `VICTORY_ARENA_MIRROR_KEEP_S` in milliseconds (20 s; 1 s at least): how
+/// long a tile keeps its memory after its last placement went. Also how long
+/// a window over the mirror nothing asks for is kept at the most
+/// (`crate::shadow`'s `let_go_idle`).
+pub(crate) fn keep_ms() -> u64 {
+    static MS: OnceLock<u64> = OnceLock::new();
+    *MS.get_or_init(|| {
+        let s = std::env::var("VICTORY_ARENA_MIRROR_KEEP_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(20);
+        s.clamp(1, 1_000_000) * 1000
+    })
+}
+
+/// `VICTORY_ARENA_MIRROR_FLOOR_MB` (1024) in tiles: no more is given back
+/// once the arena's mirror holds no more than this.
+fn floor_tiles() -> usize {
+    static FLOOR: OnceLock<usize> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let mb = std::env::var("VICTORY_ARENA_MIRROR_FLOOR_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1024);
+        mb.saturating_mul(1 << 20) / TILE
+    })
+}
+
+/// Tiles released at one look at the most (256 MiB of them).
+const RELEASE_MOST: usize = 4096;
+
 /// The mirror: the arena it is made for, its windows' reserved buffers
 /// (each made when a range first asks for it), which tiles have been given
-/// memory (a bit each, set when given out, [`commit`]) and which are mapped
-/// on the queue ([`map_pending`], which never maps one twice).
+/// memory (a bit each, set when given out, [`commit`], cleared when released,
+/// [`release`]) and which are mapped on the queue ([`map_pending`], which
+/// never maps one twice).
 struct Made {
     /// 0 the arena, 1 the pool ([`made_by`]).
     idx: u8,
@@ -192,6 +249,14 @@ struct Made {
     windows: Box<[OnceLock<Option<Window>>]>,
     committed: Box<[AtomicU64]>,
     mapped: Box<[AtomicU64]>,
+    /// With the give-back ([`Made::gives_back`]; else none), a tile each: how
+    /// many placements hold it ([`Hold`]; raised under [`HEAPS`]' lock,
+    /// lowered without), when the last of them let go of it (milliseconds,
+    /// the low 32 bits of `crate::host::coarse_ms`), and the heap tile it
+    /// was last given, plus one (0: it never had one; under [`HEAPS`]' lock).
+    refs: Box<[AtomicU32]>,
+    since: Box<[AtomicU32]>,
+    place: Box<[AtomicU32]>,
 }
 
 /// A window's reserved buffer and its card address.
@@ -212,23 +277,55 @@ unsafe impl Sync for Made {}
 /// (`None`: it could not be; said once, and every range is refused).
 static MADE: OnceLock<Option<Made>> = OnceLock::new();
 
-/// The heaps the tiles have, and how many tiles of the last are given.
+/// The heaps the tiles have, and how many tiles of the last are given. A
+/// heap tile is named by one number: its heap's place in `heaps` times
+/// [`CHUNK_TILES`], plus its place in the heap.
 struct Heaps {
     heaps: Vec<ID3D12Heap>,
     used: u32,
+    /// Heap tiles in use: of tiles with memory and of those `leaving`.
     tiles: u64,
-    /// Mappings given out and not yet put on the queue ([`map_pending`]):
-    /// the first tile, how many, the heap and the tile in it.
-    pending: Vec<(u8, u32, u32, ID3D12Heap, u32)>,
+    /// Mappings given out and not yet put on the queue, in order
+    /// ([`map_pending`]): the first tile, how many, the heap and the tile in
+    /// it; no heap: the tiles' mapping is to go ([`Gone`]).
+    pending: Vec<(u8, u32, u32, Option<ID3D12Heap>, u32)>,
+    /// The arena's tiles released ([`release`]) whose last readers on the
+    /// card may still run: the heap tile each is mapped to, and the number of
+    /// its release. One asked for again meanwhile is taken out (it is mapped
+    /// as it was, [`commit`]); the others go when their [`Gone`] is dropped.
+    leaving: BTreeMap<u32, (u32, u64)>,
+    /// Heap tiles given back, as ranges: taken first ([`give`]).
+    free: BTreeMap<usize, usize>,
+    /// Tiles released since the start.
+    released: u64,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Heaps {}
 
-static HEAPS: Mutex<Heaps> = Mutex::new(Heaps { heaps: Vec::new(), used: 0, tiles: 0, pending: Vec::new() });
+/// [`DIRTY`]'s lock may be taken under this one, never the other way round.
+static HEAPS: Mutex<Heaps> = Mutex::new(Heaps {
+    heaps: Vec::new(),
+    used: 0,
+    tiles: 0,
+    pending: Vec::new(),
+    leaving: BTreeMap::new(),
+    free: BTreeMap::new(),
+    released: 0,
+});
+
+/// A range was refused as full since the last look: tiles are given back
+/// below the floor too ([`release`]).
+static FULL: AtomicBool = AtomicBool::new(false);
+/// Tiles given memory again after a release, since the start.
+static AGAIN: AtomicU64 = AtomicU64::new(0);
+/// Bytes to be sent for tiles newly given memory, since the last frame line
+/// ([`fresh_on`]).
+static FRESH_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// The ranges to send, start to end, apart and not touching; every one in
-/// committed tiles.
+/// committed tiles (a notice that saw a tile just before it was released may
+/// leave a range in it: [`take_dirty`] leaves it out).
 static DIRTY: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
 
 /// The ranges the card reads through the mirror (its buffers, views and
@@ -336,6 +433,10 @@ fn make(at: usize, len: usize) -> Option<Made> {
         bytes = format_args!("{len:#x}"),
         window_mb = WINDOW >> 20,
         most_mb = (most_tiles() * TILE as u64) >> 20,
+        give_back = give_back_on(),
+        fresh = fresh_on(),
+        keep_s = keep_ms() / 1000,
+        floor_mb = (floor_tiles() * TILE) >> 20,
         "arena mirror: a reserved buffer per window of the arena, made when first asked for; tiles get memory as buffers, views and textures are made over them (VICTORY_ARENA_MIRROR=1)"
     );
     let _ = tiles;
@@ -346,6 +447,8 @@ fn make(at: usize, len: usize) -> Option<Made> {
 fn region(idx: u8, at: usize, len: usize) -> Made {
     let tiles = len.div_ceil(TILE);
     let words = || (0..tiles.div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
+    let counted = if idx == 0 && give_back_on() { tiles } else { 0 };
+    let per_tile = || -> Box<[AtomicU32]> { (0..counted).map(|_| AtomicU32::new(0)).collect() };
     Made {
         idx,
         asked: AtomicU64::new(0),
@@ -355,6 +458,9 @@ fn region(idx: u8, at: usize, len: usize) -> Made {
         windows: (0..len.div_ceil(WINDOW)).map(|_| OnceLock::new()).collect(),
         committed: words(),
         mapped: words(),
+        refs: per_tile(),
+        since: per_tile(),
+        place: per_tile(),
     }
 }
 
@@ -691,6 +797,193 @@ impl Made {
     fn committed_runs(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
         runs(&self.committed, from, to)
     }
+
+    /// Whether its tiles nobody holds give their memory back
+    /// ([`give_back_on`] when it was made; the arena's only).
+    fn gives_back(&self) -> bool {
+        !self.refs.is_empty()
+    }
+}
+
+/// The tiles `[from, to)` of the arena's mirror, held by a placement over
+/// them (`crate::shadow`'s `Shadow::tiles`): while it lives they keep their
+/// memory. Dropped on any thread: it lowers the counts and takes no lock.
+pub(crate) struct Hold {
+    made: &'static Made,
+    from: usize,
+    to: usize,
+}
+
+impl Hold {
+    /// Under [`HEAPS`]' lock, before the tiles are looked at ([`commit`]):
+    /// [`release`] looks at the counts under it, so a tile found with memory
+    /// after this keeps it.
+    fn over(made: &'static Made, from: usize, to: usize) -> Hold {
+        hold_tiles(&made.refs, from, to);
+        Hold { made, from, to }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let_go_tiles(&self.made.refs, &self.made.since, self.from, self.to, crate::host::coarse_ms() as u32);
+    }
+}
+
+/// A placement more over the tiles `[from, to)`.
+fn hold_tiles(refs: &[AtomicU32], from: usize, to: usize) {
+    for held in &refs[from..to] {
+        held.fetch_add(1, SeqCst);
+    }
+}
+
+/// A placement less over the tiles `[from, to)`, at `now`. The moment is
+/// noted before the count goes down: who finds a count at zero finds the
+/// moment of the drop that brought it there, or a later one.
+fn let_go_tiles(refs: &[AtomicU32], since: &[AtomicU32], from: usize, to: usize, now: u32) {
+    for (held, at) in refs[from..to].iter().zip(&since[from..to]) {
+        at.store(now, SeqCst);
+        held.fetch_sub(1, SeqCst);
+    }
+}
+
+/// Milliseconds from `since` to `now`, both counting round; 0 for a moment
+/// another thread noted after `now` was read.
+fn age(now: u32, since: u32) -> u32 {
+    let age = now.wrapping_sub(since);
+    if age > u32::MAX / 2 { 0 } else { age }
+}
+
+/// Of the tiles that may go (age, tile), which do: the `spare` oldest, oldest
+/// first.
+fn to_release(mut idle: Vec<(u32, usize)>, spare: usize) -> Vec<usize> {
+    idle.sort_unstable_by_key(|&(age, tile)| (std::cmp::Reverse(age), tile));
+    idle.truncate(spare);
+    idle.into_iter().map(|(_, tile)| tile).collect()
+}
+
+/// How many tiles may go at a look: those past `floor` of the `held`, or with
+/// a range refused as full (`full`) whatever is held; [`RELEASE_MOST`] at the
+/// most.
+fn spare_tiles(held: usize, floor: usize, full: bool) -> usize {
+    if full { RELEASE_MOST } else { held.saturating_sub(floor).min(RELEASE_MOST) }
+}
+
+/// Up to `most` heap tiles next to each other out of those free, all of one
+/// heap: the first and how many. `None`: none is free.
+fn take_free(free: &mut BTreeMap<usize, usize>, most: usize) -> Option<(usize, usize)> {
+    const HEAP: usize = CHUNK_TILES as usize;
+    let (&from, &to) = free.iter().next()?;
+    let n = most.min(to - from).min(HEAP - from % HEAP);
+    remove(free, from, from + n);
+    Some((from, n))
+}
+
+/// The heap tile of `tile`, whose release `number` is over, if it has not
+/// been taken back since (nor released again: that one's end gives it back).
+fn left(leaving: &mut BTreeMap<u32, (u32, u64)>, tile: u32, number: u64) -> Option<u32> {
+    let &(slot, released) = leaving.get(&tile)?;
+    if released != number {
+        return None;
+    }
+    leaving.remove(&tile);
+    Some(slot)
+}
+
+/// At a submission, on the submitting thread, at most once a second
+/// ([`sweep`]): the arena's tiles nobody has held for [`keep_ms`] are
+/// released, oldest first, down to [`floor_tiles`] or, when a range was
+/// refused as full, all of them ([`RELEASE_MOST`] at a time).
+///
+/// A tile released is without memory for everyone from here on: the notices
+/// leave it out, what was to be sent of it is dropped, and [`commit`] gives it
+/// memory anew. On the card nothing changes yet: it stays mapped, and its
+/// heap tile stays its own, until every submission begun or made by now has
+/// finished ([`Gone`], retired behind them). Asked for again before that it
+/// gets the same heap tile back, with nothing mapped. So no submission ever
+/// sees a tile's memory change hands under it.
+fn release(made: &Made) {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::coarse_ms();
+    if !made.gives_back() {
+        return;
+    }
+    // (One look at a time: the claim of the second is atomic.)
+    let last = LAST.load(Relaxed);
+    if now < last + 1000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let full = FULL.swap(false, Relaxed);
+    let (mut held, mut idle) = (0, Vec::new());
+    for (a, b) in made.committed_runs(0, made.refs.len()) {
+        held += b - a;
+        for tile in a..b {
+            if made.refs[tile].load(SeqCst) == 0 {
+                let age = age(now as u32, made.since[tile].load(SeqCst));
+                if u64::from(age) >= keep_ms() {
+                    idle.push((age, tile));
+                }
+            }
+        }
+    }
+    // (Nothing may go: no sort of the idle tiles.)
+    let spare = spare_tiles(held, floor_tiles(), full);
+    if spare == 0 || idle.is_empty() {
+        return;
+    }
+    let tiles = to_release(idle, spare);
+    let mut gone = Vec::with_capacity(tiles.len());
+    {
+        let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+        // (Held to the end: what [`commit`] marks of a tile it gives memory
+        // again comes after the tile was taken out here.)
+        let mut dirty = DIRTY.lock().unwrap_or_else(|e| e.into_inner());
+        for tile in tiles {
+            // Held again since the look.
+            if made.refs[tile].load(SeqCst) != 0 {
+                continue;
+            }
+            // (And let go of again since: a fresh moment keeps it for [`keep_ms`].)
+            if u64::from(age(now as u32, made.since[tile].load(SeqCst))) < keep_ms() {
+                continue;
+            }
+            let Some(slot) = made.place[tile].load(Relaxed).checked_sub(1) else {
+                continue;
+            };
+            // First: the notices leave it out from here on.
+            made.committed[tile / 64].fetch_and(!(1u64 << (tile % 64)), SeqCst);
+            let at = made.at + tile * TILE;
+            remove(&mut dirty, at, at + TILE);
+            heaps.released += 1;
+            let number = heaps.released;
+            heaps.leaving.insert(tile as u32, (slot, number));
+            gone.push((tile as u32, number));
+        }
+    }
+    // (Without the lock: it is dropped here and now if nothing runs.)
+    crate::host::retire(Gone(gone));
+}
+
+/// The arena's tiles of a [`release`] (and its number for each), retired:
+/// dropped once every submission that may have read them has finished, on
+/// whatever thread. Those not asked for again since give their heap tiles
+/// back, and their mapping goes at the next submission, ahead of any mapping
+/// given out from now on ([`map_pending`]). Only a list is written here, the
+/// queue is the submitting thread's.
+struct Gone(Vec<(u32, u64)>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let mut guard = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+        let heaps = &mut *guard;
+        for &(tile, number) in &self.0 {
+            if let Some(slot) = left(&mut heaps.leaving, tile, number) {
+                insert(&mut heaps.free, slot as usize, slot as usize + 1);
+                heaps.tiles -= 1;
+                heaps.pending.push((0, tile, 1, None, 0));
+            }
+        }
+    }
 }
 
 /// The set bits of `[from, to)` of `bits`, as runs.
@@ -729,59 +1022,107 @@ fn runs(bits: &[AtomicU64], from: usize, to: usize) -> Vec<(usize, usize)> {
 /// their mapping is put on the queue by the submitting thread, in front of
 /// the copies of the next submission ([`map_pending`]): never from the
 /// title's threads, beside the queue's other calls.
-fn commit(made: &Made, at: usize, len: usize) -> Result<ID3D12Heap, Refused> {
+///
+/// With the give-back the tiles are held (the second answer) from before they
+/// are looked at, and with [`fresh_on`] those newly given memory are marked to
+/// be sent before the lock is let go, also when the range is refused half way:
+/// another placement that then finds them with memory sends nothing of them.
+fn commit(made: &'static Made, at: usize, len: usize) -> Result<(ID3D12Heap, Option<Hold>), Refused> {
     if made.idx == 0 && pages() {
-        return commit_homes(made, at, len);
+        return Ok((commit_homes(made, at, len)?, None));
     }
     let (from, to) = ((at - made.at) / TILE, (at + len - made.at).div_ceil(TILE));
     let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
-    let missing: Vec<usize> = (from..to).filter(|&tile| !made.is_committed(tile)).collect();
+    let hold = made.gives_back().then(|| Hold::over(made, from, to));
+    // Those released whose readers may still run are the mirror's again as
+    // they were, mapped and all ([`Heaps::leaving`]).
+    let (back, missing): (Vec<usize>, Vec<usize>) =
+        (from..to).filter(|&tile| !made.is_committed(tile)).partition(|&tile| made.idx == 0 && heaps.leaving.contains_key(&(tile as u32)));
     if heaps.tiles + missing.len() as u64 > most_tiles() {
+        FULL.store(true, Relaxed);
         return Err(Refused::Full);
     }
+    for &tile in &back {
+        heaps.leaving.remove(&(tile as u32));
+        made.committed[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
+    }
+    AGAIN.fetch_add(back.len() as u64, Relaxed);
+    let given = give(made, &mut heaps, &missing);
+    if made.idx == 0 && fresh_on() {
+        let mut fresh = BTreeMap::new();
+        for &tile in back.iter().chain(&missing).filter(|&&tile| made.is_committed(tile)) {
+            insert(&mut fresh, tile, tile + 1);
+        }
+        for (a, b) in fresh {
+            mark(made, made.at + a * TILE, (b - a) * TILE);
+            FRESH_BYTES.fetch_add(((b - a) * TILE) as u64, Relaxed);
+        }
+    }
+    given?;
+    Ok((heaps.heaps.first().cloned().ok_or(Refused::NoHeap)?, hold))
+}
+
+/// Memory for the tiles `missing` (in order, none with memory): heap tiles
+/// given back first ([`Heaps::free`]), then new ones. On an error some of
+/// them have theirs.
+fn give(made: &Made, heaps: &mut Heaps, missing: &[usize]) -> Result<(), Refused> {
+    const HEAP: usize = CHUNK_TILES as usize;
     let host = crate::host::host().ok_or(Refused::NoHeap)?;
     let mut i = 0;
     while i < missing.len() {
-        if heaps.heaps.is_empty() || heaps.used == CHUNK_TILES {
-            let desc = D3D12_HEAP_DESC {
-                SizeInBytes: CHUNK,
-                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
-                Alignment: 0,
-                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
-            };
-            let mut heap: Option<ID3D12Heap> = None;
-            // SAFETY: a valid description; the out pointer is ours.
-            let made_heap = unsafe { host.device.CreateHeap(&desc, &mut heap) };
-            let Some(heap) = heap.filter(|_| made_heap.is_ok()) else {
-                tracing::warn!(error = ?made_heap.err(), "arena mirror: CreateHeap failed; no heap for its tiles");
-                return Err(Refused::NoHeap);
-            };
-            // The mirror is the card's only copy of what it holds: as any
-            // memory the card reads, not first to go nor last.
-            crate::cardpool::set_priority(&host.device, &heap, D3D12_RESIDENCY_PRIORITY_NORMAL);
-            heaps.heaps.push(heap);
-            heaps.used = 0;
-        }
-        // A run of missing tiles next to each other, as far as the heap goes.
+        // A run of missing tiles next to each other, as far as the window
+        // goes (a mapping is of one window's buffer).
         let first = missing[i];
-        let room = (CHUNK_TILES - heaps.used) as usize;
+        let room = WINDOW_TILES - first % WINDOW_TILES;
         let mut n = 1;
-        // (And as far as the window goes: a mapping is of one window's buffer.)
-        let room = room.min(WINDOW_TILES - first % WINDOW_TILES);
         while n < room && i + n < missing.len() && missing[i + n] == first + n {
             n += 1;
         }
-        let heap = heaps.heaps.last().expect("a heap was made above").clone();
-        let offset = heaps.used;
-        heaps.pending.push((made.idx, first as u32, n as u32, heap, offset));
-        for tile in first..first + n {
+        // And as far as the heap goes, or the heap tiles given back.
+        let (slot, n) = match take_free(&mut heaps.free, n) {
+            Some(taken) => taken,
+            None => {
+                if heaps.heaps.is_empty() || heaps.used == CHUNK_TILES {
+                    let desc = D3D12_HEAP_DESC {
+                        SizeInBytes: CHUNK,
+                        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                        Alignment: 0,
+                        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+                    };
+                    let mut heap: Option<ID3D12Heap> = None;
+                    // SAFETY: a valid description; the out pointer is ours.
+                    let made_heap = unsafe { host.device.CreateHeap(&desc, &mut heap) };
+                    let Some(heap) = heap.filter(|_| made_heap.is_ok()) else {
+                        tracing::warn!(error = ?made_heap.err(), "arena mirror: CreateHeap failed; no heap for its tiles");
+                        return Err(Refused::NoHeap);
+                    };
+                    // The mirror is the card's only copy of what it holds: as
+                    // any memory the card reads, not first to go nor last.
+                    crate::cardpool::set_priority(&host.device, &heap, D3D12_RESIDENCY_PRIORITY_NORMAL);
+                    heaps.heaps.push(heap);
+                    heaps.used = 0;
+                }
+                let n = n.min((CHUNK_TILES - heaps.used) as usize);
+                let slot = (heaps.heaps.len() - 1) * HEAP + heaps.used as usize;
+                heaps.used += n as u32;
+                (slot, n)
+            }
+        };
+        let heap = heaps.heaps[slot / HEAP].clone();
+        heaps.pending.push((made.idx, first as u32, n as u32, Some(heap), (slot % HEAP) as u32));
+        for (k, tile) in (first..first + n).enumerate() {
+            // (Had one before: released and given memory again.)
+            if let Some(place) = made.place.get(tile)
+                && place.swap((slot + k + 1) as u32, Relaxed) != 0
+            {
+                AGAIN.fetch_add(1, Relaxed);
+            }
             made.committed[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
         }
-        heaps.used += n as u32;
         heaps.tiles += n as u64;
         i += n;
     }
-    heaps.heaps.first().cloned().ok_or(Refused::NoHeap)
+    Ok(())
 }
 
 /// [`commit`] with the pages at home on the card ([`pages`]): the tiles of
@@ -803,7 +1144,7 @@ fn commit_homes(made: &Made, at: usize, len: usize) -> Result<ID3D12Heap, Refuse
         let Some((heap, page)) = super::homes::home(section, offset, address, most_tiles()) else {
             return Err(Refused::Full);
         };
-        mappings.push((made.idx, tile as u32, 1, heap.clone(), page));
+        mappings.push((made.idx, tile as u32, 1, Some(heap.clone()), page));
         kept = Some(heap);
     }
     let kept = match kept.or_else(super::homes::any_heap) {
@@ -838,7 +1179,7 @@ pub(crate) fn shown(at: usize, len: usize, section: usize, offset: u64) {
         if made.is_committed(tile) {
             let page = offset + (address - at) as u64;
             if let Some((heap, home)) = super::homes::home(section, page, address, most_tiles()) {
-                mappings.push((made.idx, tile as u32, 1, heap, home));
+                mappings.push((made.idx, tile as u32, 1, Some(heap), home));
             }
         }
         address += TILE;
@@ -858,17 +1199,108 @@ pub(crate) fn shown(at: usize, len: usize, section: usize, offset: u64) {
 /// heap are joined, and one call takes at most [`REGIONS`] of one window
 /// and one heap. The device is asked after them, so that a removal they
 /// caused is named.
+///
+/// The mappings that go ([`Gone`]) go first: a heap tile given back may be in
+/// the same submission's new mappings. They come from this thread when every
+/// reader of theirs has finished, so it does not matter that a submission
+/// handed to the sending thread may reach the queue after them.
 pub(crate) fn map_pending(device: &ID3D12Device, queue: &ID3D12CommandQueue) {
     let pending = std::mem::take(&mut HEAPS.lock().unwrap_or_else(|e| e.into_inner()).pending);
     if pending.is_empty() {
         return;
     }
     for idx in [0, 1] {
-        let of: Vec<(u32, u32, ID3D12Heap, u32)> =
+        let of: Vec<(u32, u32, Option<ID3D12Heap>, u32)> =
             pending.iter().filter(|p| p.0 == idx).map(|p| (p.1, p.2, p.3.clone(), p.4)).collect();
         if let Some(made) = made_by(idx).filter(|_| !of.is_empty()) {
-            map_region(device, queue, made, of);
+            let (gone, maps) = standing(&of);
+            unmap(queue, made, &gone);
+            map_region(device, queue, made, maps);
         }
+    }
+}
+
+/// Of mappings in the order they were given out (the first tile, how many,
+/// the heap and the tile in it; no heap: their mapping goes), what is to be
+/// put on the queue: the tiles whose mapping goes, as ranges, and behind
+/// them the mappings no later going took away. So a tile mapped again after
+/// its going ends mapped, and one whose going came last ends without.
+fn standing<H: Clone>(ops: &[(u32, u32, Option<H>, u32)]) -> (BTreeMap<usize, usize>, Vec<(u32, u32, H, u32)>) {
+    let mut gone = BTreeMap::new();
+    let mut maps = Vec::with_capacity(ops.len());
+    // (Backwards: `gone` holds the goings that came later.)
+    for (first, count, heap, offset) in ops.iter().rev() {
+        let (a, b) = (*first as usize, (*first + *count) as usize);
+        match heap {
+            None => insert(&mut gone, a, b),
+            Some(heap) => {
+                for (from, to) in outside(&gone, a, b) {
+                    maps.push((from as u32, (to - from) as u32, heap.clone(), *offset + (from - a) as u32));
+                }
+            }
+        }
+    }
+    maps.reverse();
+    (gone, maps)
+}
+
+/// Takes the mapping of the tiles `gone` (ranges) away on `queue`, on the
+/// submitting thread ([`map_pending`]): what still reads one reads zeros, not
+/// what its heap tile holds next. They may be mapped again from here on.
+fn unmap(queue: &ID3D12CommandQueue, made: &Made, gone: &BTreeMap<usize, usize>) {
+    // Cut at the windows' edges: a call is of one window's buffer.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (&from, &to) in gone {
+        for tile in from..to {
+            made.mapped[tile / 64].fetch_and(!(1u64 << (tile % 64)), SeqCst);
+        }
+        let mut a = from;
+        while a < to {
+            let end = to.min((a / WINDOW_TILES + 1) * WINDOW_TILES);
+            runs.push((a, end));
+            a = end;
+        }
+    }
+    let mut i = 0;
+    while i < runs.len() {
+        let w = runs[i].0 / WINDOW_TILES;
+        let mut end = i + 1;
+        while end < runs.len() && end - i < REGIONS && runs[end].0 / WINDOW_TILES == w {
+            end += 1;
+        }
+        let group = &runs[i..end];
+        i = end;
+        let Some(window) = made.window(w) else {
+            continue;
+        };
+        let coordinates: Vec<D3D12_TILED_RESOURCE_COORDINATE> = group
+            .iter()
+            .map(|g| D3D12_TILED_RESOURCE_COORDINATE { X: (g.0 % WINDOW_TILES) as u32, Y: 0, Z: 0, Subresource: 0 })
+            .collect();
+        let counts: Vec<u32> = group.iter().map(|g| (g.1 - g.0) as u32).collect();
+        let regions: Vec<D3D12_TILE_REGION_SIZE> =
+            counts.iter().map(|&n| D3D12_TILE_REGION_SIZE { NumTiles: n, UseBox: false.into(), Width: n, Height: 1, Depth: 1 }).collect();
+        let flags = vec![D3D12_TILE_RANGE_FLAG_NULL; group.len()];
+        let offsets = vec![0u32; group.len()];
+        let n = group.len() as u32;
+        // SAFETY: `n` regions and `n` ranges of the same sizes, inside the
+        // window's buffer (cut above); ranges without a mapping name no heap;
+        // the submitting thread, as in `map_region`.
+        unsafe {
+            queue.UpdateTileMappings(
+                &window.buffer,
+                n,
+                Some(coordinates.as_ptr()),
+                Some(regions.as_ptr()),
+                None::<&ID3D12Heap>,
+                n,
+                Some(flags.as_ptr()),
+                Some(offsets.as_ptr()),
+                Some(counts.as_ptr()),
+                D3D12_TILE_MAPPING_FLAG_NONE,
+            )
+        };
+        COUNTS[MAPPINGS].fetch_add(1, Relaxed);
     }
 }
 
@@ -989,9 +1421,10 @@ pub(crate) fn counts(at: u64, len: u64) -> bool {
 
 /// Title memory `[start, start + len)` over the mirror, if it lies in the
 /// arena and the mirror is on: its tiles are given memory and the range is
-/// to be sent whole. `None`: not in the arena, or refused (counted; made as
-/// before).
-fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap)> {
+/// to be sent whole (with [`fresh_on`] the tiles newly given memory), and
+/// with the give-back the tiles are held. `None`: not in the arena, or
+/// refused (counted; made as before).
+fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap, Option<Hold>)> {
     if len == 0 {
         return None;
     }
@@ -1034,34 +1467,35 @@ fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap)> {
         refused(Refused::NoMirror);
         return None;
     };
-    let heap = match commit(made, start, len) {
-        Ok(heap) => heap,
+    let (heap, hold) = match commit(made, start, len) {
+        Ok(given) => given,
         Err(why) => {
             refused(why);
             return None;
         }
     };
     // After the tiles have memory: a notice from here on is kept. (In the
-    // pool not over what shaders wrote: the mirror has it, newer.)
+    // pool not over what shaders wrote: the mirror has it, newer. In the
+    // arena with `fresh_on` the new tiles are marked already, by `commit`.)
     if made.idx == 1 {
         mark_cpu(made, start, len);
-    } else {
+    } else if !fresh_on() {
         mark(made, start, len);
     }
     if stats_on() {
         insert(&mut USED.lock().unwrap_or_else(|e| e.into_inner()), start, start + len);
     }
     let offset = ((start - made.at) % WINDOW) as u64;
-    Some((window, offset, heap))
+    Some((window, offset, heap, hold))
 }
 
 /// A buffer or view over title memory `[start, start + len)` in the arena:
 /// placed over the mirror (`crate::shadow`'s `Shadow::placed`).
 pub(crate) fn placed(start: u64, len: u64) -> Option<crate::inplace::Placed> {
-    let (window, bias, heap) = take(start, len)?;
+    let (window, bias, heap, tiles) = take(start, len)?;
     COUNTS[BUFFERS].fetch_add(1, Relaxed);
     note_kind(&BUFFER_TILES, start, len);
-    Some(crate::inplace::Placed { buffer: window.buffer.clone(), heap, gpu: window.gpu + bias, bias, keep: None })
+    Some(crate::inplace::Placed { buffer: window.buffer.clone(), heap, gpu: window.gpu + bias, bias, keep: None, tiles })
 }
 
 /// A texture's memory `[start, start + len)` in the arena: the card's
@@ -1070,7 +1504,10 @@ pub(crate) fn texture(start: u64, len: u64) -> Option<u64> {
     TAKING_TEXTURE.set(true);
     let taken = take(start, len);
     TAKING_TEXTURE.set(false);
-    let (window, offset, _) = taken?;
+    let (window, offset, _, hold) = taken?;
+    // (The texture keeps the address, and nothing that could let go: its
+    // tiles are never released.)
+    std::mem::forget(hold);
     COUNTS[TEXTURES].fetch_add(1, Relaxed);
     note_kind(&TEXTURE_TILES, start, len);
     Some(window.gpu + offset)
@@ -1494,6 +1931,8 @@ pub(crate) fn sweep() {
     let Some(made) = MADE.get().and_then(Option::as_ref).filter(|_| on()) else {
         return;
     };
+    // (Ahead of this submission's taking of what is to be sent.)
+    release(made);
     if stats_on() {
         crate::watch::arena_sweep(made.at, made.at + made.len);
         return;
@@ -3315,6 +3754,14 @@ pub(crate) fn take_dirty() -> Vec<(usize, usize, ID3D12Resource, u64)> {
         while a < b {
             let end = b.min(made.at + ((a - made.at) / WINDOW + 1) * WINDOW);
             match made.window_of(a) {
+                // (Not of a tile released since it was marked, whose next
+                // reader has it sent whole: `DIRTY`'s notes. None is released
+                // between here and the copies: `release` is this thread's.)
+                Some((window, offset)) if made.gives_back() => {
+                    for (from, to) in committed_cut(made.at, a, end, &made.committed) {
+                        out.push((from, to - from, window.buffer.clone(), offset + (from - a) as u64));
+                    }
+                }
                 Some((window, offset)) => out.push((a, end - a, window.buffer.clone(), offset)),
                 // (Marked only in committed tiles, whose window is made first.)
                 None => tracing::error!(at = format_args!("{a:#x}"), "arena mirror: a range to send in a window without a buffer dropped"),
@@ -3415,6 +3862,25 @@ pub(crate) fn line(frames: f64) {
     );
     if pages() {
         tracing::info!("mirror{}", super::homes::line(frames));
+    } else if let Some(made) = MADE.get().and_then(Option::as_ref) {
+        let (mut held, mut bare) = (0, 0);
+        for (a, b) in made.committed_runs(0, made.len.div_ceil(TILE)) {
+            held += b - a;
+            bare += (a..b).filter(|&tile| made.refs.get(tile).is_some_and(|refs| refs.load(Relaxed) == 0)).count();
+        }
+        let (released, leaving, free) = {
+            let heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+            (heaps.released, heaps.leaving.len(), heaps.free.iter().map(|(a, b)| b - a).sum::<usize>())
+        };
+        tracing::info!(
+            "arena mirror's tiles (VICTORY_ARENA_MIRROR_GIVE_BACK {}, VICTORY_ARENA_MIRROR_FRESH {}): {held} with memory, {bare} of them under no placement, \
+             {leaving} released and waiting for the card, {free} heap tiles free; since the start {released} released, {} given memory again; \
+             a frame {:.2} MB to be sent for tiles newly given memory",
+            u8::from(made.gives_back()),
+            u8::from(fresh_on()),
+            AGAIN.load(Relaxed),
+            per(FRESH_BYTES.swap(0, Relaxed)) / 1e6,
+        );
     }
     if stats_on() {
         let [blocks, read, committed, rest] = std::array::from_fn(|i| DUE[i].swap(0, Relaxed));
@@ -3489,6 +3955,106 @@ mod tests {
         made_bits[1].store(u64::MAX, SeqCst);
         assert_eq!(runs(&made_bits, 0, 192), [(1, 4), (63, 128), (130, 131)]);
         assert_eq!(runs(&made_bits, 64, 100), [(64, 100)]);
+    }
+
+    fn list(set: &BTreeMap<usize, usize>) -> Vec<(usize, usize)> {
+        set.iter().map(|(&a, &b)| (a, b)).collect()
+    }
+
+    /// The placements over a tile are counted, and the moment the last one
+    /// let go is the one its age counts from.
+    #[test]
+    fn placements_over_tiles_are_counted() {
+        let words = || -> Vec<AtomicU32> { (0..8).map(|_| AtomicU32::new(0)).collect() };
+        let (refs, since) = (words(), words());
+        let read = |w: &[AtomicU32]| w.iter().map(|w| w.load(SeqCst)).collect::<Vec<_>>();
+        hold_tiles(&refs, 1, 5);
+        hold_tiles(&refs, 3, 8);
+        assert_eq!(read(&refs), [0, 1, 1, 2, 2, 1, 1, 1]);
+        let_go_tiles(&refs, &since, 1, 5, 100);
+        assert_eq!(read(&refs), [0, 0, 0, 1, 1, 1, 1, 1], "two are held by the other still");
+        assert_eq!(read(&since), [0, 100, 100, 100, 100, 0, 0, 0]);
+        let_go_tiles(&refs, &since, 3, 8, 250);
+        assert_eq!(read(&refs), [0; 8]);
+        assert_eq!(read(&since), [0, 100, 100, 250, 250, 250, 250, 250], "the last one's moment");
+    }
+
+    #[test]
+    fn ages_count_round_and_never_from_the_future() {
+        assert_eq!(age(1000, 400), 600);
+        assert_eq!(age(400, 400), 0);
+        assert_eq!(age(5, u32::MAX - 4), 10, "over the turn");
+        assert_eq!(age(400, 416), 0, "noted after the look began");
+    }
+
+    #[test]
+    fn the_oldest_tiles_go_down_to_the_floor() {
+        let idle = || vec![(30, 7), (90, 2), (60, 4), (90, 1)];
+        assert_eq!(to_release(idle(), 3), [1, 2, 4]);
+        assert_eq!(to_release(idle(), 100), [1, 2, 4, 7]);
+        assert!(to_release(idle(), 0).is_empty());
+        assert_eq!(spare_tiles(1000, 1024, false), 0, "no more than the floor: none");
+        assert_eq!(spare_tiles(1030, 1024, false), 6);
+        assert_eq!(spare_tiles(1000, 1024, true), RELEASE_MOST, "refused as full: below the floor too");
+        assert_eq!(spare_tiles(1 << 20, 1024, false), RELEASE_MOST);
+    }
+
+    /// A tile's last mapping stands, whichever way round; the rest of a run
+    /// one of whose tiles went keeps its place in the heap.
+    #[test]
+    fn of_a_tiles_mappings_the_last_one_stands() {
+        // Nothing goes: all as given out (the homes' several of one tile too).
+        let (gone, maps) = standing(&[(10, 4, Some("a"), 0), (3, 1, Some("b"), 9), (3, 1, Some("c"), 5)]);
+        assert!(gone.is_empty());
+        assert_eq!(maps, [(10, 4, "a", 0), (3, 1, "b", 9), (3, 1, "c", 5)]);
+        // Gone, then given memory again: it loses the old and gets the new.
+        let (gone, maps) = standing(&[(5, 1, None, 0), (5, 1, Some("new"), 7)]);
+        assert_eq!(list(&gone), [(5, 6)]);
+        assert_eq!(maps, [(5, 1, "new", 7)]);
+        // Given memory, then gone: it ends without.
+        let (gone, maps) = standing(&[(4, 3, Some("old"), 20), (5, 1, None, 0)]);
+        assert_eq!(list(&gone), [(5, 6)]);
+        let mut maps = maps;
+        maps.sort_unstable();
+        assert_eq!(maps, [(4, 1, "old", 20), (6, 1, "old", 22)]);
+        // All three: the old mapping is left out, the new one stands.
+        let (gone, maps) = standing(&[(5, 1, Some("old"), 1), (5, 1, None, 0), (5, 1, Some("new"), 2), (6, 1, None, 0)]);
+        assert_eq!(list(&gone), [(5, 7)]);
+        assert_eq!(maps, [(5, 1, "new", 2)]);
+    }
+
+    #[test]
+    fn heap_tiles_given_back_are_taken_in_runs_of_one_heap() {
+        const HEAP: usize = CHUNK_TILES as usize;
+        let mut free = BTreeMap::new();
+        for slot in [8, 10, 9, 20] {
+            insert(&mut free, slot, slot + 1);
+        }
+        assert_eq!(list(&free), [(8, 11), (20, 21)], "joined");
+        assert_eq!(take_free(&mut free, 2), Some((8, 2)));
+        assert_eq!(take_free(&mut free, 5), Some((10, 1)), "as far as the run goes");
+        assert_eq!(take_free(&mut free, 1), Some((20, 1)));
+        assert_eq!(take_free(&mut free, 1), None);
+        // Two heaps' tiles next to each other by number are two runs.
+        insert(&mut free, HEAP - 2, HEAP + 3);
+        assert_eq!(take_free(&mut free, 5), Some((HEAP - 2, 2)));
+        assert_eq!(take_free(&mut free, 5), Some((HEAP, 3)));
+        assert!(free.is_empty());
+    }
+
+    /// A tile taken back while its readers ran, and released again, is given
+    /// back by the end of the second release, not by the first one's.
+    #[test]
+    fn a_tile_taken_back_is_not_given_back_by_the_release_before() {
+        let mut leaving = BTreeMap::new();
+        leaving.insert(7u32, (40u32, 1u64));
+        assert_eq!(left(&mut leaving, 8, 1), None);
+        leaving.remove(&7); // taken back
+        assert_eq!(left(&mut leaving, 7, 1), None);
+        leaving.insert(7, (40, 2)); // released again
+        assert_eq!(left(&mut leaving, 7, 1), None, "its readers may still run");
+        assert_eq!(left(&mut leaving, 7, 2), Some(40));
+        assert!(leaving.is_empty());
     }
 
     #[test]

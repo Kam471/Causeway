@@ -155,6 +155,9 @@ pub(crate) struct Shadow {
     /// With `place`: the view of ours the heap was opened on, held so the section's pages stay
     /// alive while a placed buffer does ([`crate::inplace::SectionView`]).
     place_keep: Option<std::sync::Arc<crate::inplace::SectionView>>,
+    /// With `place`, over the arena's mirror with its give-back: the tiles it
+    /// holds there (`crate::arena::mirror`'s `Hold`).
+    tiles: Option<crate::arena::mirror::Hold>,
     /// Bytes of this copy whose GPU-visible side is system memory because no device-local side
     /// was made, and why ([`crate::residency::Fallback`]); counted in [`crate::residency`] while
     /// the copy lives. 0 when the GPU-visible side is device-local (or the copy is placed).
@@ -5761,6 +5764,15 @@ pub(crate) fn window_use() -> [u64; 8] {
 ///
 /// The next read of that memory makes a new copy and copies the window
 /// again. Called before a submission starts, by the thread that submits.
+///
+/// A window over the arena's mirror with its give-back (`Shadow::tiles`)
+/// goes without the second condition: its buffer is the mirror's, which
+/// every window and slot over the same GiB holds, so the count says nothing
+/// of it. A slot that still shows it stays right without it: the next draw
+/// or pass that reads the slot asks for the window, which lies at the same
+/// place of the same buffer again. It goes after the mirror's own time
+/// (`keep_ms`, or the idle time here if shorter; not made sticky): making it
+/// again copies nothing while its tiles have their memory.
 pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
     trim_exact_pool(crate::residency::pressured());
@@ -5778,6 +5790,10 @@ pub(crate) fn let_go_idle() {
         // (With next to nothing left to commit they go as the others do.)
         let sticky = if crate::residency::critical_commit() { 0 } else { sticky_ms() };
         let idle = idle_copies(&map, alias_on(), |key, s| {
+            if s.tiles.is_some() {
+                let ms = idle_ms.min(crate::arena::mirror::keep_ms());
+                return crate::host::long_ago(s.used.load(Ordering::Relaxed), ms, IDLE_FRAMES);
+            }
             let ms = if card_ms > 0 && s.card.is_some() { idle_ms.min(card_ms) } else { idle_ms };
             let ms = ghosts.as_ref().map_or(ms, |g| g.idle_ms(*key, ms, sticky));
             crate::host::long_ago(s.used.load(Ordering::Relaxed), ms, IDLE_FRAMES)
@@ -6109,6 +6125,7 @@ impl Shadow {
         shadow.window = window;
         shadow.place = Some((placed.heap, placed.bias));
         shadow.place_keep = placed.keep;
+        shadow.tiles = placed.tiles;
         crate::residency::direct_add(window, len);
         shadow
     }
@@ -6156,7 +6173,9 @@ impl Shadow {
             before
                 .iter()
                 .filter_map(std::sync::Weak::upgrade)
-                .filter(|s| crate::host::references(&s.buffer) > 1)
+                // (Over the arena's mirror the buffer tells nothing, and
+                // there is nothing to copy: the longer window holds its tiles.)
+                .filter(|s| s.tiles.is_none() && crate::host::references(&s.buffer) > 1)
                 .collect()
         };
         for shadow in before {
@@ -6232,6 +6251,7 @@ impl Shadow {
             mapped: false,
             place: None,
             place_keep: None,
+            tiles: None,
             fallback: (0, crate::residency::Fallback::ViewCopy),
             before_me: Mutex::default(),
             taken_over: Default::default(),
@@ -9587,7 +9607,7 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
             {
                 // SAFETY: a live buffer.
                 let gpu = unsafe { reserved.GetGPUVirtualAddress() };
-                let placed = crate::inplace::Placed { buffer: reserved, heap, gpu, bias: 0, keep: None };
+                let placed = crate::inplace::Placed { buffer: reserved, heap, gpu, bias: 0, keep: None, tiles: None };
                 let mut shadow = Shadow::placed(placed, key.0, len, false);
                 shadow.parts = lead.into_iter().chain(back).collect();
                 let shadow = Arc::new(shadow);
@@ -9968,7 +9988,8 @@ fn let_go_taken_over() {
         let mut map = TAKEN_OVER.write().unwrap_or_else(|e| e.into_inner());
         let free: Vec<usize> = map
             .iter()
-            .filter(|(_, s)| Arc::strong_count(s) == 1 && crate::host::references(&s.buffer) == 1)
+            // (Over the arena's mirror the buffer tells nothing: `let_go_idle`.)
+            .filter(|(_, s)| Arc::strong_count(s) == 1 && (s.tiles.is_some() || crate::host::references(&s.buffer) == 1))
             .map(|(&key, _)| key)
             .collect();
         let gone: Vec<Arc<Shadow>> = free.into_iter().filter_map(|key| map.remove(&key)).collect();

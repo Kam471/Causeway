@@ -1167,14 +1167,14 @@ pub(crate) fn placed_in_front(start: u64, len: u64) -> Option<crate::inplace::Pl
         let bias = start - w.base;
         // SAFETY: a live buffer.
         let gpu = unsafe { w.buffer.GetGPUVirtualAddress() } + bias;
-        return Some(crate::inplace::Placed { buffer: w.buffer.clone(), heap: w.heap.clone(), gpu, bias, keep: None });
+        return Some(crate::inplace::Placed { buffer: w.buffer.clone(), heap: w.heap.clone(), gpu, bias, keep: None, tiles: None });
     }
     let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let pool = pool.as_ref()?;
     let bias = front_bias(pool.base, pool.front, start, len)?;
     // SAFETY: a live buffer.
     let gpu = unsafe { pool.front_buffer.GetGPUVirtualAddress() } + bias;
-    Some(crate::inplace::Placed { buffer: pool.front_buffer.clone(), heap: pool.front_heap.clone(), gpu, bias, keep: None })
+    Some(crate::inplace::Placed { buffer: pool.front_buffer.clone(), heap: pool.front_heap.clone(), gpu, bias, keep: None, tiles: None })
 }
 
 /// Where title memory `[start, start + len)` lies in a front of `front` bytes
