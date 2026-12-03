@@ -1091,7 +1091,9 @@ fn record(
 
 /// The list in front of a submission's, and its buffer ([`BETWEEN`] bytes).
 struct Own {
-    list: HostList,
+    /// Boxed: it stays where it is when this moves into the flight, as its
+    /// prelude may be recorded after that (`preludes_sent`).
+    list: Box<HostList>,
     between: ID3D12Resource,
     /// What the buffer between held, read back ([`late`]).
     back: Option<ID3D12Resource>,
@@ -1996,7 +1998,7 @@ impl Host {
         }
         let between = self.uav_buffer(BETWEEN)?;
         name(&between, || "copies of title memory on the card".into());
-        let list = self.new_list().ok()?;
+        let list = Box::new(self.new_list().ok()?);
         let back = if late::on() { self.read_back_buffer(BETWEEN) } else { None };
         Some(Own { list, between, back })
     }
@@ -2657,7 +2659,7 @@ mod tests {
             next.list.CopyBufferRegion(&b, 4096, &a, 33, 100);
         }
         next.close();
-        host.execute(&[&own.list, &next]);
+        host.execute(&[&*own.list, &next]);
         // With the debug layer (`VICTORY_D3D12_DEBUG=1`, diagnostics).
         assert_eq!(host.log_messages(), None);
         assert_eq!(a_bytes[2000..2100], was[33..133]);
@@ -2967,7 +2969,7 @@ void main() {
             list.list.Dispatch(1, 1, 1);
         }
         list.close();
-        host.execute(&[&writer, &own.list, &list]);
+        host.execute(&[&writer, &*own.list, &list]);
         assert_eq!(host.log_messages(), None);
 
         // SAFETY: GPU execution finished (`host.execute` waits).

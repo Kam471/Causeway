@@ -2226,6 +2226,10 @@ fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
     let mut noted = Vec::with_capacity(due.len());
     {
         for block in due {
+            // (A hot block: once a frame, due until then.)
+            if !crate::arena::heat::note(block) {
+                continue;
+            }
             if !ARENA_DUE.take(block) {
                 continue;
             }
@@ -2249,6 +2253,12 @@ fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
         }
         drop(g);
     }
+    // (With `VICTORY_ARENA_DUE_DIFF=1` the parts whose bytes changed, else whole.)
+    let noted: Vec<(usize, u16)> = if crate::arena::due_diff::on() && !noted.is_empty() {
+        crate::arena::due_diff::changed(&noted)
+    } else {
+        noted.into_iter().map(|block| (block, WHOLE)).collect()
+    };
     if noted.is_empty() {
         return;
     }
@@ -2261,8 +2271,8 @@ fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
     if j.kept {
         j.ahead_asked = now;
     }
-    for block in noted {
-        j.note(block, WHOLE, now);
+    for (block, parts) in noted {
+        j.note(block, parts, now);
     }
 }
 
@@ -2271,6 +2281,33 @@ fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
 /// covered and its due blocks noted, as an asking of that range would
 /// ([`writes_with`]). The mirror's ranges are placed copies, which ask
 /// nothing, so without this their due blocks would never be told.
+pub(crate) fn arena_sweep_runs(runs: &[(usize, usize)]) {
+    let Some((lo, hi)) = crate::arena::range() else {
+        return;
+    };
+    // (One list of the blocks and one hold of the guards' lock for all the
+    // runs: a submission sweeps some hundred.)
+    let mut blocks = Vec::new();
+    for &(at, end) in runs {
+        let (first, last) = ((at / BLOCK).max(lo / BLOCK), end.div_ceil(BLOCK).min(hi / BLOCK));
+        if first < last && (ARENA_COVER.any(first, last) || ARENA_DUE.any(first, last)) {
+            cover_or_due(first, last, &mut blocks);
+        }
+    }
+    if blocks.is_empty() {
+        return;
+    }
+    // (A fault on a view made read-only here is ours to take.)
+    install();
+    let mut g = guards();
+    cover_blocks(&mut g, &blocks);
+    blocks.retain(|&block| ARENA_DUE.any(block, block + 1));
+    if !blocks.is_empty() {
+        note_due(g, blocks);
+    }
+}
+
+/// [`arena_sweep_runs`] of one range.
 pub(crate) fn arena_sweep(at: usize, end: usize) {
     let (first, last) = (at / BLOCK, end.div_ceil(BLOCK));
     arena_cover(first, last);
@@ -2412,6 +2449,10 @@ fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
             UNWATCHED_COUNTS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             continue;
         }
+        // Written again and again: left open, and due (`crate::arena::heat`).
+        if !changed && crate::arena::heat::hot(block) {
+            continue;
+        }
         let views = crate::inplace::pages_of(block * BLOCK);
         let outside: Vec<usize> = views.iter().map(|&view| view / BLOCK).filter(|&view| !crate::arena::holds_block(view)).collect();
         if outside.is_empty() {
@@ -2429,12 +2470,13 @@ fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
         // (`VICTORY_VIEW_GUARD=0` guards no other view: such a block is
         // due at every asking.)
         let mut covered = view_guard() && views.len() <= MANY_VIEWS;
+        let mut closed = false;
         if covered {
             for other in outside {
-                #[cfg(feature = "diagnostics")]
                 let was = g.protected.contains(other);
                 let done = protect_alias(g, other);
                 covered &= done;
+                closed |= done && !was;
                 #[cfg(feature = "diagnostics")]
                 if done && !was {
                     counts[1] += 1;
@@ -2447,6 +2489,9 @@ fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
                 counts[2] += 1;
             }
             ARENA_DUE.set(block);
+        }
+        if closed && !changed {
+            crate::arena::heat::covered(block);
         }
     }
     #[cfg(feature = "diagnostics")]

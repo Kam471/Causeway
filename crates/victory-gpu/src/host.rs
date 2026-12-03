@@ -2849,6 +2849,41 @@ fn preludes_off_line() -> bool {
     crate::asked_for!("VICTORY_PRELUDES_OFF_LINE") && split_send()
 }
 
+/// Whether every prelude of a published submission is recorded by [`sender`]
+/// (`VICTORY_PRELUDES_SENT=1`, off by default; only with [`split_send`]):
+/// those [`preludes_off_line`] leaves on the line's thread too, which upload,
+/// detile or fill on the card, and the one of the list of steps done on the
+/// card. Not measured yet.
+///
+/// Why: recording the preludes was 7.1 % of the line's thread, 2.9 ms a
+/// frame, nearly all of it in the driver: the card's constant fills alone are
+/// some 2,700 `CopyBufferRegion` a frame (RTX 5070 Ti, i7-14700KF, sampling
+/// profile of 2026-12-03). [`preludes_off_line`] took 1.1 to 1.5 ms of it.
+///
+/// Why it is the same:
+/// - What a prelude does is settled when it is planned, on the line's thread:
+///   the textures' states, the twins' sides, the uploads claimed
+///   (`PreludeUpload::finish_refresh`) and the fills' places. Recording reads
+///   the plan and what does not change behind it.
+/// - What recording does write is the number of the submission that last
+///   detiled a texture (`Staging::record_detile`: once a submission). One
+///   thread writes it, in the order of the queue: the sender takes the
+///   submissions as published and a submission's lists in their order, and a
+///   submission that is not published waits for those that are first
+///   ([`wait_sent`]).
+/// - The lists live until their flight landed, which is after the sender
+///   signalled it. The list of steps done on the card moves with its flight,
+///   so it is boxed (`card_steps::Own`).
+/// - The fills' resources are held by the plan, their bytes are read when the
+///   card runs the prelude, at the same place in the queue as before.
+fn preludes_sent() -> bool {
+    crate::asked_for!("VICTORY_PRELUDES_SENT") && split_send()
+}
+
+/// Since the last frame-rate line, of the preludes recorded late
+/// ([`record_later`]): how many, and nanoseconds.
+static PRELUDES_LATER: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 impl PreludePlan {
     /// Whether the plan only moves states and copies twins.
     fn states_only(&self) -> bool {
@@ -2888,13 +2923,124 @@ fn record_preludes(jobs: &[(usize, PreludeJob)]) -> Vec<Option<ID3D12CommandList
     slots.0.into_iter().map(std::cell::UnsafeCell::into_inner).collect()
 }
 
-/// Records the preludes left for the sender ([`preludes_off_line`]) into
-/// their places in `lists`.
+/// Records the preludes left for the sender ([`preludes_off_line`],
+/// [`preludes_sent`]) into their places in `lists`.
 fn record_later(lists: &mut [Option<ID3D12CommandList>], preludes: Vec<(usize, PreludeJob)>) {
+    if preludes.is_empty() {
+        return;
+    }
+    let began = Instant::now();
+    PRELUDES_LATER[0].fetch_add(preludes.len() as u64, Ordering::Relaxed);
     for (at, job) in preludes {
         // SAFETY: the list is one of the flight's, which keeps it until the
         // card ran it, and the flight is not sent yet.
         lists[at] = unsafe { (*job.list).record_prelude(&job.plan) };
+    }
+    PRELUDES_LATER[1].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+}
+
+/// Whether what a submission sends to the pool's mirror
+/// (`arena_uploads::send`) is found, copied and recorded by a kept thread
+/// beside the submission's steps, not by the line's thread behind them
+/// (`VICTORY_MIRROR_BESIDE=1`, off by default). Not measured yet.
+///
+/// Why: it was 7.1 % of the line's thread, 2.9 ms a frame: the sweep's
+/// compares, the bytes copied to upload memory and the list recorded (RTX
+/// 5070 Ti, i7-14700KF, sampling profile of 2026-12-03). Nothing of the steps
+/// reads what it makes, and the line's thread spends longer in them.
+///
+/// It begins behind [`Batch::refresh_front`] and is waited for before the
+/// submission's one asking ends (`watch::ask_once_end`), which it reads. Only
+/// where that moves nothing it sees ([`Host::begin_mirror`]); else it is done
+/// behind the steps, as before:
+/// - The textures of the submission are all refreshed by then: such a refresh
+///   tells the mirror what the title's CPU wrote.
+/// - No step done on the CPU writes title memory under the mirror
+///   ([`may_write_pool`]): the send would carry the bytes before it.
+/// - The asking stands, and the arena's own mirror is off, whose notices come
+///   from refreshes too.
+///
+/// What it may miss is what the title writes while the submission is
+/// prepared, after it was submitted: sent with the next one, as what comes
+/// behind the send always was.
+///
+/// What the shaders of this submission are declared to write
+/// (`arena_uploads::pool_back`) is still noted behind it, so it counts for
+/// the next submission's send and not for this one's.
+fn mirror_beside() -> bool {
+    crate::asked_for!("VICTORY_MIRROR_BESIDE")
+}
+
+/// Since the last frame-rate line, of submissions with [`mirror_beside`]:
+/// those that sent beside their steps, those that did not, nanoseconds the
+/// sending took and nanoseconds the line's thread waited for it.
+static MIRROR_BESIDE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Whether `step`, done on the CPU (a copy is not, if `taken`), may write
+/// title memory where `meets` says the pool's mirror is ([`mirror_beside`]).
+fn may_write_pool(step: &Step, taken: impl FnOnce() -> bool, meets: impl FnOnce(usize, usize) -> bool) -> bool {
+    match step {
+        &Step::Copy(dst, _, len) => meets(dst, dst.saturating_add(len)) && !taken(),
+        Step::Placed(p) => meets(p.dst, p.dst.saturating_add(p.len)),
+        // (It may write anywhere.)
+        Step::Run(_) => true,
+        // Host memory, or the card's.
+        Step::Fill(..) | Step::Refresh(..) | Step::Host(..) | Step::GpuWrite(..) | Step::Texture(_) | Step::Plane(..) => false,
+    }
+}
+
+/// The host and a submission's first list, for `arena_uploads::send` on
+/// another thread.
+struct MirrorSend {
+    host: *const Host,
+    first: *const HostList,
+}
+
+// SAFETY: the host is shared by all threads. Of the list the send takes
+// upload memory only, under that memory's lock, and `Host::submit` waits for
+// it before it lets go of either.
+unsafe impl Send for MirrorSend {}
+
+/// The list it recorded.
+struct MirrorSent(Option<ID3D12CommandList>);
+
+// SAFETY: a closed D3D12 list, free-threaded.
+unsafe impl Send for MirrorSent {}
+
+impl MirrorSend {
+    /// # Safety
+    /// The host and the list live until this returns.
+    unsafe fn run(self) -> MirrorSent {
+        let began = Instant::now();
+        // SAFETY: the caller's word.
+        let (host, first) = unsafe { (&*self.host, &*self.first) };
+        let list = arena_uploads::send(host, first);
+        crate::arena::mirror::timed(0, began);
+        MIRROR_BESIDE[2].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        MirrorSent(list)
+    }
+}
+
+#[cfg(test)]
+mod mirror_beside_tests {
+    use super::{Step, may_write_pool};
+
+    /// Copies count where they write the pool and the CPU makes them, work
+    /// that may write anywhere always, and what writes host memory never.
+    #[test]
+    fn only_cpu_writes_to_the_pool_keep_the_send_behind_the_steps() {
+        let pool = |from: usize, to: usize| from < 0x2000 && to > 0x1000;
+        let may = |step: &Step, taken: bool| may_write_pool(step, || taken, pool);
+        assert!(may(&Step::Copy(0x1800, 0x9000, 16), false));
+        assert!(may(&Step::Copy(0xff8, 0x9000, 16), false));
+        assert!(!may(&Step::Copy(0x1800, 0x9000, 16), true));
+        assert!(!may(&Step::Copy(0xff0, 0x1000, 16), false));
+        assert!(!may(&Step::Copy(0x2000, 0x1000, 16), false));
+        assert!(!may(&Step::Copy(usize::MAX - 4, 0x1000, 16), false));
+        assert!(may(&Step::Run(Box::new(|| ())), false));
+        assert!(!may(&Step::Host(Box::new(|| ()), (0x1000, 0x2000)), false));
+        assert!(!may(&Step::Plane((0x1000, 16), Box::new(|| ())), false));
+        assert!(!may(&Step::Fill(0x1800, 0x1800, 16, None), false));
     }
 }
 
@@ -3674,6 +3820,10 @@ impl Drop for Scratch {
 }
 
 const SCRATCH_CHUNK: u64 = 4 << 20;
+// `VICTORY_MIRROR_BESIDE`'s job must never take `deferred()` (the line thread
+// may run it inline while holding that lock): a piece of the mirror's send
+// stays within one scratch chunk.
+const _: () = assert!(crate::arena::mirror::PIECE as u64 <= SCRATCH_CHUNK);
 /// A list's first chunk when the chunks are shared ([`scratch_pool`]): most
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
@@ -6007,7 +6157,7 @@ struct Handoff {
     /// The slots its steps on the card fill ([`off_line`]).
     slots: Option<card_steps::Slots>,
     /// The preludes recorded by the sender, and their places in `lists`
-    /// ([`preludes_off_line`]).
+    /// ([`preludes_off_line`], [`preludes_sent`]).
     preludes: Vec<(usize, PreludeJob)>,
 }
 
@@ -10748,6 +10898,68 @@ impl Host {
         crate::watch::ask_once(ranges);
     }
 
+    /// With [`mirror_beside`], behind [`Batch::refresh_front`]: what goes to
+    /// the pool's mirror begun on a kept thread. `None` where it must stay
+    /// behind the steps of `runs` (those `taken` names are done on the card).
+    /// Under the submission lock; the caller joins it before it lets go of
+    /// `runs` or the lock.
+    fn begin_mirror(&self, runs: &[&HostList], taken: impl Fn(&HostList, usize) -> bool) -> Option<crate::shadow::Begun<MirrorSent>> {
+        let first = *runs.first()?;
+        let ready = refresh_front() && wide_textures() && crate::watch::is_kept() && crate::arena::mirror::send_goes_beside();
+        // (A prelude's uploads refresh their textures among the steps.)
+        let apart = ready
+            && runs.iter().all(|&list| {
+                let steps = list.deferred();
+                !list.has_prelude_uploads.load(Ordering::Relaxed)
+                    && !steps
+                        .copies
+                        .iter()
+                        .enumerate()
+                        .any(|(i, step)| may_write_pool(step, || taken(list, i), crate::arena::mirror::meets_pool))
+            });
+        if !apart {
+            MIRROR_BESIDE[1].fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        MIRROR_BESIDE[0].fetch_add(1, Ordering::Relaxed);
+        let send = MirrorSend { host: self, first };
+        Some(crate::shadow::begin(move || {
+            let _sending = crate::timeline::span("beside: what goes to the pool's mirror");
+            // SAFETY: the submission this is of joins it, or drops it when it
+            // unwinds, which waits too, before it lets go of its lists; the
+            // host lives for good.
+            unsafe { send.run() }
+        }))
+    }
+
+    /// The lists for the mirrors around a submission's: what is sent, and
+    /// what reads the pool's before the lists and after them. `begun`: the
+    /// first is being made ([`Host::begin_mirror`]).
+    fn mirror_lists(
+        &self,
+        runs: &[&HostList],
+        number: u64,
+        begun: Option<crate::shadow::Begun<MirrorSent>>,
+    ) -> [Option<ID3D12CommandList>; 3] {
+        let timed = std::time::Instant::now();
+        let sent = if let Some(begun) = begun {
+            let MirrorSent(sent) = begun.join();
+            MIRROR_BESIDE[3].fetch_add(timed.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            sent
+        } else {
+            let sent = runs.first().and_then(|&first| arena_uploads::send(self, first));
+            crate::arena::mirror::timed(0, timed);
+            sent
+        };
+        let timed = std::time::Instant::now();
+        // The pool's mirror (`VICTORY_POOL_MIRROR`): what shaders may write in
+        // it is read out of it before the lists and after them, to be landed
+        // (`crate::arena::mirror`'s `land_backs`).
+        let (before, after) = arena_uploads::pool_back(self, runs, number);
+        crate::arena::mirror::timed(1, timed);
+        [sent, before, after]
+    }
+
     /// [`Host::execute`], or with `late` the first half of
     /// [`Host::execute_late`]: the lists are prepared and sent, and what is
     /// to be done once they have run comes back with the submission lock
@@ -11039,6 +11251,15 @@ impl Host {
         } else if ahead_of_writes() {
             batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
         }
+        // What goes to the pool's mirror, begun beside the steps
+        // (`VICTORY_MIRROR_BESIDE=1`), and waited for behind them.
+        let mirror_begun = if late && publish && mirror_beside() {
+            self.begin_mirror(runs, |list, i| {
+                own.as_ref().is_some_and(|own| own.takes(list, i)) || beside::has(&put_beside, list, i)
+            })
+        } else {
+            None
+        };
         next("submit: the lists' steps");
         batch.forwards = place::forwards(&air, runs);
         let mut pending_preludes: Vec<(usize, PreludeJob)> = Vec::new();
@@ -11064,18 +11285,12 @@ impl Host {
         // tiles mapped, and what its writers told up to now copied into it by
         // a list of its own that runs first, ahead of the first list's
         // prelude. After the lists' steps, which may write title memory (and
-        // tell it).
-        let timed = std::time::Instant::now();
-        let mut mirror_list = runs.first().and_then(|&first| arena_uploads::send(self, first));
-        crate::arena::mirror::timed(0, timed);
-        let timed = std::time::Instant::now();
-        // The pool's mirror (`VICTORY_POOL_MIRROR`): what shaders may write in
-        // it is read out of it before the lists and after them, to be landed
-        // (`crate::arena::mirror`'s `land_backs`).
-        let (mut pool_before, pool_after) = arena_uploads::pool_back(self, runs, this_submission);
-        crate::arena::mirror::timed(1, timed);
+        // tell it). Begun beside them, it is waited for below.
+        let mirror_lists = mirror_begun.is_none().then(|| self.mirror_lists(runs, this_submission, None));
         let mut later_preludes: Vec<(usize, PreludeJob)> = Vec::new();
-        if publish && preludes_off_line() {
+        if publish && preludes_sent() {
+            later_preludes = std::mem::take(&mut pending_preludes);
+        } else if publish && preludes_off_line() {
             let first = usize::from(own.is_some());
             (later_preludes, pending_preludes) =
                 pending_preludes.into_iter().partition(|(run_idx, job)| *run_idx >= first && job.plan.states_only());
@@ -11083,6 +11298,12 @@ impl Host {
         let mut later_iter = std::mem::take(&mut later_preludes).into_iter().peekable();
         let recorded = record_preludes(&pending_preludes);
         let mut recorded_iter = pending_preludes.into_iter().zip(recorded).peekable();
+        batch.fill();
+        next("submit: the last refreshes");
+        batch.flush();
+        // (Before the asking it reads ends.)
+        let [mut mirror_list, mut pool_before, pool_after] =
+            mirror_lists.unwrap_or_else(|| self.mirror_lists(runs, this_submission, mirror_begun));
         for (run_idx, list) in runs.iter().enumerate() {
             firsts.push(lists.len());
             // (Inside the first list's part, so that whatever sends or times
@@ -11107,9 +11328,6 @@ impl Host {
         if let Some(after) = pool_after {
             lists.push(Some(after));
         }
-        batch.fill();
-        next("submit: the last refreshes");
-        batch.flush();
         crate::watch::ask_once_end();
         split.part(2);
         next("submit: snapshots");
@@ -14250,6 +14468,23 @@ fn submit_split_line(frames: f64) {
             sent[4],
             sent[15],
             sent[5],
+        );
+    }
+    let [later, later_ns] = [0, 1].map(|i| PRELUDES_LATER[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if later > 0.0 {
+        tracing::info!(
+            "preludes recorded by the sending thread per frame: {later:.1}, {:.2} ms (VICTORY_PRELUDES_SENT, \
+             VICTORY_PRELUDES_OFF_LINE)",
+            later_ns / 1e6
+        );
+    }
+    let [sends, behind, took, waited] = [0, 1, 2, 3].map(|i| MIRROR_BESIDE[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if sends + behind > 0.0 {
+        tracing::info!(
+            "what goes to the pool's mirror per frame (VICTORY_MIRROR_BESIDE=1): {sends:.1} submissions sent it beside their steps, \
+             {:.2} ms on the kept threads, {:.2} ms waited for; {behind:.1} behind them",
+            took / 1e6,
+            waited / 1e6
         );
     }
     let [first, again] = [0, 1].map(|i| HEAP_SYNC_FIRST[i].swap(0, Ordering::Relaxed) as f64 / frames);

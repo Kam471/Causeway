@@ -1877,26 +1877,40 @@ pub(crate) fn wrote_cpu(at: usize, len: usize) {
     }
 }
 
+/// `VICTORY_PAGES_DUE_COPY=0`: what the title writes through other views of
+/// a page is not copied into the page's home ([`due`]). On by default.
+fn due_copy_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGES_DUE_COPY").is_none_or(|v| v != "0"))
+}
+
 /// The arena's 64 KiB `blocks` were noted written by `crate::watch` (due:
 /// a view of their page outside the arena may have been written, the
 /// title's stores through its CPU or pool view): to be sent, and counted for
 /// the textures over them.
-pub(crate) fn due(blocks: &[usize]) {
+pub(crate) fn due(blocks: &[(usize, u16)]) {
     if blocks.is_empty() || !on() {
         return;
     }
     const BLOCK: usize = crate::watch::PAGE;
     let made = MADE.get().and_then(Option::as_ref);
-    for &block in blocks {
-        if let Some(made) = made {
-            mark(made, block * BLOCK, BLOCK);
+    for &(block, parts) in blocks {
+        for (first, n) in super::due_diff::runs(parts) {
+            let (at, len) = (block * BLOCK + first * 4096, n * 4096);
+            if let Some(made) = made {
+                mark(made, at, len);
+            }
+            // With the pages at home on the card, `mark` sends nothing: what the
+            // title writes through another view of the page goes into its home
+            // from title memory, before the count goes up (as in SandBar
+            // 17f455d3; 72c0cb29 took it out so that the writing code is hooked
+            // instead, which nothing does yet, and the home then keeps old
+            // bytes). `VICTORY_PAGES_DUE_COPY=0` leaves it out.
+            if pages() && due_copy_on() {
+                super::homes::copy_in(at, len, std::panic::Location::caller());
+            }
+            crate::cardpool::card_written(at as u64, len as u64);
         }
-        // With the pages at home on the card, `mark` sends nothing: what the
-        // title writes through another view of the page is not in its home
-        // (no copy from title memory here, by design: those stores are to
-        // reach the home by a hook at the writing code, `homes::outside_write`
-        // names the sites). Only the count goes up.
-        crate::cardpool::card_written((block * BLOCK) as u64, BLOCK as u64);
     }
     if !stats_on() {
         return;
@@ -1904,7 +1918,7 @@ pub(crate) fn due(blocks: &[usize]) {
     const PAGE: usize = 4096;
     let used = USED.lock().unwrap_or_else(|e| e.into_inner());
     let (mut read, mut committed, mut rest) = (0u64, 0u64, 0u64);
-    for &block in blocks {
+    for &(block, _) in blocks {
         for page in (block * BLOCK..(block + 1) * BLOCK).step_by(PAGE) {
             if meets(&used, page, page + PAGE) {
                 read += 1;
@@ -1937,9 +1951,9 @@ pub(crate) fn sweep() {
         crate::watch::arena_sweep(made.at, made.at + made.len);
         return;
     }
-    for (a, b) in made.committed_runs(0, made.len.div_ceil(TILE)) {
-        crate::watch::arena_sweep(made.at + a * TILE, made.at + b * TILE);
-    }
+    let runs: Vec<(usize, usize)> =
+        made.committed_runs(0, made.len.div_ceil(TILE)).into_iter().map(|(a, b)| (made.at + a * TILE, made.at + b * TILE)).collect();
+    crate::watch::arena_sweep_runs(&runs);
 }
 
 /// The pool's part of [`sweep`]: what the write watch's journal has of the
@@ -2971,6 +2985,15 @@ fn join_wait_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_COHERENT_JOIN_WAIT").is_some_and(|v| v == "1"))
 }
 
+/// Whether a submission's send may be made beside its steps
+/// (`crate::host`'s `mirror_beside`): over the pool alone (the arena's
+/// notices come from refreshes too), and with nothing in it that waits for a
+/// flight to land ([`join_wait_on`]: the thread that lands it might be the
+/// one that took the job).
+pub(crate) fn send_goes_beside() -> bool {
+    pool_on() && !on() && !join_wait_on()
+}
+
 /// The pool ranges each submission not yet landed declares shaders write
 /// (all of them, not only the set's), by number: recorded by
 /// `arena_uploads::pool_back`, dropped at landing ([`land_backs`]).
@@ -3881,6 +3904,9 @@ pub(crate) fn line(frames: f64) {
             AGAIN.load(Relaxed),
             per(FRESH_BYTES.swap(0, Relaxed)) / 1e6,
         );
+    }
+    if super::due_diff::on() {
+        tracing::info!("mirror{}{}", super::due_diff::line(frames), super::heat::line(frames));
     }
     if stats_on() {
         let [blocks, read, committed, rest] = std::array::from_fn(|i| DUE[i].swap(0, Relaxed));

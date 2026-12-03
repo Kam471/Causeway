@@ -30,6 +30,8 @@
 //! noted them ([`check`]).
 #![cfg(windows)]
 
+pub(crate) mod due_diff;
+pub(crate) mod heat;
 pub(crate) mod homes;
 pub(crate) mod mirror;
 pub(crate) mod probe;
@@ -240,6 +242,7 @@ fn wrote_by(at: usize, len: usize, by: &'static std::panic::Location<'static>) {
         return;
     };
     NOTED.fetch_add(len as u64, Ordering::Relaxed);
+    due_diff::forget(at, len);
     if check_on() {
         last_noted(at, len, by);
     }

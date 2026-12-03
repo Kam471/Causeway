@@ -4,8 +4,9 @@
 //! since the last one goes from title memory into the mirror, in front of
 //! the submission's lists.
 //!
-//! Where: after every list's steps, on the submitting thread ([`send`]): the
-//! tile mappings go to the queue there, and the copies are recorded into a
+//! Where: after every list's steps, on the submitting thread ([`send`]; with
+//! `VICTORY_MIRROR_BESIDE=1` beside them, where none of them matters to it):
+//! the tile mappings go to the queue there, and the copies are recorded into a
 //! list of their own, which the submission puts first in its first list's
 //! part, ahead of that list's prelude. So:
 //! - the mappings are on the queue before anything that uses the tiles, and

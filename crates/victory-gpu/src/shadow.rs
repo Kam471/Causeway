@@ -2996,6 +2996,44 @@ pub(crate) fn copy_beside(copies: Vec<(usize, usize, usize)>) -> Beside {
     Beside(Some(queued(copy_jobs(copies, false), 0)))
 }
 
+/// One piece of work going on on a kept thread while this one does other
+/// work ([`begin`]). Dropping it waits for the work and lets its result go.
+pub(crate) struct Begun<T> {
+    beside: Beside,
+    made: Arc<Mutex<Option<std::thread::Result<T>>>>,
+}
+
+impl<T> Begun<T> {
+    /// What the work made, once it is done. If no kept thread took it yet,
+    /// this one does it. A panic of the work goes on here.
+    pub(crate) fn join(self) -> T {
+        self.beside.join();
+        let made = self.made.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match made {
+            Some(Ok(made)) => made,
+            Some(Err(panic)) => std::panic::resume_unwind(panic),
+            None => unreachable!("a job on the kept threads' queue was not run"),
+        }
+    }
+}
+
+/// `work` begun on a kept thread. Any thread that waits for jobs of its own
+/// may take it ([`Beside`]'s drop): it must not need a lock such a thread may
+/// hold, nor wait for what one of them does.
+pub(crate) fn begin<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Begun<T> {
+    let made = Arc::new(Mutex::new(None));
+    let put = made.clone();
+    let job: Job = Box::new(move || {
+        // (Jobs do not panic: the one that joins does.)
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        *put.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+    });
+    Begun {
+        beside: Beside(Some(queued(vec![job], 0))),
+        made,
+    }
+}
+
 /// [`wide`], for the host's own work on host copies (a submission's
 /// refreshes, the merge of what shaders wrote to card copies).
 pub(crate) fn wide_run(jobs: Vec<Box<dyn FnOnce() + Send>>) {
@@ -3713,6 +3751,27 @@ mod wide_tests {
             wide(jobs);
             assert_eq!(ran.load(Ordering::Relaxed), n * (n + 1) / 2, "{n} jobs");
         }
+    }
+
+    /// What is begun beside is done once, whoever takes it, its result is
+    /// the joiner's, and so is its panic; other jobs run meanwhile.
+    #[test]
+    fn what_is_begun_beside_is_joined() {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let (seen, done) = (ran.clone(), ran.clone());
+        let begun = super::begin(move || seen.fetch_add(1, Ordering::Relaxed) + 41);
+        super::wide_each(20, move |_| {
+            done.fetch_add(100, Ordering::Relaxed);
+        });
+        assert_eq!(begun.join() % 100, 41);
+        assert_eq!(ran.load(Ordering::Relaxed), 2001);
+        // Dropped without joining: done all the same.
+        let seen = ran.clone();
+        drop(super::begin(move || seen.fetch_add(1, Ordering::Relaxed)));
+        assert_eq!(ran.load(Ordering::Relaxed), 2002);
+        let panics = super::begin(|| -> usize { panic!("a panic of the work") });
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panics.join())).is_err());
+        assert_eq!(super::begin(|| 7).join(), 7);
     }
 
     /// Copies cut into jobs copy every byte once: long ones, short ones
