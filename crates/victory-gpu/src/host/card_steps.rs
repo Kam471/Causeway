@@ -2766,7 +2766,7 @@ mod tests {
             c.close();
             let number = host.execute_own(&c);
             settle_now(WHY_SYNC);
-            assert!(FINISHED.load(Ordering::Acquire) >= number);
+            assert!(FINISHED.load(Ordering::Acquire) >= number.0);
             let wanted: Vec<u8> = (0..2000)
                 .map(|i| match i {
                     500..800 => 0x80 | (round * 31 + i - 500) as u8,
@@ -3129,7 +3129,7 @@ void main() {
             submit_us.push(t0.elapsed().as_micros() as u64);
 
             settle_now(WHY_SYNC);
-            assert!(FINISHED.load(Ordering::Acquire) >= num);
+            assert!(FINISHED.load(Ordering::Acquire) >= num.0);
             // SAFETY: flight and pass have landed.
             let got = unsafe { std::slice::from_raw_parts(out_data.cast_const(), 96) };
             let want0: Vec<u8> = (0..0x20usize)
