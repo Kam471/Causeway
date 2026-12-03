@@ -238,6 +238,8 @@ fn wrote_by(at: usize, len: usize, by: &'static std::panic::Location<'static>) {
     mirror::wrote(at, len);
     // (Every channel comes through here: the card's memory's notices too.)
     crate::cardpool::card_written(at as u64, len as u64);
+    // (And the asking made ahead of its submission, `VICTORY_ASK_NEXT`.)
+    crate::watch::touched(at, len);
     let Some((at, len)) = part(at, len) else {
         return;
     };

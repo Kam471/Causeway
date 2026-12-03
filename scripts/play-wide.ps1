@@ -21,6 +21,9 @@ try {
     # The submitting thread's work split over two threads; no freezes when the camera turns (windows kept 30 s); the present
     # called by the sending thread; copies of aliased textures taken straight.
     $sets += ",VICTORY_ARENA_AHEAD=1,VICTORY_SUBMIT_SPLIT=1,VICTORY_OFF_LINE=1,VICTORY_COMING_AT_SUBMIT=0,VICTORY_WINDOW_STICKY_S=30,VICTORY_PRESENT_SENT=1,VICTORY_ALIAS_DIRECT=1"
+    # The streamed 3D data once on the card, only its changed parts sent, the pages the title keeps writing left open, and
+    # the preludes recorded by the sending thread.
+    $sets += ",VICTORY_ARENA_MIRROR=1,VICTORY_ARENA_MIRROR_MAX_MB=64,VICTORY_ARENA_MIRROR_MB=3584,VICTORY_ARENA_DUE_DIFF=1,VICTORY_ARENA_HOT=1,VICTORY_PRELUDES_SENT=1"
     [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory "$g\victory.exe" -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
 } finally {

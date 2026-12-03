@@ -452,6 +452,45 @@ impl PageEpochs {
         out
     }
 
+    /// [`PageEpochs::collect_range`] of the pages written after `since` only,
+    /// added to `out` (no list of the others is made).
+    fn collect_range_after(&self, first: usize, last: usize, since: u64, out: &mut Vec<(usize, u64)>) {
+        use std::sync::atomic::Ordering::Acquire;
+        if first >= last || last > Self::MAX_PAGES {
+            return;
+        }
+        let mut page = first;
+        while page < last {
+            let l0 = page >> Self::L0_SHIFT;
+            let mid_ptr = self.0[l0].load(Acquire);
+            if mid_ptr.is_null() {
+                page = ((l0 + 1) << Self::L0_SHIFT).min(last);
+                continue;
+            }
+            // SAFETY: non-null and permanently allocated.
+            let mid = unsafe { &*mid_ptr };
+            let l0_end = ((l0 + 1) << Self::L0_SHIFT).min(last);
+            while page < l0_end {
+                let l1 = (page >> Self::L1_SHIFT) & (Self::L1_LEN - 1);
+                let l1_end = (((page >> Self::L1_SHIFT) + 1) << Self::L1_SHIFT).min(l0_end);
+                let leaf_ptr = mid[l1].load(Acquire);
+                if leaf_ptr.is_null() {
+                    page = l1_end;
+                    continue;
+                }
+                // SAFETY: non-null and permanently allocated.
+                let leaf = unsafe { &*leaf_ptr };
+                while page < l1_end {
+                    let w = leaf[page & (Self::L2_LEN - 1)].load(Acquire);
+                    if w > since {
+                        out.push((page, w));
+                    }
+                    page += 1;
+                }
+            }
+        }
+    }
+
     fn any_after(&self, first: usize, last: usize, since: u64) -> bool {
         use std::sync::atomic::Ordering::Acquire;
         if first >= last || last > Self::MAX_PAGES {
@@ -1262,46 +1301,166 @@ pub(crate) fn first() -> bool {
     *ON.get_or_init(|| once() && std::env::var_os("VICTORY_ASK_FIRST").is_some_and(|v| v == "1"))
 }
 
+/// `VICTORY_ASK_SPIN=1` (off by default; needs [`first`], `VICTORY_ASK_FIRST=1`):
+/// the thread kept for [`ask_first`] polls for its next job for
+/// `VICTORY_ASK_SPIN_US` (default 1500) after one, instead of sleeping at
+/// once, and a submission that waits for its asking polls for it for
+/// [`ASK_WAIT_SPIN`] before it sleeps.
+///
+/// Why `VICTORY_ASK_FIRST=1` measured nothing (kept log s4 against the four
+/// controls beside it): a frame has 25 submissions, each hands its asking to
+/// a thread that sleeps between them and is woken, and is woken again when
+/// it is done. The asking the thread waits for went from 2.8 to 6.4 ms a
+/// frame, while the work it can hide behind (planning steps for the card,
+/// the flights' look, the heaps' records) is only 1.2 ms of the frame. Two
+/// wake-ups of 50 to 100 microseconds a submission ate what the overlap
+/// gave. With both sides polling no wake-up is left, and the counters of
+/// [`first_times`] say what the asking costs there and how long the
+/// submission waits for it.
+///
+/// What does not change: what is asked, by whom it is waited for, and the
+/// asking made again after flights were waited for. One core of the
+/// processor is busy while submissions come, a P core if one is free.
+pub(crate) fn spin() -> bool {
+    crate::asked_for!("VICTORY_ASK_SPIN")
+}
+
+/// How long the thread of [`ask_first`] polls for a job after one when
+/// [`spin`] is on (`VICTORY_ASK_SPIN_US`, 0 to 20,000).
+fn spin_idle() -> std::time::Duration {
+    static US: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let us = *US.get_or_init(|| {
+        std::env::var("VICTORY_ASK_SPIN_US").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(1500, |us| us.min(20_000))
+    });
+    std::time::Duration::from_micros(us)
+}
+
+/// How long a submission polls for its asking before it sleeps, when [`spin`]
+/// is on: more than an asking takes (about 0.1 ms).
+const ASK_WAIT_SPIN: std::time::Duration = std::time::Duration::from_micros(500);
+
+/// Since the last frame line, of [`ask_first`] with `VICTORY_ASK_FIRST=1`:
+/// askings handed over; microseconds from handing over to the start; microseconds
+/// asking there; microseconds the submission waited for it; waits that went
+/// to sleep.
+static ASK_FIRST_US: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// [`ASK_FIRST_US`], taken and reset.
+pub(crate) fn first_times() -> [u64; 5] {
+    std::array::from_fn(|i| ASK_FIRST_US[i].swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A flag one thread sets and another waits for, which polls for it before
+/// it sleeps.
+struct Made {
+    done: std::sync::atomic::AtomicBool,
+    lock: Mutex<()>,
+    moved: Condvar,
+}
+
+impl Made {
+    fn new() -> Self {
+        Self { done: std::sync::atomic::AtomicBool::new(false), lock: Mutex::new(()), moved: Condvar::new() }
+    }
+
+    fn set(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+        // (Under the lock, so that a waiter between its look and its wait is not missed.)
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.moved.notify_all();
+    }
+
+    fn is_set(&self) -> bool {
+        self.done.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Until it is set, polling for `spin` first. Whether it had to sleep.
+    fn wait(&self, spin: std::time::Duration) -> bool {
+        if !spin.is_zero() {
+            let until = std::time::Instant::now() + spin;
+            while !self.is_set() && std::time::Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        }
+        if self.is_set() {
+            return false;
+        }
+        let mut held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !self.is_set() {
+            held = self.moved.wait(held).unwrap_or_else(|e| e.into_inner());
+        }
+        true
+    }
+}
+
+/// What [`ask_first`] hands to its thread.
+type AskJob = Box<dyn FnOnce() + Send>;
+
+/// The next job of `jobs`: polled for up to `spin` first, then waited for.
+/// None when no job can come any more.
+fn next_job(jobs: &std::sync::mpsc::Receiver<AskJob>, spin: std::time::Duration) -> Option<AskJob> {
+    use std::sync::mpsc::TryRecvError;
+    if !spin.is_zero() {
+        let until = std::time::Instant::now() + spin;
+        loop {
+            match jobs.try_recv() {
+                Ok(job) => return Some(job),
+                Err(TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Empty) => {}
+            }
+            if std::time::Instant::now() >= until {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+    }
+    jobs.recv().ok()
+}
+
 /// A submission's one asking, begun by [`ask_first`]: whether it is made.
-pub(crate) struct AskedFirst(std::sync::Arc<(Mutex<bool>, Condvar)>);
+pub(crate) struct AskedFirst(std::sync::Arc<Made>);
 
 impl AskedFirst {
     /// Until that asking is made (or has given up: [`ask_more`] finds out).
     pub(crate) fn wait(self) {
-        let done = &*self.0;
-        let mut made = done.0.lock().unwrap_or_else(|e| e.into_inner());
-        while !*made {
-            made = done.1.wait(made).unwrap_or_else(|e| e.into_inner());
-        }
+        use std::sync::atomic::Ordering::Relaxed;
+        let began = std::time::Instant::now();
+        let slept = self.0.wait(if spin() { ASK_WAIT_SPIN } else { std::time::Duration::ZERO });
+        ASK_FIRST_US[3].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        ASK_FIRST_US[4].fetch_add(u64::from(slept), Relaxed);
     }
 }
 
 /// [`ask_once`] of `ranges`, begun on the thread kept for it ([`first`]);
 /// here and now if there is no such thread.
 pub(crate) fn ask_first(ranges: Vec<(usize, usize)>) -> AskedFirst {
-    type Job = Box<dyn FnOnce() + Send>;
-    static THREAD: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> = std::sync::OnceLock::new();
-    let done = std::sync::Arc::new((Mutex::new(false), Condvar::new()));
+    use std::sync::atomic::Ordering::Relaxed;
+    static THREAD: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<AskJob>>>> = std::sync::OnceLock::new();
+    let done = std::sync::Arc::new(Made::new());
     let told = done.clone();
-    let job: Job = Box::new(move || {
+    let handed = std::time::Instant::now();
+    let job: AskJob = Box::new(move || {
+        let began = std::time::Instant::now();
+        ASK_FIRST_US[0].fetch_add(1, Relaxed);
+        ASK_FIRST_US[1].fetch_add((began - handed).as_micros() as u64, Relaxed);
         // (However it ends, the submission that waits goes on: where no
         // asking stands it makes its own.)
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask_once(&ranges)));
-        *told.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        told.1.notify_all();
+        ASK_FIRST_US[2].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        told.set();
     });
     let thread = THREAD.get_or_init(|| {
-        let (send, jobs) = std::sync::mpsc::channel::<Job>();
+        let (send, jobs) = std::sync::mpsc::channel::<AskJob>();
         std::thread::Builder::new()
             .name("victory-ask".into())
             .spawn(move || {
                 crate::cores::keep_on_fast_cores("victory-ask");
                 // (The submitting thread waits for it.)
                 let mut priority = crate::cores::Priority::new();
-                jobs.into_iter().for_each(|job| {
+                while let Some(job) = next_job(&jobs, if spin() { spin_idle() } else { std::time::Duration::ZERO }) {
                     priority.keep();
                     job()
-                })
+                }
             })
             .ok()
             .map(|_| Mutex::new(send))
@@ -1419,6 +1578,220 @@ fn ask_rest(ranges: &[(usize, usize)]) {
     j.kept = !ahead.is_empty();
     KEPT.store(j.kept, std::sync::atomic::Ordering::Release);
     j.ahead = ahead;
+}
+
+/// `VICTORY_ASK_NEXT=1` (off by default; with [`once`], without [`first`]):
+/// while a submission is in its later steps, a thread kept for it
+/// (`crate::host::scout`) asks about what the line's next one refreshes
+/// ([`ask_next`]). That one then asks only about what is left
+/// ([`ask_once_after`]).
+///
+/// What stays the same: the lists asked about ahead were submitted by the
+/// title before the asking, with nothing they wait for on the CPU left in
+/// front of them, so what they read of the title's was written before it.
+/// What we write into title memory afterwards (landings, copies among the
+/// steps) is told ([`touched`]), and asked about again. An answer is in the
+/// journal before anyone relies on it, as any thread's.
+pub(crate) fn next_on() -> bool {
+    crate::asked_for!("VICTORY_ASK_NEXT") && once() && !first()
+}
+
+/// Whether the next submission's ranges are being asked about ahead, or were
+/// ([`next_opens`] to [`next_closes`]): what we write then is kept.
+static NEXT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Page ranges we wrote since [`next_opens`]. `None`: nobody knows, or too
+/// many.
+static NEXT_TOUCHED: Mutex<Option<Vec<(usize, usize)>>> = Mutex::new(None);
+
+/// The most ranges [`NEXT_TOUCHED`] holds.
+const NEXT_TOUCHED_MOST: usize = 4096;
+
+/// We wrote title memory `[at, at + len)`; called once the bytes are in.
+pub(crate) fn touched(at: usize, len: usize) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if len == 0 || !next_on() {
+        return;
+    }
+    // The bytes before the look: where it finds nothing open, an asking
+    // opened later finds them written.
+    std::sync::atomic::fence(SeqCst);
+    if NEXT_OPEN.load(SeqCst) {
+        keep_touched(at, len);
+    }
+}
+
+/// `[at, at + len)` into [`NEXT_TOUCHED`].
+fn keep_touched(at: usize, len: usize) {
+    let (from, to) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
+    let mut touched = NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ranges) = touched.as_mut() else {
+        return;
+    };
+    if let Some(last) = ranges.last_mut()
+        && last.0 <= from
+        && from <= last.1
+    {
+        last.1 = last.1.max(to);
+        return;
+    }
+    if ranges.len() < NEXT_TOUCHED_MOST {
+        ranges.push((from, to));
+        return;
+    }
+    *touched = None;
+    NEXT_SPOILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Since the last frame-rate line: times [`NEXT_TOUCHED`] became `None`.
+static NEXT_SPOILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`NEXT_SPOILED`], taken.
+pub(crate) fn next_spoils() -> u64 {
+    NEXT_SPOILED.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Before [`ask_next`]: what we write from here on is kept.
+pub(crate) fn next_opens() {
+    use std::sync::atomic::Ordering::SeqCst;
+    *NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+    NEXT_OPEN.store(true, SeqCst);
+    std::sync::atomic::fence(SeqCst);
+}
+
+/// Nothing asked ahead is waiting for its submission.
+pub(crate) fn next_closes() {
+    NEXT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Title memory was, or will be, written where nobody tells: what was asked
+/// ahead stands for nothing.
+pub(crate) fn next_spoiled() {
+    if NEXT_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+        && NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner()).take().is_some()
+    {
+        NEXT_SPOILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Of `ranges`, the pages to ask the kernel about: not those in `asked`, nor
+/// what is known without it (as [`ask_once`]).
+fn next_pieces(ranges: &[(usize, usize)], asked: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    crate::heap_hooks::tell_watch();
+    let owned_ranges = owned_snapshot();
+    let mut pieces: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter(|r| r.0 < r.1 && !published_after_tell(r.0, r.1))
+        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
+        .filter(|&(first, last)| !owned_in(&owned_ranges, first, last) && !ahead_contains(asked, first, last))
+        .collect();
+    pieces.sort_unstable();
+    pieces.dedup();
+    pieces
+}
+
+/// What lies in one of `a` and in one of `b` (each in order, none touching
+/// another).
+fn both(a: &[(usize, usize)], b: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut i, mut k) = (0, 0);
+    while let (Some(x), Some(y)) = (a.get(i), b.get(k)) {
+        let (from, to) = (x.0.max(y.0), x.1.min(y.1));
+        if from < to {
+            out.push((from, to));
+        }
+        if x.1 <= y.1 {
+            i += 1;
+        } else {
+            k += 1;
+        }
+    }
+    out
+}
+
+/// Asks about `ranges` for the line's next submission ([`next_on`]; behind
+/// [`next_opens`]): the pages found written are in the journal, as after any
+/// thread's asking, and the asking that stands now stands on. The page ranges
+/// that were asked about, for [`ask_once_after`].
+pub(crate) fn ask_next(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let pieces = next_pieces(ranges, &[]);
+    if pieces.is_empty() {
+        return Vec::new();
+    }
+    let runs = ahead_runs(&pieces, AHEAD_GAP);
+    let _held = Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect()));
+    let (mut asked, mut written) = (Vec::new(), Vec::new());
+    for &(i, k, ..) in &runs {
+        ask_run_all(&pieces[i..k], &mut asked, &mut written);
+    }
+    note_hot(&written);
+    let mut j = journal_mut();
+    let now = next_asking();
+    // As in `owner_wrote`: what is copied from now on is copied after these
+    // writes, and need not be copied again.
+    if j.kept {
+        j.ahead_asked = now;
+    }
+    for (page, parts) in written {
+        j.note(page, parts, now);
+    }
+    merged(asked)
+}
+
+/// [`ask_once`] of `ranges` behind an [`ask_next`] that asked about `asked`:
+/// only what that does not hold is asked, and what of it we wrote since. The
+/// pages asked again; `None` if all was asked as [`ask_once`] does.
+pub(crate) fn ask_once_after(asked: &[(usize, usize)], ranges: &[(usize, usize)]) -> Option<usize> {
+    // (Taken: what is on the list below came while this asked.)
+    let touched = NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(std::mem::take);
+    let Some(touched) = touched.filter(|_| once() && !asked.is_empty()) else {
+        ask_once(ranges);
+        return None;
+    };
+    ask_once_end();
+    let again = both(&merged(touched), asked);
+    let mut pieces = next_pieces(ranges, asked);
+    pieces.extend_from_slice(&again);
+    pieces.sort_unstable();
+    pieces.dedup();
+    let runs = ahead_runs(&pieces, AHEAD_GAP);
+    let held = (!runs.is_empty())
+        .then(|| Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect())));
+    let (mut more, mut written) = (Vec::new(), Vec::new());
+    for &(i, k, ..) in &runs {
+        ask_run_all(&pieces[i..k], &mut more, &mut written);
+    }
+    note_hot(&written);
+    let more = merged(more);
+    // (What was asked ahead and is refused now is another memory.)
+    let whole = again.iter().all(|&(a, b)| ahead_contains(&more, a, b));
+    let ahead = merged(asked.iter().copied().chain(more).collect());
+    let mut j = journal_mut();
+    let now = next_asking();
+    j.ahead_asked = now;
+    for (page, parts) in written {
+        j.note(page, parts, now);
+    }
+    // What we wrote while this asked: no asking stood, so those writers told
+    // the journal nothing ([`wrote`]). The list's lock is held until this one
+    // stands: who is not on the list yet finds it standing.
+    let late = NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let told = late.as_ref().filter(|_| whole).map(|late| both(&merged(late.clone()), &ahead));
+    let Some(told) = told else {
+        drop(late);
+        drop(j);
+        drop(held);
+        ask_once(ranges);
+        return None;
+    };
+    for page in told.into_iter().flat_map(|(from, to)| from..to) {
+        j.note(page, WHOLE, now);
+    }
+    j.kept = !ahead.is_empty();
+    KEPT.store(j.kept, std::sync::atomic::Ordering::Release);
+    j.ahead = ahead;
+    drop(late);
+    Some(again.iter().map(|&(a, b)| b - a).sum())
 }
 
 /// The submission's one asking stands no longer: its refreshes are done,
@@ -1609,6 +1982,36 @@ pub(crate) fn ahead_written(start: usize, end: usize) -> Option<(u64, Vec<(usize
             out.extend(WRITTEN_EPOCHS.collect_range(a, b));
         } else {
             out.extend(j.written.range(a..b).map(|(&p, &w)| (p, w)));
+        }
+    }
+    Some((j.ahead_asked, out))
+}
+
+/// [`ahead_written`] of the pages the journal noted at an asking after
+/// `since` (an [`asking_now`] taken before an earlier look at it) only: what
+/// the second part of a split sweep needs (`VICTORY_SWEEP_BESIDE=1`).
+///
+/// `asked` is the asking the first look found standing: if the ranges asked
+/// ahead were replaced since (a later `ask_ahead`), the pages of their new
+/// ranges may have been noted before `since` and never read, so all of them
+/// are given, as [`ahead_written`] does.
+pub(crate) fn ahead_written_after(start: usize, end: usize, since: u64, asked: u64) -> Option<(u64, Vec<(usize, u64)>)> {
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    let j = journal();
+    if j.ahead.is_empty() {
+        return None;
+    }
+    let since = if j.ahead_asked == asked { since } else { 0 };
+    let mut out = Vec::new();
+    for &(a, b) in &j.ahead {
+        let (a, b) = (a.max(first), b.min(last));
+        if a >= b {
+            continue;
+        }
+        if j.sync_epochs {
+            WRITTEN_EPOCHS.collect_range_after(a, b, since, &mut out);
+        } else {
+            out.extend(j.written.range(a..b).filter(|&(_, &w)| w > since).map(|(&p, &w)| (p, w)));
         }
     }
     Some((j.ahead_asked, out))
@@ -2225,6 +2628,8 @@ fn arena_due_noted(first: usize, last: usize) {
 fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
     let mut noted = Vec::with_capacity(due.len());
     {
+        // (One list for the views of all the blocks.)
+        let mut views: Vec<usize> = Vec::new();
         for block in due {
             // (A hot block: once a frame, due until then.)
             if !crate::arena::heat::note(block) {
@@ -2238,7 +2643,7 @@ fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
                 UNWATCHED_COUNTS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
-            let mut views = crate::inplace::pages_of(block * BLOCK);
+            crate::inplace::pages_of_into(block * BLOCK, &mut views);
             views.push(block * BLOCK);
             let closed = views.iter().map(|&view| view / BLOCK).all(|view| {
                 (crate::arena::holds_block(view) && !ARENA_FAULTED.any(view, view + 1))
@@ -2304,6 +2709,43 @@ pub(crate) fn arena_sweep_runs(runs: &[(usize, usize)]) {
     blocks.retain(|&block| ARENA_DUE.any(block, block + 1));
     if !blocks.is_empty() {
         note_due(g, blocks);
+    }
+}
+
+/// [`arena_sweep_runs`] in two parts (`VICTORY_SWEEP_BESIDE=1`): the first on
+/// a kept thread beside the submission's steps, `at_once` blocks to a hold of
+/// the guards' lock (the title's faults wait for it), the second inline after
+/// them with every run again (`first`: false). A block the first part could
+/// not make read-only stays due and is noted again by the second, so what the
+/// steps wrote through its views reaches the send. A hot block is noted once
+/// a frame: the first part leaves its note to the second, which is after the
+/// steps, where the old sweep made it.
+pub(crate) fn arena_sweep_part(runs: &[(usize, usize)], at_once: usize, first_part: bool) {
+    let Some((lo, hi)) = crate::arena::range() else {
+        return;
+    };
+    let mut blocks = Vec::new();
+    for &(at, end) in runs {
+        let (first, last) = ((at / BLOCK).max(lo / BLOCK), end.div_ceil(BLOCK).min(hi / BLOCK));
+        if first < last && (ARENA_COVER.any(first, last) || ARENA_DUE.any(first, last)) {
+            cover_or_due(first, last, &mut blocks);
+        }
+    }
+    if blocks.is_empty() {
+        return;
+    }
+    // (A fault on a view made read-only here is ours to take.)
+    install();
+    for chunk in blocks.chunks(at_once.max(1)) {
+        let mut g = guards();
+        cover_blocks(&mut g, chunk);
+        let mut due: Vec<usize> = chunk.iter().copied().filter(|&block| ARENA_DUE.any(block, block + 1)).collect();
+        if first_part {
+            due.retain(|&block| !crate::arena::heat::hot(block));
+        }
+        if !due.is_empty() {
+            note_due(g, due);
+        }
     }
 }
 
@@ -2440,6 +2882,8 @@ impl Drop for ArenaAsked {
 fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
     #[cfg(feature = "diagnostics")]
     let mut counts = [0u64; 3];
+    // (Lists for the views and the outside ones of all the blocks.)
+    let (mut views, mut outside): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     for &block in blocks {
         // Before the look at the views: one mapped after it sets it again.
         let changed = ARENA_COVER.take(block);
@@ -2453,8 +2897,9 @@ fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
         if !changed && crate::arena::heat::hot(block) {
             continue;
         }
-        let views = crate::inplace::pages_of(block * BLOCK);
-        let outside: Vec<usize> = views.iter().map(|&view| view / BLOCK).filter(|&view| !crate::arena::holds_block(view)).collect();
+        crate::inplace::pages_of_into(block * BLOCK, &mut views);
+        outside.clear();
+        outside.extend(views.iter().map(|&view| view / BLOCK).filter(|&view| !crate::arena::holds_block(view)));
         if outside.is_empty() {
             continue;
         }
@@ -2472,7 +2917,7 @@ fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
         let mut covered = view_guard() && views.len() <= MANY_VIEWS;
         let mut closed = false;
         if covered {
-            for other in outside {
+            for &other in &outside {
                 let was = g.protected.contains(other);
                 let done = protect_alias(g, other);
                 covered &= done;
@@ -8575,8 +9020,8 @@ mod many_askers_tests {
 #[cfg(test)]
 mod ask_holds {
     use super::{
-        Askings, PAGE, ask_ahead, ask_ahead_done, ask_once, ask_once_end, asked, is_kept, merged, one_view_test,
-        overlaps,
+        Askings, NEXT_TOUCHED, PAGE, ask_ahead, ask_ahead_done, ask_next, ask_once, ask_once_after, ask_once_end, asked, both,
+        is_kept, journal, keep_touched, merged, next_asking, one_view_test, overlaps, wrote,
     };
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::Duration;
@@ -8629,6 +9074,105 @@ mod ask_holds {
             VirtualFree(p as *mut _, 0, MEM_RELEASE);
             VirtualFree(q as *mut _, 0, MEM_RELEASE);
         }
+    }
+
+    /// What was asked ahead is asked again only where we wrote since, and
+    /// whole where nobody knows what we wrote.
+    #[test]
+    fn what_was_asked_ahead_is_asked_again_where_we_wrote() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+        let _one = one_view_test();
+        // SAFETY: a fresh write-watched allocation, freed at the end.
+        let p = unsafe {
+            VirtualAlloc(std::ptr::null(), 8 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        } as usize;
+        assert_ne!(p, 0);
+        let first = p / PAGE;
+        // SAFETY: a committed page of ours.
+        let write = |page: usize| unsafe { ((p + page * PAGE) as *mut u8).write_volatile(1) };
+        let noted = |page: usize| journal().written.contains_key(&(first + page));
+        let range = [(p, p + 8 * PAGE)];
+        write(1);
+        let ahead = ask_next(&range);
+        assert_eq!(ahead, [(first, first + 8)]);
+        assert!(noted(1), "the asking ahead did not note the page written");
+        write(2);
+        write(5);
+        *NEXT_TOUCHED.lock().unwrap() = Some(vec![(first + 2, first + 3)]);
+        assert_eq!(ask_once_after(&ahead, &range), Some(1));
+        assert!(noted(2), "a page we wrote was not asked about again");
+        assert!(!noted(5), "a page nobody told of was asked about again");
+        *NEXT_TOUCHED.lock().unwrap() = None;
+        assert_eq!(ask_once_after(&ahead, &range), None);
+        assert!(noted(5), "all of it was not asked about anew");
+        ask_once_end();
+        // SAFETY: our allocation.
+        unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// What another thread of ours writes around the second asking is in the
+    /// journal behind it, whenever it comes: told to the list in time, or to
+    /// the asking that stands.
+    #[test]
+    fn what_is_written_around_the_second_asking_is_told() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+        let _one = one_view_test();
+        // SAFETY: a fresh write-watched allocation, freed at the end.
+        let p = unsafe {
+            VirtualAlloc(std::ptr::null(), 8 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        } as usize;
+        assert_ne!(p, 0);
+        let range = [(p, p + 8 * PAGE)];
+        for round in 0..200usize {
+            *NEXT_TOUCHED.lock().unwrap() = Some(Vec::new());
+            let ahead = ask_next(&range);
+            let before = next_asking();
+            let at = p + round % 8 * PAGE;
+            let begin = std::sync::Barrier::new(2);
+            let told = std::thread::scope(|s| {
+                s.spawn(|| {
+                    begin.wait();
+                    (0..round % 50 * 20).for_each(|_| std::hint::spin_loop());
+                    // SAFETY: a committed page of ours.
+                    unsafe { (at as *mut u8).write_volatile(round as u8) };
+                    // (As a writer does with the switch on.)
+                    keep_touched(at, 1);
+                    wrote(at, 1);
+                });
+                begin.wait();
+                ask_once_after(&ahead, &range).is_some()
+            });
+            assert!(told);
+            let noted = journal().written.get(&(at / PAGE)).copied().unwrap_or(0);
+            // (Another test may have ended the asking.)
+            if asked(p, p + 8 * PAGE).is_some() {
+                assert!(noted > before, "a write around the second asking was lost (round {round})");
+            }
+            ask_once_end();
+        }
+        *NEXT_TOUCHED.lock().unwrap() = None;
+        // SAFETY: our allocation.
+        unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn what_two_rows_of_ranges_share() {
+        assert!(both(&[], &[(1, 4)]).is_empty());
+        assert!(both(&[(1, 4)], &[(4, 6)]).is_empty());
+        assert_eq!(both(&[(0, 3), (5, 9), (20, 30)], &[(2, 6), (8, 21), (29, 40)]), [
+            (2, 3),
+            (5, 6),
+            (8, 9),
+            (20, 21),
+            (29, 30)
+        ]);
+        assert_eq!(both(&[(0, 100)], &[(3, 5), (7, 9)]), [(3, 5), (7, 9)]);
     }
 
     #[test]
@@ -8886,5 +9430,85 @@ mod guard_choice_tests {
         assert_eq!(views, [page, 0x2_0000_0000 + 3 * BLOCK]);
         // none known: the block's own address
         assert_eq!(views_of_block(at, |_| Vec::new()), [page]);
+    }
+}
+
+#[cfg(test)]
+mod ask_first_tests {
+    use super::{AskJob, Made, next_job};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::time::Duration;
+
+    #[test]
+    fn a_flag_set_before_the_wait_does_not_sleep() {
+        let made = Made::new();
+        made.set();
+        assert!(!made.wait(Duration::ZERO));
+        assert!(!made.wait(Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_wait_ends_when_another_thread_sets_the_flag_polled_or_not() {
+        for spin in [Duration::ZERO, Duration::from_millis(5)] {
+            let made = Arc::new(Made::new());
+            let setter = made.clone();
+            let thread = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                setter.set();
+            });
+            made.wait(spin);
+            assert!(made.is_set());
+            thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_next_job_comes_polled_for_or_waited_for_and_none_when_the_sender_is_gone() {
+        let (send, jobs) = std::sync::mpsc::channel::<AskJob>();
+        let hit = Arc::new(AtomicBool::new(false));
+        let told = hit.clone();
+        send.send(Box::new(move || told.store(true, SeqCst))).unwrap();
+        let job = next_job(&jobs, Duration::from_millis(1)).unwrap();
+        job();
+        assert!(hit.load(SeqCst));
+        // No polling: it waits for a job another thread sends.
+        let told = hit.clone();
+        told.store(false, SeqCst);
+        let sender = send.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            sender.send(Box::new(move || told.store(true, SeqCst))).unwrap();
+        });
+        let job = next_job(&jobs, Duration::ZERO).unwrap();
+        thread.join().unwrap();
+        job();
+        assert!(hit.load(SeqCst));
+        // Nothing can come any more: polled for, then waited for, it ends.
+        drop(send);
+        assert!(next_job(&jobs, Duration::from_millis(1)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod sweep_beside_tests {
+    use super::*;
+
+    /// Only the pages noted after `since` come out of the table, in order.
+    #[test]
+    fn epochs_after_a_stamp_leave_out_the_older_pages() {
+        let table = PageEpochs::new();
+        table.set(10, 5);
+        table.set(11, 9);
+        table.set(2000, 7);
+        table.set(70_000, 6);
+        let mut out = vec![(1, 1)];
+        table.collect_range_after(0, 80_000, 6, &mut out);
+        assert_eq!(out, [(1, 1), (11, 9), (2000, 7)]);
+        let mut none = Vec::new();
+        table.collect_range_after(0, 80_000, 9, &mut none);
+        assert!(none.is_empty());
+        table.collect_range_after(0, 80_000, 0, &mut none);
+        assert_eq!(none.len(), 4);
     }
 }

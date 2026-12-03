@@ -5,7 +5,9 @@
 //! the submission's lists.
 //!
 //! Where: after every list's steps, on the submitting thread ([`send`]; with
-//! `VICTORY_MIRROR_BESIDE=1` beside them, where none of them matters to it):
+//! `VICTORY_MIRROR_BESIDE=1` beside them, where none of them matters to it;
+//! with `VICTORY_SWEEP_BESIDE=1` the sweep that finds what is due is begun
+//! beside them and finished here):
 //! the tile mappings go to the queue there, and the copies are recorded into a
 //! list of their own, which the submission puts first in its first list's
 //! part, ahead of that list's prelude. So:
@@ -73,12 +75,22 @@ type Copy = (ID3D12Resource, u64, ID3D12Resource, u64, u64, usize);
 /// title memory into `first`'s upload memory now. `None`: nothing to send
 /// (or the mirror is off).
 pub(super) fn send(host: &Host, first: &HostList) -> Option<ID3D12CommandList> {
+    send_after(host, first, None)
+}
+
+/// [`send`] after the first part of a split sweep (`VICTORY_SWEEP_BESIDE=1`,
+/// `crate::arena::mirror`'s `sweep_first`), which was begun beside the
+/// submission's steps and is done: the sweep here is its second part.
+pub(super) fn send_after(host: &Host, first: &HostList, swept: Option<crate::arena::mirror::Swept>) -> Option<ID3D12CommandList> {
     if !crate::arena::mirror::on() && !crate::arena::mirror::pool_on() {
         return None;
     }
     // The due blocks of the title's stores through its other views first:
     // they are among what is sent now.
-    crate::arena::mirror::sweep();
+    match swept {
+        Some(swept) => crate::arena::mirror::sweep_second(swept),
+        None => crate::arena::mirror::sweep(),
+    }
     // Taken before the mappings are put on the queue: every range taken lies
     // in tiles given out before it was marked, so mapped here at the latest.
     let taken = crate::arena::mirror::take_dirty();

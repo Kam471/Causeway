@@ -2981,6 +2981,37 @@ fn mirror_beside() -> bool {
 /// sending took and nanoseconds the line's thread waited for it.
 static MIRROR_BESIDE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// Since the last frame-rate line, of submissions with
+/// `VICTORY_SWEEP_BESIDE=1`: those whose first sweep was begun beside their
+/// steps, those whose sweep stayed behind them, nanoseconds the first sweep
+/// took on the kept threads and nanoseconds the line's thread waited for it.
+static SWEEP_BESIDE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// With `VICTORY_SWEEP_BESIDE=1` (off by default; not measured yet), behind
+/// [`Batch::refresh_front`]: the first part of the arena's and the pool's
+/// mirror sweep (`crate::arena::mirror::sweep_first`) begun on a kept thread.
+/// Where the arena mirror is on, the whole send cannot go beside
+/// ([`mirror_beside`]), but its sweep, the dearest part, can: what the steps
+/// do after it is found by the second part, which `arena_uploads::send_after`
+/// does at the old place, with taking, copying and recording as before.
+/// `None` where the sweep must stay behind the steps (no asking stands, the
+/// refreshes are not first, the sweep waits for a flight to land).
+/// Under the submission lock; `Host::mirror_lists` joins it.
+fn begin_sweep() -> Option<crate::shadow::Begun<crate::arena::mirror::Swept>> {
+    if !(refresh_front() && crate::watch::is_kept() && crate::arena::mirror::sweep_goes_beside()) {
+        SWEEP_BESIDE[1].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    SWEEP_BESIDE[0].fetch_add(1, Ordering::Relaxed);
+    Some(crate::shadow::begin(|| {
+        let began = Instant::now();
+        let _sweeping = crate::timeline::span("beside: the first sweep of the mirror");
+        let swept = crate::arena::mirror::sweep_first();
+        SWEEP_BESIDE[2].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        swept
+    }))
+}
+
 /// Whether `step`, done on the CPU (a copy is not, if `taken`), may write
 /// title memory where `meets` says the pool's mirror is ([`mirror_beside`]).
 fn may_write_pool(step: &Step, taken: impl FnOnce() -> bool, meets: impl FnOnce(usize, usize) -> bool) -> bool {
@@ -6241,6 +6272,16 @@ fn present_sent() -> bool {
     crate::asked_for!("VICTORY_PRESENT_SENT") && split_send()
 }
 
+/// `VICTORY_PRESENT_COPY_SENT=1` (off by default): with [`present_sent`], the
+/// present's copy into the back buffer is published as the title's
+/// submissions are. Sent by the line's thread itself, it waits there until
+/// the sender has sent everything before it and the heaps' records are up to
+/// date, once a frame. A present the line's thread makes itself waits
+/// until that copy is sent ([`Host::present_placed`], before `show`).
+fn present_copy_sent() -> bool {
+    crate::asked_for!("VICTORY_PRESENT_COPY_SENT") && present_sent()
+}
+
 /// A present published for [`sender`] ([`present_sent`]): the swap chain,
 /// whether it may tear, the title's frame, what frame generation began for
 /// it and whether the call is timed.
@@ -8117,6 +8158,7 @@ mod smooth;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 mod flicker;
 mod recycle;
+pub(crate) mod scout;
 
 /// A buffer of at least `size` bytes for one recording of a list: taken
 /// again from [`recycle`] (`VICTORY_BUFFER_POOL=1`) or made by `make`. Its
@@ -8405,6 +8447,12 @@ fn read_backs(list: &HostList) {
                 );
             }
         }
+        crate::watch::touched(*at, shape.guest_bytes());
+    }
+    // (Those of textures are told of before their bytes are in.)
+    for back in &list.deferred().texture_backs {
+        let (at, end) = back.range();
+        crate::watch::touched(at, end - at);
     }
 }
 
@@ -10187,6 +10235,7 @@ impl Host {
                 }
                 Late::Write(at, what, bytes) => {
                     what.write(at as *mut u8, bytes);
+                    crate::watch::touched(at, bytes);
                     crate::land::spent(crate::land::stat::TOLD, telling)
                 }
                 Late::Signal(fence, value) => {
@@ -10572,13 +10621,17 @@ impl Host {
     /// flight ([`late_free_present`]): not waited for, settled with the
     /// others. The caller keeps the list and does not reset it before the
     /// submission whose number comes back has finished ([`FINISHED`]); 0 if
-    /// it ran and was waited for after all.
-    fn execute_own(&self, list: &HostList) -> u64 {
+    /// it ran and was waited for after all. The flag: the copy was published
+    /// ([`present_copy_sent`]) and may not be sent yet; the caller waits for
+    /// the sender before the present ([`wait_sent`]).
+    fn execute_own(&self, list: &HostList) -> (u64, bool) {
         late_threads();
-        let Some((submitted, sent)) = self.submit(&[list], &[], true, false) else {
-            return 0;
+        let Some((submitted, sent)) = self.submit(&[list], &[], true, present_copy_sent()) else {
+            return (0, false);
         };
         let number = sent.number;
+        let handoff = sent.handoff;
+        let published = handoff.is_some();
         {
             let mut line = line();
             line.joined(&sent.back, &sent.texture_back_ranges);
@@ -10598,11 +10651,16 @@ impl Host {
             }));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes)| Late::Write(at, what, bytes)));
         }
+        // Published ([`present_copy_sent`]): in the air from here on; the
+        // sender sends it.
+        if let Some(handoff) = handoff {
+            publish(Published::Run(handoff));
+        }
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
         LINE_MOVED.notify_one();
         RELAY_MOVED.notify_one();
         drop(submitted);
-        number
+        (number, published)
     }
 
     /// [`sender`]: a published present ([`present_sent`]). The call into the
@@ -10655,10 +10713,12 @@ impl Host {
         // each has been sent by now, so the wait ends: the values are given
         // under the submission lock in the order of publishing, this thread
         // sends the published ones in that order, and one sent under the
-        // lock (the present's copy, a submission from before the split was
-        // switched on) was on the queue before the lock was let go, which is
-        // before this one was published. Those hold plans too: left out,
-        // their plans stayed out and the results never started again.
+        // lock (the present's copy, unless it is published too
+        // ([`present_copy_sent`]), then it is ahead in this order; a submission
+        // from before the split was switched on) was on the queue before the
+        // lock was let go, which is before this one was published. Those hold
+        // plans too: left out, their plans stayed out and the results never
+        // started again.
         if h.flown && self.card_results_low() {
             let waiting = std::time::Instant::now();
             sender_wait(|line| !line.settling && !line.line.iter().any(|l| matches!(l, Late::Run(f) if f.fence < h.fence)));
@@ -10875,7 +10935,10 @@ impl Host {
                         }
                         landed.push((flight.lists, flight.order));
                     }
-                    Late::Write(at, what, bytes) => what.write(at as *mut u8, bytes),
+                    Late::Write(at, what, bytes) => {
+                        what.write(at as *mut u8, bytes);
+                        crate::watch::touched(at, bytes);
+                    }
                     Late::Signal(fence, value) => crate::fence::set(fence.as_this(), value),
                 }
             }
@@ -10974,6 +11037,7 @@ impl Host {
         runs: &[&HostList],
         number: u64,
         begun: Option<crate::shadow::Begun<MirrorSent>>,
+        swept: Option<crate::shadow::Begun<crate::arena::mirror::Swept>>,
     ) -> [Option<ID3D12CommandList>; 3] {
         let timed = std::time::Instant::now();
         let sent = if let Some(begun) = begun {
@@ -10981,7 +11045,14 @@ impl Host {
             MIRROR_BESIDE[3].fetch_add(timed.elapsed().as_nanos() as u64, Ordering::Relaxed);
             sent
         } else {
-            let sent = runs.first().and_then(|&first| arena_uploads::send(self, first));
+            // (`VICTORY_SWEEP_BESIDE=1`: its first part is waited for here.)
+            let swept = swept.map(|begun| {
+                let waiting = Instant::now();
+                let swept = begun.join();
+                SWEEP_BESIDE[3].fetch_add(waiting.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                swept
+            });
+            let sent = runs.first().and_then(|&first| arena_uploads::send_after(self, first, swept));
             crate::arena::mirror::timed(0, timed);
             sent
         };
@@ -11038,6 +11109,10 @@ impl Host {
             }
         };
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        // (One that is waited for lands here, with nobody told of all of it.)
+        if !late {
+            crate::watch::next_spoiled();
+        }
         // What goes to the queue from here goes behind what was published
         // (with `VICTORY_SUBMIT_SPLIT` unset nothing ever is, and this
         // returns at once).
@@ -11080,10 +11155,8 @@ impl Host {
         // below; it is waited for where it was made before.
         let asked_first = (late && crate::watch::first() && !upcheck::on()).then(|| {
             batch.copy_spans(runs);
-            let Batch { spans, ranges, .. } = &mut batch;
-            ranges.clear();
-            ranges.extend(spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)));
-            let first_ranges = ranges.clone();
+            batch.asked_ranges();
+            let first_ranges = batch.ranges.clone();
             SPLIT[8].fetch_add(ahead.so_far(), Ordering::Relaxed);
             let first = crate::watch::ask_first(first_ranges);
             ahead.part(0);
@@ -11228,11 +11301,14 @@ impl Host {
         // One write-watch asking for everything the submission refreshes
         // (`VICTORY_ASK_ONCE`): per copy, the span of its refreshed ranges.
         if crate::watch::once() {
-            if asked_first.is_none() || own.is_some() {
+            // What was found and asked of these lists ahead ([`scout`]).
+            let ours = usize::from(own.is_some());
+            let mut found = if late && asked_first.is_none() { scout::take(&runs[ours..], &parts, ours) } else { None };
+            if let Some((found, true)) = &mut found {
+                scout::hand(found, &mut batch, own.as_ref().map(card_steps::Taken::list));
+            } else if asked_first.is_none() || own.is_some() {
                 batch.copy_spans(runs);
-                let Batch { spans, ranges, .. } = &mut batch;
-                ranges.clear();
-                ranges.extend(spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)));
+                batch.asked_ranges();
             }
             SPLIT[8].fetch_add(split.so_far(), Ordering::Relaxed);
             next("submit: asking the write watch");
@@ -11252,7 +11328,14 @@ impl Host {
                         ASKED_FIRST[2].fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                None => crate::watch::ask_once(&batch.ranges),
+                None => match &found {
+                    // (What flights waited for since landed may be anywhere.)
+                    Some((found, _)) if !waited_for_flights && !settled_for_sweep => scout::asked(found, &batch.ranges),
+                    _ => crate::watch::ask_once(&batch.ranges),
+                },
+            }
+            if let Some((found, _)) = found {
+                scout::give(found);
             }
             split.part(0);
             next("submit: title bytes under flights' writes");
@@ -11281,10 +11364,19 @@ impl Host {
         // What flights in the air may write.
         let air = line().written.clone();
         next("submit: refreshes ahead of writes");
-        if refresh_front() {
+        let front = refresh_front();
+        if !front {
+            batch.forget_front();
+        }
+        if front {
             batch.refresh_front(runs, &parts);
         } else if ahead_of_writes() {
             batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
+        }
+        // The line's next submission is looked at from here on, beside what
+        // is left of this one (`VICTORY_ASK_NEXT=1`).
+        if late && !upcheck::on() {
+            scout::begin();
         }
         // What goes to the pool's mirror, begun beside the steps
         // (`VICTORY_MIRROR_BESIDE=1`), and waited for behind them.
@@ -11295,6 +11387,10 @@ impl Host {
         } else {
             None
         };
+        // (`VICTORY_SWEEP_BESIDE=1`: the first sweep of the mirror, beside the
+        // steps, where the send itself stays behind them.)
+        let sweep_begun =
+            if late && publish && mirror_begun.is_none() && crate::arena::mirror::sweep_beside_on() { begin_sweep() } else { None };
         next("submit: the lists' steps");
         batch.forwards = place::forwards(&air, runs);
         let mut pending_preludes: Vec<(usize, PreludeJob)> = Vec::new();
@@ -11321,7 +11417,7 @@ impl Host {
         // a list of its own that runs first, ahead of the first list's
         // prelude. After the lists' steps, which may write title memory (and
         // tell it). Begun beside them, it is waited for below.
-        let mirror_lists = mirror_begun.is_none().then(|| self.mirror_lists(runs, this_submission, None));
+        let mirror_lists = mirror_begun.is_none().then(|| self.mirror_lists(runs, this_submission, None, sweep_begun));
         let mut later_preludes: Vec<(usize, PreludeJob)> = Vec::new();
         if publish && preludes_sent() {
             later_preludes = std::mem::take(&mut pending_preludes);
@@ -11338,7 +11434,7 @@ impl Host {
         batch.flush();
         // (Before the asking it reads ends.)
         let [mut mirror_list, mut pool_before, pool_after] =
-            mirror_lists.unwrap_or_else(|| self.mirror_lists(runs, this_submission, mirror_begun));
+            mirror_lists.unwrap_or_else(|| self.mirror_lists(runs, this_submission, mirror_begun, None));
         let mirrored = mirror_list.is_some() || pool_before.is_some() || pool_after.is_some();
         for (run_idx, list) in runs.iter().enumerate() {
             firsts.push(lists.len());
@@ -14229,6 +14325,7 @@ impl HostList {
                     // submission's one asking ends, later refreshes ask anew.
                     if matches!(step, Step::Run(_)) {
                         crate::watch::ask_once_end();
+                        crate::watch::next_spoiled();
                     }
                     #[cfg(feature = "diagnostics")]
                     {
@@ -14520,6 +14617,21 @@ fn submit_split_line(frames: f64) {
             "the submissions' asking begun beside their first steps, per frame (VICTORY_ASK_FIRST=1): {begun:.1}, {made_again:.1} \
              made again after flights were waited for, {more:.1} asked for more where it was made before"
         );
+        // Where the asking's time goes: handing over (VICTORY_ASK_SPIN=1 polls instead of sleeping), the asking
+        // on its thread, the submission's wait for it (the part the asking costs the submitting thread).
+        let [jobs, handing, asking, waited, slept] = crate::watch::first_times();
+        if jobs > 0 {
+            let ms = |us: u64| us as f64 / 1e3 / frames;
+            tracing::info!(
+                "the asking begun beside the first steps, per frame (VICTORY_ASK_SPIN={}): {:.1} ms from handing over to starting, \
+                 {:.1} ms asking on its thread, {:.1} ms the submitting thread waited for it, {:.1} of those waits went to sleep",
+                if crate::watch::spin() { 1 } else { 0 },
+                ms(handing),
+                ms(asking),
+                ms(waited),
+                slept as f64 / frames,
+            );
+        }
     }
     let sent: Vec<f64> = SEND_SPLIT.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames).collect();
     if sent.iter().any(|&ms| ms > 0.0) {
@@ -14545,6 +14657,16 @@ fn submit_split_line(frames: f64) {
         tracing::info!(
             "what goes to the pool's mirror per frame (VICTORY_MIRROR_BESIDE=1): {sends:.1} submissions sent it beside their steps, \
              {:.2} ms on the kept threads, {:.2} ms waited for; {behind:.1} behind them",
+            took / 1e6,
+            waited / 1e6
+        );
+    }
+    scout::line(frames);
+    let [began, behind, took, waited] = [0, 1, 2, 3].map(|i| SWEEP_BESIDE[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if began + behind > 0.0 {
+        tracing::info!(
+            "the mirror's sweep per frame (VICTORY_SWEEP_BESIDE=1): {began:.1} submissions began it beside their steps, \
+             {:.2} ms on the kept threads, {:.2} ms waited for; {behind:.1} left it behind them",
             took / 1e6,
             waited / 1e6
         );
@@ -14730,6 +14852,8 @@ struct Batch {
     touches: Vec<Touch>,
     front_at: ByCopy<usize>,
     front_spans: Vec<(usize, usize, usize)>,
+    /// [`Batch::front_look`] is done, and these are the textures it found due.
+    front_due: Option<Vec<std::sync::Arc<crate::texture::Staging>>>,
     /// Reusable `(span_idx, from, to)` work list for [`Batch::refresh_front`]
     /// (indexes [`Batch::spans`] so no `Arc<Shadow>` is cloned or dropped).
     front_dirty: Vec<(usize, usize, usize)>,
@@ -14913,11 +15037,14 @@ fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)>
     let mut at: ByCopy<usize> = ByCopy::default();
     let mut spans: Vec<(usize, usize, usize)> = Vec::new();
     let mut given: Vec<u32> = Vec::new();
-    front_spans_into(steps, &mut at, &mut spans, &mut given);
+    front_walk(steps, &mut at, &mut spans, &mut given);
+    spans.retain(|s| s.1 < s.2);
     spans
 }
 
-fn front_spans_into(
+/// [`front_spans`], the copies with nothing refreshed in front still among
+/// them (with an empty range).
+fn front_walk(
     steps: impl Iterator<Item = Touch>,
     at: &mut ByCopy<usize>,
     spans: &mut Vec<(usize, usize, usize)>,
@@ -14958,7 +15085,6 @@ fn front_spans_into(
             Touch::Title | Touch::Nothing => {}
         }
     }
-    spans.retain(|s| s.1 < s.2);
 }
 
 /// What a step is to the copies' refreshes, for [`written_spans`].
@@ -15111,6 +15237,12 @@ impl Batch {
 
     /// Emptied (the room kept) for the thread's next submission.
     fn give_back(mut self) {
+        self.empty();
+        SPARE_BATCH.set(Some(self));
+    }
+
+    /// Empties it, the room kept.
+    fn empty(&mut self) {
         self.flush_copy();
         self.refreshes.clear();
         self.index.clear();
@@ -15130,12 +15262,12 @@ impl Batch {
         self.touches.clear();
         self.front_at.clear();
         self.front_spans.clear();
+        self.front_due = None;
         self.front_dirty.clear();
         self.front_given.clear();
         self.gpu_writes_seen.clear();
         self.declared.clear();
         self.declared_at.clear();
-        SPARE_BATCH.set(Some(self));
     }
 
     fn note_gpu_write(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: usize, len: usize) -> bool {
@@ -15166,6 +15298,11 @@ impl Batch {
     fn copy_spans(&mut self, runs: &[&HostList]) {
         self.spans.clear();
         self.spans_at.clear();
+        self.more_spans(runs);
+    }
+
+    /// [`Batch::copy_spans`] of `runs` too.
+    fn more_spans(&mut self, runs: &[&HostList]) {
         // (Most come several times on end.)
         let mut last = (0, 0);
         for list in runs {
@@ -15192,6 +15329,14 @@ impl Batch {
                 (span.1, span.2) = (span.1.min(from), span.2.max(to));
             }
         }
+    }
+
+    /// Of [`Batch::spans`], what the submission's one asking asks about, into
+    /// [`Batch::ranges`].
+    fn asked_ranges(&mut self) {
+        let Batch { spans, ranges, .. } = self;
+        ranges.clear();
+        ranges.extend(spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)));
     }
 
     /// [`stale_under_flights`] of the submission's refreshes, from
@@ -15289,6 +15434,17 @@ impl Batch {
         if self.spans.is_empty() {
             self.copy_spans(runs);
         }
+        let mut due = match self.front_due.take() {
+            Some(due) => due,
+            None => self.front_look(runs, parts),
+        };
+        self.front_spans.retain(|s| s.1 < s.2);
+        self.refresh_front_spans(&mut due, |staging| staging.memory().1, &|staging| staging.refresh());
+    }
+
+    /// The walk of [`Batch::refresh_front`] over the steps: what it refreshes
+    /// is in [`Batch::front_spans`], and the textures due are given.
+    fn front_look(&mut self, runs: &[&HostList], parts: &[usize]) -> Vec<std::sync::Arc<crate::texture::Staging>> {
         let mut due = Vec::new();
         self.touches.clear();
         for (n, list) in runs.iter().enumerate() {
@@ -15310,13 +15466,45 @@ impl Batch {
                 }
             }
         }
-        front_spans_into(
+        front_walk(
             self.touches.drain(..),
             &mut self.front_at,
             &mut self.front_spans,
             &mut self.front_given,
         );
-        self.refresh_front_spans(&mut due, |staging| staging.memory().1, &|staging| staging.refresh());
+        due
+    }
+
+    /// Behind [`Batch::front_look`] of a submission's lists: `own`, a list of
+    /// ours in front of them, as if it had come first. `false`: it is not one
+    /// that can be added (it gives copies to shaders), and the walk is to be
+    /// made anew.
+    fn front_first(&mut self, own: &HostList) -> bool {
+        let deferred = own.deferred();
+        if deferred.copies.iter().any(|s| matches!(s, Step::GpuWrite(..) | Step::Texture(_))) {
+            return false;
+        }
+        let Batch { front_at, front_spans, .. } = self;
+        for step in &deferred.copies {
+            if let Step::Refresh(shadow, at, len) = step {
+                // (Nothing was given to shaders yet.)
+                let i = *front_at.entry(std::sync::Arc::as_ptr(shadow) as usize).or_insert_with_key(|&copy| {
+                    front_spans.push((copy, usize::MAX, 0));
+                    front_spans.len() - 1
+                });
+                let span = &mut front_spans[i];
+                (span.1, span.2) = (span.1.min(*at), span.2.max(*at + *len));
+            }
+        }
+        true
+    }
+
+    /// A walk made ahead ([`Batch::front_due`]) is not used.
+    fn forget_front(&mut self) {
+        if self.front_due.take().is_some() {
+            self.front_spans.clear();
+            self.textures.clear();
+        }
     }
 
     /// Executes the span-filtering and parallel refresh portion of
@@ -18549,7 +18737,14 @@ impl Host {
             copy.close();
             let flown = match slot {
                 Some(i) => {
-                    let flown = self.execute_own(copy);
+                    let (flown, published) = self.execute_own(copy);
+                    // Its copy published ([`present_copy_sent`]): on the queue before the
+                    // present. Only here, and only then: only published Runs can be pending
+                    // (any Show was waited for before the lock), so the sender never
+                    // wants the presenter's lock for them; a wait in `show` would.
+                    if published {
+                        wait_sent();
+                    }
                     p.ahead[i].1 = flown;
                     flown
                 }

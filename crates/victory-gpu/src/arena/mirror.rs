@@ -1850,6 +1850,42 @@ fn mark(made: &Made, at: usize, len: usize) {
     }
 }
 
+/// [`mark`] of each of `spans` (`(at, len)`), the to-send lock taken once.
+fn mark_spans(made: &Made, spans: &[(usize, usize)]) {
+    // The pages at home on the card: their writers write the homes.
+    if made.idx == 0 && pages() {
+        return;
+    }
+    let mut todo: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for &(at, len) in spans {
+        let (from, to) = (at.max(made.at), (at + len).min(made.at + made.len));
+        if from >= to {
+            continue;
+        }
+        let (first, last) = ((from - made.at) / TILE, (to - made.at).div_ceil(TILE));
+        // (Most lie in one tile: no list of runs for it.)
+        if last == first + 1 {
+            if made.is_committed(first) {
+                todo.push((from, to));
+            }
+            continue;
+        }
+        for (a, b) in made.committed_runs(first, last) {
+            todo.push(((made.at + a * TILE).max(from), (made.at + b * TILE).min(to)));
+        }
+    }
+    if todo.is_empty() {
+        return;
+    }
+    let mut dirty = {
+        let _locking = crate::timeline::span("mirror: the to-send lock");
+        DIRTY.lock().unwrap_or_else(|e| e.into_inner())
+    };
+    for (a, b) in todo {
+        insert(&mut dirty, a, b);
+    }
+}
+
 /// A writer wrote `[at, at + len)` (`crate::arena`'s `wrote`, every channel;
 /// before the count textures go by is raised): what of it is mirrored is to
 /// be sent. What lies in tiles with no memory yet is not kept: those tiles'
@@ -1896,10 +1932,21 @@ pub(crate) fn due(blocks: &[(usize, u16)]) {
     }
     const BLOCK: usize = crate::watch::PAGE;
     let made = MADE.get().and_then(Option::as_ref);
+    // (`VICTORY_SWEEP_BESIDE=1`: one hold of the to-send lock for all the runs.)
+    let batched = made.is_some_and(|made| sweep_beside_on() && {
+        let spans: Vec<(usize, usize)> = blocks
+            .iter()
+            .flat_map(|&(block, parts)| {
+                super::due_diff::runs(parts).into_iter().map(move |(first, n)| (block * BLOCK + first * 4096, n * 4096))
+            })
+            .collect();
+        mark_spans(made, &spans);
+        true
+    });
     for &(block, parts) in blocks {
         for (first, n) in super::due_diff::runs(parts) {
             let (at, len) = (block * BLOCK + first * 4096, n * 4096);
-            if let Some(made) = made {
+            if let Some(made) = made.filter(|_| !batched) {
                 mark(made, at, len);
             }
             // With the pages at home on the card, `mark` sends nothing: what the
@@ -1943,7 +1990,7 @@ pub(crate) fn due(blocks: &[(usize, u16)]) {
 /// the mirror's ranges any more, so this is where their due blocks come
 /// from. With `VICTORY_ARENA_COVER_STATS=1` the whole arena.
 pub(crate) fn sweep() {
-    sweep_pool();
+    sweep_pool(None);
     let Some(made) = MADE.get().and_then(Option::as_ref).filter(|_| on()) else {
         return;
     };
@@ -1958,14 +2005,99 @@ pub(crate) fn sweep() {
     crate::watch::arena_sweep_runs(&runs);
 }
 
+/// `VICTORY_SWEEP_BESIDE=1` (off by default): [`sweep`] in two parts.
+/// The first ([`sweep_first`]) is begun by the submission on a kept thread
+/// right after its refreshes, and runs beside its steps; the second
+/// ([`sweep_second`]) is done at the old place, in front of the send's taking
+/// of what is to be sent, and does what came meanwhile. Also: the to-send
+/// lock is taken once for the runs of a due note ([`due`]).
+///
+/// Why: [`sweep`] was 8 to 11 ms of a submission's send on the submitting
+/// thread with the arena mirrored, two thirds of it the cover of the title's
+/// other views (`VirtualProtect`, the guards' lock) and the pool's journal
+/// (RTX 5070 Ti, i7-14700KF, sampling profile of 2026-12-03). Nothing of the
+/// steps reads what it makes.
+///
+/// What stays the same: every block due or whose views changed is looked at
+/// by one of the parts, and the journal's pages noted after the first part
+/// began by the second; what is sent is taken, and the tiles given back are
+/// released ([`release`]), after both, on the submitting thread. What may
+/// differ: the second part looks at the arena's runs again, so a block the
+/// first left due is noted again after the steps; a hot block is noted only
+/// by the second (once a frame, as before).
+pub(crate) fn sweep_beside_on() -> bool {
+    crate::asked_for!("VICTORY_SWEEP_BESIDE")
+}
+
+/// Whether the pool's part goes in the first part too (on with
+/// [`sweep_beside_on`]; `VICTORY_SWEEP_BESIDE_POOL=0` leaves it to the second).
+fn sweep_beside_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_BESIDE_POOL").is_none_or(|v| v != "0"))
+}
+
+/// Whether a submission's sweep may begin beside its steps: something to
+/// sweep, the usual sweep (not the whole arena's count), and no wait for a
+/// flight in it ([`join_wait_on`]: the thread that lands it might be the one
+/// that took the job). Called with [`sweep_beside_on`] and the submission's
+/// asking standing.
+pub(crate) fn sweep_goes_beside() -> bool {
+    (on() || pool_on()) && !stats_on() && !join_wait_on()
+}
+
+/// What the first part of a sweep did, for the second.
+pub(crate) struct Swept {
+    /// The pool's: the asking's number the second part looks after, and the
+    /// asking the journal's ranges were read at (`None`: the pool was not
+    /// swept or no range was asked ahead, the second part does it whole).
+    pool: Option<(u64, u64)>,
+}
+
+/// The arena's committed runs, as title addresses.
+fn arena_runs(made: &Made) -> Vec<(usize, usize)> {
+    made.committed_runs(0, made.len.div_ceil(TILE)).into_iter().map(|(a, b)| (made.at + a * TILE, made.at + b * TILE)).collect()
+}
+
+/// The first part of [`sweep`], on a kept thread: the pool's journal, and the
+/// arena's blocks covered and noted, a few under each hold of the guards'
+/// lock. Not [`release`], which is the submitting thread's.
+pub(crate) fn sweep_first() -> Swept {
+    // (As much as the refreshes' threads take at once: the title's faults wait.)
+    const AT_ONCE: usize = 32;
+    let pool = if sweep_beside_pool() { sweep_pool(None) } else { None };
+    if let Some(made) = MADE.get().and_then(Option::as_ref).filter(|_| on()) {
+        let runs = arena_runs(made);
+        crate::watch::arena_sweep_part(&runs, AT_ONCE, true);
+    }
+    Swept { pool }
+}
+
+/// [`sweep`] after [`sweep_first`]: what was noted since.
+pub(crate) fn sweep_second(first: Swept) {
+    sweep_pool(first.pool);
+    let Some(made) = MADE.get().and_then(Option::as_ref).filter(|_| on()) else {
+        return;
+    };
+    // (Ahead of this submission's taking of what is to be sent.)
+    release(made);
+    let runs = arena_runs(made);
+    crate::watch::arena_sweep_part(&runs, usize::MAX, false);
+}
+
 /// The pool's part of [`sweep`]: what the write watch's journal has of the
 /// pool's mirrored tiles since its last look is to be sent, a page at a
 /// time. Asked with the tiles' runs (the kernel then, and the journal).
-fn sweep_pool() {
-    let Some(made) = POOL.get().and_then(Option::as_ref) else {
-        return;
-    };
+///
+/// `since` (`VICTORY_SWEEP_BESIDE=1`, the second part of a split sweep): only
+/// the pages the journal noted at an asking after it are looked at (the
+/// value [`sweep_pool`] gave, the first part's). Gives the asking's number
+/// taken before the look: everything noted after it is for a look after.
+fn sweep_pool(since: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    let made = POOL.get().and_then(Option::as_ref)?;
     let started = std::time::Instant::now();
+    // (Before the journal is read: a note made while it is read has a number
+    // after this one, and a note with a number up to it is in what is read.)
+    let stamp = crate::watch::asking_now();
     // What the submission's one asking found (its copies over the mirror are
     // asked with it): the write watch's pages (of 64 KiB, by number) written
     // since they were last sent. (Its sent mark is the one of the page's
@@ -1973,8 +2105,12 @@ fn sweep_pool() {
     let mut blocks: Vec<(usize, usize)> = Vec::new();
     let found = {
         let _asking = crate::timeline::span("sweep: the write watch's journal");
-        crate::watch::ahead_written(made.at, made.at + made.len)
+        match since {
+            None => crate::watch::ahead_written(made.at, made.at + made.len),
+            Some((since, asked)) => crate::watch::ahead_written_after(made.at, made.at + made.len, since, asked),
+        }
     };
+    let read_at = found.as_ref().map(|&(now, _)| now);
     if let Some((now, written)) = found {
         made.asked.store(now, SeqCst);
         for (block, w) in written {
@@ -2007,6 +2143,8 @@ fn sweep_pool() {
         }
     }
     COUNTS[SWEEP_US].fetch_add(started.elapsed().as_micros() as u64, Relaxed);
+    // (No read, no stamp: the second part then reads all of it.)
+    read_at.map(|asked| (stamp, asked))
 }
 
 /// The part of the write watch's `block` (64 KiB, by number: its
@@ -2358,6 +2496,7 @@ fn tell_landed(pages: std::collections::BTreeSet<usize>) {
         crate::descriptor::host::remapped_ranges(spans.iter().copied());
         for &(at, len) in &spans {
             crate::cardpool::card_written(at as u64, len as u64);
+            crate::watch::touched(at, len);
         }
     }
 }

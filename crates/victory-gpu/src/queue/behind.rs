@@ -108,6 +108,17 @@ pub(super) trait Work: Send {
     /// Told just before [`Work::go`] of a submission: the highest mark of
     /// what it is made of and of the waits its queue went past.
     fn marked(&mut self, _mark: u64) {}
+    /// Before the line is looked at: whoever looks at what stands in it is
+    /// done.
+    fn looks() {}
+    /// Just before [`Work::go`] of a submission, on our thread and without
+    /// the line's lock: what stands in the line behind it may be looked at
+    /// until [`Work::looks`]. (`limit`: as [`Lane::step`]'s.)
+    fn coming(&self, _lane: &Lane<Self>, _limit: u64)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 struct Entry<W> {
@@ -375,6 +386,7 @@ impl<W: Work> Lane<W> {
     /// Does one entry: the oldest that is the first of its queue and free to
     /// run. Whether there was one. Only one thread calls this.
     fn step(&self, limit: u64) -> Result<(), Reason> {
+        W::looks();
         // Each queue's first entry, oldest first.
         let mut heads: Vec<(u64, usize, Option<W::Ask>, bool)> = Vec::new();
         // Whether one of them stands for others not known yet.
@@ -503,6 +515,7 @@ impl<W: Work> Lane<W> {
         if runs > 0 {
             let floor = self.lock().floor(entry.queue);
             entry.what.marked(mark.max(floor));
+            entry.what.coming(self, limit);
         }
         entry.what.go(forced);
         {
@@ -617,6 +630,16 @@ impl Work for Job {
 
     fn marked(&mut self, mark: u64) {
         crate::heap_marks::set_mark(mark);
+    }
+
+    fn looks() {
+        crate::host::scout::settle();
+    }
+
+    fn coming(&self, lane: &Lane<Job>, limit: u64) {
+        if crate::host::scout::on() {
+            crate::host::scout::see(lane.next_lists(self, limit));
+        }
     }
 
     fn reason(ask: &Ask) -> Reason {
@@ -764,6 +787,7 @@ impl Work for Job {
                     None => drop(lists),
                 });
                 crate::host::two_queues::ran(queue);
+                crate::host::scout::over();
                 QUEUED.fetch_sub(1, Relaxed);
             }
             Job::Joined(queue, lists, order, parts, signals) => {
@@ -777,6 +801,7 @@ impl Work for Job {
                     None => drop(lists),
                 });
                 crate::host::two_queues::ran(queue);
+                crate::host::scout::over();
                 // (A part that had no list is one all the same.)
                 QUEUED.fetch_sub(1 + parts.len() as u64, Relaxed);
                 for (fence, value) in signals {
@@ -816,6 +841,189 @@ impl Work for Job {
         if elapsed_us >= 10_000 && crate::host::submission_timing() {
             tracing::info!(operation, elapsed_us, queued = QUEUED.load(Relaxed), forced, "slow submission worker job");
         }
+    }
+}
+
+/// An entry of the line as [`Lane::next_lists`] sees it. (The host lists of
+/// one in the line stay where they are until our thread takes it out.)
+enum Peek {
+    Lists(Vec<*const crate::host::HostList>),
+    Folded(Recordings),
+    Fence(crate::fence::FenceRef, u64),
+    Value(crate::list::ValueWait),
+    Signal(crate::fence::FenceRef, u64),
+    Shows,
+}
+
+/// What a [`Peek`] means for what goes next.
+#[derive(Clone, Copy)]
+enum Kind {
+    Run,
+    /// A signal, or a wait that is met.
+    Passes,
+    Stands,
+    /// It stands for parts that can be known.
+    Unfolds,
+    Shows,
+}
+
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// This one is the next submission.
+    Run(usize),
+    /// What this one stands for has to be known first.
+    Unfold(usize),
+    Unknown,
+}
+
+/// Which of `line` (queue, kind) [`Lane::step`] does as its next submission:
+/// the oldest that is the first of its queue and free to run. (A present
+/// comes behind everything in front of it. Nothing is unfolded before a
+/// present in front of it went: it may ask what state the lists translated so
+/// far left its image in.) `kind` is asked no more often than needed.
+fn next_of<P>(line: &[(usize, P)], kind: impl Fn(&P) -> Kind) -> Next {
+    let mut standing: Vec<usize> = Vec::new();
+    let mut shown = false;
+    for (at, (queue, what)) in line.iter().enumerate() {
+        if standing.contains(queue) {
+            continue;
+        }
+        match kind(what) {
+            Kind::Run => return Next::Run(at),
+            Kind::Unfolds if !shown => return Next::Unfold(at),
+            Kind::Passes => {}
+            Kind::Stands => standing.push(*queue),
+            Kind::Shows if standing.is_empty() => shown = true,
+            Kind::Unfolds | Kind::Shows => return Next::Unknown,
+        }
+    }
+    Next::Unknown
+}
+
+impl Job {
+    /// The host lists it runs, in order.
+    fn hosts(&self) -> Vec<*const crate::host::HostList> {
+        match self {
+            Job::Run(_, lists, order) | Job::Joined(_, lists, order, ..) => {
+                order.iter().map(|&i| std::ptr::from_ref(lists[i].host())).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn peek(&self) -> Peek {
+        match self {
+            Job::Run(..) | Job::Joined(..) => Peek::Lists(self.hosts()),
+            Job::Lists(_, recordings) => Peek::Folded(recordings.clone()),
+            Job::Wait(fence, value) => Peek::Fence(fence.clone(), *value),
+            Job::Value(_, wait) => Peek::Value(*wait),
+            Job::Signal(fence, value) => Peek::Signal(fence.clone(), *value),
+            Job::Present(..) => Peek::Shows,
+        }
+    }
+}
+
+impl Lane<Job> {
+    /// The lists of the submission that comes behind `now`, which is about to
+    /// go, part by part, as far as they are known ([`crate::host::scout`]).
+    /// Only our thread calls this, and nobody else takes anything out.
+    /// (Entries from `limit` on are done only once nothing in front of it is
+    /// free to run, and not joined to what is.)
+    fn next_lists(&self, now: &Job, limit: u64) -> Vec<Vec<*const crate::host::HostList>> {
+        /// Entries looked at, and times one of them is unfolded.
+        const ENTRIES: usize = 32;
+        const UNFOLDED: usize = 16;
+        let (most, most_lists) = crate::host::joins();
+        let mut meets = now.hosts();
+        let before = meets.len();
+        for _ in 0..UNFOLDED {
+            let (line, near) = {
+                let state = self.lock();
+                let line: Vec<(usize, Peek)> = state.items.iter().take(ENTRIES).map(|e| (e.queue, e.what.peek())).collect();
+                let near = state.items.iter().take(ENTRIES).take_while(|e| e.number < limit).count();
+                (line, near)
+            };
+            // Met by the CPU before now, or in the card's order: what the
+            // title writes behind it is written (asked about behind this).
+            let value_met = |wait: &crate::list::ValueWait, meets: &[*const crate::host::HostList]| {
+                wait.met()
+                    || crate::host::late_met_known(wait) == Some(true)
+                    // SAFETY: `now`'s lists and those in the line, which only
+                    // this thread takes out.
+                    || meets.iter().any(|&list| crate::host::will_meet(unsafe { &*list }, wait))
+            };
+            let fence_met = |fence: &crate::fence::FenceRef, value: u64| crate::fence::completed(fence.as_this()) >= value;
+            let known = |lists: &Recordings| lists.iter().all(|r| r.done());
+            meets.truncate(before);
+            let kind = |what: &Peek| {
+                let pass = |met: bool| if met { Kind::Passes } else { Kind::Stands };
+                match what {
+                    Peek::Lists(_) => Kind::Run,
+                    Peek::Folded(lists) if known(lists) => Kind::Unfolds,
+                    Peek::Folded(_) => Kind::Stands,
+                    Peek::Fence(fence, value) => pass(fence_met(fence, *value)),
+                    Peek::Value(wait) => pass(value_met(wait, &meets)),
+                    Peek::Signal(..) => Kind::Passes,
+                    Peek::Shows => Kind::Shows,
+                }
+            };
+            let next = match next_of(&line[..near], &kind) {
+                Next::Unknown => next_of(&line, &kind),
+                next => next,
+            };
+            let at = match next {
+                Next::Run(at) => at,
+                Next::Unfold(at) => {
+                    self.unfold_at(at);
+                    continue;
+                }
+                Next::Unknown => return Vec::new(),
+            };
+            // What is taken along with it (as [`Work::take_along`] does).
+            let queue = line[at].0;
+            let end = if at < near { near } else { line.len() };
+            let mut parts: Vec<Vec<*const crate::host::HostList>> = Vec::new();
+            let mut signals: Vec<(&crate::fence::FenceRef, u64)> = Vec::new();
+            let mut unfold = None;
+            let shows = line.iter().position(|(_, what)| matches!(what, Peek::Shows)).unwrap_or(line.len());
+            for (i, (_, what)) in line.iter().enumerate().take(end).skip(at).filter(|(_, (q, _))| *q == queue) {
+                match what {
+                    Peek::Lists(lists) => {
+                        if !parts.is_empty() && (parts.len() >= most || meets.len() - before + lists.len() > most_lists) {
+                            break;
+                        }
+                        meets.extend(lists);
+                        parts.push(lists.clone());
+                    }
+                    Peek::Folded(lists) if i < shows && parts.len() < most && known(lists) => {
+                        unfold = Some(i);
+                        break;
+                    }
+                    Peek::Fence(fence, value)
+                        if fence_met(fence, *value)
+                            || signals.iter().any(|(f, v)| f.as_this() == fence.as_this() && v >= value) => {}
+                    Peek::Value(wait) if value_met(wait, &meets) => {}
+                    Peek::Signal(fence, value) => signals.push((fence, *value)),
+                    _ => break,
+                }
+            }
+            match unfold {
+                Some(at) => self.unfold_at(at),
+                None => return parts,
+            }
+        }
+        Vec::new()
+    }
+
+    /// The parts of the entry in place `at`, which stands for them and is
+    /// free to go, take its place.
+    fn unfold_at(&self, at: usize) {
+        let mut state = self.lock();
+        if let Some(entry) = state.items.remove(at) {
+            Self::unfold(&mut state, at, entry);
+        }
+        drop(state);
+        self.moved.notify_all();
     }
 }
 
@@ -1207,6 +1415,23 @@ mod tests {
             };
             MARKS.with(|m| m.borrow_mut().push((name, mark)));
         }
+    }
+
+    /// The next submission is the oldest of those first of their queues and
+    /// free to run; behind a present only if nothing stands in front of it.
+    #[test]
+    fn the_next_submission_is_the_one_the_line_would_do() {
+        use Kind::*;
+        let next = |line: &[(usize, Kind)]| next_of(line, |kind| *kind);
+        assert_eq!(next(&[]), Next::Unknown);
+        assert_eq!(next(&[(1, Passes), (1, Run), (1, Run)]), Next::Run(1));
+        assert_eq!(next(&[(1, Stands), (1, Run), (2, Run)]), Next::Run(2));
+        assert_eq!(next(&[(1, Stands), (2, Unfolds), (2, Run)]), Next::Unfold(1));
+        assert_eq!(next(&[(1, Passes), (1, Shows), (1, Run)]), Next::Run(2));
+        assert_eq!(next(&[(1, Passes), (1, Shows), (1, Unfolds)]), Next::Unknown);
+        assert_eq!(next(&[(1, Stands), (2, Shows), (2, Run)]), Next::Unknown);
+        assert_eq!(next(&[(1, Stands), (2, Run), (2, Shows)]), Next::Run(1));
+        assert_eq!(next(&[(1, Stands), (1, Run), (2, Passes)]), Next::Unknown);
     }
 
     thread_local! {
