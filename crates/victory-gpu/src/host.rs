@@ -1906,6 +1906,84 @@ fn reset_error(part: &str, error: &windows::core::Error) -> String {
     text
 }
 
+/// Bytes taken off the budget of the card's memory since DLSS ran out of it
+/// ([`dlss_out_of_memory`]).
+static DLSS_SHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One step of [`DLSS_SHED`], and the most it comes to.
+const DLSS_SHED_STEP: u64 = 512 << 20;
+const DLSS_SHED_MOST: u64 = 2048 << 20;
+
+/// Whether DLSS's "out of VRAM" answers lower the budget
+/// (`VICTORY_DLSS_VRAM_STEP=0`: only logged, as before).
+fn dlss_vram_step() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DLSS_VRAM_STEP").is_none_or(|v| v != "0"))
+}
+
+/// DLSS answered "out of VRAM" for a run of upscalings (`crate::streamline`
+/// counts them): the budget is taken a step lower from now on, to 2,048 MB
+/// lower at most, so the texture queue's line comes down and textures leave
+/// the card until DLSS has its memory again. Ported from foxhound c06ef76
+/// (GPL-3.0).
+pub(crate) fn dlss_out_of_memory() {
+    if !dlss_vram_step() {
+        return;
+    }
+    DLSS_FINE.store(0, Ordering::Relaxed);
+    let stepped = DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, dlss_shed_next);
+    match stepped {
+        Ok(was) => tracing::warn!(
+            "DLSS is out of the card's memory: the budget is taken {} MB lower from now on (VICTORY_DLSS_VRAM_STEP=0: not)",
+            (was + DLSS_SHED_STEP) >> 20
+        ),
+        Err(_) => {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "DLSS is still out of the card's memory with the budget {} MB lower: no further step; a lower VRAM limit, DLSS mode or resolution is needed",
+                    DLSS_SHED_MOST >> 20
+                );
+            }
+        }
+    }
+}
+
+/// [`DLSS_SHED`] after one more step, `None` at the most.
+fn dlss_shed_next(shed: u64) -> Option<u64> {
+    (shed < DLSS_SHED_MOST).then_some(shed + DLSS_SHED_STEP)
+}
+
+/// Upscalings in a row that DLSS did without running out of memory, while
+/// some of the budget is taken off ([`DLSS_SHED`]).
+static DLSS_FINE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// So many upscalings in a row without "out of VRAM" (about a minute at 30
+/// a second) give one step of [`DLSS_SHED`] back.
+const DLSS_GIVE_BACK_AFTER: u64 = 1800;
+
+/// DLSS did an upscaling: after [`DLSS_GIVE_BACK_AFTER`] of them in a row
+/// with some of the budget taken off, a step of it is given back. Taken off
+/// for good, four seconds of failures (a burst while a scene loads) left the
+/// card 2,048 MB short for the rest of the session, and textures with it. A
+/// step comes off again at the next run of failures.
+pub(crate) fn dlss_memory_fine() {
+    if DLSS_SHED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if DLSS_FINE.fetch_add(1, Ordering::Relaxed) + 1 < DLSS_GIVE_BACK_AFTER {
+        return;
+    }
+    DLSS_FINE.store(0, Ordering::Relaxed);
+    if let Ok(was) = DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| s.checked_sub(DLSS_SHED_STEP)) {
+        tracing::info!(
+            "DLSS has had its memory for {DLSS_GIVE_BACK_AFTER} upscalings: {} MB of the budget given back, {} MB still taken off",
+            DLSS_SHED_STEP >> 20,
+            (was - DLSS_SHED_STEP) >> 20
+        );
+    }
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 /// The most of the card's memory taken as this process's budget, in bytes, whatever the system
@@ -2334,6 +2412,19 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// What DLSS's failures take off the budget grows in steps and stops.
+    #[test]
+    fn the_budget_comes_down_in_steps_for_dlss_and_no_further_than_the_most() {
+        let mut shed = 0;
+        let mut steps = 0;
+        while let Some(next) = super::dlss_shed_next(shed) {
+            assert_eq!(next - shed, super::DLSS_SHED_STEP);
+            shed = next;
+            steps += 1;
+        }
+        assert_eq!((shed, steps), (super::DLSS_SHED_MOST, 4));
+    }
+
     #[test]
     fn mapped_barrier_coalesces_concurrent_waiters() {
         use std::sync::{
@@ -20181,6 +20272,8 @@ impl Host {
         }
         // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget)
         let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
+        // (Lower by what DLSS's failures took off it, never under half.)
+        let budget = budget.saturating_sub(DLSS_SHED.load(Ordering::Relaxed)).max(budget / 2);
         Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 
