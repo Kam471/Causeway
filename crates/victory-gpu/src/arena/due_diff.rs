@@ -23,7 +23,7 @@
 //! [`WHOLE_EVERY`]th look is for that).
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Mutex, OnceLock};
 
 use crate::texture::{Digest, digest};
@@ -78,34 +78,56 @@ pub(crate) fn changed(blocks: &[usize]) -> Vec<(usize, u16)> {
     found
 }
 
-/// The parts of `block` whose bytes are not those of its last note. Read,
-/// compared and kept under its shard's lock: of two threads that look at one
-/// block, the one that keeps last has read last.
+/// How often blocks of this number (modulo their count) were forgotten, so
+/// that a look whose block was forgotten while it read is seen to be old.
+static FORGOTTEN: [AtomicU32; 1 << 16] = [const { AtomicU32::new(0) }; 1 << 16];
+
+fn forgotten(block: usize) -> &'static AtomicU32 {
+    &FORGOTTEN[block % FORGOTTEN.len()]
+}
+
+/// The parts of `block` whose bytes are not those of its last note.
+///
+/// Read with no lock held: a read of a page the books alone show
+/// (`VICTORY_SOFT_VIEWS`) maps it first, under the memory calls' lock, and a
+/// page-mapping copy of the title's comes to [`forget`] with that lock held
+/// (2026-12-03: the shard's lock held over the read, the two waited for each
+/// other for good, 3.5 minutes into a run). Forgotten while it was read, the
+/// block is noted whole and not kept. Two threads that look at one block: what
+/// differs from what is kept is always noted, whichever keeps last.
 fn look(block: usize) -> u16 {
     thread_local! {
         static BYTES: RefCell<Vec<u8>> = RefCell::new(vec![0; BLOCK]);
     }
-    BYTES.with_borrow_mut(|bytes| {
-        let mut kept = shards()[block % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
-        if !crate::host::read_into((block * BLOCK) as *const u8, bytes) {
-            kept.remove(&block);
-            return u16::MAX;
+    let asked = forgotten(block).load(Acquire);
+    let now: Option<[Digest; PARTS]> = BYTES.with_borrow_mut(|bytes| {
+        crate::host::read_into((block * BLOCK) as *const u8, bytes)
+            .then(|| std::array::from_fn(|k| digest(&bytes[k * PART..(k + 1) * PART])))
+    });
+    let mut kept = shards()[block % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
+    keep(&mut kept, block, now.filter(|_| forgotten(block).load(Acquire) == asked))
+}
+
+/// What is to be noted of `block`, whose parts are `now` (`None`: could not be
+/// read, or told written while it was), which are kept.
+fn keep(kept: &mut HashMap<usize, Kept>, block: usize, now: Option<[Digest; PARTS]>) -> u16 {
+    let Some(now) = now else {
+        kept.remove(&block);
+        return u16::MAX;
+    };
+    match kept.get_mut(&block) {
+        Some(was) => {
+            was.looks = was.looks.wrapping_add(1);
+            let mask = if was.looks.is_multiple_of(WHOLE_EVERY) { u16::MAX } else { differing(&was.parts, &now) };
+            was.parts = now;
+            mask
         }
-        let now: [Digest; PARTS] = std::array::from_fn(|k| digest(&bytes[k * PART..(k + 1) * PART]));
-        match kept.get_mut(&block) {
-            Some(was) => {
-                was.looks = was.looks.wrapping_add(1);
-                let mask = if was.looks.is_multiple_of(WHOLE_EVERY) { u16::MAX } else { differing(&was.parts, &now) };
-                was.parts = now;
-                mask
-            }
-            None => {
-                // (Spread, so that blocks first seen together are not whole together.)
-                kept.insert(block, Kept { parts: now, looks: (block as u32).wrapping_mul(0x9e37_79b1) >> 24 });
-                u16::MAX
-            }
+        None => {
+            // (Spread, so that blocks first seen together are not whole together.)
+            kept.insert(block, Kept { parts: now, looks: (block as u32).wrapping_mul(0x9e37_79b1) >> 24 });
+            u16::MAX
         }
-    })
+    }
 }
 
 /// The parts that differ, a bit each.
@@ -123,7 +145,11 @@ pub(crate) fn forget(at: usize, len: usize) {
     }
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     for block in first..last {
-        shards()[block % SHARDS].lock().unwrap_or_else(|e| e.into_inner()).remove(&block);
+        // (Under the lock, before the removal: a look that keeps after this
+        // sees it, one that kept before is removed here.)
+        let mut kept = shards()[block % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
+        forgotten(block).fetch_add(1, Release);
+        kept.remove(&block);
     }
 }
 
