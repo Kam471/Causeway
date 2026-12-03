@@ -314,7 +314,8 @@ Long runs of `Play-Wide` as it is now (frame generation 2x, walked about by itse
 Upstream main up to a1bc0cc4 is merged, without 004eef61's change (settings under another file name: what is saved here would
 no longer be read). Tried without gain and not kept: the copies of a refresh longest first, batches of clamps in buffers of their
 own, `VICTORY_INDIRECT_BATCH=3`, and the swap chain on a queue of its own with frame generation, so that the next frame does not
-stand behind it on the card (paired: +0.11 +- 0.86 ms). All geometry left out (`VICTORY_MESH_TEST=skip`, a broken picture) takes the card from 25.6 to
+stand behind it on the card (paired: +0.11 +- 0.86 ms), and the present's copy sent by the sending thread (paired, 2x: the submit
+thread 24.3 to 22.9 ms, the frame -0.13 +- 0.35: the card is the limit with frame generation on). All geometry left out (`VICTORY_MESH_TEST=skip`, a broken picture) takes the card from 25.6 to
 17.8 ms and the frame from 33.2 to 29.1: translating mesh shaders with tighter counts could win a part of that at most.
 
 ## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
