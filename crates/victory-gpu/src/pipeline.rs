@@ -850,6 +850,31 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
+/// Host pipelines created or loaded from the library since the start: each
+/// is the display driver at its cache of compiled programs (for
+/// `crate::ramtrim`'s pipeline gate; Darner, after KyleS98/VIctory-Neo
+/// 18231b9, GPL-3.0).
+#[cfg(windows)]
+pub(crate) fn made_so_far() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    library::MADE.load(Relaxed) + library::LOADED.load(Relaxed)
+}
+
+/// Whether the display driver is making pipelines now: host pipelines wait
+/// to be made, a pipeline library call (load, make, store, serialise) runs
+/// on some thread, or a compile does (the ones that skip the library are in
+/// no list of its calls). Takes two locks briefly.
+#[cfg(windows)]
+pub(crate) fn driver_busy() -> bool {
+    making() > 0 || library::calls_running() || crate::compilemem::any_running()
+}
+
+/// The mapped pipeline library file's view (address, bytes; 0: not mapped).
+#[cfg(windows)]
+pub(crate) fn library_view() -> (usize, usize) {
+    library::view()
+}
+
 /// Draws and dispatches asked of pipelines left out on purpose since the last
 /// call (ray-tracing passes without the structure builder).
 #[cfg(windows)]

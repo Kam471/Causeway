@@ -364,6 +364,7 @@ pub(crate) fn refresh() {
             );
         }
     }
+    crate::ramtrim::second(physical, status.ullTotalPhys);
     if pressure != was {
         PRESSURED.store(pressure, Ordering::Relaxed);
         if pressure {

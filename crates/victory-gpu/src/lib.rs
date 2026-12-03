@@ -202,6 +202,8 @@ pub mod queue;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod replay;
 #[cfg(windows)]
+mod ramtrim;
+#[cfg(windows)]
 mod residency;
 mod fetchmem;
 mod memguard;

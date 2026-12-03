@@ -429,6 +429,10 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
             Ok(())
         }
     })?;
+    // (The thread that makes lists' memory ahead counts its own.)
+    if reserve::own_wait(reserve::Wait::Mapped, started) {
+        return Ok(());
+    }
     if !flushed {
         MAPPED[3].fetch_add(1, Ordering::Relaxed);
         return Ok(());
@@ -441,9 +445,10 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
     if n == 1 || n.is_multiple_of(200) {
         let coalesced = MAPPED[3].load(Ordering::Relaxed);
         tracing::info!(
-            "new card memory waited for until it is mapped (VICTORY_WAIT_RESIDENT=0: not), since the start: {n} times ({coalesced} coalesced), {:.1} ms, the longest {:.1} ms",
+            "new card memory waited for until it is mapped (VICTORY_WAIT_RESIDENT=0: not), since the start: {n} times ({coalesced} coalesced), {:.1} ms, the longest {:.1} ms{}",
             MAPPED[1].load(Ordering::Relaxed) as f64 / 1000.0,
-            MAPPED[2].load(Ordering::Relaxed) as f64 / 1000.0
+            MAPPED[2].load(Ordering::Relaxed) as f64 / 1000.0,
+            reserve::of_lists(reserve::Wait::Mapped)
         );
     }
     Ok(())
@@ -633,6 +638,10 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
     let object: ID3D12Pageable = object.cast()?;
     // SAFETY: a live heap or resource of the device's.
     let made = unsafe { device.MakeResident(&[Some(object)]) };
+    // (The thread that makes lists' memory ahead counts its own.)
+    if reserve::own_wait(reserve::Wait::Resident, started) {
+        return made;
+    }
     let us = started.elapsed().as_micros() as u64;
     RESIDENT[0].fetch_add(1, Ordering::Relaxed);
     RESIDENT[1].fetch_add(us, Ordering::Relaxed);
@@ -642,9 +651,10 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
     if n >= 1000 * (SAID.load(Ordering::Relaxed) + 1) {
         SAID.store(n / 1000, Ordering::Relaxed);
         tracing::info!(
-            "new memory waited for (VICTORY_WAIT_RESIDENT=0: not), since the start: {n} times, {:.1} ms, the longest {:.1} ms",
+            "new memory waited for (VICTORY_WAIT_RESIDENT=0: not), since the start: {n} times, {:.1} ms, the longest {:.1} ms{}",
             RESIDENT[1].load(Ordering::Relaxed) as f64 / 1000.0,
-            RESIDENT[2].load(Ordering::Relaxed) as f64 / 1000.0
+            RESIDENT[2].load(Ordering::Relaxed) as f64 / 1000.0,
+            reserve::of_lists(reserve::Wait::Resident)
         );
     }
     made
@@ -3898,6 +3908,8 @@ const SPARE_MOST: u64 = 128 << 20;
 /// The few bytes of chunks kept even when the PC's memory is short
 /// ([`spare_trim_to`]).
 const SPARE_FLOOR: u64 = 16 << 20;
+/// The same with [`spare_warm`].
+const SPARE_WARM: u64 = 64 << 20;
 /// The same with [`keep_freed`].
 const SPARE_KEPT: u64 = 1 << 30;
 
@@ -4068,6 +4080,26 @@ fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool) -> Option<(Ch
             return Some((chunk, size));
         }
     }
+    // None kept: one made ahead, resident already ([`reserve`]), else one made
+    // now, waited for on this thread.
+    let lane = reserve::chunk_lane(host, size, wb, shared);
+    let chunk = match lane.and_then(reserve::take_chunk) {
+        Some(chunk) => chunk,
+        None => {
+            let asking = reserve::asking(lane.is_some());
+            let chunk = new_chunk(host, size, wb, shared)?;
+            asking.made();
+            chunk
+        }
+    };
+    ALIVE[1].fetch_add(1, Ordering::Relaxed);
+    ALIVE[2].fetch_add(size, Ordering::Relaxed);
+    Some((chunk, size))
+}
+
+/// A new scratch chunk of `size` bytes: shared memory with `shared`, else
+/// upload memory, write-back with `wb` where that is supported.
+fn new_chunk(host: &Host, size: u64, wb: bool, shared: bool) -> Option<Chunk> {
     let (buffer, data, actual_wb) = if shared {
         let (b, d) = host.shared_buffer(size)?;
         (b, d, false)
@@ -4077,15 +4109,12 @@ fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool) -> Option<(Ch
     name(&buffer, || if shared { "list shared scratch" } else { "list scratch" }.into());
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-    ALIVE[1].fetch_add(1, Ordering::Relaxed);
-    ALIVE[2].fetch_add(size, Ordering::Relaxed);
-    let chunk = Chunk {
+    Some(Chunk {
         buffer,
         data: data as usize,
         gpu,
         wb: actual_wb,
-    };
-    Some((chunk, size))
+    })
 }
 
 /// A kept chunk matching `fits` for a list that asks for `size` bytes, and
@@ -4264,13 +4293,48 @@ fn trim_spare_uploads() {
 /// copies wait for fresh allocations (#1520). Every input is a parameter,
 /// so a test can replay it.
 fn spare_trim_to(keeps: bool, critical: bool) -> u64 {
+    spare_trim_to_with(keeps, critical, spare_warm())
+}
+
+/// [`spare_trim_to`], with `warm` ([`spare_warm`]) a parameter too.
+fn spare_trim_to_with(keeps: bool, critical: bool, warm: bool) -> u64 {
     if keeps {
         SPARE_MOST
     } else if critical {
         0
+    } else if warm {
+        SPARE_WARM
     } else {
         SPARE_FLOOR
     }
+}
+
+/// Whether more of the spares stays while the PC's memory is short but its
+/// commit is not (`VICTORY_SPARE_WARM=1`; off by default): [`SPARE_WARM`] in
+/// place of [`SPARE_FLOOR`] ([`spare_trim_to`]) and, of the card's scratch
+/// buffers, 16 MiB in place of none (`uav_pool::pressed_floor`). Nothing
+/// stays, as without it, with commit critical; of the card's buffers also
+/// with the card's memory critical. Only the trims that run once a second
+/// ([`warm_now`]): F7 and a trim for memory refused just now leave what they
+/// leave without it.
+///
+/// Why: a 32 GB PC that plays with 1.3 GB of RAM free and 25 GB of commit
+/// left is under memory pressure at every look (60 of 60), and the trims let
+/// the spares go once a second; the next frames made them again, each waited
+/// for until it is resident ([`resident`]). The card's buffers are not the
+/// PC's memory at all. Up to 144 MiB more of the PC's memory stays: 48 MiB
+/// of scratch chunks and 48 of each kind of copy source.
+fn spare_warm() -> bool {
+    crate::asked_for!("VICTORY_SPARE_WARM")
+}
+
+/// Whether a trim leaves the warm floors, asked for or not (`warm`,
+/// [`spare_warm`]): the once-a-second one alone (`aside`). The others
+/// ([`trim_spare_chunks`]: F7, and a commit of the title's memory that Windows
+/// refused, tried again with what they give back) need every byte, also where
+/// commit is not critical: 2 GiB asked for with 1.9 left is over that line.
+fn warm_now(aside: bool, warm: bool) -> bool {
+    aside && warm
 }
 
 /// Whether spares are kept, down to [`SPARE_MOST`], under memory pressure:
@@ -4286,8 +4350,10 @@ fn keeps_under_pressure() -> bool {
     crate::residency::physical_free() >= 8 << 30
 }
 
-/// [`trim_spare_chunks`] for a hard flush (F7).
+/// [`trim_spare_chunks`] for a hard flush (F7), and what was made ahead for
+/// lists ([`reserve`]).
 pub(crate) fn drop_spare_chunks() {
+    reserve::trim(reserve::Trim::Flush, crate::residency::critical_commit());
     trim_spare_chunks();
 }
 
@@ -4339,7 +4405,13 @@ pub fn trim_spare_chunks() -> u64 {
 /// ([`released_aside`]: for who needs no memory of them now).
 fn trim_chunks(aside: bool) -> u64 {
     uav_pool::trim_uav_spare_pressure(aside);
-    let mut left = spare_trim_to(keeps_under_pressure(), crate::residency::critical_commit());
+    let critical = crate::residency::critical_commit();
+    // What was made ahead for lists stays at the once-a-second trim (`aside`)
+    // unless commit is critical (`reserve::empties`): a 32 GB PC is under
+    // pressure at every look, and it would be let go and made again once a
+    // second. Who needs memory now (a commit that failed) has it.
+    let ahead = reserve::trim(if aside { reserve::Trim::Pressure } else { reserve::Trim::Refused }, critical);
+    let mut left = spare_trim_to_with(keeps_under_pressure(), critical, warm_now(aside, spare_warm()));
     let mut freed: Vec<(Chunk, u64)> = Vec::new();
     for pool in [&SPARE, &SPARE_SHARED] {
         let mut spare = pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -4359,7 +4431,7 @@ fn trim_chunks(aside: bool) -> u64 {
         }
     }
     if freed.is_empty() {
-        return 0;
+        return ahead;
     }
     let count = freed.len() as u64;
     let bytes: u64 = freed.iter().map(|(_, s)| *s).sum();
@@ -4370,7 +4442,7 @@ fn trim_chunks(aside: bool) -> u64 {
     if aside {
         released_aside(move || drop(freed));
     }
-    bytes
+    bytes + ahead
 }
 
 /// Every spare no list holds, at once: the scratch chunks and the pooled copy sources
@@ -4402,7 +4474,8 @@ fn free_all_spares() -> u64 {
     // Freed outside the locks.
     drop(chunks);
     drop(uploads);
-    bytes
+    // What was made ahead for lists is in the same budget.
+    bytes + reserve::trim(reserve::Trim::Refused, true)
 }
 
 /// What `make` gives, and when it failed for want of memory (`E_OUTOFMEMORY`)
@@ -8260,6 +8333,16 @@ mod smooth;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 mod flicker;
 mod recycle;
+mod reserve;
+
+/// Whether this thread makes memory ahead of any list's need ([`reserve`]):
+/// refused, it goes without. No spares are freed for it and it does not set
+/// off the measures for memory running out
+/// (`crate::residency::allocation_error`); a list that needs the memory does.
+pub(crate) fn making_ahead() -> bool {
+    reserve::filling()
+}
+
 pub(crate) mod scout;
 
 /// A buffer of at least `size` bytes for one recording of a list: taken
@@ -16788,14 +16871,18 @@ impl Host {
     }
 
     pub(crate) fn report_upload_error(size: u64, error: &windows::core::Error) {
-        crate::residency::allocation_error(error);
+        if !making_ahead() {
+            crate::residency::allocation_error(error);
+        }
         tracing::warn!(%error, size, "no upload buffer");
     }
 
     pub(crate) fn try_upload_buffer_own(&self, size: u64) -> windows::core::Result<(ID3D12Resource, *mut u8)> {
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
-        let (made, freed) = make_or_free_and_retry(|| self.make_upload_buffer(size), free_all_spares);
+        // (Memory made ahead of need is not worth the spares: refused, it is not asked again.)
+        let (made, freed) =
+            make_or_free_and_retry(|| self.make_upload_buffer(size), || if making_ahead() { 0 } else { free_all_spares() });
         if freed > 0 && made.is_ok() {
             let times = UPLOAD_RETRIED.fetch_add(1, Ordering::Relaxed) + 1;
             if times.is_power_of_two() {
@@ -17947,6 +18034,7 @@ impl Meter {
         self.frames += 1;
         crate::cardmeter::collect();
         two_queues::settle();
+        crate::ramtrim::frame(crate::frame::current());
         self.table_slot_frames += 1;
         #[cfg(feature = "diagnostics")]
         {
@@ -22144,6 +22232,34 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(spare_trim_to(false, true), 0);
         // Commit critical wins over plenty free: it is the harder state.
         assert_eq!(spare_trim_to(true, true), SPARE_MOST);
+    }
+
+    /// With `VICTORY_SPARE_WARM=1` only the floor of a PC short of memory
+    /// moves: plenty free and critical commit are as without it.
+    #[test]
+    fn spare_warm_raises_only_the_floor_while_memory_is_short() {
+        use crate::host::{SPARE_FLOOR, SPARE_MOST, SPARE_WARM, spare_trim_to_with};
+        assert_eq!(spare_trim_to_with(false, false, true), SPARE_WARM);
+        assert_eq!(spare_trim_to_with(false, false, false), SPARE_FLOOR);
+        assert_eq!(SPARE_WARM, 64 << 20);
+        const { assert!(SPARE_FLOOR < SPARE_WARM && SPARE_WARM < SPARE_MOST) };
+        for warm in [false, true] {
+            assert_eq!(spare_trim_to_with(true, false, warm), SPARE_MOST);
+            assert_eq!(spare_trim_to_with(false, true, warm), 0);
+            assert_eq!(spare_trim_to_with(true, true, warm), SPARE_MOST);
+        }
+    }
+
+    /// `VICTORY_SPARE_WARM=1` leaves the trims of F7 and of a refused commit
+    /// as they are without it: the once-a-second trim alone keeps more.
+    #[test]
+    fn spare_warm_is_for_the_once_a_second_trim_alone() {
+        use crate::host::{SPARE_FLOOR, SPARE_WARM, spare_trim_to_with, warm_now};
+        let left = |aside, warm| spare_trim_to_with(false, false, warm_now(aside, warm));
+        assert_eq!(left(true, true), SPARE_WARM);
+        assert_eq!(left(false, true), SPARE_FLOOR);
+        assert_eq!(left(true, false), SPARE_FLOOR);
+        assert_eq!(left(false, false), SPARE_FLOOR);
     }
 
     #[test]
