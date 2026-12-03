@@ -240,6 +240,11 @@ no bars, no seam in the one place looked at. `Play-Wide.cmd` (`scripts\play-wide
 Performance and frame generation off, and puts the saved DLSS and frame generation settings and the remembered
 victory.exe back afterwards (`-FrameGen 2`, `-Dlss`, `-Size`, `-Extra VICTORY_NAME=value`). Measured on this PC, Series X:
 
+Since 2026-12-03 it starts the one `victory.exe` (not `wideictory.exe`), with frame generation 2x (`-FrameGen 0`: off) and the
+switches of the two nights below: room for geometry on the card, `VICTORY_POOL_WORDS`, `VICTORY_ARENA_AHEAD`, the split
+submission, `VICTORY_WINDOW_STICKY_S=30`, `VICTORY_PRESENT_SENT`, `VICTORY_ALIAS_DIRECT`. Runs before that:
+
+
 - Frame generation 2x, 40 minutes played (18:24): 17 to 23 fps at first, then the card's memory passed its budget at minute
   14 (12.0 GB at the start, 15.0 at the end, budget 13.2 to 13.6; 23,111 Streamline warnings) and it stayed at 14 to 16 fps:
   at like draws a frame took about 45 % longer (7,000 to 9,000: 49 against 71 ms). 22,000 textures waited for room.
@@ -272,6 +277,29 @@ minutes a run, runs one after the other:
   `VICTORY_SCRATCH_WB=0`. A run an hour earlier is no control: the same settings gave 30.1 fps then.
 - `VICTORY_SUBMIT_SPLIT=1` + `VICTORY_OFF_LINE=1` with `VICTORY_COMING_AT_SUBMIT=0`: the submit thread 29.6 to 25.1 ms, the fps the
   same where the card is the limit. SandBar saw picture glitches with the third on; that is why it is off.
+
+Night of 2026-12-03, 5120x1440, DLSS Performance, Series X, outside on the deck (7,000 to 12,000 draws a frame). "Frames over
+100 ms" are counted a minute. Where it says "paired", the switch was flipped every 8 seconds in one run (`VICTORY_AB`, an `ab`
+build) and the pairs compared.
+
+| Switch | Source | Measured here | Default, and off with |
+|---|---|---|---|
+| `VICTORY_WINDOW_STICKY_S=30`: windows of title memory made again soon after they were let go are kept that many seconds (not at critical commit). `VICTORY_WINDOW_ALIAS=1`: covering ones are shared | SandBar PR #29 (open) | the freezes when the camera turns: frame generation 2x 36.8 and 10.8 frames over 100 ms without, 1.1, 2.8 and 0.3 with; off 0.8. Card memory flat at 11.5 of 13.4 GB, committed 27.3 GB | off in the layer, `Play-Wide` sets 30; ALIAS off, not measured |
+| `VICTORY_PRESENT_SENT=1`: with frame generation the sending thread makes the present call (needs `VICTORY_SUBMIT_SPLIT=1`) | Darner 5b273e1 | paired, 2x: 40.0 to 38.5 ms a frame (-1.27 +- 0.94), p90 45.4 to 43.2, the worst of a second 53 to 49 | off, `Play-Wide` sets it |
+| `VICTORY_ARENA_AHEAD=1`: the arenas' write watch is asked ahead of a refresh, by its threads | this fork, `watch.rs` | part of the settings all runs above had; alone not measured again | off, `Play-Wide` sets it |
+| `VICTORY_TRIM_ASIDE`: what a trim lets go of is released by a thread of its own (`victory-release`): UAV spares, linear spares, snapshots, pool blocks | this fork, `host.rs`; pool blocks Darner aba9588 | one frame over 170 ms in 150 s with it against 23 in 300 s, other runs, other views: not a clean comparison | on, `=0` |
+| `VICTORY_SPLIT_CAREFUL`: what the split (`VICTORY_SUBMIT_SPLIT`) sends is taken, filled and numbered in order in three cases where it was not | Darner `split2`, cases 1, 2 and 4 | correctness, no number | on, `=0` |
+| `VICTORY_PRELUDES_PRESSED=N`: preludes kept under memory pressure (unset: a quarter of the usual, 16 to 64) | this fork, `host.rs` | no number of its own | `=` the usual count |
+| `VICTORY_ALIAS_DIRECT=1` (SandBar's own switch) | | indoors, controls 31.5, 29.0, 26.8, 27.7 ms on the card while the scene drifted: 27.5 and 25.7 with it, about 2 ms less than its neighbours | off, `Play-Wide` sets it |
+| `VICTORY_PRELUDES_OFF_LINE=1`: preludes that only move states are recorded by the sending thread | this fork, `host.rs` | the submit thread 1.1 to 1.5 ms a frame less, the frame 0.00 +- 0.82 (generation off) and -0.12 +- 0.95 ms (2x): no gain where the card is the limit | off |
+| `VICTORY_HEAP_SYNC_JOIN=1`: a wait for the descriptor heaps' records joins a round already running | this fork, `heap_marks.rs` | no difference | off |
+| UAV spares given back are taken once the card is done with them (`take_completed`) | Darner 11d3b75 | correctness and memory, no number | always |
+
+Upstream main up to 004eef61 is merged, without that commit's change (settings under another file name: what is saved here would
+no longer be read). Tried without gain and not kept: the copies of a refresh longest first, batches of clamps in buffers of their
+own, `VICTORY_INDIRECT_BATCH=3`, and the swap chain on a queue of its own with frame generation, so that the next frame does not
+stand behind it on the card (paired: +0.11 +- 0.86 ms). All geometry left out (`VICTORY_MESH_TEST=skip`, a broken picture) takes the card from 25.6 to
+17.8 ms and the frame from 33.2 to 29.1: translating mesh shaders with tighter counts could win a part of that at most.
 
 ## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
 

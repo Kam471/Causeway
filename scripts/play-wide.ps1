@@ -1,8 +1,8 @@
-# Play-Wide: the 32:9 test build (wide\victory.exe) at 5120x1440 with DLSS Performance and frame generation off. The
-# saved DLSS and frame generation settings and the launcher's remembered victory.exe are put back when the game closes,
-# so Play-MyRig.cmd stays the normal game. Frame generation at 5120x1440 filled the card's memory after 14 minutes
-# (2026-12-02: 14 to 16 fps from then on); -FrameGen 2 turns it on again. ASCII only.
-param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(0, 2)][int]$FrameGen = 0, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no')
+# Play-Wide: the game at 5120x1440 (32:9) with DLSS Performance, frame generation 2x and the settings measured on this PC
+# (docs/rig-launcher.md, the nights of 2026-12-02 and 12-03). The saved DLSS and frame generation settings and the
+# launcher's remembered victory.exe are put back when the game closes, so Play-MyRig.cmd stays the normal game. -FrameGen 0
+# turns frame generation off; -Extra adds switches and wins over the ones here. ASCII only.
+param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(0, 2)][int]$FrameGen = 2, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no')
 $g = Split-Path $PSScriptRoot -Parent; $h = "$env:LOCALAPPDATA\victory"; $utf8 = New-Object System.Text.UTF8Encoding($false)
 $set = "$h\victory-settings.txt"; $json = "$h\rig-launcher.json"
 if (Get-Process victory -ErrorAction SilentlyContinue) { 'The game is already running. Close it first.'; return }
@@ -15,8 +15,14 @@ function Set-Saved([string]$name, [string]$from, [string]$to) {
 $dlssWas = Get-Saved 'DLSS'; $fgWas = Get-Saved 'FRAMEGEN'; $jsonWas = [IO.File]::ReadAllText($json)
 try {
     Set-Saved 'DLSS' $dlssWas $Dlss; Set-Saved 'FRAMEGEN' $fgWas "$FrameGen"
-    $sets = "VICTORY_NATIVE_SIZE=$Size,VICTORY_PRESSURE_RELATIVE=1,VICTORY_POOL_TIGHTEST=1,VICTORY_SCREEN_EARLY=1"; [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory "$g\wide\victory.exe" -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
+    $sets = "VICTORY_NATIVE_SIZE=$Size,VICTORY_PRESSURE_RELATIVE=1,VICTORY_POOL_TIGHTEST=1,VICTORY_SCREEN_EARLY=1"
+    # More of the card for geometry, and the mirror's changed words as one dispatch.
+    $sets += ",VICTORY_TEXTURE_ROOM_PERCENT=92,VICTORY_CARD_WINDOWS_PERCENT=97,VICTORY_CARD_WINDOWS_MB=5120,VICTORY_POOL_WORDS=1"
+    # The submitting thread's work split over two threads; no freezes when the camera turns (windows kept 30 s); the present
+    # called by the sending thread; copies of aliased textures taken straight.
+    $sets += ",VICTORY_ARENA_AHEAD=1,VICTORY_SUBMIT_SPLIT=1,VICTORY_OFF_LINE=1,VICTORY_COMING_AT_SUBMIT=0,VICTORY_WINDOW_STICKY_S=30,VICTORY_PRESENT_SENT=1,VICTORY_ALIAS_DIRECT=1"
+    [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory "$g\victory.exe" -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
 } finally {
     if ($dlssWas) { Set-Saved 'DLSS' $Dlss $dlssWas }
     if ($fgWas) { Set-Saved 'FRAMEGEN' "$FrameGen" $fgWas }
