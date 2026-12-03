@@ -84,6 +84,9 @@ struct Meter {
     /// What the list of a pair mostly is ([`end_named`]), by place, until
     /// the pair is read.
     names: std::collections::HashMap<u32, String>,
+    /// The submission a pair's list is of ([`owned`]), by place, until the
+    /// pair is read.
+    owners: std::collections::HashMap<u32, u64>,
     /// Since the last table: by name, the lists and their microseconds.
     by_name: std::collections::HashMap<String, (u64, u64)>,
     /// The same by pipeline ([`begin_named`]): the times it was bound and
@@ -157,6 +160,7 @@ fn make() -> Option<Meter> {
             next: 0,
             pending: Default::default(),
             names: Default::default(),
+            owners: Default::default(),
             by_name: Default::default(),
             by_pipeline: Default::default(),
             frames: 0,
@@ -203,6 +207,11 @@ pub(crate) fn begin(list: &ID3D12GraphicsCommandList, kind: Kind) -> Span {
     let pair = m.next;
     m.next = (m.next + 1) % PAIRS;
     m.pending.push_back((pair, kind, std::time::Instant::now()));
+    if matches!(kind, Kind::Sync | Kind::Check)
+        && let Some(number) = crate::host::two_queues::recorded_for()
+    {
+        m.owners.insert(pair, number);
+    }
     // SAFETY: an open list and our query heap.
     unsafe { list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, pair * 2) };
     Span(pair)
@@ -223,6 +232,28 @@ pub(crate) fn end(list: &ID3D12GraphicsCommandList, span: Span) {
     unsafe {
         list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2 + 1);
         list.ResolveQueryData(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2, 2, &m.back, u64::from(span.0) * 16);
+    }
+}
+
+/// The pairs `spans` (as [`Span::raw`]) are of lists of submission `number`:
+/// when they are read, `crate::host::two_queues` is told. One read already
+/// (its list lay open for long before it was recorded) is not.
+pub(crate) fn owned(spans: &[u32], number: u64) {
+    if !on() {
+        return;
+    }
+    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Some(m)) = meter.as_mut() else {
+        return;
+    };
+    let Some(&(oldest, ..)) = m.pending.front() else {
+        return;
+    };
+    let open = m.pending.len() as u32;
+    for &span in spans {
+        if span < PAIRS && (span + PAIRS - oldest) % PAIRS < open {
+            m.owners.insert(span, number);
+        }
     }
 }
 
@@ -307,6 +338,7 @@ pub(crate) fn collect() {
             break;
         }
         m.pending.pop_front();
+        let owner = m.owners.remove(&pair);
         // SAFETY: the pair's sixteen bytes of the mapped read-back buffer;
         // the card wrote them long ago or never.
         let (begin, end) = unsafe {
@@ -315,6 +347,9 @@ pub(crate) fn collect() {
         };
         if std::mem::replace(&mut m.seen[pair as usize], (begin, end)) == (begin, end) {
             continue;
+        }
+        if let Some(number) = owner {
+            crate::host::two_queues::timed(number, begin, end, m.frequency);
         }
         let us = micros(begin, end, m.frequency);
         match kind {

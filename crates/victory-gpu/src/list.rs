@@ -555,6 +555,7 @@ fn cut(this: This, wait: ValueWait) {
         list.gate.push(wait);
         return;
     };
+    crate::host::two_queues::records(&fresh, list.kind);
     current.close();
     static CUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if CUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
@@ -1005,6 +1006,8 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     #[cfg(windows)]
     with_state(this, |host, state| {
         host.reset();
+        // SAFETY: the title passes one of our lists.
+        crate::host::two_queues::records(host, unsafe { (*this.cast::<List>()).kind });
         state.reset(pipeline);
     });
     // SAFETY: the title passes one of our lists.

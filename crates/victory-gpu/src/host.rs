@@ -2543,6 +2543,11 @@ pub(crate) struct HostList {
     /// The pair of timestamps its run is timed with since its last reset
     /// (`crate::cardmeter`), or none.
     meter: AtomicU32,
+    /// The pair of its last recording, once that is closed ([`two_queues`]).
+    metered: AtomicU32,
+    /// With [`two_queues::on`]: the textures moved to another state inside
+    /// the list, by host copy.
+    moved: Mutex<Vec<usize>>,
     /// With `crate::cardmeter::pipelines`: the pair of the pipeline bound
     /// last, open until the next one is bound or the list closes.
     pipeline_meter: AtomicU32,
@@ -5930,6 +5935,32 @@ struct CardTake<'a> {
     befores: Option<Vec<usize>>,
 }
 
+/// For [`two_queues`]: whether a submission sends bytes to copies in the
+/// card's memory, whether a compare follows its lists, and the copies of
+/// either, by address.
+fn card_named(card: Option<&CardPlan>, take: Option<&CardTake<'_>>) -> (bool, bool, Vec<usize>) {
+    let at = |shadow: &std::sync::Arc<crate::shadow::Shadow>| std::sync::Arc::as_ptr(shadow) as usize;
+    let mut copies: Vec<usize> = Vec::new();
+    let (mut sends, mut compares) = (false, false);
+    if let Some(card) = card {
+        sends |= !card._synced.is_empty();
+        compares |= card.check.is_some();
+        copies.extend(card._synced.iter().map(at));
+        copies.extend(card.ranges.iter().map(|r| at(&r.shadow)));
+    }
+    if let Some(take) = take {
+        sends |= !take.dirty.is_empty();
+        copies.extend(take.dirty.iter().map(|(shadow, _)| at(shadow)));
+        let sent = copies.len();
+        copies.extend(take.declared.iter().map(|d| at(&d.0)));
+        copies.extend(take.looked.iter(&take.declared).map(|l| at(&l.0)));
+        compares |= copies.len() > sent;
+    }
+    copies.sort_unstable();
+    copies.dedup();
+    (sends, compares, copies)
+}
+
 /// Returns sorted, coalesced ranges for `ranges`: borrows `ranges` directly
 /// with zero heap allocations when it is already sorted and strictly disjoint
 /// (including the common 0- and 1-range cases), and otherwise sorts and
@@ -8639,6 +8670,8 @@ impl Host {
                 rests: std::sync::atomic::AtomicU64::new(0),
                 _alive: Counted::new(),
                 meter: AtomicU32::new(meter),
+                metered: AtomicU32::new(u32::MAX),
+                moved: Mutex::default(),
                 pipeline_meter: AtomicU32::new(u32::MAX),
                 #[cfg(feature = "diagnostics")]
                 notes,
@@ -10610,6 +10643,7 @@ impl Host {
     /// ([`split_send`]), without the submission lock.
     fn send_published(&self, mut h: Handoff) {
         let began = std::time::Instant::now();
+        two_queues::records_for(h.number);
         let split = Split::begin_sending();
         let mut stage = crate::timeline::span("sending: the preludes");
         record_later(&mut h.lists, std::mem::take(&mut h.preludes));
@@ -11176,6 +11210,7 @@ impl Host {
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
+        two_queues::records_for(this_submission);
         let started = std::time::Instant::now();
         ahead.part(14);
         #[cfg(feature = "diagnostics")]
@@ -11304,6 +11339,7 @@ impl Host {
         // (Before the asking it reads ends.)
         let [mut mirror_list, mut pool_before, pool_after] =
             mirror_lists.unwrap_or_else(|| self.mirror_lists(runs, this_submission, mirror_begun));
+        let mirrored = mirror_list.is_some() || pool_before.is_some() || pool_after.is_some();
         for (run_idx, list) in runs.iter().enumerate() {
             firsts.push(lists.len());
             // (Inside the first list's part, so that whatever sends or times
@@ -11423,8 +11459,18 @@ impl Host {
         };
         if let Some(probe) = probe {
             let finished = FINISHED.load(Ordering::Acquire);
-            let carded = card.is_some() || take.is_some();
-            two_queues::place(probe, this_submission, carded, own.is_some(), runs.len(), finished);
+            let (sends, compares, copies) = card_named(card.as_ref(), take.as_ref());
+            let sending = two_queues::Sending {
+                card: card.is_some() || take.is_some(),
+                sends,
+                compares,
+                copies,
+                steps: own.is_some(),
+                mirror: mirrored,
+                lists: runs.len(),
+                ours: lists.len().saturating_sub(runs.len()),
+            };
+            two_queues::place(probe, this_submission, &sending, finished);
         }
         // The sends are taken: from here on the references hold what the
         // copies in the lists put.
@@ -12184,9 +12230,11 @@ impl HostList {
             self.take_coming();
         }
         crate::cardmeter::end(&self.list, crate::cardmeter::Span::from_raw(self.pipeline_meter.swap(u32::MAX, Ordering::Relaxed)));
+        let metered = self.meter.swap(u32::MAX, Ordering::Relaxed);
+        self.metered.store(metered, Ordering::Relaxed);
         crate::cardmeter::end_named(
             &self.list,
-            crate::cardmeter::Span::from_raw(self.meter.swap(u32::MAX, Ordering::Relaxed)),
+            crate::cardmeter::Span::from_raw(metered),
             &self.pipelines.lock().unwrap_or_else(|e| e.into_inner()),
         );
         #[cfg(feature = "diagnostics")]
@@ -12402,6 +12450,9 @@ impl HostList {
             *self.queries.lock().unwrap_or_else(|e| e.into_inner()) = crate::query::Recording::default();
         }
         self.states.lock().unwrap_or_else(|e| e.into_inner()).trim();
+        if two_queues::on() {
+            self.moved.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).trim();
         self.alias_tracker.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_prelude_uploads.store(false, Ordering::Relaxed);
@@ -12617,6 +12668,7 @@ impl HostList {
                 let before = std::mem::replace(&mut o.get_mut().1, wanted);
                 if before != wanted {
                     self.changed_something();
+                    self.note_moved(*o.key());
                 }
                 (before != wanted).then_some((texture, before))
             }
@@ -12640,6 +12692,13 @@ impl HostList {
         out
     }
 
+    /// For [`two_queues`]: the host copy at `key` is moved inside the list.
+    fn note_moved(&self, key: usize) {
+        if two_queues::on() {
+            self.moved.lock().unwrap_or_else(|e| e.into_inner()).push(key);
+        }
+    }
+
     /// Moves host texture `copy` to `wanted` (a host state) in this list,
     /// as [`HostList::transition`] does a title resource's host copy, and
     /// records the barrier: for textures that are not a title resource's
@@ -12655,6 +12714,9 @@ impl HostList {
             }
             std::collections::hash_map::Entry::Occupied(mut o) => {
                 let before = std::mem::replace(&mut o.get_mut().1, wanted);
+                if before != wanted {
+                    self.note_moved(*o.key());
+                }
                 (before != wanted).then_some(before)
             }
         };
@@ -17405,6 +17467,7 @@ impl Meter {
         });
         self.frames += 1;
         crate::cardmeter::collect();
+        two_queues::settle();
         self.table_slot_frames += 1;
         #[cfg(feature = "diagnostics")]
         {

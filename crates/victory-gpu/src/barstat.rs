@@ -74,6 +74,7 @@ fn bucket(run: u32) -> usize {
 /// # Safety
 /// As `ID3D12GraphicsCommandList::ResourceBarrier`.
 pub(crate) unsafe fn rb(list: &ID3D12GraphicsCommandList, barriers: &[D3D12_RESOURCE_BARRIER]) {
+    crate::host::two_queues::barriers(list, barriers);
     if on() {
         add(CALLS, 1);
         for b in barriers {

@@ -1300,6 +1300,7 @@ fn unmap(queue: &ID3D12CommandQueue, made: &Made, gone: &BTreeMap<usize, usize>)
                 D3D12_TILE_MAPPING_FLAG_NONE,
             )
         };
+        crate::host::tiles_mapped_on(queue);
         COUNTS[MAPPINGS].fetch_add(1, Relaxed);
     }
 }
@@ -1397,6 +1398,7 @@ fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mu
                 D3D12_TILE_MAPPING_FLAG_NONE,
             )
         };
+        crate::host::tiles_mapped_on(queue);
         calls += 1;
     }
     COUNTS[MAPPINGS].fetch_add(calls, Relaxed);
