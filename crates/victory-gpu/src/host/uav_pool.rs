@@ -101,7 +101,16 @@ pub(super) fn take_uav(host: &Host, size: u64) -> Option<ID3D12Resource> {
         return Some(buffer);
     }
     UAV_SPARE_STATS[1].fetch_add(1, Ordering::Relaxed);
-    host.uav_buffer(size)
+    // None kept: one made ahead, resident and mapped already ([`reserve`]),
+    // else one made now, waited for on this thread.
+    let served = reserve::card_lane(size);
+    if served && let Some(buffer) = reserve::take_card() {
+        return Some(buffer);
+    }
+    let asking = reserve::asking(served);
+    let buffer = host.uav_buffer(size)?;
+    asking.made();
+    Some(buffer)
 }
 
 /// Returns `COMMON`-state UAV buffers whose GPU work has completed to
@@ -237,14 +246,28 @@ fn trim_uav_spare(max_bytes: u64, aside: bool) {
     account_trimmed(trimmed, aside);
 }
 
-/// Called when host memory is pressured (`trim_spare_chunks`).
-/// The buffers are released at once, or `aside` ([`super::released_aside`]).
-pub(super) fn trim_uav_spare_pressure(aside: bool) {
-    let floor = if crate::residency::critical_commit() || !keeps_under_pressure() {
+/// The bytes a trim under the PC's memory pressure leaves in [`UAV_SPARE`].
+/// All of it goes with the PC's commit nearly gone (`critical`), with the
+/// card's memory nearly full (`card_critical`), or with little of the PC's
+/// memory free (`keeps` false) unless `warm` ([`spare_warm`]): these buffers
+/// are the card's memory, so letting them go frees none of the PC's.
+fn pressed_floor(critical: bool, card_critical: bool, keeps: bool, warm: bool) -> u64 {
+    if critical || card_critical || !(keeps || warm) {
         0
     } else {
         UAV_SPARE_WARM_FLOOR
-    };
+    }
+}
+
+/// Called when host memory is pressured (`trim_spare_chunks`).
+/// The buffers are released at once, or `aside` ([`super::released_aside`]).
+pub(super) fn trim_uav_spare_pressure(aside: bool) {
+    let warm = warm_now(aside, spare_warm());
+    // (Without `warm` the card's own figure is not asked here, as before: not
+    // on a title thread whose commit was refused, which would ask for the
+    // device, and make it where there is none yet.)
+    let card_critical = warm && high_vram_usage().1;
+    let floor = pressed_floor(crate::residency::critical_commit(), card_critical, keeps_under_pressure(), warm);
     trim_uav_spare(floor, aside);
 }
 
@@ -252,12 +275,11 @@ pub(super) fn trim_uav_spare_pressure(aside: bool) {
 /// and advances the 10-second idle-watermark window when `allocator_trim` is on.
 pub(super) fn sweep_uav_spare() {
     let (vram_high, vram_critical) = high_vram_usage();
-    if crate::residency::critical_commit()
-        || vram_critical
-        || (crate::residency::pressured() && !keeps_under_pressure())
-    {
+    let pressured = crate::residency::pressured();
+    let keeps = !pressured || keeps_under_pressure();
+    if pressed_floor(crate::residency::critical_commit(), vram_critical, keeps, spare_warm()) == 0 {
         trim_uav_spare_to(0);
-    } else if crate::residency::pressured() || vram_high {
+    } else if pressured || vram_high {
         trim_uav_spare_to(UAV_SPARE_WARM_FLOOR);
     } else {
         maybe_window_trim();
@@ -305,6 +327,27 @@ mod tests {
         for v in &UAV_SPARE_STATS {
             v.store(0, Ordering::SeqCst);
         }
+    }
+
+    /// What a trim under pressure leaves, with `VICTORY_SPARE_WARM` off (as
+    /// before it) and on.
+    #[test]
+    fn a_pressed_trim_keeps_a_warm_floor_only_when_asked() {
+        for warm in [false, true] {
+            // Plenty of the PC's memory free: the floor, either way.
+            assert_eq!(pressed_floor(false, false, true, warm), UAV_SPARE_WARM_FLOOR);
+            // The PC's commit nearly gone, or the card nearly full: nothing.
+            for keeps in [false, true] {
+                assert_eq!(pressed_floor(true, false, keeps, warm), 0);
+                assert_eq!(pressed_floor(false, true, keeps, warm), 0);
+            }
+        }
+        // Little of the PC's memory free: all of it goes, or the floor stays.
+        assert_eq!(pressed_floor(false, false, false, false), 0);
+        assert_eq!(pressed_floor(false, false, false, true), UAV_SPARE_WARM_FLOOR);
+        // It stays at the once-a-second trim alone, not for a refused commit or F7.
+        assert_eq!(pressed_floor(false, false, false, warm_now(true, true)), UAV_SPARE_WARM_FLOOR);
+        assert_eq!(pressed_floor(false, false, false, warm_now(false, true)), 0);
     }
 
     #[test]

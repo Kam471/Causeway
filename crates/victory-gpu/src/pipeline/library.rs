@@ -1056,6 +1056,17 @@ pub(crate) fn pipeline(
     Ok(pso)
 }
 
+/// Whether any library call (load, make, store, serialise) is running on any
+/// thread (`crate::ramtrim`'s pipeline gate).
+pub(crate) fn calls_running() -> bool {
+    !CALLS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+/// The mapped library file's view (address, bytes; 0: not mapped).
+pub(crate) fn view() -> (usize, usize) {
+    (VIEW[0].load(Ordering::Relaxed), VIEW[1].load(Ordering::Relaxed))
+}
+
 /// Whether a load from the library is running on any thread.
 fn loads_running() -> bool {
     CALLS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| c.1 == "load")

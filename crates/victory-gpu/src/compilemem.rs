@@ -294,6 +294,11 @@ pub(crate) fn begin(name: &str) -> Option<Permit> {
     }
 }
 
+/// Whether a driver compile holds a permit now.
+pub(crate) fn any_running() -> bool {
+    !gate().state.lock().unwrap_or_else(|e| e.into_inner()).running.is_empty()
+}
+
 /// The process's memory: private bytes (committed, ours alone) and the
 /// working set.
 #[derive(Clone, Copy, Default)]
