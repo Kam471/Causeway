@@ -2976,6 +2976,37 @@ fn mirror_beside() -> bool {
 /// sending took and nanoseconds the line's thread waited for it.
 static MIRROR_BESIDE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// Since the last frame-rate line, of submissions with
+/// `VICTORY_SWEEP_BESIDE=1`: those whose first sweep was begun beside their
+/// steps, those whose sweep stayed behind them, nanoseconds the first sweep
+/// took on the kept threads and nanoseconds the line's thread waited for it.
+static SWEEP_BESIDE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// With `VICTORY_SWEEP_BESIDE=1` (off by default; not measured yet), behind
+/// [`Batch::refresh_front`]: the first part of the arena's and the pool's
+/// mirror sweep (`crate::arena::mirror::sweep_first`) begun on a kept thread.
+/// Where the arena mirror is on, the whole send cannot go beside
+/// ([`mirror_beside`]), but its sweep, the dearest part, can: what the steps
+/// do after it is found by the second part, which `arena_uploads::send_after`
+/// does at the old place, with taking, copying and recording as before.
+/// `None` where the sweep must stay behind the steps (no asking stands, the
+/// refreshes are not first, the sweep waits for a flight to land).
+/// Under the submission lock; `Host::mirror_lists` joins it.
+fn begin_sweep() -> Option<crate::shadow::Begun<crate::arena::mirror::Swept>> {
+    if !(refresh_front() && crate::watch::is_kept() && crate::arena::mirror::sweep_goes_beside()) {
+        SWEEP_BESIDE[1].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    SWEEP_BESIDE[0].fetch_add(1, Ordering::Relaxed);
+    Some(crate::shadow::begin(|| {
+        let began = Instant::now();
+        let _sweeping = crate::timeline::span("beside: the first sweep of the mirror");
+        let swept = crate::arena::mirror::sweep_first();
+        SWEEP_BESIDE[2].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        swept
+    }))
+}
+
 /// Whether `step`, done on the CPU (a copy is not, if `taken`), may write
 /// title memory where `meets` says the pool's mirror is ([`mirror_beside`]).
 fn may_write_pool(step: &Step, taken: impl FnOnce() -> bool, meets: impl FnOnce(usize, usize) -> bool) -> bool {
@@ -10940,6 +10971,7 @@ impl Host {
         runs: &[&HostList],
         number: u64,
         begun: Option<crate::shadow::Begun<MirrorSent>>,
+        swept: Option<crate::shadow::Begun<crate::arena::mirror::Swept>>,
     ) -> [Option<ID3D12CommandList>; 3] {
         let timed = std::time::Instant::now();
         let sent = if let Some(begun) = begun {
@@ -10947,7 +10979,14 @@ impl Host {
             MIRROR_BESIDE[3].fetch_add(timed.elapsed().as_nanos() as u64, Ordering::Relaxed);
             sent
         } else {
-            let sent = runs.first().and_then(|&first| arena_uploads::send(self, first));
+            // (`VICTORY_SWEEP_BESIDE=1`: its first part is waited for here.)
+            let swept = swept.map(|begun| {
+                let waiting = Instant::now();
+                let swept = begun.join();
+                SWEEP_BESIDE[3].fetch_add(waiting.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                swept
+            });
+            let sent = runs.first().and_then(|&first| arena_uploads::send_after(self, first, swept));
             crate::arena::mirror::timed(0, timed);
             sent
         };
@@ -11260,6 +11299,10 @@ impl Host {
         } else {
             None
         };
+        // (`VICTORY_SWEEP_BESIDE=1`: the first sweep of the mirror, beside the
+        // steps, where the send itself stays behind them.)
+        let sweep_begun =
+            if late && publish && mirror_begun.is_none() && crate::arena::mirror::sweep_beside_on() { begin_sweep() } else { None };
         next("submit: the lists' steps");
         batch.forwards = place::forwards(&air, runs);
         let mut pending_preludes: Vec<(usize, PreludeJob)> = Vec::new();
@@ -11286,7 +11329,7 @@ impl Host {
         // a list of its own that runs first, ahead of the first list's
         // prelude. After the lists' steps, which may write title memory (and
         // tell it). Begun beside them, it is waited for below.
-        let mirror_lists = mirror_begun.is_none().then(|| self.mirror_lists(runs, this_submission, None));
+        let mirror_lists = mirror_begun.is_none().then(|| self.mirror_lists(runs, this_submission, None, sweep_begun));
         let mut later_preludes: Vec<(usize, PreludeJob)> = Vec::new();
         if publish && preludes_sent() {
             later_preludes = std::mem::take(&mut pending_preludes);
@@ -11303,7 +11346,7 @@ impl Host {
         batch.flush();
         // (Before the asking it reads ends.)
         let [mut mirror_list, mut pool_before, pool_after] =
-            mirror_lists.unwrap_or_else(|| self.mirror_lists(runs, this_submission, mirror_begun));
+            mirror_lists.unwrap_or_else(|| self.mirror_lists(runs, this_submission, mirror_begun, None));
         for (run_idx, list) in runs.iter().enumerate() {
             firsts.push(lists.len());
             // (Inside the first list's part, so that whatever sends or times
@@ -14483,6 +14526,15 @@ fn submit_split_line(frames: f64) {
         tracing::info!(
             "what goes to the pool's mirror per frame (VICTORY_MIRROR_BESIDE=1): {sends:.1} submissions sent it beside their steps, \
              {:.2} ms on the kept threads, {:.2} ms waited for; {behind:.1} behind them",
+            took / 1e6,
+            waited / 1e6
+        );
+    }
+    let [began, behind, took, waited] = [0, 1, 2, 3].map(|i| SWEEP_BESIDE[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if began + behind > 0.0 {
+        tracing::info!(
+            "the mirror's sweep per frame (VICTORY_SWEEP_BESIDE=1): {began:.1} submissions began it beside their steps, \
+             {:.2} ms on the kept threads, {:.2} ms waited for; {behind:.1} left it behind them",
             took / 1e6,
             waited / 1e6
         );

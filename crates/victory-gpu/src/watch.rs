@@ -452,6 +452,45 @@ impl PageEpochs {
         out
     }
 
+    /// [`PageEpochs::collect_range`] of the pages written after `since` only,
+    /// added to `out` (no list of the others is made).
+    fn collect_range_after(&self, first: usize, last: usize, since: u64, out: &mut Vec<(usize, u64)>) {
+        use std::sync::atomic::Ordering::Acquire;
+        if first >= last || last > Self::MAX_PAGES {
+            return;
+        }
+        let mut page = first;
+        while page < last {
+            let l0 = page >> Self::L0_SHIFT;
+            let mid_ptr = self.0[l0].load(Acquire);
+            if mid_ptr.is_null() {
+                page = ((l0 + 1) << Self::L0_SHIFT).min(last);
+                continue;
+            }
+            // SAFETY: non-null and permanently allocated.
+            let mid = unsafe { &*mid_ptr };
+            let l0_end = ((l0 + 1) << Self::L0_SHIFT).min(last);
+            while page < l0_end {
+                let l1 = (page >> Self::L1_SHIFT) & (Self::L1_LEN - 1);
+                let l1_end = (((page >> Self::L1_SHIFT) + 1) << Self::L1_SHIFT).min(l0_end);
+                let leaf_ptr = mid[l1].load(Acquire);
+                if leaf_ptr.is_null() {
+                    page = l1_end;
+                    continue;
+                }
+                // SAFETY: non-null and permanently allocated.
+                let leaf = unsafe { &*leaf_ptr };
+                while page < l1_end {
+                    let w = leaf[page & (Self::L2_LEN - 1)].load(Acquire);
+                    if w > since {
+                        out.push((page, w));
+                    }
+                    page += 1;
+                }
+            }
+        }
+    }
+
     fn any_after(&self, first: usize, last: usize, since: u64) -> bool {
         use std::sync::atomic::Ordering::Acquire;
         if first >= last || last > Self::MAX_PAGES {
@@ -1614,6 +1653,36 @@ pub(crate) fn ahead_written(start: usize, end: usize) -> Option<(u64, Vec<(usize
     Some((j.ahead_asked, out))
 }
 
+/// [`ahead_written`] of the pages the journal noted at an asking after
+/// `since` (an [`asking_now`] taken before an earlier look at it) only: what
+/// the second part of a split sweep needs (`VICTORY_SWEEP_BESIDE=1`).
+///
+/// `asked` is the asking the first look found standing: if the ranges asked
+/// ahead were replaced since (a later `ask_ahead`), the pages of their new
+/// ranges may have been noted before `since` and never read, so all of them
+/// are given, as [`ahead_written`] does.
+pub(crate) fn ahead_written_after(start: usize, end: usize, since: u64, asked: u64) -> Option<(u64, Vec<(usize, u64)>)> {
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    let j = journal();
+    if j.ahead.is_empty() {
+        return None;
+    }
+    let since = if j.ahead_asked == asked { since } else { 0 };
+    let mut out = Vec::new();
+    for &(a, b) in &j.ahead {
+        let (a, b) = (a.max(first), b.min(last));
+        if a >= b {
+            continue;
+        }
+        if j.sync_epochs {
+            WRITTEN_EPOCHS.collect_range_after(a, b, since, &mut out);
+        } else {
+            out.extend(j.written.range(a..b).filter(|&(_, &w)| w > since).map(|(&p, &w)| (p, w)));
+        }
+    }
+    Some((j.ahead_asked, out))
+}
+
 /// Asks the same journal as [`writes`] when only the presence of a newer
 /// write matters. Texture refreshes avoid collecting the page records.
 pub(crate) fn writes_since(start: usize, end: usize, guarded: bool, since: u64) -> Option<(u64, bool)> {
@@ -2225,6 +2294,8 @@ fn arena_due_noted(first: usize, last: usize) {
 fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
     let mut noted = Vec::with_capacity(due.len());
     {
+        // (One list for the views of all the blocks.)
+        let mut views: Vec<usize> = Vec::new();
         for block in due {
             // (A hot block: once a frame, due until then.)
             if !crate::arena::heat::note(block) {
@@ -2238,7 +2309,7 @@ fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
                 UNWATCHED_COUNTS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
-            let mut views = crate::inplace::pages_of(block * BLOCK);
+            crate::inplace::pages_of_into(block * BLOCK, &mut views);
             views.push(block * BLOCK);
             let closed = views.iter().map(|&view| view / BLOCK).all(|view| {
                 (crate::arena::holds_block(view) && !ARENA_FAULTED.any(view, view + 1))
@@ -2304,6 +2375,43 @@ pub(crate) fn arena_sweep_runs(runs: &[(usize, usize)]) {
     blocks.retain(|&block| ARENA_DUE.any(block, block + 1));
     if !blocks.is_empty() {
         note_due(g, blocks);
+    }
+}
+
+/// [`arena_sweep_runs`] in two parts (`VICTORY_SWEEP_BESIDE=1`): the first on
+/// a kept thread beside the submission's steps, `at_once` blocks to a hold of
+/// the guards' lock (the title's faults wait for it), the second inline after
+/// them with every run again (`first`: false). A block the first part could
+/// not make read-only stays due and is noted again by the second, so what the
+/// steps wrote through its views reaches the send. A hot block is noted once
+/// a frame: the first part leaves its note to the second, which is after the
+/// steps, where the old sweep made it.
+pub(crate) fn arena_sweep_part(runs: &[(usize, usize)], at_once: usize, first_part: bool) {
+    let Some((lo, hi)) = crate::arena::range() else {
+        return;
+    };
+    let mut blocks = Vec::new();
+    for &(at, end) in runs {
+        let (first, last) = ((at / BLOCK).max(lo / BLOCK), end.div_ceil(BLOCK).min(hi / BLOCK));
+        if first < last && (ARENA_COVER.any(first, last) || ARENA_DUE.any(first, last)) {
+            cover_or_due(first, last, &mut blocks);
+        }
+    }
+    if blocks.is_empty() {
+        return;
+    }
+    // (A fault on a view made read-only here is ours to take.)
+    install();
+    for chunk in blocks.chunks(at_once.max(1)) {
+        let mut g = guards();
+        cover_blocks(&mut g, chunk);
+        let mut due: Vec<usize> = chunk.iter().copied().filter(|&block| ARENA_DUE.any(block, block + 1)).collect();
+        if first_part {
+            due.retain(|&block| !crate::arena::heat::hot(block));
+        }
+        if !due.is_empty() {
+            note_due(g, due);
+        }
     }
 }
 
@@ -2440,6 +2548,8 @@ impl Drop for ArenaAsked {
 fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
     #[cfg(feature = "diagnostics")]
     let mut counts = [0u64; 3];
+    // (Lists for the views and the outside ones of all the blocks.)
+    let (mut views, mut outside): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     for &block in blocks {
         // Before the look at the views: one mapped after it sets it again.
         let changed = ARENA_COVER.take(block);
@@ -2453,8 +2563,9 @@ fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
         if !changed && crate::arena::heat::hot(block) {
             continue;
         }
-        let views = crate::inplace::pages_of(block * BLOCK);
-        let outside: Vec<usize> = views.iter().map(|&view| view / BLOCK).filter(|&view| !crate::arena::holds_block(view)).collect();
+        crate::inplace::pages_of_into(block * BLOCK, &mut views);
+        outside.clear();
+        outside.extend(views.iter().map(|&view| view / BLOCK).filter(|&view| !crate::arena::holds_block(view)));
         if outside.is_empty() {
             continue;
         }
@@ -2472,7 +2583,7 @@ fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
         let mut covered = view_guard() && views.len() <= MANY_VIEWS;
         let mut closed = false;
         if covered {
-            for other in outside {
+            for &other in &outside {
                 let was = g.protected.contains(other);
                 let done = protect_alias(g, other);
                 covered &= done;
@@ -8886,5 +8997,28 @@ mod guard_choice_tests {
         assert_eq!(views, [page, 0x2_0000_0000 + 3 * BLOCK]);
         // none known: the block's own address
         assert_eq!(views_of_block(at, |_| Vec::new()), [page]);
+    }
+}
+
+#[cfg(test)]
+mod sweep_beside_tests {
+    use super::*;
+
+    /// Only the pages noted after `since` come out of the table, in order.
+    #[test]
+    fn epochs_after_a_stamp_leave_out_the_older_pages() {
+        let table = PageEpochs::new();
+        table.set(10, 5);
+        table.set(11, 9);
+        table.set(2000, 7);
+        table.set(70_000, 6);
+        let mut out = vec![(1, 1)];
+        table.collect_range_after(0, 80_000, 6, &mut out);
+        assert_eq!(out, [(1, 1), (11, 9), (2000, 7)]);
+        let mut none = Vec::new();
+        table.collect_range_after(0, 80_000, 9, &mut none);
+        assert!(none.is_empty());
+        table.collect_range_after(0, 80_000, 0, &mut none);
+        assert_eq!(none.len(), 4);
     }
 }
