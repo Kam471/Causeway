@@ -1786,6 +1786,17 @@ pub(crate) fn wanted_early(key: &str) -> bool {
     used().as_ref().is_some_and(|s| s.contains(key))
 }
 
+/// Whether `key` is on the early list itself (`VICTORY_EARLY_ALL` aside).
+pub(crate) fn listed(key: &str) -> bool {
+    used().as_ref().is_some_and(|s| s.contains(key))
+}
+
+/// The early list's entry for the sample-mask variant of the title pipeline with `key`
+/// ([`super::make::masked_drawn`]). Ported from Darner ee0136e (GPL-3.0).
+pub(crate) fn masked_entry(key: &str) -> String {
+    format!("{key}+mask")
+}
+
 /// The keys of the early list: the pipelines earlier runs drew with.
 pub(crate) fn early_keys() -> HashSet<String> {
     used().clone().unwrap_or_default()
@@ -1808,6 +1819,24 @@ pub(crate) fn note_used(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The masked variant's early-list entry differs from the plain key and from other keys'.
+    #[test]
+    fn the_masked_entry_is_its_own_line() {
+        assert_eq!(masked_entry("ab12"), "ab12+mask");
+        assert_ne!(masked_entry("ab12"), "ab12");
+        assert_ne!(masked_entry("ab12"), masked_entry("ab13"));
+    }
+
+    /// A plain note does not list the masked entry; the masked note does.
+    #[test]
+    fn a_plain_note_does_not_list_the_masked_entry() {
+        let k = "masktest-unique-key";
+        note_used(k);
+        assert!(!listed(&masked_entry(k)));
+        note_used(&masked_entry(k));
+        assert!(listed(&masked_entry(k)));
+    }
 
     /// A size the host cannot give is refused, not fatal; others are zeros.
     #[test]

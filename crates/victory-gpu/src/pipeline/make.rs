@@ -1090,6 +1090,63 @@ fn early_start(p: &Arc<Pending>) {
     }
 }
 
+/// A draw under the console's sample mask asked for the masked variant of the title pipeline
+/// `plain` for the first time: noted on the early list under the plain pipeline's key, which is
+/// known when the title creates the pipeline. The variant's own key is on the early list too
+/// ([`made_or_start`] notes it), but working it out needs the variant built; the "+mask" line
+/// lets creation ask by the plain key.
+/// Ported from Darner ee0136e (GPL-3.0).
+pub(crate) fn masked_drawn(plain: &Pending) {
+    super::library::note_used(&super::library::masked_entry(&plain.key));
+}
+
+/// Whether the sample-mask variants of early-listed pipelines are made at creation
+/// (`VICTORY_MASKED_EARLY`, on by default; `=0`: on the first masked draw only, as before).
+pub(crate) fn masked_early_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MASKED_EARLY").is_none_or(|v| v != "0"))
+}
+
+/// Whether an earlier run drew with the sample-mask variant of `plain`: made at creation then,
+/// as the plain one.
+pub(crate) fn masked_wanted(plain: &Pending) -> bool {
+    masked_wanted_for(
+        masked_early_on(),
+        crate::draw::sample_mask_on(),
+        plain.left_out.is_some(),
+        || super::library::listed(&super::library::masked_entry(&plain.key)),
+    )
+}
+
+/// The decision of [`masked_wanted`]: both switches on, the pipeline not left out, and listed.
+fn masked_wanted_for(on: bool, mask_draws: bool, left_out: bool, listed: impl FnOnce() -> bool) -> bool {
+    on && mask_draws && !left_out && listed()
+}
+
+#[cfg(test)]
+mod masked_tests {
+    use super::masked_wanted_for;
+
+    /// Each input turning off the decision, and only all together turning it on.
+    #[test]
+    fn the_masked_start_needs_every_condition() {
+        assert!(masked_wanted_for(true, true, false, || true));
+        assert!(!masked_wanted_for(false, true, false, || true));
+        assert!(!masked_wanted_for(true, false, false, || true));
+        assert!(!masked_wanted_for(true, true, true, || true));
+        assert!(!masked_wanted_for(true, true, false, || false));
+    }
+}
+
+/// Starts the masked variant `masked` of a pipeline [`masked_wanted`] chose. Its own key is on
+/// the early list too, but only known once the variant is built, so it is started directly.
+pub(crate) fn masked_early(masked: &Arc<Pending>) {
+    if masked.left_out.is_none() && !masked.shaders.is_empty() {
+        super::library::EARLY.fetch_add(1, Ordering::Relaxed);
+        start(masked, EARLY);
+    }
+}
+
 /// Whether the frame's budget is one for all threads together: a thread
 /// that waits takes what is left of it and gives back what it did not
 /// use. Counted only when a wait had ended, the budget was one per thread:

@@ -1009,7 +1009,7 @@ pub(crate) fn take_frame() -> Vec<String> {
 
 /// Whether draws under the console's sample mask use the pixel shader that discards the
 /// pixels it leaves out (#1407; `VICTORY_SAMPLE_MASK=0`: not).
-fn sample_mask_on() -> bool {
+pub(crate) fn sample_mask_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_SAMPLE_MASK").is_none_or(|v| v != "0"))
 }
