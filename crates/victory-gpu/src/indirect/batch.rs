@@ -444,14 +444,42 @@ impl Since {
     /// the record lies in a range the list was told of since the pass.
     pub(crate) fn stale(&self, mode: u8, written: impl FnOnce() -> bool) -> bool {
         match mode {
-            // (Never so but where `VICTORY_AB` changed the setting.)
-            2 => self.passed_wait,
+            // (`passed_wait`: never so but where `VICTORY_AB` changed the
+            // setting.) And a record a shader since the pass is told to have
+            // written ([`written_rule`]): the title's meshlet culling runs
+            // three indirect dispatches with no wait between them, the last
+            // of which reads arguments the first two write. Clamped in their
+            // batch it read what lay there before them, and the card stood.
+            2 => {
+                self.passed_wait
+                    || match written_rule() {
+                        0 => false,
+                        1 => written(),
+                        _ => self.anywhere || self.untold || written(),
+                    }
+            }
             3 => written(),
             4 => self.anywhere || self.untold || written(),
             // (As with 2.)
             _ => self.wrote,
         }
     }
+}
+
+/// `VICTORY_INDIRECT_BATCH_WRITTEN`, with `VICTORY_INDIRECT_BATCH=2`: when an
+/// execution opens a batch of its own for what shaders did since the open
+/// batch's pass. 2 (the setting without the variable): where a shader was told
+/// to write its record, or one ran that can write where the list was not told
+/// of. 1: the first alone (Darner 4938c39, GPL-3.0: on its author's Arc A770
+/// the device was lost at the third of the title's three culling dispatches in
+/// two runs of two, and not with this). 0: neither, as before.
+pub(crate) fn written_rule() -> u8 {
+    static RULE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *RULE.get_or_init(|| match std::env::var("VICTORY_INDIRECT_BATCH_WRITTEN").as_deref().map(str::trim) {
+        Ok("0") => 0,
+        Ok("1") => 1,
+        _ => 2,
+    })
 }
 
 /// Whether a dispatch counts as one that may have written arguments. Those
@@ -651,8 +679,10 @@ mod tests {
             assert_eq!(since.ends_at_wait(mode), mode == 2);
             since.anywhere = true;
             assert!(since.ends_at_wait(mode));
-            assert_eq!(since.stale(mode, || true), mode == 3);
-            assert!(!since.stale(mode, || false));
+            // (With 2 a shader that stores by raw address makes every later
+            // record of the batch one that may be old.)
+            assert!(since.stale(mode, || true));
+            assert_eq!(since.stale(mode, || false), mode == 2);
         }
     }
 
@@ -685,7 +715,8 @@ mod tests {
             assert!(since.waited(mode), "nothing stored yet");
             assert!(!since.stale(2, || false), "a wait before any store tells nothing");
             assert!(since.stored(mode, true));
-            assert!(!since.stale(2, || false), "what a shader wrote is not there before a wait");
+            assert!(!since.stale(2, || false), "it did not write the record, and the list was told of all it wrote");
+            assert!(since.stale(2, || true), "it wrote the record");
             assert!(since.waited(mode));
             assert!(since.stale(2, || false));
             // By the ranges it is as it was.
@@ -696,7 +727,24 @@ mod tests {
         assert!(since.waited(2));
         assert!(since.stored(2, false));
         assert!(!since.waited(2));
-        assert!(!since.passed_wait && !since.stale(2, || true));
+        assert!(!since.passed_wait);
+    }
+
+    /// With 2 an execution whose record a shader wrote since the pass opens a
+    /// batch of its own, though the title did not wait in between: its three
+    /// culling dispatches.
+    #[test]
+    fn with_2_a_written_record_is_stale_without_a_wait() {
+        let mut log = WriteLog::default();
+        let mut since = Since::default();
+        assert!(!since.stale(2, || log.touches(0x2000, 12)), "nothing ran since the pass");
+        assert!(since.stored(2, true));
+        log.note(0x2000, 0x40);
+        assert!(since.stale(2, || log.touches(0x2000, 12)));
+        assert!(!since.stale(2, || log.touches(0x2040, 12)), "the record behind what was written");
+        // A shader the list was not told all of may have written any record.
+        assert!(since.stored(2, false));
+        assert!(since.stale(2, || false));
     }
 
     #[test]

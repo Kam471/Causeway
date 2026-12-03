@@ -302,8 +302,44 @@ fn line_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_LINE").is_none_or(|v| v != "0"))
 }
 
+/// `VICTORY_BALLAST_MB=N`, for tests only: that much of the card's memory is
+/// taken and kept for the run, unused. With the monitor off Windows makes our
+/// swap chain's buffers a third of the size they have while HDR is on, so a
+/// test at night has 2 to 4 GB less in use than a session of the player's.
+fn ballast() {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, ID3D12Heap,
+    };
+    static KEPT: std::sync::OnceLock<Vec<ID3D12Heap>> = std::sync::OnceLock::new();
+    let Some(host) = crate::host::host() else {
+        return;
+    };
+    KEPT.get_or_init(|| {
+        let asked = std::env::var("VICTORY_BALLAST_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+        let mut heaps = Vec::new();
+        for _ in 0..asked / 256 {
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: 256 << 20,
+                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                Alignment: 0,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: a valid description; the out pointer is ours.
+            if unsafe { host.device.CreateHeap(&desc, &mut heap) }.is_ok() {
+                heaps.extend(heap);
+            }
+        }
+        if asked > 0 {
+            tracing::warn!("a test's ballast (VICTORY_BALLAST_MB): {} MB of the card's memory taken", heaps.len() * 256);
+        }
+        heaps
+    });
+}
+
 /// The memory line (the caller's once a second; said every 5 s).
 pub(crate) fn line(memory: Option<[u64; 4]>) {
+    ballast();
     if !line_on() {
         return;
     }

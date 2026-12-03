@@ -675,7 +675,9 @@ fn windows() -> bool {
 /// dispatch writes is not there for a later command without a wait, and
 /// dispatches the title runs side by side (its tile classes, up to 92 at a
 /// time) are not held up by waits of ours. Off: whether the title has ways
-/// to wait that do not pass through its lists' methods is not known.
+/// to wait that do not pass through its lists' methods is not known. An
+/// execution whose record a shader may have written since the pass opens a new
+/// batch here too (`VICTORY_INDIRECT_BATCH_WRITTEN`).
 ///
 /// `VICTORY_INDIRECT_BATCH=3`: as 2, but neither the title's waits nor its
 /// draws end the batch: an execution whose record lies in a range shaders
@@ -731,7 +733,7 @@ fn batches_set() -> u8 {
 
 /// Whether lists note what their shaders may write since a batch's pass
 /// ([`HostList::note_batch_write`]): with `VICTORY_INDIRECT_BATCH=3` or `4`,
-/// or while `VICTORY_AB` can turn one of them on (then in every phase, so that
+/// with `2` unless `VICTORY_INDIRECT_BATCH_WRITTEN=0`, or while `VICTORY_AB` can turn one of them on (then in every phase, so that
 /// a list knows its writes when the setting changes: both sides pay for it on
 /// the processor).
 pub(crate) fn batch_log() -> bool {
@@ -741,7 +743,10 @@ pub(crate) fn batch_log() -> bool {
         if crate::ab::bit("VICTORY_INDIRECT_BATCH_3").is_some() || crate::ab::bit("VICTORY_INDIRECT_BATCH_4").is_some() {
             return true;
         }
-        matches!(batches_set(), 3 | 4)
+        match batches_set() {
+            2 => crate::indirect::batch::written_rule() > 0,
+            set => matches!(set, 3 | 4),
+        }
     })
 }
 
@@ -7119,7 +7124,8 @@ impl State {
         let mode = batches();
         // (A dispatch that stores to no buffer is here with that switch off,
         // where each counts as one that may have written any record.)
-        let told = mode == 4 && stores && self.stores_told(p);
+        let asked = mode == 4 || mode == 2 && crate::indirect::batch::written_rule() > 1 && self.batch.is_some();
+        let told = asked && stores && self.stores_told(p);
         if self.batch.as_mut().is_some_and(|b| !b.since.stored(mode, told)) {
             self.end_batch(if mode == 4 { Ended::Untold } else { Ended::Stored });
         }
@@ -7324,12 +7330,12 @@ impl State {
             };
             if since.stale(mode, written) {
                 #[cfg(feature = "diagnostics")]
-                if matches!(mode, 3 | 4) {
+                if matches!(mode, 2..=4) {
                     crate::copystat::add(crate::copystat::C::BatchArgsWritten, 1);
                 }
                 self.end_batch(match mode {
-                    4 if since.anywhere || since.untold => Ended::Untold,
-                    3 | 4 => Ended::Written,
+                    2 | 4 if since.anywhere || since.untold => Ended::Untold,
+                    2..=4 => Ended::Written,
                     _ => Ended::Stored,
                 });
             } else if let Some(at) = b.table.place(id, offset, kind) {
