@@ -86,10 +86,74 @@ unsafe impl Sync for Host {}
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
 const RETIRED_SHARDS: usize = 16;
-static RETIRED: [Mutex<std::collections::VecDeque<(u64, Retired)>>; RETIRED_SHARDS] =
-    [const { Mutex::new(std::collections::VecDeque::new()) }; RETIRED_SHARDS];
 
-fn retired_shard() -> &'static Mutex<std::collections::VecDeque<(u64, Retired)>> {
+/// Producers sample the submission number before locking a shard, so arrival
+/// order can differ from submission order. Keep the prefix drain for ordered
+/// queues, and only scan the whole queue when an inversion has been seen.
+/// Ported from Darner 412a0ec (GPL-3.0).
+struct RetirementQueue<T> {
+    entries: std::collections::VecDeque<(u64, T)>,
+    ordered: bool,
+}
+
+impl<T> RetirementQueue<T> {
+    const fn new() -> Self {
+        Self { entries: std::collections::VecDeque::new(), ordered: true }
+    }
+
+    fn push_back(&mut self, entry: (u64, T)) {
+        if self.entries.back().is_some_and(|(at, _)| *at > entry.0) {
+            self.ordered = false;
+        }
+        self.entries.push_back(entry);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Move eligible entries to `done` without dropping their objects here.
+    /// Keep arrival order in both groups. Once the remaining queue is ordered
+    /// again, the next drain can use the prefix fast path. With `scan` off
+    /// (`VICTORY_RETIRE_SCAN=0`): the prefix rule only, as before.
+    fn select_ready(&mut self, finished: u64, scan: bool, done: &mut Vec<(u64, T)>) {
+        if self.ordered || !scan {
+            let n = self.entries.iter().take_while(|(at, _)| *at <= finished).count();
+            if n > 0 {
+                done.extend(self.entries.drain(..n));
+            }
+            return;
+        }
+        self.ordered = true;
+        let mut last_kept = None;
+        // Only visit the original entries, not the ones rotated to the back.
+        for _ in 0..self.entries.len() {
+            let Some(entry) = self.entries.pop_front() else { break };
+            if entry.0 <= finished {
+                done.push(entry);
+            } else {
+                if last_kept.is_some_and(|at| at > entry.0) {
+                    self.ordered = false;
+                }
+                last_kept = Some(entry.0);
+                self.entries.push_back(entry);
+            }
+        }
+    }
+}
+
+/// Whether [`RetirementQueue::select_ready`] scans past an out-of-order head
+/// (`VICTORY_RETIRE_SCAN=0`: the prefix rule only).
+fn retire_scan() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RETIRE_SCAN").is_none_or(|v| v != "0"))
+}
+
+static RETIRED: [Mutex<RetirementQueue<Retired>>; RETIRED_SHARDS] =
+    [const { Mutex::new(RetirementQueue::new()) }; RETIRED_SHARDS];
+
+fn retired_shard() -> &'static Mutex<RetirementQueue<Retired>> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     thread_local! {
         static INDEX: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (RETIRED_SHARDS - 1);
@@ -1235,25 +1299,26 @@ fn bury_pool() -> Option<&'static BuryPool> {
     })
 }
 
-/// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
-/// numbers come in order within each thread's shard.
+/// Drops what waited for submissions up to `finished` ([`bury_lag`]).
 fn bury(finished: u64) {
-    const MAX_PENDING_BATCHES: usize = 64;
     uav_pool::drain_retired_uavs(finished);
+    bury_shards(&RETIRED, finished);
+}
+
+fn bury_shards(shards: &[Mutex<RetirementQueue<Retired>>], finished: u64) {
+    const MAX_PENDING_BATCHES: usize = 64;
     let finished = finished.saturating_sub(bury_lag());
+    let scan = retire_scan();
     let timing = relay_timing().then(Instant::now);
     let mut done: Vec<(u64, Retired)> = Vec::new();
     let mut lock_time = timing.map(|_| Duration::ZERO);
-    for shard in &RETIRED {
+    for shard in shards {
         let asked = timing.map(|_| Instant::now());
         let mut retired = shard.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(asked), Some(total)) = (asked, lock_time.as_mut()) {
             *total += asked.elapsed();
         }
-        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
-        if n > 0 {
-            done.extend(retired.drain(..n));
-        }
+        retired.select_ready(finished, scan, &mut done);
     }
     if done.is_empty() && timing.is_none() {
         return;
@@ -1291,8 +1356,9 @@ fn bury(finished: u64) {
 
 #[cfg(test)]
 mod bury_tests {
-    use super::{RETIRED, Retired, bury, bury_lag};
-    use std::sync::Arc;
+    use super::{RETIRED, Retired, RetirementQueue, bury, bury_lag, bury_shards};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct Flag(Arc<AtomicBool>);
@@ -1314,6 +1380,134 @@ mod bury_tests {
         while !dropped.load(Ordering::Acquire) {
             assert!(std::time::Instant::now() < deadline, "retired object was not dropped by bury");
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Ready entries behind a later-numbered head are released too (Darner
+    /// 412a0ec): the shard's arrival order can differ from submission order.
+    #[test]
+    fn bury_selects_ready_entries_behind_future_head() {
+        // Exercise the production drain with private shards, not the global
+        // queue shared by the other GPU tests.
+        let lag = bury_lag();
+        let first = lag.checked_add(110).expect("test retirement threshold overflow");
+        let last = lag.checked_add(120).expect("test cleanup threshold overflow");
+        let mut retired = RetirementQueue::new();
+        for at in [90, 120, 100, 105, 110] {
+            retired.push_back((at, Retired::Any(Box::new(()))));
+        }
+        let shards = [Mutex::new(retired)];
+        bury_shards(&shards, first);
+        let remaining: Vec<u64> = shards[0]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .iter()
+            .map(|(at, _)| *at)
+            .collect();
+        bury_shards(&shards, last);
+        assert_eq!(remaining, vec![120], "only the future entry should remain queued");
+        assert_eq!(shards[0].lock().unwrap_or_else(|e| e.into_inner()).len(), 0);
+    }
+
+    /// `VICTORY_RETIRE_SCAN=0` keeps the old prefix rule: a ready entry
+    /// behind a future head waits.
+    #[test]
+    fn without_the_scan_ready_entries_behind_a_future_head_wait() {
+        let mut retired = RetirementQueue::<u64>::new();
+        for at in [90, 120, 100] {
+            retired.push_back((at, at));
+        }
+        let mut done = Vec::new();
+        retired.select_ready(110, false, &mut done);
+        assert_eq!(done, vec![(90, 90)]);
+        assert_eq!(retired.entries, VecDeque::from([(120, 120), (100, 100)]));
+    }
+
+    #[test]
+    fn retirement_queue_ordered_prefix_and_equal_threshold() {
+        let mut retired = RetirementQueue::new();
+        let mut done = Vec::new();
+        retired.select_ready(0, true, &mut done);
+        for entry in [(100, 'a'), (110, 'b'), (110, 'c'), (120, 'd')] {
+            retired.push_back(entry);
+        }
+        assert!(retired.ordered);
+        retired.select_ready(99, true, &mut done);
+        assert!(done.is_empty());
+        retired.select_ready(110, true, &mut done);
+        assert_eq!(done, vec![(100, 'a'), (110, 'b'), (110, 'c')]);
+        assert_eq!(retired.entries, VecDeque::from([(120, 'd')]));
+        assert!(retired.ordered);
+    }
+
+    #[test]
+    fn retirement_queue_preserves_order_and_recovers_fast_path() {
+        let mut retired = RetirementQueue::new();
+        for entry in [(120, 'a'), (100, 'b'), (140, 'c'), (110, 'd'), (130, 'e'), (110, 'f')] {
+            retired.push_back(entry);
+        }
+        let mut done = Vec::new();
+        assert!(!retired.ordered);
+        retired.select_ready(99, true, &mut done);
+        assert!(done.is_empty());
+        assert!(!retired.ordered);
+        retired.select_ready(110, true, &mut done);
+        assert_eq!(done, vec![(100, 'b'), (110, 'd'), (110, 'f')]);
+        assert_eq!(retired.entries, VecDeque::from([(120, 'a'), (140, 'c'), (130, 'e')]));
+        assert!(!retired.ordered);
+        retired.select_ready(130, true, &mut done);
+        assert_eq!(done, vec![(100, 'b'), (110, 'd'), (110, 'f'), (120, 'a'), (130, 'e')]);
+        assert!(retired.ordered);
+        retired.push_back((139, 'g'));
+        assert!(!retired.ordered);
+        retired.select_ready(140, true, &mut done);
+        assert_eq!(&done[5..], &[(140, 'c'), (139, 'g')]);
+        assert!(retired.entries.is_empty());
+        assert!(retired.ordered);
+    }
+
+    #[test]
+    fn retirement_queue_moves_objects_without_dropping_them() {
+        let ready = Arc::new(AtomicBool::new(false));
+        let future = Arc::new(AtomicBool::new(false));
+        let mut retired = RetirementQueue::new();
+        retired.push_back((2, Flag(future.clone())));
+        retired.push_back((1, Flag(ready.clone())));
+        let mut done = Vec::new();
+        retired.select_ready(1, true, &mut done);
+        assert_eq!(done.len(), 1);
+        assert_eq!(retired.len(), 1);
+        assert!(!ready.load(Ordering::Acquire));
+        assert!(!future.load(Ordering::Acquire));
+        drop(done);
+        assert!(ready.load(Ordering::Acquire));
+        assert!(!future.load(Ordering::Acquire));
+        drop(retired);
+        assert!(future.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn retirement_queue_matches_partition_for_small_sequences() {
+        // Every five-entry sequence of four submission numbers, including
+        // ties, followed by successive completion thresholds.
+        for code in 0usize..4usize.pow(5) {
+            let mut retired = RetirementQueue::new();
+            let mut expected = Vec::new();
+            for i in 0..5 {
+                let at = ((code >> (2 * i)) & 3) as u64;
+                retired.push_back((at, i));
+                expected.push((at, i));
+            }
+            for finished in 0..4 {
+                let (ready, waiting): (Vec<_>, Vec<_>) = expected.into_iter().partition(|(at, _)| *at <= finished);
+                let mut done = Vec::new();
+                retired.select_ready(finished, true, &mut done);
+                assert_eq!(done, ready);
+                assert!(retired.entries.iter().eq(waiting.iter()));
+                assert_eq!(retired.ordered, waiting.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+                expected = waiting;
+            }
         }
     }
 }
