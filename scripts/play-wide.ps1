@@ -13,6 +13,22 @@ function Set-Saved([string]$name, [string]$from, [string]$to) {
     $t = [IO.File]::ReadAllText($set)
     if ($from -and $t -match "(?m)^VICTORY_MENU_$name=$from\r?$") { [IO.File]::WriteAllText($set, ($t -replace "(?m)^VICTORY_MENU_$name=[a-z0-9]+", "VICTORY_MENU_$name=$to"), $utf8) }
 }
+# Says which other programs hold the graphics card's memory: past the limit Windows leaves, every frame waits for moves
+# (2026-12-03: 2.3 GB in one program, 8 frames a second). Only a message; nothing is closed.
+function Show-CardMemory {
+    try {
+        $own = 'dwm', 'csrss', 'explorer', 'victory', 'system'; $sum = @{}
+        foreach ($x in (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction Stop).CounterSamples) {
+            if ($x.CookedValue -lt 30MB -or $x.InstanceName -notmatch 'pid_(\d+)') { continue }
+            $n = (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue).ProcessName
+            if ($n -and $own -notcontains $n) { $sum[$n] = [double]$sum[$n] + $x.CookedValue }
+        }
+        foreach ($e in $sum.GetEnumerator() | Where-Object Value -ge 300MB | Sort-Object Value -Descending) {
+            Write-Host ("{0} holds {1:N1} GB of the graphics card's memory. Close it before playing, or the game can lag badly." -f $e.Key, ($e.Value / 1GB)) -ForegroundColor Yellow
+        }
+    } catch { }
+}
+Show-CardMemory
 $dlssWas = Get-Saved 'DLSS'; $fgWas = Get-Saved 'FRAMEGEN'; if ($FrameGen -lt 0 -and $fgWas) { $FrameGen = [int]$fgWas } elseif ($FrameGen -lt 0) { $FrameGen = 2 } $jsonWas = [IO.File]::ReadAllText($json)
 try {
     Set-Saved 'DLSS' $dlssWas $Dlss; Set-Saved 'FRAMEGEN' $fgWas "$FrameGen"
