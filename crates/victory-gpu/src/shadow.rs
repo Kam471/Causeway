@@ -58,6 +58,9 @@ pub(crate) struct Shadow {
     /// (`u64::MAX`: never). An unwatched refresh copies nothing while the
     /// count stands (`cardpool::card_generation`).
     card_seen: AtomicU64,
+    /// What shaders wrote of the copy lately and which of it hardware RT
+    /// reads: kept from refreshes (`VICTORY_HWRT_CARD_INPUTS`, [`crate::rtcard`]).
+    rtcard: crate::rtcard::Marks,
     /// Title memory's pages of 4 KiB (from the one `start` lies in on), a bit
     /// each, that what shaders wrote was put into since a refresh last looked
     /// at them ([`Shadow::take_landed`]); empty until then.
@@ -4599,7 +4602,7 @@ fn writable_subranges(start: u64, len: u64) -> Option<Vec<(u64, u64)>> {
 ///   see what shaders wrote through title memory.
 fn wc_no_back() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !crate::hwrt::requested() && std::env::var_os("VICTORY_WC_NO_BACK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_NO_BACK").is_some_and(|v| v == "1"))
 }
 
 /// With `VICTORY_UNIFIED_BACK`: whether the write-combined size rule takes
@@ -6214,6 +6217,31 @@ impl Shadow {
         self.forward(address, len, |before, address, len| before.refresh(list, address, len));
     }
 
+    /// [`Shadow::refresh`] of an input of a hardware RT build: with
+    /// `VICTORY_HWRT_CARD_INPUTS` (or its counts) what of it a shader of
+    /// another list wrote lately is noted, and refreshes leave it as the
+    /// card holds it ([`crate::rtcard`], [`Shadow::card_inputs`]).
+    pub(crate) fn refresh_rt(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        if crate::rtcard::tracking() {
+            let who = std::ptr::from_ref(list) as usize;
+            if self.parts.is_empty() {
+                if self.place.is_none() {
+                    let to = address.saturating_add(len).min(self.start + self.len);
+                    let marked = self.rtcard.rt_input(who, address as usize, to as usize);
+                    crate::rtcard::count(crate::rtcard::MARKED, marked as u64);
+                }
+            } else {
+                for (part, at, n) in self.in_parts(address, len) {
+                    if part.parts.is_empty() && part.place.is_none() {
+                        let marked = part.rtcard.rt_input(who, at as usize, (at + n).min(part.start + part.len) as usize);
+                        crate::rtcard::count(crate::rtcard::MARKED, marked as u64);
+                    }
+                }
+            }
+        }
+        self.refresh(list, address, len);
+    }
+
     /// With [`grow`]: `f` for each window this one took the place of that a
     /// descriptor slot still shows, with the part of `[address, address +
     /// len)` it holds. Only those: [`TAKEN_OVER`] holds each until it is let
@@ -6316,6 +6344,7 @@ impl Shadow {
             taken_over: Default::default(),
             parts: Vec::new(),
             card_seen: AtomicU64::new(u64::MAX),
+            rtcard: Default::default(),
         }
     }
 
@@ -6371,6 +6400,7 @@ impl Shadow {
         // A slot made before a longer window took the place of this one's
         // window may be what the shaders write through.
         self.forward(address, len, |before, address, len| before.gpu_writes(list, address, len));
+        self.note_shader_wrote(list, address, len);
         #[cfg(windows)]
         crate::arena::mirror::census_wrote(address, len);
         #[cfg(feature = "diagnostics")]
@@ -6453,6 +6483,7 @@ impl Shadow {
             return;
         }
         let _ = pipeline;
+        self.note_shader_wrote(list, address, len);
         #[cfg(windows)]
         crate::arena::mirror::census_wrote(address, len);
         if self.place.is_some() {
@@ -6567,6 +6598,16 @@ impl Shadow {
         #[cfg(feature = "diagnostics")]
         crate::host::wide_write(address, len, pipeline);
         list.defer_gpu_write(self, address as usize, len as usize);
+    }
+
+    /// Shaders of `list` write `[address, address + len)` of this copy (no
+    /// parts): noted for [`crate::rtcard`] when it is on.
+    fn note_shader_wrote(&self, list: &HostList, address: u64, len: u64) {
+        if self.place.is_some() || !crate::rtcard::tracking() {
+            return;
+        }
+        let len = len.min(self.left(address));
+        self.rtcard.shader_wrote(std::ptr::from_ref(list) as usize, address as usize, (address + len) as usize);
     }
 
     /// Whether all of the copy's title memory was asked for write-combined
@@ -7670,14 +7711,14 @@ impl Shadow {
             let (start, end) = (self.start as usize, (self.start + self.len) as usize);
             #[cfg(windows)]
             crate::copycount::copy_reason("unwatched, whole, after a notice");
-            self.copy(start, end);
+            self.copy_around_card_inputs(start, end);
             return end - start;
         }
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         #[cfg(windows)]
         crate::copycount::copy_reason("unwatched, whole");
-        self.copy(from, to);
+        self.copy_around_card_inputs(from, to);
         #[cfg(feature = "diagnostics")]
         crate::copystat::whole(from, to - from, started.elapsed().as_micros() as u64);
         to - from
@@ -7864,6 +7905,7 @@ impl Shadow {
                 let parts = crate::watch::parts_written(&again_at);
                 by_parts(runs, &again_at, &parts)
             };
+            let runs = self.card_inputs(runs);
             self.take_all(runs)
         };
         for i in stamp {
@@ -7933,6 +7975,133 @@ impl Shadow {
             }
         });
         bytes
+    }
+
+    /// [`Shadow::copy`] of `[from, to)` but for what [`Shadow::card_inputs`]
+    /// keeps.
+    fn copy_around_card_inputs(&self, from: usize, to: usize) {
+        if !crate::rtcard::tracking() {
+            self.copy(from, to);
+            return;
+        }
+        for (a, b, _) in self.card_inputs(vec![(from, to, false)]) {
+            self.copy(a, b);
+        }
+    }
+
+    /// Of `runs` (title addresses, whether the copy held them before) about to
+    /// be taken from title memory: with `VICTORY_HWRT_CARD_INPUTS` the RT
+    /// inputs a shader wrote lately ([`crate::rtcard`]) are cut out; of a
+    /// copy in the card's memory the dwords title memory holds otherwise
+    /// than the CPU's side (the CPU wrote them since they were last taken)
+    /// are taken here and sent, the rest is left as the card holds it. With
+    /// its counts (switch on or off): what is taken over ranges shaders wrote
+    /// with title memory as the CPU's side held it.
+    fn card_inputs(&self, runs: Vec<(usize, usize, bool)>) -> Vec<(usize, usize, bool)> {
+        use crate::rtcard::{CPU_NEWER, KEPT, STALE_OTHER, STALE_RT, count};
+        if runs.is_empty() || !crate::rtcard::tracking() {
+            return runs;
+        }
+        let (lo, hi) = runs.iter().fold((usize::MAX, 0), |(a, b), r| (a.min(r.0), b.max(r.1)));
+        let stats = crate::rtcard::stats();
+        let keep_all = crate::rtcard::all() && self.card.is_some();
+        let (mut rt, mut other) = self.rtcard.at_refresh(lo, hi, stats || keep_all);
+        if rt.is_empty() && other.is_empty() {
+            return runs;
+        }
+        if keep_all {
+            // Every shader-written range is kept as RT inputs are (`other` lies
+            // outside `rt`: the union stays disjoint once sorted).
+            rt.append(&mut other);
+            rt.sort_unstable_by_key(|r| r.0);
+        }
+        let keep = crate::rtcard::on() || keep_all;
+        let mut out = Vec::with_capacity(runs.len() + rt.len());
+        let mut gaps = Vec::new();
+        for (a, b, known) in runs {
+            let mut at = a;
+            for &(p, q) in &rt {
+                let (p, q) = (p.max(a), q.min(b));
+                if p >= q {
+                    continue;
+                }
+                if at < p {
+                    out.push((at, p, known));
+                }
+                at = q;
+                if keep {
+                    let (same, taken) = self.take_cpu_newer(p, q);
+                    count(KEPT, same as u64);
+                    count(CPU_NEWER, taken as u64);
+                } else {
+                    if stats {
+                        count(STALE_RT, self.same_as_held(p, q) as u64);
+                    }
+                    out.push((p, q, known));
+                }
+            }
+            if at < b {
+                out.push((at, b, known));
+            }
+            if stats {
+                for &(p, q) in &other {
+                    let (p, q) = (p.max(a), q.min(b));
+                    if p < q {
+                        gaps.push((p, q));
+                    }
+                }
+            }
+        }
+        for (p, q) in gaps {
+            count(STALE_OTHER, self.same_as_held(p, q) as u64);
+        }
+        out
+    }
+
+    /// Of title memory `[from, to)`: the bytes title memory holds as the
+    /// CPU's side of a copy in the card's memory does (all of them in a copy
+    /// in the PC's memory, which has no side to compare with).
+    fn same_as_held(&self, from: usize, to: usize) -> usize {
+        if self.card.is_none() {
+            return to - from;
+        }
+        self.with_title(from, to, |title, held| to - from - dword_runs(from, title, held, 0).iter().map(|r| r.1).sum::<usize>())
+    }
+
+    /// Of title memory `[from, to)` kept for RT: in a copy in the card's
+    /// memory the dwords that differ from the CPU's side are taken into it
+    /// and sent; in one in the PC's memory nothing is taken. The bytes left
+    /// as they were, and those taken.
+    fn take_cpu_newer(&self, from: usize, to: usize) -> (usize, usize) {
+        if self.card.is_none() {
+            return (to - from, 0);
+        }
+        let base = from - self.start as usize;
+        let runs = self.with_title(from, to, |title, held| word_runs_and_update(from, title, held));
+        let taken: usize = runs.iter().map(|r| r.1).sum();
+        if !runs.is_empty() {
+            self.changed_runs(runs.iter().map(|&(a, n)| (base + a, base + a + n)));
+            self.card_changed_runs(runs.iter().map(|&(a, n)| (base + a, base + a + n)));
+        }
+        (to - from - taken, taken)
+    }
+
+    /// `f` of title memory `[from, to)` (inside the buffer), as read now,
+    /// and the copy's bytes there.
+    fn with_title<T>(&self, from: usize, to: usize, f: impl FnOnce(&[u8], &mut [u8]) -> T) -> T {
+        thread_local! {
+            static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        TITLE.with_borrow_mut(|title| {
+            title.resize(to - from, 0);
+            // (Pages that are not there read as zeros.)
+            crate::host::copy_mapped(title.as_mut_ptr(), from as *const u8, to - from, false);
+            // SAFETY: inside the mapping of the copy's CPU side (the caller's
+            // range lies in the buffer), which only refreshes write here, under
+            // the copy's lock or on their own ranges, as in `take`.
+            let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(from - self.start as usize), to - from) };
+            f(title, held)
+        })
     }
 
     /// What shaders wrote in `[from, to)` (offsets) was put into title memory.

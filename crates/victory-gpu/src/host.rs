@@ -5147,6 +5147,13 @@ struct Deferred {
     /// over the pool's mirror (`crate::arena::mirror`): read back around
     /// each submission of it (`arena_uploads::pool_back`).
     pool_writes: std::collections::BTreeMap<usize, usize>,
+    /// Host copies of title memory (in place or not) that `crate::hwrt`'s
+    /// passes read by address in this recording (the structure builds'
+    /// inputs, the sanitising copies' and the instance remap's root views),
+    /// by raw pointer: promoted from common to `NON_PIXEL_SHADER_RESOURCE`
+    /// by that first read, so a later write as a copy destination in the
+    /// list transitions them out of it ([`HostList::read_by_us`]).
+    read_by_us: Vec<usize>,
 }
 
 impl Deferred {
@@ -5198,6 +5205,7 @@ impl Deferred {
         self.constants.trim();
         self.batch_writes = None;
         self.pool_writes.clear();
+        self.read_by_us.clear();
         self.textures.trim();
         self.writes.trim();
         self.backs.trim();
@@ -13973,6 +13981,25 @@ impl HostList {
     /// A clamp recorded in this list left `scratch` readable as indirect
     /// arguments. It stays so for every execution that reads it, until the
     /// next clamp moves it back to unordered access.
+    /// `buffer`, a host copy of title memory, is read by address by a pass
+    /// of ours in this recording (`crate::hwrt`): promoted from common to
+    /// `NON_PIXEL_SHADER_RESOURCE` by its first read, if not in that state
+    /// already. Only for buffers that are left in common or in that state
+    /// between such passes (see [`HostList::was_read_by_us`]).
+    pub(crate) fn read_by_us(&self, buffer: &ID3D12Resource) {
+        let raw = buffer.as_raw() as usize;
+        let mut deferred = self.deferred();
+        if !deferred.read_by_us.contains(&raw) {
+            deferred.read_by_us.push(raw);
+        }
+    }
+
+    /// Whether `buffer` is in `NON_PIXEL_SHADER_RESOURCE` by [`HostList::read_by_us`]
+    /// in this recording (else common, as far as our passes go).
+    pub(crate) fn was_read_by_us(&self, buffer: &ID3D12Resource) -> bool {
+        self.deferred().read_by_us.contains(&(buffer.as_raw() as usize))
+    }
+
     pub(crate) fn indirect_readable(&self, scratch: &ID3D12Resource) {
         self.deferred().indirect_readable = scratch.as_raw() as usize;
     }

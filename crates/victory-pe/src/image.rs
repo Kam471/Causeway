@@ -416,10 +416,18 @@ fn parse_tls(
         let array = sections
             .pe_data_at(data, array_rva)
             .ok_or_else(|| PeError::Malformed("TLS callback array outside of sections".into()))?;
-        for slot in array.as_chunks::<8>().0.iter().take(MAX_TLS_CALLBACKS) {
+        // One past the limit, so a list over it is seen and refused: taking
+        // exactly the limit would silently drop the rest of the callbacks,
+        // and the loader would run a title's TLS list missing its tail.
+        for slot in array.as_chunks::<8>().0.iter().take(MAX_TLS_CALLBACKS + 1) {
             let va = u64::from_le_bytes(*slot);
             if va == 0 {
                 break;
+            }
+            if callback_rvas.len() == MAX_TLS_CALLBACKS {
+                return Err(PeError::Unsupported(format!(
+                    "more than {MAX_TLS_CALLBACKS} TLS callbacks"
+                )));
             }
             callback_rvas.push(va_to_rva(va, image_base)?);
         }
@@ -607,6 +615,59 @@ mod tests {
             info.is_ok(),
             "section with zero raw size should be accepted"
         );
+    }
+
+    #[test]
+    fn rejects_tls_callback_array_over_the_limit() {
+        // Layout (the helper's section maps RVA 0x1000 to raw 0x200, so a
+        // body byte at `b` sits at file 0x200 + b and RVA 0x1000 + b): the
+        // TLS directory at body 0x100 (RVA 0x1100), the callback array from
+        // body 0x200 (RVA 0x1200) to the section's end at body 0x2300, room
+        // for 1056 slots. Every callback points at RVA 0x1080.
+        const BODY: usize = 0x2300;
+        const ARRAY: usize = 0x200;
+        let base = 0x1_8000_0000u64;
+        // `callbacks` slots filled, the rest of the section zero (so a list
+        // shorter than the room left has its terminator right after it).
+        let image = |callbacks: usize| {
+            let mut body = vec![0u8; BODY];
+            // The TLS directory's callback pointer: VA of the array.
+            body[0x100 + 24..0x100 + 32]
+                .copy_from_slice(&(base + 0x1000 + ARRAY as u64).to_le_bytes());
+            for i in 0..callbacks {
+                let at = ARRAY + i * 8;
+                body[at..at + 8].copy_from_slice(&(base + 0x1080).to_le_bytes());
+            }
+            // The helper truncates the file at 0x400, so paste `body` in
+            // afterwards: headers from the helper, the body past the headers.
+            let mut data = synthetic_image(&[0u8; 8]);
+            data.resize(0x200 + BODY, 0);
+            data[0x200..0x200 + BODY].copy_from_slice(&body);
+            // Widen the section (the helper's sizes are 0x200) to cover it.
+            let sec = 0x58 + 240;
+            data[sec + 8..sec + 12].copy_from_slice(&(BODY as u32).to_le_bytes());
+            data[sec + 16..sec + 20].copy_from_slice(&(BODY as u32).to_le_bytes());
+            // The TLS directory entry (index 9 of the data directories).
+            let tls = 0x58 + 112 + 9 * 8;
+            data[tls..tls + 4].copy_from_slice(&0x1100u32.to_le_bytes());
+            data[tls + 4..tls + 8].copy_from_slice(&0x28u32.to_le_bytes());
+            data
+        };
+        let room = (BODY - ARRAY) / 8;
+        assert!(room > MAX_TLS_CALLBACKS + 1);
+        // Exactly the limit, terminator after: kept whole.
+        let kept = ImageInfo::parse(&image(MAX_TLS_CALLBACKS)).unwrap();
+        assert_eq!(kept.tls.unwrap().callback_rvas.len(), MAX_TLS_CALLBACKS);
+        // One over the limit, terminator after: refused, not cut.
+        assert!(matches!(
+            ImageInfo::parse(&image(MAX_TLS_CALLBACKS + 1)),
+            Err(PeError::Unsupported(_))
+        ));
+        // Callbacks up to the section's end, no terminator at all: refused.
+        assert!(matches!(
+            ImageInfo::parse(&image(room)),
+            Err(PeError::Unsupported(_))
+        ));
     }
 
     #[test]
