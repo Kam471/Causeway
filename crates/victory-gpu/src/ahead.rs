@@ -152,6 +152,22 @@ fn trim_idle<T>(pool: &Mutex<Vec<T>>, keep: usize) {
     drop(gone);
 }
 
+/// The bytes of the buffers in store on the card.
+pub(crate) fn card_bytes() -> u64 {
+    CARD.lock().unwrap_or_else(|e| e.into_inner()).len() as u64 * SIZE
+}
+
+/// Lets go of the buffers in store on the card (never handed out), on the thread kept for
+/// releases: thousands of them. Their bytes. (No more are made while the card is this full.)
+pub(crate) fn trim_card() -> u64 {
+    let gone = std::mem::take(&mut *CARD.lock().unwrap_or_else(|e| e.into_inner()));
+    let bytes = gone.len() as u64 * SIZE;
+    if !gone.is_empty() {
+        crate::host::released_aside(move || drop(gone));
+    }
+    bytes
+}
+
 /// A buffer of [`SIZE`] in the card's memory, if [`CARD_WANTED`] is already set and one is
 /// in store. Never starts [`fill`], so tools like `victory warm` do not spawn it.
 pub(crate) fn card_if_ready() -> Option<ID3D12Resource> {

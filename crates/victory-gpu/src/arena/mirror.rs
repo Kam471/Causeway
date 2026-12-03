@@ -18,7 +18,7 @@
 //! - The mirror is a reserved buffer per 1 GiB window of the arena ([`WINDOW`],
 //!   each made when a range first asks for it; one buffer over all 16 GiB
 //!   lost the device at ~1 GB of tiles with the debug layer finding
-//!   nothing, see [`WINDOW`]); its 64 KiB tiles are given memory (default heaps of [`CHUNK`] bytes) the
+//!   nothing, see [`WINDOW`]); its 64 KiB tiles are given memory (default heaps, [`heap_bytes`]) the
 //!   first time a buffer, view or texture over them is made ([`placed`],
 //!   [`texture`]). Their mapping goes to the host's queue from the
 //!   submitting thread, ahead of that submission's copies and lists
@@ -89,6 +89,18 @@
 //!   tiles it newly gave memory sent; the others are kept up to date by the
 //!   notices, which go by the tiles with memory and not by the placements.
 //!   Without it every placement has its whole range sent again.
+//! - `VICTORY_ARENA_MIRROR_HEAPS_BACK` ([`heaps_back_on`]; with the give-back):
+//!   a heap none of whose tiles is in use any more goes back to the system
+//!   ([`let_go_empty`]), the sooner the fuller the card is ([`empty_rule`]).
+//!   Without it the heaps stay for the whole run.
+//!
+//! With `VICTORY_BUDGET_GUARD=1` (`crate::cardbudget`), while the card is over
+//! its budget line: tiles nobody holds go after [`OVER_KEEP_MS`] and below the
+//! floor too, and empty heaps go almost at once. Far over it no heap is made
+//! past the floor for a range that is new to the mirror ([`guard_refuses`]): it
+//! is then made as one the mirror refuses, and asked for again later
+//! (`crate::shadow`'s `let_go_kept_off`). Not with the PC's own memory low. A
+//! range that had mirror memory before always gets it again.
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
@@ -96,11 +108,20 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
+use super::slabs::{Slabs, past_floor};
+
 /// A tile of a reserved buffer.
 const TILE: usize = 64 << 10;
-/// The heaps the tiles are taken from.
-const CHUNK: u64 = 64 << 20;
-const CHUNK_TILES: u32 = (CHUNK / TILE as u64) as u32;
+/// How long a tile nobody holds keeps its memory while the card is over its
+/// budget line (`crate::cardbudget::over`).
+const OVER_KEEP_MS: u64 = 5_000;
+/// Bytes of empty heaps that go back at one look at the most ([`let_go_empty`]).
+const EMPTY_MOST: u64 = 128 << 20;
+/// The card's use, in hundredths of its budget, from which empty heaps go back
+/// sooner and fewer of them stay ([`empty_rule`]).
+const EMPTY_FULL: u64 = 90;
+/// Whose a heap is ([`Slabs`]): [`Made::idx`] of the region.
+const ARENA: u8 = 0;
 /// The mirror is a reserved buffer of its own per window of this many bytes
 /// of the arena: one buffer over the whole 16 GiB lost the device with
 /// ~1 GB of tiles mapped while the title loaded (2026-12-01, twice, the
@@ -228,6 +249,54 @@ fn floor_tiles() -> usize {
     })
 }
 
+/// Whether a heap with no tile in use goes back to the system
+/// (`VICTORY_ARENA_MIRROR_HEAPS_BACK`, on unless 0; with the give-back, and
+/// never the pool's, whose tiles are not released).
+fn heaps_back_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| give_back_on() && std::env::var_os("VICTORY_ARENA_MIRROR_HEAPS_BACK").is_none_or(|v| v != "0"))
+}
+
+/// The size of the heaps the tiles are taken from
+/// (`VICTORY_ARENA_MIRROR_HEAP_MB`: 4, 8, 16, 32 or 64; 16 unless set). It was
+/// 64 MiB: a heap goes back only when all of it is free, and what is asked for
+/// together and let go together is a few MiB. Smaller ones cost more calls: each
+/// is made under [`HEAPS`]' lock, which the submitting thread waits for, and the
+/// world's first second asks for 1.4 GB (90 heaps of 16 MiB, 360 of 4).
+fn heap_bytes() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| heap_size(std::env::var("VICTORY_ARENA_MIRROR_HEAP_MB").ok().as_deref()))
+}
+
+/// [`heap_bytes`]' reading of its switch.
+fn heap_size(v: Option<&str>) -> u64 {
+    let mb = v.and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| matches!(mb, 4 | 8 | 16 | 32 | 64)).unwrap_or(16);
+    mb << 20
+}
+
+/// What becomes of the arena's empty heaps of `heap` bytes: after how many
+/// milliseconds empty one goes back, how many stay for what comes next, and how
+/// many go at one look at the most. By how full the card is (`percent`, its use
+/// in hundredths of its budget): with room heaps stay, as the mirror grows and
+/// shrinks by hundreds of MB all the time and a heap made anew costs a call. Over
+/// the guard's line (`over`) none stays.
+fn empty_rule(percent: u64, over: bool, heap: u64) -> (u64, usize, usize) {
+    let heaps = |bytes: u64| (bytes / heap).max(1) as usize;
+    let (wait, kept) = if over {
+        (1_000, 0)
+    } else if percent >= EMPTY_FULL {
+        (5_000, heaps(64 << 20))
+    } else {
+        (30_000, heaps(256 << 20))
+    };
+    (wait, kept, heaps(EMPTY_MOST))
+}
+
+/// Tiles of a heap ([`heap_bytes`]).
+fn heap_tiles() -> usize {
+    heap_bytes() as usize / TILE
+}
+
 /// Tiles released at one look at the most (256 MiB of them).
 const RELEASE_MOST: usize = 4096;
 
@@ -277,12 +346,12 @@ unsafe impl Sync for Made {}
 /// (`None`: it could not be; said once, and every range is refused).
 static MADE: OnceLock<Option<Made>> = OnceLock::new();
 
-/// The heaps the tiles have, and how many tiles of the last are given. A
-/// heap tile is named by one number: its heap's place in `heaps` times
-/// [`CHUNK_TILES`], plus its place in the heap.
+/// The heaps the tiles have. A heap tile is named by one number
+/// (`super::slabs`).
 struct Heaps {
-    heaps: Vec<ID3D12Heap>,
-    used: u32,
+    /// The heaps and which of their tiles are free, the arena's ([`ARENA`]) and
+    /// the pool's apart.
+    slabs: Slabs<ID3D12Heap>,
     /// Heap tiles in use: of tiles with memory and of those `leaving`.
     tiles: u64,
     /// Mappings given out and not yet put on the queue, in order
@@ -294,24 +363,25 @@ struct Heaps {
     /// its release. One asked for again meanwhile is taken out (it is mapped
     /// as it was, [`commit`]); the others go when their [`Gone`] is dropped.
     leaving: BTreeMap<u32, (u32, u64)>,
-    /// Heap tiles given back, as ranges: taken first ([`give`]).
-    free: BTreeMap<usize, usize>,
     /// Tiles released since the start.
     released: u64,
+    /// Heaps given back to the system since the start ([`let_go_empty`]).
+    let_go: u64,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Heaps {}
 
 /// [`DIRTY`]'s lock may be taken under this one, never the other way round.
-static HEAPS: Mutex<Heaps> = Mutex::new(Heaps {
-    heaps: Vec::new(),
-    used: 0,
-    tiles: 0,
-    pending: Vec::new(),
-    leaving: BTreeMap::new(),
-    free: BTreeMap::new(),
-    released: 0,
+static HEAPS: std::sync::LazyLock<Mutex<Heaps>> = std::sync::LazyLock::new(|| {
+    Mutex::new(Heaps {
+        slabs: Slabs::new(heap_tiles()),
+        tiles: 0,
+        pending: Vec::new(),
+        leaving: BTreeMap::new(),
+        released: 0,
+        let_go: 0,
+    })
 });
 
 /// A range was refused as full since the last look: tiles are given back
@@ -333,7 +403,7 @@ static DIRTY: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
 static USED: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
 
 /// Why a range was not made over the mirror.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refused {
     /// It reaches past the arena's edge.
     Edge,
@@ -354,10 +424,13 @@ pub(crate) enum Refused {
     NoUpload,
     /// In the arena, bigger than `VICTORY_ARENA_MIRROR_MAX_MB` ([`too_big`]).
     TooBig,
+    /// The card is far over its budget, the range is new to the mirror and
+    /// would take a new heap (`VICTORY_BUDGET_GUARD=1`, [`guard_refuses`]).
+    OverBudget,
 }
 
-const REFUSED: usize = Refused::TooBig as usize + 1;
-const REFUSED_NAMES: [&str; REFUSED] = ["across the arena's edge", "no mirror", "mirror full", "no heap", "across a 1 GiB window", "texture not detiled on the card", "pool memory shaders write (or the census)", "no upload memory (sent later)", "in the arena, bigger than VICTORY_ARENA_MIRROR_MAX_MB"];
+const REFUSED: usize = Refused::OverBudget as usize + 1;
+const REFUSED_NAMES: [&str; REFUSED] = ["across the arena's edge", "no mirror", "mirror full", "no heap", "across a 1 GiB window", "texture not detiled on the card", "pool memory shaders write (or the census)", "no upload memory (sent later)", "in the arena, bigger than VICTORY_ARENA_MIRROR_MAX_MB", "new, with the card far over its budget (VICTORY_BUDGET_GUARD)"];
 
 /// Since the last frame line.
 static REFUSALS: [AtomicU64; REFUSED] = [const { AtomicU64::new(0) }; REFUSED];
@@ -437,6 +510,8 @@ fn make(at: usize, len: usize) -> Option<Made> {
         fresh = fresh_on(),
         keep_s = keep_ms() / 1000,
         floor_mb = (floor_tiles() * TILE) >> 20,
+        heap_mb = heap_bytes() >> 20,
+        heaps_back = heaps_back_on(),
         "arena mirror: a reserved buffer per window of the arena, made when first asked for; tiles get memory as buffers, views and textures are made over them (VICTORY_ARENA_MIRROR=1)"
     );
     let _ = tiles;
@@ -869,16 +944,6 @@ fn spare_tiles(held: usize, floor: usize, full: bool) -> usize {
     if full { RELEASE_MOST } else { held.saturating_sub(floor).min(RELEASE_MOST) }
 }
 
-/// Up to `most` heap tiles next to each other out of those free, all of one
-/// heap: the first and how many. `None`: none is free.
-fn take_free(free: &mut BTreeMap<usize, usize>, most: usize) -> Option<(usize, usize)> {
-    const HEAP: usize = CHUNK_TILES as usize;
-    let (&from, &to) = free.iter().next()?;
-    let n = most.min(to - from).min(HEAP - from % HEAP);
-    remove(free, from, from + n);
-    Some((from, n))
-}
-
 /// The heap tile of `tile`, whose release `number` is over, if it has not
 /// been taken back since (nor released again: that one's end gives it back).
 fn left(leaving: &mut BTreeMap<u32, (u32, u64)>, tile: u32, number: u64) -> Option<u32> {
@@ -893,7 +958,9 @@ fn left(leaving: &mut BTreeMap<u32, (u32, u64)>, tile: u32, number: u64) -> Opti
 /// At a submission, on the submitting thread, at most once a second
 /// ([`sweep`]): the arena's tiles nobody has held for [`keep_ms`] are
 /// released, oldest first, down to [`floor_tiles`] or, when a range was
-/// refused as full, all of them ([`RELEASE_MOST`] at a time).
+/// refused as full, all of them ([`RELEASE_MOST`] at a time). With the card
+/// over its budget line (`crate::cardbudget::over`) those nobody has held for
+/// [`OVER_KEEP_MS`], all of them.
 ///
 /// A tile released is without memory for everyone from here on: the notices
 /// leave it out, what was to be sent of it is dropped, and [`commit`] gives it
@@ -913,14 +980,16 @@ fn release(made: &Made) {
     if now < last + 1000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
         return;
     }
-    let full = FULL.swap(false, Relaxed);
+    let over = crate::cardbudget::over();
+    let keep = if over { keep_ms().min(OVER_KEEP_MS) } else { keep_ms() };
+    let full = FULL.swap(false, Relaxed) || over;
     let (mut held, mut idle) = (0, Vec::new());
     for (a, b) in made.committed_runs(0, made.refs.len()) {
         held += b - a;
         for tile in a..b {
             if made.refs[tile].load(SeqCst) == 0 {
                 let age = age(now as u32, made.since[tile].load(SeqCst));
-                if u64::from(age) >= keep_ms() {
+                if u64::from(age) >= keep {
                     idle.push((age, tile));
                 }
             }
@@ -943,8 +1012,8 @@ fn release(made: &Made) {
             if made.refs[tile].load(SeqCst) != 0 {
                 continue;
             }
-            // (And let go of again since: a fresh moment keeps it for [`keep_ms`].)
-            if u64::from(age(now as u32, made.since[tile].load(SeqCst))) < keep_ms() {
+            // (And let go of again since: a fresh moment keeps it for `keep`.)
+            if u64::from(age(now as u32, made.since[tile].load(SeqCst))) < keep {
                 continue;
             }
             let Some(slot) = made.place[tile].load(Relaxed).checked_sub(1) else {
@@ -974,11 +1043,12 @@ struct Gone(Vec<(u32, u64)>);
 
 impl Drop for Gone {
     fn drop(&mut self) {
+        let now = crate::host::coarse_ms();
         let mut guard = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
         let heaps = &mut *guard;
         for &(tile, number) in &self.0 {
             if let Some(slot) = left(&mut heaps.leaving, tile, number) {
-                insert(&mut heaps.free, slot as usize, slot as usize + 1);
+                heaps.slabs.give_back(slot as usize, now);
                 heaps.tiles -= 1;
                 heaps.pending.push((0, tile, 1, None, 0));
             }
@@ -1042,6 +1112,14 @@ fn commit(made: &'static Made, at: usize, len: usize) -> Result<(ID3D12Heap, Opt
         FULL.store(true, Relaxed);
         return Err(Refused::Full);
     }
+    // (The pool never: what shaders write there is in its mirror alone. Nor
+    // with the PC's memory low: a range refused takes more of that.)
+    if made.idx == ARENA && crate::cardbudget::refuses() && !crate::residency::pressured() {
+        let (held, free, _) = heaps.slabs.counts(ARENA);
+        if guard_refuses(&made.place, from, to, (missing.len(), free, held * heaps.slabs.per(), floor_tiles())) {
+            return Err(Refused::OverBudget);
+        }
+    }
     for &tile in &back {
         heaps.leaving.remove(&(tile as u32));
         made.committed[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
@@ -1059,14 +1137,32 @@ fn commit(made: &'static Made, at: usize, len: usize) -> Result<(ID3D12Heap, Opt
         }
     }
     given?;
-    Ok((heaps.heaps.first().cloned().ok_or(Refused::NoHeap)?, hold))
+    Ok((heaps.slabs.first().cloned().ok_or(Refused::NoHeap)?, hold))
 }
 
-/// Memory for the tiles `missing` (in order, none with memory): heap tiles
-/// given back first ([`Heaps::free`]), then new ones. On an error some of
-/// them have theirs.
+/// Whether the budget guard, far over its line, keeps the tiles `[from, to)`
+/// out of the mirror: no tile of theirs ever had memory, and with `tiles` (those
+/// missing, the free ones and all of the mirror's heaps, the floor) they would
+/// take a new heap past the floor ([`past_floor`]).
+///
+/// Not a range with a tile that had memory before (`place`, set under
+/// [`HEAPS`]' lock and never taken back; released, still `leaving` or another
+/// placement's, it counts): a descriptor slot made on it may still show it
+/// there. Refused, the range would be made somewhere else and kept up to date
+/// there, and the slot, which is not made again, would read tiles without
+/// memory (`crate::shadow`'s `let_go_idle` lets a window over the mirror go with
+/// a slot on it, for it comes back at the same place). Without the give-back
+/// `place` is empty and no tile is ever released, so a range with a slot on it
+/// misses none.
+fn guard_refuses(place: &[AtomicU32], from: usize, to: usize, tiles: (usize, usize, usize, usize)) -> bool {
+    let (missing, free, held, floor) = tiles;
+    past_floor(missing, free, held, floor) && !(from..to).any(|tile| place.get(tile).is_some_and(|p| p.load(Relaxed) != 0))
+}
+
+/// Memory for the tiles `missing` (in order, none with memory): free tiles of
+/// the region's heaps first, the fullest heap's before others' ([`Slabs::take`]),
+/// then a new heap's. On an error some of them have theirs.
 fn give(made: &Made, heaps: &mut Heaps, missing: &[usize]) -> Result<(), Refused> {
-    const HEAP: usize = CHUNK_TILES as usize;
     let host = crate::host::host().ok_or(Refused::NoHeap)?;
     let mut i = 0;
     while i < missing.len() {
@@ -1078,38 +1174,38 @@ fn give(made: &Made, heaps: &mut Heaps, missing: &[usize]) -> Result<(), Refused
         while n < room && i + n < missing.len() && missing[i + n] == first + n {
             n += 1;
         }
-        // And as far as the heap goes, or the heap tiles given back.
-        let (slot, n) = match take_free(&mut heaps.free, n) {
+        // And as far as the heap goes, or the free tiles next to each other.
+        let (slot, n) = match heaps.slabs.take(made.idx, n) {
             Some(taken) => taken,
             None => {
-                if heaps.heaps.is_empty() || heaps.used == CHUNK_TILES {
-                    let desc = D3D12_HEAP_DESC {
-                        SizeInBytes: CHUNK,
-                        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
-                        Alignment: 0,
-                        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
-                    };
-                    let mut heap: Option<ID3D12Heap> = None;
-                    // SAFETY: a valid description; the out pointer is ours.
-                    let made_heap = unsafe { host.device.CreateHeap(&desc, &mut heap) };
-                    let Some(heap) = heap.filter(|_| made_heap.is_ok()) else {
-                        tracing::warn!(error = ?made_heap.err(), "arena mirror: CreateHeap failed; no heap for its tiles");
-                        return Err(Refused::NoHeap);
-                    };
-                    // The mirror is the card's only copy of what it holds: as
-                    // any memory the card reads, not first to go nor last.
-                    crate::cardpool::set_priority(&host.device, &heap, D3D12_RESIDENCY_PRIORITY_NORMAL);
-                    heaps.heaps.push(heap);
-                    heaps.used = 0;
+                let desc = D3D12_HEAP_DESC {
+                    SizeInBytes: heap_bytes(),
+                    Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    Alignment: 0,
+                    Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+                };
+                let mut heap: Option<ID3D12Heap> = None;
+                // SAFETY: a valid description; the out pointer is ours.
+                let made_heap = unsafe { host.device.CreateHeap(&desc, &mut heap) };
+                let Some(heap) = heap.filter(|_| made_heap.is_ok()) else {
+                    tracing::warn!(error = ?made_heap.err(), "arena mirror: CreateHeap failed; no heap for its tiles");
+                    return Err(Refused::NoHeap);
+                };
+                // The mirror is the card's only copy of what it holds: as
+                // any memory the card reads, not first to go nor last.
+                crate::cardpool::set_priority(&host.device, &heap, D3D12_RESIDENCY_PRIORITY_NORMAL);
+                // (With `VICTORY_RESIDENCY_PRIORITY=1` the arena's goes before
+                // the render targets and textures: the title's CPU memory has
+                // the same bytes. Not the pool's, which shaders write.)
+                if made.idx == ARENA {
+                    crate::host::lower_priority(&host.device, &heap);
                 }
-                let n = n.min((CHUNK_TILES - heaps.used) as usize);
-                let slot = (heaps.heaps.len() - 1) * HEAP + heaps.used as usize;
-                heaps.used += n as u32;
-                (slot, n)
+                heaps.slabs.add(made.idx, heap, crate::host::coarse_ms());
+                heaps.slabs.take(made.idx, n).ok_or(Refused::NoHeap)?
             }
         };
-        let heap = heaps.heaps[slot / HEAP].clone();
-        heaps.pending.push((made.idx, first as u32, n as u32, Some(heap), (slot % HEAP) as u32));
+        let (heap, offset) = heaps.slabs.heap_of(slot).map(|(heap, at)| (heap.clone(), at as u32)).ok_or(Refused::NoHeap)?;
+        heaps.pending.push((made.idx, first as u32, n as u32, Some(heap), offset));
         for (k, tile) in (first..first + n).enumerate() {
             // (Had one before: released and given memory again.)
             if let Some(place) = made.place.get(tile)
@@ -1204,8 +1300,63 @@ pub(crate) fn shown(at: usize, len: usize, section: usize, offset: u64) {
 /// the same submission's new mappings. They come from this thread when every
 /// reader of theirs has finished, so it does not matter that a submission
 /// handed to the sending thread may reach the queue after them.
+///
+/// Heaps whose tiles are all free go behind that ([`let_go_empty`]).
 pub(crate) fn map_pending(device: &ID3D12Device, queue: &ID3D12CommandQueue) {
-    let pending = std::mem::take(&mut HEAPS.lock().unwrap_or_else(|e| e.into_inner()).pending);
+    let (pending, empty) = {
+        let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+        (std::mem::take(&mut heaps.pending), let_go_empty(&mut heaps))
+    };
+    put_pending(device, queue, pending);
+    // (No tile is mapped to them any more on the queue as it stands; they are
+    // dropped once every submission begun by now, this one too, has finished.)
+    if !empty.is_empty() {
+        crate::host::retire(empty);
+    }
+}
+
+/// The arena's heaps that go back to the system now ([`heaps_back_on`]), taken
+/// out of the list under its lock: those whose every tile has been free for
+/// a while, but for some of them ([`empty_rule`]). Looked at twice a second, by
+/// [`map_pending`] with the mappings it takes: a tile is free only once its
+/// mapping's going is in `pending` ([`Gone`]), or was put on the queue before,
+/// so once these are put there nothing of the queue's is mapped to the heaps,
+/// and no reader is left (the tiles were free only behind their last one).
+fn let_go_empty(heaps: &mut Heaps) -> Vec<ID3D12Heap> {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::coarse_ms();
+    if !heaps_back_on() || now < LAST.load(Relaxed) + 500 {
+        return Vec::new();
+    }
+    LAST.store(now, Relaxed);
+    let (wait, kept, most) = empty_rule(crate::cardbudget::used_percent(), crate::cardbudget::over(), heap_bytes());
+    let gone: Vec<ID3D12Heap> = heaps
+        .slabs
+        .empties(ARENA, now, wait, kept, most)
+        .into_iter()
+        .filter_map(|number| heaps.slabs.let_go(number))
+        .collect();
+    heaps.let_go += gone.len() as u64;
+    crate::cardbudget::gave(crate::cardbudget::Gave::MirrorHeaps, gone.len() as u64 * heap_bytes());
+    gone
+}
+
+/// The mirrors' heaps on the card, for the memory line: the arena's heaps in
+/// bytes, how many bytes of them are free tiles, heaps that are empty, heaps
+/// given back since the start; the pool's heaps in bytes.
+pub(crate) fn card_bytes() -> [u64; 5] {
+    if !asked() && !pool_on() {
+        return [0; 5];
+    }
+    let heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    let (held, free, empty) = heaps.slabs.counts(ARENA);
+    let (pool, ..) = heaps.slabs.counts(1);
+    [held as u64 * heap_bytes(), (free * TILE) as u64, empty as u64, heaps.let_go, pool as u64 * heap_bytes()]
+}
+
+/// [`map_pending`]'s mappings, put on the queue.
+#[allow(clippy::type_complexity)]
+fn put_pending(device: &ID3D12Device, queue: &ID3D12CommandQueue, pending: Vec<(u8, u32, u32, Option<ID3D12Heap>, u32)>) {
     if pending.is_empty() {
         return;
     }
@@ -1320,7 +1471,7 @@ fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mu
     }
     // Checked, and the tiles' mapped bits set (each tile once). (The homes'
     // heaps are bigger than the mirror's own.)
-    let heap_tiles = if again { super::homes::HEAP_PAGES } else { CHUNK_TILES } as usize;
+    let heap_tiles = if again { super::homes::HEAP_PAGES as usize } else { heap_tiles() };
     pending.retain(|(first, count, _, offset)| {
         let (first, count) = (*first as usize, *count as usize);
         let fits = count != 0
@@ -1422,11 +1573,16 @@ pub(crate) fn counts(at: u64, len: u64) -> bool {
 /// Title memory `[start, start + len)` over the mirror, if it lies in the
 /// arena and the mirror is on: its tiles are given memory and the range is
 /// to be sent whole (with [`fresh_on`] the tiles newly given memory), and
-/// with the give-back the tiles are held. `None`: not in the arena, or
-/// refused (counted; made as before).
-fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap, Option<Hold>)> {
+/// with the give-back the tiles are held. Else it is made as before: not in
+/// the arena (`None`), or refused (counted) and why.
+#[allow(clippy::type_complexity)]
+fn take(start: u64, len: u64) -> Result<(&'static Window, u64, ID3D12Heap, Option<Hold>), Option<Refused>> {
+    fn turned_down<T>(why: Refused) -> Result<T, Option<Refused>> {
+        refused(why);
+        Err(Some(why))
+    }
     if len == 0 {
-        return None;
+        return Err(None);
     }
     let (start, len) = (start as usize, len as usize);
     let touches = |lo: usize, hi: usize| start < hi && start.saturating_add(len) > lo;
@@ -1435,15 +1591,13 @@ fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap, Optio
     let (lo, hi) = match (arena, pool) {
         (Some(r), _) => r,
         (None, Some(m)) => (m.at, m.at + m.len),
-        (None, None) => return None,
+        (None, None) => return Err(None),
     };
     if start < lo || start + len > hi {
-        refused(Refused::Edge);
-        return None;
+        return turned_down(Refused::Edge);
     }
     if arena.is_some() && too_big(len) {
-        refused(Refused::TooBig);
-        return None;
+        return turned_down(Refused::TooBig);
     }
     // A Bink plane read from the PC's memory under it is read from its homes
     // now: copied from here on (`crate::bink_planes`).
@@ -1451,28 +1605,21 @@ fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap, Optio
         crate::bink_planes::over_mirror(start, len, if TAKING_TEXTURE.get() { "texture" } else { "buffer or view" });
     }
     if (start - lo) / WINDOW != (start + len - 1 - lo) / WINDOW {
-        refused(Refused::AcrossWindows);
-        return None;
+        return turned_down(Refused::AcrossWindows);
     }
     let Some(made) = (if arena.is_some() { made() } else { pool }) else {
-        refused(Refused::NoMirror);
-        return None;
+        return turned_down(Refused::NoMirror);
     };
     // The pool: not over memory shaders write, nor while the census is taken.
     if made.idx == 1 && (census_path().is_some() || meets(written_list(), start - made.at, start + len - made.at)) {
-        refused(Refused::Written);
-        return None;
+        return turned_down(Refused::Written);
     }
     let Some(window) = made.window((start - lo) / WINDOW) else {
-        refused(Refused::NoMirror);
-        return None;
+        return turned_down(Refused::NoMirror);
     };
     let (heap, hold) = match commit(made, start, len) {
         Ok(given) => given,
-        Err(why) => {
-            refused(why);
-            return None;
-        }
+        Err(why) => return turned_down(why),
     };
     // After the tiles have memory: a notice from here on is kept. (In the
     // pool not over what shaders wrote: the mirror has it, newer. In the
@@ -1486,16 +1633,17 @@ fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap, Optio
         insert(&mut USED.lock().unwrap_or_else(|e| e.into_inner()), start, start + len);
     }
     let offset = ((start - made.at) % WINDOW) as u64;
-    Some((window, offset, heap, hold))
+    Ok((window, offset, heap, hold))
 }
 
 /// A buffer or view over title memory `[start, start + len)` in the arena:
-/// placed over the mirror (`crate::shadow`'s `Shadow::placed`).
-pub(crate) fn placed(start: u64, len: u64) -> Option<crate::inplace::Placed> {
+/// placed over the mirror (`crate::shadow`'s `Shadow::placed`). Else why not
+/// ([`take`]).
+pub(crate) fn placed(start: u64, len: u64) -> Result<crate::inplace::Placed, Option<Refused>> {
     let (window, bias, heap, tiles) = take(start, len)?;
     COUNTS[BUFFERS].fetch_add(1, Relaxed);
     note_kind(&BUFFER_TILES, start, len);
-    Some(crate::inplace::Placed { buffer: window.buffer.clone(), heap, gpu: window.gpu + bias, bias, keep: None, tiles })
+    Ok(crate::inplace::Placed { buffer: window.buffer.clone(), heap, gpu: window.gpu + bias, bias, keep: None, tiles })
 }
 
 /// A texture's memory `[start, start + len)` in the arena: the card's
@@ -1504,7 +1652,7 @@ pub(crate) fn texture(start: u64, len: u64) -> Option<u64> {
     TAKING_TEXTURE.set(true);
     let taken = take(start, len);
     TAKING_TEXTURE.set(false);
-    let (window, offset, _, hold) = taken?;
+    let (window, offset, _, hold) = taken.ok()?;
     // (The texture keeps the address, and nothing that could let go: its
     // tiles are never released.)
     std::mem::forget(hold);
@@ -4030,16 +4178,20 @@ pub(crate) fn line(frames: f64) {
             held += b - a;
             bare += (a..b).filter(|&tile| made.refs.get(tile).is_some_and(|refs| refs.load(Relaxed) == 0)).count();
         }
-        let (released, leaving, free) = {
+        let (released, leaving, free, heaps, empty, let_go) = {
             let heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
-            (heaps.released, heaps.leaving.len(), heaps.free.iter().map(|(a, b)| b - a).sum::<usize>())
+            let (n, free, empty) = heaps.slabs.counts(ARENA);
+            (heaps.released, heaps.leaving.len(), free, n, empty, heaps.let_go)
         };
         tracing::info!(
             "arena mirror's tiles (VICTORY_ARENA_MIRROR_GIVE_BACK {}, VICTORY_ARENA_MIRROR_FRESH {}): {held} with memory, {bare} of them under no placement, \
-             {leaving} released and waiting for the card, {free} heap tiles free; since the start {released} released, {} given memory again; \
+             {leaving} released and waiting for the card, {free} heap tiles free in {heaps} heaps of {} MiB ({empty} of them empty; {let_go} given back \
+             since the start, VICTORY_ARENA_MIRROR_HEAPS_BACK {}); since the start {released} released, {} given memory again; \
              a frame {:.2} MB to be sent for tiles newly given memory",
             u8::from(made.gives_back()),
             u8::from(fresh_on()),
+            heap_bytes() >> 20,
+            u8::from(heaps_back_on()),
             AGAIN.load(Relaxed),
             per(FRESH_BYTES.swap(0, Relaxed)) / 1e6,
         );
@@ -4189,22 +4341,63 @@ mod tests {
     }
 
     #[test]
-    fn heap_tiles_given_back_are_taken_in_runs_of_one_heap() {
-        const HEAP: usize = CHUNK_TILES as usize;
-        let mut free = BTreeMap::new();
-        for slot in [8, 10, 9, 20] {
-            insert(&mut free, slot, slot + 1);
+    fn the_heaps_size_is_one_the_list_knows() {
+        assert_eq!(heap_size(None), 16 << 20);
+        assert_eq!(heap_size(Some(" 64 ")), 64 << 20);
+        for v in ["0", "1", "128", "-4", "x", ""] {
+            assert_eq!(heap_size(Some(v)), 16 << 20, "{v:?}");
         }
-        assert_eq!(list(&free), [(8, 11), (20, 21)], "joined");
-        assert_eq!(take_free(&mut free, 2), Some((8, 2)));
-        assert_eq!(take_free(&mut free, 5), Some((10, 1)), "as far as the run goes");
-        assert_eq!(take_free(&mut free, 1), Some((20, 1)));
-        assert_eq!(take_free(&mut free, 1), None);
-        // Two heaps' tiles next to each other by number are two runs.
-        insert(&mut free, HEAP - 2, HEAP + 3);
-        assert_eq!(take_free(&mut free, 5), Some((HEAP - 2, 2)));
-        assert_eq!(take_free(&mut free, 5), Some((HEAP, 3)));
-        assert!(free.is_empty());
+        for v in ["4", "8", "16", "32", "64"] {
+            let tiles = heap_size(Some(v)) as usize / TILE;
+            assert!(tiles.is_multiple_of(64) && tiles <= crate::arena::slabs::MOST, "{v}");
+        }
+    }
+
+    #[test]
+    fn empty_heaps_go_back_by_how_full_the_card_is() {
+        let mib = |n: u64| n << 20;
+        // Room (or no budget known): 256 MB stay, and 30 s.
+        assert_eq!(empty_rule(0, false, mib(16)), (30_000, 16, 8));
+        assert_eq!(empty_rule(89, false, mib(16)), (30_000, 16, 8));
+        // Nearly full: 64 MB, and 5 s.
+        assert_eq!(empty_rule(90, false, mib(16)), (5_000, 4, 8));
+        assert_eq!(empty_rule(131, false, mib(16)), (5_000, 4, 8));
+        // Over the guard's line: none, after a second.
+        assert_eq!(empty_rule(97, true, mib(16)), (1_000, 0, 8));
+        // The same bytes whatever the heap's size, and one heap at the least.
+        assert_eq!(empty_rule(50, false, mib(4)), (30_000, 64, 32));
+        assert_eq!(empty_rule(95, false, mib(64)), (5_000, 1, 2));
+        assert_eq!(empty_rule(95, false, mib(256)), (5_000, 1, 1));
+        assert_eq!(empty_rule(95, true, mib(256)), (1_000, 0, 1));
+    }
+
+    /// A range with a tile that had memory once may be on a slot: it is never
+    /// refused.
+    #[test]
+    fn the_guard_refuses_only_ranges_new_to_the_mirror() {
+        let place: Vec<AtomicU32> = (0..32).map(|_| AtomicU32::new(0)).collect();
+        // 8 tiles missing, 2 free, 20,000 in heaps, the floor far below.
+        let full = (8, 2, 20_000, 16_384);
+        assert!(guard_refuses(&place, 8, 16, full), "never placed");
+        assert!(!guard_refuses(&place, 8, 16, (8, 8, 20_000, 16_384)), "the free tiles do");
+        assert!(!guard_refuses(&place, 8, 16, (8, 2, 10_000, 16_384)), "under the floor");
+        // One tile was placed before (the last, the first), by whomever.
+        for tile in [15, 8] {
+            place[tile].store(77, Relaxed);
+            assert!(!guard_refuses(&place, 8, 16, full), "tile {tile}");
+            place[tile].store(0, Relaxed);
+        }
+        // Its neighbours' tiles are not its.
+        place[7].store(5, Relaxed);
+        place[16].store(5, Relaxed);
+        assert!(guard_refuses(&place, 8, 16, full));
+        // All of them in `leaving`: released, and `place` still says where.
+        place[8..16].iter().for_each(|p| p.store(9, Relaxed));
+        assert!(!guard_refuses(&place, 8, 16, (0, 0, 20_000, 16_384)));
+        assert!(!guard_refuses(&place, 8, 16, full));
+        // Without the give-back there is no `place`, and a range placed before misses no tile.
+        assert!(!guard_refuses(&[], 8, 16, (0, 0, 20_000, 16_384)));
+        assert!(guard_refuses(&[], 8, 16, full));
     }
 
     /// A tile taken back while its readers ran, and released again, is given

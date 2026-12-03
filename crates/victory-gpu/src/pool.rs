@@ -51,7 +51,11 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     let pressure = crate::residency::pressured();
     let host_low = crate::residency::host_room_low();
     let limit = if host_low { SPARE } else { spares(memory, crate::host::keep_freed() && !pressure) };
-    let texture_limit = texture_spares(memory, limit, spare_scale().then(ahead));
+    let texture_limit = guard_spares(
+        texture_spares(memory, limit, spare_scale().then(ahead)),
+        crate::cardbudget::over(),
+        crate::cardbudget::far_over() && ahead() == 0,
+    );
     SPARES.store(texture_limit, Ordering::Relaxed);
     let critical = crate::residency::critical_commit();
     let (staging_limit, buffers_limit) = host_spares(limit, pressure, host_low, critical);
@@ -93,6 +97,18 @@ fn texture_spares(memory: Option<[u64; 4]>, limit: usize, ripe_ahead: Option<usi
             limit.min(scaled as usize)
         }
         _ => limit,
+    }
+}
+
+/// Empty texture blocks kept of `limit` while the card is over its budget line
+/// (`VICTORY_BUDGET_GUARD=1`): one of each pool, none far over it.
+fn guard_spares(limit: usize, over: bool, far_over: bool) -> usize {
+    if far_over {
+        0
+    } else if over {
+        limit.min(1)
+    } else {
+        limit
     }
 }
 
@@ -1978,6 +1994,16 @@ mod tests {
         }).unwrap_err();
         assert_eq!((size, error.code()), (64 * mib, E_INVALIDARG));
         assert_eq!(attempts, [64 * mib]);
+    }
+
+    /// Over the card's budget line one empty block of each pool stays, far over it none.
+    #[test]
+    fn the_budget_guard_keeps_fewer_empty_blocks() {
+        assert_eq!(guard_spares(SPARE_KEPT, false, false), SPARE_KEPT);
+        assert_eq!(guard_spares(SPARE, false, false), SPARE);
+        assert_eq!(guard_spares(SPARE, true, false), 1);
+        assert_eq!(guard_spares(0, true, false), 0, "never more than there were");
+        assert_eq!(guard_spares(SPARE, true, true), 0);
     }
 
     #[test]

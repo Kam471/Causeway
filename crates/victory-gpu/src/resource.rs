@@ -4920,6 +4920,21 @@ fn walk_textures(chunk: Option<usize>, mut each: impl FnMut(usize, &Resource)) {
 pub(crate) static HOST_TEXTURES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// Bytes of the card's memory the textures the title fills hold, for the memory
+/// line (`crate::cardbudget`): what [`room`] counts.
+#[cfg(windows)]
+pub(crate) fn card_textures() -> u64 {
+    KINDS[1].load(std::sync::atomic::Ordering::Relaxed) + crate::tiles::given_total()
+}
+
+/// And the render targets, depth and other textures shaders write, with the
+/// depth textures' twins and the aliased targets' heaps.
+#[cfg(windows)]
+pub(crate) fn card_targets() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed)).saturating_add(crate::alias_rt::allocated_bytes())
+}
+
 /// What the layer's own host copies hold in the card's memory, by kind, for
 /// the memory line with `VICTORY_CARD_BREAKDOWN=1` (a diagnostics aid).
 #[cfg(windows)]
