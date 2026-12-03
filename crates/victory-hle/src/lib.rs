@@ -40,6 +40,9 @@ pub use victory_gpu::memory_model;
 pub use victory_gpu::frames_begun;
 #[cfg(windows)]
 pub use victory_gpu::cpu_mirror_files;
+/// For the title's calls `VICTORY_TITLE_SUBMIT_MERGE=1` puts together.
+#[cfg(windows)]
+pub use victory_gpu::{resubmit_counts, resubmit_refused, set_resubmit_waits};
 
 pub mod awake;
 pub mod modules;

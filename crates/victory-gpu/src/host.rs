@@ -2532,6 +2532,9 @@ pub(crate) struct HostList {
     /// ([`HostList::leave_open`]): that reset finds nothing to undo. The
     /// list's title calls and epoch then, each plus one (0: not left open).
     left_open: [std::sync::atomic::AtomicU64; 2],
+    /// It runs for a title list submitted again without a reset, and holds a
+    /// wait for what is in front of it ([`resubmit`]).
+    resubmitted: std::sync::atomic::AtomicBool,
     /// A mesh pipeline is bound on the list ([`HostList::leave_mesh`]).
     mesh_bound: std::sync::atomic::AtomicBool,
     /// The times the rest pipeline was bound in place of a mesh pipeline
@@ -8135,6 +8138,8 @@ mod smooth;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 mod flicker;
 mod recycle;
+mod resubmit;
+pub use resubmit::{resubmit_counts, resubmit_refused, set_resubmit_waits};
 pub(crate) mod scout;
 
 /// A buffer of at least `size` bytes for one recording of a list: taken
@@ -8691,6 +8696,7 @@ impl Host {
                 upscale: std::sync::atomic::AtomicU64::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 left_open: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
+                resubmitted: std::sync::atomic::AtomicBool::new(false),
                 mesh_bound: std::sync::atomic::AtomicBool::new(false),
                 rests: std::sync::atomic::AtomicU64::new(0),
                 _alive: Counted::new(),
@@ -10512,7 +10518,12 @@ impl Host {
         late_threads();
         if let Some(cut) = {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
-            card_steps::cut_for(&runs).or_else(|| free_cut(&runs)).or_else(|| cut_waiting(&runs, parts))
+            // (The first only with `VICTORY_TITLE_SUBMIT_MERGE=1`; what it
+            // cuts comes through here again, each piece on its own.)
+            resubmit::cut_for(&runs, parts)
+                .or_else(|| card_steps::cut_for(&runs))
+                .or_else(|| free_cut(&runs))
+                .or_else(|| cut_waiting(&runs, parts))
         } {
             match split(lists, order, cut) {
                 Ok([(lists, order), (more, behind)]) => {
@@ -12397,10 +12408,14 @@ impl HostList {
     /// A host list taken from one of the title's lists to run
     /// (`crate::list::detach`): closed first if it was left open
     /// ([`HostList::leave_open`]), as it is when the title submits its list
-    /// again without a reset.
+    /// again without a reset. (With [`resubmit`] it holds a wait for what is
+    /// in front of it then; empty without.)
     pub(crate) fn close_if_left_open(&self) {
         if self.left_open[0].load(Ordering::Acquire) != 0 {
             FRESH_OPEN[2].fetch_add(1, Ordering::Relaxed);
+            if resubmit::on() {
+                resubmit::wait(self);
+            }
             self.close();
         }
     }
@@ -12486,6 +12501,7 @@ impl HostList {
         self.changed_something();
         self.holding.store(false, Ordering::Relaxed);
         self.has_placed.store(false, Ordering::Relaxed);
+        self.resubmitted.store(false, Ordering::Relaxed);
         self.mesh_bound.store(false, Ordering::Relaxed);
         *self.indirect_run.lock().unwrap_or_else(|e| e.into_inner()) = None;
         #[cfg(feature = "diagnostics")]
@@ -15413,7 +15429,9 @@ impl Batch {
         let mut due = Vec::new();
         self.touches.clear();
         for (n, list) in runs.iter().enumerate() {
-            if parts.contains(&n) {
+            // (A list submitted again stands where a call ended before:
+            // [`resubmit`].)
+            if parts.contains(&n) || list.resubmitted.load(Ordering::Relaxed) {
                 self.touches.push(Touch::Part);
             }
             for step in &list.deferred().copies {
