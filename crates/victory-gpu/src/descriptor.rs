@@ -449,9 +449,22 @@ fn sync_early() -> Option<std::time::Duration> {
     })
 }
 
-/// The thread's work: rounds asked for, rounds done.
+/// The thread's work: rounds asked for, rounds done, rounds begun.
 #[cfg(windows)]
-static SYNC_ROUNDS: (std::sync::Mutex<(u64, u64)>, std::sync::Condvar) = (std::sync::Mutex::new((0, 0)), std::sync::Condvar::new());
+static SYNC_ROUNDS: (std::sync::Mutex<(u64, u64, u64)>, std::sync::Condvar) =
+    (std::sync::Mutex::new((0, 0, 0)), std::sync::Condvar::new());
+
+/// Whether one pass over the heaps' records does every round asked for when
+/// it begins (`VICTORY_HEAP_SYNC_JOIN=1`; off by default: one pass each, one
+/// after the other). Each round only has to begin after it was asked for, so
+/// those waiting together can be done by the same pass: the submitting thread
+/// waited up to 60 ms here, with several rounds in the line (i7-14700KF,
+/// 2026-12-03, turning the camera outside). On and off in one run there the
+/// frames were the same (39.1 to 40.0 ms).
+#[cfg(windows)]
+fn sync_join() -> bool {
+    crate::asked_for!("VICTORY_HEAP_SYNC_JOIN")
+}
 
 /// [`sync_heaps`], begun; done when it is dropped (with [`sync_aside`]), or
 /// when this returns.
@@ -476,7 +489,9 @@ pub(crate) fn begin_sync_heaps() -> SyncedHeaps {
             struct Over;
             impl Drop for Over {
                 fn drop(&mut self) {
-                    SYNC_ROUNDS.0.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
+                    let mut rounds = SYNC_ROUNDS.0.lock().unwrap_or_else(|e| e.into_inner());
+                    rounds.1 = rounds.2;
+                    drop(rounds);
                     SYNC_ROUNDS.1.notify_all();
                 }
             }
@@ -497,6 +512,9 @@ pub(crate) fn begin_sync_heaps() -> SyncedHeaps {
                     if over.timed_out() {
                         break;
                     }
+                }
+                if asked {
+                    r.2 = crate::heap_marks::begins(r.0, r.1, sync_join());
                 }
                 drop(r);
                 priority.keep();
@@ -564,7 +582,7 @@ pub(crate) fn round_after_now() -> u64 {
     if rounds.1 == 0 && rounds.0 == 0 {
         return 0;
     }
-    let (round, ask) = crate::heap_marks::round_after(rounds.0, rounds.1);
+    let (round, ask) = crate::heap_marks::round_after(rounds.0, rounds.2);
     if ask {
         rounds.0 = round;
         drop(rounds);

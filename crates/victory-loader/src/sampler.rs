@@ -19,7 +19,7 @@
 //! report gives each thread's processor time beside its samples.
 //!
 //! Which threads: `VICTORY_PROFILE_THREADS`, name prefixes separated by
-//! commas (default `victory-submit,victory-list,victory-relay`); the word
+//! commas (default `victory-submit,victory-list,victory-relay,victory-wide,victory-heap,victory-send`); the word
 //! `title` adds every title thread (started in a title image, or
 //! `title-main`). Names come from `GetThreadDescription` (std's
 //! `Builder::name` sets it), and the process's threads are listed again
@@ -70,7 +70,7 @@ const LIST_EVERY: Duration = Duration::from_secs(1);
 const WRITE_EVERY: Duration = Duration::from_secs(20);
 /// Functions listed in `profile-top.txt`, of each kind, for each group.
 const TOP: usize = 60;
-const DEFAULT_THREADS: &str = "victory-submit,victory-list,victory-relay";
+const DEFAULT_THREADS: &str = "victory-submit,victory-list,victory-relay,victory-wide,victory-heap,victory-send";
 /// How long the exit waits for the last files.
 const FINISH_WAIT: Duration = Duration::from_secs(3);
 

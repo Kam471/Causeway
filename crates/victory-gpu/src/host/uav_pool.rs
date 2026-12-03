@@ -160,15 +160,27 @@ fn retire_uavs_at(buffers: Vec<(ID3D12Resource, u64)>, started: u64, finished: u
         .push_back((started, buffers));
 }
 
+/// Selects every completed batch, preserving arrival order among the batches
+/// selected and among those still waiting. Producers sample the submission
+/// number before locking the queue, so arrival order need not be fence order.
+fn take_completed<T>(retired: &mut VecDeque<(u64, Vec<T>)>, finished: u64) -> Vec<Vec<T>> {
+    let mut ready = Vec::new();
+    retired.retain_mut(|(at, list)| {
+        if *at <= finished {
+            ready.push(std::mem::take(list));
+            false
+        } else {
+            true
+        }
+    });
+    ready
+}
+
 /// Drains UAV batches whose in-flight submission fence `finished` has completed.
 pub(super) fn drain_retired_uavs(finished: u64) {
-    let ready: Vec<Vec<(ID3D12Resource, u64)>> = {
+    let ready = {
         let mut retired = RETIRED_UAVS.lock().unwrap_or_else(|e| e.into_inner());
-        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
-        if n == 0 {
-            return;
-        }
-        retired.drain(..n).map(|(_, list)| list).collect()
+        take_completed(&mut retired, finished)
     };
     for list in ready {
         give_uavs(list);
@@ -209,26 +221,31 @@ fn window_trim_uav_spare(floor: u64) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .trim_above(floor);
-    account_trimmed(trimmed);
+    account_trimmed(trimmed, true);
 }
 
 /// Trims [`UAV_SPARE`] down to `max_bytes` immediately.
 pub(super) fn trim_uav_spare_to(max_bytes: u64) {
+    trim_uav_spare(max_bytes, true);
+}
+
+fn trim_uav_spare(max_bytes: u64, aside: bool) {
     let trimmed = UAV_SPARE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .trim_to(max_bytes);
-    account_trimmed(trimmed);
+    account_trimmed(trimmed, aside);
 }
 
 /// Called when host memory is pressured (`trim_spare_chunks`).
-pub(super) fn trim_uav_spare_pressure() {
+/// The buffers are released at once, or `aside` ([`super::released_aside`]).
+pub(super) fn trim_uav_spare_pressure(aside: bool) {
     let floor = if crate::residency::critical_commit() || !keeps_under_pressure() {
         0
     } else {
         UAV_SPARE_WARM_FLOOR
     };
-    trim_uav_spare_to(floor);
+    trim_uav_spare(floor, aside);
 }
 
 /// Once-per-second sweep hook (`Host::sweep`): trims on VRAM or host pressure
@@ -247,7 +264,7 @@ pub(super) fn sweep_uav_spare() {
     }
 }
 
-fn account_trimmed(trimmed: Vec<(ID3D12Resource, u64)>) {
+fn account_trimmed(trimmed: Vec<(ID3D12Resource, u64)>, aside: bool) {
     if trimmed.is_empty() {
         return;
     }
@@ -256,7 +273,9 @@ fn account_trimmed(trimmed: Vec<(ID3D12Resource, u64)>) {
     UAV_SPARE_STATS[2].fetch_sub(count, Ordering::Relaxed);
     UAV_SPARE_STATS[3].fetch_sub(bytes, Ordering::Relaxed);
     UAV_SPARE_STATS[4].fetch_add(bytes, Ordering::Relaxed);
-    drop(trimmed);
+    if aside {
+        super::released_aside(move || drop(trimmed));
+    }
 }
 
 #[cfg(test)]
@@ -286,6 +305,71 @@ mod tests {
         for v in &UAV_SPARE_STATS {
             v.store(0, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn completed_uav_batches_behind_future_head_are_selected() {
+        let mut retired = VecDeque::from([
+            (120, vec!["future"]),
+            (100, vec!["a", "b"]),
+            (110, vec!["c"]),
+        ]);
+        assert_eq!(take_completed(&mut retired, 110), vec![vec!["a", "b"], vec!["c"]]);
+        assert_eq!(retired, VecDeque::from([(120, vec!["future"])]));
+        assert!(take_completed(&mut retired, 119).is_empty());
+        assert_eq!(take_completed(&mut retired, 120), vec![vec!["future"]]);
+        assert!(retired.is_empty());
+    }
+
+    #[test]
+    fn completed_uav_batches_preserve_arrival_order_on_both_sides() {
+        let mut retired = VecDeque::from([
+            (110, vec![1]), (130, vec![2]), (100, vec![3]),
+            (120, vec![4]), (110, vec![5]), (130, vec![6]),
+        ]);
+        assert_eq!(take_completed(&mut retired, 110), vec![vec![1], vec![3], vec![5]]);
+        assert_eq!(retired, VecDeque::from([(130, vec![2]), (120, vec![4]), (130, vec![6])]));
+        assert_eq!(take_completed(&mut retired, 120), vec![vec![4]]);
+        assert_eq!(take_completed(&mut retired, 130), vec![vec![2], vec![6]]);
+        assert!(retired.is_empty());
+    }
+
+    #[test]
+    fn completed_uav_batches_handle_empty_future_and_ordered_queues() {
+        let mut retired = VecDeque::<(u64, Vec<u32>)>::new();
+        assert!(take_completed(&mut retired, 0).is_empty());
+        retired.extend([(1, vec![1]), (2, vec![2]), (u64::MAX, vec![3])]);
+        let before = retired.clone();
+        assert!(take_completed(&mut retired, 0).is_empty());
+        assert_eq!(retired, before);
+        assert_eq!(take_completed(&mut retired, 2), vec![vec![1], vec![2]]);
+        assert_eq!(take_completed(&mut retired, u64::MAX), vec![vec![3]]);
+        assert!(retired.is_empty());
+    }
+
+    #[test]
+    fn completed_uav_batches_move_payloads_without_dropping_them() {
+        struct CountDrop<'a>(&'a std::cell::Cell<u32>);
+        impl Drop for CountDrop<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let drops = std::cell::Cell::new(0);
+        let mut retired = VecDeque::from([
+            (2, vec![CountDrop(&drops)]),
+            (1, vec![CountDrop(&drops), CountDrop(&drops)]),
+        ]);
+        let ready = take_completed(&mut retired, 1);
+        assert_eq!(drops.get(), 0);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].len(), 2);
+        assert_eq!(retired.len(), 1);
+        drop(ready);
+        assert_eq!(drops.get(), 2);
+        drop(take_completed(&mut retired, 2));
+        assert_eq!(drops.get(), 3);
+        assert!(retired.is_empty());
     }
 
     #[test]

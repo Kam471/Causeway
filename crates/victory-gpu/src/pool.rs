@@ -61,17 +61,11 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     // A full pool can become idle while another subsystem needs the VRAM.
     // A busy allocator observes the new limit on its next allocation or tick.
     for textures in [&TEXTURES, &SMALL] {
-        if let Ok(mut pool) = textures.try_lock() {
-            pool.reclaim(tick, texture_limit, true);
-        }
+        reclaim_unlocked(textures, tick, texture_limit);
     }
-    if let Ok(mut pool) = STAGING.try_lock() {
-        pool.reclaim(tick, staging_limit, true);
-    }
+    reclaim_unlocked(&STAGING, tick, staging_limit);
     for buffers in [&UPLOADS, &SHARED] {
-        if let Ok(mut pool) = buffers.try_lock() {
-            pool.reclaim(tick, buffers_limit, true);
-        }
+        reclaim_unlocked(buffers, tick, buffers_limit);
     }
     if stats_on() {
         static ASKED: AtomicU64 = AtomicU64::new(0);
@@ -341,6 +335,34 @@ struct Pool<B> {
     /// Blocks being made ahead by a thread outside the lock ([`take_from`]),
     /// counted as empty ones so that no two threads make the same one.
     making_ahead: usize,
+    /// The memory of blocks let go, to be released with the pool unlocked
+    /// ([`Unlocked`]).
+    gone: Vec<B>,
+}
+
+/// A pool taken to change it: what the change let go is released after the
+/// lock is, on the thread kept for releases (`crate::host::released_aside`).
+/// A block is 64 MiB of the card's memory and its release waits for the
+/// driver, and every thread that makes a texture waited for it at the lock.
+/// The idea is Darner's (CodeFloe #283, aba9588).
+struct Unlocked<B: Send + 'static>(Vec<B>);
+
+/// The sweep's [`Pool::reclaim`] of a pool nobody holds now.
+fn reclaim_unlocked<B: Clone + Send + 'static>(pool: &'static Mutex<Pool<B>>, tick: u64, limit: usize) {
+    let Ok(mut p) = pool.try_lock() else { return };
+    p.reclaim(tick, limit, true);
+    let gone = Unlocked(std::mem::take(&mut p.gone));
+    drop(p);
+    drop(gone);
+}
+
+impl<B: Send + 'static> Drop for Unlocked<B> {
+    fn drop(&mut self) {
+        let gone = std::mem::take(&mut self.0);
+        if !gone.is_empty() {
+            crate::host::released_aside(move || drop(gone));
+        }
+    }
 }
 
 impl<B: Clone> Pool<B> {
@@ -349,7 +371,7 @@ impl<B: Clone> Pool<B> {
     }
 
     const fn with_budget(most: usize, budget: &'static AtomicUsize) -> Pool<B> {
-        Pool { blocks: Vec::new(), free_bytes: 0, resting: VecDeque::new(), spare: 0, most, budget, retry_growth_at: 0, making_ahead: 0 }
+        Pool { blocks: Vec::new(), free_bytes: 0, resting: VecDeque::new(), spare: 0, most, budget, retry_growth_at: 0, making_ahead: 0, gone: Vec::new() }
     }
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
@@ -537,7 +559,7 @@ impl<B: Clone> Pool<B> {
                         self.free_bytes -= empty.size;
                         LET_GO[0].fetch_add(1, Ordering::Relaxed);
                         LET_GO[1].fetch_add(empty.size, Ordering::Relaxed);
-                        *block = None;
+                        self.gone.extend(block.take().map(|b| b.memory));
                     }
                 }
             }
@@ -674,7 +696,7 @@ enum BlockGrowth<B> {
 ///
 /// Two threads that both find no room may each make a block; the second
 /// is a block made ahead, or a spare that [`Pool::reclaim`] lets go.
-fn take_from<B: Clone + 'static>(
+fn take_from<B: Clone + Send + 'static>(
     pool: &'static Mutex<Pool<B>>,
     len: u64,
     align: u64,
@@ -684,7 +706,7 @@ fn take_from<B: Clone + 'static>(
     take_from_with_growth(pool, len, align, ripe, || BlockGrowth::Attempted(make().map(|memory| (memory, BLOCK))))
 }
 
-fn take_from_with_growth<B: Clone + 'static>(
+fn take_from_with_growth<B: Clone + Send + 'static>(
     pool: &'static Mutex<Pool<B>>,
     len: u64,
     align: u64,
@@ -692,14 +714,20 @@ fn take_from_with_growth<B: Clone + 'static>(
     mut make: impl FnMut() -> BlockGrowth<B>,
 ) -> Option<(Piece, B, bool)> {
     let first = ripe();
+    // (Declared before the lock is taken: let go after it, whatever returns.)
+    let mut gone = Unlocked(Vec::new());
     let mut p = lock(pool);
-    let (i, start) = match p.cut(len, align, now(), first)? {
+    let found = p.cut(len, align, now(), first);
+    gone.0 = std::mem::take(&mut p.gone);
+    let (i, start) = match found? {
         Some(found) => found,
         None => {
             if !p.may_grow(now()) {
                 return None;
             }
             drop(p);
+            // The memory goes back before more is asked for.
+            drop(std::mem::take(&mut gone.0));
             let made = make();
             let mark = ripe().started;
             p = lock(pool);
@@ -2060,6 +2088,57 @@ mod tests {
         assert!(pool.take(BLOCK, 65536, 30, make).is_none());
         let mut none: Pool<u32> = Pool::new(SPARE);
         assert!(none.take(65536, 65536, 0, || None).is_none());
+    }
+
+    /// What a pool lets go is released with its lock let go (the test of
+    /// Darner's aba9588, CodeFloe #283, without its moved textures).
+    #[test]
+    fn blocks_let_go_are_released_with_the_pool_let_go() {
+        use std::sync::Arc;
+        struct Probe(std::sync::mpsc::Sender<bool>);
+        static BUDGET: AtomicUsize = AtomicUsize::new(0);
+        static POOL: Mutex<Pool<Arc<Mutex<Probe>>>> = Mutex::new(Pool::with_budget(0, &BUDGET));
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                // (The lock may be held for a moment by the test itself.)
+                let unlocked = (0..1000).any(|_| {
+                    let free = POOL.try_lock().is_ok();
+                    if !free {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    free
+                });
+                let _ = self.0.send(unlocked);
+            }
+        }
+        let (send, take) = std::sync::mpsc::channel();
+        let prepare = || {
+            let mut p = lock(&POOL);
+            assert!(p.blocks.iter().all(Option::is_none));
+            let (i, start) = p.add_and_cut(Arc::new(Mutex::new(Probe(send.clone()))), BLOCK, 0, BLOCK / 2, 1).unwrap();
+            let (piece, memory, _) = p.taken(i, start, BLOCK / 2, Ripe::ALL).unwrap();
+            drop(memory);
+            p.resting.push_back((0, piece));
+        };
+        let released = || take.recv_timeout(std::time::Duration::from_secs(5));
+
+        // The sweep.
+        prepare();
+        reclaim_unlocked(&POOL, 0, 0);
+        assert_eq!(released(), Ok(true), "the sweep releases with the lock let go");
+
+        // A taking that makes nothing.
+        prepare();
+        assert!(take_from_with_growth(&POOL, 512, 512, || Ripe::ALL, || BlockGrowth::Deferred).is_none());
+        assert_eq!(released(), Ok(true), "a taking releases with the lock let go");
+
+        // A taking that returns early (growth held off).
+        prepare();
+        lock(&POOL).retry_growth_at = u64::MAX;
+        assert!(take_from_with_growth(&POOL, 512, 512, || Ripe::ALL, || panic!("growth while held off")).is_none());
+        assert_eq!(released(), Ok(true), "an early return releases with the lock let go");
+        let p = lock(&POOL);
+        assert!(p.gone.is_empty() && p.free_bytes == 0 && p.blocks.iter().all(Option::is_none));
     }
 
     #[test]

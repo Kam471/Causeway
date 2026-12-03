@@ -35,14 +35,18 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| crate::switch::on("VICTORY_HEAP_SYNC_AT_SUBMIT"))
 }
 
-/// With rounds `asked` asked for and `done` done (one runs at a time, in
-/// order; round `k` begins only once `k - 1` is done and `k` has been asked
-/// for): the number of a round that begins after now, and whether it has to
-/// be asked for (it is `asked + 1` then). A round asked for and not begun
-/// yet (`asked >= done + 2`: the one before it is not done) begins after
-/// now; with `asked == done + 1` round `asked` may be running already.
-pub(crate) fn round_after(asked: u64, done: u64) -> (u64, bool) {
-    if asked >= done + 2 { (asked, false) } else { (asked + 1, true) }
+/// With rounds `asked` asked for and `begun` begun (in order): the number of
+/// a round that begins after now, and whether it has to be asked for (it is
+/// `asked + 1` then). A round asked for and not begun yet begins after now.
+pub(crate) fn round_after(asked: u64, begun: u64) -> (u64, bool) {
+    if asked > begun { (asked, false) } else { (asked + 1, true) }
+}
+
+/// With rounds `asked` asked for and `done` done (`asked > done`): the last
+/// round the pass about to begin does. With `join` all that were asked for,
+/// else the next one.
+pub(crate) fn begins(asked: u64, done: u64, join: bool) -> u64 {
+    if join { asked } else { done + 1 }
 }
 
 thread_local! {
@@ -136,12 +140,15 @@ mod tests {
     fn a_round_is_one_that_begins_after_now() {
         // Nothing asked: ask for round 1.
         assert_eq!(round_after(0, 0), (1, true));
-        // Round 3 asked for, 2 done: 3 may be running, ask for 4.
-        assert_eq!(round_after(3, 2), (4, true));
-        // Rounds up to 5 asked for, 2 done: 3 runs or waits, 5 cannot have
-        // begun.
-        assert_eq!(round_after(5, 2), (5, false));
-        assert_eq!(round_after(4, 2), (4, false));
+        // Round 3 asked for and running: ask for 4.
+        assert_eq!(round_after(3, 3), (4, true));
+        // Asked for and not begun: 3 begins after now.
+        assert_eq!(round_after(3, 2), (3, false));
+        // Rounds up to 5 asked for, 3 runs: 5 has not begun.
+        assert_eq!(round_after(5, 3), (5, false));
+        // Rounds up to 5 asked for, all of them run together: ask for 6.
+        assert_eq!(round_after(5, begins(5, 2, true)), (6, true));
+        assert_eq!(round_after(5, begins(5, 2, false)), (5, false));
         // Everything done: ask anew.
         assert_eq!(round_after(7, 7), (8, true));
     }
@@ -150,7 +157,7 @@ mod tests {
     /// the round a caller is given begins after its call.
     #[test]
     fn the_round_given_begins_after_the_call() {
-        let (mut asked, mut done) = (0u64, 0u64);
+        let (mut asked, mut done, mut begun) = (0u64, 0u64, 0u64);
         // When each round began (in calls), and each caller's (call, round).
         let mut began: std::collections::HashMap<u64, u64> = Default::default();
         let mut given: Vec<(u64, u64)> = Vec::new();
@@ -162,7 +169,7 @@ mod tests {
             seed ^= seed << 17;
             match seed % 3 {
                 0 => {
-                    let (round, ask) = round_after(asked, done);
+                    let (round, ask) = round_after(asked, begun);
                     if ask {
                         asked += 1;
                     }
@@ -175,8 +182,10 @@ mod tests {
                 }
                 _ => {
                     if running.is_none() && asked > done {
-                        running = Some(done + 1);
-                        began.insert(done + 1, call);
+                        // Joined or not, as it comes.
+                        begun = begins(asked, done, seed & 64 != 0);
+                        running = Some(begun);
+                        began.extend((done + 1..=begun).map(|round| (round, call)));
                     }
                 }
             }

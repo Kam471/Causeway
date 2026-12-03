@@ -1642,8 +1642,11 @@ fn writes_with<T>(
     // The arena uploaded on write: its pages' views outside it are made
     // read-only, then what may be written through them is noted, whoever
     // answers.
-    arena_cover(first, last);
-    arena_due_noted(first, last);
+    // (Done already for this thread's refreshes: `VICTORY_ARENA_AHEAD`.)
+    if !ARENA_ASKED.get() {
+        arena_cover(first, last);
+        arena_due_noted(first, last);
+    }
     let of = |j: &Journal| project(j, first, last);
     // Asked ahead with the submission's other ranges: the journal has it.
     let ahead = |j: &Journal| ahead_contains(&j.ahead, first, last).then(|| (j.ahead_asked, of(j)));
@@ -2214,9 +2217,14 @@ fn arena_due_noted(first: usize, last: usize) {
     let due: Vec<usize> = (first / 64..=(last - 1) / 64)
         .flat_map(|word| BitsOf(ARENA_DUE.word(word) & in_word(word * 64, first, last)).map(move |bit| word * 64 + bit))
         .collect();
+    note_due(guards(), due);
+}
+
+/// [`arena_due_noted`] of the arena's blocks `due`, with the guards' lock
+/// held until the look at them is done.
+fn note_due(g: std::sync::MutexGuard<'static, Guards>, due: Vec<usize>) {
     let mut noted = Vec::with_capacity(due.len());
     {
-        let g = guards();
         for block in due {
             if !ARENA_DUE.take(block) {
                 continue;
@@ -2234,6 +2242,7 @@ fn arena_due_noted(first: usize, last: usize) {
             }
             noted.push(block);
         }
+        drop(g);
     }
     if noted.is_empty() {
         return;
@@ -2290,17 +2299,106 @@ fn arena_cover(first: usize, last: usize) {
     if first >= last || !(ARENA_COVER.any(first, last) || ARENA_DUE.any(first, last)) {
         return;
     }
-    let blocks: Vec<usize> = (first / 64..=(last - 1) / 64)
-        .flat_map(|word| {
-            BitsOf((ARENA_COVER.word(word) | ARENA_DUE.word(word)) & in_word(word * 64, first, last)).map(move |bit| word * 64 + bit)
-        })
-        .collect();
+    let mut blocks = Vec::new();
+    cover_or_due(first, last, &mut blocks);
     // (A fault on a view made read-only here is ours to take.)
     install();
+    cover_blocks(&mut guards(), &blocks);
+}
+
+/// The blocks of `[first, last)` (inside the arena, not empty) in
+/// [`ARENA_COVER`] or [`ARENA_DUE`], added to `blocks`.
+fn cover_or_due(first: usize, last: usize, blocks: &mut Vec<usize>) {
+    blocks.extend((first / 64..=(last - 1) / 64).flat_map(|word| {
+        BitsOf((ARENA_COVER.word(word) | ARENA_DUE.word(word)) & in_word(word * 64, first, last)).map(move |bit| word * 64 + bit)
+    }));
+}
+
+/// `VICTORY_ARENA_AHEAD=1` (off by default): what the refreshes of a flush
+/// need of the arena uploaded on write is done once for all of them, by the
+/// submitting thread before the threads share the copies ([`arena_ahead`]),
+/// and those threads do not ask for it again ([`ArenaAsked`]).
+///
+/// Why: each refresh made the arena's other views read-only and noted what
+/// was due under the guards' lock, and the threads that share a flush stood
+/// in line for it: outside at 14,000 draws a frame 314 waits for that lock,
+/// 46 ms a frame over all threads, and about four fifths of the submitting
+/// thread's 11 ms of refreshes (RTX 5070 Ti, i7-14700KF, 5120x1440, sampling
+/// profile of 2026-12-02).
+///
+/// What changes: a block is covered and noted some hundred microseconds
+/// before its copy instead of right before it. What the title writes in
+/// between faults, or the block is left due: either way the next asking has
+/// it. What this submission's lists read was written before they were
+/// submitted.
+fn arena_ahead_on() -> bool {
+    crate::asked_for!("VICTORY_ARENA_AHEAD")
+}
+
+/// With [`arena_ahead_on`], for the ranges a flush is about to refresh: their
+/// blocks of the arena covered ([`arena_cover`]) and those due noted
+/// ([`arena_due_noted`]), with the guards' lock taken once. Whether that was
+/// done for all of them (so with nothing of them due), and the refreshes need
+/// not ask ([`ArenaAsked`]).
+pub(crate) fn arena_ahead(ranges: impl Iterator<Item = (usize, usize)>) -> bool {
+    // (The title's faults may wait for the lock: a little at a time.)
+    const AT_ONCE: usize = 32;
+    arena_ahead_on() && arena_ahead_of(ranges, AT_ONCE)
+}
+
+/// [`arena_ahead`], switched on; `at_once` blocks under one hold of the lock.
+fn arena_ahead_of(ranges: impl Iterator<Item = (usize, usize)>, at_once: usize) -> bool {
+    let Some((lo, hi)) = crate::arena::range() else {
+        return false;
+    };
+    let mut blocks = Vec::new();
+    for (start, end) in ranges {
+        let (first, last) = ((start / BLOCK).max(lo / BLOCK), end.div_ceil(BLOCK).min(hi / BLOCK));
+        if first < last {
+            cover_or_due(first, last, &mut blocks);
+        }
+    }
+    if blocks.is_empty() {
+        return true;
+    }
+    blocks.sort_unstable();
+    blocks.dedup();
+    install();
+    for blocks in blocks.chunks(at_once) {
+        let mut g = guards();
+        cover_blocks(&mut g, blocks);
+        note_due(g, blocks.iter().copied().filter(|&block| ARENA_DUE.any(block, block + 1)).collect());
+    }
+    true
+}
+
+thread_local! {
+    /// Whether this thread's refreshes are of ranges [`arena_ahead`] was
+    /// done for.
+    static ARENA_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, this thread's askings take the arena's blocks as
+/// [`arena_ahead`] left them (if `stands`, what that said).
+pub(crate) struct ArenaAsked(bool);
+
+impl ArenaAsked {
+    pub(crate) fn begin(stands: bool) -> ArenaAsked {
+        ArenaAsked(ARENA_ASKED.replace(stands))
+    }
+}
+
+impl Drop for ArenaAsked {
+    fn drop(&mut self) {
+        ARENA_ASKED.set(self.0);
+    }
+}
+
+/// [`arena_cover`] of the arena's `blocks`, under the guards' lock.
+fn cover_blocks(g: &mut Guards, blocks: &[usize]) {
     #[cfg(feature = "diagnostics")]
     let mut counts = [0u64; 3];
-    let mut g = guards();
-    for block in blocks {
+    for &block in blocks {
         // Before the look at the views: one mapped after it sets it again.
         let changed = ARENA_COVER.take(block);
         let views = crate::inplace::pages_of(block * BLOCK);
@@ -2324,7 +2422,7 @@ fn arena_cover(first: usize, last: usize) {
             for other in outside {
                 #[cfg(feature = "diagnostics")]
                 let was = g.protected.contains(other);
-                let done = protect_alias(&mut g, other);
+                let done = protect_alias(g, other);
                 covered &= done;
                 #[cfg(feature = "diagnostics")]
                 if done && !was {
@@ -2340,7 +2438,6 @@ fn arena_cover(first: usize, last: usize) {
             ARENA_DUE.set(block);
         }
     }
-    drop(g);
     #[cfg(feature = "diagnostics")]
     for (count, n) in ARENA_COVERS.iter().zip(counts) {
         count.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
@@ -6632,6 +6729,62 @@ mod tests {
         unsafe { ((pool + 8) as *mut u8).write(1) };
         let (_, written) = ask(second);
         assert!(written, "the write through the pool view is noted at the arena");
+        crate::arena::take_for_test(0, 0);
+        drop_views(section, &[arena, pool], SIZE);
+    }
+
+    /// What [`arena_ahead`] does for a flush's ranges is what each refresh's
+    /// own asking does: the pool views read-only and what was written through
+    /// them noted at the arena, once; and askings under [`ArenaAsked`] leave
+    /// a block written since due for the next asking without it.
+    #[test]
+    fn the_arenas_blocks_are_covered_and_noted_ahead_as_by_askings() {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile};
+        let _one = crate::watch::one_view_test();
+        const SIZE: usize = 4 * BLOCK;
+        // SAFETY: a fresh pagefile section, mapped twice; `drop_views` lets
+        // both go.
+        let (section, arena, pool) = unsafe {
+            let section = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, SIZE as u32, std::ptr::null());
+            assert!(!section.is_null());
+            let arena = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, SIZE).Value as usize;
+            let pool = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, SIZE).Value as usize;
+            assert!(arena != 0 && pool != 0);
+            (section as usize, arena, pool)
+        };
+        crate::arena::take_for_test(arena, SIZE);
+        crate::inplace::title_memory_view(arena, SIZE, section, 0);
+        crate::inplace::title_memory_view(pool, SIZE, section, 0);
+        let block = |i: usize| arena + i * BLOCK;
+        let ask = |i: usize, since: u64| writes_since(block(i), block(i) + BLOCK, true, since).expect("the journal answers for the arena");
+        let mut blocks = Vec::new();
+        cover_or_due(arena / BLOCK, arena / BLOCK + 2, &mut blocks);
+        assert_eq!(blocks, [arena / BLOCK, arena / BLOCK + 1], "due and to cover since they were mapped");
+        // Two ranges that meet in a block, and one before the arena.
+        let ranges = [(arena - BLOCK, arena + 8), (arena + 16, arena + BLOCK + 8)];
+        assert!(arena_ahead_of(ranges.into_iter(), 1));
+        assert!(guards_any(pool, 2 * BLOCK), "the pool views are read-only");
+        assert!(!guards_any(pool + 2 * BLOCK, 2 * BLOCK), "nothing else is");
+        assert!(!arena_due_any(arena / BLOCK, arena / BLOCK + 2), "noted and covered: due no more");
+        assert!(arena_due_any(arena / BLOCK + 2, arena / BLOCK + 3));
+        let later;
+        {
+            let _asked = ArenaAsked::begin(true);
+            let (first, written) = ask(0, 0);
+            assert!(written, "noted");
+            assert!(!ask(0, first).1, "once");
+            // SAFETY: the pool view, read-write once the handler has opened it.
+            unsafe { ((pool + 8) as *mut u8).write(1) };
+            assert!(arena_due_any(arena / BLOCK, arena / BLOCK + 1), "due again");
+            let (taken, written) = ask(0, first);
+            assert!(!written, "not asked for by a refresh it was done for");
+            later = taken;
+        }
+        assert!(ask(0, later).1, "the next asking has the write, later than what that refresh took");
+        assert!(!ask(1, ask(1, 0).0).1);
+        // (Their bits are by address: nothing left for who is given it next.)
+        assert!(arena_ahead_of(std::iter::once((arena, arena + SIZE)), 32));
         crate::arena::take_for_test(0, 0);
         drop_views(section, &[arena, pool], SIZE);
     }

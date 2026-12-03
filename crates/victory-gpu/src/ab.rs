@@ -15,7 +15,8 @@ struct Asked {
 }
 
 fn parse(text: &str) -> Option<Asked> {
-    let mut parts = text.split(',').map(str::trim);
+    // (Or semicolons or pluses: the launcher's -Set takes commas for its own.)
+    let mut parts = text.split([',', ';', '+']).map(str::trim);
     let seconds = parts.next()?.parse::<f64>().ok().filter(|s| *s > 1.0)?;
     let switches: Vec<String> = parts.filter(|s| !s.is_empty()).map(str::to_string).collect();
     (!switches.is_empty() && switches.len() <= 8).then_some(Asked { seconds, switches })

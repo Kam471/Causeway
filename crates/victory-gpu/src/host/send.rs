@@ -1029,8 +1029,8 @@ impl Own {
     }
 
     /// Records the sends into `list`; the copies that `looked` says are in
-    /// `COPY_DEST`, the others in the common state. Those with a "before" are
-    /// left readable by compute shaders.
+    /// `COPY_DEST`, the others in the common state. Those with a "before"
+    /// (`had`) are left readable by compute shaders.
     ///
     /// # Safety
     /// An open list of ours, whose compute state is set anew behind this.
@@ -1040,6 +1040,7 @@ impl Own {
         list: &ID3D12GraphicsCommandList,
         dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyRanges)],
         looked: impl Fn(&Shadow) -> bool,
+        had: impl Fn(&Shadow) -> bool,
         from: Option<&ID3D12Resource>,
     ) {
         let source = from.unwrap_or(&self.memory.buffer);
@@ -1061,7 +1062,7 @@ impl Own {
                 }
                 state = Some(write);
             }
-            let hashed = shadow.card_has_before();
+            let hashed = had(shadow);
             if let Some(was) = state
                 && hashed
                 && (!copy_runs.is_empty() || copy.pairs.1 > 0)
