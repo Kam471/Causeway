@@ -305,6 +305,9 @@ Long runs of `Play-Wide` as it is now (frame generation 2x, walked about by itse
   characters looked right in the screenshots; median 23.9 fps, in heavier places, so no comparison of the two. One 15 s
   stretch of 0.4 to 1.7 s frames with the card and the submitting thread idle (cause unknown, seen once). One run each way
   proves nothing on its own.
+- 56 minutes more the same way, the program left out, SandBar main a1bc0cc4 merged: no hang, closed cleanly; median 28.7
+  rendered fps, slowest 5 % 25.9, 0.6 seconds a minute with a frame over 100 ms after the first minutes, the 15 s stretch did
+  not come back. Two runs (108 minutes) without a hang with it left out, one hang at 27 minutes with it in.
 - Frame generation 3x and 4x, one minute each: 24.7 rendered, 78 shown (12,800 draws); 22.9 rendered, 92 shown (10,700 draws);
   2x the same hour: 29.0 and 60 (7,900 draws).
 
