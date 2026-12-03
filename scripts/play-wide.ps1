@@ -45,7 +45,7 @@ try {
     if ($Safe) { $exe = "$g\safe\victory.exe" } else {
         # Newest, not driven yet: the next group looked at beside the current one, the mirror's sweep and the present's copy
         # off the submitting thread.
-        $sets += ",VICTORY_ASK_NEXT=1,VICTORY_SWEEP_BESIDE=1,VICTORY_PRESENT_COPY_SENT=1"
+        $sets += ",VICTORY_ASK_NEXT=1,VICTORY_SWEEP_BESIDE=1,VICTORY_PRESENT_COPY_SENT=1,VICTORY_ARENA_MIRROR_MB=2560,VICTORY_CARD_WINDOWS_MB=4096"
     }
     [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory $exe -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
