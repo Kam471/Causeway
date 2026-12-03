@@ -2438,8 +2438,14 @@ static BATCH_SPARES: Mutex<Vec<ID3D12Resource>> = Mutex::new(Vec::new());
 const BATCH_SPARES_KEPT: usize = 512;
 
 /// The batches of clamped records in one scratch buffer
-/// ([`HostList::batch_place`]).
+/// ([`HostList::batch_place`]), of the default shape
+/// (`crate::indirect::batch::Shape`).
 const BATCHES: u32 = 8;
+
+/// As many as fit of `jobs` records each.
+const fn batches_each(jobs: u32) -> u32 {
+    BATCHES * crate::indirect::batch::JOBS / jobs
+}
 
 /// A host command list and its allocator, always used together.
 pub(crate) struct HostList {
@@ -13540,13 +13546,13 @@ impl HostList {
 
     /// A batched clamp was recorded: what shaders are declared to write
     /// from here on is noted for [`HostList::batch_written`]
-    /// (`VICTORY_INDIRECT_BATCH=3`).
+    /// (`VICTORY_INDIRECT_BATCH=3` and `4`).
     pub(crate) fn batch_opened(&self) {
         self.deferred().batch_writes = Some(crate::indirect::batch::WriteLog::default());
     }
 
-    /// Shaders of the list write `len` bytes from title `address` on, in
-    /// memory no step is deferred for (title memory itself).
+    /// Shaders of the list may write `len` bytes from title `address` on
+    /// (`crate::shadow::Shadow::shader_writes`, `gpu_writes`).
     pub(crate) fn note_batch_write(&self, address: u64, len: u64) {
         if let Some(log) = &mut self.deferred().batch_writes {
             log.note(address, len);
@@ -13880,9 +13886,11 @@ impl HostList {
     /// and the state the buffer is in. Every batch of a recording has a place
     /// of its own: the executions before it may still read theirs.
     pub(crate) fn batch_place(&self) -> Option<(ID3D12Resource, u32, D3D12_RESOURCE_STATES)> {
-        use crate::indirect::batch::{JOBS, SLOT};
+        use crate::indirect::batch::{SLOT, Shape};
+        let jobs = Shape::current().jobs;
+        let each = batches_each(jobs);
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-        let (buffer, i) = ((args.1 / BATCHES) as usize, args.1 % BATCHES);
+        let (buffer, i) = ((args.1 / each) as usize, args.1 % each);
         if buffer == args.0.len() {
             // One a list that has run gave back ([`HostList::reset`]), else a
             // new one.
@@ -13902,7 +13910,7 @@ impl HostList {
         // (Its first batch finds it as the recording before left it:
         // `batches_common`.)
         let state = if i == 0 { D3D12_RESOURCE_STATE_COMMON } else { D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
-        Some((args.0[buffer].clone(), i * JOBS * SLOT, state))
+        Some((args.0[buffer].clone(), i * jobs * SLOT, state))
     }
 
     /// Before the list closes: the buffers of `HostList::between` go back to
@@ -13926,7 +13934,8 @@ impl HostList {
     /// back to the common state, where the next recording expects them.
     fn batches_common(&self) {
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-        let used = std::mem::take(&mut args.1).div_ceil(BATCHES) as usize;
+        let each = batches_each(crate::indirect::batch::Shape::current().jobs);
+        let used = std::mem::take(&mut args.1).div_ceil(each) as usize;
         if close_lean() >= 2 {
             return;
         }
@@ -17704,6 +17713,7 @@ impl Meter {
             "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22)"
         );
         crate::indirect::merge::line(frames);
+        crate::indirect::batch::line(frames);
         upq::line(frames);
         crate::shadow::exact_line(frames);
         crate::shadow::class_line(frames);

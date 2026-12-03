@@ -154,7 +154,7 @@ pub(crate) enum C {
     TableEntries,
     TableEntriesSame,
     /// Batched clamps ended by a record shaders may have written since
-    /// (`VICTORY_INDIRECT_BATCH=3`).
+    /// (`VICTORY_INDIRECT_BATCH=3` and `4`).
     BatchArgsWritten,
     /// Full waits with nothing written since the last one (`crate::draw::State::wait_needed`).
     WaitsQuiet,

@@ -203,6 +203,10 @@ crate::hot_local::hot_local! {
     /// While a stage's tables are walked (`State::tables`): whether that
     /// stage's shader can store to buffers (`Translated::stores`).
     static STORES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// While a storing stage's tables are walked: whether a view of unordered
+    /// access it may store through was not gone through, so that the list was
+    /// told of no range for it ([`State::views_untold`]).
+    static UNTOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// While `State::early_textures` runs the texture pass: the
     /// milliseconds and the bytes that run may take, in place of the
     /// pass's own per frame.
@@ -676,13 +680,103 @@ fn windows() -> bool {
 /// were declared to write since the pass ([`HostList::batch_written`])
 /// opens a new one. After a shader that stores by address (it may write
 /// anywhere) the batch ends as with 2.
+///
+/// `VICTORY_INDIRECT_BATCH=4` (ported from jaxe, GPL-3.0): as 3 goes by the
+/// ranges told since the batch's own pass, and a batch stays open past a
+/// dispatch or a draw that stores to buffers only if the list was told of
+/// every range it may write: each of its stores goes through a buffer view
+/// its bind declares ([`stores_undeclared`]), and the bind went through all of
+/// those ([`State::views_untold`]). A shader that can store otherwise (by
+/// address, through a view it picks from the heap or per lane, at an offset
+/// in a table it computes, past the first view of a range, code not all known
+/// or not looked at yet, the structure builder) ends the batch, as with 1.
+/// Copies the title places in the list end it in every setting. Neither the
+/// title's waits nor its draws do: the pass waits for what was recorded
+/// before it, and what comes after is told apart by address.
+///
+/// On an RTX 4060 Ti (jaxe's author, waterside, 1,080 to 1,440 lines): 175 to
+/// 186 passes a frame against 928, the card busy 3.67 +-0.43 ms less. Not
+/// measured here.
+///
+/// (`VICTORY_AB=<s>,VICTORY_INDIRECT_BATCH_2`, `..._3` or `..._4`: that
+/// setting while the switch is on, the variable's while it is off.)
 pub(crate) fn batches() -> u8 {
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
+    {
+        static BITS: std::sync::OnceLock<[(u8, Option<u32>); 3]> = std::sync::OnceLock::new();
+        let bits = BITS.get_or_init(|| {
+            [(4, "VICTORY_INDIRECT_BATCH_4"), (3, "VICTORY_INDIRECT_BATCH_3"), (2, "VICTORY_INDIRECT_BATCH_2")]
+                .map(|(mode, name)| (mode, crate::ab::bit(name)))
+        });
+        if let Some(&(mode, _)) = bits.iter().find(|(_, bit)| bit.is_some_and(crate::ab::on)) {
+            return mode;
+        }
+    }
+    batches_set()
+}
+
+/// `VICTORY_INDIRECT_BATCH`'s value ([`batches`]).
+fn batches_set() -> u8 {
     static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *ON.get_or_init(|| match std::env::var("VICTORY_INDIRECT_BATCH").as_deref() {
         Ok("0") => 0,
         Ok("2") => 2,
         Ok("3") => 3,
+        Ok("4") => 4,
         _ => 1,
+    })
+}
+
+/// Whether lists note what their shaders may write since a batch's pass
+/// ([`HostList::note_batch_write`]): with `VICTORY_INDIRECT_BATCH=3` or `4`,
+/// or while `VICTORY_AB` can turn one of them on (then in every phase, so that
+/// a list knows its writes when the setting changes: both sides pay for it on
+/// the processor).
+pub(crate) fn batch_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        #[cfg(any(feature = "diagnostics", feature = "ab"))]
+        if crate::ab::bit("VICTORY_INDIRECT_BATCH_3").is_some() || crate::ab::bit("VICTORY_INDIRECT_BATCH_4").is_some() {
+            return true;
+        }
+        matches!(batches_set(), 3 | 4)
+    })
+}
+
+/// Whether a program that picks buffer views from the heap by an index it
+/// computes keeps a batch open past it when every store it makes goes through
+/// views its bind declares (`VICTORY_BATCH_HEAP_READS`, on by default, only
+/// with `VICTORY_INDIRECT_BATCH=4`): it only reads through the picked ones, as
+/// [`crate::pipeline::stores_bound`] says no of a store through one. `=0`: any
+/// such program ends the batch. (Ported from jaxe, GPL-3.0.)
+fn heap_reads_declared() -> bool {
+    crate::toggled!("VICTORY_BATCH_HEAP_READS")
+}
+
+/// Why not all that the shaders of `p` can store to buffers goes through views
+/// a list is told of at every bind of it (`None`: it does all). `builder`: it
+/// is the structure builder's, whose stores are not declared while it is
+/// quarantined. (Ported from jaxe, GPL-3.0.)
+fn stores_undeclared(p: &HostPipeline, builder: bool) -> Option<&'static str> {
+    if builder {
+        return Some("the structure builder");
+    }
+    p.stages.iter().find_map(|stage| {
+        let t = stage.translated();
+        if !t.stores {
+            return None;
+        }
+        if t.stores_by_address {
+            return Some("stores by address");
+        }
+        if t.stores_past_views {
+            return Some("scalar stores or code not known");
+        }
+        if !heap_reads_declared() && t.host.root_srvs.contains(&victory_shader::emit::SLOT_STRIDES) {
+            return Some("views picked from the heap");
+        }
+        (!crate::pipeline::stores_bound(&stage.shader, t))
+            .then_some("a store through a view its bind does not declare, or not looked at yet")
     })
 }
 
@@ -706,15 +800,33 @@ pub(crate) fn quiet_waits() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_QUIET_WAITS").is_some_and(|v| v == "1"))
 }
 
+/// Whether the wait before a clamp's pass is taken for what it is
+/// (`VICTORY_CLAMP_WAITS_NARROW=1`; off by default; of use with
+/// [`quiet_waits`]): one for its argument buffers and the list's budget
+/// alone. Otherwise it counts as a full wait, as it was one before it was
+/// narrowed: a dispatch writes a buffer, the pass for an indirect draw of
+/// other arguments waits, and the title's own full wait after it is left out
+/// though nothing has waited for that buffer. It also counts as one where
+/// the pass then cannot be recorded (the batched clamp not made yet).
+fn clamp_waits_narrow() -> bool {
+    crate::asked_for!("VICTORY_CLAMP_WAITS_NARROW")
+}
+
+/// A wait is about to be recorded (`quiet`: [`State::quiet`]): whether it has
+/// anything to wait for. `whole`: it is for every resource, and nothing is
+/// left to wait for after it.
+fn asked_wait(quiet: &mut bool, whole: bool) -> bool {
+    let needed = !*quiet;
+    *quiet |= whole;
+    needed
+}
+
 /// The records clamped by the pass opened last ([`batches`]).
 struct Batch {
     table: crate::indirect::batch::Table,
     scratch: ID3D12Resource,
-    /// Dispatches since, which may have written arguments
-    /// (`VICTORY_INDIRECT_BATCH=2`).
-    wrote: bool,
-    /// A shader since that stores by address (`VICTORY_INDIRECT_BATCH=3`).
-    anywhere: bool,
+    /// What was recorded since the pass.
+    since: crate::indirect::batch::Since,
 }
 
 /// The host copies arguments were read from last: what a batch opens with,
@@ -727,7 +839,7 @@ fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, I
     let live: Vec<_> = copies.iter().filter_map(std::sync::Weak::upgrade).filter(|s| s.id() != first.id()).collect();
     *copies = std::iter::once(first)
         .chain(&live)
-        .take(crate::indirect::batch::SOURCES)
+        .take(crate::indirect::batch::Shape::current().sources)
         .map(std::sync::Arc::downgrade)
         .collect();
     live.iter().map(|s| (s.id(), s.buffer.clone())).collect()
@@ -776,6 +888,12 @@ pub(crate) struct State {
     /// The records clamped in a batch, if later executions may still read
     /// them ([`batches`]).
     batch: Option<Batch>,
+    /// What ended the batch before the next.
+    batch_ended: crate::indirect::batch::Ended,
+    /// The last bind did not go through every view of unordered access its
+    /// storing stages have: what is stored through those the list was told
+    /// nothing of (`VICTORY_INDIRECT_BATCH=4`).
+    views_untold: bool,
     /// Nothing that writes through shaders, copies or clears was recorded
     /// in this host list since its last full wait ([`quiet_waits`]).
     quiet: bool,
@@ -3091,14 +3209,17 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         crate::copystat::stage("bind.heaps_root_pso", &mut mark);
+        self.views_untold = false;
         for stage in &p.stages {
             let t = stage.translated();
             STORES.set(t.stores);
+            UNTOLD.set(false);
             if t.stores && crate::picked::on() && crate::picked::picks(&stage.shader, &t.picks) {
                 crate::picked::runs_in(list);
             }
             let made = self.tables(list, &t.tables, compute);
             STORES.set(true);
+            self.views_untold |= UNTOLD.get();
             #[cfg(feature = "diagnostics")]
             crate::copystat::stage("bind.tables", &mut mark);
             if made.iter().any(|m| m.1 == u32::MAX) {
@@ -3123,7 +3244,7 @@ impl State {
                 // views is declared with them.
                 let use_ = if crate::pipeline::is_builder(self.pipeline as This) || writes && t.stores_by_address {
                     if let Some(b) = &mut self.batch {
-                        b.anywhere = true;
+                        b.since.anywhere = true;
                     }
                     crate::memory::Use::Builds { back: writes }
                 } else {
@@ -3452,6 +3573,11 @@ impl State {
                 return false;
             };
             ready(a, &s);
+            // (A root descriptor has no end: past the limit it was told of
+            // nothing.)
+            if writes && limit != u64::MAX && batch_log() {
+                list.note_batch_write(a, s.left(a));
+            }
             // From the 16 bytes below: the shader adds the rest.
             // SAFETY: a live buffer.
             let base = unsafe { s.buffer.GetGPUVirtualAddress() };
@@ -5306,7 +5432,7 @@ impl State {
             let access = self.barstat_access(p, true);
             self.bar.dispatch(access, false);
         }
-        self.buffers_written();
+        self.dispatched(p);
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on(role)
@@ -6093,22 +6219,24 @@ impl State {
         }
     }
 
+    /// Whether the entry's view was gone through (for one of unordered access,
+    /// the list was told what is stored through it).
     fn table_entry(
         &self,
         list: &HostList,
         u: &UsedResource,
         compute: bool,
         flusher: &mut Option<crate::descriptor::host::QueueFlusher<'static>>,
-    ) {
+    ) -> bool {
         let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
-            return;
+            return false;
         };
         let handle = table + u64::from(u.table_offset_dwords) * 4;
         let Some(heap) = self.heap_of(handle) else {
-            return;
+            return false;
         };
         let (Some(host), Some(index)) = (heap.host(), heap.index(handle)) else {
-            return;
+            return false;
         };
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TableEntries, 1);
@@ -6128,7 +6256,7 @@ impl State {
                 }
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(crate::copystat::C::TableEntriesSame, 1);
-                return;
+                return true;
             }
         }
         let depth_before = TESTED_DEPTH.get();
@@ -6155,7 +6283,7 @@ impl State {
                         view = again;
                         already_tabled = tabled;
                     }
-                    None => return,
+                    None => return false,
                 }
                 crate::shadow::GROWN[2].fetch_add(1, Ordering::Relaxed);
             }
@@ -6176,8 +6304,12 @@ impl State {
                 let epoch = list.epoch();
                 SAME_ENTRIES.with_borrow_mut(|seen| seen.put(epoch, key, depth, same_direct()));
             }
-        } else if key.is_some() {
-            TESTED_DEPTH.set(depth_before);
+            true
+        } else {
+            if key.is_some() {
+                TESTED_DEPTH.set(depth_before);
+            }
+            false
         }
     }
 
@@ -6218,12 +6350,18 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         crate::copystat::stage("tables.check", &mut mark);
+        // A view of unordered access a storing stage has that is not gone
+        // through here was declared nowhere ([`UNTOLD`]).
+        let storing = STORES.get();
         {
             let mut flusher: Option<crate::descriptor::host::QueueFlusher<'static>> = None;
             for &(g, e) in &plan.direct {
                 let group = &plan.groups[g];
                 if !selected_slot(&fresh, group.slot) {
-                    self.table_entry(list, &group.entries[e], compute, &mut flusher);
+                    let u = &group.entries[e];
+                    if !self.table_entry(list, u, compute, &mut flusher) && u.kind == ResourceType::Uav && storing {
+                        UNTOLD.set(true);
+                    }
                 }
             }
         }
@@ -6235,17 +6373,26 @@ impl State {
             if !selected_slot(&fresh, slot) {
                 continue;
             }
+            let untold = || {
+                if group.has_uav && storing {
+                    UNTOLD.set(true);
+                }
+            };
             let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
+                untold();
                 continue;
             };
             let entries = &group.entries;
             let Some(heap) = self.heap_of(table) else {
+                untold();
                 continue;
             };
             if heap.samplers() || (table - heap.start) % 32 != 0 {
+                untold();
                 continue;
             }
             let Some(host) = heap.host() else {
+                untold();
                 continue;
             };
             let mut selected: Few<u32, 16> = Few::default();
@@ -6269,6 +6416,7 @@ impl State {
                 || last.and_then(|handle| heap.index(handle)).is_none()
             {
                 once!(slot, n, "fresh descriptor table exceeds the available span");
+                untold();
                 continue;
             }
             // The table and what its entries hold (record words).
@@ -6322,6 +6470,9 @@ impl State {
                     let handle = table + u64::from(u.table_offset_dwords) * 4;
                     if let Some(view) = crate::descriptor::view(handle) {
                         readable(list, u.kind, &view);
+                    } else if u.kind == ResourceType::Uav && storing {
+                        // The run's slot may hold it still.
+                        UNTOLD.set(true);
                     }
                 }
                 for &k in selected.iter() {
@@ -6370,6 +6521,9 @@ impl State {
                         let handle = table + u64::from(u.table_offset_dwords) * 4;
                         if let Some(view) = crate::descriptor::view(handle) {
                             readable(list, u.kind, &view);
+                        } else if u.kind == ResourceType::Uav && storing {
+                            // (As for a run this list has used before.)
+                            UNTOLD.set(true);
                         }
                     }
                     for &k in selected.iter() {
@@ -6459,6 +6613,8 @@ impl State {
                             if kind == ResourceType::Srv && !crate::residency::take_staging_deferred() {
                                 listed.ready = (list.epoch(), tested.0, depth);
                             }
+                        } else if kind == ResourceType::Uav && storing {
+                            UNTOLD.set(true);
                         }
                     }
                     // (Told once per record and recording; with
@@ -6895,13 +7051,50 @@ impl State {
         }
     }
 
-    /// Shaders that can write buffers were recorded: arguments may be others
-    /// from here on.
-    fn buffers_written(&mut self) {
+    /// The open batch ends, if there is one.
+    fn end_batch(&mut self, why: crate::indirect::batch::Ended) {
+        if self.batch.take().is_some() {
+            self.batch_ended = why;
+        }
+    }
+
+    /// A dispatch or a draw of `p` was recorded whose shaders can store to
+    /// buffers: whether the list was told of every range it may write
+    /// ([`stores_undeclared`], [`State::views_untold`]). Asked with
+    /// `VICTORY_INDIRECT_BATCH=4`.
+    fn stores_told(&self, p: &HostPipeline) -> bool {
+        use crate::indirect::batch;
+        let undeclared = if self.views_untold {
+            Some("a view its bind did not go through")
+        } else {
+            stores_undeclared(p, crate::pipeline::is_builder(self.pipeline as This))
+        };
+        if let Some(reason) = undeclared
+            && self.batch.is_some()
+            && batch::why()
+        {
+            batch::ended_by(&p.name, reason);
+        }
+        undeclared.is_none()
+    }
+
+    /// A dispatch with the pipeline `p` was recorded: if its shader can store
+    /// to buffers, arguments may be others from here on
+    /// ([`crate::indirect::batch::dispatch_writes`]).
+    fn dispatched(&mut self, p: &HostPipeline) {
+        use crate::indirect::batch::{Ended, dispatch_writes};
+        // (What it writes to textures a later wait waits for too.)
         self.quiet = false;
-        match &mut self.batch {
-            Some(batch) if batches() >= 2 => batch.wrote = true,
-            batch => *batch = None,
+        let stores = p.stages.iter().any(|stage| stage.translated().stores);
+        if !dispatch_writes(stores, crate::toggled!("VICTORY_BATCH_TEXTURE_DISPATCHES")) {
+            return;
+        }
+        let mode = batches();
+        // (A dispatch that stores to no buffer is here with that switch off,
+        // where each counts as one that may have written any record.)
+        let told = mode == 4 && stores && self.stores_told(p);
+        if self.batch.as_mut().is_some_and(|b| !b.since.stored(mode, told)) {
+            self.end_batch(if mode == 4 { Ended::Untold } else { Ended::Stored });
         }
     }
 
@@ -6981,14 +7174,23 @@ impl State {
         Some(a)
     }
 
-    /// A draw with the pipeline `p` was recorded (as [`State::buffers_written`]
-    /// if its shaders can store to buffers).
+    /// A draw with the pipeline `p` was recorded: if its shaders can store to
+    /// buffers the batch ends, with `VICTORY_INDIRECT_BATCH=4` only if the
+    /// list was not told of all they may write.
     fn drew(&mut self, p: Option<&HostPipeline>) {
+        use crate::indirect::batch::Ended;
         if crate::barstat::on() {
             self.bar.other_work();
         }
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
-            self.batch = None;
+            if batches() == 4 {
+                let told = p.is_some_and(|p| self.stores_told(p));
+                if self.batch.as_mut().is_some_and(|b| !b.since.stored(4, told)) {
+                    self.end_batch(Ended::Untold);
+                }
+            } else {
+                self.end_batch(Ended::Stored);
+            }
         }
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().writes)) {
             self.quiet = false;
@@ -7003,11 +7205,20 @@ impl State {
     /// Whether a full wait recorded now in `list` has anything to wait for,
     /// or is kept anyway ([`quiet_waits`]).
     pub(crate) fn wait_needed(&mut self, list: &HostList) -> bool {
+        self.wait_asked(list, true)
+    }
+
+    /// As [`State::wait_needed`] for the wait before a clamp's pass
+    /// ([`clamp_waits_narrow`]).
+    fn clamp_wait_needed(&mut self, list: &HostList) -> bool {
+        self.wait_asked(list, !clamp_waits_narrow())
+    }
+
+    fn wait_asked(&mut self, list: &HostList, whole: bool) -> bool {
         if list.first_use(Self::QUIET_USE) {
             self.quiet = false;
         }
-        let needed = !self.quiet;
-        self.quiet = true;
+        let needed = asked_wait(&mut self.quiet, whole);
         #[cfg(feature = "diagnostics")]
         if !needed {
             crate::copystat::add(crate::copystat::C::WaitsQuiet, 1);
@@ -7038,15 +7249,17 @@ impl State {
             self.bar.other_work();
         }
         self.window = None;
-        self.batch = None;
+        self.end_batch(crate::indirect::batch::Ended::Copied);
     }
 
     /// The title waits for earlier work (a barrier or a pipeline sync).
     pub(crate) fn synced(&mut self) {
+        use crate::indirect::batch::Ended;
         self.targets_synced = false;
         self.last_depth_state = 0;
-        if self.batch.as_ref().is_some_and(|b| b.wrote && (batches() != 3 || b.anywhere)) {
-            self.batch = None;
+        let mode = batches();
+        if self.batch.as_mut().is_some_and(|b| !b.since.waited(mode)) {
+            self.end_batch(if mode == 4 { Ended::Untold } else { Ended::Stored });
         }
     }
 
@@ -7062,38 +7275,56 @@ impl State {
         (arguments, len): (u64, u64),
         kind: u32,
     ) -> Option<(ID3D12Resource, u64, u32, bool)> {
-        const SLOT: u32 = crate::indirect::batch::SLOT;
+        use crate::indirect::batch::{self, Ended};
+        const SLOT: u32 = batch::SLOT;
         const BATCH_USE: usize = usize::MAX - 0x78;
         const DISPATCH: u32 = 2;
         // Another host list, or this one after its reset ([`windows`]).
         if list.first_use(BATCH_USE) {
             self.batch = None;
+            self.batch_ended = Ended::First;
         }
         // A draw after dispatches waits for them.
         if kind != DISPATCH {
             self.synced();
         }
-        if batches() == 3 && self.batch.is_some() && list.batch_written(arguments, len) {
-            self.batch = None;
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::add(crate::copystat::C::BatchArgsWritten, 1);
-        }
         let (id, offset) = (args.id(), args.offset(arguments));
-        if let Some(b) = &mut self.batch
-            && let Some(at) = b.table.place(id, offset, kind)
-        {
-            return Some((b.scratch.clone(), at, SLOT, false));
+        if let Some(b) = &mut self.batch {
+            let (mode, since) = (batches(), b.since);
+            let written = || {
+                list.batch_written(arguments, len)
+                    || mode == 4 && args.in_place() && written_elsewhere(list, arguments, len)
+            };
+            if since.stale(mode, written) {
+                #[cfg(feature = "diagnostics")]
+                if matches!(mode, 3 | 4) {
+                    crate::copystat::add(crate::copystat::C::BatchArgsWritten, 1);
+                }
+                self.end_batch(match mode {
+                    4 if since.anywhere || since.untold => Ended::Untold,
+                    3 | 4 => Ended::Written,
+                    _ => Ended::Stored,
+                });
+            } else if let Some(at) = b.table.place(id, offset, kind) {
+                if batch::why() {
+                    batch::read_from_one();
+                }
+                return Some((b.scratch.clone(), at, SLOT, false));
+            }
         }
-        self.batch = None;
+        self.end_batch(Ended::Full);
         // What is held back runs before the new batch's pass.
         unsettle_indirect(list);
-        let wait = self.wait_needed(list);
+        let wait = self.clamp_wait_needed(list);
         let (mut table, scratch) = crate::indirect::open_batch(list, (id, &args.buffer), &argument_copies(args), wait)?;
         self.host_pipeline = 0;
         self.host_roots[1] = 0;
+        batch::opened(std::mem::take(&mut self.batch_ended));
         let at = table.place(id, offset, kind)?;
-        self.batch = Some(Batch { table, scratch: scratch.clone(), wrote: false, anywhere: false });
-        if batches() == 3 {
+        self.batch = Some(Batch { table, scratch: scratch.clone(), since: Default::default() });
+        // (Before the execution's own binding: what it writes is another
+        // execution's record.)
+        if batch_log() {
             list.batch_opened();
         }
         Some((scratch, at, SLOT, true))
@@ -7273,7 +7504,7 @@ impl State {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 // More than the record asked for: a window clamped ahead,
                 // whose unfilled slots must not spend the list's budget.
-                let wait = self.wait_needed(list);
+                let wait = self.clamp_wait_needed(list);
                 let bounded = if windowed && records > 1 {
                     crate::indirect::bound_ahead(list, (&args.buffer, offset), (kind, step, records), wait)
                 } else {
@@ -7424,7 +7655,7 @@ impl State {
                 });
                 self.bar.dispatch(access, true);
             }
-            self.buffers_written();
+            self.dispatched(p);
         } else {
             self.drew(Some(p));
         }
@@ -7456,6 +7687,21 @@ impl State {
         crate::copystat::stage("ei.after", &mut mark);
         true
     }
+}
+
+/// Whether shaders of `list` may have written any of `len` bytes from title
+/// `address` on since the last batched clamp through another address the
+/// title shows the same memory at (in place the card writes the memory
+/// itself, whatever its address).
+fn written_elsewhere(list: &HostList, address: u64, len: u64) -> bool {
+    const PAGE: u64 = 64 << 10;
+    let end = address.saturating_add(len);
+    crate::inplace::shown_elsewhere(address as usize, end as usize).into_iter().any(|(page, others)| {
+        let page = page as u64;
+        let from = address.max(page) - page;
+        let to = end.min(page + PAGE).saturating_sub(page);
+        others.into_iter().any(|other| list.batch_written(other as u64 + from, to.saturating_sub(from)))
+    })
 }
 
 /// Before something is recorded into `list` for an indirect execution (a
@@ -8024,6 +8270,12 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
                 }
             }
         }
+    } else if kind == ResourceType::Uav
+        && STORES.get()
+        && crate::descriptor::host::buffer_range(view).is_some_and(|(_, len)| len > 0)
+    {
+        // A buffer whose copy is not found here: nothing is declared for it.
+        UNTOLD.set(true);
     }
     #[cfg(feature = "diagnostics")]
     crate::copystat::stage("rd.buffer", &mut mark);
@@ -8466,7 +8718,25 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{SharedTables, staging_budget_per_frame};
+    use super::{SharedTables, asked_wait, staging_budget_per_frame};
+
+    /// What a clamp's narrow wait leaves for the title's own full wait
+    /// (`VICTORY_CLAMP_WAITS_NARROW`).
+    #[test]
+    fn a_narrow_wait_does_not_stand_for_a_full_one() {
+        // As it is without the switch: the title's wait is left out.
+        let mut quiet = false;
+        assert!(asked_wait(&mut quiet, true));
+        assert!(!asked_wait(&mut quiet, true));
+        // With it: kept, by as many clamps as there are in between.
+        let mut quiet = false;
+        assert!(asked_wait(&mut quiet, false));
+        assert!(asked_wait(&mut quiet, false));
+        assert!(asked_wait(&mut quiet, true), "the title's");
+        // Nothing written since that: neither has anything to wait for.
+        assert!(!asked_wait(&mut quiet, false));
+        assert!(!asked_wait(&mut quiet, true));
+    }
 
     #[test]
     fn shared_tables_go_back_with_the_last_list() {
