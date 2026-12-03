@@ -392,10 +392,24 @@ pub(super) fn forwarded(forwards: &[Forward], n: usize, i: usize) -> bool {
 /// # Safety
 /// An open list.
 unsafe fn wait_for_all(host: &Host, list: &HostList) {
+    // SAFETY: the caller's.
+    unsafe { wait_for_all_in(host, &list.list, list.list7()) }
+}
+
+/// [`wait_for_all`] in a list that is no host list ([`super::joints`]);
+/// `list7`: the same list, if it has that interface.
+///
+/// # Safety
+/// An open list.
+pub(super) unsafe fn wait_for_all_in(
+    host: &Host,
+    list: &ID3D12GraphicsCommandList,
+    list7: Option<&ID3D12GraphicsCommandList7>,
+) {
     let enhanced = enhanced_barriers(host);
     // SAFETY: the caller's.
     unsafe {
-        if enhanced && let Some(list7) = list.list7() {
+        if enhanced && let Some(list7) = list7 {
             let all = [D3D12_GLOBAL_BARRIER {
                 SyncBefore: D3D12_BARRIER_SYNC_ALL,
                 SyncAfter: D3D12_BARRIER_SYNC_ALL,
@@ -431,7 +445,7 @@ unsafe fn wait_for_all(host: &Host, list: &HostList) {
                 }),
             },
         };
-        crate::barstat::rb(&list.list, &[alias, uav]);
+        crate::barstat::rb(list, &[alias, uav]);
     }
 }
 
