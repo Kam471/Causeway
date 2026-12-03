@@ -365,6 +365,11 @@ preload's exit code (stopped early, done), the skip choice, the runs file's new 
 kept, and the watcher's end-of-run line. Not covered: the real game, the window changes and the
 fast-core preference (see above for those).
 
+`Play-Wide-Safe.cmd` (`play-wide.ps1 -Safe`) starts `safeictory.exe` next to the launcher with the switches of the last clean
+long drive (2026-12-03 16:34, 11 minutes: no freeze, no crash, 27.7 fps median, 2 to 18 frames over 100 ms a minute).
+`Play-Wide.cmd` adds `VICTORY_ASK_NEXT=1`, `VICTORY_SWEEP_BESIDE=1` and `VICTORY_PRESENT_COPY_SENT=1`: built, never run yet (the player
+asked for the newest without a test).
+
 ## Options
 
 | Option | What |

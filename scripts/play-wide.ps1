@@ -1,8 +1,9 @@
 # Play-Wide: the game at 5120x1440 (32:9) with DLSS Performance, the frame generation saved in F1 and the settings measured here
 # (docs/rig-launcher.md, the nights of 2026-12-02 and 12-03). The saved DLSS and frame generation settings and the
 # launcher's remembered victory.exe are put back when the game closes, so Play-MyRig.cmd stays the normal game. -FrameGen 0
-# turns frame generation off; -Extra adds switches and wins over the ones here. ASCII only.
-param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no')
+# turns frame generation off; -Extra adds switches and wins over the ones here. -Safe (Play-Wide-Safe.cmd) is the build
+# and the switches of the last clean long drive, without what is newer. ASCII only.
+param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no', [switch]$Safe)
 $g = Split-Path $PSScriptRoot -Parent; $h = "$env:LOCALAPPDATA\victory"; $utf8 = New-Object System.Text.UTF8Encoding($false)
 $set = "$h\victory-settings.txt"; $json = "$h\rig-launcher.json"
 if (Get-Process victory -ErrorAction SilentlyContinue) { 'The game is already running. Close it first.'; return }
@@ -24,8 +25,14 @@ try {
     # The streamed 3D data once on the card, only its changed parts sent, the pages the title keeps writing left open, and
     # the preludes recorded by the sending thread.
     $sets += ",VICTORY_ARENA_MIRROR=1,VICTORY_ARENA_MIRROR_MAX_MB=64,VICTORY_ARENA_MIRROR_MB=3584,VICTORY_ARENA_DUE_DIFF=1,VICTORY_ARENA_HOT=1,VICTORY_PRELUDES_SENT=1"
+    $exe = "$g\victory.exe"
+    if ($Safe) { $exe = "$g\safe\victory.exe" } else {
+        # Newest, not driven yet: the next group looked at beside the current one, the mirror's sweep and the present's copy
+        # off the submitting thread.
+        $sets += ",VICTORY_ASK_NEXT=1,VICTORY_SWEEP_BESIDE=1,VICTORY_PRESENT_COPY_SENT=1"
+    }
     [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory "$g\victory.exe" -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory $exe -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
 } finally {
     if ($dlssWas) { Set-Saved 'DLSS' $Dlss $dlssWas }
     if ($fgWas) { Set-Saved 'FRAMEGEN' "$FrameGen" $fgWas }
