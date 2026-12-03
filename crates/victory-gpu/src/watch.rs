@@ -1421,6 +1421,220 @@ fn ask_rest(ranges: &[(usize, usize)]) {
     j.ahead = ahead;
 }
 
+/// `VICTORY_ASK_NEXT=1` (off by default; with [`once`], without [`first`]):
+/// while a submission is in its later steps, a thread kept for it
+/// (`crate::host::scout`) asks about what the line's next one refreshes
+/// ([`ask_next`]). That one then asks only about what is left
+/// ([`ask_once_after`]).
+///
+/// What stays the same: the lists asked about ahead were submitted by the
+/// title before the asking, with nothing they wait for on the CPU left in
+/// front of them, so what they read of the title's was written before it.
+/// What we write into title memory afterwards (landings, copies among the
+/// steps) is told ([`touched`]), and asked about again. An answer is in the
+/// journal before anyone relies on it, as any thread's.
+pub(crate) fn next_on() -> bool {
+    crate::asked_for!("VICTORY_ASK_NEXT") && once() && !first()
+}
+
+/// Whether the next submission's ranges are being asked about ahead, or were
+/// ([`next_opens`] to [`next_closes`]): what we write then is kept.
+static NEXT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Page ranges we wrote since [`next_opens`]. `None`: nobody knows, or too
+/// many.
+static NEXT_TOUCHED: Mutex<Option<Vec<(usize, usize)>>> = Mutex::new(None);
+
+/// The most ranges [`NEXT_TOUCHED`] holds.
+const NEXT_TOUCHED_MOST: usize = 4096;
+
+/// We wrote title memory `[at, at + len)`; called once the bytes are in.
+pub(crate) fn touched(at: usize, len: usize) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if len == 0 || !next_on() {
+        return;
+    }
+    // The bytes before the look: where it finds nothing open, an asking
+    // opened later finds them written.
+    std::sync::atomic::fence(SeqCst);
+    if NEXT_OPEN.load(SeqCst) {
+        keep_touched(at, len);
+    }
+}
+
+/// `[at, at + len)` into [`NEXT_TOUCHED`].
+fn keep_touched(at: usize, len: usize) {
+    let (from, to) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
+    let mut touched = NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ranges) = touched.as_mut() else {
+        return;
+    };
+    if let Some(last) = ranges.last_mut()
+        && last.0 <= from
+        && from <= last.1
+    {
+        last.1 = last.1.max(to);
+        return;
+    }
+    if ranges.len() < NEXT_TOUCHED_MOST {
+        ranges.push((from, to));
+        return;
+    }
+    *touched = None;
+    NEXT_SPOILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Since the last frame-rate line: times [`NEXT_TOUCHED`] became `None`.
+static NEXT_SPOILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`NEXT_SPOILED`], taken.
+pub(crate) fn next_spoils() -> u64 {
+    NEXT_SPOILED.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Before [`ask_next`]: what we write from here on is kept.
+pub(crate) fn next_opens() {
+    use std::sync::atomic::Ordering::SeqCst;
+    *NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+    NEXT_OPEN.store(true, SeqCst);
+    std::sync::atomic::fence(SeqCst);
+}
+
+/// Nothing asked ahead is waiting for its submission.
+pub(crate) fn next_closes() {
+    NEXT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Title memory was, or will be, written where nobody tells: what was asked
+/// ahead stands for nothing.
+pub(crate) fn next_spoiled() {
+    if NEXT_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+        && NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner()).take().is_some()
+    {
+        NEXT_SPOILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Of `ranges`, the pages to ask the kernel about: not those in `asked`, nor
+/// what is known without it (as [`ask_once`]).
+fn next_pieces(ranges: &[(usize, usize)], asked: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    crate::heap_hooks::tell_watch();
+    let owned_ranges = owned_snapshot();
+    let mut pieces: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter(|r| r.0 < r.1 && !published_after_tell(r.0, r.1))
+        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
+        .filter(|&(first, last)| !owned_in(&owned_ranges, first, last) && !ahead_contains(asked, first, last))
+        .collect();
+    pieces.sort_unstable();
+    pieces.dedup();
+    pieces
+}
+
+/// What lies in one of `a` and in one of `b` (each in order, none touching
+/// another).
+fn both(a: &[(usize, usize)], b: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut i, mut k) = (0, 0);
+    while let (Some(x), Some(y)) = (a.get(i), b.get(k)) {
+        let (from, to) = (x.0.max(y.0), x.1.min(y.1));
+        if from < to {
+            out.push((from, to));
+        }
+        if x.1 <= y.1 {
+            i += 1;
+        } else {
+            k += 1;
+        }
+    }
+    out
+}
+
+/// Asks about `ranges` for the line's next submission ([`next_on`]; behind
+/// [`next_opens`]): the pages found written are in the journal, as after any
+/// thread's asking, and the asking that stands now stands on. The page ranges
+/// that were asked about, for [`ask_once_after`].
+pub(crate) fn ask_next(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let pieces = next_pieces(ranges, &[]);
+    if pieces.is_empty() {
+        return Vec::new();
+    }
+    let runs = ahead_runs(&pieces, AHEAD_GAP);
+    let _held = Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect()));
+    let (mut asked, mut written) = (Vec::new(), Vec::new());
+    for &(i, k, ..) in &runs {
+        ask_run_all(&pieces[i..k], &mut asked, &mut written);
+    }
+    note_hot(&written);
+    let mut j = journal_mut();
+    let now = next_asking();
+    // As in `owner_wrote`: what is copied from now on is copied after these
+    // writes, and need not be copied again.
+    if j.kept {
+        j.ahead_asked = now;
+    }
+    for (page, parts) in written {
+        j.note(page, parts, now);
+    }
+    merged(asked)
+}
+
+/// [`ask_once`] of `ranges` behind an [`ask_next`] that asked about `asked`:
+/// only what that does not hold is asked, and what of it we wrote since. The
+/// pages asked again; `None` if all was asked as [`ask_once`] does.
+pub(crate) fn ask_once_after(asked: &[(usize, usize)], ranges: &[(usize, usize)]) -> Option<usize> {
+    // (Taken: what is on the list below came while this asked.)
+    let touched = NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(std::mem::take);
+    let Some(touched) = touched.filter(|_| once() && !asked.is_empty()) else {
+        ask_once(ranges);
+        return None;
+    };
+    ask_once_end();
+    let again = both(&merged(touched), asked);
+    let mut pieces = next_pieces(ranges, asked);
+    pieces.extend_from_slice(&again);
+    pieces.sort_unstable();
+    pieces.dedup();
+    let runs = ahead_runs(&pieces, AHEAD_GAP);
+    let held = (!runs.is_empty())
+        .then(|| Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect())));
+    let (mut more, mut written) = (Vec::new(), Vec::new());
+    for &(i, k, ..) in &runs {
+        ask_run_all(&pieces[i..k], &mut more, &mut written);
+    }
+    note_hot(&written);
+    let more = merged(more);
+    // (What was asked ahead and is refused now is another memory.)
+    let whole = again.iter().all(|&(a, b)| ahead_contains(&more, a, b));
+    let ahead = merged(asked.iter().copied().chain(more).collect());
+    let mut j = journal_mut();
+    let now = next_asking();
+    j.ahead_asked = now;
+    for (page, parts) in written {
+        j.note(page, parts, now);
+    }
+    // What we wrote while this asked: no asking stood, so those writers told
+    // the journal nothing ([`wrote`]). The list's lock is held until this one
+    // stands: who is not on the list yet finds it standing.
+    let late = NEXT_TOUCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let told = late.as_ref().filter(|_| whole).map(|late| both(&merged(late.clone()), &ahead));
+    let Some(told) = told else {
+        drop(late);
+        drop(j);
+        drop(held);
+        ask_once(ranges);
+        return None;
+    };
+    for page in told.into_iter().flat_map(|(from, to)| from..to) {
+        j.note(page, WHOLE, now);
+    }
+    j.kept = !ahead.is_empty();
+    KEPT.store(j.kept, std::sync::atomic::Ordering::Release);
+    j.ahead = ahead;
+    drop(late);
+    Some(again.iter().map(|&(a, b)| b - a).sum())
+}
+
 /// The submission's one asking stands no longer: its refreshes are done,
 /// or title memory was written in a way the journal was not told.
 pub(crate) fn ask_once_end() {
@@ -8575,8 +8789,8 @@ mod many_askers_tests {
 #[cfg(test)]
 mod ask_holds {
     use super::{
-        Askings, PAGE, ask_ahead, ask_ahead_done, ask_once, ask_once_end, asked, is_kept, merged, one_view_test,
-        overlaps,
+        Askings, NEXT_TOUCHED, PAGE, ask_ahead, ask_ahead_done, ask_next, ask_once, ask_once_after, ask_once_end, asked, both,
+        is_kept, journal, keep_touched, merged, next_asking, one_view_test, overlaps, wrote,
     };
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::Duration;
@@ -8629,6 +8843,105 @@ mod ask_holds {
             VirtualFree(p as *mut _, 0, MEM_RELEASE);
             VirtualFree(q as *mut _, 0, MEM_RELEASE);
         }
+    }
+
+    /// What was asked ahead is asked again only where we wrote since, and
+    /// whole where nobody knows what we wrote.
+    #[test]
+    fn what_was_asked_ahead_is_asked_again_where_we_wrote() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+        let _one = one_view_test();
+        // SAFETY: a fresh write-watched allocation, freed at the end.
+        let p = unsafe {
+            VirtualAlloc(std::ptr::null(), 8 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        } as usize;
+        assert_ne!(p, 0);
+        let first = p / PAGE;
+        // SAFETY: a committed page of ours.
+        let write = |page: usize| unsafe { ((p + page * PAGE) as *mut u8).write_volatile(1) };
+        let noted = |page: usize| journal().written.contains_key(&(first + page));
+        let range = [(p, p + 8 * PAGE)];
+        write(1);
+        let ahead = ask_next(&range);
+        assert_eq!(ahead, [(first, first + 8)]);
+        assert!(noted(1), "the asking ahead did not note the page written");
+        write(2);
+        write(5);
+        *NEXT_TOUCHED.lock().unwrap() = Some(vec![(first + 2, first + 3)]);
+        assert_eq!(ask_once_after(&ahead, &range), Some(1));
+        assert!(noted(2), "a page we wrote was not asked about again");
+        assert!(!noted(5), "a page nobody told of was asked about again");
+        *NEXT_TOUCHED.lock().unwrap() = None;
+        assert_eq!(ask_once_after(&ahead, &range), None);
+        assert!(noted(5), "all of it was not asked about anew");
+        ask_once_end();
+        // SAFETY: our allocation.
+        unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// What another thread of ours writes around the second asking is in the
+    /// journal behind it, whenever it comes: told to the list in time, or to
+    /// the asking that stands.
+    #[test]
+    fn what_is_written_around_the_second_asking_is_told() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+        let _one = one_view_test();
+        // SAFETY: a fresh write-watched allocation, freed at the end.
+        let p = unsafe {
+            VirtualAlloc(std::ptr::null(), 8 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        } as usize;
+        assert_ne!(p, 0);
+        let range = [(p, p + 8 * PAGE)];
+        for round in 0..200usize {
+            *NEXT_TOUCHED.lock().unwrap() = Some(Vec::new());
+            let ahead = ask_next(&range);
+            let before = next_asking();
+            let at = p + round % 8 * PAGE;
+            let begin = std::sync::Barrier::new(2);
+            let told = std::thread::scope(|s| {
+                s.spawn(|| {
+                    begin.wait();
+                    (0..round % 50 * 20).for_each(|_| std::hint::spin_loop());
+                    // SAFETY: a committed page of ours.
+                    unsafe { (at as *mut u8).write_volatile(round as u8) };
+                    // (As a writer does with the switch on.)
+                    keep_touched(at, 1);
+                    wrote(at, 1);
+                });
+                begin.wait();
+                ask_once_after(&ahead, &range).is_some()
+            });
+            assert!(told);
+            let noted = journal().written.get(&(at / PAGE)).copied().unwrap_or(0);
+            // (Another test may have ended the asking.)
+            if asked(p, p + 8 * PAGE).is_some() {
+                assert!(noted > before, "a write around the second asking was lost (round {round})");
+            }
+            ask_once_end();
+        }
+        *NEXT_TOUCHED.lock().unwrap() = None;
+        // SAFETY: our allocation.
+        unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn what_two_rows_of_ranges_share() {
+        assert!(both(&[], &[(1, 4)]).is_empty());
+        assert!(both(&[(1, 4)], &[(4, 6)]).is_empty());
+        assert_eq!(both(&[(0, 3), (5, 9), (20, 30)], &[(2, 6), (8, 21), (29, 40)]), [
+            (2, 3),
+            (5, 6),
+            (8, 9),
+            (20, 21),
+            (29, 30)
+        ]);
+        assert_eq!(both(&[(0, 100)], &[(3, 5), (7, 9)]), [(3, 5), (7, 9)]);
     }
 
     #[test]
