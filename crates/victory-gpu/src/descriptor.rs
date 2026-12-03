@@ -2534,6 +2534,16 @@ fn with_view_at<R>(i: u32, generation: u32, read: impl FnOnce(&View) -> R) -> Op
     }
 }
 
+/// What `read` gets from resource `r`, if the table still lists views of it.
+/// For a view copied out of the table, whose resource the title may be
+/// letting go of now: its [`forget`] takes the table alone before its memory
+/// goes, so while the table is held here and lists it, it can be read.
+#[cfg(windows)]
+fn with_viewed<R>(r: usize, read: impl FnOnce(This) -> R) -> Option<R> {
+    let views = views_read();
+    views.by_resource.contains_key(&r).then(|| read(r as This))
+}
+
 /// The words of the record at `handle`, if they are a view's.
 pub(crate) fn record_at(handle: u64) -> Option<[u32; 3]> {
     if handle == 0 {

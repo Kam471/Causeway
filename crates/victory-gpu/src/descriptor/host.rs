@@ -527,6 +527,102 @@ pub(crate) fn neutral_all_kinds() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_NEUTRAL_ALL_KINDS").is_none_or(|v| v != "0"))
 }
 
+/// Whether a view in a whole-number format ([`whole_numbers`]) gets a null
+/// view, which reads zeros, and not the gray stand-in, while its texture is
+/// not there (`VICTORY_NEUTRAL_INT_ZERO=1`; off: the gray one, as before).
+/// The gray texel reaches a program as the float 0.502, whose bits are
+/// 0x3F008081: where the program takes the texel for packed counts or
+/// indices, that is 16128 in the upper half. Of a table of light words the
+/// upper half is the last word to look at (at most 11), so a loop over it
+/// would run until the translator's cap (4096 turns) stops it. Zero is an
+/// entry with no more than one word there.
+fn neutral_int_zero() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NEUTRAL_INT_ZERO").is_some_and(|v| v == "1"))
+}
+
+/// Whether a texel of a view in the title's `format` holds whole numbers: the
+/// integer formats, and the stencil plane's (22, 47, and the console's 120,
+/// which the host has as 47).
+fn whole_numbers(format: u32) -> bool {
+    let format = crate::resource::pc_format(format);
+    crate::pipeline::host::integer_format(DXGI_FORMAT(format as i32)) || matches!(format, 22 | 47)
+}
+
+/// The format a texture's shader view reads in: the view's own, or, if it
+/// names none (0), its texture's, asked only then.
+fn read_format(view: u32, texture: impl FnOnce() -> u32) -> u32 {
+    if view == 0 { texture() } else { view }
+}
+
+/// What is shown in the place of a texture read in `format`: zeros (`true`)
+/// or the gray stand-in. `zero`: [`neutral_int_zero`].
+fn stands_in_as_zero(format: u32, zero: bool) -> bool {
+    zero && whole_numbers(format)
+}
+
+/// Since the start, by kind as [`NEUTRAL_KINDS`]: slots of views in
+/// whole-number formats that asked [`neutral_for`] for a stand-in, whichever
+/// they got ([`neutral_int_zero`]).
+pub(crate) static NEUTRAL_INTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// What was said already, up to [`Said::MOST`] things.
+struct Said {
+    full: std::sync::atomic::AtomicBool,
+    things: Mutex<std::collections::BTreeSet<[u32; 5]>>,
+}
+
+impl Said {
+    const MOST: usize = 24;
+
+    const fn new() -> Said {
+        Said {
+            full: std::sync::atomic::AtomicBool::new(false),
+            things: Mutex::new(std::collections::BTreeSet::new()),
+        }
+    }
+
+    /// Whether nothing more is to be said (without the lock).
+    fn full(&self) -> bool {
+        self.full.load(Ordering::Relaxed)
+    }
+
+    /// Whether `thing` is to be said: new, and there is room. Noted then.
+    fn first(&self, thing: [u32; 5]) -> bool {
+        let mut things = self.things.lock().unwrap_or_else(|e| e.into_inner());
+        let first = things.len() < Said::MOST && things.insert(thing);
+        self.full.store(things.len() >= Said::MOST, Ordering::Relaxed);
+        first
+    }
+}
+
+/// Counts a slot of a whole-number view that gets a stand-in, and says the
+/// first 24 sorts of them (format, dimension, size) of each kind once each:
+/// which of the title's tables are shown so. Each kind has its own 24: the
+/// many sizes of 2D views do not keep a 3D one from being named. `size` is
+/// asked only while there is room (zeros: not known).
+fn note_whole_numbers(kind: Neutral, format: u32, dimension: u32, size: impl FnOnce() -> [u32; 3]) {
+    static SAID: [Said; 4] = [const { Said::new() }; 4];
+    NEUTRAL_INTS[kind as usize].fetch_add(1, Ordering::Relaxed);
+    let said = &SAID[kind as usize];
+    if said.full() {
+        return;
+    }
+    let size = size();
+    if said.first([format, dimension, size[0], size[1], size[2]]) {
+        tracing::info!(
+            ?kind,
+            format,
+            dimension,
+            width = size[0],
+            height = size[1],
+            depth_or_layers = size[2],
+            zero = neutral_int_zero(),
+            "textures: a whole-number view gets a stand-in (VICTORY_NEUTRAL_INT_ZERO=1: zeros, else gray)"
+        );
+    }
+}
+
 /// The gray (0x80 in every channel) stand-in texture of `kind`, made once.
 fn neutral_of(kind: Neutral) -> Option<&'static ID3D12Resource> {
     static TEXTURES: [std::sync::OnceLock<Option<ID3D12Resource>>; 4] = [const { std::sync::OnceLock::new() }; 4];
@@ -618,7 +714,8 @@ fn make_neutral(kind: Neutral) -> Option<ID3D12Resource> {
 /// Makes the descriptor of a neutral stand-in ([`neutral_of`]) for a slot
 /// of `view` at `at`, if the view is a 2D texture's or an array's (with
 /// [`neutral_all_kinds`] also a 1D, 3D or cube texture's, of a stand-in of
-/// that kind); else a null one of its kind.
+/// that kind); else a null one of its kind. With [`neutral_int_zero`] a null
+/// one for a view in a whole-number format too.
 fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
     const TEXTURE1D: u32 = 2;
     const TEXTURE1D_ARRAY: u32 = 3;
@@ -700,6 +797,33 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
             return None;
         }
     };
+    // The texture's format and size. (Of a placed one the words of its
+    // description: width in two, height, depth and levels, format are words
+    // 4 to 8. An object is read only while the view table lists it: `view`
+    // is a copy of an entry, and the title may be letting go of it now.)
+    let own = || match view {
+        View::Placed(_, resource, _) => (resource[8], [resource[4], resource[6], resource[7] & 0xFFFF]),
+        View::Shader(r, _) => super::with_viewed(*r, crate::resource::texture_shape).flatten().unwrap_or_default(),
+        _ => Default::default(),
+    };
+    let named = match view {
+        View::Placed(_, _, desc) => desc[0],
+        View::Shader(_, Some(desc)) => desc[0],
+        _ => 0,
+    };
+    let format = read_format(named, || own().0);
+    if whole_numbers(format) {
+        note_whole_numbers(kind, format, dimension, || own().1);
+    }
+    if stands_in_as_zero(format, neutral_int_zero()) {
+        match view {
+            // (A texture's, as its dimension says: `null_for` would read the
+            // object to find that out.)
+            View::Shader(_, Some(desc)) => null_like(desc, at),
+            _ => null_for(view, at),
+        }
+        return None;
+    }
     let (Some(texture), Some(host)) = (neutral_of(kind), host()) else {
         null_for(view, at);
         return None;
@@ -8587,6 +8711,61 @@ mod tests {
         // SAFETY: the member its dimension says.
         let t = unsafe { array.Anonymous.Texture2DArray };
         assert_eq!((t.MostDetailedMip, t.MipLevels), (0, 4));
+    }
+
+    /// The gray stand-in's texel is a large whole number (16128 in its upper
+    /// half), so a view of whole numbers gets zeros with the switch; views of
+    /// fractions keep the gray one, and without the switch all do.
+    #[test]
+    fn whole_number_views_stand_in_as_zero() {
+        // What a program that reads the texel's bits gets from the gray.
+        let gray = (f32::from(0x80u8) / 255.0).to_bits();
+        assert_eq!(gray >> 16, 16128);
+        // R32_UINT, R16_UINT, R8_UINT, R32G32_UINT, R32_SINT, R10G10B10A2_UINT,
+        // and the stencil planes (120: of the console's 16-bit depth).
+        for format in [42, 57, 62, 17, 43, 25, 22, 47, 120] {
+            assert!(stands_in_as_zero(format, true), "format {format}");
+            assert!(!stands_in_as_zero(format, false), "format {format}");
+        }
+        // R8G8B8A8_UNORM, its sRGB, BC7, R16_FLOAT, R32_FLOAT, R9G9B9E5, none,
+        // and the console's 16-bit depth (itself, and its depth plane).
+        for format in [28, 29, 98, 54, 41, 67, 0, 118, 119] {
+            assert!(!stands_in_as_zero(format, true), "format {format}");
+        }
+        // A view without a format reads in its texture's, asked only then.
+        assert_eq!(read_format(0, || 42), 42);
+        assert_eq!(read_format(41, || panic!("the texture is not asked")), 41);
+    }
+
+    /// Each kind of whole-number view has its own places in the log: as many
+    /// 2D sizes as there is room for leave a 3D one to be named.
+    #[test]
+    fn whole_number_views_are_said_once_each_and_by_kind() {
+        let said = [const { Said::new() }; 2];
+        for width in 0..100 {
+            let flat = [42, 4, width, 1, 1];
+            assert_eq!(said[0].first(flat), (width as usize) < Said::MOST, "width {width}");
+            assert!(!said[0].first(flat), "said once");
+        }
+        assert!(said[0].full() && !said[1].full());
+        assert!(said[1].first([42, 8, 40, 23, 13]));
+        assert!(!said[1].first([42, 8, 40, 23, 13]));
+        assert!(!said[1].full());
+    }
+
+    /// An object is read while the table lists a view of it, and not before
+    /// or once the title has let go of it ([`crate::descriptor::forget`]).
+    #[test]
+    fn an_object_is_read_only_while_views_of_it_are_listed() {
+        use crate::descriptor::{forget, with_viewed, words_for};
+        let unread = |r: usize| with_viewed(r, |_| -> usize { panic!("read") }).is_none();
+        // (An address no other test names; nothing here reads it.)
+        let r = 0x5a5a_7e57_0010usize;
+        assert!(unread(0) && unread(r), "no view yet");
+        words_for(View::Shader(r, Some([42, 8, 5768, 0, 0, 1, 0, 0, 0, 0])));
+        assert_eq!(with_viewed(r, |this| this as usize), Some(r));
+        forget(r);
+        assert!(unread(r), "the title let go of it");
     }
 
     /// 2D textures and arrays have a neutral stand-in (1D, 3D and cubes too
