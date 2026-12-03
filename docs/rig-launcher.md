@@ -310,6 +310,9 @@ Long runs of `Play-Wide` as it is now (frame generation 2x, walked about by itse
   not come back. Two runs (108 minutes) without a hang with it left out, one hang at 27 minutes with it in.
 - Frame generation 3x and 4x, one minute each: 24.7 rendered, 78 shown (12,800 draws); 22.9 rendered, 92 shown (10,700 draws);
   2x the same hour: 29.0 and 60 (7,900 draws).
+  Correction, 2026-12-03 08:00: that run's walk stayed in one small area. A fourth run (13 min measured, ended early, no
+  hang) walked through new places: 27.9 fps median, slowest 5 % 21.8, 8.8 frames over 100 ms a minute. The slow seconds go
+  with texture refreshes, not with pipelines. Over the four runs, frames over 100 ms a minute: 4.8, 3.6, 0.6, 8.8.
 
 Upstream main up to a1bc0cc4 is merged, without 004eef61's change (settings under another file name: what is saved here would
 no longer be read). Tried without gain and not kept: the copies of a refresh longest first, batches of clamps in buffers of their
