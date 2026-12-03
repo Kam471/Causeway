@@ -1608,9 +1608,23 @@ pub(crate) fn removal_context() -> String {
 /// whoever finds the host device removed. Always: a crash path.
 pub(crate) fn log_removal_context() {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SAID.swap(true, Ordering::Relaxed) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SAID.swap(true, Ordering::AcqRel) {
+        // Another thread found the device gone first and is writing this.
+        // Waiting for it (a while at most, in case it waits for a lock held
+        // here): returning at once let this thread's failure end the process
+        // before the report was in the log (5 of 13 losses on an RTX 3090).
+        let since = std::time::Instant::now();
+        while !DONE.load(Ordering::Acquire) && since.elapsed() < std::time::Duration::from_secs(3) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         return;
     }
+    say_removal_context();
+    DONE.store(true, Ordering::Release);
+}
+
+fn say_removal_context() {
     tracing::error!("when the host device went: {}", removal_context());
     let Some(host) = host() else { return };
     // SAFETY: plain queries of a removed device.
