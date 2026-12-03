@@ -60,9 +60,41 @@ const TRIES: usize = 8;
 
 /// Whether reservations in a window are placed by our own walk of it
 /// (`VICTORY_XMEM_OWN_SEARCH=0`: the system's search, as before).
+///
+/// Off by default under Wine (`VICTORY_XMEM_OWN_SEARCH=1`: on there too).
+/// The kernel search this avoids (#6, `nt!RtlFindClearBitsEx` holding the
+/// address-space lock) is Windows' own, and under Wine the walk fails: the
+/// title's 3.9 GB placeholder (`kind=0x42000`) was refused at every start
+/// with 79 GB free in the window, and the title stopped two seconds later
+/// (Proton Experimental 11, NVIDIA 620.73.04; bisected to #25: `a4f4ee31`
+/// starts, `8de89234` does not). Wine's view of what is free misses what
+/// Linux libraries map behind its back, so an address the walk finds can be
+/// taken; the system's search, as before #25, places it.
+///
+/// Read once, first from `main`'s early reservations
+/// (`reserve_upload_space`, `reserve_title_spare`), before `play` applies
+/// `--set` and the settings file: only the process's own environment
+/// reaches it.
 pub fn own_search() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| !std::env::var_os("VICTORY_XMEM_OWN_SEARCH").is_some_and(|v| v == "0"))
+    *ON.get_or_init(|| {
+        let asked = std::env::var("VICTORY_XMEM_OWN_SEARCH").ok();
+        match asked.as_deref() {
+            Some("0") => false,
+            Some("1") => true,
+            _ => !on_wine(),
+        }
+    })
+}
+
+/// Whether we run under Wine (its ntdll exports `wine_get_version`).
+fn on_wine() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    // SAFETY: plain lookups in ntdll, always loaded.
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+    }
 }
 
 /// The first address from `from` at which `size` bytes, `align`ed (64 KiB at

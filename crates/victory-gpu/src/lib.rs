@@ -17,6 +17,8 @@
 
 #[cfg(windows)]
 mod ahead;
+// Thread-locals of the recording threads' hot paths (GNU target: Win32 TLS).
+mod hot_local;
 #[cfg(windows)]
 mod alias_rt;
 #[cfg(windows)]

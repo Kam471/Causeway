@@ -41,6 +41,10 @@ fn main() {
             std::fs::write(&def, "EXPORTS\nD3D12SDKVersion DATA\nD3D12SDKPath DATA\n")
                 .expect("the .def is written into OUT_DIR");
             println!("cargo:rustc-link-arg-bins={}", def.display());
+            // GNU ld's `/HIGHENTROPYVA:NO`: without it the card's memory was
+            // mapped above 2^40 and card pools were refused, with their
+            // message box (x86_64-pc-windows-gnu, RTX 3080, 2026-12-02).
+            println!("cargo:rustc-link-arg-bins=-Wl,--disable-high-entropy-va");
         }
     }
 }

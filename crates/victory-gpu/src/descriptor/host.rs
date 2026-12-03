@@ -3293,7 +3293,7 @@ fn dynamic_chunk() -> u32 {
 /// This thread's run ([`CHUNKS`] of them; threads past that share).
 fn chunk_index() -> usize {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    thread_local!(static INDEX: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % CHUNKS);
+    crate::hot_local::hot_local!(static INDEX: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % CHUNKS);
     INDEX.with(|i| *i)
 }
 
@@ -12040,7 +12040,7 @@ impl ListViews {
     }
 }
 
-thread_local! {
+crate::hot_local::hot_local! {
     static LIST_VIEWS: std::cell::RefCell<Option<ListViews>> = const { std::cell::RefCell::new(None) };
     /// The CPU addresses of this thread's [`ListViews`] slots ([`beside`]),
     /// kept apart so they can be asked while `LIST_VIEWS` is borrowed.

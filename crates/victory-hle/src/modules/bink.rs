@@ -4,7 +4,14 @@
 //! frame of it is decoded, so the title's own end-of-movie check ends it at
 //! once. Off unless asked for: `1` skips the movies that do not loop (logos,
 //! intros), `all` those that loop too (menu backgrounds, which then stay
-//! dark).
+//! dark), and `intro` the ones `1` skips that open before the title first
+//! draws its world ([`victory_gpu::world_since`]: a frame of 500 draws or
+//! more), so the start's movies go and a movie shown in the game plays.
+//! `1` froze this title (2026-11-30, RTX 4060 Ti, Ryzen 9 5900X): a movie of
+//! the game (1080x1080, 82 frames) a minute into play was skipped, the title
+//! then called the player about 15 million times a second waiting for it,
+//! and frames stopped 15 s later. With `intro` the start's movie (3840x2160,
+//! 450 frames) is skipped and that one is not.
 //!
 //! Only the exports a player loop calls on an open movie are wrapped; they
 //! all take the movie first and at most three integer or pointer arguments,
@@ -50,6 +57,8 @@ enum Mode {
     /// Movies that play once.
     NotLooping,
     All,
+    /// Movies that play once, opened before the world is drawn.
+    Intro,
 }
 
 fn parse_mode(value: Option<&OsStr>) -> Mode {
@@ -60,10 +69,11 @@ fn parse_mode(value: Option<&OsStr>) -> Mode {
         "" | "0" => Mode::Off,
         "1" => Mode::NotLooping,
         v if v.eq_ignore_ascii_case("all") => Mode::All,
+        v if v.eq_ignore_ascii_case("intro") => Mode::Intro,
         v => {
             tracing::warn!(
                 value = v,
-                "VICTORY_SKIP_BINK: expected 1 or all; not skipping"
+                "VICTORY_SKIP_BINK: expected 1, intro or all; not skipping"
             );
             Mode::Off
         }
@@ -283,6 +293,17 @@ fn plausible(m: &Movie) -> bool {
         && m.frame_rate_div > 0
 }
 
+/// Whether a movie first seen now is skipped, by the [`Mode`] (as a `u8`),
+/// its looping flag, and whether the title has drawn its world yet.
+fn decide(mode: u8, looping: bool, world: bool) -> bool {
+    match mode {
+        m if m == Mode::NotLooping as u8 => !looping,
+        m if m == Mode::All as u8 => true,
+        m if m == Mode::Intro as u8 => !looping && !world,
+        _ => false,
+    }
+}
+
 /// Whether `movie` is skipped, deciding it the first time; a skipped movie
 /// is (kept) on its last frame, and paused when first skipped (its sound
 /// comes from the DLL's own thread, which frame skipping does not stop).
@@ -313,7 +334,7 @@ fn skipped(movie: *mut Movie) -> bool {
                 );
                 return false;
             }
-            let skip = mode != Mode::Off as u8 && (!looping || mode == Mode::All as u8);
+            let skip = decide(mode, looping, victory_gpu::world_since().is_some());
             tracing::info!(width = m.width, height = m.height, frames = m.frames, looping, skip, "Bink movie");
             first = skip;
             skip
@@ -482,7 +503,23 @@ mod tests {
         assert_eq!(mode("1"), Mode::NotLooping);
         assert_eq!(mode("all"), Mode::All);
         assert_eq!(mode(" ALL "), Mode::All);
+        assert_eq!(mode("intro"), Mode::Intro);
+        assert_eq!(mode(" Intro "), Mode::Intro);
         assert_eq!(mode("yes"), Mode::Off);
+    }
+
+    #[test]
+    fn intro_skips_only_what_plays_once_before_the_world() {
+        let intro = Mode::Intro as u8;
+        assert!(decide(intro, false, false));
+        assert!(!decide(intro, false, true));
+        assert!(!decide(intro, true, false));
+        assert!(!decide(intro, true, true));
+        // The other modes do not look at the world.
+        assert!(decide(Mode::NotLooping as u8, false, true));
+        assert!(!decide(Mode::NotLooping as u8, true, false));
+        assert!(decide(Mode::All as u8, true, true));
+        assert!(!decide(Mode::Off as u8, false, false));
     }
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);

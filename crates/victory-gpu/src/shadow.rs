@@ -9086,7 +9086,7 @@ const FOUND_MOST: usize = 1024;
 /// answer.
 type Found = (u64, u64, u64, std::sync::Weak<Shadow>);
 
-thread_local! {
+crate::hot_local::hot_local! {
     /// The last answers of [`lookup`] out of [`BUFFERS`], by a hash of the
     /// ask: the same buffers are asked about draw after draw, from five
     /// threads, each time through the map's lock and a dozen of its nodes

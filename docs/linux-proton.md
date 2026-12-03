@@ -30,6 +30,50 @@ Microsoft's licence terms.
 The program is then at
 `target/x86_64-pc-windows-msvc/release/victory.exe`.
 
+### Not the GNU target (`x86_64-pc-windows-gnu`)
+
+A build for `x86_64-pc-windows-gnu` (MinGW) runs, but each of Rust's
+thread-locals costs more there:
+- **On MSVC**, a thread-local is one load from the thread's own block.
+- **On GNU**, each access first goes through
+  `std::sys::thread_local::guard::windows::enable()`. That is a locked increment
+  and decrement of one global counter, with a full fence between them, and every
+  thread shares that cache line.
+
+The layer's eight recording threads (`victory-list`) read thread-locals for
+every draw.
+
+A player profiled a GNU build: an RTX 3080, an i7-13700K, Arch Linux with
+GE-Proton, the Series S profile at a render scale of 0.5, on SandBar 0.3.0 with
+other changes of theirs. Their report, not measured here:
+
+| | GNU build | GNU build, hot thread-locals in Win32 TLS |
+|---|---|---|
+| Recording threads' work per frame (`VICTORY_THIN`, 8 threads) | 665-729 ms | 199-216 ms |
+| Their samples in `guard::windows::enable()` | 70% | 2% |
+| Card busy | 41-46% | 94-98% |
+| fps (dorm, open world) | 10-12 | 24-25 |
+
+Their fps gain also includes other changes of theirs. The recording threads'
+time is the part that the thread-locals explain.
+
+**An MSVC build has none of this cost**, so build with `cargo xwin` as above.
+The releases are MSVC builds, and running a release's `victory.exe` under
+Proton is the same.
+
+For a GNU build anyway, the hottest thread-locals use `hot_local!`
+(`crates/victory-gpu/src/hot_local.rs`): Win32 TLS (`TlsAlloc`/`TlsGetValue`)
+on that target, and plain `thread_local!` on every other target. These are the
+ones the profile named that exist here:
+- the depth and table state of a draw (`draw.rs`);
+- the buffer lookup cache (`shadow.rs`);
+- the list's own views and the descriptor chunk index (`descriptor/host.rs`);
+- the texture-pass flag (`descriptor.rs`);
+- the staging flag (`residency.rs`);
+- the list wait (`list.rs`).
+
+The rest of the layer's thread-locals still pay the GNU cost.
+
 ## Running
 
 Use your own dump. Change the three paths to yours:
@@ -62,6 +106,21 @@ events. It reads procfs and cgroup v2 independently of Wine and GPU tools.
 Missing controller values have an empty field and a reason in `errors`. A
 directory descriptor pins the original service instance through removal. UTC
 and monotonic timestamps support comparison with the journal on the same boot.
+
+## Reservations in the title's window under Wine
+
+Since #25 the title's reservations in its window are placed by our own walk
+of it and refused when the system refuses the address the walk found. Under
+Wine that refused the title's 3.9 GB placeholder (`kind=0x42000`) at every
+start, with 79 GB free in the window, and the title stopped two seconds later
+(Proton Experimental 11, NVIDIA 620.73.04, RTX 2000 Ada Laptop; bisected:
+`a4f4ee31` starts, `8de89234` does not). Wine's idea of what is free misses
+what Linux libraries map behind its back. So under Wine the walk is off by
+default and the system's search places them, as before #25.
+`VICTORY_XMEM_OWN_SEARCH=1` turns it on there, `=0` off everywhere.
+
+The switch is read by `main`'s first reservations, before `play` applies
+`--set` and the settings file, so only the process's environment reaches it.
 
 ## Shader compiler crash with proton-cachyos
 

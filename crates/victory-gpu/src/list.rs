@@ -1144,7 +1144,7 @@ fn wait_share() -> bool {
     *ON.get_or_init(|| std::env::var("VICTORY_WAIT_SHARE").as_deref() == Ok("1"))
 }
 
-thread_local! {
+crate::hot_local::hot_local! {
     /// While a written-down list is made ([`thin`]) with `wait_share`: the
     /// host list whose last recorded call was a full wait, 0 if the last
     /// was other work. `None` otherwise.

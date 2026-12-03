@@ -15,7 +15,7 @@ pub(crate) mod host;
 #[cfg(any(windows, test))]
 mod slots;
 
-thread_local! {
+crate::hot_local::hot_local! {
     /// Set while this thread runs the pass over textures picked by index
     /// (`crate::draw::State::heap_textures`): its waits for the locks below
     /// are counted apart from other threads' ([`LOCK_WAITS`]).
