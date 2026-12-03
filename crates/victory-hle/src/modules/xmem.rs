@@ -407,10 +407,14 @@ fn virtual_alloc_traced(
         victory_gpu::cardpool::let_go_of_the_room_before();
         let before = lead == 0 || XMemVirtualAlloc(at as *mut c_void, lead as usize, kind, flags, protect) as u64 == at;
         let back_at = at + lead + front;
-        // (Nothing behind when the card part runs to the end.)
+        // (Nothing behind when the card part runs to the end. The room behind
+        // held, if it was, let go just before.)
         let behind = before
             && (size == (lead + front) as usize
-                || XMemVirtualAlloc(back_at as *mut c_void, size - (lead + front) as usize, kind, flags, protect) as u64 == back_at);
+                || {
+                    victory_gpu::cardpool::let_go_of_the_room_behind();
+                    XMemVirtualAlloc(back_at as *mut c_void, size - (lead + front) as usize, kind, flags, protect) as u64 == back_at
+                });
         if behind {
             victory_gpu::cardpool::behind_reserved();
             return at as *mut c_void;
