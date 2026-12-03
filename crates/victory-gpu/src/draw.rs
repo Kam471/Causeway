@@ -55,6 +55,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::core::Interface;
 
 use crate::host::HostList;
+use crate::host::second_queue::Drawing;
 use crate::object::This;
 use crate::pipeline::host::{HostPipeline, RootViewBinding};
 
@@ -1823,6 +1824,9 @@ struct BoundTargets {
 
 impl BoundTargets {
     fn restore(&self, list: &HostList, host: &crate::host::Host) {
+        if list.left_out(Drawing::State) {
+            return;
+        }
         let handles = self.colour.iter().map(|(texture, desc)| {
             if let Some(texture) = texture {
                 list.keep(texture);
@@ -2278,6 +2282,9 @@ impl State {
             }
             t => t,
         };
+        if list.left_out(Drawing::State) {
+            return;
+        }
         // SAFETY: an open list.
         unsafe {
             list.list
@@ -2973,6 +2980,9 @@ impl State {
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        if !compute && list.left_out(Drawing::Draw) {
+            return false;
+        }
         #[cfg(feature = "diagnostics")]
         let _face = crate::facewatch::binding(p);
         #[cfg(feature = "diagnostics")]
@@ -5313,6 +5323,7 @@ impl State {
             && ![x, y, z].contains(&0)
             && self.ambient(list, p, role)
         {
+            list.stands_alone();
             self.host_pipeline = 0;
             self.host_roots[1] = 0;
         }
@@ -8338,21 +8349,33 @@ fn clamp_scissor(rect: RECT, bounds: Option<(i32, i32)>) -> RECT {
 
 /// Fixed-function state, straight onto the host list.
 pub(crate) fn viewports(list: &HostList, viewports: &[D3D12_VIEWPORT]) {
+    if list.left_out(Drawing::State) {
+        return;
+    }
     // SAFETY: an open list.
     unsafe { list.list.RSSetViewports(viewports) };
 }
 
 pub(crate) fn scissors(list: &HostList, rects: &[RECT]) {
+    if list.left_out(Drawing::State) {
+        return;
+    }
     // SAFETY: an open list.
     unsafe { list.list.RSSetScissorRects(rects) };
 }
 
 pub(crate) fn blend_factor(list: &HostList, factor: Option<&[f32; 4]>) {
+    if list.left_out(Drawing::State) {
+        return;
+    }
     // SAFETY: an open list.
     unsafe { list.list.OMSetBlendFactor(factor) };
 }
 
 pub(crate) fn stencil_ref(list: &HostList, reference: u32) {
+    if list.left_out(Drawing::State) {
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     crate::capture::op(std::ptr::from_ref(list) as usize, || format!("STENCIL REF {reference:#x}"));
     // SAFETY: an open list.
@@ -8360,6 +8383,9 @@ pub(crate) fn stencil_ref(list: &HostList, reference: u32) {
 }
 
 pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
+    if list.left_out(Drawing::State) {
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     crate::capture::op(std::ptr::from_ref(list) as usize, || {
         format!("DEPTH BOUNDS {min}..{max}")
