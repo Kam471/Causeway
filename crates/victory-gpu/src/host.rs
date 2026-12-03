@@ -2513,6 +2513,8 @@ pub(crate) struct HostList {
     /// depends on ([`HostList::changed_something`]); no two lists have the
     /// same.
     epoch: std::sync::atomic::AtomicU64,
+    /// This recording's number ([`HostList::begun`]).
+    begun: std::sync::atomic::AtomicU64,
     /// The title calls that may record into the list ([`HostList::title_call`]).
     title_calls: std::sync::atomic::AtomicU64,
     /// The run of indirect executions the list's last one belongs to
@@ -8684,6 +8686,7 @@ impl Host {
                 batch_args: Mutex::default(),
                 coming: Mutex::default(),
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+                begun: std::sync::atomic::AtomicU64::new(next_epoch()),
                 title_calls: std::sync::atomic::AtomicU64::new(0),
                 indirect_run: Mutex::default(),
                 holding: std::sync::atomic::AtomicBool::new(false),
@@ -12484,6 +12487,7 @@ impl HostList {
         // Before the epoch moves on below.
         let left_open = self.still_left_open();
         self.changed_something();
+        self.begun.store(next_epoch(), Ordering::Relaxed);
         self.holding.store(false, Ordering::Relaxed);
         self.has_placed.store(false, Ordering::Relaxed);
         self.mesh_bound.store(false, Ordering::Relaxed);
@@ -12600,6 +12604,14 @@ impl HostList {
     /// See [`HostList::changed_something`].
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// This recording's number: another one after each [`HostList::reset`],
+    /// and no two lists have the same, nor is it any list's epoch. What was
+    /// set on the list since it began is set still
+    /// ([`crate::rootcache`]); the epoch moves within a recording too.
+    pub(crate) fn begun(&self) -> u64 {
+        self.begun.load(Ordering::Relaxed)
     }
 
     /// A title call that may record into the list (all but indirect
@@ -17704,6 +17716,7 @@ impl Meter {
             "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22)"
         );
         crate::indirect::merge::line(frames);
+        crate::rootcache::line(frames);
         upq::line(frames);
         crate::shadow::exact_line(frames);
         crate::shadow::class_line(frames);

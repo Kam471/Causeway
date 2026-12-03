@@ -247,6 +247,8 @@ fn run_external(this: This, work: External) {
     with_state(this, |host, state| {
         if work(host) {
             state.replay(host);
+        } else {
+            state.external_left();
         }
     });
 }
