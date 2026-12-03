@@ -557,6 +557,37 @@ fn residency_priority_on() -> bool {
     on
 }
 
+/// With [`residency_priority_on`] a low residency priority for `object`, whose
+/// bytes the title's CPU memory has too (the arena mirror's heaps and windows on
+/// the card): when the card is full these go first, and are read from the PC's
+/// memory as they were before they had a place on the card.
+/// (Not with [`residency_high`], which asks to keep them.)
+pub(crate) fn lower_priority(device: &ID3D12Device, object: &impl Interface) {
+    if residency_priority_on() && !residency_high() {
+        crate::cardpool::set_priority(device, object, D3D12_RESIDENCY_PRIORITY_LOW);
+    }
+}
+
+/// With [`residency_priority_on`] the swap chain's buffers get the render
+/// targets' priority: what is shown is written and read every frame. Their
+/// references are let go at once (a resize needs that nobody holds one).
+fn prioritise_swap_chain(device: &ID3D12Device, chain: &IDXGISwapChain3) {
+    if !residency_priority_on() {
+        return;
+    }
+    for index in 0..BUFFERS {
+        // SAFETY: a live swap chain of `BUFFERS` buffers.
+        if let Ok(back) = unsafe { chain.GetBuffer::<ID3D12Resource>(index) } {
+            crate::cardpool::set_priority(device, &back, D3D12_RESIDENCY_PRIORITY_HIGH);
+        }
+    }
+}
+
+/// The spare scratch buffers on the card, in bytes (for the memory line).
+pub(crate) fn scratch_spare_bytes() -> u64 {
+    uav_pool::UAV_SPARE_STATS[3].load(Ordering::Relaxed)
+}
+
 /// The residency priority [`residency_priority_on`] gives a resource of
 /// `flags` in a heap of `kind` and memory pool `pool`, if not normal: high
 /// for render targets, depth and unordered access in the card's own memory.
@@ -737,6 +768,7 @@ pub(crate) fn resident_soon(device: &ID3D12Device, object: &impl Interface, map:
             .as_ref()
     {
         static ASKING: Mutex<()> = Mutex::new(());
+        prioritise(device, object);
         let started = std::time::Instant::now();
         let object: ID3D12Pageable = object.cast()?;
         let _one = ASKING.lock().unwrap_or_else(|e| e.into_inner());
@@ -977,6 +1009,7 @@ fn sweep() {
     {
     let _s = crate::timeline::span("sweep: video memory, pool room, memory line");
     let video = host().and_then(|h| h.video_memory());
+    crate::cardbudget::look(video);
     crate::pool::room(video);
     memory_now(video);
     }
@@ -18053,6 +18086,7 @@ impl Meter {
         crate::cardmeter::collect();
         two_queues::settle();
         crate::ramtrim::frame(crate::frame::current());
+        crate::cardbudget::frame();
         self.table_slot_frames += 1;
         #[cfg(feature = "diagnostics")]
         {
@@ -18091,6 +18125,7 @@ impl Meter {
                 crate::residency::placement_line(host().and_then(Host::video_memory_groups));
             }
         }
+        crate::cardbudget::line(host().and_then(Host::video_memory));
 
         self.report_budget();
         static TRACE_MEMORY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
@@ -18846,6 +18881,7 @@ impl Host {
                         "the swap chain's buffers were made again for another size or format"
                     );
                     crate::PICTURE_SIZE.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
+                    prioritise_swap_chain(&self.device, &p.swap_chain);
                     self.log_video_memory("right after the swap chain's buffers were made again");
                 }
                 Err(e) => {
@@ -19388,6 +19424,7 @@ impl Host {
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
             crate::PICTURE_SIZE.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
+            prioritise_swap_chain(&self.device, &swap_chain);
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
                 swap_chain,

@@ -15,7 +15,7 @@
 //! descriptors, buffer views in tables); buffers read through directly
 //! indexed heaps keep what their first use copied.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -577,6 +577,13 @@ fn carded(shadow: &Arc<Shadow>) {
 /// bytes; the waits for the card the fetches added and their microseconds.
 pub(crate) static CARD_STATS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
+/// For the memory line (`crate::cardbudget`), bytes alive in the card's memory:
+/// copies of title buffers, their hashes, windows, windows the CPU maps, and
+/// arenas of title memory by address.
+pub(crate) fn card_kinds() -> [u64; 5] {
+    [&CARD_BYTES[0], &CARD_BYTES[1], &WINDOW_CARD_BYTES, &WINDOW_MAPPED_BYTES, &ARENA_CARD_BYTES].map(|n| n.load(Ordering::Relaxed))
+}
+
 pub(crate) fn live_span_bytes() -> u64 {
     CARD_BYTES[0].load(Ordering::Relaxed)
         + WINDOW_CARD_BYTES.load(Ordering::Relaxed)
@@ -718,7 +725,7 @@ fn card_admission(size: u64) -> Result<(), crate::residency::Fallback> {
     }
     let hundredths = if card_room_kept_on() { 97 } else { 80 };
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 100 * hundredths
+        && (crate::cardbudget::refuses() || used + size > budget / 100 * hundredths)
     {
         return Err(Fallback::Budget);
     }
@@ -750,9 +757,11 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     // shrinks by the copies' bytes, at most `card_limits`' second number.
     // (With `card_room_kept_on` the texture queue kept this copy's room
     // free, and the copy may go up to the queue's own line.)
+    // None while the budget guard refuses (`VICTORY_BUDGET_GUARD=1`): counted
+    // as one past the line, so its room is given up too and textures have it.
     let hundredths = if card_room_kept_on() { 97 } else { 80 };
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 100 * hundredths
+        && (crate::cardbudget::refuses() || used + size > budget / 100 * hundredths)
     {
         // Said, with the numbers it was decided by: run 193 made 31 copies
         // of 95 and no line named the others. The first 64, then every
@@ -900,6 +909,10 @@ fn window_admission(size: u64) -> Result<(), crate::residency::Fallback> {
     };
     if !host.card_ready() {
         return Err(Fallback::HostUnavailable);
+    }
+    // (The guard's line, until the use is a few hundredths under it again.)
+    if crate::cardbudget::over() {
+        return Err(Fallback::Budget);
     }
     let memory = host.video_memory();
     if let Some([budget, used, ..]) = memory
@@ -1097,6 +1110,14 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
     if !host.card_ready() {
         return None;
     }
+    // Over the budget's line none goes to the card (`VICTORY_BUDGET_GUARD=1`): it lies in the
+    // PC's memory, as one past the line below does.
+    if crate::cardbudget::over() {
+        crate::cardbudget::window_refused(size);
+        WINDOW_ROOM_REFUSED[0].fetch_add(1, Ordering::Relaxed);
+        WINDOW_ROOM_REFUSED[1].fetch_add(size, Ordering::Relaxed);
+        return None;
+    }
     // Windows stay under their line ([`window_line`]: a share of the budget by the card's
     // size, less the room kept) and never pass the texture line either.
     let memory = host.video_memory();
@@ -1121,8 +1142,12 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
         return None;
     }
     let buffer = host.uav_buffer(size);
-    if buffer.is_none() {
-        WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
+    match &buffer {
+        // (Shaders write no window: it is not what must stay on the card first.)
+        Some(buffer) => crate::host::lower_priority(&host.device, buffer),
+        None => {
+            WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
+        }
     }
     buffer
 }
@@ -5733,6 +5758,10 @@ fn sticky_ms() -> u64 {
     })
 }
 
+/// The most a sticky window with a side in the card's memory waits while the card is far over its
+/// budget (`crate::cardbudget`): the idle time of one that is not sticky, with the PC's memory free.
+const FAR_OVER_STICKY_MS: u64 = 10_000;
+
 /// The keys (start, bytes) of windows let go lately, and of those made again soon after:
 /// a ghost list as caches keep (ARC, Megiddo and Modha, FAST '03), keys only, no memory.
 #[derive(Default)]
@@ -5912,13 +5941,17 @@ pub(crate) fn window_use() -> [u64; 8] {
 /// every window and slot over the same GiB holds, so the count says nothing
 /// of it. A slot that still shows it stays right without it: the next draw
 /// or pass that reads the slot asks for the window, which lies at the same
-/// place of the same buffer again. It goes after the mirror's own time
+/// place of the same buffer again (the budget guard never refuses such a
+/// range, `crate::arena::mirror`'s `guard_refuses`). It goes after the mirror's own time
 /// (`keep_ms`, or the idle time here if shorter; not made sticky): making it
 /// again copies nothing while its tiles have their memory.
 pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
     trim_exact_pool(crate::residency::pressured());
     let_go_taken_over();
+    let_go_kept_off();
+    // (Those of `gone` that the guard made go before their time.)
+    let mut sooner = Vec::new();
     let gone: Vec<Arc<Shadow>> = {
         // Held from the look to the removal: `loose` hands a copy out
         // under the same lock, so none is handed out in between.
@@ -5931,13 +5964,20 @@ pub(crate) fn let_go_idle() {
         let mut ghosts = ghosts_on().then(|| GHOSTS.lock().unwrap_or_else(|e| e.into_inner()));
         // (With next to nothing left to commit they go as the others do.)
         let sticky = if crate::residency::critical_commit() { 0 } else { sticky_ms() };
+        // (Far over the card's budget, those that hold its memory wait less.)
+        let far_over = crate::cardbudget::far_over();
+        // How long a window of its own side is idle before it goes; `true`: with the guard.
+        let idle_ms_of = |ghosts: Option<&Ghosts>, key: &(u64, u64), s: &Shadow, guarded: bool| {
+            let ms = if card_ms > 0 && s.card.is_some() { idle_ms.min(card_ms) } else { idle_ms };
+            let sticky = if guarded && far_over && s.holds_card() { sticky.min(FAR_OVER_STICKY_MS) } else { sticky };
+            ghosts.map_or(ms, |g| g.idle_ms(*key, ms, sticky))
+        };
         let idle = idle_copies(&map, alias_on(), |key, s| {
             if s.tiles.is_some() {
                 let ms = idle_ms.min(crate::arena::mirror::keep_ms());
                 return crate::host::long_ago(s.used.load(Ordering::Relaxed), ms, IDLE_FRAMES);
             }
-            let ms = if card_ms > 0 && s.card.is_some() { idle_ms.min(card_ms) } else { idle_ms };
-            let ms = ghosts.as_ref().map_or(ms, |g| g.idle_ms(*key, ms, sticky));
+            let ms = idle_ms_of(ghosts.as_deref(), key, s, true);
             crate::host::long_ago(s.used.load(Ordering::Relaxed), ms, IDLE_FRAMES)
                 && crate::host::references(&s.buffer) == 1
                 // Slots made before a window went to the card late
@@ -5949,8 +5989,21 @@ pub(crate) fn let_go_idle() {
         {
             ghosts.let_go(idle.iter().copied(), crate::host::now_ms());
         }
+        if far_over {
+            // (A copy under several keys counts once, under its own.)
+            let early = |key: &&(u64, u64)| {
+                map.get(*key).is_some_and(|s| {
+                    **key == (s.start, s.len)
+                        && s.holds_card()
+                        && !crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms_of(ghosts.as_deref(), key, s, false), IDLE_FRAMES)
+                })
+            };
+            sooner = idle.iter().filter(early).copied().collect();
+        }
         idle.into_iter().filter_map(|key| map.remove(&key)).collect()
     };
+    let sooner_bytes: u64 = sooner.iter().map(|&(_, len): &(u64, u64)| len).sum();
+    crate::cardbudget::gave(crate::cardbudget::Gave::Windows, sooner_bytes);
     // (A copy under several keys was taken out once for each.)
     let mut seen = std::collections::HashSet::new();
     let gone: Vec<Arc<Shadow>> = gone.into_iter().filter(|s| seen.insert(Arc::as_ptr(s) as usize)).collect();
@@ -5966,6 +6019,155 @@ pub(crate) fn let_go_idle() {
         LET_GO[1].fetch_add(shadow.len, Ordering::Relaxed);
         // Nothing runs now and nothing names it: freed at once unless a
         // submission is running after all.
+        crate::host::retire(shadow);
+    }
+}
+
+/// What the budget guard kept off the card (`crate::cardbudget::refuses`, with
+/// `VICTORY_BUDGET_GUARD=1`) and what therefore has a copy in the PC's memory: title buffers
+/// (their keys in [`BUFFERS`]) and windows (theirs in [`LOOSE`]). Such a copy would stay for
+/// good: a title buffer's copy is made once, and a window in use is never idle.
+///
+/// Its lock is taken under the tables' locks, never the other way round.
+static KEPT_OFF: Mutex<KeptOff> = Mutex::new(KeptOff { buffers: BTreeSet::new(), windows: BTreeSet::new() });
+
+struct KeptOff {
+    buffers: BTreeSet<(u64, usize)>,
+    windows: BTreeSet<(u64, u64)>,
+}
+
+impl KeptOff {
+    /// Most of each kept; those past that stay as they are. (They are looked at once a second.)
+    const MOST: usize = 1 << 14;
+    /// Most bytes of copies let go at one look: what is asked for again is sent to the card whole.
+    const AT_ONCE: u64 = 64 << 20;
+}
+
+/// The guard kept the title buffer of `key` off the card.
+fn kept_off_buffer(key: (u64, usize)) {
+    let mut kept = KEPT_OFF.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.buffers.len() < KeptOff::MOST {
+        kept.buffers.insert(key);
+    }
+}
+
+/// The guard kept the window of `key` off the card.
+fn kept_off_window(key: (u64, u64)) {
+    let mut kept = KEPT_OFF.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.windows.len() < KeptOff::MOST {
+        kept.windows.insert(key);
+    }
+}
+
+/// What becomes of a copy made for what the guard kept off the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// It stays as it is.
+    Stay,
+    /// Looked at again.
+    Wait,
+    /// Let go: the next use asks for the card again.
+    Go,
+}
+
+/// [`Next`] of a copy that is (`placed`) no copy but memory in place, the mirror's for one; that
+/// shaders were declared to write (`written`); that a list, a pass or a slot holds (`held`).
+fn kept_off_next(placed: bool, written: bool, held: bool) -> Next {
+    match (placed || written, held) {
+        // (What shaders wrote may be in the copy alone: `VICTORY_WC_NO_BACK`.)
+        (true, _) => Next::Stay,
+        (false, true) => Next::Wait,
+        (false, false) => Next::Go,
+    }
+}
+
+impl Shadow {
+    /// [`kept_off_next`] of this copy, under the write lock of the table that holds it: with one
+    /// reference nobody else has it, nor can get it.
+    fn kept_off_next(self: &Arc<Self>) -> Next {
+        let slots = |b: &ID3D12Resource| crate::host::references(b) > 1;
+        let held = || {
+            Arc::strong_count(self) > 1
+                || slots(&self.buffer)
+                || self.card.as_ref().is_some_and(|c| c.staging.shared().is_some_and(slots))
+        };
+        let (placed, written) = (self.place.is_some(), self.written());
+        // (The buffer of one in place need not be its own: not asked.)
+        kept_off_next(placed, written, !placed && held())
+    }
+}
+
+/// With the budget guard back at level 0: the copies made for what it kept off the card
+/// ([`KEPT_OFF`]) are let go, [`KeptOff::AT_ONCE`] at a look, so that the next use asks the card
+/// again. Only those that nothing but their table holds and that shaders never wrote: a slot that
+/// shows one is not made again, so that one stays until the title writes the slot.
+fn let_go_kept_off() {
+    if crate::cardbudget::over() {
+        return;
+    }
+    // (Taken out, so that its lock is not held with the tables'.)
+    let mut kept = {
+        let mut kept = KEPT_OFF.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.buffers.is_empty() && kept.windows.is_empty() {
+            return;
+        }
+        KeptOff { buffers: std::mem::take(&mut kept.buffers), windows: std::mem::take(&mut kept.windows) }
+    };
+    let (mut gone, mut bytes) = (Vec::new(), 0);
+    if !kept.windows.is_empty() {
+        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+        kept.windows.retain(|key| {
+            if bytes >= KeptOff::AT_ONCE {
+                return true;
+            }
+            let next = map.get(key).map_or(Next::Stay, Shadow::kept_off_next);
+            if next == Next::Go
+                && let Some(shadow) = map.remove(key)
+            {
+                bytes += shadow.len;
+                gone.push(shadow);
+            }
+            next == Next::Wait
+        });
+    }
+    if !kept.buffers.is_empty() && bytes < KeptOff::AT_ONCE {
+        let mut state = buffers();
+        // (After the count `buffers` raised: a thread that remembers the copy either has it by
+        // now, or sees the count and does not take it, [`found`].)
+        std::sync::atomic::fence(Ordering::SeqCst);
+        kept.buffers.retain(|key| {
+            if bytes >= KeptOff::AT_ONCE {
+                return true;
+            }
+            let Some(entry) = state.map.get_mut(key) else {
+                return false;
+            };
+            let next = entry.shadow.as_ref().map_or(Next::Stay, Shadow::kept_off_next);
+            if next == Next::Go
+                && let Some(shadow) = entry.shadow.take()
+            {
+                bytes += shadow.len;
+                gone.push(shadow);
+            }
+            next == Next::Wait
+        });
+    }
+    let waiting = kept.buffers.len() + kept.windows.len();
+    if waiting != 0 {
+        let mut all = KEPT_OFF.lock().unwrap_or_else(|e| e.into_inner());
+        all.buffers.append(&mut kept.buffers);
+        all.windows.append(&mut kept.windows);
+    }
+    if gone.is_empty() {
+        return;
+    }
+    tracing::info!(
+        "budget guard (VICTORY_BUDGET_GUARD=1): {} copies ({} MB) it kept in the PC's memory let go, the next use asks for the card again; {waiting} \
+         still held by a list or a slot, or for the next look",
+        gone.len(),
+        bytes >> 20
+    );
+    for shadow in gone {
         crate::host::retire(shadow);
     }
 }
@@ -6245,6 +6447,11 @@ impl Shadow {
     /// Whether it is no copy but title memory in place (`crate::inplace`).
     pub(crate) fn in_place(&self) -> bool {
         self.place.is_some()
+    }
+
+    /// Whether it is a window with a buffer of its own in the card's memory.
+    fn holds_card(&self) -> bool {
+        self.window && (self.mapped || self.card.as_ref().is_some_and(|c| c.arena == Arena::No) && self.fallback.0 == 0)
     }
 
     /// Offset of a title address from the buffer's start.
@@ -10014,9 +10221,13 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
         #[cfg(windows)]
         crate::arena::mirror::made_over(false, key.0, len);
         #[cfg(windows)]
-        if let Some(placed) = crate::arena::mirror::placed(key.0, len) {
-            entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
-            return BufferHit::Found(entry.shadow.clone());
+        match crate::arena::mirror::placed(key.0, len) {
+            Ok(placed) => {
+                entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
+                return BufferHit::Found(entry.shadow.clone());
+            }
+            Err(Some(crate::arena::mirror::Refused::OverBudget)) => kept_off_buffer(key),
+            Err(_) => {}
         }
         // In the card's own memory mapped for the CPU (`crate::cardpool`):
         // whole in the front, the title's bytes are the card's; across its
@@ -10111,6 +10322,9 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
             return BufferHit::Found(entry.shadow.clone());
         }
         let admission = card_admission(size);
+        if admission == Err(crate::residency::Fallback::Budget) && crate::cardbudget::refuses() {
+            kept_off_buffer(key);
+        }
         // The copies the policy refuses a device-local side are the ones that would stay in
         // system memory: place them over the title's own backing instead, when it can be opened
         // (`crate::inplace::place_fallback`; off by default, the mirror as the fallback).
@@ -10699,8 +10913,10 @@ fn made_window(start: u64, len: u64) -> Option<Arc<Shadow>> {
     #[cfg(windows)]
     crate::arena::mirror::made_over(false, start, len);
     #[cfg(windows)]
-    if let Some(placed) = crate::arena::mirror::placed(start, len) {
-        return Some(Arc::new(Shadow::placed(placed, start, len, true)));
+    match crate::arena::mirror::placed(start, len) {
+        Ok(placed) => return Some(Arc::new(Shadow::placed(placed, start, len, true))),
+        Err(Some(crate::arena::mirror::Refused::OverBudget)) => kept_off_window((start, len)),
+        Err(_) => {}
     }
     // In the card's own memory mapped for the CPU (`crate::cardpool`): the
     // title's bytes are the card's.
@@ -11583,8 +11799,8 @@ mod gpu_readonly_tests {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        GHOST_MS, GROW_STEP, Ghosts, WINDOW, chained, cover, default_card_limits_mb, grid, grow_reach, grown_extent, holder, holding_in, idle_copies,
-        longest_tail, named_window, overlap, reach_of, resolve_card_limits, tail_of, trim, unsized_window,
+        GHOST_MS, GROW_STEP, Ghosts, Next, WINDOW, chained, cover, default_card_limits_mb, grid, grow_reach, grown_extent, holder, holding_in, idle_copies,
+        kept_off_next, longest_tail, named_window, overlap, reach_of, resolve_card_limits, tail_of, trim, unsized_window,
         window_of,
     };
     use std::collections::BTreeMap;
@@ -12006,6 +12222,18 @@ mod window_tests {
         assert_eq!(idle_copies(&map, true, |key: &(u64, u64), _: &Arc<u32>| *key != (0, 2)), [(4, 1)]);
         assert_eq!(idle_copies(&map, false, all), [(4, 1)]);
         drop(c);
+    }
+
+    /// Only a copy that shaders never wrote and that nothing holds is let go to be asked for on
+    /// the card again; one held is looked at again.
+    #[test]
+    fn what_the_guard_kept_off_is_asked_for_again_when_nothing_holds_it() {
+        assert_eq!(kept_off_next(false, false, false), Next::Go);
+        assert_eq!(kept_off_next(false, false, true), Next::Wait);
+        for held in [false, true] {
+            assert_eq!(kept_off_next(false, true, held), Next::Stay, "shaders wrote it");
+            assert_eq!(kept_off_next(true, false, held), Next::Stay, "no copy, or in the mirror by now");
+        }
     }
 
     /// A window holds its ask and is cut on the grid; on the default grid

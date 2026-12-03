@@ -546,9 +546,14 @@ pub(crate) fn class_of(resource: &ID3D12Resource) -> HeapClass {
 
 /// A host buffer was created: count it by the class the API reports.
 pub(crate) fn placed(resource: &ID3D12Resource, bytes: u64) {
-    let [count, total] = &MADE_BY_CLASS[class_of(resource).index()];
+    let class = class_of(resource);
+    let [count, total] = &MADE_BY_CLASS[class.index()];
     count.fetch_add(1, Ordering::Relaxed);
     total.fetch_add(bytes, Ordering::Relaxed);
+    // (Those in the card's memory are followed to their end, for the memory line.)
+    if matches!(class, HeapClass::DeviceLocal | HeapClass::MappedVram) {
+        crate::cardbudget::alive(resource, bytes);
+    }
 }
 
 /// Why a copy has no device-local side (see `shadow::card_admission` and
