@@ -1092,6 +1092,22 @@ pub(crate) fn pages_of(page: usize) -> Vec<usize> {
     v.pages.get(&(section, offset + within as u64)).cloned().unwrap_or_default()
 }
 
+/// [`pages_of`] into `out`, emptied first: no list is made where it holds.
+pub(crate) fn pages_of_into(page: usize, out: &mut Vec<usize>) {
+    out.clear();
+    let v = views();
+    let Some((&base, &(bytes, section, offset))) = v.views.range(..=page).next_back() else {
+        return;
+    };
+    let within = page.wrapping_sub(base);
+    if within >= bytes || !within.is_multiple_of(K64) {
+        return;
+    }
+    if let Some(shown) = v.pages.get(&(section, offset + within as u64)) {
+        out.extend(shown.iter().copied());
+    }
+}
+
 /// The title views that show any of the physical bytes `[offset, offset +
 /// len)` of `section`, as `(address, bytes)` ranges in address order; not
 /// those of a page shown in very many views (`MANY_VIEWS`).
