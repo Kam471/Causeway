@@ -295,7 +295,20 @@ build) and the pairs compared.
 | `VICTORY_HEAP_SYNC_JOIN=1`: a wait for the descriptor heaps' records joins a round already running | this fork, `heap_marks.rs` | no difference | off |
 | UAV spares given back are taken once the card is done with them (`take_completed`) | Darner 11d3b75 | correctness and memory, no number | always |
 
-Upstream main up to 004eef61 is merged, without that commit's change (settings under another file name: what is saved here would
+Long runs of `Play-Wide` as it is now (frame generation 2x, walked about by itself):
+
+- 27 minutes: median 29.0 rendered fps (slowest 5 % 22.6), card memory 10.6 to 11.4 of 13.5 GB, flat; then the card hung
+  (0x887A0006, two nvlddmkm 153 events, 30 submissions in the air, no page fault): the crash of 17:05 on 2026-12-02 and of
+  SandBar #21, #42, #43, #44 and #46. A player in #43 traced it twice with DRED to one culling program
+  (`CS_BatchCullPreSkinnedMeshlets_Prev`), and played 58 minutes without it.
+- 52 minutes with that program left out (`VICTORY_LEAVE_OUT` in this PC's victory-settings.txt, not a default here): no hang,
+  characters looked right in the screenshots; median 23.9 fps, in heavier places, so no comparison of the two. One 15 s
+  stretch of 0.4 to 1.7 s frames with the card and the submitting thread idle (cause unknown, seen once). One run each way
+  proves nothing on its own.
+- Frame generation 3x and 4x, one minute each: 24.7 rendered, 78 shown (12,800 draws); 22.9 rendered, 92 shown (10,700 draws);
+  2x the same hour: 29.0 and 60 (7,900 draws).
+
+Upstream main up to a1bc0cc4 is merged, without 004eef61's change (settings under another file name: what is saved here would
 no longer be read). Tried without gain and not kept: the copies of a refresh longest first, batches of clamps in buffers of their
 own, `VICTORY_INDIRECT_BATCH=3`, and the swap chain on a queue of its own with frame generation, so that the next frame does not
 stand behind it on the card (paired: +0.11 +- 0.86 ms). All geometry left out (`VICTORY_MESH_TEST=skip`, a broken picture) takes the card from 25.6 to
