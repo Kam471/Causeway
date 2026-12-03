@@ -740,6 +740,19 @@ pub fn run(
             None => println!("prompts        gamepad pictures"),
         }
     }
+    // The title's submission thread puts its cache-flush list in the call of
+    // the lists around it (VICTORY_TITLE_SUBMIT_MERGE=1; off without it).
+    // Before the other changes of the title's code, so that what is compared
+    // is the title's own. Those calls' ends were what lists waited at: with
+    // the patch in, and only then, the layer gives them that.
+    let merging = execute && {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped, and nothing of it has run yet.
+        unsafe { victory_loader::submit_merge::apply_asked(image.base(), size, victory_hle::resubmit_refused) }
+    };
+    if merging {
+        victory_hle::set_resubmit_waits(true);
+    }
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
@@ -825,6 +838,7 @@ pub fn run(
     diagnostics(&image, &cfg);
     // In every build, so a release run can be timed on the game clock.
     timers(image.base(), image.info().size_of_image as usize);
+    title_counts(merging, victory_hle::modules::xboxbvh::stub());
     // The capture is diagnostics only: a run set up for it on a plain build
     // would otherwise save no picture and say nothing.
     #[cfg(not(feature = "diagnostics"))]
@@ -1043,6 +1057,58 @@ fn timers(base: usize, size: usize) {
     });
 }
 
+/// Every 600 frames: how many of the title's cache-flush lists went into the
+/// call of the lists around them (`VICTORY_TITLE_SUBMIT_MERGE`), how many
+/// waits stood in for them and at how many the call was cut after all, and how
+/// many calls of its structure-builder library were skipped
+/// (`VICTORY_BVH_STUB`).
+#[cfg(windows)]
+fn title_counts(merging: bool, stubbing: bool) {
+    if !merging && !stubbing {
+        return;
+    }
+    std::thread::spawn(move || {
+        let (mut frames_then, mut merged_then, mut waits_then, mut skipped_then) = (0, 0, [0; 2], [0; 4]);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let frames = victory_hle::frames_begun();
+            if frames < frames_then + 600 {
+                continue;
+            }
+            let over = frames - frames_then;
+            frames_then = frames;
+            if merging {
+                let merged = victory_loader::submit_merge::merged();
+                let counts = victory_hle::resubmit_counts();
+                let [waits, cut] = [0, 1].map(|k| counts[k] - waits_then[k]);
+                tracing::info!(
+                    frames = over,
+                    merged = merged - merged_then,
+                    waits,
+                    cut,
+                    total = merged,
+                    "submissions: cache-flush lists put in the call of the lists around them, full waits recorded for lists submitted again, and calls cut at one after all (VICTORY_TITLE_SUBMIT_MERGE)"
+                );
+                merged_then = merged;
+                waits_then = counts;
+            }
+            if stubbing {
+                let skipped = victory_hle::modules::xboxbvh::skipped();
+                let [builds, copies, rehydrations, validations] = [0, 1, 2, 3].map(|k| skipped[k] - skipped_then[k]);
+                tracing::info!(
+                    frames = over,
+                    builds,
+                    copies,
+                    rehydrations,
+                    validations,
+                    "structure builder: calls skipped (VICTORY_BVH_STUB)"
+                );
+                skipped_then = skipped;
+            }
+        }
+    });
+}
+
 /// The title's watchdog thread ends the process when the title's heartbeat has not changed for 30
 /// one-second ticks: it writes `0x4D8BD421` to address 0 (`+0x23cf683`, an access violation
 /// that reads as a crash). Here a stall that recovers (a long shader build or stream-in on a slow
@@ -1124,8 +1190,11 @@ fn title_dll(host: &victory_hle::HostPolicy, dll: &str) -> bool {
     !host.allows(dll) && !victory_hle::registry().iter().any(|m| m.serves(dll))
 }
 
-/// Binds imports of the title's acceleration-structure builder to the
-/// wrappers that answer its compacted-size queries, when they are on.
+/// Binds imports of the title's acceleration-structure builder to functions
+/// that do nothing (`VICTORY_BVH_STUB=1`, ray tracing off), or else to the
+/// wrappers that answer its compacted-size queries, when they are on. Never
+/// both: sizes are answered only with the builder on. (Where our own
+/// replacement serves the library it is not the title's, and this does nothing.)
 #[cfg(windows)]
 struct BuilderWatch<'a>(&'a dyn victory_loader::ImportResolver);
 
@@ -1140,7 +1209,8 @@ impl victory_loader::ImportResolver for BuilderWatch<'_> {
         } = found
             && dll.eq_ignore_ascii_case("XboxBvhBuilder.dll")
             && let victory_pe::ImportSymbol::Name { name, .. } = symbol
-            && let Some(wrapper) = victory_hle::dxr::hook(name, address)
+            && let Some(wrapper) =
+                victory_hle::modules::xboxbvh::stub_import(dll, name).or_else(|| victory_hle::dxr::hook(name, address))
         {
             return Resolution::Found {
                 address: wrapper,

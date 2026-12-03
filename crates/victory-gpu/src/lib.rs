@@ -96,6 +96,10 @@ pub mod heap_hooks;
 mod host;
 #[cfg(windows)]
 pub use host::{settings_pad_capture, settings_pad_key};
+/// What stands in for the ends of the title's calls that
+/// `VICTORY_TITLE_SUBMIT_MERGE=1` puts together.
+#[cfg(windows)]
+pub use host::{resubmit_counts, resubmit_refused, set_resubmit_waits};
 /// Controller access to the in-process settings menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPadMode {

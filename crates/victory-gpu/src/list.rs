@@ -454,7 +454,7 @@ fn pools() -> bool {
 /// reset. Left without one, the lists the title keeps and does not reset
 /// for a while hold nothing, and the pool ([`IDLE_MOST`]) caps the rest.
 #[cfg(windows)]
-fn lazy() -> bool {
+pub(crate) fn lazy() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var_os("VICTORY_LIST_LAZY").is_some_and(|v| v == "1");
@@ -699,7 +699,8 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         let Some(host) = std::mem::replace(&mut list.host, spare) else {
             continue;
         };
-        // (Submitted again without a reset: it runs closed, empty.)
+        // (Submitted again without a reset: it runs closed, empty but for
+        // the wait `VICTORY_TITLE_SUBMIT_MERGE=1` asks for.)
         host.close_if_left_open();
         let earlier = std::mem::take(&mut list.earlier);
         let gate = std::mem::take(&mut list.gate);
@@ -781,7 +782,8 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             let Some(host) = std::mem::replace(&mut (*list).host, spare) else {
                 continue;
             };
-            // (Submitted again without a reset: it runs closed, empty.)
+            // (Submitted again without a reset: it runs closed, empty but for
+            // the wait `VICTORY_TITLE_SUBMIT_MERGE=1` asks for.)
             host.close_if_left_open();
             let uploads =
                 std::mem::take(&mut *(*list).uploads.lock().unwrap_or_else(|e| e.into_inner()));
@@ -4946,6 +4948,62 @@ mod tests {
         assert_eq!(release(list), 0);
         assert_eq!(release(allocator), 0);
         assert_eq!(release(tex), 0);
+    }
+
+    /// A list submitted again without a reset runs a wait for what is in front
+    /// of it while the title's calls are put together, and nothing otherwise;
+    /// one that was reset runs its recording.
+    #[cfg(windows)]
+    #[test]
+    fn a_list_submitted_again_waits_while_calls_are_put_together() {
+        let Some(_) = crate::host::host() else {
+            return; // no host GPU here
+        };
+        if lazy() {
+            return; // (Lists without a host list: the patch is refused.)
+        }
+        struct Off;
+        impl Drop for Off {
+            fn drop(&mut self) {
+                crate::set_resubmit_waits(false);
+            }
+        }
+        let _off = Off;
+        let null = std::ptr::null();
+        let mut allocator = null;
+        assert_eq!(create_allocator(null, 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        let mut list = null;
+        assert_eq!(create_list(null, 0, 0, allocator, null, &LIST_IIDS[1], &mut list), S_OK);
+        assert_eq!(close(list), S_OK);
+        // What the one list of a submission runs: whether it holds the wait.
+        let waits = |by_parts: bool| {
+            let taken = if by_parts {
+                let mut parts = detach_parts(&[list]);
+                assert_eq!(parts.len(), 1);
+                parts.remove(0).1
+            } else {
+                detach(&[list]).0
+            };
+            assert_eq!(taken.len(), 1);
+            let waits = taken[0].host().waits_for_those_in_front();
+            recycle(taken, &[0]);
+            waits
+        };
+        // Its recording, then again without the patch: as before.
+        assert!(!waits(false));
+        assert!(!waits(false) && !waits(true));
+        crate::set_resubmit_waits(true);
+        assert!(waits(false) && waits(true) && waits(false));
+        // Reset in between: what it holds is the title's.
+        assert_eq!(reset(list, allocator, null), S_OK);
+        assert_eq!(close(list), S_OK);
+        assert!(!waits(false));
+        assert!(waits(true));
+        crate::set_resubmit_waits(false);
+        assert!(!waits(false));
+        let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
+        assert_eq!(release(list), 0);
+        assert_eq!(release(allocator), 0);
     }
 
     #[test]
