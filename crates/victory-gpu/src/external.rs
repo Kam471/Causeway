@@ -20,8 +20,10 @@ use crate::object::This;
 /// reset. `None` for a buffer.
 pub(crate) fn host_texture(list: &HostList, resource: This, state: u32) -> Option<(ID3D12Resource, u32)> {
     let texture = crate::resource::host_resource(resource)?.clone();
+    // (What the library records names this state: for a compute list, one it
+    // may name.)
+    let state = list.moved_to(&texture, state);
     crate::list::ensure_state(list, resource, state);
-    let state = crate::host::legal_state(&texture, state);
     Some((texture, state))
 }
 

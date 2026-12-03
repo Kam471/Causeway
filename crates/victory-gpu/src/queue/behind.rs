@@ -769,12 +769,16 @@ impl Work for Job {
             // (A folded one is unfolded, never done.)
             Job::Lists(..) => {}
             Job::Wait(queue, fence, value) => {
-                if !forced {
+                if forced {
+                    crate::host::two_queues::forced(queue);
+                } else {
                     crate::host::two_queues::fence_passed(queue, fence.as_this() as usize, value);
                 }
             }
             Job::Value(queue, wait) => {
-                if !forced {
+                if forced {
+                    crate::host::two_queues::forced(queue);
+                } else {
                     crate::host::two_queues::value_passed(queue, &wait);
                 }
             }
@@ -915,9 +919,9 @@ impl Job {
         match self {
             Job::Run(..) | Job::Joined(..) => Peek::Lists(self.hosts()),
             Job::Lists(_, recordings) => Peek::Folded(recordings.clone()),
-            Job::Wait(fence, value) => Peek::Fence(fence.clone(), *value),
+            Job::Wait(_, fence, value) => Peek::Fence(fence.clone(), *value),
             Job::Value(_, wait) => Peek::Value(*wait),
-            Job::Signal(fence, value) => Peek::Signal(fence.clone(), *value),
+            Job::Signal(_, fence, value) => Peek::Signal(fence.clone(), *value),
             Job::Present(..) => Peek::Shows,
         }
     }

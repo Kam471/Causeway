@@ -1,22 +1,13 @@
 //! Where each host submission would go if the title's compute queues had a
 //! host queue of their own, and what it would have to wait for there
-//! (`VICTORY_ASYNC_QUEUE=plan`). Only a plan: everything still runs on the one
-//! direct queue, as before; the frame line says how the plan came out.
+//! (`VICTORY_ASYNC_QUEUE=plan`). Only a plan: with `plan` everything still
+//! runs on the one direct queue, as before; the frame line says how the plan
+//! came out. The queue itself is [`super::second_queue`], which is told here
+//! what a submission has to wait for ([`place`]).
 //!
-//! Why a plan and not the queue: a list runs only on a queue of its own type
-//! (D3D12 refuses a compute list on a direct queue and a direct list on a
-//! compute queue), and the type is chosen when the list is made, before
-//! anything is recorded into it. Every host list is a direct list now, and
-//! what the layer records into the title's compute lists is not all
-//! something a compute list may hold: a texture a shader reads is put in both
-//! read states (0x40 | 0x80, `crate::draw`), and the pixel one is a drawing
-//! state; a depth texture with a colour twin is copied through a drawn pass.
-//! A submission cannot be sent to the direct queue instead once its lists
-//! are compute lists, so whatever a compute list cannot hold has to be known,
-//! or cut out into a direct part, while it is recorded. This module is the
-//! half that can be had without that: the order between two queues, and the
-//! counts of what would stand in the way, so that a run shows whether the
-//! rest is worth doing.
+//! The plan is for a queue that does more than that one: whole submissions on
+//! the compute queue, sends and preludes with them, behind only what they
+//! share. The counts say what would stand in the way of it.
 //!
 //! What the plan keeps between the queues ([`Plan::place`]), each as a wait of
 //! one queue for a value the other signals behind a submission (a wait for a
@@ -61,12 +52,13 @@
 //! the lists of each submission are timed as in every run
 //! (`crate::cardmeter`), and the submissions are laid out again on two
 //! queues, each for the time it took on the one, under several sets of
-//! waits. That is a ceiling: the two queues are taken not to slow each
-//! other, and the card always to have enough queued.
+//! waits, and as [`super::second_queue`] runs them. That is a ceiling: the
+//! two queues are taken not to slow each other, and the card always to have
+//! enough queued.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{
@@ -74,15 +66,10 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::Interface;
 
-/// The list type of a title queue whose work would go to the compute queue.
-pub(crate) const COMPUTE: u32 = 2;
+use super::second_queue::order::{COMPUTE_STATES, Comes, Gate, PIXEL_READ, WRITTEN};
+use super::second_queue::{self, Engine, Joins, Mode};
 
-/// A host queue.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Engine {
-    Direct = 0,
-    Compute = 1,
-}
+pub(crate) use super::second_queue::COMPUTE;
 
 /// What a submission of the title's compute queue holds that a compute list
 /// cannot hold, as the layer records it now (bits of [`Ask::holds`]).
@@ -102,16 +89,6 @@ pub(crate) const NOW: u8 = 8;
 /// A texture it names is in a drawing state now (both read states) and is
 /// taken as it is: nothing to move.
 pub(crate) const STILL: u8 = 16;
-
-/// The resource state bits a compute list may name: vertex and constant
-/// buffer, unordered access, non-pixel shader resource, indirect argument,
-/// copy destination and source, acceleration structure.
-pub(crate) const COMPUTE_STATES: u32 = 0x1 | 0x8 | 0x40 | 0x200 | 0x400 | 0x800 | 0x40_0000;
-/// The pixel shader's read state.
-const PIXEL_READ: u32 = 0x80;
-/// The states something is written in: render target, unordered access, depth
-/// write, copy and resolve destination.
-const WRITTEN: u32 = 0x4 | 0x8 | 0x10 | 0x400 | 0x1000;
 
 /// What [`READ`] and [`STATE`] say of a texture a list begins with `first`
 /// and ends with `last`.
@@ -403,6 +380,8 @@ struct Ran {
     needs: [u64; NEEDS],
     /// What the title's own waits put it behind, on either queue.
     waits: Vec<u64>,
+    /// Where [`super::second_queue`] has it wait for compute work.
+    joins: Joins,
     placed: Instant,
     /// Where its first timed list begins and its last ends, in ticks.
     began: u64,
@@ -415,6 +394,12 @@ struct Model {
     /// The waits kept ([`Need::bit`]).
     needs: u16,
     two: bool,
+    /// As [`super::second_queue`] runs them: compute work behind all the
+    /// direct queue was given, the direct queue behind compute work where a
+    /// submission waits for it. (A compute submission's preludes and sends
+    /// are lists of the direct queue there; here their time counts on the
+    /// compute queue.)
+    as_run: bool,
     /// Until when each queue is taken, in microseconds.
     free: [f64; 2],
     /// When the last submissions ended, by number.
@@ -428,6 +413,7 @@ impl Model {
         Model {
             needs,
             two,
+            as_run: false,
             free: [0.0; 2],
             ends: vec![(0, 0.0); REMEMBERED],
             told: 0.0,
@@ -452,7 +438,18 @@ impl Model {
                 start = start.max(self.end_of(number));
             }
         }
-        let end = start + us;
+        if self.as_run && (ran.engine == Engine::Compute || ran.joins.head) {
+            start = start.max(self.reached());
+        }
+        if self.as_run && ran.joins.head {
+            // (Also if it is compute work itself: the direct queue waits for
+            // that before it.)
+            self.free[Engine::Direct as usize] = self.reached();
+        }
+        let mut end = start + us;
+        if self.as_run && ran.joins.tail {
+            end = end.max(self.free[Engine::Compute as usize]);
+        }
         self.free[q] = end;
         self.ends[ran.number as usize % REMEMBERED] = (ran.number, end);
     }
@@ -503,6 +500,7 @@ struct Sim {
     reached: u64,
     one: Model,
     models: Vec<Model>,
+    run: Model,
     /// Since the last frame line: microseconds and submissions of the title's
     /// direct queue, of its compute queues and of the rest; submissions
     /// without a time; microseconds between the submissions.
@@ -520,6 +518,7 @@ impl Sim {
             reached: 0,
             one: Model::new(0, false),
             models: MODELS.iter().map(|&(_, needs)| Model::new(needs, true)).collect(),
+            run: Model { as_run: true, ..Model::new(0, true) },
             us: [0.0; 3],
             runs: [0; 3],
             untimed: 0,
@@ -564,7 +563,7 @@ impl Sim {
         self.us[by] += us;
         self.runs[by] += 1;
         self.one.run(ran, us);
-        for model in &mut self.models {
+        for model in self.models.iter_mut().chain([&mut self.run]) {
             model.run(ran, us);
         }
     }
@@ -601,6 +600,7 @@ impl Sim {
             let comma = if i == 0 { " " } else { ", " };
             let _ = write!(text, "{comma}{:.2} ms with {name}", per(model));
         }
+        let _ = write!(text, "; {:.2} ms as VICTORY_ASYNC_QUEUE=run would have it", per(&mut self.run));
         Some(text)
     }
 }
@@ -763,6 +763,7 @@ pub(crate) fn records(list: &super::HostList, kind: u32) {
     if !on() {
         return;
     }
+    list.as_compute(list.compute() || second_queue::dry_list(kind));
     let at = list.list.as_raw() as usize;
     let known = RECORDED.read().unwrap_or_else(|e| e.into_inner()).contains(&at);
     if known != (kind == COMPUTE) {
@@ -790,8 +791,8 @@ pub(crate) fn barriers(list: &ID3D12GraphicsCommandList, barriers: &[D3D12_RESOU
     }
 }
 
-/// Whether submissions are planned for two queues
-/// (`VICTORY_ASYNC_QUEUE=plan`; off by default).
+/// Whether submissions are planned for two queues (`VICTORY_ASYNC_QUEUE` set
+/// to any of its stages; off by default).
 ///
 /// The gameplay frame is about 45 ms, and the card is busy for most of it
 /// running about 11,000 small commands at 130-140 W of its 220: it waits on
@@ -802,24 +803,10 @@ pub(crate) fn barriers(list: &ID3D12GraphicsCommandList, barriers: &[D3D12_RESOU
 /// Whether giving it a host queue of its own is worth the work it takes is
 /// what this plan is for: how many submissions would go there, how many
 /// would stay for what they hold, and how many waits between the queues
-/// it would take. `VICTORY_ASYNC_QUEUE=1` or `run` (the queue itself) is not
-/// built: it plans and says so.
+/// it would take.
+#[inline]
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("VICTORY_ASYNC_QUEUE").as_deref() {
-        Ok("plan") => {
-            tracing::info!("submissions are planned for a compute queue beside the direct queue (VICTORY_ASYNC_QUEUE=plan); everything runs as before");
-            true
-        }
-        Ok("1" | "run") => {
-            tracing::warn!(
-                "VICTORY_ASYNC_QUEUE=1 or run: the title's compute work on a host compute queue is not built (its lists are recorded as \
-                 direct lists); planned only, as with VICTORY_ASYNC_QUEUE=plan, and everything runs on the direct queue"
-            );
-            true
-        }
-        _ => false,
-    })
+    second_queue::mode() != Mode::Off
 }
 
 thread_local! {
@@ -827,8 +814,8 @@ thread_local! {
     /// type, and the submission a wait it passed relies on ([`for_title`]).
     static TITLE: std::cell::Cell<Option<(u32, u64)>> = const { std::cell::Cell::new(None) };
     /// What the title's own waits put the submission this thread sends next
-    /// behind ([`take_after`]).
-    static WAITED: std::cell::Cell<Vec<u64>> = const { std::cell::Cell::new(Vec::new()) };
+    /// behind ([`take_after`]); `None`: nobody looked.
+    static WAITED: std::cell::Cell<Option<Vec<u64>>> = const { std::cell::Cell::new(None) };
     /// The submission this thread placed last.
     static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The submission this thread records lists of ours for ([`records_for`]).
@@ -876,11 +863,13 @@ pub(crate) fn value_passed(queue: usize, wait: &crate::list::ValueWait) {
     if !on() {
         return;
     }
+    let by = super::late_met_by(wait);
     waits(|w| {
         let number = w.writer(wait.place().0, |value| wait.holds_for(value));
         w.behind(queue, number);
+        w.behind(queue, by);
     });
-    let Some(by) = super::late_met_by(wait) else {
+    let Some(by) = by else {
         return;
     };
     let mut after = AFTER.lock().unwrap_or_else(|e| e.into_inner());
@@ -890,13 +879,21 @@ pub(crate) fn value_passed(queue: usize, wait: &crate::list::ValueWait) {
     }
 }
 
+/// Queue `queue` was made to pass a wait that was not met: what its next
+/// submission comes behind is not known.
+pub(crate) fn forced(queue: usize) {
+    if on() {
+        waits(|w| w.behind(queue, Some(u64::MAX)));
+    }
+}
+
 /// What queue `queue`'s next submission comes behind ([`value_passed`]; 0:
 /// nothing), taken.
 pub(crate) fn take_after(queue: usize) -> u64 {
     if !on() {
         return 0;
     }
-    WAITED.set(waits(|w| w.take(queue)));
+    WAITED.set(Some(waits(|w| w.take(queue))));
     let mut after = AFTER.lock().unwrap_or_else(|e| e.into_inner());
     match after.iter().position(|a| a.0 == queue) {
         Some(i) => after.swap_remove(i).1,
@@ -923,8 +920,16 @@ pub(crate) struct Probe {
     writes: Vec<(usize, u64)>,
     /// The card meter's pairs of its lists.
     spans: Vec<u32>,
-    waits: Vec<u64>,
+    waits: Option<Vec<u64>>,
     tiles: u64,
+    /// One of its lists is a compute list; the last one is; all are.
+    any_compute: bool,
+    last_compute: bool,
+    all_compute: bool,
+    /// One of its lists holds work of ours that shares more than textures and
+    /// copies with other lists (`HostList::alone`), or names a texture whose
+    /// pages other textures share.
+    alone: bool,
 }
 
 /// Looks at the lists of a submission about to be prepared.
@@ -934,10 +939,12 @@ pub(crate) fn probe(runs: &[&super::HostList]) -> Probe {
     let mut moved = Vec::new();
     let mut writes = Vec::new();
     let mut spans = Vec::with_capacity(runs.len());
+    let mut alone = false;
     // The state the lists so far leave each texture in.
     let mut left: HashMap<usize, u32> = HashMap::new();
     for list in runs {
         spans.push(list.metered.load(Relaxed));
+        alone |= list.alone.load(Relaxed);
         moved.extend_from_slice(&list.moved.lock().unwrap_or_else(|e| e.into_inner()));
         for (at, what, _) in &list.deferred().writes {
             if let crate::queue::Written::Value(value) = what {
@@ -947,6 +954,7 @@ pub(crate) fn probe(runs: &[&super::HostList]) -> Probe {
         let states = list.states.lock().unwrap_or_else(|e| e.into_inner());
         for (key, (first, last, copy)) in states.iter() {
             textures.push(*key);
+            alone |= copy.aliased_rt.is_some();
             holds |= holds_of(*first, *last);
             let real = left.insert(*key, *last).unwrap_or_else(|| copy.state.load(Relaxed));
             holds |= now_of(real, *first);
@@ -972,7 +980,19 @@ pub(crate) fn probe(runs: &[&super::HostList]) -> Probe {
         spans,
         waits: WAITED.take(),
         tiles: TILES.load(Relaxed),
+        any_compute: runs.iter().any(|list| list.compute()),
+        last_compute: runs.last().is_some_and(|list| list.compute()),
+        all_compute: runs.iter().all(|list| list.compute()),
+        alone,
     }
+}
+
+/// Whether a submission of a title queue of type `title` has direct lists
+/// where earlier ones of that queue may be compute lists in the air (they were
+/// given up, `second_queue::give_up`): the title counts on the queue's own
+/// order and puts no wait between the two.
+fn turned_back(title: Option<u32>, all_compute: bool) -> bool {
+    title == Some(COMPUTE) && !all_compute
 }
 
 /// What the layer sends with a submission besides the title's lists.
@@ -986,11 +1006,33 @@ pub(crate) struct Sending {
     pub(crate) copies: Vec<usize>,
     pub(crate) steps: bool,
     pub(crate) mirror: bool,
+    /// Of those, lists that read the pool's mirror before its lists or after
+    /// them; a list after them.
+    pub(crate) pool: bool,
+    pub(crate) pool_after: bool,
+    /// Its preludes do more than move states; it holds an upscaling.
+    pub(crate) uploads: bool,
+    pub(crate) upscaled: bool,
+    /// It is sent by the thread that sends: it alone may go on beside compute
+    /// work.
+    pub(crate) published: bool,
     /// Its host lists, and the lists of ours among and before them (but for
     /// the sends' and the compare's).
     pub(crate) lists: usize,
     pub(crate) ours: usize,
 }
+
+/// What [`place`] says of a submission that is sent.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Place {
+    /// Where its direct lists wait for compute work before it.
+    pub(crate) joins: Joins,
+    /// Its compare is a list of the compute queue's, behind its last one.
+    pub(crate) check_compute: bool,
+}
+
+/// What was passed so far ([`Gate`]).
+static GATE: Mutex<Option<Gate>> = Mutex::new(None);
 
 static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
 
@@ -1012,7 +1054,7 @@ const WAITS_AT: usize = 18;
 
 /// Places a submission ([`Plan::place`]): `number` as in [`Ask::number`],
 /// `finished` as there.
-pub(crate) fn place(probe: Probe, number: u64, sending: &Sending, finished: u64) {
+pub(crate) fn place(probe: Probe, number: u64, sending: &Sending, finished: u64) -> Place {
     let title = probe.title.map(|t| t.0);
     let ask = Ask {
         number,
@@ -1038,12 +1080,52 @@ pub(crate) fn place(probe: Probe, number: u64, sending: &Sending, finished: u64)
         }
     });
     let holds = ask.holds;
+    // With the queue itself, what its lists are; on paper, what they could
+    // be. Compute work that is left running is open; unless it is the last of
+    // a published submission, with nothing behind it, all that comes after
+    // waits for it.
+    let (opens, last) = match second_queue::queues() {
+        Some(_) => (probe.any_compute, probe.last_compute),
+        None => (placed.engine == Engine::Compute, placed.engine == Engine::Compute),
+    };
+    let check_compute = last && sending.published && !sending.pool_after;
+    let always = title.is_none()
+        || (second_queue::queues().is_some() && turned_back(title, probe.all_compute))
+        || ask.steps
+        || ask.tiles
+        || sending.pool
+        || sending.uploads
+        || sending.upscaled
+        || probe.alone
+        || holds & TWINS != 0
+        || !sending.published;
+    let joins = {
+        let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+        let gate = gate.get_or_insert_with(Gate::default);
+        let open = gate.any();
+        let comes = Comes {
+            number,
+            opens,
+            always,
+            all: !check_compute || probe.alone || sending.upscaled || holds & TWINS != 0,
+            sends: sending.sends,
+            compares: sending.compares,
+            mirror: sending.mirror,
+            textures: &probe.textures,
+            moved: &probe.moved,
+            waits: probe.waits.as_deref(),
+        };
+        let joins = gate.pass(&comes, second_queue::mode(), finished);
+        second_queue::passed(joins, open, opens);
+        joins
+    };
     let run = Ran {
         number,
         engine: placed.engine,
         title,
         needs: placed.needs,
-        waits: probe.waits,
+        waits: probe.waits.unwrap_or_default(),
+        joins,
         placed: Instant::now(),
         began: u64::MAX,
         ended: 0,
@@ -1082,6 +1164,10 @@ pub(crate) fn place(probe: Probe, number: u64, sending: &Sending, finished: u64)
             STATS[COMPUTE_WAITS].fetch_add(1, Relaxed);
         }
     }
+    Place {
+        joins,
+        check_compute: check_compute && second_queue::queues().is_some(),
+    }
 }
 
 /// For the frame-rate line.
@@ -1092,7 +1178,7 @@ pub(crate) fn line(frames: f64) {
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
     let waits: f64 = s[WAITS_AT..].iter().sum();
     tracing::info!(
-        "two host queues, planned per frame (VICTORY_ASYNC_QUEUE; everything runs on the direct queue): submissions of the \
+        "two host queues, planned per frame (VICTORY_ASYNC_QUEUE): submissions of the \
          title's direct queue {:.1}, of its compute queues {:.1} ({:.1} lists), of its copy queues {:.1}, ours or not known {:.1}; \
          of the compute queues' submissions, {:.1} read a texture in both read states (a compute list would name the first \
          alone), {:.1} begin or end a texture in a drawing state and {:.1} copy depth twins (both stay on the direct queue), \
@@ -1134,6 +1220,7 @@ pub(crate) fn line(frames: f64) {
     if let Some(text) = sim(|s| s.line(frames)) {
         tracing::info!("{text}");
     }
+    second_queue::line(frames);
 }
 
 #[cfg(test)]
@@ -1356,9 +1443,46 @@ mod tests {
             title: Some(if engine == Engine::Compute { COMPUTE } else { 0 }),
             needs: [0; NEEDS],
             waits: Vec::new(),
+            joins: Joins::default(),
             placed: Instant::now(),
             began: u64::MAX,
             ended: 0,
+        }
+    }
+
+    /// As the second queue runs them: compute work behind all before it, the
+    /// direct queue on beside it, but for what waits.
+    #[test]
+    fn the_layout_of_the_queue_as_it_runs() {
+        let took = |runs: &[(Ran, f64)]| {
+            let mut model = Model { as_run: true, ..Model::new(0, true) };
+            for (ran, us) in runs {
+                model.run(ran, *us);
+            }
+            model.free
+        };
+        let start = || [(run(1, Engine::Direct), 100.0), (run(2, Engine::Compute), 50.0)];
+        let [a, b] = start();
+        assert_eq!(took(&[a, b, (run(3, Engine::Direct), 30.0)]), [130.0, 150.0]);
+        let [a, b] = start();
+        let head = Ran { joins: Joins { head: true, tail: false }, ..run(3, Engine::Direct) };
+        assert_eq!(took(&[a, b, (head, 30.0)]), [180.0, 150.0]);
+        let [a, b] = start();
+        let tail = Ran { joins: Joins { head: false, tail: true }, ..run(3, Engine::Direct) };
+        assert_eq!(took(&[a, b, (tail, 30.0)]), [150.0, 150.0]);
+        // Compute work that waits: the direct queue does, for that before it.
+        let [a, b] = start();
+        let head = Ran { joins: Joins { head: true, tail: false }, ..run(3, Engine::Compute) };
+        assert_eq!(took(&[a, b, (head, 30.0)]), [150.0, 180.0]);
+    }
+
+    /// Direct lists of a title's compute queue wait for compute lists before
+    /// them; nothing else does for this reason.
+    #[test]
+    fn a_compute_queue_turned_back_keeps_its_order() {
+        assert!(turned_back(Some(COMPUTE), false));
+        for (title, all_compute) in [(Some(COMPUTE), true), (Some(0), false), (Some(3), false), (None, false)] {
+            assert!(!turned_back(title, all_compute), "{title:?} {all_compute}");
         }
     }
 
@@ -1431,6 +1555,7 @@ mod tests {
         let text = s.line(1.0).expect("a line");
         assert!(text.contains("one behind the other 0.50 ms"), "{text}");
         assert!(text.contains("0.40 ms with the title's own waits alone"), "{text}");
+        assert!(text.contains("0.40 ms as VICTORY_ASYNC_QUEUE=run would have it"), "{text}");
         assert_eq!(s.line(1.0), None);
     }
 

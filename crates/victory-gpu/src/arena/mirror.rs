@@ -1283,6 +1283,8 @@ fn unmap(queue: &ID3D12CommandQueue, made: &Made, gone: &BTreeMap<usize, usize>)
         let flags = vec![D3D12_TILE_RANGE_FLAG_NULL; group.len()];
         let offsets = vec![0u32; group.len()];
         let n = group.len() as u32;
+        // (Behind compute work beside the direct queue, which may read there.)
+        crate::host::second_queue::before_send(queue);
         // SAFETY: `n` regions and `n` ranges of the same sizes, inside the
         // window's buffer (cut above); ranges without a mapping name no heap;
         // the submitting thread, as in `map_region`.
@@ -1381,6 +1383,7 @@ fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mu
         let offsets: Vec<u32> = group.iter().map(|g| g.3).collect();
         let counts: Vec<u32> = group.iter().map(|g| g.1).collect();
         let n = group.len() as u32;
+        crate::host::second_queue::before_send(queue);
         // SAFETY: `n` regions and `n` ranges of the same sizes, inside the
         // window's buffer and the heap (checked above); the submitting
         // thread, which alone sends to the queue here.
