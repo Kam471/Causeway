@@ -240,7 +240,7 @@ no bars, no seam in the one place looked at. `Play-Wide.cmd` (`scripts\play-wide
 Performance and frame generation off, and puts the saved DLSS and frame generation settings and the remembered
 victory.exe back afterwards (`-FrameGen 2`, `-Dlss`, `-Size`, `-Extra VICTORY_NAME=value`). Measured on this PC, Series X:
 
-Since 2026-12-03 it starts the one `victory.exe` (not `wideictory.exe`), with frame generation 2x (`-FrameGen 0`: off) and the
+Since 2026-12-03 it starts the one `victory.exe` (not `wideictory.exe`), with the frame generation saved in the F1 menu (`-FrameGen 0`: off, `2`, `3`, `4`) and the
 switches of the two nights below: room for geometry on the card, `VICTORY_POOL_WORDS`, `VICTORY_ARENA_AHEAD`, the split
 submission, `VICTORY_WINDOW_STICKY_S=30`, `VICTORY_PRESENT_SENT`, `VICTORY_ALIAS_DIRECT`. Runs before that:
 

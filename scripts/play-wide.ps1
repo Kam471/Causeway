@@ -1,8 +1,8 @@
-# Play-Wide: the game at 5120x1440 (32:9) with DLSS Performance, frame generation 2x and the settings measured on this PC
+# Play-Wide: the game at 5120x1440 (32:9) with DLSS Performance, the frame generation saved in F1 and the settings measured here
 # (docs/rig-launcher.md, the nights of 2026-12-02 and 12-03). The saved DLSS and frame generation settings and the
 # launcher's remembered victory.exe are put back when the game closes, so Play-MyRig.cmd stays the normal game. -FrameGen 0
 # turns frame generation off; -Extra adds switches and wins over the ones here. ASCII only.
-param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(0, 2)][int]$FrameGen = 2, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no')
+param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no')
 $g = Split-Path $PSScriptRoot -Parent; $h = "$env:LOCALAPPDATA\victory"; $utf8 = New-Object System.Text.UTF8Encoding($false)
 $set = "$h\victory-settings.txt"; $json = "$h\rig-launcher.json"
 if (Get-Process victory -ErrorAction SilentlyContinue) { 'The game is already running. Close it first.'; return }
@@ -12,7 +12,7 @@ function Set-Saved([string]$name, [string]$from, [string]$to) {
     $t = [IO.File]::ReadAllText($set)
     if ($from -and $t -match "(?m)^VICTORY_MENU_$name=$from\r?$") { [IO.File]::WriteAllText($set, ($t -replace "(?m)^VICTORY_MENU_$name=[a-z0-9]+", "VICTORY_MENU_$name=$to"), $utf8) }
 }
-$dlssWas = Get-Saved 'DLSS'; $fgWas = Get-Saved 'FRAMEGEN'; $jsonWas = [IO.File]::ReadAllText($json)
+$dlssWas = Get-Saved 'DLSS'; $fgWas = Get-Saved 'FRAMEGEN'; if ($FrameGen -lt 0 -and $fgWas) { $FrameGen = [int]$fgWas } elseif ($FrameGen -lt 0) { $FrameGen = 2 } $jsonWas = [IO.File]::ReadAllText($json)
 try {
     Set-Saved 'DLSS' $dlssWas $Dlss; Set-Saved 'FRAMEGEN' $fgWas "$FrameGen"
     $sets = "VICTORY_NATIVE_SIZE=$Size,VICTORY_PRESSURE_RELATIVE=1,VICTORY_POOL_TIGHTEST=1,VICTORY_SCREEN_EARLY=1"
