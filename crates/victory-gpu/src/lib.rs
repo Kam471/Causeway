@@ -36,6 +36,7 @@ pub mod cardpool;
 pub mod memory_model;
 #[cfg(windows)]
 mod arena;
+mod bink_planes;
 #[cfg(windows)]
 pub mod copycount;
 #[cfg(windows)]
@@ -360,6 +361,85 @@ pub use shadow::{
 };
 #[cfg(windows)]
 pub use arena::arena_reserved;
+/// Whether the title's physical pages the card reads are at home on the card
+/// (`VICTORY_PAGES_ON_CARD=1`): their writers copy what they write into the
+/// homes too ([`physical_page_written`]).
+#[cfg(windows)]
+pub fn pages_on_card() -> bool {
+    arena::homes::asked()
+}
+/// A writer wrote `bytes` bytes at `within` of the physical page of
+/// `section` at byte `offset`, read from `from`: into its home on the card,
+/// if it has one (`VICTORY_PAGES_ON_CARD=1`). `path`: DirectStorage's way
+/// ([`DS_PLAIN`], [`DS_WINDOW`], [`DS_SCATTERED`]); `direct`: `from` is the
+/// writer's own bytes, not our view of the section; `ram`: the whole page
+/// in title memory or our view (null: unknown), for
+/// `VICTORY_ARENA_DIRECT_CHECK`. Call [`direct_fence`] after the last, before
+/// the notices.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn physical_page_written(
+    section: usize,
+    offset: u64,
+    within: usize,
+    from: *const u8,
+    bytes: usize,
+    path: usize,
+    direct: bool,
+    ram: *const u8,
+) {
+    arena::homes::written(section, offset, within, from, bytes, path, direct, ram);
+}
+#[cfg(windows)]
+pub use arena::homes::{DS_PLAIN, DS_SCATTERED, DS_WINDOW, DsScope};
+/// Whether DirectStorage puts its bytes into the pages' homes itself
+/// (`VICTORY_ARENA_DIRECT_WRITES=1`, with `VICTORY_PAGES_ON_CARD=1`).
+#[cfg(windows)]
+pub fn direct_writes() -> bool {
+    arena::homes::direct_on()
+}
+/// A DirectStorage plain write put `src` at title address `at`: into the
+/// homes of its pages from `src` (`VICTORY_ARENA_DIRECT_WRITES=1`; nothing
+/// without it). Inside a [`DsScope`], after the bytes, before their notice.
+#[cfg(windows)]
+pub fn dstorage_plain_written(at: usize, src: &[u8]) {
+    arena::homes::direct_plain(at, src);
+}
+/// After a writer's [`physical_page_written`]s, before its notices: their
+/// stores into the homes are out (`VICTORY_ARENA_DIRECT_WRITES=1`).
+#[cfg(windows)]
+pub fn direct_fence() {
+    arena::homes::direct_fence();
+}
+
+/// The title registered a Bink movie's frame planes, `(address, bytes)`
+/// each (`victory-hle`'s `bink`): with `VICTORY_BINK_FROM_RAM` the card reads
+/// them from the PC's memory (`bink_planes`).
+#[cfg(windows)]
+pub fn bink_planes_registered(movie: usize, planes: &[(usize, usize)]) {
+    bink_planes::registered(movie, planes);
+}
+/// The title closed a Bink movie: its planes' heaps in the PC's memory go.
+#[cfg(windows)]
+pub fn bink_planes_closed(movie: usize) {
+    bink_planes::closed(movie);
+}
+/// A frame was decoded into a Bink plane at `at`: whether the card reads it
+/// from the PC's memory (nothing to copy); `false`, tell it written
+/// ([`bink_frame_written`]) as before.
+#[cfg(windows)]
+pub fn bink_plane_decoded(movie: usize, at: usize, len: usize) -> bool {
+    bink_planes::decoded(movie, at, len)
+}
+
+/// The title asks Windows about `[at, at + len)` (`XMemVirtualQuery`): the
+/// arena's pages the no-access probe shut there are opened first, counted as
+/// the title's call (`VICTORY_ARENA_NOACCESS_PROBE=1`; nothing without it).
+#[cfg(windows)]
+#[track_caller]
+pub fn arena_probe_title_call(at: usize, len: usize) {
+    arena::probe::title_call(at, len);
+}
 #[cfg(windows)]
 pub use watch::{
     SoftViews, kernel_writing, soft_view_guards, title_memory_allocated, title_memory_freed, title_memory_made_real,

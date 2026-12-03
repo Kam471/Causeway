@@ -870,6 +870,8 @@ pub fn title_memory_section(section: usize, bytes: u64, native_importable: bool)
 /// sees is of it any more, and [`beside`]'s view goes.
 pub fn title_memory_section_gone(section: usize) {
     crate::alias_rt::section_gone(section);
+    // `VICTORY_PAGES_ON_CARD=1`: its pages' homes are given out again.
+    crate::arena::homes::section_gone(section);
     // Nothing of ours may outlive the section: the port's regions over it are forgotten here
     // (their views stay mapped only while placed buffers hold them).
     crate::port::section_gone(section);
@@ -885,6 +887,14 @@ pub fn title_memory_section_gone(section: usize) {
         // (`crate::watch::title_memory_reading`), which came before this.
         unsafe { mem::UnmapViewOfFile(mem::MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void }) };
     }
+}
+
+/// The physical page title address `at` shows: its section and the byte
+/// offset of its 64 KiB page there (`None`: no view of a section there).
+pub(crate) fn page_at(at: usize) -> Option<(usize, u64)> {
+    let v = views();
+    let (&start, &(len, section, offset)) = v.views.range(..=at).next_back()?;
+    (at < start + len).then(|| (section, offset + ((at - start) & !(K64 - 1)) as u64))
 }
 
 /// The runtime mapped `[at, at + len)` as a view of `section` from
@@ -914,8 +924,27 @@ pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
             let twice = shown.len() == 2;
             v.pages_twice += usize::from(twice);
         }
+        // `VICTORY_ARENA_REMAP_STATS=1`: whether the arena showed these pages before.
+        if crate::arena::remaps::on()
+            && let Some((lo, hi)) = crate::arena::remaps::range()
+            && at >= lo
+            && at < hi
+        {
+            let outside = |off: u64| v.pages.get(&(section, off)).and_then(|shown| shown.iter().copied().find(|&a| a < lo || a >= hi));
+            crate::arena::remaps::mapped(at, len, section, offset, outside);
+        }
+        if crate::arena::remaps::on()
+            && let Some((lo, hi)) = crate::arena::remaps::pool_range()
+            && (lo..hi).contains(&at)
+        {
+            crate::arena::remaps::pool_mapped(at, len, section, offset);
+        }
         sync_view_bounds(&v);
     }
+    // `VICTORY_PAGES_ON_CARD=1`: the mirror's tiles there show these pages'
+    // homes. (Outside the views' lock: the mirror's commit takes its own lock,
+    // then that one.)
+    crate::arena::mirror::shown(at, len, section, offset);
     // This view is writable from now on: a guard over the same bytes at
     // another view must look at them again, and the pages are noted written
     // there (`crate::watch`).
@@ -1190,6 +1219,34 @@ pub(crate) fn cover_layout(at: usize, len: usize) -> String {
     }
     let shown: Vec<String> = runs.iter().take(24).map(|r| format!("{:#x}+{:#x}=s{:#x}@{:#x}", r.0, r.1, r.2, r.3)).collect();
     format!("{} runs: {}", runs.len(), shown.join(" "))
+}
+
+/// `[at, at + len)` as the runs of sections the views show it in, in order
+/// (address, bytes; each one run of one section, [`Cover::Run`], cut to the
+/// range); `None` if a part of it is not shown.
+pub(crate) fn cover_runs(at: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    let v = views();
+    let end = at.checked_add(len)?;
+    let start = v.views.range(..=at).next_back().map_or(at, |(&b, _)| b);
+    let mut runs: Vec<(usize, usize, usize, u64)> = Vec::new();
+    let mut reached = at;
+    for (&base, &(bytes, section, offset)) in v.views.range(start..end) {
+        if base + bytes <= at {
+            continue;
+        }
+        if base > reached {
+            return None;
+        }
+        reached = reached.max(base + bytes);
+        match runs.last_mut() {
+            Some(r) if r.0 + r.1 == base && r.2 == section && r.3 + r.1 as u64 == offset => r.1 += bytes,
+            _ => runs.push((base, bytes, section, offset)),
+        }
+    }
+    if reached < end {
+        return None;
+    }
+    Some(runs.into_iter().map(|(base, bytes, _, _)| (base.max(at), (base + bytes).min(end) - base.max(at))).collect())
 }
 
 /// The whole stretch of views around `[at, at + len)` that follow one

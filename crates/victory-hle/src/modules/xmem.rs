@@ -700,6 +700,10 @@ fn virtual_query_traced(
     let size = size_of::<MEMORY_BASIC_INFORMATION>();
     // A lazy view is committed memory to the title.
     materialize_for(address as usize, 1, Touch::TitleCall);
+    // A page of the arena the no-access probe shut is read-write to the
+    // title (`VICTORY_ARENA_NOACCESS_PROBE=1`).
+    #[cfg(windows)]
+    victory_gpu::arena_probe_title_call(address as usize, 1);
     // SAFETY: the title passes room for the whole structure; the host
     // fails on a null one.
     unsafe {
@@ -1868,11 +1872,73 @@ fn front_pages_touched(what: &str, pages: &[usize], bytes: usize, at: usize) {
 /// is copied again. Call when the bytes are there.
 /// `VICTORY_STREAM_NOTICE=0`: not told; what is then done is
 /// `VICTORY_PAGE_WRITES`' to say (`victory_gpu::title_memory_written`).
+///
+/// `source`: the writer's own copy of the bytes (`len` of them, from
+/// `offset`), which the pages' homes on the card are written from instead
+/// of our view of the section (`VICTORY_ARENA_DIRECT_WRITES=1`); `None`, or
+/// the switch off, from the view. `path`: DirectStorage's way, for the
+/// homes' counts (`victory_gpu::DS_WINDOW`, `DS_SCATTERED`).
+#[cfg(any(test, not(windows)))]
 pub(crate) fn pages_written(pages: &[usize], offset: usize, len: usize) {
+    pages_written_from(pages, offset, len, None, 1);
+}
+
+/// The pieces of bytes `[offset, offset + len)` of a page list, a page
+/// each: the page's place in the list from `offset / PAGE` on, the bytes
+/// `[lo, hi)` of it, and where they start among the `len` bytes written.
+fn page_pieces(offset: usize, len: usize) -> Vec<(usize, usize, usize, usize)> {
+    let (first, end) = (offset / PAGE, offset.saturating_add(len));
+    (first..end.div_ceil(PAGE))
+        .map(|page| {
+            let lo = offset.max(page * PAGE) - page * PAGE;
+            let hi = (end - page * PAGE).min(PAGE);
+            (page - first, lo, hi, page * PAGE + lo - offset)
+        })
+        .collect()
+}
+
+/// [`pages_written`], with the writer's own bytes and its way.
+pub(crate) fn pages_written_from(pages: &[usize], offset: usize, len: usize, source: Option<&[u8]>, path: usize) {
+    #[cfg(not(windows))]
+    let _ = (source, path);
     #[cfg(windows)]
     front_pages_touched("a DirectStorage write", pages, len, offset);
     if len == 0 {
         return;
+    }
+    // `VICTORY_PAGES_ON_CARD=1`: what was written goes into the pages' homes
+    // on the card too, read through our view of their section.
+    #[cfg(windows)]
+    if victory_gpu::pages_on_card() {
+        let end = offset.saturating_add(len);
+        let first = offset / PAGE;
+        let slices: Vec<Option<Slice>> = {
+            let table = page_table();
+            pages.get(first..end.div_ceil(PAGE)).unwrap_or(&[]).iter().map(|page| table.pages.get(page).cloned()).collect()
+        };
+        let source = source.filter(|s| s.len() >= len && victory_gpu::direct_writes());
+        for (i, lo, hi, at) in page_pieces(offset, len) {
+            let Some(Some(slice)) = slices.get(i) else { continue };
+            let view = slice.section.window(slice.index, 1);
+            // The writer's bytes for this page, from where they start in
+            // `source`; else our view of the page.
+            let from = match (source, view) {
+                (Some(source), _) => source[at..].as_ptr(),
+                (None, Some(view)) => (view + lo) as *const u8,
+                (None, None) => continue,
+            };
+            victory_gpu::physical_page_written(
+                slice.section.handle as usize,
+                (slice.index * PAGE) as u64,
+                lo,
+                from,
+                hi - lo,
+                path,
+                source.is_some(),
+                view.map_or(std::ptr::null(), |view| view as *const u8),
+            );
+        }
+        victory_gpu::direct_fence();
     }
     for (at, bytes) in shown_at(pages, offset, len) {
         if stream_notice() {
@@ -4556,6 +4622,27 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
+    /// A write from partway into its first page across two more: each page
+    /// gets its own bytes, from the right place among the written ones
+    /// (`pages_written_from` copying a scattered write into the homes).
+    #[test]
+    fn page_pieces_cover_the_write_once_in_order() {
+        for (offset, len) in [(0x3000, 2 * PAGE + 5), (0, PAGE), (PAGE - 1, 2), (0x1234, 0x100), (PAGE + 0x10, PAGE)] {
+            let pieces = page_pieces(offset, len);
+            let mut next = 0;
+            for &(i, lo, hi, at) in &pieces {
+                assert!(lo < hi && hi <= PAGE, "{offset:#x} {len:#x}: {lo:#x}..{hi:#x}");
+                assert_eq!(at, next, "{offset:#x} {len:#x}: page {i}");
+                // The page's bytes are the write's bytes `at..`.
+                assert_eq!((offset / PAGE + i) * PAGE + lo, offset + at);
+                next += hi - lo;
+            }
+            assert_eq!(next, len);
+            assert_eq!(pieces.first().map(|p| p.1), Some(offset % PAGE));
+            assert!(pieces[1..].iter().all(|p| p.1 == 0));
+        }
+    }
+
     use super::*;
 
     /// Held by the tests that make page-mapping copies (which hold the whole

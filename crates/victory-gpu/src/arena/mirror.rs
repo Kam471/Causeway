@@ -106,7 +106,7 @@ pub(crate) const PIECE: usize = 4 << 20;
 /// the rest of the run.
 pub(crate) fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR").is_some_and(|v| v == "1") || super::homes::asked())
 }
 
 /// Whether the mirror is in use: asked for, and the arena taken
@@ -114,6 +114,14 @@ pub(crate) fn asked() -> bool {
 #[inline]
 pub(crate) fn on() -> bool {
     asked() && super::range().is_some()
+}
+
+/// Whether the arena's tiles show the pages' homes on the card
+/// (`VICTORY_PAGES_ON_CARD=1`, `super::homes`): mapped as the title maps
+/// pages, nothing sent.
+#[inline]
+pub(crate) fn pages() -> bool {
+    super::homes::asked() && on()
 }
 
 /// Whether textures in the arena are detiled from the mirror
@@ -374,6 +382,12 @@ pub(crate) fn in_pool(at: usize) -> bool {
     POOL.get().and_then(Option::as_ref).is_some_and(|m| (m.at..m.at + m.len).contains(&at))
 }
 
+/// Whether title address `at` lies in a tile of the pool's mirror that has
+/// card memory (for `super::remaps`' line).
+pub(crate) fn pool_on_card(at: usize) -> bool {
+    POOL.get().and_then(Option::as_ref).is_some_and(|m| (m.at..m.at + m.len).contains(&at) && m.is_committed((at - m.at) / TILE))
+}
+
 /// Whether `[at, end)` meets the pool's mirror.
 #[inline]
 pub(crate) fn meets_pool(at: usize, end: usize) -> bool {
@@ -602,6 +616,22 @@ fn census_write() {
     }
 }
 
+/// Whether the card reads title address `at` of the arena through the
+/// mirror: it lies in a tile that has memory (with the pages at home on the
+/// card, the home of the page the title shows there). For the homes' check.
+pub(crate) fn card_sees(at: usize) -> bool {
+    MADE.get()
+        .and_then(Option::as_ref)
+        .is_some_and(|made| (made.at..made.at + made.len).contains(&at) && made.is_committed((at - made.at) / TILE))
+}
+
+/// Whether the card reads any of title memory `[from, to)` in the arena
+/// through the mirror's buffers, views or textures, as far as the ranges
+/// noted with `VICTORY_ARENA_COVER_STATS=1` say; `None` without it.
+pub(crate) fn card_reads(from: usize, to: usize) -> Option<bool> {
+    stats_on().then(|| meets(&USED.lock().unwrap_or_else(|e| e.into_inner()), from, to))
+}
+
 /// A region's mirror by its index.
 fn made_by(idx: u8) -> Option<&'static Made> {
     match idx {
@@ -700,6 +730,9 @@ fn runs(bits: &[AtomicU64], from: usize, to: usize) -> Vec<(usize, usize)> {
 /// the copies of the next submission ([`map_pending`]): never from the
 /// title's threads, beside the queue's other calls.
 fn commit(made: &Made, at: usize, len: usize) -> Result<ID3D12Heap, Refused> {
+    if made.idx == 0 && pages() {
+        return commit_homes(made, at, len);
+    }
     let (from, to) = ((at - made.at) / TILE, (at + len - made.at).div_ceil(TILE));
     let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
     let missing: Vec<usize> = (from..to).filter(|&tile| !made.is_committed(tile)).collect();
@@ -751,6 +784,72 @@ fn commit(made: &Made, at: usize, len: usize) -> Result<ID3D12Heap, Refused> {
     heaps.heaps.first().cloned().ok_or(Refused::NoHeap)
 }
 
+/// [`commit`] with the pages at home on the card ([`pages`]): the tiles of
+/// `[at, at + len)` not yet the mirror's are, each mapped to the home of the
+/// page the title shows there now (made now if it has none); a tile over no
+/// page is left unmapped until the title shows one ([`shown`]). A heap of
+/// homes is given for the copy in place to hold.
+fn commit_homes(made: &Made, at: usize, len: usize) -> Result<ID3D12Heap, Refused> {
+    let (from, to) = ((at - made.at) / TILE, (at + len - made.at).div_ceil(TILE));
+    let missing: Vec<usize> = (from..to).filter(|&tile| !made.is_committed(tile)).collect();
+    let mut kept: Option<ID3D12Heap> = None;
+    let mut mappings = Vec::with_capacity(missing.len());
+    for &tile in &missing {
+        let address = made.at + tile * TILE;
+        made.committed[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
+        let Some((section, offset)) = crate::inplace::page_at(address) else {
+            continue;
+        };
+        let Some((heap, page)) = super::homes::home(section, offset, address, most_tiles()) else {
+            return Err(Refused::Full);
+        };
+        mappings.push((made.idx, tile as u32, 1, heap.clone(), page));
+        kept = Some(heap);
+    }
+    let kept = match kept.or_else(super::homes::any_heap) {
+        Some(heap) => heap,
+        None => return Err(Refused::NoHeap),
+    };
+    let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    heaps.tiles += mappings.len() as u64;
+    heaps.pending.extend(mappings);
+    Ok(kept)
+}
+
+/// The title now shows `[at, at + len)` as `section` from `offset` on
+/// (`crate::inplace`'s `title_memory_view`): with the pages at home on the
+/// card ([`pages`]), the mirror's tiles there are mapped to those pages'
+/// homes (made now if they have none), at the next submission.
+pub(crate) fn shown(at: usize, len: usize, section: usize, offset: u64) {
+    if !pages() || len == 0 {
+        return;
+    }
+    let Some(made) = MADE.get().and_then(Option::as_ref) else {
+        return;
+    };
+    let (lo, hi) = (at.max(made.at), (at + len).min(made.at + made.len));
+    if lo >= hi {
+        return;
+    }
+    let mut mappings = Vec::new();
+    let mut address = lo & !(TILE - 1);
+    while address < hi {
+        let tile = (address - made.at) / TILE;
+        if made.is_committed(tile) {
+            let page = offset + (address - at) as u64;
+            if let Some((heap, home)) = super::homes::home(section, page, address, most_tiles()) {
+                mappings.push((made.idx, tile as u32, 1, heap, home));
+            }
+        }
+        address += TILE;
+    }
+    if mappings.is_empty() {
+        return;
+    }
+    super::homes::counted(super::homes::COUNT_REMAPS, mappings.len() as u64);
+    HEAPS.lock().unwrap_or_else(|e| e.into_inner()).pending.extend(mappings);
+}
+
 /// Puts the mappings [`commit`] gave out on `queue`: on the submitting
 /// thread, before the submission's copies and lists go to the queue. Each is
 /// checked against its window and its heap first, and a tile already mapped
@@ -776,13 +875,26 @@ pub(crate) fn map_pending(device: &ID3D12Device, queue: &ID3D12CommandQueue) {
 /// [`map_pending`] for one region's mappings.
 fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mut pending: Vec<(u32, u32, ID3D12Heap, u32)>) {
     let tiles = made.len.div_ceil(TILE);
-    // Checked, and the tiles' mapped bits set (each tile once).
+    // Pages at home on the card: a tile is mapped again each time the title
+    // shows another page there; of a tile's mappings since the last
+    // submission, the last one is the one that stands (they are one tile
+    // each).
+    let again = made.idx == 0 && pages();
+    if again {
+        let mut seen = std::collections::HashSet::new();
+        pending.reverse();
+        pending.retain(|(first, _, _, _)| seen.insert(*first));
+        pending.reverse();
+    }
+    // Checked, and the tiles' mapped bits set (each tile once). (The homes'
+    // heaps are bigger than the mirror's own.)
+    let heap_tiles = if again { super::homes::HEAP_PAGES } else { CHUNK_TILES } as usize;
     pending.retain(|(first, count, _, offset)| {
         let (first, count) = (*first as usize, *count as usize);
         let fits = count != 0
             && first + count <= tiles
             && first / WINDOW_TILES == (first + count - 1) / WINDOW_TILES
-            && *offset as usize + count <= CHUNK_TILES as usize;
+            && *offset as usize + count <= heap_tiles;
         if !fits {
             tracing::error!(first, count, offset, tiles, "arena mirror: a tile mapping out of range left out");
             return false;
@@ -790,7 +902,7 @@ fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mu
         let twice = (first..first + count)
             .filter(|&tile| made.mapped[tile / 64].fetch_or(1 << (tile % 64), SeqCst) & (1 << (tile % 64)) != 0)
             .count();
-        if twice != 0 {
+        if twice != 0 && !again {
             tracing::error!(first, count, twice, "arena mirror: tiles given out to be mapped again left out");
             return false;
         }
@@ -900,6 +1012,11 @@ fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap)> {
         refused(Refused::TooBig);
         return None;
     }
+    // A Bink plane read from the PC's memory under it is read from its homes
+    // now: copied from here on (`crate::bink_planes`).
+    if arena.is_some() {
+        crate::bink_planes::over_mirror(start, len, if TAKING_TEXTURE.get() { "texture" } else { "buffer or view" });
+    }
     if (start - lo) / WINDOW != (start + len - 1 - lo) / WINDOW {
         refused(Refused::AcrossWindows);
         return None;
@@ -950,10 +1067,19 @@ pub(crate) fn placed(start: u64, len: u64) -> Option<crate::inplace::Placed> {
 /// A texture's memory `[start, start + len)` in the arena: the card's
 /// address of it in the mirror, for its detiling there.
 pub(crate) fn texture(start: u64, len: u64) -> Option<u64> {
-    let (window, offset, _) = take(start, len)?;
+    TAKING_TEXTURE.set(true);
+    let taken = take(start, len);
+    TAKING_TEXTURE.set(false);
+    let (window, offset, _) = taken?;
     COUNTS[TEXTURES].fetch_add(1, Relaxed);
     note_kind(&TEXTURE_TILES, start, len);
     Some(window.gpu + offset)
+}
+
+thread_local! {
+    /// Whether this thread's [`take`] is for a texture (for `crate::bink_planes`'s
+    /// words).
+    static TAKING_TEXTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A texture of the mirror's was detiled anew ([`texture`]).
@@ -985,6 +1111,9 @@ static ARENA_BUFFERS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new()
 /// A buffer or view (`texture` false) or a texture over title memory
 /// `[start, start + len)` was made: noted by tile if it lies in the arena.
 pub(crate) fn made_over(texture: bool, start: u64, len: u64) {
+    if !texture {
+        crate::bink_planes::buffer_made(start, len);
+    }
     if !kinds_on() || len == 0 {
         return;
     }
@@ -1019,6 +1148,7 @@ static ROOT_ASKS: Mutex<BTreeMap<(String, u8, &'static str), (u64, std::collecti
 /// A draw or dispatch bound a root view at title `address` for shader `hash`,
 /// root slot `slot`, of `kind` (cbv, srv or uav).
 pub(crate) fn root_asked(address: u64, hash: &str, slot: u8, kind: &'static str) {
+    crate::bink_planes::root_bound(address, hash, slot, kind);
     if !kinds_on() || kinds_file().is_none() {
         return;
     }
@@ -1259,6 +1389,10 @@ fn meets(set: &BTreeMap<usize, usize>, from: usize, to: usize) -> bool {
 
 /// `[at, at + len)` is to be sent: what of it lies in committed tiles.
 fn mark(made: &Made, at: usize, len: usize) {
+    // The pages at home on the card: their writers write the homes.
+    if made.idx == 0 && pages() {
+        return;
+    }
     let (from, to) = (at.max(made.at), (at + len).min(made.at + made.len));
     if from >= to {
         return;
@@ -1320,6 +1454,11 @@ pub(crate) fn due(blocks: &[usize]) {
         if let Some(made) = made {
             mark(made, block * BLOCK, BLOCK);
         }
+        // With the pages at home on the card, `mark` sends nothing: what the
+        // title writes through another view of the page is not in its home
+        // (no copy from title memory here, by design: those stores are to
+        // reach the home by a hook at the writing code, `homes::outside_write`
+        // names the sites). Only the count goes up.
         crate::cardpool::card_written((block * BLOCK) as u64, BLOCK as u64);
     }
     if !stats_on() {
@@ -3274,6 +3413,9 @@ pub(crate) fn line(frames: f64) {
         per(mappings),
         refusals.join(", "),
     );
+    if pages() {
+        tracing::info!("mirror{}", super::homes::line(frames));
+    }
     if stats_on() {
         let [blocks, read, committed, rest] = std::array::from_fn(|i| DUE[i].swap(0, Relaxed));
         tracing::info!(

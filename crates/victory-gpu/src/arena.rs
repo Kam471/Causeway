@@ -30,7 +30,10 @@
 //! noted them ([`check`]).
 #![cfg(windows)]
 
+pub(crate) mod homes;
 pub(crate) mod mirror;
+pub(crate) mod probe;
+pub(crate) mod remaps;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -50,13 +53,14 @@ static END: AtomicUsize = AtomicUsize::new(0);
 static NOTED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the arena is uploaded on write (`VICTORY_ARENA_UPLOAD=1`, or
-/// the check below, or the mirror, which is driven by the same notices).
+/// the check below, or the mirror, which is driven by the same notices, or
+/// the no-access probe, which needs the arena out of the guards: `probe`).
 /// Read once: the arena is taken from the guards when it is reserved, for
 /// the rest of the run.
 pub(crate) fn upload_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        ["VICTORY_ARENA_UPLOAD", "VICTORY_ARENA_UPLOAD_CHECK", "VICTORY_ARENA_MIRROR"]
+        ["VICTORY_ARENA_UPLOAD", "VICTORY_ARENA_UPLOAD_CHECK", "VICTORY_ARENA_MIRROR", "VICTORY_ARENA_NOACCESS_PROBE"]
             .iter()
             .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
     })
@@ -73,6 +77,8 @@ pub(crate) fn check_on() -> bool {
 /// `XMemVirtualAlloc`): if it is the arena, it is uploaded on write from
 /// here on.
 pub fn arena_reserved(at: usize, len: usize, protect: u32) {
+    remaps::reserved(at, len, protect);
+    probe::placeholder(at, len);
     if !upload_on() || len < SMALLEST || at == 0 {
         return;
     }
@@ -121,6 +127,10 @@ pub fn arena_reserved(at: usize, len: usize, protect: u32) {
         check = check_on(),
         "arena upload-on-write: the arena is neither guarded nor write-watched; the copies over it take what its writers tell (VICTORY_ARENA_UPLOAD=1)"
     );
+    // `VICTORY_ARENA_NOACCESS_PROBE=1`: its pages no-access from now on.
+    if !probe::page_pool_asked() {
+        probe::start(at, len);
+    }
 }
 
 /// The title freed or decommitted `[at, at + len)` (no length: the whole
@@ -186,8 +196,40 @@ pub(crate) fn wrote(at: usize, len: usize) {
     wrote_by(at, len, std::panic::Location::caller());
 }
 
+/// [`wrote`] for a remap: the title shows other pages at `[at, at + len)`.
+/// Nothing was written to those pages; with the pages at home on the card
+/// (`homes`) their homes keep what they hold (what the card wrote there
+/// included), and only the copies by address take the remap as written.
+#[track_caller]
+pub(crate) fn remapped(at: usize, len: usize) {
+    wrote_not_homes(at, len);
+}
+
+/// [`wrote`] of bytes the pages' homes on the card have already (`homes`):
+/// a remap, which writes nothing, or a write told again at another view of
+/// the same pages, or DirectStorage's page writes, which `xmem` copies into
+/// the homes by page.
+#[track_caller]
+pub(crate) fn wrote_not_homes(at: usize, len: usize) {
+    REMAP.set(true);
+    wrote_by(at, len, std::panic::Location::caller());
+    REMAP.set(false);
+}
+
+thread_local! {
+    /// Whether this thread's [`wrote_by`] is for a remap ([`remapped`]).
+    static REMAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// [`wrote`], told by the code at `by` (for the check's notes, [`Last`]).
 fn wrote_by(at: usize, len: usize, by: &'static std::panic::Location<'static>) {
+    // With the pages at home on the card: what a writer wrote goes into the
+    // homes of the pages there too (a remap writes nothing; a DirectStorage
+    // write with `VICTORY_ARENA_DIRECT_WRITES=1` puts its bytes there
+    // itself, `homes::direct_plain`).
+    if mirror::pages() && !REMAP.get() && !homes::homes_have_it() {
+        homes::copy_in(at, len, by);
+    }
     // The mirror's bytes to send, first: a texture that sees the count
     // raised below then finds them among the ones its submission sends
     // (`mirror`'s notes).
