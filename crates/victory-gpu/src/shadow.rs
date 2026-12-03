@@ -6472,6 +6472,7 @@ impl Shadow {
     /// before the submission (a copy per declared range and submission);
     /// a GPU-side dirty mask would save that if big ranges make it slow.
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        self.note_batch_write(list, address, len);
         if !self.parts.is_empty() {
             for (part, at, n) in self.in_parts(address, len) {
                 part.gpu_writes(list, at, n);
@@ -6492,7 +6493,6 @@ impl Shadow {
         // inside this one with a copy of its own, a texture in it) is not
         // told: the card's writes are not seen by write watching.
         if self.place.is_some() {
-            list.note_batch_write(address, len);
             #[cfg(windows)]
             crate::arena::mirror::shader_wrote(address, len);
             #[cfg(windows)]
@@ -6535,7 +6535,6 @@ impl Shadow {
             && self.write_combined()
         {
             let clamped = len.min(self.left(address));
-            list.note_batch_write(address, clamped);
             self.written.store(true, Ordering::Relaxed);
             WC_LEFT.fetch_add(clamped, Ordering::Relaxed);
             if unified_stats() {
@@ -6557,6 +6556,7 @@ impl Shadow {
     /// sub-ranges whose title page protection forbids GPU writes
     /// ([`title_memory_gpu_readonly`]) when `VICTORY_GPU_RO_SKIP` is enabled.
     pub(crate) fn shader_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64, pipeline: usize) {
+        self.note_batch_write(list, address, len);
         if !self.parts.is_empty() {
             for (part, at, n) in self.in_parts(address, len) {
                 part.shader_writes(list, at, n, pipeline);
@@ -6568,7 +6568,6 @@ impl Shadow {
         #[cfg(windows)]
         crate::arena::mirror::census_wrote(address, len);
         if self.place.is_some() {
-            list.note_batch_write(address, len);
             #[cfg(windows)]
             crate::arena::mirror::shader_wrote(address, len);
             #[cfg(windows)]
@@ -6630,7 +6629,6 @@ impl Shadow {
             && self.write_combined()
         {
             let clamped = len.min(self.left(address));
-            list.note_batch_write(address, clamped);
             self.written.store(true, Ordering::Relaxed);
             WC_LEFT.fetch_add(clamped, Ordering::Relaxed);
             if unified_stats() {
@@ -6679,6 +6677,17 @@ impl Shadow {
         #[cfg(feature = "diagnostics")]
         crate::host::wide_write(address, len, pipeline);
         list.defer_gpu_write(self, address as usize, len as usize);
+    }
+
+    /// Shaders (or a copy placed in the list) may write `[address, address +
+    /// len)` of the copy: noted for the list's open batch of indirect records
+    /// (`crate::draw::batches`, 3 and 4), whatever is done about copying it
+    /// back (a part left on the card, or cut off as read-only, is written all
+    /// the same).
+    fn note_batch_write(&self, list: &HostList, address: u64, len: u64) {
+        if crate::draw::batch_log() {
+            list.note_batch_write(address, len);
+        }
     }
 
     /// Shaders of `list` write `[address, address + len)` of this copy (no

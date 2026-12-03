@@ -1974,8 +1974,10 @@ mod tests {
             tables: crate::draw::TablePlan::new(&[], &[]),
             stores,
             stores_by_address: false,
+            stores_past_views: false,
             writes: stores,
             picks: Default::default(),
+            bound: Default::default(),
         }));
         Arc::new(Shader {
             stage,
