@@ -6190,6 +6190,8 @@ struct Handoff {
     /// another part begins.
     firsts: Vec<usize>,
     parts: Vec<usize>,
+    /// Of each of `parts`, whether it waits for those before it ([`Part`]).
+    waits: Vec<bool>,
     take: Option<CardTake<'static>>,
     flown: bool,
     heaps: crate::descriptor::SyncedHeaps,
@@ -6907,12 +6909,20 @@ fn stale_of(
 /// joined, eight at most: the thread works 51.4 ms a frame instead of 54.8, the
 /// frame is 0.6 to 3 ms shorter.) What differs here: the parts are taken
 /// off one queue's entries of the line (`crate::queue`), still go to the queue
-/// in calls of their own, and everything they refresh is brought up to date in
-/// front of the first ([`refresh_front`], without which a later part's title
-/// bytes under an earlier part's declared writes would go missing).
+/// in calls of their own (in one with `VICTORY_JOIN_SEND=1`, [`joints`]), and
+/// everything they refresh is brought up to date in front of the first
+/// ([`refresh_front`], without which a later part's title bytes under an
+/// earlier part's declared writes would go missing).
 pub(crate) fn joins() -> (usize, usize) {
     if ahead_of_writes() { joins_asked() } else { (1, 1) }
 }
+
+/// Where a part of joined submissions ([`joins`]) begins among the lists, and
+/// whether the title has it wait for the parts before it on the card: for a
+/// memory value that those parts write ([`may_meet`]) or a fence that only
+/// they will set, or as another queue's (`VICTORY_JOIN_SEND_NOWAIT`,
+/// [`joints`]).
+pub(crate) type Part = (usize, bool);
 
 fn joins_asked() -> (usize, usize) {
     static MOST: OnceLock<(usize, usize)> = OnceLock::new();
@@ -6941,7 +6951,7 @@ fn joins_asked() -> (usize, usize) {
 /// Only for the relay's exact wait ([`relay_exact`]), which waits for the
 /// flights that write what is read and not for the parts just sent; a
 /// settle for everything would wait for those as well.
-fn cut_waiting(runs: &[&HostList], parts: &[usize]) -> Option<usize> {
+fn cut_waiting(runs: &[&HostList], parts: &[Part]) -> Option<usize> {
     if parts.is_empty() || !cut_waiting_on() || !relay_exact() {
         return None;
     }
@@ -6954,7 +6964,7 @@ fn cut_waiting(runs: &[&HostList], parts: &[usize]) -> Option<usize> {
     };
     let why = |runs: &[&HostList]| blocked_by(&written, runs, false).or_else(|| card_steps::copied_read(&copies, runs).then_some(WHY_READ));
     let mut cut = 0;
-    for &end in parts.iter().chain(std::iter::once(&runs.len())) {
+    for end in parts.iter().map(|p| p.0).chain([runs.len()]) {
         match why(&runs[cut..end]) {
             None => cut = end,
             Some(WHY_READ) => break,
@@ -7002,6 +7012,52 @@ pub(crate) fn will_meet(list: &HostList, wait: &crate::list::ValueWait) -> bool 
     let deferred = list.deferred();
     let last = deferred.writes.iter().rev().find(|(at, _, n)| *at < address + bytes && address < *at + *n);
     matches!(last, Some((at, crate::queue::Written::Value(v), n)) if *at == address && *n >= bytes && wait.holds_for(*v))
+}
+
+/// Whether a bottom-of-pipe write of `list` meets `wait` ([`will_meet`]) or
+/// may: one of another width, or of what is not known yet (a timestamp), too.
+/// Title memory is not asked: it may hold a value that meets the wait from
+/// the frame before.
+pub(crate) fn may_meet(list: &HostList, wait: &crate::list::ValueWait) -> bool {
+    writes_may_meet(&list.deferred().writes, wait)
+}
+
+/// [`may_meet`] of a list's `writes`.
+fn writes_may_meet(writes: &[(usize, crate::queue::Written, usize)], wait: &crate::list::ValueWait) -> bool {
+    let (address, bytes) = wait.place();
+    // The last write there says.
+    match writes.iter().rev().find(|(at, _, n)| *at < address + bytes && address < *at + *n) {
+        Some((at, crate::queue::Written::Value(v), n)) if *at == address && *n >= bytes => wait.holds_for(*v),
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// A part that writes the value waited for is waited for, whatever title
+/// memory holds (here: a flag that is 1 already, from the frame before).
+#[cfg(test)]
+#[test]
+fn a_flag_set_every_frame_is_waited_for_though_memory_still_holds_it() {
+    use crate::queue::Written::{GpuTimestamp, Value};
+    let flag: Box<u32> = Box::new(1);
+    let at = std::ptr::from_ref(&*flag) as usize;
+    let equal = crate::list::ValueWait::of(at as u64, 3, 1, false);
+    assert!(equal.met(), "memory meets it already");
+    assert!(writes_may_meet(&[(at, Value(1), 4)], &equal));
+    // Of two writes there the last says.
+    assert!(writes_may_meet(&[(at, Value(0), 4), (at, Value(1), 4)], &equal));
+    assert!(!writes_may_meet(&[(at, Value(1), 4), (at, Value(0), 4)], &equal));
+    // A wider write from there on, one that begins before it, one of a value
+    // not known yet.
+    assert!(writes_may_meet(&[(at, Value(1), 8)], &equal));
+    assert!(writes_may_meet(&[(at - 4, Value(0), 8)], &equal));
+    assert!(writes_may_meet(&[(at, GpuTimestamp, 8)], &equal));
+    // Written beside it, or not at all: nothing to wait for.
+    assert!(!writes_may_meet(&[(at + 4, Value(1), 4), (at - 4, Value(1), 4)], &equal));
+    assert!(!writes_may_meet(&[], &equal));
+    // Half of a wide value is not the value: it may be.
+    let wide = crate::list::ValueWait::of(at as u64, 3, 1, true);
+    assert!(writes_may_meet(&[(at, Value(0), 4)], &wide));
 }
 
 /// Whether a submission sent ahead is cut before its first list that waits
@@ -8114,6 +8170,7 @@ mod fill_wait;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
 mod font;
+mod joints;
 mod land_diff;
 pub(crate) use land_diff::asked as land_diff_asked;
 mod lazy;
@@ -10504,7 +10561,7 @@ impl Host {
 
     /// [`Host::execute_late`] of parts of submissions in one: another begins
     /// at each place of `order` in `parts` ([`joins`]).
-    pub(crate) fn execute_parts(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[usize]) {
+    pub(crate) fn execute_parts(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[Part]) {
         if order.is_empty() {
             crate::list::recycle(lists, &order);
             return;
@@ -10516,8 +10573,8 @@ impl Host {
         } {
             match split(lists, order, cut) {
                 Ok([(lists, order), (more, behind)]) => {
-                    let first: Vec<usize> = parts.iter().copied().filter(|&p| p < cut).collect();
-                    let second: Vec<usize> = parts.iter().filter(|&&p| p > cut).map(|p| p - cut).collect();
+                    let first: Vec<Part> = parts.iter().copied().filter(|p| p.0 < cut).collect();
+                    let second: Vec<Part> = parts.iter().filter(|p| p.0 > cut).map(|&(p, waits)| (p - cut, waits)).collect();
                     self.execute_parts(lists, order, &first);
                     self.execute_parts(more, behind, &second);
                 }
@@ -10528,7 +10585,7 @@ impl Host {
         self.send_late(lists, order, parts);
     }
 
-    fn send_late(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[usize]) {
+    fn send_late(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[Part]) {
         let apart = split_send();
         let sent = {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
@@ -10751,11 +10808,7 @@ impl Host {
         // SAFETY: closed lists; the fence is ours, and its value was given
         // under the submission lock, in the order of this thread's sends.
         let signalled = unsafe {
-            let mut from = 0;
-            for to in cuts.into_iter().chain([h.lists.len()]) {
-                self.queue.ExecuteCommandLists(&h.lists[from..to]);
-                from = to;
-            }
+            self.send_parts(&h.lists, &cuts, &h.waits, h.fence);
             self.queue.Signal(&self.fence, h.fence)
         };
         awake::sent(&self.device);
@@ -11046,7 +11099,7 @@ impl Host {
     ///
     /// `parts`: the lists of `runs` at which another part begins
     /// ([`joins`]): those go to the queue in calls of their own, one after the
-    /// other, as they would have.
+    /// other, as they would have ([`Host::send_parts`]).
     ///
     /// `publish` ([`split_send`], with `late`): the submission is prepared and
     /// published, and the thread that sends submissions sends it
@@ -11054,7 +11107,7 @@ impl Host {
     fn submit<'a>(
         &'a self,
         runs: &[&HostList],
-        parts: &[usize],
+        parts: &[Part],
         late: bool,
         publish: bool,
     ) -> Option<(std::sync::MutexGuard<'a, u64>, Sent)> {
@@ -11213,7 +11266,8 @@ impl Host {
             }
             None => runs,
         };
-        let parts: Vec<usize> = parts.iter().map(|&n| n + usize::from(own.is_some())).collect();
+        let waits: Vec<bool> = parts.iter().map(|p| p.1).collect();
+        let parts: Vec<usize> = parts.iter().map(|p| p.0 + usize::from(own.is_some())).collect();
         // The plan for two queues: the textures' states before the preludes
         // move them.
         let probe = two_queues::on().then(|| two_queues::probe(runs));
@@ -11573,6 +11627,7 @@ impl Host {
                 lists,
                 firsts,
                 parts,
+                waits,
                 take,
                 flown,
                 heaps: heaps_synced,
@@ -11642,12 +11697,7 @@ impl Host {
             }
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
-                let mut from = 0;
-                for to in cuts.into_iter().chain([lists.len()]) {
-                    before_send(&self.queue);
-                    self.queue.ExecuteCommandLists(&lists[from..to]);
-                    from = to;
-                }
+                self.send_parts(&lists, &cuts, &waits, *submitted);
                 self.queue.Signal(&self.fence, *submitted)
             };
             awake::sent(&self.device);
@@ -17715,6 +17765,7 @@ impl Meter {
         card_clock_line(frames, ms);
         crate::cardmeter::line(frames);
         two_queues::line(frames);
+        joints::line(frames);
         #[cfg(feature = "diagnostics")]
         spans::line(frames);
         crate::shadow::back_line(frames);

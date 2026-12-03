@@ -547,8 +547,9 @@ enum Job {
     /// the parts of it are known when they are.
     Lists(usize, Recordings),
     /// Parts taken along with a submission ([`crate::host::joins`]): where they
-    /// begin in the order, and the signals given behind them.
-    Joined(usize, Vec<crate::list::Detached>, Vec<usize>, Vec<usize>, Vec<(crate::fence::FenceRef, u64)>),
+    /// begin in the order, the signals given behind them, and whether a wait
+    /// taken since the last part is one those parts meet on the card.
+    Joined(usize, Vec<crate::list::Detached>, Vec<usize>, Vec<crate::host::Part>, Vec<(crate::fence::FenceRef, u64)>, bool),
     /// A signal of the queue's (the fence is held, as for a wait).
     Signal(crate::fence::FenceRef, u64),
     /// A frame is shown: the base texture (and optional overlay plane) and the states their lists leave them in.
@@ -682,10 +683,16 @@ impl Work for Job {
         // Nothing but waits and signals that a submission may follow.
         let (queue, count, lists, signals) = match self {
             Job::Run(queue, lists, order) => (*queue, 1, (&*lists, &*order), &[][..]),
-            Job::Joined(queue, lists, order, parts, signals) => (*queue, 1 + parts.len(), (&*lists, &*order), &signals[..]),
+            Job::Joined(queue, lists, order, parts, signals, _) => (*queue, 1 + parts.len(), (&*lists, &*order), &signals[..]),
             _ => return Err(next),
         };
         let hosts = || lists.1.iter().map(|&i| lists.0[i].host());
+        // Whether `next` is a wait that these parts meet, on the card. A wait
+        // for memory that looks met already counts too if one of them writes
+        // its value: what lies there, or what a flight in the air puts there,
+        // may be the frame before's. (One that only a flight meets does not:
+        // that flight went to the queue in an earlier call.)
+        let mut on_card = false;
         match &next {
             Job::Value(_, wait) => {
                 let met = wait.met();
@@ -693,6 +700,9 @@ impl Work for Job {
                 if !met && !ahead && !hosts().any(|list| crate::host::will_meet(list, wait)) {
                     return Err(next);
                 }
+                // (Whatever `met` and `ahead` say: not met by either, a part
+                // that will meet it is among them.)
+                on_card = hosts().any(|list| crate::host::may_meet(list, wait));
                 // Met by a flight in the air: on a queue of its own the
                 // submission would wait for it.
                 if ahead && crate::host::two_queues::on() && !hosts().any(|list| crate::host::will_meet(list, wait)) {
@@ -701,7 +711,8 @@ impl Work for Job {
             }
             Job::Wait(fence, value) => {
                 let value = *value;
-                if crate::fence::completed(fence.as_this()) < value
+                on_card = crate::fence::completed(fence.as_this()) < value;
+                if on_card
                     && !signals.iter().any(|(f, v)| f.as_this() == fence.as_this() && *v >= value)
                 {
                     return Err(next);
@@ -717,18 +728,19 @@ impl Work for Job {
             Job::Joined(..) | Job::Present(..) | Job::Lists(..) => return Err(next),
         }
         let taken = std::mem::replace(self, Job::Wait(crate::fence::FenceRef::none(), 0));
-        let (queue, mut lists, mut order, mut parts, mut signals) = match taken {
-            Job::Run(queue, lists, order) => (queue, lists, order, Vec::new(), Vec::new()),
-            Job::Joined(queue, lists, order, parts, signals) => (queue, lists, order, parts, signals),
+        let (queue, mut lists, mut order, mut parts, mut signals, mut waits) = match taken {
+            Job::Run(queue, lists, order) => (queue, lists, order, Vec::new(), Vec::new(), false),
+            Job::Joined(queue, lists, order, parts, signals, waits) => (queue, lists, order, parts, signals, waits),
             other => {
                 *self = other;
                 return Err(next);
             }
         };
+        waits |= on_card;
         let run = matches!(next, Job::Run(..));
         match next {
-            Job::Run(_, more, then) => {
-                parts.push(order.len());
+            Job::Run(other, more, then) => {
+                parts.push(next_part(order.len(), &mut waits, other != queue));
                 order.extend(then.into_iter().map(|i| i + lists.len()));
                 lists.extend(more);
                 STATS[JOINED].fetch_add(1, Relaxed);
@@ -736,7 +748,7 @@ impl Work for Job {
             Job::Signal(fence, value) => signals.push((fence, value)),
             _ => {}
         }
-        *self = Job::Joined(queue, lists, order, parts, signals);
+        *self = Job::Joined(queue, lists, order, parts, signals, waits);
         Ok(run)
     }
 
@@ -781,7 +793,7 @@ impl Work for Job {
                 crate::host::scout::over();
                 QUEUED.fetch_sub(1, Relaxed);
             }
-            Job::Joined(queue, lists, order, parts, signals) => {
+            Job::Joined(queue, lists, order, parts, signals, _) => {
                 #[cfg(feature = "diagnostics")]
                 crate::capture::op(queue, || {
                     format!("RUN {} parts of submissions in one, {} lists (its thread's)", 1 + parts.len(), order.len())
@@ -830,6 +842,14 @@ impl Work for Job {
             tracing::info!(operation, elapsed_us, queued = QUEUED.load(Relaxed), forced, "slow submission worker job");
         }
     }
+}
+
+/// A part that begins at place `at` of the order. `waits`: whether a wait that
+/// the parts before it meet on the card stands in front of it; said once, for
+/// this part. One of another queue waits too. (Ported from ReVIctory, b90eeea,
+/// GPL-3.0.)
+fn next_part(at: usize, waits: &mut bool, other_queue: bool) -> crate::host::Part {
+    (at, std::mem::take(waits) || other_queue)
 }
 
 /// An entry of the line as [`Lane::next_lists`] sees it. (The host lists of
@@ -1547,6 +1567,21 @@ mod tests {
         assert_eq!(log.lock().unwrap().last().unwrap(), "later");
         let state = lane.lock();
         assert_eq!((state.presents, state.runs, state.items.len()), (0, 0, 0));
+    }
+
+    /// A part waits for those before it only behind a wait they meet on the
+    /// card, and the wait counts for one part, the next.
+    #[test]
+    fn a_part_behind_a_wait_met_on_the_card_is_marked() {
+        let mut waits = false;
+        assert_eq!(next_part(2, &mut waits, false), (2, false));
+        // A wait met on the card, then one that was met before.
+        for on_card in [true, false] {
+            waits |= on_card;
+        }
+        assert_eq!(next_part(5, &mut waits, false), (5, true));
+        assert_eq!(next_part(6, &mut waits, false), (6, false));
+        assert_eq!(next_part(7, &mut waits, true), (7, true));
     }
 
     /// A wait that nothing meets holds its queue until a present, which
