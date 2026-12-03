@@ -6210,6 +6210,16 @@ fn present_sent() -> bool {
     crate::asked_for!("VICTORY_PRESENT_SENT") && split_send()
 }
 
+/// `VICTORY_PRESENT_COPY_SENT=1` (off by default): with [`present_sent`], the
+/// present's copy into the back buffer is published as the title's
+/// submissions are. Sent by the line's thread itself, it waits there until
+/// the sender has sent everything before it and the heaps' records are up to
+/// date, once a frame. A present the line's thread makes itself waits
+/// until that copy is sent ([`Host::present_placed`], before `show`).
+fn present_copy_sent() -> bool {
+    crate::asked_for!("VICTORY_PRESENT_COPY_SENT") && present_sent()
+}
+
 /// A present published for [`sender`] ([`present_sent`]): the swap chain,
 /// whether it may tear, the title's frame, what frame generation began for
 /// it and whether the call is timed.
@@ -10539,13 +10549,17 @@ impl Host {
     /// flight ([`late_free_present`]): not waited for, settled with the
     /// others. The caller keeps the list and does not reset it before the
     /// submission whose number comes back has finished ([`FINISHED`]); 0 if
-    /// it ran and was waited for after all.
-    fn execute_own(&self, list: &HostList) -> u64 {
+    /// it ran and was waited for after all. The flag: the copy was published
+    /// ([`present_copy_sent`]) and may not be sent yet; the caller waits for
+    /// the sender before the present ([`wait_sent`]).
+    fn execute_own(&self, list: &HostList) -> (u64, bool) {
         late_threads();
-        let Some((submitted, sent)) = self.submit(&[list], &[], true, false) else {
-            return 0;
+        let Some((submitted, sent)) = self.submit(&[list], &[], true, present_copy_sent()) else {
+            return (0, false);
         };
         let number = sent.number;
+        let handoff = sent.handoff;
+        let published = handoff.is_some();
         {
             let mut line = line();
             line.joined(&sent.back, &sent.texture_back_ranges);
@@ -10565,11 +10579,16 @@ impl Host {
             }));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes)| Late::Write(at, what, bytes)));
         }
+        // Published ([`present_copy_sent`]): in the air from here on; the
+        // sender sends it.
+        if let Some(handoff) = handoff {
+            publish(Published::Run(handoff));
+        }
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
         LINE_MOVED.notify_one();
         RELAY_MOVED.notify_one();
         drop(submitted);
-        number
+        (number, published)
     }
 
     /// [`sender`]: a published present ([`present_sent`]). The call into the
@@ -10621,10 +10640,12 @@ impl Host {
         // each has been sent by now, so the wait ends: the values are given
         // under the submission lock in the order of publishing, this thread
         // sends the published ones in that order, and one sent under the
-        // lock (the present's copy, a submission from before the split was
-        // switched on) was on the queue before the lock was let go, which is
-        // before this one was published. Those hold plans too: left out,
-        // their plans stayed out and the results never started again.
+        // lock (the present's copy, unless it is published too
+        // ([`present_copy_sent`]), then it is ahead in this order; a submission
+        // from before the split was switched on) was on the queue before the
+        // lock was let go, which is before this one was published. Those hold
+        // plans too: left out, their plans stayed out and the results never
+        // started again.
         if h.flown && self.card_results_low() {
             let waiting = std::time::Instant::now();
             sender_wait(|line| !line.settling && !line.line.iter().any(|l| matches!(l, Late::Run(f) if f.fence < h.fence)));
@@ -14458,6 +14479,21 @@ fn submit_split_line(frames: f64) {
             "the submissions' asking begun beside their first steps, per frame (VICTORY_ASK_FIRST=1): {begun:.1}, {made_again:.1} \
              made again after flights were waited for, {more:.1} asked for more where it was made before"
         );
+        // Where the asking's time goes: handing over (VICTORY_ASK_SPIN=1 polls instead of sleeping), the asking
+        // on its thread, the submission's wait for it (the part the asking costs the submitting thread).
+        let [jobs, handing, asking, waited, slept] = crate::watch::first_times();
+        if jobs > 0 {
+            let ms = |us: u64| us as f64 / 1e3 / frames;
+            tracing::info!(
+                "the asking begun beside the first steps, per frame (VICTORY_ASK_SPIN={}): {:.1} ms from handing over to starting, \
+                 {:.1} ms asking on its thread, {:.1} ms the submitting thread waited for it, {:.1} of those waits went to sleep",
+                if crate::watch::spin() { 1 } else { 0 },
+                ms(handing),
+                ms(asking),
+                ms(waited),
+                slept as f64 / frames,
+            );
+        }
     }
     let sent: Vec<f64> = SEND_SPLIT.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames).collect();
     if sent.iter().any(|&ms| ms > 0.0) {
@@ -18486,7 +18522,14 @@ impl Host {
             copy.close();
             let flown = match slot {
                 Some(i) => {
-                    let flown = self.execute_own(copy);
+                    let (flown, published) = self.execute_own(copy);
+                    // Its copy published ([`present_copy_sent`]): on the queue before the
+                    // present. Only here, and only then: only published Runs can be pending
+                    // (any Show was waited for before the lock), so the sender never
+                    // wants the presenter's lock for them; a wait in `show` would.
+                    if published {
+                        wait_sent();
+                    }
                     p.ahead[i].1 = flown;
                     flown
                 }

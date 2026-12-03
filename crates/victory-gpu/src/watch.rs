@@ -1262,46 +1262,166 @@ pub(crate) fn first() -> bool {
     *ON.get_or_init(|| once() && std::env::var_os("VICTORY_ASK_FIRST").is_some_and(|v| v == "1"))
 }
 
+/// `VICTORY_ASK_SPIN=1` (off by default; needs [`first`], `VICTORY_ASK_FIRST=1`):
+/// the thread kept for [`ask_first`] polls for its next job for
+/// `VICTORY_ASK_SPIN_US` (default 1500) after one, instead of sleeping at
+/// once, and a submission that waits for its asking polls for it for
+/// [`ASK_WAIT_SPIN`] before it sleeps.
+///
+/// Why `VICTORY_ASK_FIRST=1` measured nothing (kept log s4 against the four
+/// controls beside it): a frame has 25 submissions, each hands its asking to
+/// a thread that sleeps between them and is woken, and is woken again when
+/// it is done. The asking the thread waits for went from 2.8 to 6.4 ms a
+/// frame, while the work it can hide behind (planning steps for the card,
+/// the flights' look, the heaps' records) is only 1.2 ms of the frame. Two
+/// wake-ups of 50 to 100 microseconds a submission ate what the overlap
+/// gave. With both sides polling no wake-up is left, and the counters of
+/// [`first_times`] say what the asking costs there and how long the
+/// submission waits for it.
+///
+/// What does not change: what is asked, by whom it is waited for, and the
+/// asking made again after flights were waited for. One core of the
+/// processor is busy while submissions come, a P core if one is free.
+pub(crate) fn spin() -> bool {
+    crate::asked_for!("VICTORY_ASK_SPIN")
+}
+
+/// How long the thread of [`ask_first`] polls for a job after one when
+/// [`spin`] is on (`VICTORY_ASK_SPIN_US`, 0 to 20,000).
+fn spin_idle() -> std::time::Duration {
+    static US: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let us = *US.get_or_init(|| {
+        std::env::var("VICTORY_ASK_SPIN_US").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(1500, |us| us.min(20_000))
+    });
+    std::time::Duration::from_micros(us)
+}
+
+/// How long a submission polls for its asking before it sleeps, when [`spin`]
+/// is on: more than an asking takes (about 0.1 ms).
+const ASK_WAIT_SPIN: std::time::Duration = std::time::Duration::from_micros(500);
+
+/// Since the last frame line, of [`ask_first`] with `VICTORY_ASK_FIRST=1`:
+/// askings handed over; microseconds from handing over to the start; microseconds
+/// asking there; microseconds the submission waited for it; waits that went
+/// to sleep.
+static ASK_FIRST_US: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// [`ASK_FIRST_US`], taken and reset.
+pub(crate) fn first_times() -> [u64; 5] {
+    std::array::from_fn(|i| ASK_FIRST_US[i].swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A flag one thread sets and another waits for, which polls for it before
+/// it sleeps.
+struct Made {
+    done: std::sync::atomic::AtomicBool,
+    lock: Mutex<()>,
+    moved: Condvar,
+}
+
+impl Made {
+    fn new() -> Self {
+        Self { done: std::sync::atomic::AtomicBool::new(false), lock: Mutex::new(()), moved: Condvar::new() }
+    }
+
+    fn set(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+        // (Under the lock, so that a waiter between its look and its wait is not missed.)
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.moved.notify_all();
+    }
+
+    fn is_set(&self) -> bool {
+        self.done.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Until it is set, polling for `spin` first. Whether it had to sleep.
+    fn wait(&self, spin: std::time::Duration) -> bool {
+        if !spin.is_zero() {
+            let until = std::time::Instant::now() + spin;
+            while !self.is_set() && std::time::Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        }
+        if self.is_set() {
+            return false;
+        }
+        let mut held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !self.is_set() {
+            held = self.moved.wait(held).unwrap_or_else(|e| e.into_inner());
+        }
+        true
+    }
+}
+
+/// What [`ask_first`] hands to its thread.
+type AskJob = Box<dyn FnOnce() + Send>;
+
+/// The next job of `jobs`: polled for up to `spin` first, then waited for.
+/// None when no job can come any more.
+fn next_job(jobs: &std::sync::mpsc::Receiver<AskJob>, spin: std::time::Duration) -> Option<AskJob> {
+    use std::sync::mpsc::TryRecvError;
+    if !spin.is_zero() {
+        let until = std::time::Instant::now() + spin;
+        loop {
+            match jobs.try_recv() {
+                Ok(job) => return Some(job),
+                Err(TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Empty) => {}
+            }
+            if std::time::Instant::now() >= until {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+    }
+    jobs.recv().ok()
+}
+
 /// A submission's one asking, begun by [`ask_first`]: whether it is made.
-pub(crate) struct AskedFirst(std::sync::Arc<(Mutex<bool>, Condvar)>);
+pub(crate) struct AskedFirst(std::sync::Arc<Made>);
 
 impl AskedFirst {
     /// Until that asking is made (or has given up: [`ask_more`] finds out).
     pub(crate) fn wait(self) {
-        let done = &*self.0;
-        let mut made = done.0.lock().unwrap_or_else(|e| e.into_inner());
-        while !*made {
-            made = done.1.wait(made).unwrap_or_else(|e| e.into_inner());
-        }
+        use std::sync::atomic::Ordering::Relaxed;
+        let began = std::time::Instant::now();
+        let slept = self.0.wait(if spin() { ASK_WAIT_SPIN } else { std::time::Duration::ZERO });
+        ASK_FIRST_US[3].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        ASK_FIRST_US[4].fetch_add(u64::from(slept), Relaxed);
     }
 }
 
 /// [`ask_once`] of `ranges`, begun on the thread kept for it ([`first`]);
 /// here and now if there is no such thread.
 pub(crate) fn ask_first(ranges: Vec<(usize, usize)>) -> AskedFirst {
-    type Job = Box<dyn FnOnce() + Send>;
-    static THREAD: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> = std::sync::OnceLock::new();
-    let done = std::sync::Arc::new((Mutex::new(false), Condvar::new()));
+    use std::sync::atomic::Ordering::Relaxed;
+    static THREAD: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<AskJob>>>> = std::sync::OnceLock::new();
+    let done = std::sync::Arc::new(Made::new());
     let told = done.clone();
-    let job: Job = Box::new(move || {
+    let handed = std::time::Instant::now();
+    let job: AskJob = Box::new(move || {
+        let began = std::time::Instant::now();
+        ASK_FIRST_US[0].fetch_add(1, Relaxed);
+        ASK_FIRST_US[1].fetch_add((began - handed).as_micros() as u64, Relaxed);
         // (However it ends, the submission that waits goes on: where no
         // asking stands it makes its own.)
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask_once(&ranges)));
-        *told.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        told.1.notify_all();
+        ASK_FIRST_US[2].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        told.set();
     });
     let thread = THREAD.get_or_init(|| {
-        let (send, jobs) = std::sync::mpsc::channel::<Job>();
+        let (send, jobs) = std::sync::mpsc::channel::<AskJob>();
         std::thread::Builder::new()
             .name("victory-ask".into())
             .spawn(move || {
                 crate::cores::keep_on_fast_cores("victory-ask");
                 // (The submitting thread waits for it.)
                 let mut priority = crate::cores::Priority::new();
-                jobs.into_iter().for_each(|job| {
+                while let Some(job) = next_job(&jobs, if spin() { spin_idle() } else { std::time::Duration::ZERO }) {
                     priority.keep();
                     job()
-                })
+                }
             })
             .ok()
             .map(|_| Mutex::new(send))
@@ -8886,5 +9006,62 @@ mod guard_choice_tests {
         assert_eq!(views, [page, 0x2_0000_0000 + 3 * BLOCK]);
         // none known: the block's own address
         assert_eq!(views_of_block(at, |_| Vec::new()), [page]);
+    }
+}
+
+#[cfg(test)]
+mod ask_first_tests {
+    use super::{AskJob, Made, next_job};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::time::Duration;
+
+    #[test]
+    fn a_flag_set_before_the_wait_does_not_sleep() {
+        let made = Made::new();
+        made.set();
+        assert!(!made.wait(Duration::ZERO));
+        assert!(!made.wait(Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_wait_ends_when_another_thread_sets_the_flag_polled_or_not() {
+        for spin in [Duration::ZERO, Duration::from_millis(5)] {
+            let made = Arc::new(Made::new());
+            let setter = made.clone();
+            let thread = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                setter.set();
+            });
+            made.wait(spin);
+            assert!(made.is_set());
+            thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_next_job_comes_polled_for_or_waited_for_and_none_when_the_sender_is_gone() {
+        let (send, jobs) = std::sync::mpsc::channel::<AskJob>();
+        let hit = Arc::new(AtomicBool::new(false));
+        let told = hit.clone();
+        send.send(Box::new(move || told.store(true, SeqCst))).unwrap();
+        let job = next_job(&jobs, Duration::from_millis(1)).unwrap();
+        job();
+        assert!(hit.load(SeqCst));
+        // No polling: it waits for a job another thread sends.
+        let told = hit.clone();
+        told.store(false, SeqCst);
+        let sender = send.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            sender.send(Box::new(move || told.store(true, SeqCst))).unwrap();
+        });
+        let job = next_job(&jobs, Duration::ZERO).unwrap();
+        thread.join().unwrap();
+        job();
+        assert!(hit.load(SeqCst));
+        // Nothing can come any more: polled for, then waited for, it ends.
+        drop(send);
+        assert!(next_job(&jobs, Duration::from_millis(1)).is_none());
     }
 }
