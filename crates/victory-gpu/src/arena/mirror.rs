@@ -2356,6 +2356,7 @@ fn tell_landed(pages: std::collections::BTreeSet<usize>) {
         crate::descriptor::host::remapped_ranges(spans.iter().copied());
         for &(at, len) in &spans {
             crate::cardpool::card_written(at as u64, len as u64);
+            crate::watch::touched(at, len);
         }
     }
 }

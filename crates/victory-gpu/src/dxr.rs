@@ -425,6 +425,7 @@ pub(crate) fn keep_answers(at: usize, title: &[u8], merged: &[u8]) -> Option<Vec
 fn put_answer(slot: u64, size: u64) {
     let bytes = size.to_le_bytes();
     crate::host::write_mapped(slot as *mut u8, bytes.as_ptr(), bytes.len());
+    crate::watch::touched(slot as usize, bytes.len());
 }
 
 /// Writes the answer into each compacted-size slot of a batched build.
