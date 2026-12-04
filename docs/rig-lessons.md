@@ -39,6 +39,34 @@ Measured on 2026-12-04, rendered fps (before frame generation), 240 s drives thr
 
 ## Crashes and hangs
 
+**The owner's first long session on x-n11 (2026-12-04, 17:38 to 18:39, Play-Wide at DLSS Performance).** It ran an
+hour, against frequent early crashes before. The owner said it was much better, but 3D models and textures loaded
+much slower and the frame rate was shaky. It ended in a hang. The log's `memory now` and `card memory by kind` lines
+show why:
+
+- **For the first 20 minutes:** card time about 30 ms, 22-25 fps.
+- **From about 20 minutes:** the card's memory reached its budget: 12.5 GB at 17:41, 14.0 GB at 17:57, 15.0 GB of a
+  14.5 GB budget (103 %) at 18:38. Shared memory (the PC's, used by the card) jumped from 2.3 to 3.8-4.1 GB. Card time
+  went to 50-60 ms at the same draw counts, and fps fell to 14-17 for the remaining 40 minutes.
+- **What grew between 17:41 and 18:38:**
+  - textures the title fills: 2.3 to 3.4 GB;
+  - render targets: 2.5 to 3.4 GB;
+  - "no counter names" (DLSS and frame generation, pipelines, descriptor heaps, the driver, likely the ray tracing
+    structures): 3.6 to 4.9 GB.
+  - The arena mirror shrank by compaction, 2.1 to 1.2 GB.
+- **The PC's memory was over-committed the whole time:** a commit charge of 62-65 GB against 32.5 GB of RAM. The game
+  held 31-34 GB. After the game closed, Windows still showed 23 GB committed with nothing large open, after about 20
+  test starts that day, and the page file had grown to 51 GB. Reboot before a long session.
+- **The hang was 0x887A0006, with no page fault.** Play-Wide runs without DRED breadcrumbs, so the command list it hung
+  in is unknown; the last records were ray tracing structure builds.
+- **Next session, first:**
+  - Measure a 40-minute drive past the 20-minute mark with `VICTORY_BUDGET_GUARD=1`. Below 97 % of the budget it does
+    nothing; above it, our own copies and windows go first. Not measured here.
+  - Try `VICTORY_RESIDENCY_PRIORITY=1`, which keeps the title's textures above our copies.
+  - Find what grows in "no counter names" (`VICTORY_CARD_COUNT=1`).
+  - Consider `VICTORY_D3D12_DRED=light` in Play-Wide, so the next hang names its list. It cost about 1 ms in the soak,
+    not separated from `COMING_AT_SUBMIT`.
+
 - **SandBar's automatic RAM keeping lost the card while loading on 32 GB.** With `VICTORY_KEEP_RAM_GB` unset
   (automatic: a hard working-set minimum up to 28 GiB), 3 of 4 starts lost the card about a minute in
   (0x887A0007, the PC down to 0.4-0.7 GB free RAM, no page fault). With `=0`, 3 of 3 loaded, and every start after
