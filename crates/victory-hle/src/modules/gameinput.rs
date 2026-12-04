@@ -81,8 +81,9 @@ pub fn playstation_pad_present() -> bool {
     }
 }
 
-/// Stops the motors of the PlayStation pads read over HID, before the
-/// process ends (XInput pads stop by themselves when it does).
+/// Stops the motors of the PlayStation pads read over HID and releases a
+/// DualSense's adaptive triggers, before the process ends (XInput pads stop
+/// by themselves when it does).
 pub(crate) fn stop_rumble() {
     #[cfg(windows)]
     if playstation::stop_rumble() {

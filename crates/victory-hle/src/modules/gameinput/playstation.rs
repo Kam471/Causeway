@@ -293,20 +293,82 @@ fn lock_triggers(slot: &'static std::sync::Mutex<Triggers>) -> Triggers {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Set when the game ends: from then on both triggers are released.
+static RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The game is ending: release both triggers from now on, whatever the
+/// title, its trigger levels or a test preset (`=2`, `=3`) asked for. A
+/// trigger left with an effect keeps it until the pad is switched off.
+#[cfg(windows)]
+fn release_triggers() {
+    RELEASED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Both triggers released (mode `0x05`).
+pub(super) const RELEASED_TRIGGERS: Triggers = Triggers {
+    left: effect_off(),
+    right: effect_off(),
+};
+
+/// Stands for an effect we did not send ourselves. It is never sent:
+/// [`resolve_trigger_transition`] turns it into a release.
+const UNKNOWN_EFFECT: Trigger = [0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// What a pad just opened is taken to hold on its triggers. A DualSense may
+/// still hold an effect from an earlier run that ended before it could
+/// release it, so its reader's first report releases both triggers (unless
+/// the title already wants an effect). The DualShock 4 has no adaptive
+/// triggers.
+pub(super) fn left_over_triggers(pad: Sony) -> Triggers {
+    match pad {
+        Sony::DualSense => Triggers {
+            left: UNKNOWN_EFFECT,
+            right: UNKNOWN_EFFECT,
+        },
+        Sony::DualShock4 => Triggers::default(),
+    }
+}
+
+/// Whether a pad sent `triggers` holds an effect on either trigger: a mode
+/// other than none (`0`) or released (`0x05`).
+pub(super) fn holds_effect(triggers: Triggers) -> bool {
+    let holds = |trigger: Trigger| trigger[0] != 0 && trigger[0] != 0x05;
+    holds(triggers.left) || holds(triggers.right)
+}
+
 /// The effects to send: the title's own effects (from the hook) when it
 /// built any this frame, otherwise the trigger levels GameInput's
-/// `SetRumble` carries.
+/// `SetRumble` carries. Both released once the game is ending.
 pub(super) fn triggers() -> Triggers {
-    match trigger_mode_override() {
+    wanted_triggers(
+        RELEASED.load(std::sync::atomic::Ordering::Acquire),
+        trigger_mode_override(),
+        || lock_triggers(&HOOKED),
+        || lock_triggers(&LEVELS),
+    )
+}
+
+/// [`triggers`] from its inputs: whether the game is ending, the test
+/// preset, the title's own effects and its trigger levels.
+fn wanted_triggers(
+    released: bool,
+    preset: Option<&str>,
+    hooked: impl FnOnce() -> Triggers,
+    levels: impl FnOnce() -> Triggers,
+) -> Triggers {
+    if released {
+        return RELEASED_TRIGGERS;
+    }
+    match preset {
         Some("2") => return test_effect(),
         Some("3") => return title_demo_effect(),
         _ => {}
     }
-    let built = lock_triggers(&HOOKED);
+    let built = hooked();
     if built != Triggers::default() {
         return built;
     }
-    lock_triggers(&LEVELS)
+    levels()
 }
 
 /// Resolves the hardware report triggers from the previous sent state and the
@@ -1013,8 +1075,9 @@ mod host {
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use super::{
-        DONGLE, PadState, SONY, Sony, Triggers, configured_lightbar, dongle_empty, mac, parse,
-        resolve_trigger_transition, rumble_report_with_lightbar, serial_mac, triggers,
+        DONGLE, PadState, SONY, Sony, configured_lightbar, dongle_empty, holds_effect,
+        left_over_triggers, mac, parse, resolve_trigger_transition, rumble_report_with_lightbar,
+        serial_mac, triggers,
     };
 
     /// How often to look for newly connected pads.
@@ -1042,6 +1105,9 @@ mod host {
         /// The motor speeds (low, high) the title asked for last; the
         /// reader sends them when they change.
         rumble: (u16, u16),
+        /// Whether the reader last sent this pad a trigger effect that is
+        /// still on (a DualSense only).
+        effects: bool,
     }
 
     /// The open pads, in the order they were found.
@@ -1084,12 +1150,16 @@ mod host {
         }
     }
 
-    /// Asks every open pad to stop its motors (the game is ending: a pad
-    /// left rumbling would run on until it is switched off). Their readers
-    /// send it with their next report, within a few milliseconds.
+    /// Asks every open pad to stop its motors and release its triggers (the
+    /// game is ending: a pad left rumbling, or a trigger left with an effect,
+    /// would run on until the pad is switched off). Their readers send it
+    /// with their next report, within a few milliseconds. True when a pad
+    /// had its motors running or a trigger effect on, so there is something
+    /// to wait for.
     pub(in super::super) fn stop_rumble() -> bool {
+        super::release_triggers();
         let mut pads = lock();
-        let any = pads.iter().any(|pad| pad.rumble != (0, 0));
+        let any = pads.iter().any(|pad| pad.rumble != (0, 0) || pad.effects);
         for pad in pads.iter_mut() {
             pad.rumble = (0, 0);
         }
@@ -1273,6 +1343,7 @@ mod host {
                         mac,
                         state: None,
                         rumble: (0, 0),
+                        effects: false,
                     });
                     id
                 })
@@ -1337,9 +1408,10 @@ mod host {
             )
         };
         // The speeds and effects the pad was sent last (a new connection's
-        // motors are still) and the ones the title wants.
+        // motors are still, but its triggers may hold an effect an earlier
+        // run left on) and the ones the title wants.
         let (mut sent, mut wanted) = ((0, 0), (0, 0));
-        let mut sent_triggers = Triggers::default();
+        let mut sent_triggers = left_over_triggers(kind);
         let lightbar = configured_lightbar();
         let mut sent_lightbar = false;
         let mut write_failed = false;
@@ -1357,6 +1429,11 @@ mod host {
                 sent = wanted;
                 sent_triggers = wanted_triggers;
                 sent_lightbar = true;
+                // For `stop_rumble`: whether this pad holds an effect now.
+                let effects = kind == Sony::DualSense && holds_effect(wanted_triggers);
+                if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
+                    pad.effects = effects;
+                }
                 let report = rumble_report_with_lightbar(
                     kind,
                     bluetooth,
@@ -1963,6 +2040,39 @@ mod tests {
         let released = resolve_trigger_transition(active, Triggers::default());
         assert_eq!(released.left, effect_off());
         assert_eq!(released.right, [0u8; 11]);
+    }
+
+    #[test]
+    fn triggers_are_released_when_the_game_ends_and_when_a_pad_connects() {
+        let effect = vibration(1.0);
+        let held = Triggers {
+            left: effect,
+            right: effect,
+        };
+        let none = Triggers::default;
+        // Running: the title's own effects first, then its trigger levels.
+        assert!(wanted_triggers(false, None, || held, none) == held);
+        assert!(wanted_triggers(false, None, none, || held) == held);
+        // Ending: both released, whatever the title or a test preset asked for.
+        for preset in [None, Some("2"), Some("3")] {
+            assert!(wanted_triggers(true, preset, || held, || held) == RELEASED_TRIGGERS);
+        }
+        assert!(holds_effect(held));
+        assert!(!holds_effect(RELEASED_TRIGGERS));
+        assert!(!holds_effect(Triggers::default()));
+        // The report sent at the end carries the release on both triggers.
+        let outgoing = resolve_trigger_transition(held, RELEASED_TRIGGERS);
+        let r = rumble_report(Sony::DualSense, false, 48, 0, 0, outgoing);
+        assert_eq!(r[1], 0x03 | 0x04 | 0x08);
+        assert_eq!(&r[11..22], &effect_off());
+        assert_eq!(&r[22..33], &effect_off());
+        // A DualSense just opened: the first report releases both triggers,
+        // unless the title already wants an effect.
+        let left_over = left_over_triggers(Sony::DualSense);
+        assert!(resolve_trigger_transition(left_over, Triggers::default()) == RELEASED_TRIGGERS);
+        assert!(resolve_trigger_transition(left_over, held) == held);
+        // A DualShock 4 has no adaptive triggers.
+        assert!(left_over_triggers(Sony::DualShock4) == Triggers::default());
     }
 
     #[test]
