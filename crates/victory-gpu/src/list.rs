@@ -247,16 +247,37 @@ pub(crate) fn record_hwrt(this: This, op: crate::hwrt::HwRtOp) {
     );
 }
 
-/// [`external`]'s work on the list that records `this`'s calls.
+/// [`external`]'s work on the list that records `this`'s calls. Our work
+/// writes (DLSS's output, a cleared view, a ray-tracing structure), so with
+/// [`crate::draw::quiet_waits`] the title's next full wait is kept: before,
+/// it counted as nothing written and that wait could be left out while the
+/// work still ran (`VICTORY_EXTERNAL_QUIET=1` brings that back). Also when
+/// the work says it recorded nothing: an evaluation that failed may have run.
 #[cfg(windows)]
 fn run_external(this: This, work: External) {
     with_state(this, |host, state| {
+        if external_marks_written() {
+            state.wrote();
+        }
         if work(host) {
             state.replay(host);
         } else {
             state.external_left();
         }
     });
+}
+
+/// Whether [`run_external`] counts our work as a write (on, unless
+/// `VICTORY_EXTERNAL_QUIET=1`).
+#[cfg(windows)]
+fn external_marks_written() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| marks_written_of(std::env::var("VICTORY_EXTERNAL_QUIET").ok().as_deref()))
+}
+
+/// [`external_marks_written`] of the switch's value.
+fn marks_written_of(quiet: Option<&str>) -> bool {
+    !quiet.is_some_and(|v| v.trim() == "1")
 }
 
 /// The submission of `lists` has run: each gives its descriptor tables'
@@ -4603,6 +4624,17 @@ const _: () = assert!(object::slots(&NEWER_THIN_FUNCTIONS) >= object::console_sl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Our own work counts as a write unless `VICTORY_EXTERNAL_QUIET=1`.
+    #[test]
+    fn external_work_counts_as_a_write_unless_asked() {
+        assert!(marks_written_of(None));
+        assert!(marks_written_of(Some("0")));
+        assert!(marks_written_of(Some("")));
+        assert!(marks_written_of(Some("yes")));
+        assert!(!marks_written_of(Some("1")));
+        assert!(!marks_written_of(Some(" 1 ")));
+    }
 
     /// One call's unordered access barriers fold into one on every
     /// resource after a write, and go when nothing wrote; others stay in
