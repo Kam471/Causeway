@@ -1268,6 +1268,8 @@ mod tests {
             "VICTORY_BVH_NO_HIT",
             "VICTORY_BVH_BUILDER",
             "VICTORY_RDNA_FLOAT",
+            // (on an NVIDIA host `host_rdna` is `host_float`)
+            "VICTORY_HOST_FLOAT",
             // #404: keyed only when on, beside VICTORY_BVH_NO_HIT.
             "VICTORY_PORT_CBV",
             // Keyed only when set, as above (program_loop_limit: the named programs' own key).

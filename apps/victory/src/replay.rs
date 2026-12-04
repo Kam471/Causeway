@@ -469,6 +469,8 @@ fn retranslate(folder: &std::path::Path, into: &std::path::Path, view_limit: u32
     let wave = std::env::var("VICTORY_HOST_WAVE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(64);
     victory_shader::emit::set_host_max_wave(wave);
     victory_shader::emit::set_host_rdna(std::env::var_os("VICTORY_HOST_RDNA").is_some_and(|v| v == "1"));
+    // `VICTORY_HOST_NVIDIA=1`: as for an NVIDIA card (its forms only with `VICTORY_HOST_FLOAT`).
+    victory_shader::emit::set_host_nvidia(std::env::var_os("VICTORY_HOST_NVIDIA").is_some_and(|v| v == "1"));
     victory_shader::emit::set_view_heap_limit(view_limit);
     victory_shader::emit::set_raw_views(raw_views);
     let all: Vec<_> = wanted.iter().collect();
