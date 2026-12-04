@@ -92,7 +92,7 @@ impl HostList {
         let scratch = self.batch_whole()?;
         // SAFETY: the list's own upload memory of that many bytes, 256-byte
         // aligned, until it is reset.
-        Some(unsafe { front::open(pass, table, jobs, scratch, budget) })
+        Some(unsafe { front::open(pass, table, jobs, (scratch, budget), front::puts_back()) })
     }
 }
 
