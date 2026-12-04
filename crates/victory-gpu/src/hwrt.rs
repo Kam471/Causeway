@@ -344,6 +344,13 @@ fn tlas_instances_on() -> bool {
 /// buffer that the copy's readers (a frame's tracing, perhaps on another
 /// queue) still read. The old buffers go when no list keeps them. From
 /// Darner 3a7f6b9 (GPL-3.0).
+///
+/// Its own risk: a new buffer is put in the title's descriptor slots when it
+/// is made (`HwRtManager::alloc_or_reuse_as`, `refresh_tlas_views`), before
+/// the build runs on the card. Work already sent that reads those slots
+/// later may then see a structure not built yet, the same danger the 4 MB
+/// floor there keeps rare, now at every build. A hang with this on does not
+/// by itself show that the rebuild in place is the cause.
 fn tlas_fresh() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -1157,9 +1164,14 @@ fn decode_title_quant24_vb(
     decode_title_quant24_vb_mapped(vb_va, vcount, stride, stage)
 }
 
+/// The most bytes [`decode_title_quant24_vb_read`] copies (256 MiB, some 20
+/// million vertices at 12 bytes); larger ones are read in place.
+const SOFT_READ_MOST: usize = 256 << 20;
+
 /// [`decode_title_quant24_vb`] from one copy of the header and vertices
-/// ([`read_title`], [`soft_reads`]): `None` if it could not be read (the
-/// caller then reads in place, as before), else the decode's answer.
+/// ([`read_title`], [`soft_reads`]): `None` if it could not be read or is
+/// larger than [`SOFT_READ_MOST`] (the caller then reads in place, as
+/// before), else the decode's answer.
 #[allow(clippy::type_complexity)]
 fn decode_title_quant24_vb_read(
     vb_va: u64,
@@ -1172,6 +1184,13 @@ fn decode_title_quant24_vb_read(
         return Some(None);
     }
     let vbytes = (vcount as usize - 1).checked_mul(actual_stride)?.checked_add(8)?;
+    // A copy is made before anything is known to be readable: a count from
+    // the title's garbage would ask for gigabytes and abort the process. Past
+    // this size it is read in place, as before, which stops at the first page
+    // that cannot be read.
+    if 0x20 + vbytes > SOFT_READ_MOST {
+        return None;
+    }
     let b = read_title(vb_va - 0x20, 0x20 + vbytes)?;
     let f = |i: usize| f32::from_bits(word_at(&b, i * 4));
     let (bias, swizzle, scale) = ([f(0), f(1), f(2)], word_at(&b, 12), [f(4), f(5), f(6)]);
@@ -6436,6 +6455,10 @@ mod tests {
         let va = bad.as_ptr() as u64 + 0x20;
         assert!(decode_title_quant24_vb_mapped(va, 50, 12, &mut Vec::new()).is_none());
         assert_eq!(decode_title_quant24_vb_read(va, 50, 12, &mut Vec::new()), Some(None));
+        // A count and stride from garbage: no copy of some 140 TB is asked
+        // for (that allocation would fail and abort the process); it is left
+        // to the read in place.
+        assert_eq!(decode_title_quant24_vb_read(va, u32::MAX, 0x7FFF, &mut Vec::new()), None);
         // A transform: the 12 words where they are, unaligned too.
         let words: Vec<u8> = (0..13u32).flat_map(|w| (w * 1000 + 1).to_le_bytes()).collect();
         let at = words.as_ptr() as u64 + 2;
