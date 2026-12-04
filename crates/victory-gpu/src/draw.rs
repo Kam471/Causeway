@@ -220,7 +220,7 @@ mod rt_resolve_cull {
                 self.harvests += 1;
                 self.probed_total += count as u64;
                 self.nonzero_total += nonzero;
-                if self.harvests == 1 || self.harvests % 300 == 0 {
+                if self.harvests == 1 || self.harvests.is_multiple_of(300) {
                     let live_active = self.active.as_ref().map_or(0, |m| {
                         m.values()
                             .filter(|&&f| is_active_in_window(f, cur_frame, KEEP_ALIVE_FRAMES))
