@@ -67,8 +67,23 @@ mod stadia;
 #[cfg(any(windows, test))]
 mod menu_pad;
 
-/// Stops the motors of the PlayStation pads read over HID, before the
-/// process ends (XInput pads stop by themselves when it does).
+/// Whether a PlayStation pad is connected now (DualSense, DualSense Edge or
+/// DualShock 4, on USB or Bluetooth), for the runner's prompt choice
+/// (unless `VICTORY_PROMPTS` names a family). False with `VICTORY_DUALSENSE=0`.
+pub fn playstation_pad_present() -> bool {
+    #[cfg(windows)]
+    {
+        playstation::present()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Stops the motors of the PlayStation pads read over HID and releases a
+/// DualSense's adaptive triggers, before the process ends (XInput pads stop
+/// by themselves when it does).
 pub(crate) fn stop_rumble() {
     #[cfg(windows)]
     if playstation::stop_rumble() {
@@ -676,6 +691,22 @@ pub(crate) fn a_device_id() -> [u8; 32] {
     Device::new(0).info.id
 }
 
+/// `GameInputRumbleMotor`: low and high frequency, left and right trigger.
+/// The title only builds and sends trigger effects when the device claims
+/// the trigger motors, so `VICTORY_DS_TRIGGERS` has to report them too. It
+/// does so only when a DualSense can get them ([`playstation::triggers_on`]):
+/// with Xbox pads or keys and mouse alone the pads keep their two motors.
+fn rumble_motors(index: usize) -> u32 {
+    if index > FALLBACK {
+        return 0;
+    }
+    #[cfg(windows)]
+    if playstation::triggers_on() {
+        return 0xF;
+    }
+    0x3
+}
+
 impl Device {
     fn new(index: usize) -> Device {
         let mut id = [0; 32];
@@ -686,8 +717,7 @@ impl Device {
             id,
             root_id: id,
             supported_input: kind(index),
-            // Low and high frequency.
-            rumble_motors: if index <= FALLBACK { 0x3 } else { 0 },
+            rumble_motors: rumble_motors(index),
             ..Default::default()
         };
         Device {
@@ -1604,10 +1634,10 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// shortcut: trigger motors are dropped (XInput has none). The host API that
-// drives them without a redistributable is Windows.Gaming.Input (WinRT
-// `Gamepad.Vibration`), which needs WinRT bindings this crate lacks outside
-// diagnostics builds; the title sends trigger levels in slot 0x50.
+// The title sends the two motor levels and the two trigger levels in slot
+// 0x50; XInput has no triggers, so only the HID DualSense gets them (as an
+// adaptive-trigger vibration effect, behind `VICTORY_DS_TRIGGERS` and only
+// with a DualSense at the start).
 /// `GameInputBatteryState`: four rates and capacities, then the status.
 #[repr(C)]
 struct BatteryState {
@@ -1653,12 +1683,18 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index >= PADS && !(one_pad && device.index == FALLBACK) {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let [low, high, left_trigger, right_trigger] = if params.is_null() {
         [0.0; 4]
     } else {
-        // SAFETY: checked non-null; four motor levels.
+        // SAFETY: checked non-null; four levels.
         unsafe { *params }
     };
+    #[cfg(windows)]
+    if playstation::triggers_on() {
+        playstation::set_levels(left_trigger, right_trigger);
+    }
+    #[cfg(not(windows))]
+    let _ = (left_trigger, right_trigger);
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     let mut source = lock(&device.hub().source);
     if one_pad {
@@ -1866,6 +1902,8 @@ static READING: Table<33> = Table([
 ]);
 
 pub(crate) fn module() -> HleModule {
+    #[cfg(windows)]
+    playstation::install_hook();
     HleModule {
         name: "gameinput",
         dlls: &["gameinput.dll"],
