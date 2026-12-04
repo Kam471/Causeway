@@ -878,13 +878,14 @@ mod tests {
     fn asked_reads_rate_and_prefixes() {
         let a = asked(None, None);
         assert_eq!(a.hz, 1000);
-        assert_eq!(a.prefixes, ["victory-submit", "victory-list", "victory-relay"]);
+        assert_eq!(a.prefixes, DEFAULT_THREADS.split(',').collect::<Vec<_>>());
+        assert_eq!(a.prefixes[..3], ["victory-submit", "victory-list", "victory-relay"]);
         assert!(!a.title);
         let a = asked(Some(" 250 "), Some("victory-list, title ,,victory-heap"));
         assert_eq!(a, Asked { hz: 250, prefixes: vec!["victory-list".into(), "victory-heap".into()], title: true });
         assert_eq!(asked(Some("0"), Some("  ")).hz, 1000);
         assert_eq!(asked(Some("20000"), None).hz, 1000);
-        assert_eq!(asked(Some("x"), None).prefixes.len(), 3);
+        assert_eq!(asked(Some("x"), None).prefixes.len(), DEFAULT_THREADS.split(',').count());
     }
 
     #[test]
