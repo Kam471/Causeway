@@ -206,6 +206,7 @@ changes the shader cache's key: the first run after it translates every shader a
 | Change | Source | Their measurement | Off with |
 |---|---|---|---|
 | The submission line (on with `VICTORY_THIN=1`, as here) forces its oldest wait once it has stood 2 s at waits nothing meets with no present behind them. Before, only a present forced it, so a title thread that blocks before its present froze the game until the title's own 30 s watchdog. The line's wait for landings also gives up after 250 ms so it can look again, and a thread logs what the line stands at after 5 s of standing still | jaxe pull request #132 (realKarasu), not merged there | theirs: a crash with the relay on, no numbers. Here: tests only, not measured | `VICTORY_STALL_FORCE_MS=0` (or another number of ms); also off with `VICTORY_WAIT_FORCE=0`. The report thread only logs and stays |
+| `VICTORY_APU_ASYNC=1`: the console audio decoder's Opus commands are decoded on a thread per connection, not inside the title's call; results stay in order and the title is told "pending" until each is ready | jaxe pull request #104 (rcioletti), not merged there | theirs: RX 9060 XT + i5-14600KF in the city, Opus decoding was 45 % of the title's busiest thread. Not measured here | off by default; unset it |
 
 Looked at and left out for now: `JAXE_SHADER_FRESH` (this cache is keyed by the translator's own source, so there
 are no older entries to refresh), the mesh loop exits (here already, without a switch), and the speed switches that
