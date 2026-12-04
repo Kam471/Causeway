@@ -1584,6 +1584,16 @@ pub fn save_pipeline_cache() {
     library::finish();
 }
 
+/// Saves the host pipeline library now, without the rebuild at the end of a
+/// run ([`save_pipeline_cache`]): for a process that is about to end at
+/// once, as the settings menu's save and close or its restart ends it,
+/// which would otherwise lose every pipeline made since the last save
+/// (Darner 21801e5, GPL-3.0).
+#[cfg(windows)]
+pub(crate) fn save_library_now() {
+    library::save(true);
+}
+
 #[cfg(test)]
 mod tests {
     /// `GetInformationX` (slot 0x58) fails for both of its types and leaves
