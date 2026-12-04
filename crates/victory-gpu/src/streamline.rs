@@ -2182,8 +2182,7 @@ fn take_movie_plane_at(frame: u64, now_ms: u64) -> bool {
 /// (a television, a screen behind the menu) decodes every frame and held frame generation off
 /// for whole sessions (#1579, #1600). `VICTORY_MOVIE_GATE_SCENE=0`: the gate ignores the scene.
 fn scene_upscaled_lately() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_MOVIE_GATE_SCENE").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_MOVIE_GATE_SCENE") {
         return false;
     }
     let last = LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()).map(|l| l.4);
@@ -2463,7 +2462,7 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
     // minimum and maximum: where the optimal size is smaller than the scene but the range
     // holds it, the mode is offered at its maximum. `VICTORY_DLSS_RANGE=0`: as before.
     // Decided here, not cached: the same output and mode see other render sizes.
-    let range = std::env::var_os("VICTORY_DLSS_RANGE").is_none_or(|v| v != "0");
+    let range = crate::toggled!("VICTORY_DLSS_RANGE");
     let render = camera.render;
     let optimal = |calls: &mut Calls, mode: u32| -> Option<[u32; 2]> {
         let [opt, min, max] = answered(calls, mode)?;

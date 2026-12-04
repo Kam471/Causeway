@@ -1155,8 +1155,7 @@ pub(crate) fn masked_early(masked: &Arc<Pending>) {
 /// 34-49: "2504 ms waiting for pipelines" in each such frame).
 /// On by default; `VICTORY_PIPELINE_WAIT_SHARED=0` counts as before.
 fn shared_budget() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_WAIT_SHARED").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PIPELINE_WAIT_SHARED")
 }
 
 /// Workers raised to the title's priority for a waiting draw, since the start.
@@ -1172,14 +1171,13 @@ static BOOSTED: AtomicU64 = AtomicU64::new(0);
 /// goes back when the wait ends, or at the worker's next pipeline. On by
 /// default; `VICTORY_PIPELINE_BOOST=0`: as before.
 fn boosting() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_BOOST").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PIPELINE_BOOST")
 }
 
 /// A worker's own priority between boosts.
 fn base_priority(screens_only: bool) -> i32 {
     use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST};
-    let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
+    let lowest = !screens_only && crate::toggled!("VICTORY_PIPELINE_LOWEST");
     if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL }
 }
 
@@ -1281,8 +1279,7 @@ fn held_room() -> Option<Duration> {
 /// wait. Passes over the screen keep waiting.
 /// `VICTORY_PIPELINE_WAIT_FREE=1`: on. Off by default.
 fn wait_free_only() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_WAIT_FREE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PIPELINE_WAIT_FREE")
 }
 
 /// Whether a pass over the screen whose wait ran out once is not waited for
@@ -1292,8 +1289,7 @@ fn wait_free_only() -> bool {
 /// 34 of the 43 waits after such a one ran out again, while every wait under
 /// 5 s got its pipeline. `VICTORY_SCREEN_WAIT_ONCE=1`; off by default.
 fn screen_wait_once() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SCREEN_WAIT_ONCE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_SCREEN_WAIT_ONCE")
 }
 
 /// Waits for a build or a memory deferral. Returns whether the budget ran out.
@@ -1424,8 +1420,7 @@ fn once_cap_for(all: Option<Duration>, draws: Option<Duration>, fallback: bool) 
 /// `VICTORY_PIPELINE_WAITED_FIRST=0`: a pipeline a draw waits on keeps its
 /// place among the requests, as before ([`Queue::expedite`]). On by default.
 fn waited_first() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_WAITED_FIRST").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PIPELINE_WAITED_FIRST")
 }
 
 /// Workers kept at the title's priority after a wait for a draw that has a
@@ -1731,8 +1726,7 @@ fn quiet_limit(asked: Option<&str>, workers: usize, slow: usize) -> usize {
 /// normal priority, so one that takes minutes to translate is not started
 /// last. Off by default: in the order queued.
 fn longest_first() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_SLOW_FIRST").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PIPELINE_SLOW_FIRST")
 }
 
 const LONG_MS: u64 = 10_000;
@@ -1980,8 +1974,7 @@ impl Queue {
 /// make) waited 245 s behind 7 to 25 s ray-tracing creates while the world
 /// stayed black. Off by default.
 fn compute_first() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPUTE_FIRST").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_COMPUTE_FIRST")
 }
 
 /// `VICTORY_COMPUTE_AHEAD=N`: [`compute_first`] takes compute ahead of the
@@ -2008,8 +2001,7 @@ fn compute_ahead(list: &mut VecDeque<Arc<Pending>>, ms: impl Fn(&str) -> u64) ->
 /// frame on screen got none of its own until those were made. Off: in the
 /// order asked, as before.
 fn now_first() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_NOW_FIRST").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PIPELINE_NOW_FIRST")
 }
 
 fn newest(list: &mut VecDeque<Arc<Pending>>) -> Option<Arc<Pending>> {
@@ -2030,8 +2022,7 @@ fn newest(list: &mut VecDeque<Arc<Pending>>) -> Option<Arc<Pending>> {
 /// loads waited 12-21 s behind the compiles while the game clock stood still.
 /// Off by default: in the order queued.
 fn hits_first() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_HITS_FIRST").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PIPELINE_HITS_FIRST")
 }
 
 /// The unclaimed entry of `list` that took least by `ms` (the first among
@@ -2052,7 +2043,7 @@ fn shortest(list: &mut VecDeque<Arc<Pending>>, ms: impl Fn(&str) -> u64) -> Opti
 fn most_dropped_first() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var_os("VICTORY_PIPELINE_MOST_DROPPED").is_some_and(|v| v == "1")
+        crate::asked_for!("VICTORY_PIPELINE_MOST_DROPPED")
     })
 }
 
@@ -2071,8 +2062,7 @@ fn most_dropped(list: &mut VecDeque<Arc<Pending>>) -> Option<Arc<Pending>> {
 /// 160 s or more, their dispatches dropped all the while. Graphics keep their
 /// order. Off: in the order asked, as before.
 fn quick_first() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_QUICK_FIRST").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PIPELINE_QUICK_FIRST")
 }
 
 /// For [`quick_first`]: `p`, taken from `list`, or a quicker compute one

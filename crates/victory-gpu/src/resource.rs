@@ -3495,8 +3495,7 @@ pub(crate) fn let_go_idle() {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
     let flush = FLUSH_ASKED.swap(0, Relaxed);
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_TEXTURE_SWEEP") {
         return;
     }
     // Copies replaced by ones with more levels, as any let go.
@@ -3925,7 +3924,7 @@ fn slot_evict_settings() -> Option<(u64, u64, u64)> {
     static S: std::sync::OnceLock<Option<(u64, u64, u64)>> = std::sync::OnceLock::new();
     *S.get_or_init(|| {
         let num = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
-        (std::env::var("VICTORY_SLOT_EVICT").is_ok_and(|v| v == "1")).then(|| {
+        (crate::asked_for!("VICTORY_SLOT_EVICT")).then(|| {
             let high = num("VICTORY_SLOT_EVICT_PERCENT").unwrap_or(85).clamp(50, 97);
             let low = num("VICTORY_SLOT_EVICT_LOW_PERCENT").unwrap_or(high.saturating_sub(10)).clamp(40, high - 1);
             (high, low, num("VICTORY_SLOT_EVICT_MB").unwrap_or(256).clamp(16, 2048) << 20)
@@ -4725,8 +4724,7 @@ const STREAMED_OUT_IDLE_MS: u64 = 6_000;
 /// alone and only past the line).
 #[cfg(windows)]
 fn sweep_unmapped_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_UNMAPPED").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SWEEP_UNMAPPED")
 }
 
 /// Whether a host copy is one to look at for [`let_go_idle`]'s first part,
@@ -5657,8 +5655,7 @@ pub(crate) fn at_title_address(this: This) -> bool {
 
 /// `VICTORY_REPLACED_SHOWN` (on; `0` off): a replaced copy waits until no slot shows it.
 fn replaced_shown() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_REPLACED_SHOWN").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_REPLACED_SHOWN")
 }
 
 /// A buffer's host memory and size; `None` for textures.
@@ -5679,8 +5676,7 @@ pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
 }
 
 fn copy_guard() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_GUARD").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_COPY_GUARD")
 }
 
 /// Whether `at` can be a runtime object at all: a user-mode address
@@ -6151,8 +6147,7 @@ pub(crate) fn texture_held(resource: This) -> Option<(u32, crate::texture::Diges
 /// (`VICTORY_PLACED_COPIED=0`: no, as before). Ported from ScarlettPort.
 #[cfg(windows)]
 pub(crate) fn placed_copied() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_COPIED").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PLACED_COPIED")
 }
 
 /// The subresource of a host copy that holds title subresource `sub` of a
@@ -6360,9 +6355,8 @@ thread_local! {
 /// `VICTORY_PLACED_FILLER=1`.
 #[cfg(windows)]
 fn placed_key(desc: &[u32; 14]) -> [u32; 14] {
-    static KEPT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let mut key = *desc;
-    if !*KEPT.get_or_init(|| std::env::var_os("VICTORY_PLACED_FILLER").is_some_and(|v| v == "1")) {
+    if !crate::asked_for!("VICTORY_PLACED_FILLER") {
         key[1] = 0;
         key[13] = 0;
     }

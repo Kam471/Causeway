@@ -651,8 +651,7 @@ use crate::procmem::system_memory;
 /// ([`log_memory_map`]). On by default (this module is in diagnostics
 /// builds only); `VICTORY_MEMORY_MAP=0` leaves the walk out.
 fn memory_map() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MEMORY_MAP").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_MEMORY_MAP")
 }
 
 /// Asks which of the pages in `asked` (address, answer) are in physical
@@ -1036,8 +1035,7 @@ fn census_period() -> Option<std::time::Duration> {
 /// the lock held for the whole walk, as before (with `VICTORY_CENSUS_S=5`
 /// the old behaviour).
 fn census_inline() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_CENSUS_INLINE").is_ok_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_CENSUS_INLINE")
 }
 
 fn take_census(inline: bool) -> Census {
@@ -1584,8 +1582,7 @@ fn submitter(all: &mut Vec<(u32, Submitter)>, id: u32) -> &mut Submitter {
 /// recording threads spend ~100 ms a frame each in some 79,000 list calls
 /// (~10 us each, run f-dl1), and which methods those are was not known.
 fn call_stats_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CALL_STATS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_CALL_STATS")
 }
 
 /// [`by_method`]'s counts of all threads: method, calls, nanoseconds.

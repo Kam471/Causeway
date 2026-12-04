@@ -59,7 +59,7 @@ pub(super) static CONSTANTS: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 /// [`HostList::place_copy`] are snapshotted on the GPU (`VICTORY_PLACED_CONSTANTS=0`: off).
 fn placed_constants() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var_os("VICTORY_PLACED_CONSTANTS").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| on() && crate::toggled!("VICTORY_PLACED_CONSTANTS"))
 }
 
 /// Sub-mode bitflags for `VICTORY_NARROW_BARRIERS` (off by default).

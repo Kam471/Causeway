@@ -64,7 +64,7 @@ const PAGE: usize = 64 << 10;
 /// unset or anything but `0`, with `VICTORY_PAGES_ON_CARD=1`).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::arena::homes::asked() && std::env::var_os("VICTORY_BINK_FROM_RAM").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::arena::homes::asked() && crate::toggled!("VICTORY_BINK_FROM_RAM"))
 }
 
 /// `VICTORY_BINK_READS=1`: the diagnostic of how the card reads the planes.

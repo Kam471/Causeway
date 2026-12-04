@@ -589,7 +589,7 @@ fn save_quiet_ms() -> u64 {
 fn one_call() -> Option<MutexGuard<'static, ()>> {
     static ON: OnceLock<bool> = OnceLock::new();
     static CALLING: Mutex<()> = Mutex::new(());
-    ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_LOCK").is_some_and(|v| v == "1"))
+    ON.get_or_init(|| crate::asked_for!("VICTORY_LIBRARY_LOCK"))
         .then(|| CALLING.lock().unwrap_or_else(|e| e.into_inner()))
 }
 

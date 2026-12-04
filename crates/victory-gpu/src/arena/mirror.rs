@@ -145,7 +145,7 @@ pub(crate) const PIECE: usize = 4 << 20;
 /// the rest of the run.
 pub(crate) fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR").is_some_and(|v| v == "1") || super::homes::asked())
+    *ON.get_or_init(|| crate::asked_for!("VICTORY_ARENA_MIRROR") || super::homes::asked())
 }
 
 /// Whether the mirror is in use: asked for, and the arena taken
@@ -226,7 +226,7 @@ fn give_back_on() -> bool {
 /// due blocks).
 fn fresh_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| !super::homes::asked() && std::env::var_os("VICTORY_ARENA_MIRROR_FRESH").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| !super::homes::asked() && crate::toggled!("VICTORY_ARENA_MIRROR_FRESH"))
 }
 
 /// `VICTORY_ARENA_MIRROR_KEEP_S` in milliseconds (20 s; 1 s at least): how
@@ -256,7 +256,7 @@ fn floor_tiles() -> usize {
 /// never the pool's, whose tiles are not released).
 fn heaps_back_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| give_back_on() && std::env::var_os("VICTORY_ARENA_MIRROR_HEAPS_BACK").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| give_back_on() && crate::toggled!("VICTORY_ARENA_MIRROR_HEAPS_BACK"))
 }
 
 /// Whether tiles move to make heaps empty ([`moves_due`];
@@ -264,7 +264,7 @@ fn heaps_back_on() -> bool {
 /// [`heaps_back_on`], as it would give nothing back). Read once.
 pub(crate) fn compact_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR_COMPACT").is_some_and(|v| v == "1") && heaps_back_on())
+    *ON.get_or_init(|| crate::asked_for!("VICTORY_ARENA_MIRROR_COMPACT") && heaps_back_on())
 }
 
 /// The size of the heaps the tiles are taken from

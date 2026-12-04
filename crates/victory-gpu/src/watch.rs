@@ -1294,7 +1294,7 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
 /// asked there.
 pub(crate) fn first() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| once() && std::env::var_os("VICTORY_ASK_FIRST").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| once() && crate::asked_for!("VICTORY_ASK_FIRST"))
 }
 
 /// `VICTORY_ASK_SPIN=1` (off by default; needs [`first`], `VICTORY_ASK_FIRST=1`):
@@ -3684,7 +3684,7 @@ fn clean_or_held(g: &Guards, first: usize, last: usize) -> bool {
 /// 111 ms a frame of all threads' time went into waiting for that lock.
 fn known_holes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_KNOWN_HOLES").is_none_or(|v| v != "0") && light())
+    *ON.get_or_init(|| crate::toggled!("VICTORY_KNOWN_HOLES") && light())
 }
 
 /// Whether `block` lies in a placeholder: a reservation in which pages come
