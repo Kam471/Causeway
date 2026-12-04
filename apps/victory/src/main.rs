@@ -625,8 +625,8 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if let Command::Play(options) = &cli.command {
         // (Read before `prepare` clears the `VICTORY_...` variables: the menu's restart sets it.)
-        let preload = options.preload || std::env::var_os("VICTORY_PRELOAD").is_some_and(|v| v == "1");
-        let clear = std::env::var_os("VICTORY_CLEAR_SHADERS").is_some_and(|v| v == "1");
+        let preload = options.preload || victory_core::asked_for!("VICTORY_PRELOAD");
+        let clear = victory_core::asked_for!("VICTORY_CLEAR_SHADERS");
         let named_cache = std::env::var_os("VICTORY_CACHE_DIR").is_some();
         let done = play::prepare(options).and_then(|ready| {
             // Shaders of an earlier translator are never read again: deleted (and the preload makes them).

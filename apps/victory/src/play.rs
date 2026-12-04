@@ -439,7 +439,7 @@ const TRANSLATOR_MARK: &str = "translator.txt";
 /// for a cache folder the caller named (`VICTORY_CACHE_DIR`: benches and A/B
 /// runs share one between builds), nor with `VICTORY_KEEP_OLD_SHADERS=1`.
 pub(crate) fn clear_stale_shaders(named_cache: bool) {
-    if named_cache || std::env::var_os("VICTORY_KEEP_OLD_SHADERS").is_some_and(|v| v == "1") {
+    if named_cache || victory_core::asked_for!("VICTORY_KEEP_OLD_SHADERS") {
         return;
     }
     let Some(id) = victory_hle::modules::d3d12x::shader_translator_id() else { return };
