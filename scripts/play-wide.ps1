@@ -112,6 +112,12 @@ try {
         # the budget): 38 heaps given back, its free tiles 244 MB at the end, no hang, no more long frames than soak4 without
         # it. -Extra VICTORY_ARENA_MIRROR_COMPACT=0 turns it off.
         $sets += ",VICTORY_ARENA_MIRROR_COMPACT=1"
+        # Hardware ray tracing on (the player's choice, 2026-12-04: real reflections on glass and the title's own RT light in
+        # place of the stand-ins), with SandBar's RT fixes pinned so a saved file cannot undo them. Big RT shading programs are
+        # set aside while their pipelines build (no 2-5 s freezes; their light is missing for those frames). It wins over the
+        # saved F1 RAY TRACING row. Costs card time and about 1 GB of card memory; VICTORY_INDIRECT_BATCH_FRONT turns itself
+        # off with it. -Extra VICTORY_HW_RT=0 turns it off.
+        $sets += ",VICTORY_HW_RT=1,VICTORY_HWRT_CARD_DECODE=1,VICTORY_HW_RT_REFIT=0,VICTORY_HWRT_TX_COPY=1,VICTORY_HWRT_TX_MISSING_OUT=1,VICTORY_HWRT_MESHLET_CHECK=1,VICTORY_RT_BIG_ASIDE=40000"
     }
     [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory $exe -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
