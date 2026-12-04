@@ -118,6 +118,8 @@ try {
         # saved F1 RAY TRACING row. Costs card time and about 1 GB of card memory; VICTORY_INDIRECT_BATCH_FRONT turns itself
         # off with it. -Extra VICTORY_HW_RT=0 turns it off.
         $sets += ",VICTORY_HW_RT=1,VICTORY_HWRT_CARD_DECODE=1,VICTORY_HW_RT_REFIT=0,VICTORY_HWRT_TX_COPY=1,VICTORY_HWRT_TX_MISSING_OUT=1,VICTORY_HWRT_MESHLET_CHECK=1,VICTORY_RT_BIG_ASIDE=40000"
+        # DualSense adaptive triggers (the player's ask, 2026-12-04; -Extra VICTORY_DS_TRIGGERS=0 turns them off).
+        $sets += ",VICTORY_DS_TRIGGERS=1"
     }
     [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory $exe -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
