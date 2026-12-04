@@ -495,7 +495,13 @@ void clear_air(uint3 at : SV_DispatchThreadID) {
     uint at0 = (q.y * PX + q.x) * 3;
     float3 seen_there = float3(points[at0].w, points[at0 + 1].w, points[at0 + 2].w);
     float far = float(at.z) / float(d);
+#ifdef AIR_ROOM
+    float seen_luma = max(dot(seen_there, LUMA), 0.0);
+    float room = min(max(dot(cells[CELLS].rgb, LUMA), 0.0), seen_luma);
+    float cap = air * lerp(room, seen_luma, far);
+#else
     float cap = air * lerp(dot(cells[CELLS].rgb, LUMA), dot(seen_there, LUMA), far);
+#endif
     float3 c = scattered[at];
     float has = dot(c, LUMA);
     if (has > cap) scattered[at] = c * (cap / has);
@@ -763,7 +769,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let place = pipeline("PLACE", s!("place"))?;
     let gather = pipeline("GATHER", s!("gather"))?;
     let raise = pipeline("RAISE", s!("raise"))?;
-    let air = pipeline("AIR", s!("clear_air"))?;
+    let air = pipeline(if air_room_asked() { "AIR\n#define AIR_ROOM" } else { "AIR" }, s!("clear_air"))?;
     let reflect = pipeline("REFLECT", s!("reflect_light"))?;
     let bound = pipeline("BOUND", s!("bound_light"))
         .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for reflections without the scene's depth"))
@@ -988,6 +994,18 @@ fn bound_asked() -> bool {
 /// The light around has no direction and no texel of its own: nothing to be ragged.
 pub(crate) fn fill_asked() -> bool {
     crate::asked_for!("VICTORY_AMBIENT_SPECULAR_FILL") && specular().is_some()
+}
+
+/// `VICTORY_AMBIENT_AIR_ROOM=1` (off by default; read once, when the passes are made): the air
+/// pass (`clear_air`, after the title's local-light inscattering volume) holds the air near the
+/// camera to the lesser of the room's light and the light of the surface seen in that direction,
+/// instead of the room's light alone. Without it, in a dark interior whose room mean is raised by a
+/// menu's white text, a lamp or the outdoors of the last seconds, the near air may glow up to that
+/// mean: a milky green veil over garages, bedrooms at night and the wardrobe and mod-shop menus with
+/// ray tracing off. Towards a bright window the cap still rises with the distance to the window's
+/// light, so daylight haze and sunbeams outdoors stay.
+fn air_room_asked() -> bool {
+    crate::asked_for!("VICTORY_AMBIENT_AIR_ROOM")
 }
 
 /// What the passes read and write, as views in the heap the list has set.
@@ -1276,6 +1294,7 @@ mod tests {
             ("GATHER", s!("gather")),
             ("RAISE", s!("raise")),
             ("AIR", s!("clear_air")),
+            ("AIR\n#define AIR_ROOM", s!("clear_air")),
             ("REFLECT", s!("reflect_light")),
             ("BOUND", s!("bound_light")),
         ];
@@ -1284,6 +1303,39 @@ mod tests {
 {SOURCE}"), entry, s!("cs_5_1"));
             assert!(code.is_ok(), "{part}: {:?}", code.err());
         }
+    }
+
+    /// In dark interiors or menus, the near air cap must not exceed the local
+    /// surface light seen in that direction (no milky haze): the sum `clear_air`
+    /// makes with `AIR_ROOM`, on numbers.
+    #[test]
+    fn clear_air_cap_bounds_dark_interiors() {
+        let luma = [0.2126f32, 0.7152, 0.0722];
+        let dot_luma = |rgb: [f32; 3]| rgb[0] * luma[0] + rgb[1] * luma[1] + rgb[2] * luma[2];
+
+        // A screen mean raised by a white menu or a distant lamp, the camera
+        // on a dark interior wall.
+        let cells_luma = dot_luma([0.8, 0.8, 0.8]);
+        let seen_luma = dot_luma([0.01, 0.01, 0.01]);
+        let room = cells_luma.min(seen_luma);
+        let air = 1.5f32;
+
+        // Near slices (far = 0): bounded by the wall, not the menu.
+        let cap_near = air * (room + (seen_luma - room) * 0.0);
+        let cap_far = air * (room + (seen_luma - room) * 1.0);
+        assert!((cap_near - air * seen_luma).abs() < 1e-6);
+        assert!((cap_far - air * seen_luma).abs() < 1e-6);
+        assert!(cap_near < 0.02, "cap_near {cap_near} should not blow out to menu level");
+
+        // A dark room, looking towards a bright window.
+        let r_luma = dot_luma([0.03, 0.03, 0.03]);
+        let w_luma = dot_luma([2.0, 2.0, 2.0]);
+        let room_win = r_luma.min(w_luma);
+        let cap_room_near = air * (room_win + (w_luma - room_win) * 0.0);
+        let cap_room_far = air * (room_win + (w_luma - room_win) * 1.0);
+        assert!((cap_room_near - air * r_luma).abs() < 1e-6);
+        assert!((cap_room_far - air * w_luma).abs() < 1e-6);
+        assert!(cap_room_near < cap_room_far);
     }
 
     #[test]
