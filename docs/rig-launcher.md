@@ -298,7 +298,7 @@ no bars, no seam in the one place looked at. `Play-Wide.cmd` (`scripts\play-wide
 Performance and frame generation off, and puts the saved DLSS and frame generation settings and the remembered
 victory.exe back afterwards (`-FrameGen 2`, `-Dlss`, `-Size`, `-Extra VICTORY_NAME=value`). Measured on this PC, Series X:
 
-Since 2026-12-03 it starts the one `victory.exe` (not `wideictory.exe`), with the frame generation saved in the F1 menu (`-FrameGen 0`: off, `2`, `3`, `4`) and the
+Since 2026-12-03 it starts the one `victory.exe` (not `wide\victory.exe`), with the frame generation saved in the F1 menu (`-FrameGen 0`: off, `2`, `3`, `4`) and the
 switches of the two nights below: room for geometry on the card, `VICTORY_POOL_WORDS`, `VICTORY_ARENA_AHEAD`, the split
 submission, `VICTORY_WINDOW_STICKY_S=30`, `VICTORY_PRESENT_SENT`, `VICTORY_ALIAS_DIRECT`. Runs before that:
 
@@ -525,6 +525,19 @@ while the shader preload runs, its progress instead. At once (and not more than 
 commit under 5 GB, the layer's memory-pressure and out-of-memory lines, errors in the log, 15 s under
 10 fps, the GPU at 84 C, and a hang: the game's log still for 60 s (not with `VICTORY_LOG=warn`) or
 Windows finding its window not responding for 15 s. When the game has ended, one line for the whole run.
+
+## Save backups (`scripts\save-backup.ps1`, 2026-12-04)
+
+`Play-Wide.cmd` and its Balanced and Quality twins copy the game's saves when the game starts and again when it closes,
+to `%LOCALAPPDATA%\victory\save-backups\<date-time>-start` and `-end`. A copy is made only when the saves changed
+since the newest copy; one copy is under 1 MB; the oldest go past 200 copies, and only folders the script made are ever
+removed. To get a save back: close the game, copy a backup's `<title>\saves` folder over
+`%LOCALAPPDATA%\victory\data\<title>\saves`. Added because a rig test script put an old snapshot back over the owner's
+saves on 2026-12-04 and deleted an hour of play (see `docs/rig-lessons.md`, Saves).
+
+| Switch | Effect |
+|---|---|
+| `-NoSaveBackup` (play-wide.ps1) | no copies, the behaviour before 2026-12-04. Tested: `scripts\test-save-backup.ps1` (9 cases on made-up folders: first copy, unchanged saves skipped, a new save copied, oldest past `-Keep` removed, other folders and the saves themselves untouched), all pass on 2026-12-04. |
 
 ## Processes left behind
 

@@ -3,7 +3,7 @@
 # launcher's remembered victory.exe are put back when the game closes, so Play-MyRig.cmd stays the normal game. -FrameGen 0
 # turns frame generation off; -Extra adds switches and wins over the ones here. -Safe (Play-Wide-Safe.cmd) is the build
 # and the switches of the last clean long drive, plus VICTORY_QUIET_WAITS=0 (not driven), without what is newer. ASCII only.
-param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no', [switch]$Safe, [switch]$KeepHdr)
+param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no', [switch]$Safe, [switch]$KeepHdr, [switch]$NoSaveBackup)
 $g = Split-Path $PSScriptRoot -Parent; $h = "$env:LOCALAPPDATA\victory"; $utf8 = New-Object System.Text.UTF8Encoding($false)
 $set = "$h\victory-settings.txt"; $json = "$h\rig-launcher.json"
 if (Get-Process victory -ErrorAction SilentlyContinue) { 'The game is already running. Close it first.'; return }
@@ -82,6 +82,10 @@ function Save-HdrAnswer([datetime]$since) {
         [IO.File]::AppendAllText("$h\rig-hdr-log.txt", ("{0:yyyy-MM-dd HH:mm} HDR off: the swap chain took {1} MB`r`n" -f (Get-Date), $mb), $utf8)
     } catch { }
 }
+# A copy of the saves when the game starts and when it closes (scripts\save-backup.ps1, %LOCALAPPDATA%\victory\save-backups).
+# -NoSaveBackup turns it off.
+function Save-Backup([string]$tag) { if (-not $NoSaveBackup) { try { & "$PSScriptRoot\save-backup.ps1" -Tag $tag } catch { "save backup failed: $_" } } }
+Save-Backup 'start'
 $began = Get-Date
 $dlssWas = Get-Saved 'DLSS'; $fgWas = Get-Saved 'FRAMEGEN'; if ($FrameGen -lt 0 -and $fgWas) { $FrameGen = [int]$fgWas } elseif ($FrameGen -lt 0) { $FrameGen = 2 } $jsonWas = [IO.File]::ReadAllText($json)
 try {
@@ -142,4 +146,5 @@ try {
     if ($fgWas) { Set-Saved 'FRAMEGEN' "$FrameGen" $fgWas }
     [IO.File]::WriteAllText($json, $jsonWas, $utf8)
     if ($hdrOff) { try { [void][RigHdr]::Set($true) } catch { }; Save-HdrAnswer $began }
+    Save-Backup 'end'
 }

@@ -182,6 +182,20 @@ Tried or ruled out:
 
 ## How to test on this PC
 
+- **Saves first.** On 2026-12-04 at 18:44 a cleanup after a killed test ran the old `saves-back.sh`, which mirrored
+  (`robocopy /MIR`) a snapshot taken at 17:20, before the owner's hour of play, over the live saves folder. The test
+  had been killed before its own `saves-take.sh` ran, so the snapshot was stale, and the mirror deleted every save of
+  that hour. The disk is an NVMe SSD with TRIM on and Windows had no shadow copies: nothing could be recovered.
+  Rules since then:
+  - The take and put-back scripts name the run. A put-back refuses unless the snapshot was taken by the same run,
+    less than 6 hours ago, and not put back already, and it copies the live saves to an archive folder before it
+    changes anything. Nothing in that archive is deleted by script. The rig's `test-saves.sh` checks this, including
+    a replay of the 2026-12-04 sequence.
+  - The owner's launcher keeps its own copies (`scripts\save-backup.ps1`, see rig-launcher.md).
+  - Never run a put-back by hand. Never `robocopy /MIR` or delete in the saves folder without a fresh copy first.
+  - Before telling the owner what happened to a file, check timestamps against your own transcript: the first
+    explanation here ("the game never wrote the save") was wrong, because it was built from folders that the put-back
+    had already changed.
 - The test scripts live outside the repo (they hold the owner's paths). Their shape: start the game with the exact
   `Play-Wide` switches plus the ones under test (so the shader cache they warm is the owner's), wait for the world,
   drive a seeded walk through the city, measure from 90 s for 240 s, take two screenshots, close the game, restore
