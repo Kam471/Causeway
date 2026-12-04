@@ -2405,6 +2405,8 @@ fn hosted_with(
         if host.filled {
             KINDS[0].fetch_add(1, Relaxed);
             KINDS[1].fetch_add(host.bytes, Relaxed);
+        } else {
+            crate::targetidle::made(host.bytes, || shape_of(&r.desc, host.bytes));
         }
         if r.host.gone.load(Relaxed) {
             KINDS[4].fetch_add(1, Relaxed);
@@ -2699,7 +2701,7 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
         // ranges under the pool's lock otherwise.
         // ponytail: a scan per over-budget decision; keep a running widest in
         // pool.rs if it shows in a profile.
-        if memory.is_some_and(|[budget, used, ..]| used >= budget) { crate::pool::texture_widest_free() } else { 0 },
+        if memory.is_some_and(|[budget, used, ..]| used >= budget) { crate::pool::texture_widest_free(reserve) } else { 0 },
     );
     FIRST_UPLOAD_REASONS[why as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     why == FirstUpload::Allow
@@ -4010,10 +4012,10 @@ fn dead_rt_reclaimable(
 }
 
 /// Records `(frame, now_ms)` at most once per second and returns the frame
-/// number `idle_ms` ago from the 120-second ring, shared by [`slot_evict`] and
-/// [`reclaim_dead_render_targets`].
+/// number `idle_ms` ago from the 120-second ring, shared by [`slot_evict`],
+/// [`reclaim_dead_render_targets`] and `crate::targetidle`.
 #[cfg(windows)]
-fn record_frame_ring(frame: u64, now_ms: u64, idle_ms: u64) -> Option<u64> {
+pub(crate) fn record_frame_ring(frame: u64, now_ms: u64, idle_ms: u64) -> Option<u64> {
     static RING: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
         std::sync::Mutex::new(std::collections::VecDeque::new());
     let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
@@ -4933,6 +4935,161 @@ pub(crate) fn card_textures() -> u64 {
 pub(crate) fn card_targets() -> u64 {
     use std::sync::atomic::Ordering::Relaxed;
     HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed)).saturating_add(crate::alias_rt::allocated_bytes())
+}
+
+/// The host copies of targets alive (their twins too), and their bytes, for the
+/// line of `crate::cardbudget`.
+#[cfg(windows)]
+pub(crate) fn target_copies() -> [u64; 2] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [0, 1].map(|i| HOST_TEXTURES[i].load(Relaxed).saturating_sub(KINDS[i].load(Relaxed)))
+}
+
+/// A render target, depth texture or texture shaders write, for
+/// `crate::targetidle`.
+#[cfg(windows)]
+pub(crate) struct Target<'a> {
+    /// The title texture's address.
+    pub(crate) at: usize,
+    /// Tells host copies apart.
+    pub(crate) serial: u64,
+    /// When the layer last asked for it (`crate::host::moment`).
+    pub(crate) used: u64,
+    /// The bytes of it and its twins, and of the twins alone.
+    pub(crate) bytes: u64,
+    pub(crate) twin_bytes: u64,
+    host: &'a std::sync::Arc<HostTexture>,
+    twin: Option<&'a std::sync::Arc<Twin>>,
+    desc: &'a ResourceDesc,
+}
+
+#[cfg(windows)]
+impl<'a> Target<'a> {
+    fn of(at: usize, r: &'a Resource, made: &'a Made) -> Target<'a> {
+        let (host, twin) = made;
+        let twin_bytes = twin.as_ref().map_or(0, |t| t.colour.bytes + t.plane.as_ref().map_or(0, |p| p.bytes));
+        Target {
+            at,
+            serial: host.serial,
+            used: r.host.used.load(std::sync::atomic::Ordering::Relaxed),
+            bytes: host.bytes + twin_bytes,
+            twin_bytes,
+            host,
+            twin: twin.as_ref(),
+            desc: &r.desc,
+        }
+    }
+
+    pub(crate) fn shape(&self) -> String {
+        shape_of(self.desc, self.bytes)
+    }
+
+    /// It and its twins.
+    fn copies(&self) -> impl Iterator<Item = &'a std::sync::Arc<HostTexture>> + use<'a> {
+        let twins = self.twin.into_iter().flat_map(|t| std::iter::once(&t.colour).chain(&t.plane));
+        std::iter::once(self.host).chain(twins)
+    }
+
+    /// How many host textures it is.
+    pub(crate) fn count(&self) -> u64 {
+        self.copies().count() as u64
+    }
+
+    /// Whether only the title texture holds its host textures (no list does).
+    pub(crate) fn alone(&self) -> bool {
+        use std::sync::Arc;
+        self.twin.is_none_or(|t| Arc::strong_count(t) == 1) && self.copies().all(|copy| Arc::strong_count(copy) == 1)
+    }
+
+    /// Its host textures (raw pointers), and how many references there are to each.
+    pub(crate) fn raws(&self) -> Vec<(usize, u32)> {
+        self.copies()
+            .map(|copy| (windows::core::Interface::as_raw(&copy.texture) as usize, crate::host::references(&copy.texture)))
+            .collect()
+    }
+
+    /// Those that have memory of their own (a residency priority), held.
+    pub(crate) fn textures(&self) -> Vec<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+        self.copies().filter(|copy| copy.bytes != 0).map(|copy| copy.texture.clone()).collect()
+    }
+}
+
+/// A texture's size, levels, format and flags, and the MB it takes.
+#[cfg(windows)]
+fn shape_of(d: &ResourceDesc, bytes: u64) -> String {
+    format!(
+        "{}x{}x{} levels {} format {} flags {:#x} {} MB",
+        d.width,
+        d.height,
+        d.depth_or_array_size,
+        d.mip_levels,
+        d.format,
+        d.flags,
+        bytes >> 20
+    )
+}
+
+/// Every target that has a host copy now, but those another one took the
+/// address of and those another thread holds at this moment.
+#[cfg(windows)]
+pub(crate) fn each_target(mut each: impl FnMut(&Target)) {
+    // (Under the table's lock: a texture leaves it before it is freed.)
+    let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+    for &at in targets.values() {
+        let r = resource(at as This);
+        if let Some(made) = made_now(r)
+            && let Some(made) = made.as_ref()
+        {
+            each(&Target::of(at, r, made));
+        }
+    }
+}
+
+/// What `r` has on the host, unless another thread holds it at this moment. (Never
+/// waited for: that thread may want the table the caller holds.)
+#[cfg(windows)]
+fn made_now(r: &Resource) -> Option<std::sync::MutexGuard<'_, Option<Made>>> {
+    match r.host.made.try_lock() {
+        Ok(made) => Some(made),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// What [`targets_again`] finds of a target.
+#[cfg(windows)]
+pub(crate) enum Again<'a> {
+    /// That host copy is the title texture's no more.
+    Gone,
+    /// Another thread holds it at this moment.
+    Busy,
+    Is(Target<'a>),
+}
+
+/// Looks up targets seen before ([`each_target`]) by their title texture's
+/// address and their host copy's serial: those another one took the title memory
+/// of since too.
+#[cfg(windows)]
+pub(crate) fn targets_again(which: &[(usize, u64)], mut each: impl FnMut((usize, u64), Again)) {
+    // (A part at a time: threads that make textures want the table.)
+    for part in which.chunks(128) {
+        let all = textures();
+        for &(at, serial) in part {
+            if !all.contains(&at) {
+                each((at, serial), Again::Gone);
+                continue;
+            }
+            // SAFETY: in the table, which is held: a texture leaves it before it is freed.
+            let r = unsafe { &*(at as *const Resource) };
+            match made_now(r) {
+                None => each((at, serial), Again::Busy),
+                Some(made) => match made.as_ref().filter(|(host, _)| host.serial == serial) {
+                    Some(made) => each((at, serial), Again::Is(Target::of(at, r, made))),
+                    None => each((at, serial), Again::Gone),
+                },
+            }
+        }
+    }
 }
 
 /// What the layer's own host copies hold in the card's memory, by kind, for
@@ -9280,6 +9437,103 @@ float4 lit() : SV_Target { return 1.0; }
         assert!(!host_heap.made(0), "matching expected_raw must clear slot 0");
 
         crate::descriptor::test_release_heap(h);
+        resource_release(rt);
+    }
+
+    /// Of two targets at the same title memory the look over targets sees the newer;
+    /// the older is found again by its address and serial, and is gone once the
+    /// title releases it.
+    #[cfg(windows)]
+    #[test]
+    fn a_target_whose_memory_another_took_is_found_again() {
+        let Some(_host) = crate::host::host() else {
+            return;
+        };
+        let null = std::ptr::null();
+        let target = ResourceDesc { flags: 4, ..texture(64, 64, 28, 1) };
+        let (mut older, mut newer) = (null, null);
+        assert_eq!(
+            create_committed(null, &PROPERTIES, 0, &target, 0, null.cast(), &RESOURCE_IIDS[0], &mut older),
+            S_OK
+        );
+        assert!(hosted(older, true).is_some());
+        let serial = hosted(older, false).map(|(host, _)| host.serial).unwrap();
+        let seen = || {
+            let mut seen = false;
+            each_target(|t| seen |= t.serial == serial);
+            seen
+        };
+        assert!(seen());
+        let again = |serial: u64| {
+            let mut found = Vec::new();
+            targets_again(&[(older as usize, serial)], |which, again| {
+                assert_eq!(which, (older as usize, serial));
+                found.push(match again {
+                    Again::Gone => "gone",
+                    Again::Busy => "busy",
+                    Again::Is(t) => {
+                        assert_eq!((t.at, t.serial, t.count()), (older as usize, serial, 1));
+                        assert!(t.alone() && t.raws().len() == 1 && t.bytes > 0);
+                        "there"
+                    }
+                });
+            });
+            found
+        };
+        assert_eq!(again(serial), ["there"]);
+        let at = resource(older).data() as u64;
+        assert_eq!(
+            create_at_address(null, at, &target, 0, null.cast(), &RESOURCE_IIDS[0], &mut newer),
+            S_OK
+        );
+        assert!(!seen(), "the newer one has its place in the table");
+        assert_eq!(again(serial), ["there"]);
+        assert_eq!(again(serial + (1 << 40)), ["gone"], "another host copy");
+        // A list that holds it.
+        let held = host_copy(older).expect("a host copy");
+        targets_again(&[(older as usize, serial)], |_, again| {
+            assert!(matches!(again, Again::Is(t) if !t.alone()));
+        });
+        drop(held);
+        resource_release(newer);
+        resource_release(older);
+        assert_eq!(again(serial), ["gone"]);
+    }
+
+    /// A slot that shows a target counts as a use of it unless the marks say that no
+    /// shader read it; a slot shaders write through always does.
+    #[cfg(windows)]
+    #[test]
+    fn the_slots_that_show_a_target_are_found() {
+        let Some(_host) = crate::host::host() else {
+            return;
+        };
+        let null = std::ptr::null();
+        let target = ResourceDesc { flags: 4, ..texture(64, 64, 28, 1) };
+        let mut rt = null;
+        assert_eq!(
+            create_committed(null, &PROPERTIES, 0, &target, 0, null.cast(), &RESOURCE_IIDS[0], &mut rt),
+            S_OK
+        );
+        let copy = host_copy(rt).expect("host copy for RT");
+        let raw = windows::core::Interface::as_raw(&copy.texture) as usize;
+        drop(copy);
+        let raws = std::collections::HashMap::from([(raw, rt as usize)]);
+        assert!(crate::descriptor::target_slots(&raws, 100, 10).is_empty(), "no slot yet");
+
+        let (h, start) = crate::descriptor::test_view_heap(16);
+        crate::descriptor::create_srv(null, rt, std::ptr::null(), start);
+        let host_heap = crate::descriptor::heap(h).host().expect("host view heap");
+        assert!(host_heap.mirror(0, start, true).is_some(), "slot 0 mirrored");
+        let shown = crate::descriptor::target_slots(&raws, 100, 10).remove(&raw).expect("slot 0 shows it");
+        assert_eq!(shown.slots.iter().map(|s| (s.heap, s.index)).collect::<Vec<_>>(), [(h as usize, 0)]);
+        // (No marks in the tests: what shaders read is not known.)
+        assert!(shown.read);
+        assert!(crate::descriptor::target_slots_read(rt as usize, &[raw], &shown.slots, 100, Some(10)));
+        // The slot shows something else now, or its heap is gone: no use of it.
+        assert!(!crate::descriptor::target_slots_read(rt as usize, &[raw + 0x100], &shown.slots, 100, Some(10)));
+        crate::descriptor::test_release_heap(h);
+        assert!(!crate::descriptor::target_slots_read(rt as usize, &[raw], &shown.slots, 100, Some(10)));
         resource_release(rt);
     }
 

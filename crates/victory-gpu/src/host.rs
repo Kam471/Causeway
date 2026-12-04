@@ -568,6 +568,18 @@ pub(crate) fn lower_priority(device: &ID3D12Device, object: &impl Interface) {
     }
 }
 
+/// The residency priority render targets, depth and textures shaders write
+/// have without `VICTORY_IDLE_TARGETS_LOW` (`crate::targetidle` gives it back).
+pub(crate) fn target_priority() -> D3D12_RESIDENCY_PRIORITY {
+    if residency_high() {
+        D3D12_RESIDENCY_PRIORITY_MAXIMUM
+    } else if residency_priority_on() {
+        D3D12_RESIDENCY_PRIORITY_HIGH
+    } else {
+        D3D12_RESIDENCY_PRIORITY_NORMAL
+    }
+}
+
 /// With [`residency_priority_on`] the swap chain's buffers get the render
 /// targets' priority: what is shown is written and read every frame. Their
 /// references are let go at once (a resize needs that nobody holds one).
@@ -575,8 +587,8 @@ fn prioritise_swap_chain(device: &ID3D12Device, chain: &IDXGISwapChain3) {
     if !residency_priority_on() {
         return;
     }
-    for index in 0..BUFFERS {
-        // SAFETY: a live swap chain of `BUFFERS` buffers.
+    for index in 0..back_buffers_now() {
+        // SAFETY: a live swap chain of that many buffers.
         if let Ok(back) = unsafe { chain.GetBuffer::<ID3D12Resource>(index) } {
             crate::cardpool::set_priority(device, &back, D3D12_RESIDENCY_PRIORITY_HIGH);
         }
@@ -1011,6 +1023,7 @@ fn sweep() {
     let video = host().and_then(|h| h.video_memory());
     crate::cardbudget::look(video);
     crate::pool::room(video);
+    crate::targetidle::tick();
     memory_now(video);
     }
     {
@@ -1940,6 +1953,8 @@ fn create() -> anyhow::Result<Host> {
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);
+        // As early (`VICTORY_CARD_COUNT=1`).
+        crate::cardcount::install(&device);
         // Before anything else has a static sampler (`pipeline::samplers`): the
         // first thing made with the device, in the run as in the tools. Made
         // after Streamline had the device (DLSS loaded, in the run only), the
@@ -17690,12 +17705,137 @@ mod present_aside {
     }
 }
 
-/// The number of back buffers in the swap chain.
+/// The most back buffers of the swap chain, and how many it has without
+/// `VICTORY_SWAP_BUFFERS` ([`back_buffers`]).
 ///
 /// 8 buffers prevent buffer starvation in DXGI flip-discard mode when
 /// multi-frame generation (up to 6X) presents multiple synthesized frames per
-/// engine frame.
+/// engine frame. (It was 2 before that, with 2X frame generation in use.)
 pub const BUFFERS: u32 = 8;
+
+/// How many back buffers the swap chain is to have: `VICTORY_SWAP_BUFFERS`
+/// (2 to 8; unset: 8, as before), no fewer than frame generation wants
+/// ([`buffers_for`]). Each is a picture of the window's size in the card's
+/// memory: 28 MB at 5120x1440.
+fn back_buffers() -> u32 {
+    static ASKED: OnceLock<Option<u32>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| std::env::var("VICTORY_SWAP_BUFFERS").ok().and_then(|v| v.trim().parse().ok()));
+    if asked.is_none() { BUFFERS } else { buffers_for(asked, crate::streamline::shown_at_most()) }
+}
+
+/// The back buffers for `asked` and `shown` frames shown for each one rendered
+/// (1: no frame generation): all of a frame's can wait in the queue while one
+/// is on the screen and the next is drawn into, so `shown` + 2. (DXGI itself
+/// wants 2; Streamline's guide to DLSS-G names no least number. With too few,
+/// the present call waits for one to come free: frames come late, none is
+/// wrong.)
+fn buffers_for(asked: Option<u32>, shown: u32) -> u32 {
+    let Some(asked) = asked else { return BUFFERS };
+    let least = if shown > 1 { shown + 2 } else { 2 };
+    asked.max(least).min(BUFFERS)
+}
+
+/// The swap chain's buffers now: how many, the bytes they are by their size,
+/// and by how much the card's use rose while it was made (0: not known).
+static SWAP_CHAIN_MEMORY: [std::sync::atomic::AtomicU64; 3] =
+    [std::sync::atomic::AtomicU64::new(BUFFERS as u64), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+/// How many buffers the swap chain has (frame generation is told).
+pub(crate) fn back_buffers_now() -> u32 {
+    SWAP_CHAIN_MEMORY[0].load(Ordering::Relaxed) as u32
+}
+
+/// For the memory line (`crate::cardbudget`): [`SWAP_CHAIN_MEMORY`].
+pub(crate) fn swap_chain_memory() -> [u64; 3] {
+    [0, 1, 2].map(|i| SWAP_CHAIN_MEMORY[i].load(Ordering::Relaxed))
+}
+
+/// Notes that the swap chain has `buffers` of that size and format, and that
+/// the card's use rose by `rose` (if known) while it was made; gives the bytes
+/// of one by its size.
+fn note_swap_chain(device: &ID3D12Device, buffers: u32, width: u32, height: u32, format: DXGI_FORMAT, rose: Option<u64>) -> u64 {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: u64::from(width),
+        Height: height,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        ..Default::default()
+    };
+    // SAFETY: a plain query.
+    let one = unsafe { device.GetResourceAllocationInfo(0, &[desc]) }.SizeInBytes;
+    let one = if one == u64::MAX { 0 } else { one };
+    SWAP_CHAIN_MEMORY[0].store(u64::from(buffers), Ordering::Relaxed);
+    SWAP_CHAIN_MEMORY[1].store(one * u64::from(buffers), Ordering::Relaxed);
+    SWAP_CHAIN_MEMORY[2].store(rose.unwrap_or(0), Ordering::Relaxed);
+    one
+}
+
+/// Whether making the swap chain took far more than its buffers (`one` bytes
+/// each) and what frame generation makes with it (about 7 pictures) need.
+///
+/// 130 runs kept from 2026-12-02 and 03 (5120x1440, 8 buffers) show two kinds
+/// and nothing between: 240 MB (426 with frame generation) and 720 MB (1,267
+/// with it). The change between the kinds matches the number of connected
+/// monitors in the graphics driver's own log each time: none (the monitor off)
+/// is the small one. Why a monitor makes it three times as much is not known;
+/// what the desktop shows in (HDR) is the guess to try first.
+fn swap_chain_too_big(rose: u64, one: u64, buffers: u32, framegen: bool) -> bool {
+    let pictures = u64::from(buffers) + if framegen { 7 } else { 0 };
+    one != 0 && rose > 2 * pictures * one
+}
+
+/// Says what making the swap chain took, and what else is in the process that
+/// takes or draws over pictures.
+fn say_swap_chain(rose: u64, one: u64, buffers: u32) {
+    let framegen = crate::streamline::swap_chain_proxied();
+    let overlays = crate::cardcount::overlays();
+    let mb = |bytes: u64| bytes >> 20;
+    tracing::info!(
+        "the swap chain: {buffers} buffers, {} MB by their size; the card's use rose by {} MB while it was made (frame generation's part in it: \
+         {framegen}); overlay and recorder files in this process: {overlays:?}",
+        mb(one * u64::from(buffers)),
+        mb(rose)
+    );
+    if swap_chain_too_big(rose, one, buffers, framegen) {
+        tracing::warn!(
+            "the swap chain took about three times the card memory its buffers need ({} MB for {buffers} buffers of {} MB). In the kept runs this is \
+             so whenever the monitor is on, and never with it off; runs with the monitor off need about 2 GB less in the world. Not known why; to \
+             try: the same start with Windows' HDR off (Win+Alt+B) and compare this line",
+            mb(rose),
+            mb(one)
+        );
+    }
+}
+
+#[test]
+fn back_buffers_leave_frame_generation_what_it_wants() {
+    // Unset: 8, whatever else.
+    assert_eq!([1, 2, 6].map(|shown| buffers_for(None, shown)), [8, 8, 8]);
+    // No frame generation: as asked, 2 at least.
+    assert_eq!([0, 1, 2, 3, 8, 99].map(|n| buffers_for(Some(n), 1)), [2, 2, 2, 3, 8, 8]);
+    // With it: one on the screen, one drawn into, and the frame's.
+    assert_eq!([2, 3, 4, 5].map(|n| buffers_for(Some(n), 2)), [4, 4, 4, 5]);
+    assert_eq!(buffers_for(Some(2), 4), 6);
+    assert_eq!(buffers_for(Some(2), 6), 8);
+}
+
+#[test]
+fn a_swap_chain_three_times_its_size_is_seen() {
+    const MB: u64 = 1 << 20;
+    let one = 29 * MB;
+    // (The runs kept: both kinds, with frame generation and without.)
+    for (rose, framegen, big) in [(426, true, false), (1267, true, true), (240, false, false), (720, false, true)] {
+        assert_eq!(swap_chain_too_big(rose * MB, one, 8, framegen), big, "{rose}");
+    }
+    // 2560x1440 with frame generation.
+    assert!(!swap_chain_too_big(217 * MB, 15 * MB, 8, true));
+    assert!(swap_chain_too_big(637 * MB, 15 * MB, 8, true));
+    assert!(!swap_chain_too_big(637 * MB, 0, 8, true));
+}
 
 /// The swap chain and whether making or resizing it may be tried now: a
 /// desktop can become presentable again, and DXGI calls during an outage
@@ -17733,6 +17873,11 @@ struct Presenter {
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
+    /// How many buffers it has, and whether more were refused
+    /// ([`back_buffers`]: frame generation may be asked for more frames while
+    /// the title runs).
+    buffers: u32,
+    more_refused: bool,
     copy: HostList,
     /// With presents sent ahead ([`late_free_present`]): a list for each
     /// present in the air, and the submission it last flew as (it is used
@@ -18855,7 +19000,10 @@ impl Host {
                 }
             }
         }
-        if (p.width, p.height, p.format) != (width, height, format) {
+        // (Never fewer than it has.)
+        let buffers = if p.more_refused { p.buffers } else { back_buffers().max(p.buffers) };
+        let resizes = (p.width, p.height, p.format) != (width, height, format);
+        if resizes || buffers != p.buffers {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::streamline::resizing();
@@ -18864,7 +19012,7 @@ impl Host {
                 // SAFETY: no back buffer is held; every submission was waited for.
                 unsafe {
                     p.swap_chain
-                        .ResizeBuffers(BUFFERS, width, height, format, chain_flags(p.tearing))
+                        .ResizeBuffers(buffers, width, height, format, chain_flags(p.tearing))
                 }
             })?;
             match resized {
@@ -18873,20 +19021,27 @@ impl Host {
                         p.composer = None;
                     }
                     (p.width, p.height, p.format) = (width, height, format);
+                    p.buffers = buffers;
+                    note_swap_chain(&self.device, buffers, width, height, format, None);
                     tracing::info!(
                         width,
                         height,
                         format = format.0,
                         frame,
-                        "the swap chain's buffers were made again for another size or format"
+                        buffers,
+                        "the swap chain's buffers were made again for another size, format or number"
                     );
                     crate::PICTURE_SIZE.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
                     prioritise_swap_chain(&self.device, &p.swap_chain);
                     self.log_video_memory("right after the swap chain's buffers were made again");
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, width, height, "swap chain not resized");
-                    return None;
+                    tracing::warn!(error = %e, width, height, buffers, "swap chain not resized");
+                    p.more_refused |= buffers != p.buffers;
+                    // (More buffers alone: the ones there are serve.)
+                    if resizes {
+                        return None;
+                    }
                 }
             }
         }
@@ -19361,6 +19516,8 @@ impl Host {
             None => window(width, height)?,
         };
         self.log_video_memory("right before the swap chain is made");
+        let used = || self.video_memory().map(|m| m[1]);
+        let (used_before, buffers) = (used(), back_buffers());
         // SAFETY: plain object creation for our window.
         unsafe {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
@@ -19375,7 +19532,7 @@ impl Host {
                     Quality: 0,
                 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT | flicker_usage(),
-                BufferCount: BUFFERS,
+                BufferCount: buffers,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 Flags: chain_flags(tearing).0 as u32,
                 ..Default::default()
@@ -19424,13 +19581,18 @@ impl Host {
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
             crate::PICTURE_SIZE.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
+            let rose = used().zip(used_before).map(|(now, before)| now.saturating_sub(before));
+            let one = note_swap_chain(&self.device, buffers, width, height, format, rose);
             prioritise_swap_chain(&self.device, &swap_chain);
             self.log_video_memory("right after the swap chain is made");
+            say_swap_chain(rose.unwrap_or(0), one, buffers);
             Ok(Presenter {
                 swap_chain,
                 width,
                 height,
                 format,
+                buffers,
+                more_refused: false,
                 copy,
                 ahead: Vec::new(),
                 hwnd,

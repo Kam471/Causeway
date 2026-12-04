@@ -319,6 +319,10 @@ struct Calls {
     simulating: Option<u32>,
     /// Whether Reflex low latency is on ([`set_reflex`]).
     reflex_on: bool,
+    /// Whether frame generation was on since its memory was last freed, and
+    /// since when (ms) it has been off in the menu ([`free_when_off`]).
+    framegen_holds: bool,
+    framegen_off_since: Option<u64>,
 }
 
 static CALLS: Mutex<Calls> = Mutex::new(Calls {
@@ -328,6 +332,8 @@ static CALLS: Mutex<Calls> = Mutex::new(Calls {
     framegen_times: 0,
     simulating: None,
     reflex_on: false,
+    framegen_holds: false,
+    framegen_off_since: None,
 });
 
 fn calls() -> std::sync::MutexGuard<'static, Calls> {
@@ -2829,7 +2835,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         // than this card and driver generate (the state says how many: 5 on an RTX 50).
         // The state is asked with the options the switch sets: the back buffers and the
         // picture's size, which the driver takes into what it says it generates.
-        options.num_back_buffers = crate::host::BUFFERS;
+        options.num_back_buffers = crate::host::back_buffers_now();
         options.num_frames_to_generate = wanted.max(2) - 1;
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
         options.color_width = planes.size[0];
@@ -2848,7 +2854,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         options.num_frames_to_generate = generated;
         FG_TIMES.store(if on { generated + 1 } else { 1 }, Relaxed);
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
-        options.num_back_buffers = crate::host::BUFFERS;
+        options.num_back_buffers = crate::host::back_buffers_now();
         options.color_width = planes.size[0];
         options.color_height = planes.size[1];
         options.on_error_callback = Some(present_error);
@@ -2873,8 +2879,12 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
             // What was asked (the driver may give fewer): not set again until that changes.
             calls.framegen_times = times;
             FG_PER.store(if on { FG_AWAITING_SAMPLE } else { FG_DISABLED }, Relaxed);
+            if on && let Some(get_state) = functions.dlssg_get_state {
+                ask_estimate(get_state, &viewport, options, planes.base.0);
+            }
         }
     }
+    free_when_off(sl, &mut calls, &viewport, wanted);
     if calls.framegen_on {
         FG_ON.fetch_add(1, Relaxed);
         // What it takes of the card's memory: before its first present and
@@ -2981,6 +2991,125 @@ static FG_WANTED: AtomicU32 = AtomicU32::new(u32::MAX);
 const FG_DISABLED: u64 = u64::MAX;
 const FG_AWAITING_SAMPLE: u64 = u64::MAX - 1;
 static FG_PER: AtomicU64 = AtomicU64::new(FG_DISABLED);
+
+/// The most frames shown for each one rendered that the swap chain is to have
+/// room for (`crate::host`'s `back_buffers`): 1 where no frame generation was
+/// planned, 2 at least where one was, on or off.
+pub(crate) fn shown_at_most() -> u32 {
+    static FSR: OnceLock<bool> = OnceLock::new();
+    if FG_READY.load(Acquire) || *FSR.get_or_init(fsr::asked_from_env) { framegen_wanted().max(2) } else { 1 }
+}
+
+/// Whether frame generation's memory is to be freed now: on at least once since
+/// it was last freed (`holds`), and off by the menu's choice for `after_s` seconds
+/// (0: never).
+fn frees(after_s: u64, holds: bool, off_since: Option<u64>, now: u64) -> bool {
+    after_s != 0 && holds && off_since.is_some_and(|since| now.saturating_sub(since) >= after_s * 1000)
+}
+
+/// Since when frame generation has been off by the menu's choice (`wanted` is 0),
+/// after a present at `now`; `before`: what it was. Off for a pause, a movie or a
+/// load alone is none of that.
+fn off_by_choice(before: Option<u64>, wanted: u32, now: u64) -> Option<u64> {
+    (wanted == 0).then(|| before.unwrap_or(now))
+}
+
+/// `VICTORY_FRAMEGEN_FREE_S` (2 to 600; unset or 0: never, as before): that long
+/// after frame generation was switched off in the F1 menu its memory is freed
+/// (`slFreeResources`), as Streamline's guide asks of a long time off. The
+/// options keep it while off (`DLSSG_RETAIN_RESOURCES_WHEN_OFF`), so that a
+/// menu closes without a hitch; on again it makes it anew, with one. (Never in a
+/// pause menu, a movie or a load, where it is off but still asked for: the guide,
+/// 6.4, says not to, and on a full card it may not get its memory back.)
+fn framegen_free_s() -> u64 {
+    static S: OnceLock<u64> = OnceLock::new();
+    *S.get_or_init(|| {
+        let asked = std::env::var("VICTORY_FRAMEGEN_FREE_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+        if asked == 0 { 0 } else { asked.clamp(2, 600) }
+    })
+}
+
+/// At a present, after the options were set: [`frees`]. The card has long run
+/// what frame generation last gave it (off for 2 s and presents since), so
+/// nothing is waited for with the lock held.
+fn free_when_off(sl: &Sl, calls: &mut Calls, viewport: &abi::ViewportHandle, wanted: u32) {
+    if calls.framegen_on {
+        calls.framegen_holds = true;
+        calls.framegen_off_since = None;
+        return;
+    }
+    let after = framegen_free_s();
+    if after == 0 || !calls.framegen_holds {
+        return;
+    }
+    let now = crate::host::now_ms();
+    calls.framegen_off_since = off_by_choice(calls.framegen_off_since, wanted, now);
+    let since = calls.framegen_off_since.unwrap_or(now);
+    if !frees(after, calls.framegen_holds, calls.framegen_off_since, now) {
+        return;
+    }
+    let used = || crate::host::host().and_then(|h| h.video_memory()).map_or(0, |m| m[1] >> 20);
+    let before = used();
+    // SAFETY: our viewport; frame generation is off and nothing of it runs.
+    let code = unsafe { (sl.free_resources)(abi::FEATURE_DLSS_G, viewport) };
+    // (Asked once for each time off, whatever it answered.)
+    calls.framegen_holds = false;
+    calls.framegen_off_since = None;
+    tracing::info!(
+        code,
+        result = abi::result_name(code),
+        off_s = now.saturating_sub(since) / 1000,
+        used_before_mb = before,
+        used_after_mb = used(),
+        "DLSS Frame Generation: off that long, its memory was freed (VICTORY_FRAMEGEN_FREE_S; what the card gives back may come later)"
+    );
+}
+
+/// The bytes DLSS Frame Generation says it takes ([`ask_estimate`]; 0: not asked).
+static FG_ESTIMATE: AtomicU64 = AtomicU64::new(0);
+
+/// For the memory line.
+pub(crate) fn framegen_estimate() -> u64 {
+    FG_ESTIMATE.load(Relaxed)
+}
+
+/// With `VICTORY_CARD_COUNT=1`, once for each time frame generation is
+/// switched on: what it says it takes of the card's memory, for `options` and
+/// the picture `base`. (A rough number, the guide says, and too dear to ask
+/// for at every present.)
+fn ask_estimate(get_state: abi::SlDlssgGetState, viewport: &abi::ViewportHandle, mut options: abi::DlssgOptions, base: &ID3D12Resource) {
+    if !crate::cardcount::on() {
+        return;
+    }
+    const R16G16_FLOAT: u32 = 34;
+    const R32_FLOAT: u32 = 41;
+    // SAFETY: a live texture.
+    let format = unsafe { base.GetDesc() }.Format;
+    let format = crate::host::swap_format(format).unwrap_or(format).0 as u32;
+    let render = LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()).map_or([0, 0], |u| u.1);
+    options.flags |= abi::DLSSG_REQUEST_VRAM_ESTIMATE;
+    options.on_error_callback = None;
+    [options.mvec_depth_width, options.mvec_depth_height] = render;
+    options.color_buffer_format = format;
+    options.hud_less_buffer_format = format;
+    options.ui_buffer_format = format;
+    options.mvec_buffer_format = R16G16_FLOAT;
+    options.depth_buffer_format = R32_FLOAT;
+    let mut state = abi::DlssgState::default();
+    // SAFETY: a structure to fill and filled options.
+    let code = unsafe { get_state(viewport, &mut state, &options) };
+    if code == 0 {
+        FG_ESTIMATE.store(state.estimated_vram_usage_in_bytes, Relaxed);
+    }
+    tracing::info!(
+        code,
+        result = abi::result_name(code),
+        mb = state.estimated_vram_usage_in_bytes >> 20,
+        ?render,
+        format,
+        "DLSS Frame Generation: what it says it takes of the card's memory (a rough number)"
+    );
+}
 
 fn framegen_wanted() -> u32 {
     match FG_WANTED.load(Relaxed) {
@@ -3995,6 +4124,33 @@ mod framegen_tests {
     use super::*;
 
     #[test]
+    fn frame_generations_memory_is_freed_once_off_for_long() {
+        // Not asked for, never on, not off, not off for long enough.
+        assert!(!frees(0, true, Some(0), 1_000_000));
+        assert!(!frees(5, false, Some(0), 1_000_000));
+        assert!(!frees(5, true, None, 1_000_000));
+        assert!(!frees(5, true, Some(1_000), 5_999));
+        assert!(frees(5, true, Some(1_000), 6_000));
+    }
+
+    #[test]
+    fn only_off_by_choice_counts_as_off_for_long() {
+        // Off for a pause, however long, and then in the menu: counted from there.
+        let mut since = None;
+        for now in (0..60_000).step_by(1_000) {
+            since = off_by_choice(since, 2, now);
+            assert_eq!(since, None);
+        }
+        since = off_by_choice(since, 0, 60_000);
+        assert_eq!(since, Some(60_000));
+        since = off_by_choice(since, 0, 64_000);
+        assert_eq!(since, Some(60_000));
+        assert!(!frees(5, true, since, 64_000) && frees(5, true, since, 65_000));
+        // On again in the menu while the pause goes on.
+        assert_eq!(off_by_choice(since, 4, 66_000), None);
+    }
+
+    #[test]
     fn swapchain_buffer_count_prevents_starvation() {
         // Multi-frame generation (up to 6X) presents up to 5 synthesized frames per engine
         // frame. In DXGI flip-discard mode, at least 8 swap chain buffers are required so that
@@ -4005,7 +4161,7 @@ mod framegen_tests {
     #[test]
     fn dlssg_options_num_back_buffers_matches_host_buffers() {
         let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
-        options.num_back_buffers = crate::host::BUFFERS;
+        options.num_back_buffers = crate::host::back_buffers_now();
         assert_eq!(
             options.num_back_buffers,
             crate::host::BUFFERS,

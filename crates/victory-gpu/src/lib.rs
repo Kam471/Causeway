@@ -28,6 +28,10 @@ mod ambient;
 mod mirror;
 #[cfg(windows)]
 mod cardbudget;
+#[cfg(windows)]
+mod cardcount;
+#[cfg(windows)]
+mod targetidle;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 mod spin;

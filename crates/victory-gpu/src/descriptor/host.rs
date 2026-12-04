@@ -4859,29 +4859,33 @@ impl HostHeap {
         frame: u64,
         cutoff: u64,
     ) -> Vec<(u32, usize, u64, bool, bool, bool)> {
-        self.kept
-            .iter()
-            .enumerate()
-            .filter_map(|(i, slot)| {
-                let i = i as u32;
-                let (raw, key) = {
-                    let r = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    let raw = windows::core::Interface::as_raw(r.as_ref()?) as usize;
-                    if !raws.contains(&raw) {
-                        return None;
-                    }
-                    // A concurrent write may still be in progress. The
-                    // commit checks both fields under the Made lock. A
-                    // dynamic slot (past `count`) has no `Made` key: it is
-                    // still reported (with key 0), so that the texture it
-                    // shows stays blocked as before.
-                    (raw, self.made.get(i).unwrap_or(0))
-                };
-                let title = i < self.count && !self.sampler;
-                let ok = title && tabled_out() && self.tabled_stamp(i) != 0;
-                Some((i, raw, key, ok, seen_since(self.tabled_stamp(i), cutoff, frame), title && !ok))
-            })
-            .collect()
+        (0..self.kept.len() as u32).filter_map(|i| self.slot_showing(i, raws, frame, cutoff)).collect()
+    }
+
+    /// [`HostHeap::slots_showing`] of slot `i` alone.
+    pub(crate) fn slot_showing(
+        &self,
+        i: u32,
+        raws: &std::collections::HashSet<usize>,
+        frame: u64,
+        cutoff: u64,
+    ) -> Option<(u32, usize, u64, bool, bool, bool)> {
+        let (raw, key) = {
+            let r = self.kept.get(i as usize)?.lock().unwrap_or_else(|e| e.into_inner());
+            let raw = windows::core::Interface::as_raw(r.as_ref()?) as usize;
+            if !raws.contains(&raw) {
+                return None;
+            }
+            // A concurrent write may still be in progress. The
+            // commit checks both fields under the Made lock. A
+            // dynamic slot (past `count`) has no `Made` key: it is
+            // still reported (with key 0), so that the texture it
+            // shows stays blocked as before.
+            (raw, self.made.get(i).unwrap_or(0))
+        };
+        let title = i < self.count && !self.sampler;
+        let ok = title && tabled_out() && self.tabled_stamp(i) != 0;
+        Some((i, raw, key, ok, seen_since(self.tabled_stamp(i), cutoff, frame), title && !ok))
     }
 
     /// [`HostHeap::slots_showing`] again for one slot found there, when the
