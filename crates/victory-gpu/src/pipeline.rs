@@ -248,6 +248,11 @@ impl Shader {
             .clone()
     }
 
+    /// The program's own name in the container ([`crate::hang`]).
+    pub(crate) fn program_name(&self) -> Option<String> {
+        crate::hang::program_name(&self.container)
+    }
+
     /// The console programs of the container; `None` if they are not known.
     pub(crate) fn programs(&self) -> Option<Vec<victory_shader::NativeProgram>> {
         use victory_shader::{Container, FourCC};

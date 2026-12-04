@@ -432,6 +432,7 @@ fn clamp_into(
     spec: (u32, u32, u32),
     (ahead, wait): (bool, bool),
 ) -> bool {
+    list.own_pass(crate::hang::Own::ArgumentCheck);
     let before = list.indirect_state(dst);
     let recorded = record_clamp(c, &list.list, (dst, before), budget, src, count, spec, (ahead, wait));
     if recorded {
@@ -640,6 +641,7 @@ pub(crate) fn open_batch(
     }
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::IndirectBounded, 1);
+    list.own_pass(crate::hang::Own::ArgumentChecks);
     batch::record(
         (c, shape),
         &list.list,

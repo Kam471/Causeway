@@ -464,6 +464,8 @@ pub(crate) struct HostPipeline {
     pub(crate) rects: bool,
     /// Its shaders, for reports of slow submissions.
     pub(crate) name: String,
+    /// Its number in the records of lists ([`crate::hang`]).
+    hang: crate::hang::Id,
     /// Its depth, stencil, cull and blend state in short, for the frame
     /// listing (empty for compute).
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
@@ -482,6 +484,11 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
 }
 
 impl HostPipeline {
+    /// Its number in the records of lists ([`crate::hang`]).
+    pub(crate) fn hang_id(&self) -> u32 {
+        self.hang.of(|| self.stages.iter().map(|s| s.shader.clone()).collect())
+    }
+
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
@@ -732,6 +739,7 @@ impl HostPipeline {
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
+                hang: Default::default(),
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
@@ -830,6 +838,7 @@ impl HostPipeline {
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
+                hang: Default::default(),
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
@@ -957,6 +966,7 @@ impl HostPipeline {
             root,
             stages: bound,
             name: format!("{shaders:?}"),
+            hang: Default::default(),
             slots: g.slots(),
             inputs: g.elements(),
             rects: rect_gs.is_some(),

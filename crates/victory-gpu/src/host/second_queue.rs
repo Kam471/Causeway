@@ -121,6 +121,9 @@ unsafe impl Sync for Queues {}
 
 static QUEUES: OnceLock<Option<Queues>> = OnceLock::new();
 
+/// The fences between the two, by [`Engine`], in the report of a hang.
+const FENCES: [&str; 2] = ["second queue's pair: direct queue's part", "second queue (compute)"];
+
 /// Makes the second queue, if one is asked for, with the host's device.
 pub(super) fn make(device: &ID3D12Device, direct: &ID3D12CommandQueue) {
     if mode() < Mode::Serial {
@@ -285,8 +288,18 @@ impl Queues {
                         }
                         queue(engine).ExecuteCommandLists(&lists[from..to]);
                     }
-                    Op::Done(engine, value) => queue(engine).Signal(&self.done[engine as usize], value)?,
-                    Op::Behind(engine, value) => queue(engine).Wait(&self.done[1 - engine as usize], value)?,
+                    Op::Done(engine, value) => {
+                        let fence = &self.done[engine as usize];
+                        queue(engine).Signal(fence, value)?;
+                        crate::hang::signalled(FENCES[engine as usize], fence, value);
+                    }
+                    Op::Behind(engine, value) => {
+                        let fence = &self.done[1 - engine as usize];
+                        if engine == Engine::Direct {
+                            crate::hang::direct_waits(FENCES[Engine::Compute as usize], fence, value);
+                        }
+                        queue(engine).Wait(fence, value)?;
+                    }
                     Op::Finish(engine) => {
                         if let Some((fence, value)) = fence {
                             queue(engine).Signal(fence, value)?;

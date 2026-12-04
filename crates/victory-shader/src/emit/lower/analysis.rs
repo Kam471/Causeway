@@ -82,14 +82,14 @@ pub(in crate::emit) fn once_per_thread(st: &Structured) -> Option<Vec<bool>> {
 /// not post-dominate it, which only some lanes run. Not the branches the wave takes together
 /// ([`Structured::wide`]), nor those on scalar conditions. None with an indirect exit.
 pub(in crate::emit) fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
-    control_regions(st, true)
+    control_regions(st, true, false)
 }
 
 /// [`lane_regions`]; with `group`, the wave-wide branches too ([`all_lane_blocks_of`]).
 /// A branch that closes a loop (the code leads back to it) is in its own region: a lane
 /// that left the loop does not run it again.
 fn lane_regions_of(st: &Structured, group: bool) -> Option<Vec<(usize, Vec<bool>)>> {
-    control_regions(st, !group)
+    control_regions(st, !group, false)
 }
 
 /// Blocks every thread of the group reaches: not inside any branch, wave-wide ones included.
@@ -97,7 +97,7 @@ fn lane_regions_of(st: &Structured, group: bool) -> Option<Vec<(usize, Vec<bool>
 pub(super) fn every_thread_blocks(st: &Structured) -> Option<Vec<bool>> {
     let n = st.exits.len();
     let mut all = vec![true; n];
-    for (_, region) in control_regions(st, false)? {
+    for (_, region) in control_regions(st, false, false)? {
         for b in (0..n).filter(|&b| region[b]) {
             all[b] = false;
         }
@@ -105,10 +105,24 @@ pub(super) fn every_thread_blocks(st: &Structured) -> Option<Vec<bool>> {
     Some(all)
 }
 
-/// Per-lane branch regions. `skip_wide` leaves out branches the wave takes together.
+/// [`all_lane_blocks`] of one host wave: the branches each host wave takes for itself
+/// ([`Structured::host_wide`]) keep its lanes together too.
+pub(super) fn host_wave_blocks(st: &Structured) -> Option<Vec<bool>> {
+    let n = st.exits.len();
+    let mut all = vec![true; n];
+    for (_, region) in control_regions(st, true, true)? {
+        for b in (0..n).filter(|&b| region[b]) {
+            all[b] = false;
+        }
+    }
+    Some(all)
+}
+
+/// Per-lane branch regions. `skip_wide` leaves out branches the wave takes together; with
+/// `host`, those each host wave takes for itself too.
 /// A branch that closes a loop (the code leads back to it) is in its own region: a lane
 /// that left the loop does not run it again.
-fn control_regions(st: &Structured, skip_wide: bool) -> Option<Vec<(usize, Vec<bool>)>> {
+fn control_regions(st: &Structured, skip_wide: bool, host: bool) -> Option<Vec<(usize, Vec<bool>)>> {
     let n = st.exits.len();
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (b, e) in st.exits.iter().enumerate() {
@@ -150,7 +164,7 @@ fn control_regions(st: &Structured, skip_wide: bool) -> Option<Vec<(usize, Vec<b
     for (d, e) in st.exits.iter().enumerate() {
         let LaneExit::Branch { when, .. } = *e else { continue };
         // (a branch each host wave takes for itself separates the halves of a console wave)
-        if st.wide.contains(&d) && !st.host_wide.contains(&d) && skip_wide
+        if st.wide.contains(&d) && (host || !st.host_wide.contains(&d)) && skip_wide
             || st.bools.support(when).iter().all(|a| matches!(a, Atom::Uniform(_)))
         {
             continue; // a wave-wide or uniform branch: all lanes go the same way

@@ -95,6 +95,8 @@ mod book;
 #[cfg(windows)]
 mod gpudetile;
 #[cfg(windows)]
+mod hang;
+#[cfg(windows)]
 mod heap_marks;
 #[cfg(windows)]
 pub mod heap_hooks;

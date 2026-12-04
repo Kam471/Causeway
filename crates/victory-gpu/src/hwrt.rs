@@ -3350,6 +3350,7 @@ impl HwRtManager {
         for (k, r) in parts.into_iter().enumerate() {
             let chunk: Vec<(OwnedBuild, BlasJob, u64)> = go.by_ref().take(r.len()).collect();
             BUDGET[4].fetch_add(1, Ordering::Relaxed);
+            list.own_pass(crate::hang::Own::RayTracing);
             // A marker before each chunk (diagnostics, `VICTORY_D3D12_DRED=1`):
             // a device removal among the structure builds names it (#3706).
             #[cfg(feature = "diagnostics")]
@@ -4651,6 +4652,7 @@ pub(crate) fn execute_op(list: &HostList, op: HwRtOp) -> bool {
                 // The BLAS requests before it, and those waiting from
                 // earlier frames within the budget, first.
                 mgr.blas_work(list, &mut bound, std::mem::take(&mut run));
+                list.own_pass(crate::hang::Own::RayTracing);
                 #[cfg(feature = "diagnostics")]
                 {
                     let (dest, source) = (b.dest_va, b.source_va);

@@ -108,6 +108,8 @@ pub mod host;
 mod lds;
 #[cfg(test)]
 mod lds_loop_tests;
+#[cfg(all(test, windows))]
+mod loop_total_tests;
 mod lower;
 mod own_bits;
 #[cfg(all(test, windows))]
@@ -173,6 +175,62 @@ pub fn loop_limit() -> u32 {
             lower::LOOP_LIMIT
         }
     })
+}
+
+/// `VICTORY_LOOP_TOTAL`: the most iterations (back edges) all loops of one shader invocation
+/// run together (`lower/total.rs`; [`loop_limit`]'s caps are per entry into a loop, so nested
+/// loops multiply).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopTotal {
+    /// None: the caps alone, as before, byte for byte.
+    Off,
+    /// 65,536 in a compute program, 8,192 in a vertex or mesh program, 4,096 in a pixel program.
+    Stage,
+    /// The same number in every stage.
+    Each(u32),
+}
+
+impl LoopTotal {
+    /// The limit of a program's stage; none when there is none.
+    pub(crate) fn limit(self, pixel: bool, compute: bool) -> Option<u32> {
+        match self {
+            LoopTotal::Off => None,
+            LoopTotal::Stage if pixel => Some(1 << 12),
+            LoopTotal::Stage if compute => Some(1 << 16),
+            LoopTotal::Stage => Some(1 << 13),
+            LoopTotal::Each(n) => Some(n),
+        }
+    }
+
+    /// What a cache keys on: 0 when off, 1 for the limits by stage, else the limit.
+    pub fn key(self) -> u32 {
+        match self {
+            LoopTotal::Off => 0,
+            LoopTotal::Stage => 1,
+            LoopTotal::Each(n) => n,
+        }
+    }
+}
+
+/// [`LoopTotal`] without the switch.
+pub const DEFAULT_LOOP_TOTAL: LoopTotal = LoopTotal::Off;
+
+#[cfg(test)]
+thread_local! {
+    /// [`loop_total`] for the tests of one thread.
+    pub(crate) static LOOP_TOTAL_FOR_TESTS: std::cell::Cell<Option<LoopTotal>> = const { std::cell::Cell::new(None) };
+}
+
+/// `VICTORY_LOOP_TOTAL`: `0` off, `1` or `on` the limits by stage, a larger number (decimal or
+/// `0x` hex) that limit in every stage; unset or unreadable, [`DEFAULT_LOOP_TOTAL`]. Part of
+/// the translation: the shader cache keys on it (`victory-gpu`'s does).
+pub fn loop_total() -> LoopTotal {
+    #[cfg(test)]
+    if let Some(total) = LOOP_TOTAL_FOR_TESTS.with(std::cell::Cell::get) {
+        return total;
+    }
+    static TOTAL: std::sync::OnceLock<LoopTotal> = std::sync::OnceLock::new();
+    *TOTAL.get_or_init(|| parse_loop_total(std::env::var("VICTORY_LOOP_TOTAL").ok().as_deref()))
 }
 
 /// Linear highlight knee for the measured small-particle material, off by default.
@@ -290,12 +348,22 @@ pub fn early_depth_counts() -> [u64; 3] {
 /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
 /// does).
 pub fn group_sync() -> u8 {
+    #[cfg(test)]
+    if let Some(mode) = GROUP_SYNC_FOR_TESTS.with(std::cell::Cell::get) {
+        return mode;
+    }
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("VICTORY_GROUP_SYNC").ok().as_deref().map(str::trim) {
         Some("0") => 0,
         Some("1") => 1,
         _ => 2,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`group_sync`] for the tests of one thread.
+    pub(crate) static GROUP_SYNC_FOR_TESTS: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -578,6 +646,7 @@ pub fn translation_fingerprint() -> Vec<u8> {
     out.extend_from_slice(&shader::view_heap_limit().to_le_bytes());
     out.extend_from_slice(&shader::raw_views().to_le_bytes());
     out.extend_from_slice(&loop_limit().to_le_bytes());
+    out.extend_from_slice(&loop_total().key().to_le_bytes());
     out.push(group_sync());
     out.extend_from_slice(&shader_opt().to_le_bytes());
     out
@@ -607,6 +676,23 @@ fn parse_loop_limit(value: Option<&str>) -> u32 {
     match parsed {
         Some(n) if n > 0 => n,
         _ => lower::LOOP_LIMIT,
+    }
+}
+
+/// `VICTORY_LOOP_TOTAL`'s value ([`loop_total`]). Pure, for testing.
+fn parse_loop_total(value: Option<&str>) -> LoopTotal {
+    let Some(v) = value.map(str::trim) else {
+        return DEFAULT_LOOP_TOTAL;
+    };
+    let number = match v.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => v.parse().ok(),
+    };
+    match (v, number) {
+        ("off", _) | (_, Some(0)) => LoopTotal::Off,
+        ("on", _) | (_, Some(1)) => LoopTotal::Stage,
+        (_, Some(n)) => LoopTotal::Each(n),
+        _ => DEFAULT_LOOP_TOTAL,
     }
 }
 
@@ -2492,6 +2578,33 @@ mod tests {
         assert_eq!(parse_shader_opt(Some("511")), all);
         assert_eq!(parse_shader_opt(Some("0xffffffff")), all);
         assert_eq!(parse_shader_opt(Some("on")), usual);
+    }
+
+    #[test]
+    fn the_loop_total_switch_parses_or_falls_back() {
+        use super::{DEFAULT_LOOP_TOTAL, LoopTotal, parse_loop_total};
+        for (text, want) in [
+            ("0", LoopTotal::Off),
+            ("off", LoopTotal::Off),
+            ("1", LoopTotal::Stage),
+            (" on ", LoopTotal::Stage),
+            ("20000", LoopTotal::Each(20_000)),
+            ("0x4000", LoopTotal::Each(0x4000)),
+            ("", DEFAULT_LOOP_TOTAL),
+            ("-5", DEFAULT_LOOP_TOTAL),
+            ("many", DEFAULT_LOOP_TOTAL),
+        ] {
+            assert_eq!(parse_loop_total(Some(text)), want, "{text:?}");
+        }
+        assert_eq!(parse_loop_total(None), DEFAULT_LOOP_TOTAL);
+        assert_eq!(LoopTotal::Off.limit(true, false), None);
+        assert_eq!(LoopTotal::Stage.limit(true, false), Some(4_096), "pixel");
+        assert_eq!(LoopTotal::Stage.limit(false, false), Some(8_192), "vertex, mesh");
+        assert_eq!(LoopTotal::Stage.limit(false, true), Some(65_536), "compute");
+        assert_eq!(LoopTotal::Each(7).limit(true, false), Some(7));
+        let keys: std::collections::HashSet<u32> =
+            [LoopTotal::Off, LoopTotal::Stage, LoopTotal::Each(2)].into_iter().map(LoopTotal::key).collect();
+        assert_eq!(keys.len(), 3);
     }
 
     #[test]

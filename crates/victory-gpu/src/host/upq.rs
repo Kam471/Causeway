@@ -152,6 +152,8 @@ pub(super) unsafe fn send(
             if let Err(e) = q.queue.Signal(&q.fence, q.sent) {
                 fail(format_args!("upload copy queue signal failed ({e})"));
             }
+            crate::hang::signalled("copy queue, uploads", &q.fence, q.sent);
+            crate::hang::direct_waits("copy queue, uploads", &q.fence, q.sent);
             if let Err(e) = drawing.Wait(&q.fence, q.sent) {
                 tracing::warn!(error = %e, "upload queue GPU wait failed; waiting on CPU");
                 if let Err(e) = q.fence.SetEventOnCompletion(q.sent, HANDLE::default()) {

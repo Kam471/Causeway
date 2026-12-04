@@ -1887,6 +1887,9 @@ fn snapshot_presented(snapshot: Option<&FgSnapshot>) {
     // SAFETY: the queue and fence are live and this is after Present.
     if fence.is_some_and(|fence| unsafe { host.queue().Signal(fence, value) }.is_ok()) {
         FG_SNAPSHOT_SIGNALLED.store(value, Relaxed);
+        if let Some(fence) = FG_SNAPSHOT_FENCE.get() {
+            crate::hang::signalled("direct queue, behind the presents of frame generation", fence, value);
+        }
     } else {
         once!(warn, "DLSS Frame Generation: could not signal the input snapshot fence");
     }
@@ -2295,6 +2298,7 @@ fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
         }
         textures[i] = Some((texture, legal));
     }
+    host.own_pass(crate::hang::Own::Upscaler);
     let recorded = match record(host.list.as_raw(), &textures, &camera, up.pre_exposure, id) {
         Ok(recorded) => recorded,
         Err(why) => return fail(&why),

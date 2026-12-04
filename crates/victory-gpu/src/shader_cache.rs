@@ -147,6 +147,15 @@ fn build() -> [u8; 32] {
         let mut bytes = env!("VICTORY_TRANSLATOR").as_bytes().to_vec();
         bytes.extend_from_slice(&FORMAT.to_le_bytes());
         bytes.extend_from_slice(&limit.to_le_bytes());
+        // So is the limit on all loops of an invocation together
+        // (`VICTORY_LOOP_TOTAL`): only while there is one, as the early depth
+        // test below.
+        let total = victory_shader::emit::loop_total();
+        if total != victory_shader::emit::LoopTotal::Off {
+            tracing::info!(?total, "VICTORY_LOOP_TOTAL: the nested loops of a shader invocation stop at a limit together");
+            bytes.extend_from_slice(b"VICTORY_LOOP_TOTAL=");
+            bytes.extend_from_slice(&total.key().to_le_bytes());
+        }
         // Which group barriers wait is part of the translation too.
         bytes.push(victory_shader::emit::group_sync());
         // So are the switches that pick the form of a translation ([`KEYED`]).
@@ -1049,10 +1058,12 @@ mod tests {
     /// made without it.
     #[test]
     fn every_switch_of_the_translator_is_in_the_key() {
-        // `loop_limit`, `group_sync`, `early_depth`, `shader_opt`, `bvh_no_hit` (which reads
+        // `loop_limit`, `loop_total`, `group_sync`, `early_depth`, `shader_opt`, `bvh_no_hit` (which reads
         // `VICTORY_BVH_BUILDER` too), and `host_settings` (`host_rdna`).
         const ELSEWHERE: &[&str] = &[
             "VICTORY_SHADER_LOOP_LIMIT",
+            // Keyed only while there is a limit, by its value.
+            "VICTORY_LOOP_TOTAL",
             "VICTORY_GROUP_SYNC",
             "VICTORY_EARLY_DEPTH",
             "VICTORY_SHADER_OPT",
@@ -1152,5 +1163,25 @@ mod tests {
         assert_eq!(miss, miss_builder_off, "a builder that is off changes nothing");
         assert_ne!(miss, neither);
         assert_eq!(neither, builder_alone, "without the switch the builder changes no translation");
+    }
+
+    /// A run with a limit on all loops of an invocation together is not served
+    /// the translations of one without it or with another limit.
+    #[test]
+    fn the_loop_total_changes_the_shader_cache_key() {
+        const ME: &str = "the_loop_total_changes_the_shader_cache_key";
+        if std::env::var_os(KEY_CHILD).is_some() {
+            println!("
+cache-key-of-child={}", blake3::Hash::from_bytes(build()));
+            return;
+        }
+        let key = |value: &str| key_with(ME, &[], &[("VICTORY_LOOP_TOTAL", value)]);
+        let (off, stage, number) = (key("0"), key("1"), key("20000"));
+        assert_ne!(off, stage);
+        assert_ne!(off, number);
+        assert_ne!(stage, number);
+        assert_eq!(stage, key("on"), "two names of one setting");
+        let unset = key_with(ME, &["VICTORY_LOOP_TOTAL"], &[]);
+        assert!([&off, &stage].contains(&&unset), "unset is one of the two");
     }
 }
