@@ -1995,6 +1995,7 @@ mod tests {
             hash: hash.to_owned(),
             container: hash.as_bytes().to_vec(),
             ambient: None,
+            probe: None,
             translated,
             masked: false,
             masked_twin: std::sync::OnceLock::new(),

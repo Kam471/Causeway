@@ -5893,6 +5893,7 @@ impl State {
         }
         self.dispatched(list, p);
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        self.pass_probe(p, false);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on(role)
             && ![x, y, z].contains(&0)
@@ -6007,6 +6008,57 @@ impl State {
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`
+    /// `VICTORY_PASS_PROBE` (`crate::passprobe`): once a second per named
+    /// pass, the format, size and place of every view its descriptor tables
+    /// give it. Reads only; records nothing.
+    fn pass_probe(&self, p: &HostPipeline, indirect: bool) {
+        let Some(stage) = p.stages.first() else { return };
+        let Some(name) = stage.shader.probe else { return };
+        if !crate::passprobe::due(name) {
+            return;
+        }
+        let t = stage.translated();
+        let mut views = Vec::new();
+        for u in t.used.iter().filter(|u| u.root == RootType::Table) {
+            let kind = match u.kind {
+                ResourceType::Srv => "srv",
+                ResourceType::Uav => "uav",
+                _ => continue,
+            };
+            let Some(Root::Table(table)) = self.roots_ref(true).get(usize::from(u.slot)) else { continue };
+            let Some(view) = crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4) else {
+                views.push(format!("{kind} {}:{} t{} none", u.slot, u.table_offset_dwords, u.lower_bound));
+                continue;
+            };
+            let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+            let (resource, own) = match view {
+                View::Shader(r, words) => (r, words.is_none()),
+                View::Unordered(r, _, words) => (r, words.is_none()),
+                _ => {
+                    views.push(format!("{kind} {}:{} t{} memory", u.slot, u.table_offset_dwords, u.lower_bound));
+                    continue;
+                }
+            };
+            let Some(host) = crate::resource::host_resource(resource as This) else { continue };
+            // SAFETY: a live resource.
+            let d = unsafe { host.GetDesc() };
+            views.push(format!(
+                "{kind} {}:{} t{} {:?} {:?} {}x{}x{} mips {}{}",
+                u.slot,
+                u.table_offset_dwords,
+                u.lower_bound,
+                d.Dimension,
+                d.Format,
+                d.Width,
+                d.Height,
+                d.DepthOrArraySize,
+                d.MipLevels,
+                if own { "" } else { " (own view)" }
+            ));
+        }
+        tracing::info!(pass = name, indirect, views = views.len(), "pass probe: {}", views.join("; "));
+    }
+
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
         use crate::ambient::{AIR, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, Role, Views};
@@ -8255,6 +8307,9 @@ impl State {
             self.dispatched(list, p);
         } else {
             self.drew(list, Some(p));
+        }
+        if kind == DISPATCH && !joined {
+            self.pass_probe(p, true);
         }
         // The stand-in for reflections after the program that gives rays
         // that found nothing the sky (`crate::ambient`, `Role::Miss`): the

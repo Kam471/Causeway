@@ -25,6 +25,8 @@ mod alias_rt;
 mod barstat;
 mod ambient;
 #[cfg(windows)]
+mod passprobe;
+#[cfg(windows)]
 mod mirror;
 #[cfg(windows)]
 mod cardbudget;
