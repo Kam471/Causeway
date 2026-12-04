@@ -8,7 +8,8 @@
 //! has priority over HID, since a remapper can present the same pad twice.
 //!
 //! `VICTORY_DS_TRIGGERS=1` also forwards the title's adaptive-trigger effects
-//! to a DualSense (off by default).
+//! to a DualSense (off by default), when a DualSense is connected at the
+//! start or CONTROLS is DUALSENSE.
 //!
 //! The DualShock 4 reading and the rumble reports (both pads, with the CRC
 //! that Bluetooth output reports carry) are ported from
@@ -117,6 +118,44 @@ pub(super) fn enabled() -> bool {
         )
     });
     *ENABLED
+}
+
+/// Whether the pads report the two trigger motors, the title's trigger
+/// levels are kept and the hook is placed: [`enabled`], PlayStation pads are
+/// read (`VICTORY_DUALSENSE` is not `0`), and a DualSense is connected at
+/// the start or CONTROLS is DUALSENSE. Otherwise Xbox pads and keyboard
+/// players get the two motors they had before triggers were added, and the
+/// title's code is left alone. Read once: the title asks which motors a pad
+/// has when it finds it, so a DualSense connected later gets trigger effects
+/// from the next start.
+#[cfg(windows)]
+pub(super) fn triggers_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let on = triggers_on_for(
+            enabled(),
+            mode(),
+            super::controls() == super::Controls::DualSense,
+            dualsense_present,
+        );
+        if enabled() && !on {
+            tracing::info!(
+                "adaptive triggers: off, no DualSense at the start (or VICTORY_DUALSENSE=0); pads report two motors"
+            );
+        }
+        on
+    });
+    *ON
+}
+
+/// [`triggers_on`] from its inputs. `dualsense_present` looks for the pad,
+/// and only when the rest allow triggers.
+fn triggers_on_for(
+    enabled: bool,
+    mode: Mode,
+    controls_dualsense: bool,
+    dualsense_present: impl FnOnce() -> bool,
+) -> bool {
+    enabled && mode != Mode::Off && (controls_dualsense || dualsense_present())
 }
 
 fn trigger_mode_override() -> Option<&'static str> {
@@ -567,7 +606,8 @@ fn image_size(base: usize) -> usize {
 static IMAGE_MAX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Points the title's pad apply at [`apply_hook`], which forwards the effects
-/// it builds and then runs the original. Only with `VICTORY_DS_TRIGGERS` set,
+/// it builds and then runs the original. Only with `VICTORY_DS_TRIGGERS` set
+/// and a DualSense to send them to ([`triggers_on`]),
 /// only with [`HookAddresses`] given, and only when the slot still holds the
 /// expected function. Otherwise one log line says why, and the title's code
 /// is left as it is (the trigger rumble the title sends through `SetRumble`
@@ -581,7 +621,7 @@ pub(super) fn install_hook() {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return;
     }
-    if !enabled() {
+    if !triggers_on() {
         return;
     }
     let not_placed = |why: &str| {
@@ -994,6 +1034,15 @@ pub(super) fn mode() -> Mode {
 #[cfg(windows)]
 pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
+}
+
+/// Whether a DualSense or DualSense Edge is connected, found the same way as
+/// in [`present`]. The DualShock 4 has no adaptive triggers.
+#[cfg(windows)]
+fn dualsense_present() -> bool {
+    hid_paths()
+        .iter()
+        .any(|path| in_path(&String::from_utf16_lossy(path)) == Some(Sony::DualSense))
 }
 
 /// The PlayStation pad a HID device path names by its vendor and product
@@ -2040,6 +2089,23 @@ mod tests {
         let released = resolve_trigger_transition(active, Triggers::default());
         assert_eq!(released.left, effect_off());
         assert_eq!(released.right, [0u8; 11]);
+    }
+
+    #[test]
+    fn trigger_motors_only_with_a_dualsense_to_send_them_to() {
+        let found = || true;
+        let none = || false;
+        // The switch with a DualSense at the start, or CONTROLS DUALSENSE.
+        assert!(triggers_on_for(true, Mode::Auto, false, found));
+        assert!(triggers_on_for(true, Mode::Both, true, none));
+        // Xbox pads or keys and mouse alone: two motors, no hook.
+        assert!(!triggers_on_for(true, Mode::Auto, false, none));
+        // VICTORY_DUALSENSE=0 reads no PlayStation pad.
+        assert!(!triggers_on_for(true, Mode::Off, true, found));
+        // The switch off: nothing is looked for.
+        assert!(!triggers_on_for(false, Mode::Both, true, || {
+            panic!("looked for a DualSense with the switch off")
+        }));
     }
 
     #[test]

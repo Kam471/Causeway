@@ -693,13 +693,15 @@ pub(crate) fn a_device_id() -> [u8; 32] {
 
 /// `GameInputRumbleMotor`: low and high frequency, left and right trigger.
 /// The title only builds and sends trigger effects when the device claims
-/// the trigger motors, so `VICTORY_DS_TRIGGERS` has to report them too.
+/// the trigger motors, so `VICTORY_DS_TRIGGERS` has to report them too. It
+/// does so only when a DualSense can get them ([`playstation::triggers_on`]):
+/// with Xbox pads or keys and mouse alone the pads keep their two motors.
 fn rumble_motors(index: usize) -> u32 {
     if index > FALLBACK {
         return 0;
     }
-    #[cfg(any(windows, test))]
-    if playstation::enabled() {
+    #[cfg(windows)]
+    if playstation::triggers_on() {
         return 0xF;
     }
     0x3
@@ -1634,7 +1636,8 @@ extern "system" fn device_status(this: *const Device) -> u32 {
 }
 // The title sends the two motor levels and the two trigger levels in slot
 // 0x50; XInput has no triggers, so only the HID DualSense gets them (as an
-// adaptive-trigger vibration effect, behind `VICTORY_DS_TRIGGERS`).
+// adaptive-trigger vibration effect, behind `VICTORY_DS_TRIGGERS` and only
+// with a DualSense at the start).
 /// `GameInputBatteryState`: four rates and capacities, then the status.
 #[repr(C)]
 struct BatteryState {
@@ -1687,7 +1690,7 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
         unsafe { *params }
     };
     #[cfg(windows)]
-    if playstation::enabled() {
+    if playstation::triggers_on() {
         playstation::set_levels(left_trigger, right_trigger);
     }
     #[cfg(not(windows))]
