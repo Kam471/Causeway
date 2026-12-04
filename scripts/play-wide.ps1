@@ -121,6 +121,10 @@ try {
         # DualSense adaptive triggers (the player's ask, 2026-12-04; -Extra VICTORY_DS_TRIGGERS=0 turns them off). They only act
         # with a DualSense connected at the start (or CONTROLS DUALSENSE); Xbox pads and keys and mouse play as without them.
         $sets += ",VICTORY_DS_TRIGGERS=1"
+        # DLSS's transformer model (preset K) in place of the default: sharper at DLSS Performance on 5120x1440. Measured
+        # 2026-12-04 (q37, x-n10, RT on): 23.9 and 24.3 fps against 24.5, 24.1 and 23.6 without, so no measurable cost.
+        # -Extra VICTORY_DLSS_PRESET= (empty) goes back to the default model; the F1 menu's DLSS MODEL row shows it.
+        $sets += ",VICTORY_DLSS_PRESET=k"
     }
     # SandBar's automatic RAM keeping off (VICTORY_KEEP_RAM_GB=0, the behaviour before it). With it on, x-n9 lost the card while
     # loading in 3 of 4 starts (0x887A0007 about a minute in, the PC down to 0.4-0.7 GB free); with it off (q31, 2026-12-04) 3 of
