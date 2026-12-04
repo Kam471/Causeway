@@ -146,6 +146,54 @@ const FATAL: [i32; 6] = [
     EXCEPTION_BREAKPOINT,
 ];
 
+/// `VICTORY_SKIP_TITLE_ASSERTS=1` (off, under test): a title's own `int3` that its code
+/// goes on after (the next byte an instruction, not `int3` padding) is stepped over
+/// instead of ending the process. Titles assert with `int3` and carry on when a
+/// debugger continues them: a failed check, then a jump back, a retry or a return.
+/// Seen ending starts: +0x1330a44 (a movie stream's check), +0x31f50 (a memory
+/// pool's "no room", then a wait and a retry), +0x1dac734 (a data item's check, then a
+/// return). Each site is logged once. A check that failed may still end the run later.
+/// (from Darner, `DARNER_SKIP_TITLE_ASSERTS`.)
+fn skip_title_asserts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SKIP_TITLE_ASSERTS").is_some_and(|v| v == "1"))
+}
+
+/// Whether the byte after a title's `int3` is code it goes on with (see
+/// [`skip_title_asserts`]): not another `int3` (padding between functions).
+fn goes_on_after(next: u8) -> bool {
+    next != 0xcc
+}
+
+/// Steps over a title's assert `int3` with [`skip_title_asserts`] on.
+unsafe fn skip_title_assert(info: *mut EXCEPTION_POINTERS) -> bool {
+    if !skip_title_asserts() {
+        return false;
+    }
+    // SAFETY: the system passes valid exception pointers.
+    let (record, context) = unsafe { (&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) };
+    if record.ExceptionCode != EXCEPTION_BREAKPOINT {
+        return false;
+    }
+    let at = record.ExceptionAddress as usize;
+    let mut code = [0u8; 2];
+    if !read_memory(at as u64, &mut code) || code[0] != 0xcc || !goes_on_after(code[1]) {
+        return false;
+    }
+    let Some(site) = module_of(at) else { return false };
+    if !site.starts_with("victory-image-") {
+        return false;
+    }
+    static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen.contains(&at) {
+        seen.push(at);
+        tracing::warn!(site, "a title assert (int3) was stepped over (VICTORY_SKIP_TITLE_ASSERTS=1)");
+    }
+    context.Rip = at as u64 + 1;
+    true
+}
+
 /// Console CPUs are Zen 2: titles use AMD-only instructions Intel CPUs
 /// lack. Does their job instead: `clzero` (`0f 01 fc`) zeroes the 64-byte
 /// line at `rax` (see [`clzero`] for the loops around it);
@@ -493,6 +541,10 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     // SAFETY: as above.
+    if unsafe { skip_title_assert(info) } {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
+    // SAFETY: as above.
     if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
         // SAFETY: as above.
         unsafe { report("first-chance exception", info, false) };
@@ -546,6 +598,22 @@ fn instruction_bytes(at: usize) -> Option<String> {
     }
     let hex: Vec<_> = bytes[..n].iter().map(|b| format!("{b:02x}")).collect();
     Some(hex.join(" "))
+}
+
+/// The 32 bytes before `at` and the 16 from it, as hex with `|` at `at`; each part read on its
+/// own, so a page that cannot be read leaves out only its part (`??`). `None` if neither reads.
+/// (from Darner b85fe68)
+fn code_around(at: usize) -> Option<String> {
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let mut before = [0u8; 32];
+    let mut after = [0u8; 16];
+    let b = at.checked_sub(before.len()).is_some_and(|s| read_memory(s as u64, &mut before));
+    let a = read_memory(at as u64, &mut after);
+    if !a && !b {
+        return None;
+    }
+    let part = |ok: bool, bytes: &[u8]| if ok { hex(bytes) } else { "??".into() };
+    Some(format!("{} | {}", part(b, &before), part(a, &after)))
 }
 
 /// `buf.len()` bytes of this process from `at`, through the kernel, which
@@ -673,6 +741,11 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
+    // The code as it is in memory around the fault, to hold against the file's bytes at that
+    // offset: a code byte that differs (a bad cached image, RAM or disk) shows here alone.
+    if let Some(code) = code_around(at) {
+        line(format!("  code in memory around the fault: {code}"));
+    }
     for (i, pc) in unwind(*context).into_iter().enumerate() {
         line(format!("  #{i:<2} {}", locate(pc as usize)));
     }
@@ -1652,6 +1725,17 @@ mod tests {
     }
 
     #[test]
+    fn code_around_shows_both_sides_of_the_fault() {
+        let code: Vec<u8> = (0u8..64).collect();
+        let at = code.as_ptr() as usize + 32;
+        let text = code_around(at).unwrap();
+        let (before, after) = text.split_once(" | ").unwrap();
+        assert!(before.starts_with("00 01 02") && before.ends_with("1f"), "{text}");
+        assert!(after.starts_with("20 21") && after.ends_with("2f"), "{text}");
+        assert_eq!(code_around(0), None);
+    }
+
+    #[test]
     fn instruction_bytes_stop_at_the_end_of_their_page() {
         use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc,
@@ -1684,6 +1768,16 @@ mod tests {
             assert!(instruction_bytes(guard as usize).is_none());
             VirtualFree(page.cast(), 0, MEM_RELEASE);
         }
+    }
+
+    #[test]
+    fn only_an_assert_the_title_goes_on_after_is_stepped_over() {
+        // +0x1330a44: `cc e9 2c ff ff ff` (int3, then a jump back): stepped over.
+        assert!(goes_on_after(0xe9));
+        // +0x1dac734: int3, then `add rsp, 28h`: stepped over.
+        assert!(goes_on_after(0x48));
+        // int3 padding between functions: never.
+        assert!(!goes_on_after(0xcc));
     }
 
     #[test]

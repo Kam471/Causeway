@@ -1118,6 +1118,14 @@ impl Notice {
         Notice { done: lines.is_empty(), lines, kind, since: None, buffers: None, written: false }
     }
 
+    /// A notice of these lines (as [`Notice::new`], without the start's own).
+    pub(super) fn of(lines: &[&str]) -> Notice {
+        let lines: Vec<String> = lines.iter().map(|l| l.to_ascii_uppercase()).collect();
+        let columns = lines.iter().map(|l| l.chars().count() as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
+        let kind = Kind::Notice(columns, lines.len() as u32);
+        Notice { done: lines.is_empty(), lines, kind, since: None, buffers: None, written: false }
+    }
+
     /// Records the copy of the notice onto `back` (as [`Panel::draw`]), at
     /// the top in the middle, while it is due.
     pub(super) fn draw(&mut self, host: &Host, list: &HostList, back: &ID3D12Resource, (width, height): (u32, u32), format: DXGI_FORMAT) {

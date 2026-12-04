@@ -440,15 +440,6 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     if !native_mouse_enabled() && let Some(state) = mnk::sample() {
         return state;
     }
-    let on_key = |vk: u8| -> f32 {
-        if keys.iter().any(|k| pad_key(k) == vk) {
-            1.0
-        } else {
-            0.0
-        }
-    };
-    let on = |control| on_key(fallback_key(control));
-    let driving = seat == VehicleSeat::Driver;
     // With mouse and keyboard on, `bindings.ini`'s buttons count, and a key it binds
     // drives only what it binds there, not also the table's button (F was the left
     // stick's click in the table and the Y button, get in a vehicle, in the file).
@@ -456,14 +447,35 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     let bound = mnk::bound_buttons();
     #[cfg(not(windows))]
     let bound: Option<Vec<(u8, u32)>> = None;
-    let rebound = |vk: u8| bound.as_ref().is_some_and(|b| b.iter().any(|&(key, _)| key == vk));
+    stand_in_pad(keys, seat, bound.as_deref())
+}
+
+/// The keys' stand-in pad. With mouse and keyboard on, `bindings.ini`'s buttons (`bound`)
+/// count, and a key it binds to a button drives only that, not also what the table has
+/// on it: a button (F was the left stick's click in the table and the Y button, get in a
+/// vehicle, in the file), a trigger or a stick (from Darner 8b95f46: C is the right
+/// trigger in the table; bound to the B button, it pressed both).
+fn stand_in_pad(keys: &[KeyState], seat: VehicleSeat, bound: Option<&[(u8, u32)]>) -> PadState {
+    let on_key = |vk: u8| -> f32 {
+        if keys.iter().any(|k| pad_key(k) == vk) {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let rebound = |vk: u8| bound.is_some_and(|b| b.iter().any(|&(key, _)| key == vk));
+    let on = |control| {
+        let vk = fallback_key(control);
+        if rebound(vk) { 0.0 } else { on_key(vk) }
+    };
+    let driving = seat == VehicleSeat::Driver;
     let buttons = FALLBACK_BUTTONS
         .iter()
         .filter(|&&(vk, _)| {
             !(driving && matches!(vk, 0xA0..=0xA3)) && !rebound(vk) && on_key(vk) != 0.0
         })
         .fold(0, |all, (_, bit)| all | bit);
-    let buttons = bound.iter().flatten().fold(buttons, |all, &(vk, bit)| {
+    let buttons = bound.into_iter().flatten().fold(buttons, |all, &(vk, bit)| {
         // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys
         // by their virtual key.
         if keys.iter().any(|k| pad_key(k) == vk || k.virtual_key == vk) { all | bit } else { all }
@@ -3777,6 +3789,18 @@ mod host {
                 focused.is_some(),
                 in_menu,
             );
+            if super::CAPTURED.load(Ordering::Relaxed) != (want && super::native_mouse_enabled()) {
+                // Why the capture changes (from Darner f899d8c, #189: released at random
+                // until a click, no reason logged).
+                tracing::info!(
+                    want,
+                    window_focused = focused.is_some(),
+                    in_menu,
+                    map_active,
+                    user_wants = super::USER_WANT_CAPTURE.load(Ordering::Relaxed),
+                    "native mouse capture changes"
+                );
+            }
             super::apply_effective_capture(focused.unwrap_or(std::ptr::null_mut()), want, false);
             let seat = crate::mousehook::vehicle_seat();
             let wheel_active = crate::mousehook::is_radial_wheel_active();
@@ -5355,6 +5379,27 @@ mod tests {
         assert_eq!(first.rt_override, Some(1.0));
         assert_eq!((ws.cx, ws.cy), (0.0, 0.0));
         assert!(ws.cursor_initialized);
+    }
+
+    #[test]
+    fn a_key_bound_to_a_button_does_not_also_drive_its_trigger_or_stick() {
+        let keys = vec![key(b'C'), key(b'Z'), key(b'W'), key(b'I')];
+        let stock = stand_in_pad(&keys, VehicleSeat::None, None);
+        assert_eq!((stock.left_trigger, stock.right_trigger), (1.0, 1.0));
+        assert_eq!((stock.left_y, stock.right_y), (1.0, 1.0));
+        // C and I bound to buttons: their trigger and stick are let go, Z and W stay.
+        let bound = [(b'C', B), (b'I', X)];
+        for seat in [VehicleSeat::None, VehicleSeat::Passenger] {
+            let pad = stand_in_pad(&keys, seat, Some(&bound));
+            assert_eq!(pad.buttons & (B | X), B | X);
+            assert_eq!((pad.left_trigger, pad.right_trigger), (1.0, 0.0));
+            assert_eq!((pad.left_y, pad.right_y), (1.0, 0.0));
+        }
+        // At the wheel W is the gas, whatever C is bound to.
+        let pad = stand_in_pad(&[key(b'C'), key(b'W')], VehicleSeat::Driver, Some(&bound));
+        assert_eq!(pad.right_trigger, 1.0);
+        let pad = stand_in_pad(&[key(b'C')], VehicleSeat::Driver, Some(&bound));
+        assert_eq!((pad.right_trigger, pad.buttons), (0.0, B));
     }
 
     #[test]

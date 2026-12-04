@@ -6272,6 +6272,7 @@ impl HostHeap {
             return None;
         };
         let mut already_tabled = false;
+        note_highest_slot(index, self.count);
         if shown != key {
             let frame = crate::frame::current();
             if tabled_read {
@@ -7470,6 +7471,24 @@ fn constant_twinned(
     }
     crate::port_cbv::twinned();
     true
+}
+
+/// Diagnostic: the highest title slot a view was mirrored into so far, said each time it
+/// passes another 16,384 slots. Whether the title's views would leave room in a capped host
+/// heap for raw twins of the dynamic tables (from Darner ff795d8: on an Arc A770 the title
+/// reaches the last step below the 737,855 title slots its 1,000,000-view heap keeps within
+/// six seconds, so there is no room for raw twins of title slots).
+fn note_highest_slot(index: u32, count: u32) {
+    static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    const STEP: u32 = 1 << 14;
+    let was = HIGHEST.load(Ordering::Relaxed);
+    if index <= was {
+        return;
+    }
+    let was = HIGHEST.fetch_max(index, Ordering::Relaxed);
+    if index > was && index / STEP != was / STEP {
+        tracing::info!(index, count, "highest title slot with a view so far");
+    }
 }
 
 /// Makes the host descriptor for `view` at `at`: the host resource it
