@@ -79,8 +79,7 @@ static START: Once = Once::new();
 
 /// Whether HID pads are looked for (`VICTORY_HID_PADS=0`: not).
 fn wanted() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HID_PADS").is_none_or(|v| v != "0"))
+    victory_core::toggled!("VICTORY_HID_PADS")
 }
 
 /// The pad's newest state, starting the reader on first use.

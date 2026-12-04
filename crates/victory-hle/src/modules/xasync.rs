@@ -1584,7 +1584,7 @@ mod log {
     use super::{AsyncBlock, HRESULT, Provider, Queue, lock, queue};
 
     static ON: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("VICTORY_ASYNC_LOG").is_some_and(|v| v == "1"));
+        LazyLock::new(|| victory_core::asked_for!("VICTORY_ASYNC_LOG"));
     static LATE_MS: LazyLock<u64> = LazyLock::new(|| {
         std::env::var("VICTORY_ASYNC_LOG_MS")
             .ok()

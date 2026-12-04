@@ -188,8 +188,7 @@ fn decode_aside() -> bool {
     }
     #[cfg(not(test))]
     {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("VICTORY_APU_ASYNC").is_some_and(|v| v == "1"))
+        victory_core::asked_for!("VICTORY_APU_ASYNC")
     }
 }
 

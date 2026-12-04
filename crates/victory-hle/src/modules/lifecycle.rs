@@ -428,7 +428,7 @@ unsafe fn fit_borderless(hwnd: HWND) {
             enter_borderless(hwnd, area);
         }
         let backdrop = wm::GetPropW(hwnd, BACKDROP_PROP);
-        let bars = std::env::var_os("VICTORY_FULLSCREEN_BARS").is_none_or(|v| v != "0");
+        let bars = victory_core::toggled!("VICTORY_FULLSCREEN_BARS");
         if !backdrop.is_null() {
             wm::SetWindowPos(backdrop, hwnd, screen.left, screen.top, sw, sh, wm::SWP_NOACTIVATE | wm::SWP_SHOWWINDOW);
         } else if bars && pw >= 320 && ph >= 200 && (w < sw || h < sh) {
@@ -750,7 +750,7 @@ pub(super) fn captured_mouse_delta(menu_open: bool) -> Option<(i64, i64)> {
         let mut point = POINT::default();
         if wm::GetCursorPos(&mut point) == 0 { state.reference = None; return None; }
         let point = (point.x, point.y);
-        let warp = std::env::var_os("VICTORY_MOUSE_WARP").is_some_and(|v| v == "1");
+        let warp = victory_core::asked_for!("VICTORY_MOUSE_WARP");
         let warped = (warp && wm::SetCursorPos(state.center.0, state.center.1) != 0)
             .then_some(state.center);
         Some(mouse_motion(&mut state.reference, point, warped))
@@ -830,8 +830,7 @@ pub extern "system" fn CreateWindowExA(
 /// scripted keys (`VICTORY_KEYS`) work without focus. Fullscreen and mouse
 /// capture are skipped for it. (Port of ScarlettPort 5831360.)
 fn offscreen() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_OFFSCREEN").is_some_and(|v| v == "1"))
+    victory_core::asked_for!("VICTORY_WINDOW_OFFSCREEN")
 }
 
 /// Where [`offscreen`] puts a window.

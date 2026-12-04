@@ -523,10 +523,10 @@ static LOOK: LazyLock<LookConfig> = LazyLock::new(|| {
         std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(default)
     };
     LookConfig {
-        on: std::env::var_os("VICTORY_MOUSE_STICK").is_none_or(|v| v != "0"),
+        on: victory_core::toggled!("VICTORY_MOUSE_STICK"),
         sens: num("VICTORY_MOUSE_SENS", 0.06).max(0.0),
         floor: num("VICTORY_MOUSE_FLOOR", 0.25).clamp(0.0, 0.95),
-        invert_y: std::env::var_os("VICTORY_MOUSE_INVERT_Y").is_some_and(|v| v == "1"),
+        invert_y: victory_core::asked_for!("VICTORY_MOUSE_INVERT_Y"),
     }
 });
 
@@ -633,7 +633,7 @@ fn merged(a: PadState, b: PadState) -> PadState {
 /// until the pad was off again. It also keeps a pad the host lists twice (its
 /// own slot and a remapper's) from being two players.
 fn one_pad() -> bool {
-    std::env::var_os("VICTORY_ONE_PAD").is_none_or(|v| v != "0")
+    victory_core::toggled!("VICTORY_ONE_PAD")
 }
 
 #[repr(C)]
@@ -1187,8 +1187,7 @@ fn stock_key_prompts_for(mode: Controls, mnk: bool, native_mouse: bool, bindings
 /// MOUSE AND KEYBOARD in F1 (`VICTORY_MNK=1`).
 #[cfg(windows)]
 fn mnk_on() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_MNK").is_some_and(|v| v == "1"));
-    *ON
+    victory_core::asked_for!("VICTORY_MNK")
 }
 #[cfg(not(windows))]
 pub(crate) fn pads_only() -> bool {
@@ -1949,17 +1948,17 @@ const HALF_F32_BITS: u32 = 0x3f00_0000;
 /// The native mouse path: only with MOUSE AND KEYBOARD on in F1 (`VICTORY_MNK=1`), as the
 /// rest of the keyboard and mouse input; `VICTORY_NATIVE_MOUSE=0` turns it off even then.
 static NATIVE_MOUSE_ON: LazyLock<bool> = LazyLock::new(|| {
-    std::env::var_os("VICTORY_MNK").is_some_and(|v| v == "1")
-        && std::env::var_os("VICTORY_NATIVE_MOUSE").is_none_or(|v| v != "0")
+    victory_core::asked_for!("VICTORY_MNK")
+        && victory_core::toggled!("VICTORY_NATIVE_MOUSE")
 });
 static MENU_MOUSE_ON: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("VICTORY_MENU_MOUSE").is_none_or(|v| v != "0"));
+    LazyLock::new(|| victory_core::toggled!("VICTORY_MENU_MOUSE"));
 static MOUSE_INVERT_Y: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("VICTORY_MOUSE_INVERT_Y").is_some_and(|v| v == "1"));
+    LazyLock::new(|| victory_core::asked_for!("VICTORY_MOUSE_INVERT_Y"));
 static WHEEL_SCROLL_INVERT: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("VICTORY_WHEEL_SCROLL_INVERT").is_some_and(|v| v == "1"));
+    LazyLock::new(|| victory_core::asked_for!("VICTORY_WHEEL_SCROLL_INVERT"));
 static MAP_DRAG_INVERT: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("VICTORY_MAP_DRAG_INVERT").is_some_and(|v| v == "1"));
+    LazyLock::new(|| victory_core::asked_for!("VICTORY_MAP_DRAG_INVERT"));
 static MOUSE_SENS_BITS: LazyLock<AtomicU32> = LazyLock::new(|| {
     let sens = std::env::var("VICTORY_MOUSE_SENS")
         .ok()
@@ -3574,7 +3573,7 @@ mod host {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
         static API: std::sync::OnceLock<Option<(GetState, SetState)>> = std::sync::OnceLock::new();
         *API.get_or_init(|| {
-            if !std::env::var_os("VICTORY_GAMEPAD_SHIM").is_some_and(|v| v == "1") {
+            if !victory_core::asked_for!("VICTORY_GAMEPAD_SHIM") {
                 return None;
             }
             // Load only the installed GameInput DLL. Keep it loaded for the
@@ -3722,7 +3721,7 @@ mod host {
             // `VICTORY_GAMEPAD_LOG=1`: say which path answered each slot, once per slot, so a pad
             // that does not work can be told apart from a pad that is not there. GameInput's own
             // XInput says 1167 for every slot when the system one does not see the pad at all.
-            if std::env::var_os("VICTORY_GAMEPAD_LOG").is_some_and(|v| v == "1") {
+            if victory_core::asked_for!("VICTORY_GAMEPAD_LOG") {
                 use std::sync::atomic::{AtomicU8, Ordering};
                 static SAID: AtomicU8 = AtomicU8::new(0);
                 if SAID.load(Ordering::Relaxed) & (1 << slot) == 0 {
