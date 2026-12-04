@@ -299,6 +299,80 @@ fn tx_copy_on() -> bool {
     crate::toggled!("VICTORY_HWRT_TX_COPY")
 }
 
+/// `VICTORY_HW_RT_BLAS=0` (a test for the RT device loss; off): no BLAS is
+/// built or refitted on the card. The inputs are still prepared and the size
+/// answers still written, so every TLAS is built with all its instances
+/// masked (a BLAS never shown). Tells the BLAS builds apart from the TLAS
+/// builds in a device loss. From Darner de8d420 (GPL-3.0).
+fn blas_builds_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_HW_RT_BLAS").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: no BLAS is built on the card (VICTORY_HW_RT_BLAS=0); every instance is masked, RT shows nothing");
+        }
+        on
+    })
+}
+
+/// Of a build's postbuild requests, those answered from the size told at
+/// prebuild alone (kinds 0, compacted size, and 3, current size): with
+/// `VICTORY_HW_RT_BLAS=0` no structure is built, so no answer may read one.
+fn size_requests(postbuild: &[(u64, u32)]) -> Vec<(u64, u32)> {
+    postbuild.iter().copied().filter(|&(_, t)| t == 0 || t == 3).collect()
+}
+
+/// `VICTORY_HW_RT_TLAS_INSTANCES=0` (a test for the RT device loss; off):
+/// every TLAS is built empty, with no instance remap before it; BLASes are
+/// built as usual. From Darner de8d420 (GPL-3.0).
+fn tlas_instances_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_HW_RT_TLAS_INSTANCES").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: every TLAS is built with no instances (VICTORY_HW_RT_TLAS_INSTANCES=0); RT shows nothing");
+        }
+        on
+    })
+}
+
+/// `VICTORY_HW_RT_TLAS_FRESH=1` (a test for the RT device loss; off): every
+/// TLAS build gets a buffer of its own instead of rebuilding the last one in
+/// place. A TLAS copy makes its destination name the source's buffer at
+/// record time, and lists are recorded on several threads in another order
+/// than they run: a build recorded before the copy rebuilds in place the
+/// buffer that the copy's readers (a frame's tracing, perhaps on another
+/// queue) still read. The old buffers go when no list keeps them. From
+/// Darner 3a7f6b9 (GPL-3.0).
+fn tlas_fresh() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_HW_RT_TLAS_FRESH").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("hardware RT: every TLAS build gets a buffer of its own (VICTORY_HW_RT_TLAS_FRESH=1)");
+        }
+        on
+    })
+}
+
+/// `VICTORY_HW_RT_REHYDRATE=0` (a test for the RT device loss; off): the
+/// title's rehydrated (console-built, static) BLASes are not built, so their
+/// instances are masked and static geometry is missing from ray-traced
+/// reflections and shadows. Darner's reason: an RTX 4090 hung within 1-2 min
+/// with hardware RT in four runs, frame generation and BLAS refits off too,
+/// each time right after rehydrates and TLAS builds. From Darner c758153
+/// (GPL-3.0).
+fn rehydrate_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_HW_RT_REHYDRATE").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: the title's rehydrated BLASes are left out (VICTORY_HW_RT_REHYDRATE=0); static geometry is missing from RT");
+        }
+        on
+    })
+}
+
 /// Inputs of a BLAS build the CPU reads out of title memory as the build is
 /// recorded ([`no_cpu_inputs`]): quant24 vertices decoded, meshlet indices
 /// decoded (or found decoded), a transform copied (not 16-byte aligned on the
@@ -3419,7 +3493,7 @@ impl HwRtManager {
         force_new: bool,
     ) -> Option<Arc<HostAs>> {
         let need = size.max(256).next_multiple_of(256);
-        if !force_new {
+        if !force_new && !(kind == AsKind::Tlas && tlas_fresh()) {
             let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(&console_va)
                 && existing.kind == kind
@@ -3770,6 +3844,22 @@ impl HwRtManager {
         wave_scratch: u64,
     ) {
         if wave.is_empty() {
+            return;
+        }
+        if !blas_builds_on() {
+            // `VICTORY_HW_RT_BLAS=0`: not built, not shown; only the size
+            // answers the title waits for (kinds 0 and 3, answered from the
+            // size told, never read from a structure).
+            let sizes: Vec<(u64, u64, Vec<(u64, u32)>)> = wave
+                .drain(..)
+                .map(|r| {
+                    (r.dest_as.gpu_va, r.dest_as.size, size_requests(r.postbuild))
+                })
+                .filter(|post| !post.2.is_empty())
+                .collect();
+            let posts: Vec<(u64, u64, &[(u64, u32)])> =
+                sizes.iter().map(|(va, size, asked)| (*va, *size, asked.as_slice())).collect();
+            self.emit_postbuild(list, list4, &posts);
             return;
         }
         // The wave's own scratch: no other list, nor another execution of
@@ -4889,7 +4979,7 @@ impl HwRtManager {
             let n = b.num_descs;
             let mut host_inst_va = 0u64;
             let mut dst_inst_used: Option<ID3D12Resource> = None;
-            if n > 0 && b.instance_descs_va != 0 {
+            if n > 0 && b.instance_descs_va != 0 && tlas_instances_on() {
                 let ibytes = u64::from(n) * 64;
                 let Some(src_shadow) = crate::shadow::find(b.instance_descs_va, ibytes) else {
                     tracing::warn!(
@@ -5585,6 +5675,11 @@ pub fn rehydrate_batched2(
     if num_descs == 0 {
         return S_OK;
     }
+    if !rehydrate_on() {
+        // Never built: the TLAS masks their instances (a BLAS not in the map).
+        STATS[3].fetch_add(u64::from(num_descs), Ordering::Relaxed);
+        return S_OK;
+    }
     let mut builds = Vec::with_capacity(num_descs as usize);
     for i in 0..num_descs as usize {
         // SAFETY: title passed `num_descs` descriptors.
@@ -6173,6 +6268,20 @@ mod tests {
 
     fn keys_of(live: &[LiveBlas], picked: Vec<usize>) -> Vec<u64> {
         picked.into_iter().map(|i| live[i].keys[0]).collect()
+    }
+
+    /// `VICTORY_HW_RT_BLAS=0` answers only the requests that need no built
+    /// structure: every one it keeps is answered from the size told.
+    #[test]
+    fn with_no_blas_built_only_size_answers_are_written() {
+        use super::{PostbuildAnswer, postbuild_answer, size_requests};
+        let asked = [(0x100, 0), (0x200, 1), (0x300, 2), (0x400, 3), (0x500, 0x10)];
+        let kept = size_requests(&asked);
+        assert_eq!(kept, vec![(0x100, 0), (0x400, 3)]);
+        for (_, kind) in kept {
+            assert!(matches!(postbuild_answer(kind, 0x1234), PostbuildAnswer::Size(_)), "kind {kind}");
+        }
+        assert!(size_requests(&[(0x300, 2)]).is_empty(), "a serialization request reads the structure: left out");
     }
 
     /// `VICTORY_HW_RT_FREED_GATHERED`: the ranges a page-mapping copy
