@@ -548,6 +548,22 @@ fn instruction_bytes(at: usize) -> Option<String> {
     Some(hex.join(" "))
 }
 
+/// The 32 bytes before `at` and the 16 from it, as hex with `|` at `at`; each part read on its
+/// own, so a page that cannot be read leaves out only its part (`??`). `None` if neither reads.
+/// (from Darner b85fe68)
+fn code_around(at: usize) -> Option<String> {
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let mut before = [0u8; 32];
+    let mut after = [0u8; 16];
+    let b = at.checked_sub(before.len()).is_some_and(|s| read_memory(s as u64, &mut before));
+    let a = read_memory(at as u64, &mut after);
+    if !a && !b {
+        return None;
+    }
+    let part = |ok: bool, bytes: &[u8]| if ok { hex(bytes) } else { "??".into() };
+    Some(format!("{} | {}", part(b, &before), part(a, &after)))
+}
+
 /// `buf.len()` bytes of this process from `at`, through the kernel, which
 /// refuses a page that cannot be read instead of faulting: whether all of
 /// them were read.
@@ -673,6 +689,11 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
+    // The code as it is in memory around the fault, to hold against the file's bytes at that
+    // offset: a code byte that differs (a bad cached image, RAM or disk) shows here alone.
+    if let Some(code) = code_around(at) {
+        line(format!("  code in memory around the fault: {code}"));
+    }
     for (i, pc) in unwind(*context).into_iter().enumerate() {
         line(format!("  #{i:<2} {}", locate(pc as usize)));
     }
@@ -1649,6 +1670,17 @@ mod tests {
             emulate_as(EXCEPTION_ACCESS_VIOLATION, &clzero, 0, &mut xmm),
             None
         );
+    }
+
+    #[test]
+    fn code_around_shows_both_sides_of_the_fault() {
+        let code: Vec<u8> = (0u8..64).collect();
+        let at = code.as_ptr() as usize + 32;
+        let text = code_around(at).unwrap();
+        let (before, after) = text.split_once(" | ").unwrap();
+        assert!(before.starts_with("00 01 02") && before.ends_with("1f"), "{text}");
+        assert!(after.starts_with("20 21") && after.ends_with("2f"), "{text}");
+        assert_eq!(code_around(0), None);
     }
 
     #[test]
