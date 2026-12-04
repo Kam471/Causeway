@@ -382,6 +382,33 @@ fn signed_scalar_arithmetic_preserves_scc() {
     });
 }
 
+/// s_lshl{1..4}_add_u32 set SCC to the carry out of `(a << n) + b`: bits
+/// shifted out of `a`, or the add wrapping (`VICTORY_LSHL_ADD_SCC`, on; from
+/// jaxe's main).
+#[test]
+fn scalar_shift_adds_set_scc_to_their_carry() {
+    // Expected flags for n = 1, 2, 3, 4.
+    let cases = [
+        ([0x8000_0000, 0, 0, 0], [1, 1, 1, 1]),
+        ([1, 0, 0, 0], [0, 0, 0, 0]),
+        ([0x7FFF_FFFF, 2, 0, 0], [1, 1, 1, 1]),
+        ([0x0FFF_FFFF, 0x10, 0, 0], [0, 0, 0, 1]),
+        ([0, u32::MAX, 0, 0], [0, 0, 0, 0]),
+        ([0x4000_0000, 0, 0, 0], [0, 1, 1, 1]),
+    ];
+    let inputs = cases.map(|(input, _)| input);
+    for (column, opcode) in (0x2e..=0x31).enumerate() {
+        let shader = build_valu_cs(&[
+            sop2(opcode, 2, 0, 1),   // s_lshlN_add_u32 s2, s0, s1
+            sop2(0x0a, 3, 129, 128), // s_cselect_b32 s3, 1, 0
+            vop1(1, 0, sgpr(3)),     // v_mov_b32 v0, s3
+        ]);
+        run_cases(&shader, &inputs, |backend, i, _, got| {
+            assert_eq!(got, cases[i].1[column], "{backend}, opcode {opcode:#x}, case {i}");
+        });
+    }
+}
+
 /// Float-to-integer conversions as RDNA 2 makes them, NaN to 0 and past the
 /// range its end: with `VICTORY_CVT_SATURATE` (on) the operand is clamped
 /// before the DXIL conversion, which is undefined out of range. (From

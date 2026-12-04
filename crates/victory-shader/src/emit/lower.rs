@@ -202,6 +202,15 @@ pub(crate) fn vmem_align4() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_VMEM_ALIGN4").is_none_or(|v| v != "0"))
 }
 
+/// Whether `s_lshl{1..4}_add_u32` set SCC to the carry out of the 64-bit sum
+/// `(a << n) + b`, as the RDNA 2 ISA has it (on; `VICTORY_LSHL_ADD_SCC=0`:
+/// as before, the flag left as the instruction before set it). From jaxe's
+/// main (there after voidopcode/vilocity eaa934e).
+pub(crate) fn lshl_add_scc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LSHL_ADD_SCC").is_none_or(|v| v != "0"))
+}
+
 /// Whether the title dispatches the program by a count of threads whose last
 /// group may be partial: the structure builder's programs of one dimension.
 /// Where no group barrier, two-wave exchange, or loop back to the entry
@@ -7756,9 +7765,21 @@ impl<'a> Lower<'a> {
             }
             "s_lshl1_add_u32" | "s_lshl2_add_u32" | "s_lshl3_add_u32" | "s_lshl4_add_u32" => {
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
-                let k = self.s.m.i32(u32::from(name.as_bytes()[6] - b'0'));
+                let n = u32::from(name.as_bytes()[6] - b'0');
+                let k = self.s.m.i32(n);
                 let t = self.s.m.bin(c, Bin::Shl, a, k);
-                (self.s.m.bin(c, Bin::Add, t, b), None)
+                let r = self.s.m.bin(c, Bin::Add, t, b);
+                // SCC: whether `(a << n) + b` needs a 33rd bit
+                // ([`lshl_add_scc`]): bits shifted out of `a`, or the add
+                // wrapping.
+                let scc = lshl_add_scc().then(|| {
+                    let (back, z) = (self.s.m.i32(32 - n), self.s.m.i32(0));
+                    let out = self.s.m.bin(c, Bin::LShr, a, back);
+                    let shifted_out = self.s.m.cmp(c, pred::NE, out, z);
+                    let wrapped = self.s.m.cmp(c, pred::IULT, r, t);
+                    self.s.m.bin(c, Bin::Or, shifted_out, wrapped)
+                });
+                (r, scc)
             }
             "s_min_u32" | "s_max_u32" | "s_min_i32" | "s_max_i32" => {
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
