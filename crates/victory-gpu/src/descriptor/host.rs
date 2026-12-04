@@ -5681,6 +5681,9 @@ impl HostHeap {
         if self.sampler {
             return None;
         }
+        // The staging cache is shared across destination heaps. Use the
+        // process-wide setting. A view can be reused by a different destination.
+        let stage_raw_twins = raw_twins();
         LIST_VIEWS.with(|views| {
             let mut views = views.borrow_mut();
             if views.is_none() {
@@ -5722,7 +5725,7 @@ impl HostHeap {
             // (Asked of the program, not of this heap: the view is kept for other
             // heaps of this recording too. A list's views are a heap of views: no
             // sampler there.)
-            let place = listed_twin_wanted(victory_shader::emit::raw_views(), listed_twins_always()).then(|| views.slot(at + 1));
+            let place = (stage_raw_twins && listed_twin_wanted(victory_shader::emit::raw_views(), listed_twins_always())).then(|| views.slot(at + 1));
             let kept = make_in(&view, views.slot(at), place, false)?;
             let stride_word = view_stride_word(&view);
             let listed = Listed {

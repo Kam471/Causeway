@@ -28,6 +28,318 @@ pub(crate) fn defrag_counts() -> (u64, u64, u64) {
     )
 }
 
+/// `VICTORY_RT_RESOLVE_CULL=1` (opt-in, NVIDIA-only): asynchronously read back
+/// the 12-byte `[x, y, z]` indirect dispatch arguments of `CS_RaytracingResolve`
+/// dispatches and skip `SetPipelineState` + `ExecuteIndirect` for material
+/// buckets that had zero thread groups recently.
+///
+/// The title records ~220–1,100 `CS_RaytracingResolve` ExecuteIndirect calls per
+/// frame, most of which have `ThreadGroupCount = (0, 0, 0)` in any given scene.
+/// Calling `SetPipelineState` on all 220+ giant resolve PSOs (58–79 KiB each)
+/// commits their compiled SASS into NVIDIA's per-device shader-code heap and
+/// triggers a process-local `DXGI_ERROR_DEVICE_REMOVED` (`0x887A0005`, no page
+/// fault, empty DRED breadcrumbs) even when `ExecuteIndirect` itself is skipped.
+pub(crate) fn rt_resolve_cull_on() -> bool {
+    static REQ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let requested = *REQ.get_or_init(|| std::env::var_os("VICTORY_RT_RESOLVE_CULL").is_some_and(|v| v == "1"));
+    requested && crate::host::host().is_none_or(|h| h.is_nvidia())
+}
+
+pub(crate) fn rt_resolve_cull_release(pipeline: usize) {
+    rt_resolve_cull::release(pipeline);
+}
+
+mod rt_resolve_cull {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+
+    use crate::host::HostList;
+
+    const RING: usize = 4;
+    const MAX_SLOTS: usize = 4096;
+    const RECORD_BYTES: usize = 12;
+    const BUF_BYTES: u64 = (MAX_SLOTS * RECORD_BYTES) as u64;
+    /// Keep a resolve pipeline bound for this many frames after its last
+    /// non-zero indirect dispatch so transient/glancing hits never flicker.
+    const KEEP_ALIVE_FRAMES: u64 = 60;
+
+    /// Held by each `HostList` that records a `CopyBufferRegion` into a
+    /// `ReadbackSlot`. Dropped automatically when that `HostList`'s GPU
+    /// submission finishes, giving exact fence synchronization across relay,
+    /// thin lists, and cut lists.
+    pub(super) struct SlotInFlight(pub(super) Arc<AtomicUsize>);
+
+    impl Drop for SlotInFlight {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    struct ReadbackSlot {
+        resource: ID3D12Resource,
+        mapped: *const u32,
+        /// `true` once the frame that wrote this slot has ended and we are
+        /// waiting for all `HostList`s that copied into it to land on the GPU.
+        sealed: bool,
+        /// Number of in-flight `HostList`s holding a `SlotInFlight` guard for
+        /// this slot. Harvestable when `sealed && in_flight == 0`.
+        in_flight: Arc<AtomicUsize>,
+        /// Last `HostList` raw pointer that already received a `SlotInFlight`
+        /// guard for this slot, so we attach at most one guard per list.
+        last_list: usize,
+        pipelines: Vec<usize>,
+    }
+
+    // SAFETY: `resource` is a free-threaded D3D12 COM handle and `mapped`
+    // points to its persistently mapped readback memory, synchronized by
+    // `State`'s mutex and `in_flight` `HostList` completion guards.
+    unsafe impl Send for ReadbackSlot {}
+
+    struct State {
+        slots: Option<[ReadbackSlot; RING]>,
+        init_failed: bool,
+        cur: usize,
+        cur_frame: u64,
+        /// Maps title pipeline pointer -> last frame where `[x, y, z]` was non-zero.
+        active: Option<HashMap<usize, u64>>,
+        harvests: u64,
+        probed_total: u64,
+        nonzero_total: u64,
+        culled_total: u64,
+    }
+
+    impl State {
+        const fn new() -> Self {
+            Self {
+                slots: None,
+                init_failed: false,
+                cur: 0,
+                cur_frame: 0,
+                active: None,
+                harvests: 0,
+                probed_total: 0,
+                nonzero_total: 0,
+                culled_total: 0,
+            }
+        }
+
+        fn ensure_slots(&mut self) -> bool {
+            if self.slots.is_some() {
+                return true;
+            }
+            if self.init_failed {
+                return false;
+            }
+            let Some(host) = crate::host::host() else {
+                return false;
+            };
+            if !host.is_nvidia() {
+                self.init_failed = true;
+                return false;
+            }
+            let heap = D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_READBACK,
+                ..Default::default()
+            };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: BUF_BYTES,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_UNKNOWN,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_NONE,
+                ..Default::default()
+            };
+            let mut made = Vec::with_capacity(RING);
+            for _ in 0..RING {
+                let mut res: Option<ID3D12Resource> = None;
+                // SAFETY: valid device and readback buffer description.
+                let ok = unsafe {
+                    host.device.CreateCommittedResource(
+                        &heap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &desc,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        None,
+                        &mut res,
+                    )
+                };
+                let Some(resource) = ok.ok().and(res) else {
+                    self.init_failed = true;
+                    return false;
+                };
+                let mut ptr = std::ptr::null_mut();
+                // SAFETY: persistently mapping a readback buffer.
+                if unsafe { resource.Map(0, None, Some(&mut ptr)) }.is_err() || ptr.is_null() {
+                    self.init_failed = true;
+                    return false;
+                }
+                made.push(ReadbackSlot {
+                    resource,
+                    mapped: ptr.cast::<u32>(),
+                    sealed: false,
+                    in_flight: Arc::new(AtomicUsize::new(0)),
+                    last_list: 0,
+                    pipelines: Vec::with_capacity(512),
+                });
+            }
+            self.slots = made.try_into().ok();
+            self.slots.is_some()
+        }
+
+        fn harvest_completed(&mut self, cur_frame: u64) {
+            let Some(slots) = self.slots.as_mut() else { return };
+            for (idx, slot) in slots.iter_mut().enumerate() {
+                if idx == self.cur || !slot.sealed || slot.in_flight.load(Ordering::Acquire) != 0 {
+                    continue;
+                }
+                let count = slot.pipelines.len();
+                let mut nonzero = 0u64;
+                for (i, &pipeline) in slot.pipelines.iter().enumerate() {
+                    // SAFETY: `i < MAX_SLOTS` and all `HostList`s that wrote to
+                    // this slot have landed (`in_flight == 0`).
+                    let (x, y, z) = unsafe {
+                        let p = slot.mapped.add(i * 3);
+                        (p.read(), p.add(1).read(), p.add(2).read())
+                    };
+                    if is_nonzero_dispatch(x, y, z) {
+                        self.active.get_or_insert_with(HashMap::new).insert(pipeline, cur_frame);
+                        nonzero += 1;
+                    }
+                }
+                slot.pipelines.clear();
+                slot.sealed = false;
+                slot.last_list = 0;
+                self.harvests += 1;
+                self.probed_total += count as u64;
+                self.nonzero_total += nonzero;
+                if self.harvests == 1 || self.harvests % 300 == 0 {
+                    let live_active = self.active.as_ref().map_or(0, |m| {
+                        m.values()
+                            .filter(|&&f| is_active_in_window(f, cur_frame, KEEP_ALIVE_FRAMES))
+                            .count()
+                    });
+                    tracing::info!(
+                        harvests = self.harvests,
+                        last_probed = count,
+                        last_nonzero = nonzero,
+                        active_pipelines = live_active,
+                        culled_total = self.culled_total,
+                        "CS_RaytracingResolve zero-group culling (VICTORY_RT_RESOLVE_CULL=1)"
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_nonzero_dispatch(x: u32, y: u32, z: u32) -> bool {
+        x > 0 && y > 0 && z > 0
+    }
+
+    pub(super) fn is_active_in_window(last_nonzero_frame: u64, cur_frame: u64, keep_alive: u64) -> bool {
+        cur_frame.saturating_sub(last_nonzero_frame) <= keep_alive
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State::new());
+
+    /// Removes a released title pipeline from the active set so a recycled
+    /// allocation at the same address cannot inherit stale state.
+    pub(super) fn release(pipeline: usize) {
+        if pipeline == 0 {
+            return;
+        }
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = st.active.as_mut() {
+            active.remove(&pipeline);
+        }
+    }
+
+    /// Records a 12-byte async readback of the `CS_RaytracingResolve` indirect
+    /// dispatch arguments and returns whether this resolve pipeline should be
+    /// bound and executed on this frame.
+    pub(super) fn allow_and_probe(list: &HostList, pipeline: usize, arguments: u64, stride: u32) -> bool {
+        if !super::rt_resolve_cull_on() {
+            return true;
+        }
+        let Some(args) = crate::shadow::find_any(arguments, u64::from(stride)) else {
+            return true;
+        };
+        let cur_frame = crate::frame::current();
+        let list_id = std::ptr::from_ref(list) as usize;
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.ensure_slots() {
+            return true;
+        }
+        if cur_frame != st.cur_frame {
+            // Seal the previous frame's slot and harvest any sealed slots whose
+            // `HostList`s have all landed on the GPU (`in_flight == 0`).
+            let prev_idx = st.cur;
+            if let Some(slots) = st.slots.as_mut()
+                && !slots[prev_idx].pipelines.is_empty()
+            {
+                slots[prev_idx].sealed = true;
+            }
+            st.cur_frame = cur_frame;
+            st.harvest_completed(cur_frame);
+            if let Some(slots) = st.slots.as_ref()
+                && let Some(free) = (0..RING).find(|&i| !slots[i].sealed && slots[i].pipelines.is_empty())
+            {
+                st.cur = free;
+            }
+        }
+        let cur_idx = st.cur;
+        let probe = if let Some(slots) = st.slots.as_mut() {
+            let slot = &mut slots[cur_idx];
+            if !slot.sealed && slot.pipelines.len() < MAX_SLOTS {
+                let idx = slot.pipelines.len();
+                slot.pipelines.push(pipeline);
+                let guard = if slot.last_list != list_id {
+                    slot.last_list = list_id;
+                    slot.in_flight.fetch_add(1, Ordering::Release);
+                    Some(SlotInFlight(slot.in_flight.clone()))
+                } else {
+                    None
+                };
+                Some((slot.resource.clone(), (idx * RECORD_BYTES) as u64, guard))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let allow = st
+            .active
+            .as_ref()
+            .and_then(|m| m.get(&pipeline))
+            .is_some_and(|&f| is_active_in_window(f, cur_frame, KEEP_ALIVE_FRAMES));
+        if !allow {
+            st.culled_total += 1;
+        }
+        drop(st);
+
+        if let Some((rb, dst_offset, guard)) = probe {
+            args.refresh(list, arguments, 12);
+            list.keep(&rb);
+            list.keep(&args.buffer);
+            if let Some(g) = guard {
+                list.hold(Box::new(g));
+            }
+            // SAFETY: open command list, valid buffers, 12-byte bounds checked.
+            unsafe {
+                list.list.CopyBufferRegion(&rb, dst_offset, &args.buffer, args.offset(arguments), 12);
+            }
+        }
+        allow
+    }
+}
+
 fn note_defrag(p: &HostPipeline, groups: Option<u64>) {
     let Some(stage) = p.stages.first() else {
         return;
@@ -5528,6 +5840,7 @@ impl State {
             return;
         }
         if self.sky_miss_left_out(p) {
+            self.clear_miss_image(list, p);
             return;
         }
         if !self.bind(list, p, true) {
@@ -5621,7 +5934,76 @@ impl State {
             && sky_miss_out(
                 *ASKED.get_or_init(|| std::env::var_os("VICTORY_RAYMISS_KEEP").map(|v| v != "0")),
                 crate::pipeline::rays_found,
+                || {
+                    (crate::ambient::fill_asked() && crate::ambient::on(crate::ambient::Role::Miss))
+                        || (crate::asked_for!("VICTORY_RAYMISS_ESTIMATED")
+                            && crate::ambient::specular_on()
+                            && crate::ambient::on(crate::ambient::Role::Miss))
+                },
             )
+    }
+
+    /// `VICTORY_RAYMISS_CLEAR=1` (off by default): in place of a left-out dispatch of the
+    /// reflections' miss program ([`Self::sky_miss_left_out`]), its image (`crate::ambient::MISS_LIGHT`,
+    /// else the first 2D R11G11B10 image among its tables' views) is cleared to zero.
+    ///
+    /// Why: without the ray-tracing structures the miss program is what writes the texels of the
+    /// rays the screen-space passes resolve nothing for (the resolve after it writes only where it
+    /// finds something). Left out, those texels keep what the memory held: earlier frames' bytes,
+    /// or another target's where render targets share memory, and the half-size image is resolved
+    /// from the frame before, so they are fed back frame after frame.
+    fn clear_miss_image(&mut self, list: &HostList, p: &HostPipeline) {
+        if !crate::asked_for!("VICTORY_RAYMISS_CLEAR") {
+            return;
+        }
+        let (slot, offset) = crate::ambient::MISS_LIGHT;
+        let Some(t) = p.stages.first().map(|s| s.translated()) else {
+            return;
+        };
+        // The unordered view at a table place, as the title placed it.
+        let unordered_at = |(slot, offset): (u8, u32)| {
+            let Some(Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
+                return None;
+            };
+            let view = crate::descriptor::view(table + u64::from(offset) * 4)?;
+            match crate::descriptor::host::placed_texture(&view).unwrap_or(view) {
+                View::Unordered(resource, _, desc) => Some((resource, desc)),
+                _ => None,
+            }
+        };
+        let usual = t
+            .used
+            .iter()
+            .any(|u| u.kind == ResourceType::Uav && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset))
+            .then(|| unordered_at((slot, offset)))
+            .flatten();
+        // Variants of the program bind the rays' image elsewhere in their
+        // tables: the first 2D R11G11B10 image there.
+        let found = usual.or_else(|| {
+            const R11G11B10_FLOAT: i32 = 26;
+            t.used
+                .iter()
+                .filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table)
+                .filter_map(|u| unordered_at((u.slot, u.table_offset_dwords)))
+                .find(|&(resource, _)| {
+                    crate::resource::host_resource(resource as This).is_some_and(|host| {
+                        // SAFETY: a live resource.
+                        let d = unsafe { host.GetDesc() };
+                        d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Format.0 == R11G11B10_FLOAT
+                    })
+                })
+        });
+        let Some((resource, desc)) = found else {
+            once!("reflections' miss program without a rays' image in its tables: not cleared (VICTORY_RAYMISS_CLEAR)");
+            return;
+        };
+        if crate::list::clear_uav_on_host(list, resource as This, desc, crate::list::ClearValues::Float([0.0; 4]), &[]) {
+            once!("reflections' miss program left out: its image cleared to zero instead (VICTORY_RAYMISS_CLEAR=1)");
+        } else {
+            once!("reflections' miss program left out: its image could not be cleared (not a texture in the unordered state); earlier frames' bytes stay there");
+        }
+        // The clear set its own descriptor heaps on the list: the next bind sets the title's again.
+        self.host_heaps_set = false;
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`
@@ -5885,6 +6267,15 @@ impl State {
                     depth_size: [of.Width as u32, of.Height],
                 })
         };
+        // The light around in every texel of the rays' image, whatever depth the tables hold
+        // (`VICTORY_AMBIENT_SPECULAR_FILL=1`, `crate::ambient::fill_asked`).
+        if role == Role::Miss
+            && crate::ambient::fill_asked()
+            && image.as_ref().is_some_and(|(of, image)| without_depth(of, *image))
+        {
+            crate::ambient::note_miss(MissNote::Bound);
+            return true;
+        }
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
             // With the image and no depth: the light around, without a
@@ -7549,6 +7940,15 @@ impl State {
         let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
         #[cfg(not(feature = "diagnostics"))]
         let why = |_: &str| {};
+        if kind == DISPATCH
+            && max == 1
+            && count.is_none()
+            && stride >= 12
+            && crate::pipeline::is_rt_resolve(self.pipeline as This)
+            && !rt_resolve_cull::allow_and_probe(list, self.pipeline, arguments, stride)
+        {
+            return true;
+        }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
@@ -7556,6 +7956,7 @@ impl State {
         };
         if kind == DISPATCH && self.sky_miss_left_out(p) {
             once!("reflections' miss program left out for opaque surfaces: ray tracing off or VICTORY_RAYMISS_KEEP=0 (=1 runs it)");
+            self.clear_miss_image(list, p);
             return false;
         }
         // Indirect rectangles (the title's tiled lighting, 256
@@ -9045,18 +9446,24 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 }
 
 /// Whether the reflections' miss program for opaque surfaces is left out, from
-/// `VICTORY_RAYMISS_KEEP` (`asked`: `None` unset, else whether it is other than `0`)
-/// and whether the title's rays find something this frame (`rays_found`: the
-/// structure builder runs, or hardware RT is on).
+/// `VICTORY_RAYMISS_KEEP` (`asked`: `None` unset, else whether it is other than `0`),
+/// whether the title's rays find something this frame (`rays_found`: the
+/// structure builder runs, or hardware RT is on), and whether the reflection
+/// stand-in follows it (`estimated`: `VICTORY_RAYMISS_ESTIMATED=1` with the
+/// stand-in on).
 ///
-/// Unset: left out only with ray tracing off. Then nearly every ray reaches the
+/// Unset: left out only with ray tracing off, unless the stand-in follows the
+/// program and replaces its sky light. Then nearly every ray reaches the
 /// program and gets the sky's light (white grain on floors, tunnels lit as if
 /// open). With ray tracing on, a ray that reaches it missed for real; left out,
 /// windows and glass that face the sky showed black squares. `=1` runs it
 /// always, `=0` never (as before this change, when unset meant never). From
-/// Darner bc39df5 (GPL-3.0), merged there as f382662.
-fn sky_miss_out(asked: Option<bool>, rays_found: impl FnOnce() -> bool) -> bool {
-    !asked.unwrap_or_else(rays_found)
+/// Darner bc39df5 (GPL-3.0), merged there as f382662, and f0d1027 (the estimate).
+fn sky_miss_out(asked: Option<bool>, rays_found: impl FnOnce() -> bool, estimated: impl FnOnce() -> bool) -> bool {
+    match asked {
+        Some(keep) => !keep,
+        None => !rays_found() && !estimated(),
+    }
 }
 
 #[cfg(test)]
@@ -9064,16 +9471,20 @@ mod tests {
     use super::{SharedTables, asked_wait, clamp_asks, clamp_waited, narrow_waits, sky_miss_out, staging_budget_per_frame};
 
     /// `VICTORY_RAYMISS_KEEP`: unset follows ray tracing, `1` always runs the
-    /// sky's miss program, `0` always leaves it out (the old unset).
+    /// sky's miss program, `0` always leaves it out (the old unset). With
+    /// `estimated` the stand-in follows it, so unset + ray tracing off runs it too.
     #[test]
     fn the_sky_miss_program_runs_when_rays_find_something() {
-        assert!(sky_miss_out(None, || false), "unset, ray tracing off: left out");
-        assert!(!sky_miss_out(None, || true), "unset, ray tracing on: runs");
-        assert!(!sky_miss_out(Some(true), || false), "=1: runs with ray tracing off");
-        assert!(!sky_miss_out(Some(true), || true), "=1: runs with ray tracing on");
-        assert!(sky_miss_out(Some(false), || true), "=0: left out with ray tracing on");
-        assert!(sky_miss_out(Some(false), || false), "=0: left out with ray tracing off");
-        assert!(!sky_miss_out(Some(true), || panic!("not asked when the switch is set")));
+        assert!(sky_miss_out(None, || false, || false), "unset, ray tracing off: left out");
+        assert!(!sky_miss_out(None, || true, || false), "unset, ray tracing on: runs");
+        assert!(!sky_miss_out(Some(true), || false, || false), "=1: runs with ray tracing off");
+        assert!(!sky_miss_out(Some(true), || true, || false), "=1: runs with ray tracing on");
+        assert!(sky_miss_out(Some(false), || true, || false), "=0: left out with ray tracing on");
+        assert!(sky_miss_out(Some(false), || false, || false), "=0: left out with ray tracing off");
+        assert!(!sky_miss_out(Some(true), || panic!("not asked when the switch is set"), || false));
+        // The estimate runs the program with ray tracing off (`VICTORY_RAYMISS_ESTIMATED=1`).
+        assert!(!sky_miss_out(None, || false, || true), "unset, ray tracing off, estimate follows: runs");
+        assert!(!sky_miss_out(Some(true), || panic!("not asked"), || panic!("not asked")), "a set switch decides alone");
     }
 
     /// What a clamp's narrow wait leaves for the title's own full wait
@@ -10789,5 +11200,29 @@ void cs(uint3 tid : SV_DispatchThreadID) {
         unsafe {
             VirtualFree(base as *mut _, 0, MEM_RELEASE);
         }
+    }
+
+    #[test]
+    fn rt_resolve_cull_nonzero_and_keep_alive_window() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        assert!(!super::rt_resolve_cull::is_nonzero_dispatch(0, 1, 1));
+        assert!(!super::rt_resolve_cull::is_nonzero_dispatch(1, 0, 1));
+        assert!(!super::rt_resolve_cull::is_nonzero_dispatch(1, 1, 0));
+        assert!(super::rt_resolve_cull::is_nonzero_dispatch(1, 1, 1));
+        assert!(super::rt_resolve_cull::is_nonzero_dispatch(64, 1, 1));
+
+        assert!(super::rt_resolve_cull::is_active_in_window(100, 100, 60));
+        assert!(super::rt_resolve_cull::is_active_in_window(100, 160, 60));
+        assert!(!super::rt_resolve_cull::is_active_in_window(100, 161, 60));
+
+        let in_flight = Arc::new(AtomicUsize::new(2));
+        {
+            let _g1 = super::rt_resolve_cull::SlotInFlight(in_flight.clone());
+            let _g2 = super::rt_resolve_cull::SlotInFlight(in_flight.clone());
+            assert_eq!(in_flight.load(Ordering::Acquire), 2);
+        }
+        assert_eq!(in_flight.load(Ordering::Acquire), 0);
     }
 }

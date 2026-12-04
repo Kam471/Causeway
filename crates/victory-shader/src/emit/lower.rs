@@ -211,6 +211,20 @@ pub(crate) fn lshl_add_scc() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_LSHL_ADD_SCC").is_none_or(|v| v != "0"))
 }
 
+/// Whether a constant-buffer byte offset lies inside D3D12's 64 KiB CBV limit
+/// (row `byte >> 4` is < 4096). Pure, tested.
+pub(super) fn cbv_row_in_bounds(byte: u32) -> bool {
+    (byte >> 4) < 4096
+}
+
+/// `VICTORY_CBUF_ROW_CLAMP` (on unless `0`): clamp `cbufferLoadLegacy` row
+/// indices to < 4096 (D3D12's 64 KiB constant-buffer limit). A dynamic index
+/// past it raises a device removal on NVIDIA Ada instead of returning zero.
+fn cbuf_row_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CBUF_ROW_CLAMP").is_none_or(|v| v != "0"))
+}
+
 /// Whether the title dispatches the program by a count of threads whose last
 /// group may be partial: the structure builder's programs of one dimension.
 /// Where no group barrier, two-wave exchange, or loop back to the entry
@@ -648,6 +662,8 @@ struct Lower<'a> {
     strides: HashMap<(usize, Site, u8), V>,
     /// Blocks splitting the edge from one IR block to another.
     edges: HashMap<(usize, usize), usize>,
+    /// Edges turned into a discard by `VICTORY_KILL_CONTINUE` (skipped in `fill_phis`).
+    killed: HashSet<(usize, usize)>,
     /// Per IR block: a `done` export is behind every lane entering it.
     exported: Vec<bool>,
     /// Reverse-postorder index per IR block.
@@ -2013,6 +2029,7 @@ impl<'a> Lower<'a> {
             emitted_real_discard: false,
             strides: HashMap::new(),
             edges: HashMap::new(),
+            killed: HashSet::new(),
             exported: vec![false; p.blocks.len()],
             rpo: vec![usize::MAX; p.blocks.len()],
             tail: vec![None; p.blocks.len()],
@@ -3021,6 +3038,25 @@ impl<'a> Lower<'a> {
             tlas_srvs,
             ray_queries: super::RayQueries::default(),
         })
+    }
+
+    /// Whether `to` is a kill block: ends the pixel program with no data export.
+    fn kill_end(&self, b: usize, to: usize) -> bool {
+        let block = &self.x.p.blocks[to];
+        let quiet = |i: usize, inst: &crate::ir::Inst| match self.exports.get(&(to, i)) {
+            Some(e) => e.target == Target::Null,
+            None => {
+                let n = inst.name();
+                matches!(inst.fields, Fields::Sop { .. } | Fields::Sopp { .. })
+                    && !n.contains("sendmsg")
+                    && !n.contains("store")
+                    && !n.contains("atomic")
+            }
+        };
+        self.s.pixel
+            && matches!(self.x.st.exits[to], LaneExit::End)
+            && block.insts.iter().enumerate().all(|(i, inst)| quiet(i, inst))
+            && !self.exported_out(b)
     }
 
     fn exported_out(&self, b: usize) -> bool {
@@ -8314,24 +8350,28 @@ impl<'a> Lower<'a> {
         for k in 0..count {
             let x = match constant {
                 Some(base) => {
-                    let byte = base + 4 * k;
-                    let row = match rows.get(&(byte >> 4)) {
-                        Some(&r) => r,
-                        None => {
-                            let ri = self.s.m.i32(byte >> 4);
-                            let r = self.s.op(
-                                c,
-                                "cbufferLoadLegacy.i32",
-                                Attr::ReadOnly,
-                                self.s.t.cbuf_ret,
-                                59,
-                                &[h, ri],
-                            );
-                            rows.insert(byte >> 4, r);
-                            r
-                        }
-                    };
-                    self.s.m.extract(c, row, (byte >> 2) & 3)
+                    let byte = base.wrapping_add(4 * k);
+                    if cbuf_row_clamp() && !cbv_row_in_bounds(byte) {
+                        self.s.m.i32(0)
+                    } else {
+                        let row = match rows.get(&(byte >> 4)) {
+                            Some(&r) => r,
+                            None => {
+                                let ri = self.s.m.i32(byte >> 4);
+                                let r = self.s.op(
+                                    c,
+                                    "cbufferLoadLegacy.i32",
+                                    Attr::ReadOnly,
+                                    self.s.t.cbuf_ret,
+                                    59,
+                                    &[h, ri],
+                                );
+                                rows.insert(byte >> 4, r);
+                                r
+                            }
+                        };
+                        self.s.m.extract(c, row, (byte >> 2) & 3)
+                    }
                 }
                 None => {
                     let off = self.s.m.i32(4 * k);
@@ -8463,13 +8503,27 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let four = self.s.m.i32(4);
         let ri = self.s.m.bin(c, Bin::LShr, a, four);
+        // D3D12 constant buffers hold at most 4096 16-byte vectors (64 KiB).
+        // On NVIDIA Ada (RTX 40-series), a dynamic `cbufferLoadLegacy` (`LDC`)
+        // past row 4095 raises an instant hardware warp exception (`Invalid
+        // Constant Address LDC` -> `DXGI_ERROR_DEVICE_REMOVED` 0x887A0005)
+        // instead of returning zero. Clamp the row index and mask out-of-range
+        // reads to 0 so `LDC` never indexes past the 64 KiB DXIL CBV limit.
+        let (row, in_bounds) = if cbuf_row_clamp() {
+            let limit = self.s.m.i32(4096);
+            let zero = self.s.m.i32(0);
+            let in_bounds = self.s.m.cmp(c, pred::IULT, ri, limit);
+            (self.s.m.select(c, in_bounds, ri, zero), Some(in_bounds))
+        } else {
+            (ri, None)
+        };
         let r = self.s.op(
             c,
             "cbufferLoadLegacy.i32",
             Attr::ReadOnly,
             self.s.t.cbuf_ret,
             59,
-            &[h, ri],
+            &[h, row],
         );
         let two = self.s.m.i32(2);
         let three = self.s.m.i32(3);
@@ -8482,7 +8536,12 @@ impl<'a> Lower<'a> {
             let is = self.s.m.cmp(c, pred::EQ, comp, jc);
             x = self.s.m.select(c, is, e, x);
         }
-        x
+        if let Some(in_bounds) = in_bounds {
+            let zero = self.s.m.i32(0);
+            self.s.m.select(c, in_bounds, x, zero)
+        } else {
+            x
+        }
     }
 
     /// Read a byte or halfword through aligned dword loads.
@@ -15105,6 +15164,35 @@ impl<'a> Lower<'a> {
                 // shortcut: without them the branch tests its taken edge alone, so the
                 // other loop runs on past its cap (the outer one, or the inner one).
                 let outer = if self.totals.is_empty() { None } else { self.closes_two(b) };
+                // `super::kill_continue`: one side kills the lanes taking it; they are
+                // discarded and every lane goes on to the other side.
+                if super::kill_continue() {
+                    let live_ok = |l: &Self, live: usize| !l.counters.contains_key(&live);
+                    let kills = (self.kill_end(b, taken) && live_ok(self, not_taken))
+                        || (self.kill_end(b, not_taken) && live_ok(self, taken));
+                    let cond = if kills && self.x.st.wide.contains(&b) {
+                        self.boolean(when, self.cur).map_err(|w| unsupported(offset, w))?
+                    } else {
+                        cond
+                    };
+                    let side = if self.kill_end(b, taken) && live_ok(self, not_taken) {
+                        Some((cond, not_taken))
+                    } else if self.kill_end(b, not_taken) && live_ok(self, taken) {
+                        let t = self.s.m.bool(true);
+                        Some((self.s.m.bin(self.cur, Bin::Xor, cond, t), taken))
+                    } else {
+                        None
+                    };
+                    if let Some((kill, live)) = side {
+                        self.killed.insert((b, if live == taken { not_taken } else { taken }));
+                        self.s
+                            .op(self.cur, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+                        self.enter_loop(b, live, self.cur);
+                        let term = Term::Br(self.block[live].expect("reachable"));
+                        self.s.m.terminate(self.cur, term);
+                        return Ok(());
+                    }
+                }
                 // (No `xor` of a compare: a loop exit testing one hung the
                 // AMD driver.)
                 let cond = if back(self, taken) && outer != Some(taken) {
@@ -15321,11 +15409,17 @@ impl<'a> Lower<'a> {
         // count (at most `trips::TRIP_CEILING`): PS_IntegrateEnvBRDF's 256
         // and 512 samples a texel were cut to 128.
         let own = self.trips.get(&h).copied().unwrap_or(0);
-        match super::loop_limit() {
+        let limit = match super::loop_limit() {
             LOOP_LIMIT if self.s.pixel => own.max(1 << 7),
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => own.max(1 << 8),
             LOOP_LIMIT => own.max(1 << 12),
             named => named,
+        };
+        // A program named with a limit of its own (`VICTORY_SHADER_LOOP_LIMIT_OF`) has it in
+        // place of its stage's.
+        match super::loop_limit() {
+            LOOP_LIMIT => super::translating_loop_limit().unwrap_or(limit),
+            _ => limit,
         }
     }
 
@@ -15413,6 +15507,9 @@ impl<'a> Lower<'a> {
                     continue;
                 }
                 let Some(qb) = self.tail[q] else { continue };
+                if self.killed.contains(&(q, b)) {
+                    continue;
+                }
                 let qb = self.edges.get(&(q, b)).copied().unwrap_or(qb);
                 let x = self.boolean(args[n], qb).map_err(|w| unsupported(offset, w))?;
                 incoming.push((x, qb));
@@ -15478,6 +15575,9 @@ impl<'a> Lower<'a> {
                     continue;
                 }
                 let Some(qb) = self.tail[q] else { continue };
+                if self.killed.contains(&(q, b)) {
+                    continue;
+                }
                 let qb = self.edges.get(&(q, b)).copied().unwrap_or(qb);
                 let arg = phi.args[n];
                 if self.read_phis.contains(&phi.value) && !self.vals.contains_key(&arg) {

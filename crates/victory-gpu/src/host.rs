@@ -17876,6 +17876,18 @@ impl Host {
         Ok((buffer, data.cast()))
     }
 
+    /// Whether this device is an NVIDIA adapter (`0x10DE`).
+    pub(crate) fn is_nvidia(&self) -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let Some(adapter) = self.adapter.as_ref() else {
+                return false;
+            };
+            // SAFETY: plain DXGI adapter query.
+            unsafe { adapter.GetDesc1() }.is_ok_and(|d| d.VendorId == 0x10DE)
+        })
+    }
+
     /// Whether this device is a discrete NVIDIA adapter (`0x10DE`, non-UMA).
     fn discrete_nvidia(&self) -> bool {
         static ON: OnceLock<bool> = OnceLock::new();

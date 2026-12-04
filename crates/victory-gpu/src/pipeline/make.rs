@@ -1083,6 +1083,13 @@ fn early_start(p: &Arc<Pending>) {
     if p.left_out.is_some() {
         return;
     }
+    // With zero-group culling active (`VICTORY_RT_RESOLVE_CULL=1`), most of the
+    // ~220–1,000 `CS_RaytracingResolve` permutations have zero ray hits in any
+    // given scene. Avoid pre-loading all of them at boot; active ones load from
+    // the mapped `ID3D12PipelineLibrary` (~4–5 ms) on first hit.
+    if crate::draw::rt_resolve_cull_on() && named(&p.shaders, b"CS_RaytracingResolve") {
+        return;
+    }
     let screen = p.screen && screens_first() && screen_early();
     if !p.shaders.is_empty() && (p.scene_input || screen || super::library::wanted_early(&p.key)) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
