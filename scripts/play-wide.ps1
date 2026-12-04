@@ -96,10 +96,18 @@ try {
     # the preludes recorded by the sending thread.
     $sets += ",VICTORY_ARENA_MIRROR=1,VICTORY_ARENA_MIRROR_MAX_MB=64,VICTORY_ARENA_MIRROR_MB=3584,VICTORY_ARENA_DUE_DIFF=1,VICTORY_ARENA_HOT=1,VICTORY_PRELUDES_SENT=1"
     $exe = "$g\victory.exe"
-    if ($Safe) { $exe = "$g\safe\victory.exe" } else {
+    # The safe build does not know VICTORY_CLAMP_WAITS_NARROW, so it gets no quiet waits at all: with them the wait before an
+    # argument check let the title's next full wait be left out (the strongest suspect for the 0x887A0006 hang).
+    if ($Safe) { $exe = "$g\safe\victory.exe"; $sets += ",VICTORY_QUIET_WAITS=0" } else {
         # Newest, not driven yet: the next group looked at beside the current one, the mirror's sweep and the present's copy
         # off the submitting thread.
         $sets += ",VICTORY_ASK_NEXT=1,VICTORY_SWEEP_BESIDE=1,VICTORY_PRESENT_COPY_SENT=1,VICTORY_ARENA_MIRROR_MB=2560,VICTORY_CARD_WINDOWS_MB=4096"
+        # Fewer argument checks: mode 4 (which counts the waits before them narrow), 16 sources and up to 4,096 records a pass,
+        # the checks recorded at the front of their list, calls whose count is known left out. q22: 27.3 and 27.1 fps against
+        # 26.5 and 26.4 with mode 2, 1.5 ms less card time, no hang, no record ran empty.
+        $sets += ",VICTORY_INDIRECT_BATCH=4,VICTORY_INDIRECT_BATCH_WIDE=2,VICTORY_INDIRECT_BATCH_FRONT=1,VICTORY_BATCH_CALLS_KNOWN=1"
+        # Texture blocks of 32 MB with tighter spares: less free room held in half-used blocks when the card is full.
+        $sets += ",VICTORY_TEXTURE_BLOCK_MB=32,VICTORY_SPARE_TIGHT=1"
     }
     [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory $exe -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
