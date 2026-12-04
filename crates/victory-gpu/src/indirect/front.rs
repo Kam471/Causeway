@@ -47,9 +47,43 @@
 //! with its list's own table, scratch buffer and budget. Not in a submission
 //! that names a list twice.
 //!
-//! Not with `VICTORY_HW_RT=1` (its passes count on buffers being in the common
-//! state when a list begins) nor with two queues (`VICTORY_ASYNC_QUEUE`: the
-//! parts of a submission are cut up in other places).
+//! Not with two queues (`VICTORY_ASYNC_QUEUE`: the parts of a submission are
+//! cut up in other places), and with `VICTORY_HW_RT=1` only with
+//! `VICTORY_INDIRECT_BATCH_FRONT_RT=1` (off by default).
+//!
+//! Why hardware RT is in the way: `crate::hwrt` writes the answers of the
+//! title's postbuild-info requests into title memory (`emit_postbuild`, a
+//! `WriteBufferImmediate` or a `CopyBufferRegion` into a host copy). A host
+//! copy none of its passes read earlier in the same recording
+//! (`HostList::was_read_by_us`) is taken to be common: the write promotes it
+//! to `COPY_DEST`, and one barrier after puts it from `COPY_DEST` back to
+//! common. The pass here binds each buffer it reads as a root view, which
+//! promotes the buffer from common to `NON_PIXEL_SHADER_RESOURCE`. The prelude
+//! is in the same `ExecuteCommandLists` call as its list, and buffers go back
+//! to common only at the end of a call, not between its lists. So the list
+//! begins with them in a read state, and a postbuild answer written into one
+//! of them needs a promotion D3D12 does not allow (from a read state only to
+//! other read states), and its barrier after names the wrong state before.
+//! The same holds for every later list of the call. (With title memory in
+//! place one host buffer holds many title buffers, so the records read here
+//! and the answers written there can well share one.) What else of hardware
+//! RT reads title memory only adds read states; its own buffers are never
+//! read here.
+//!
+//! With `VICTORY_INDIRECT_BATCH_FRONT_RT=1` each buffer the passes read is
+//! put back from `NON_PIXEL_SHADER_RESOURCE` to common in the prelude, in the
+//! barriers it ends with anyway ([`record`]): the list then begins with those
+//! buffers as it would without the passes. That is right where the buffer was
+//! common (or `NON_PIXEL_SHADER_RESOURCE`) when the prelude began: always in
+//! the first list of a call (every buffer is common there, as
+//! `crate::host::card_fills` also counts on, and our own lists in front of the
+//! title's leave them so), and in a later list wherever
+//! hardware RT's own rule holds for it. Not proven: a later list of a call
+//! whose earlier list left the buffer in another state (the title's root views
+//! and vertex or index buffers promote host copies too, and nothing tracks
+//! that). There the barrier names the wrong state before, as hardware RT's own
+//! does without these passes when it writes that buffer. Buffers in upload or
+//! readback heaps never change state and are not put back.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -100,10 +134,15 @@ pub(crate) fn tracks() -> bool {
         if !asked {
             return false;
         }
-        let refused = refused_with(crate::draw::batches_can_be_4(), crate::hwrt::requested(), crate::host::two_queues::on());
+        let refused =
+            refused_with(crate::draw::batches_can_be_4(), crate::hwrt::requested(), rt_asked(), crate::host::two_queues::on());
         match refused {
             Some(with) => tracing::warn!(with, "arguments are not checked in front of their lists (VICTORY_INDIRECT_BATCH_FRONT)"),
-            None => tracing::info!(level = level_set(), "arguments nothing in their list wrote are checked in front of it (VICTORY_INDIRECT_BATCH_FRONT)"),
+            None => tracing::info!(
+                level = level_set(),
+                puts_back = puts_back(),
+                "arguments nothing in their list wrote are checked in front of it (VICTORY_INDIRECT_BATCH_FRONT)"
+            ),
         }
         refused.is_none()
     })
@@ -112,17 +151,53 @@ pub(crate) fn tracks() -> bool {
 /// What stands in the way of the switch, if anything: records are only read in
 /// front of their lists with `VICTORY_INDIRECT_BATCH=4`, and a run that kept
 /// the notes and zeroed the budgets there without it would look like one that
-/// measured it.
-fn refused_with(mode_4: bool, hardware_rt: bool, two_queues: bool) -> Option<&'static str> {
+/// measured it. Hardware RT only with the buffers put back (`rt_kept`, the
+/// module's notes).
+fn refused_with(mode_4: bool, hardware_rt: bool, rt_kept: bool, two_queues: bool) -> Option<&'static str> {
     if !mode_4 {
         Some("VICTORY_INDIRECT_BATCH other than 4")
-    } else if hardware_rt {
-        Some("VICTORY_HW_RT=1")
+    } else if hardware_rt && !rt_kept {
+        Some("VICTORY_HW_RT=1 without VICTORY_INDIRECT_BATCH_FRONT_RT=1")
     } else if two_queues {
         Some("two queues")
     } else {
         None
     }
+}
+
+/// `VICTORY_INDIRECT_BATCH_FRONT_RT=1` (off by default). Read once, and not
+/// by `VICTORY_AB`: the switch is let on or not once, at its first use.
+fn rt_asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_BATCH_FRONT_RT").is_some_and(|v| v == "1"))
+}
+
+/// Whether the passes put the buffers they read back to common (the module's
+/// notes): with hardware RT and `VICTORY_INDIRECT_BATCH_FRONT_RT=1`. Without
+/// hardware RT nothing changes, the switch or not.
+pub(crate) fn puts_back() -> bool {
+    rt_asked() && crate::hwrt::requested()
+}
+
+/// Whether a buffer in a heap of `kind` (`None`: D3D12 does not say, as for
+/// reserved buffers) is put back to common after a pass read it. Upload
+/// and readback heaps keep one state for good (`GENERIC_READ`, `COPY_DEST`):
+/// reading does not change it, and a barrier on them is not allowed.
+fn returns_to_common(kind: Option<D3D12_HEAP_TYPE>) -> bool {
+    !matches!(kind, Some(D3D12_HEAP_TYPE_UPLOAD | D3D12_HEAP_TYPE_READBACK))
+}
+
+/// The kind of heap `buffer` is in, where D3D12 says it.
+fn heap_kind(buffer: &ID3D12Resource) -> Option<D3D12_HEAP_TYPE> {
+    let mut heap = D3D12_HEAP_PROPERTIES::default();
+    // SAFETY: a live resource. (It fails where D3D12 does not say, as for
+    // reserved buffers.)
+    unsafe { buffer.GetHeapProperties(Some(&mut heap), None) }.ok().map(|()| heap.Type)
+}
+
+/// Of `keys`, in order, the places of the first of each.
+fn first_of_each(keys: &[usize]) -> Vec<usize> {
+    (0..keys.len()).filter(|&i| !keys[..i].contains(&keys[i])).collect()
 }
 
 /// Title ranges, joined where they meet.
@@ -310,6 +385,11 @@ pub(crate) struct Open {
     sources: Vec<u64>,
     pub(crate) scratch: ID3D12Resource,
     budget: u64,
+    /// The buffers read are put back to common ([`puts_back`]).
+    put_back: bool,
+    /// The buffers it reads, each once, except those in upload or readback
+    /// heaps (with `put_back` only).
+    back: Vec<ID3D12Resource>,
 }
 
 impl Open {
@@ -329,6 +409,10 @@ impl Open {
         // caller keeps the buffer alive for those.)
         self.table.add_source(id, offset, kind)?;
         self.sources.push(at);
+        // (Every buffer the pass binds is one of `sources`.)
+        if self.put_back && returns_to_common(heap_kind(source)) {
+            self.back.push(source.clone());
+        }
         self.table.try_place(id, offset, kind).map(|at| (at, true))
     }
 
@@ -341,6 +425,7 @@ impl Open {
             sources: self.sources.clone(),
             scratch: self.scratch.clone(),
             budget: self.budget,
+            back: self.back.clone(),
         }
     }
 }
@@ -352,7 +437,8 @@ pub(crate) fn pass() -> Option<(&'static Clamp, usize)> {
 }
 
 /// A table of up to `jobs` jobs at `table` (its address for the card, mapped)
-/// that puts its records into `scratch`.
+/// that puts its records into `scratch`. `put_back`: its pass puts the
+/// buffers it reads back to common ([`puts_back`]).
 ///
 /// # Safety
 /// As [`Table::with_shape`]'s: [`batch::table_bytes`] of `jobs`.
@@ -360,13 +446,13 @@ pub(crate) unsafe fn open(
     (clamp, srvs): (&'static Clamp, usize),
     (table, at): (u64, *mut u8),
     jobs: u32,
-    scratch: ID3D12Resource,
-    budget: u64,
+    (scratch, budget): (ID3D12Resource, u64),
+    put_back: bool,
 ) -> Open {
     let shape = batch::Shape { jobs, sources: srvs, most: jobs, ..batch::Shape::current() };
     // SAFETY: the caller's.
     let table_of = unsafe { Table::with_shape(at, 0, &[], shape) };
-    Open { table: table_of, clamp, srvs, jobs: table, sources: Vec::new(), scratch, budget }
+    Open { table: table_of, clamp, srvs, jobs: table, sources: Vec::new(), scratch, budget, put_back, back: Vec::new() }
 }
 
 /// What is recorded in front of a list for it.
@@ -388,6 +474,8 @@ struct Run {
     sources: Vec<u64>,
     scratch: ID3D12Resource,
     budget: u64,
+    /// The buffers it reads that go back to common behind it.
+    back: Vec<ID3D12Resource>,
 }
 
 impl Front {
@@ -457,7 +545,8 @@ pub(crate) fn carriers(lists: &[Told], together: bool) -> Vec<Option<usize>> {
 /// Records `passes` into the prelude `l`, behind a wait for all shader writes:
 /// the budgets zeroed, then each table's pass. What comes back is the barriers
 /// that make the records readable as arguments, for the caller to record
-/// before the lists begin.
+/// before the lists begin, and, where a table was told to ([`open`]), those
+/// that put the buffers the passes read back to common (each once).
 pub(crate) fn record(l: &ID3D12GraphicsCommandList, passes: &[Pass]) -> Vec<D3D12_RESOURCE_BARRIER> {
     let (mut before, mut after) = (Vec::with_capacity(2 * passes.len() + 1), Vec::with_capacity(passes.len()));
     for card in passes.iter().filter_map(|p| p.zero.as_ref()) {
@@ -511,13 +600,26 @@ pub(crate) fn record(l: &ID3D12GraphicsCommandList, passes: &[Pass]) -> Vec<D3D1
             l.Dispatch(run.count.div_ceil(64), 1, 1);
         }
     }
+    // The buffers the dispatches read (promoted from common to
+    // `NON_PIXEL_SHADER_RESOURCE` by their root views) back to common, as the
+    // list would find them without the passes (the module's notes).
+    let back: Vec<&ID3D12Resource> = runs().filter(|run| run.count > 0).flat_map(|run| &run.back).collect();
+    if !back.is_empty() {
+        let raw: Vec<usize> = back.iter().map(|b| b.as_raw() as usize).collect();
+        let once = first_of_each(&raw);
+        COUNTS[9].fetch_add(once.len() as u64, Ordering::Relaxed);
+        after.extend(once.into_iter().map(|i| {
+            transition(back[i], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON)
+        }));
+    }
     after
 }
 
 /// Since the last line: executions that read from a table in front of their
 /// list; what preludes hold ([`Held`]); preludes that would not be there
-/// without any of that; and the executions refused, by [`No`].
-static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+/// without any of that; the executions refused, by [`No`]; and the buffers
+/// put back to common ([`puts_back`]).
+static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
 pub(crate) fn read_from_one() {
     COUNTS[0].fetch_add(1, Ordering::Relaxed);
@@ -565,14 +667,19 @@ pub(super) fn line(frames: f64) {
     if !tracks() {
         return;
     }
-    let [read, lists, zeroed, preludes, for_this, written, unknown, full, unmade] =
+    let [read, lists, zeroed, preludes, for_this, written, unknown, full, unmade, back] =
         COUNTS.each_ref().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
+    let back = if puts_back() {
+        format!("; {back:.1} buffers the passes read put back to common (VICTORY_INDIRECT_BATCH_FRONT_RT)")
+    } else {
+        String::new()
+    };
     tracing::info!(
         "indirect argument checks in front of lists per frame (VICTORY_INDIRECT_BATCH_FRONT={}): {lists:.1} passes, one \
          a list, in {preludes:.1} preludes; {zeroed:.1} more lists only had their budget zeroed there; {for_this:.1} \
          preludes are there for nothing else; {read:.0} executions read from the passes; not read there: {written:.0} \
          written earlier in their list, {unknown:.0} behind a shader whose stores are not all known or a copy, \
-         {full:.0} for a full table, {unmade:.0} without a table",
+         {full:.0} for a full table, {unmade:.0} without a table{back}",
         level()
     );
 }
@@ -694,10 +801,147 @@ mod tests {
     /// list.
     #[test]
     fn it_takes_mode_4() {
-        assert_eq!(refused_with(true, false, false), None);
-        assert!(refused_with(false, false, false).is_some());
-        assert!(refused_with(true, true, false).is_some());
-        assert!(refused_with(true, false, true).is_some());
+        assert_eq!(refused_with(true, false, false, false), None);
+        assert!(refused_with(false, false, false, false).is_some());
+        assert!(refused_with(true, true, false, false).is_some());
+        assert!(refused_with(true, false, false, true).is_some());
+    }
+
+    /// With hardware RT only when the buffers are put back
+    /// (`VICTORY_INDIRECT_BATCH_FRONT_RT=1`); that switch changes nothing
+    /// else that is refused.
+    #[test]
+    fn hardware_rt_takes_the_buffers_put_back() {
+        assert!(refused_with(true, true, false, false).is_some_and(|w| w.contains("VICTORY_INDIRECT_BATCH_FRONT_RT")));
+        assert_eq!(refused_with(true, true, true, false), None);
+        assert_eq!(refused_with(true, false, true, false), None);
+        assert!(refused_with(false, true, true, false).is_some(), "still only mode 4");
+        assert!(refused_with(true, true, true, true).is_some(), "still not with two queues");
+    }
+
+    /// Upload and readback heaps keep their one state; every other buffer,
+    /// and one whose heap D3D12 does not say, is put back.
+    #[test]
+    fn buffers_of_upload_and_readback_heaps_are_not_put_back() {
+        assert!(!returns_to_common(Some(D3D12_HEAP_TYPE_UPLOAD)));
+        assert!(!returns_to_common(Some(D3D12_HEAP_TYPE_READBACK)));
+        for kind in [D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_CUSTOM, D3D12_HEAP_TYPE_GPU_UPLOAD] {
+            assert!(returns_to_common(Some(kind)), "{kind:?}");
+        }
+        assert!(returns_to_common(None));
+    }
+
+    #[test]
+    fn each_buffer_is_put_back_once() {
+        assert_eq!(first_of_each(&[7, 3, 7, 9, 3, 7]), [0, 1, 3]);
+        assert_eq!(first_of_each(&[]), [] as [usize; 0]);
+        assert_eq!(first_of_each(&[5]), [0]);
+    }
+
+    /// What a pass in front of two lists leaves behind with the buffers put
+    /// back: the scratch buffers readable as arguments, and each buffer the
+    /// passes read (one twice) back to common, the upload buffer not. From
+    /// there a copy into a buffer read (hardware RT's postbuild answer: a
+    /// `WriteBufferImmediate` promoted from common, then back to common) lands,
+    /// and the records are bounded as without it. WARP has no debug layer
+    /// here: this checks the barriers given and what the card computes, not
+    /// D3D12's view of the states.
+    #[test]
+    fn warp_the_buffers_read_go_back_to_common() {
+        use super::super::tests::WarpHarness;
+        let Some(mut warp) = WarpHarness::new() else {
+            return;
+        };
+        const SLOT: u64 = batch::SLOT as u64;
+        let shape = batch::Shape::NARROW;
+        let clamp: &'static Clamp = Box::leak(Box::new(
+            super::super::make_from(&warp.device, &shape.source()).expect("the batched clamp must compile on WARP"),
+        ));
+        // Dispatch records (groups 2 + i, 1, 1) in a buffer like a host copy
+        // of title memory, and one of (3, 1, 1) in upload memory.
+        let shared = warp.shared_buffer(2048);
+        for i in 0..64u32 {
+            for (w, word) in [2 + i, 1, 1, 0].into_iter().enumerate() {
+                // SAFETY: inside the mapping.
+                unsafe { shared.1.cast::<u32>().add((i * 4) as usize + w).write_volatile(word) };
+            }
+        }
+        let upload = warp.upload_buffer(256);
+        for (w, word) in [3u32, 1, 1, 0].into_iter().enumerate() {
+            // SAFETY: inside the mapping.
+            unsafe { upload.1.cast::<u32>().add(w).write_volatile(word) };
+        }
+        let budgets = [warp.default_uav(256), warp.default_uav(256)];
+        let scratches = [warp.default_uav(128 * SLOT), warp.default_uav(128 * SLOT)];
+        let tables = [0, 1].map(|_| warp.shared_buffer(batch::table_bytes(128)));
+        let (back, back_ptr, _) = warp.shared_buffer(8192);
+        let passes = |put_back: bool| -> Vec<Pass> {
+            (0..2)
+                .map(|k| {
+                    // SAFETY: live buffers; the mapped table of that many bytes.
+                    let mut open = unsafe {
+                        let budget = budgets[k].GetGPUVirtualAddress();
+                        open((clamp, shape.sources), (tables[k].2, tables[k].1), 128, (scratches[k].clone(), budget), put_back)
+                    };
+                    // List 0: records 0 and 5 of the shared buffer, then the
+                    // upload one; list 1: record 9 of the shared buffer.
+                    if k == 0 {
+                        assert_eq!(open.place((1, &shared.0), 0, 2), Ok((0, true)));
+                        assert_eq!(open.place((1, &shared.0), 5 * 16, 2), Ok((SLOT, false)));
+                        assert_eq!(open.place((2, &upload.0), 0, 2), Ok((2 * SLOT, true)));
+                    } else {
+                        assert_eq!(open.place((1, &shared.0), 9 * 16, 2), Ok((0, true)));
+                    }
+                    Front { open: Some(open), zero: Some(budgets[k].clone()), ..Front::default() }.pass(Some(k as u32)).unwrap()
+                })
+                .collect()
+        };
+        // Switched off: as before, the two scratch buffers alone.
+        let after = record(&warp.list, &passes(false));
+        assert_eq!(after.len(), 2);
+        // SAFETY: an open list; the scratch buffers in unordered access.
+        unsafe { warp.list.ResourceBarrier(&after) };
+        warp.submit_and_wait();
+        // Switched on: and the shared buffer once, read in both passes.
+        let after = record(&warp.list, &passes(true));
+        assert_eq!(after.len(), 3);
+        let moved = |b: &D3D12_RESOURCE_BARRIER| {
+            // SAFETY: transitions, as `record` makes them.
+            let t = unsafe { &b.Anonymous.Transition };
+            (t.pResource.as_ref().map(Interface::as_raw), t.StateBefore, t.StateAfter)
+        };
+        for (k, b) in after[..2].iter().enumerate() {
+            let scratch = Some(scratches[k].as_raw());
+            assert_eq!(moved(b), (scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT));
+        }
+        assert_eq!(
+            moved(&after[2]),
+            (Some(shared.0.as_raw()), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON)
+        );
+        let list2: ID3D12GraphicsCommandList2 = warp.list.cast().expect("WriteBufferImmediate on WARP");
+        // SAFETY: an open list; live buffers in the states `record` says, the
+        // shared one common again.
+        unsafe {
+            warp.list.ResourceBarrier(&after);
+            let answer = [D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: shared.2 + 1536, Value: 0xfeed }];
+            list2.WriteBufferImmediate(1, answer.as_ptr(), None);
+            use crate::barstat::rb;
+            rb(&warp.list, &[transition(&shared.0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
+            for k in 0..2 {
+                let s = &scratches[k];
+                rb(&warp.list, &[transition(s, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                warp.list.CopyBufferRegion(&back, k as u64 * 4096, s, 0, 3 * SLOT);
+                rb(&warp.list, &[transition(s, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+            }
+        }
+        warp.submit_and_wait();
+        // SAFETY: the list has run; inside the mappings.
+        let word = |at: usize| unsafe { back_ptr.byte_add(at).cast::<u32>().read_volatile() };
+        let groups = |k: usize, n: usize| [0, 4, 8].map(|w| word(k * 4096 + n * SLOT as usize + w));
+        assert_eq!([groups(0, 0), groups(0, 1), groups(0, 2)], [[2, 1, 1], [7, 1, 1], [3, 1, 1]]);
+        assert_eq!(groups(1, 0), [11, 1, 1]);
+        // SAFETY: as above.
+        assert_eq!(unsafe { shared.1.byte_add(1536).cast::<u32>().read_volatile() }, 0xfeed, "the answer landed");
     }
 
     /// What is recorded in front of two lists: each list's budget zeroed (it
@@ -743,7 +987,7 @@ mod tests {
                         let budget = budgets[k].GetGPUVirtualAddress();
                         let table = (tables[k].2, tables[k].1);
                         Front {
-                            open: Some(open((clamp, shape.sources), table, 128, scratches[k].clone(), budget)),
+                            open: Some(open((clamp, shape.sources), table, 128, (scratches[k].clone(), budget), false)),
                             zero: Some(budgets[k].clone()),
                             ..Front::default()
                         }
@@ -802,7 +1046,7 @@ mod tests {
         // passes.
         let bounding = || {
             // SAFETY: as above; nothing is recorded with it.
-            let mut open = unsafe { open((clamp, shape.sources), (tables[0].2, tables[0].1), 128, scratches[0].clone(), 0) };
+            let mut open = unsafe { open((clamp, shape.sources), (tables[0].2, tables[0].1), 128, (scratches[0].clone(), 0), false) };
             open.place((1, &sources[0].0), 0, 2).unwrap();
             Front { open: Some(open), ..Front::default() }.pass(None).unwrap()
         };
@@ -825,7 +1069,7 @@ mod tests {
         let buffers: Vec<_> = (0..6).map(|_| warp.shared_buffer(256).0).collect();
         let table = warp.shared_buffer(batch::table_bytes(5));
         // SAFETY: the mapped table of that many bytes.
-        let mut open = unsafe { open((clamp, 4), (table.2, table.1), 5, buffers[5].clone(), 0) };
+        let mut open = unsafe { open((clamp, 4), (table.2, table.1), 5, (buffers[5].clone(), 0), false) };
         for id in 1..=4u64 {
             assert_eq!(open.place((id, &buffers[id as usize - 1]), 0, 2), Ok(((id - 1) * u64::from(batch::SLOT), true)));
         }
@@ -852,7 +1096,7 @@ mod tests {
         let buffers: Vec<_> = (0..4).map(|_| warp.shared_buffer(256).0).collect();
         let table = warp.shared_buffer(batch::table_bytes(2));
         // SAFETY: the mapped table of that many bytes.
-        let mut open = unsafe { open((clamp, 4), (table.2, table.1), 2, buffers[3].clone(), 0) };
+        let mut open = unsafe { open((clamp, 4), (table.2, table.1), 2, (buffers[3].clone(), 0), false) };
         // No record of a buffer (its place, its kind).
         assert_eq!(open.place((1, &buffers[0]), 2, 2), Err(Refused::Record));
         assert_eq!(open.place((1, &buffers[0]), 0, 3), Err(Refused::Record));
