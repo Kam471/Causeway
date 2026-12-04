@@ -485,11 +485,21 @@ impl Job {
 /// The jobs' copies have run.
 fn finish(jobs: Vec<Arc<Job>>) {
     for job in &jobs {
-        job.staging.uploaded.store(true, Relaxed);
-        job.staging.dirty.store(false, Relaxed);
-        job.staging.note_held();
+        let staging = &job.staging;
+        {
+            let last = staging.last.lock().unwrap_or_else(|e| e.into_inner());
+            // A list that waited too long for this upload takes the staging buffer over (`once` off,
+            // under this lock) and may have read newer bytes into it since: only the job's own
+            // upload is marked clean. Ported from Darner cc3a00d (tyr0nsur, GPL-3.0); before, the
+            // newer bytes were lost and the texture kept the old ones.
+            if staging.once.load(Relaxed) {
+                staging.uploaded.store(true, Relaxed);
+                staging.dirty.store(false, Relaxed);
+                *staging.holds.lock().unwrap_or_else(|e| e.into_inner()) = last.hash.map(|hash| (staging.first, hash));
+            }
+        }
         job.copy.ahead.store(DONE, Relaxed);
-        BYTES.fetch_sub(job.staging.read as u64, Relaxed);
+        BYTES.fetch_sub(staging.read as u64, Relaxed);
     }
     for job in &jobs {
         let us = job.asked.elapsed().as_micros() as u64;

@@ -950,18 +950,19 @@ static TITLE_MASKS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new(
 /// [`decide`]'s answer now.
 static DECIDED: std::sync::Mutex<Option<Placement>> = std::sync::Mutex::new(None);
 
-/// Whether our threads are placed by [`decide`]: always, but where the whole
-/// process is on one half of a V-Cache processor ([`place_process`], which
-/// places them itself). In a diagnostics build `VICTORY_AB` can name
-/// `VICTORY_PLACE_OURS` to turn it off and on while the title runs; there is
-/// no other switch.
+/// Whether our threads are placed by [`decide`] (`VICTORY_PLACE_OURS=1`; off:
+/// as before. That fork places always): not where the whole process is on one
+/// half of a V-Cache processor ([`place_process`], which places them itself).
+/// In a diagnostics build `VICTORY_AB` can name `VICTORY_PLACE_OURS` to turn
+/// it off and on while the title runs.
 fn placing() -> bool {
     let placed = PLACED.load(std::sync::atomic::Ordering::Acquire);
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("VICTORY_PLACE_OURS") {
         return on && !placed;
     }
-    !placed
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !placed && *ASKED.get_or_init(|| std::env::var_os("VICTORY_PLACE_OURS").is_some_and(|v| v == "1"))
 }
 
 /// A thread of the title's was given the logical processors `mask` of group
@@ -1007,11 +1008,12 @@ fn target(role: Role, decided: &Placement) -> Option<Vec<u32>> {
     let bits = match role {
         // A submitting thread with a core of its own stays there.
         Role::Submit if SUBMIT_SET.load(std::sync::atomic::Ordering::Acquire) != 0 => return None,
+        // (`VICTORY_FAST_CORES` below its stage: as it is.)
+        Role::Submit if stage() < 1 => return None,
         Role::Submit => decided.submit,
         Role::List => decided.lists,
-        Role::Helper(1) => decided.helpers,
-        // (`VICTORY_FAST_CORES` below its stage: as it is.)
         Role::Helper(from) if stage() < from => return None,
+        Role::Helper(1) => decided.helpers,
         Role::Helper(_) => decided.lists,
     };
     (bits != 0).then(|| Machine::here().ids(bits))
@@ -1064,14 +1066,16 @@ fn remember(role: Role, what: &str) {
 /// one line says the machine, what the title pins and where ours went.
 fn place() {
     let m = Machine::here();
-    let masks = TITLE_MASKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let kept = match SUBMIT_SET.load(std::sync::atomic::Ordering::Acquire) {
         0 => None,
         id => m.lps.iter().find(|l| l.id == id).map(|l| l.core),
     };
     let on = placing();
-    let decided = if on { decide(m, &masks, kept) } else { None };
+    // (Under the lock from before the masks are read: of two title threads
+    // here at once, the later decision is the one that stands.)
     let ours = OURS.lock().unwrap_or_else(|e| e.into_inner());
+    let masks = TITLE_MASKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let decided = if on { decide(m, &masks, kept) } else { None };
     let mut was = DECIDED.lock().unwrap_or_else(|e| e.into_inner());
     if *was == decided {
         return;
@@ -1101,7 +1105,7 @@ fn place() {
             lists = %format_args!("{} ({})", at(p.lists), count(|r| *r == Role::List)),
             helpers = %format_args!("{} ({})", at(p.helpers), count(|r| matches!(r, Role::Helper(_)))),
             failed,
-            "our threads placed beside the title's (threads so far in brackets; a diagnostics run can turn it off with VICTORY_AB naming VICTORY_PLACE_OURS)"
+            "our threads placed beside the title's (threads so far in brackets; VICTORY_PLACE_OURS)"
         ),
         None => tracing::info!(
             machine = %m.describe(),

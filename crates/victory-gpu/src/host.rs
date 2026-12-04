@@ -116,7 +116,7 @@ impl<T> RetirementQueue<T> {
     /// Move eligible entries to `done` without dropping their objects here.
     /// Keep arrival order in both groups. Once the remaining queue is ordered
     /// again, the next drain can use the prefix fast path. With `scan` off
-    /// (`VICTORY_RETIRE_SCAN=0`): the prefix rule only, as before.
+    /// (the default): the prefix rule only, as before.
     fn select_ready(&mut self, finished: u64, scan: bool, done: &mut Vec<(u64, T)>) {
         if self.ordered || !scan {
             let n = self.entries.iter().take_while(|(at, _)| *at <= finished).count();
@@ -144,10 +144,12 @@ impl<T> RetirementQueue<T> {
 }
 
 /// Whether [`RetirementQueue::select_ready`] scans past an out-of-order head
-/// (`VICTORY_RETIRE_SCAN=0`: the prefix rule only).
+/// (`VICTORY_RETIRE_SCAN=1`; off: the prefix rule only. Out-of-order numbers are the rule here, not
+/// the exception, with hundreds of thousands of entries waiting: the scan would walk them all at
+/// every burial).
 fn retire_scan() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RETIRE_SCAN").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RETIRE_SCAN").is_some_and(|v| v == "1"))
 }
 
 static RETIRED: [Mutex<RetirementQueue<Retired>>; RETIRED_SHARDS] =
@@ -1356,7 +1358,7 @@ fn bury_shards(shards: &[Mutex<RetirementQueue<Retired>>], finished: u64) {
 
 #[cfg(test)]
 mod bury_tests {
-    use super::{RETIRED, Retired, RetirementQueue, bury, bury_lag, bury_shards};
+    use super::{RETIRED, Retired, RetirementQueue, bury, bury_lag};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1397,7 +1399,12 @@ mod bury_tests {
             retired.push_back((at, Retired::Any(Box::new(()))));
         }
         let shards = [Mutex::new(retired)];
-        bury_shards(&shards, first);
+        // (The scan is off by default, `VICTORY_RETIRE_SCAN=1`: asked for here.)
+        let scan = |finished: u64| {
+            let mut done = Vec::new();
+            shards[0].lock().unwrap_or_else(|e| e.into_inner()).select_ready(finished - lag, true, &mut done);
+        };
+        scan(first);
         let remaining: Vec<u64> = shards[0]
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1405,7 +1412,7 @@ mod bury_tests {
             .iter()
             .map(|(at, _)| *at)
             .collect();
-        bury_shards(&shards, last);
+        scan(last);
         assert_eq!(remaining, vec![120], "only the future entry should remain queued");
         assert_eq!(shards[0].lock().unwrap_or_else(|e| e.into_inner()).len(), 0);
     }
@@ -1915,10 +1922,10 @@ const DLSS_SHED_STEP: u64 = 512 << 20;
 const DLSS_SHED_MOST: u64 = 2048 << 20;
 
 /// Whether DLSS's "out of VRAM" answers lower the budget
-/// (`VICTORY_DLSS_VRAM_STEP=0`: only logged, as before).
+/// (`VICTORY_DLSS_VRAM_STEP=1`; off: only logged, as before).
 fn dlss_vram_step() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_DLSS_VRAM_STEP").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DLSS_VRAM_STEP").is_some_and(|v| v == "1"))
 }
 
 /// DLSS answered "out of VRAM" for a run of upscalings (`crate::streamline`
@@ -1931,10 +1938,18 @@ pub(crate) fn dlss_out_of_memory() {
         return;
     }
     DLSS_FINE.store(0, Ordering::Relaxed);
+    // A step is given time to work (textures leave the card at a few hundred MB a second at most)
+    // before the next.
+    let now = now_ms().max(1);
+    let last = DLSS_STEPPED.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < DLSS_STEP_HOLD_MS {
+        return;
+    }
+    DLSS_STEPPED.store(now, Ordering::Relaxed);
     let stepped = DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, dlss_shed_next);
     match stepped {
         Ok(was) => tracing::warn!(
-            "DLSS is out of the card's memory: the budget is taken {} MB lower from now on (VICTORY_DLSS_VRAM_STEP=0: not)",
+            "DLSS is out of the card's memory: the budget is taken {} MB lower from now on (VICTORY_DLSS_VRAM_STEP)",
             (was + DLSS_SHED_STEP) >> 20
         ),
         Err(_) => {
@@ -1947,6 +1962,16 @@ pub(crate) fn dlss_out_of_memory() {
             }
         }
     }
+}
+
+/// When the last step of [`DLSS_SHED`] was taken ([`now_ms`]; 0: never), and how long it is left
+/// to work before another.
+static DLSS_STEPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const DLSS_STEP_HOLD_MS: u64 = 10_000;
+
+/// DLSS answered "out of VRAM" once: the run of good upscalings ([`DLSS_FINE`]) starts again.
+pub(crate) fn dlss_memory_short() {
+    DLSS_FINE.store(0, Ordering::Relaxed);
 }
 
 /// [`DLSS_SHED`] after one more step, `None` at the most.
@@ -13054,6 +13079,10 @@ impl HostList {
         let found = coming.wait();
         let mut deferred = self.deferred();
         let at = at.min(deferred.copies.len());
+        // The card's fills recorded behind that place move with their steps.
+        for fill in deferred.card_fills.iter_mut().filter(|fill| fill.step >= at) {
+            fill.step += found.len();
+        }
         deferred
             .copies
             .splice(at..at, found.into_iter().map(|(shadow, from, to)| Step::Refresh(shadow, from as usize, (to - from) as usize)));

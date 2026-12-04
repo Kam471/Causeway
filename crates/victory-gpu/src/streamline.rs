@@ -2492,7 +2492,9 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
     // the budget comes down a step (and again after as many more, up to the
     // host's most). A run without them gives a step back.
     note_out_of_vram(over_budget);
-    if !over_budget {
+    if over_budget {
+        crate::host::dlss_memory_short();
+    } else {
         crate::host::dlss_memory_fine();
     }
     if let Some(began) = began {

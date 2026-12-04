@@ -117,7 +117,12 @@ pub(crate) fn take_into(first: &HostList) {
     STATS[2].fetch_add(taken.items.len() as u64, Ordering::Relaxed);
     STATS[3].fetch_add(steps.len() as u64, Ordering::Relaxed);
     STATS[4].fetch_add(bytes, Ordering::Relaxed);
-    first.deferred().copies.splice(0..0, steps);
+    let mut deferred = first.deferred();
+    // The card's fills know their place by its index: it moves with what goes in front.
+    for fill in deferred.card_fills.iter_mut() {
+        fill.step += steps.len();
+    }
+    deferred.copies.splice(0..0, steps);
 }
 
 /// The five-second line (when on).
