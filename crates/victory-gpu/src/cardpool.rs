@@ -1036,6 +1036,26 @@ pub(crate) fn set_priority(device: &ID3D12Device, object: &impl windows::core::I
     }
 }
 
+/// The same for many resources, 64 to a call into the system; whether all took it.
+pub(crate) fn set_priorities(device: &ID3D12Device, resources: &[ID3D12Resource], priority: D3D12_RESIDENCY_PRIORITY) -> bool {
+    use windows::core::Interface;
+    let Ok(device) = device.cast::<ID3D12Device1>() else {
+        return false;
+    };
+    let mut all = true;
+    for part in resources.chunks(64) {
+        let objects: Vec<Option<ID3D12Pageable>> = part.iter().filter_map(|r| r.cast().ok()).map(Some).collect();
+        let priorities = vec![priority; objects.len()];
+        // SAFETY: live resources of the device's and a priority for each.
+        if let Err(e) = unsafe { device.SetResidencyPriority(objects.len() as u32, objects.as_ptr(), priorities.as_ptr()) } {
+            all = false;
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::warn!(%e, priority = priority.0, "residency priorities were refused"));
+        }
+    }
+    all
+}
+
 fn make_heap(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, size: u64) -> windows::core::Result<ID3D12Heap> {
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,

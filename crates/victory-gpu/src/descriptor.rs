@@ -2378,6 +2378,108 @@ pub(crate) fn evictable_dead_rt_slots(
         .collect()
 }
 
+/// A descriptor slot that shows a target (`crate::targetidle`).
+#[cfg(windows)]
+pub(crate) struct TargetSlot {
+    pub(crate) heap: usize,
+    heap_id: u64,
+    pub(crate) index: u32,
+}
+
+/// The slots that show a host texture, and whether a shader read (or wrote) it
+/// through one of them since the cutoff, or that is not known.
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct TargetSlots {
+    pub(crate) slots: Vec<TargetSlot>,
+    pub(crate) read: bool,
+}
+
+/// Whether a slot that shows a target counts as a use of it. Only of a title slot
+/// with a view that shaders read (`read_only`) is it known that it is none: no
+/// draw's table showed it since the cutoff (`lately`) and no shader that picks by
+/// index marked it (`marked`; `None`: no marks, or none of that time). Writes are
+/// not marked, and of a list's own slots nothing is known.
+#[cfg(windows)]
+fn slot_uses(read_only: bool, lately: bool, marked: Option<bool>) -> bool {
+    !read_only || lately || marked.unwrap_or(true)
+}
+
+/// [`slot_uses`] for slot `index` of `heap`, as [`host::HostHeap::slot_showing`]
+/// found it (`title`: not a list's own), showing a host texture of title texture `at`.
+#[cfg(windows)]
+fn target_slot_read(heap: &Heap, index: u32, at: usize, title: bool, lately: bool, cutoff: u64) -> bool {
+    let read_only = title
+        && match heap.handle(index).and_then(view) {
+            Some(View::Shader(resource, _)) => resource == at,
+            Some(View::Placed(unordered, ..)) => !unordered,
+            _ => false,
+        };
+    slot_uses(read_only, lately, crate::sampled::sampled_since(index, cutoff))
+}
+
+/// For `crate::targetidle`: the slots of every heap that show the host textures
+/// `raws` (raw pointer to title texture), by host texture. (A look at every slot:
+/// not on a thread a frame waits for.)
+#[cfg(windows)]
+pub(crate) fn target_slots(
+    raws: &std::collections::HashMap<usize, usize>,
+    frame: u64,
+    cutoff: u64,
+) -> std::collections::HashMap<usize, TargetSlots> {
+    let set: std::collections::HashSet<usize> = raws.keys().copied().collect();
+    let mut found: std::collections::HashMap<usize, TargetSlots> = std::collections::HashMap::new();
+    // (The heaps stay while the lock is held: `mirror`.)
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        let heap = unsafe { &*(at as *const Heap) };
+        let Some(Some(host)) = heap.host.get() else {
+            continue;
+        };
+        for (index, raw, _key, ok, lately, indexed) in host.slots_showing(&set, frame, cutoff) {
+            let of = found.entry(raw).or_default();
+            of.slots.push(TargetSlot { heap: at, heap_id: host.id(), index });
+            of.read |= raws.get(&raw).is_none_or(|&target| target_slot_read(heap, index, target, ok || indexed, lately, cutoff));
+        }
+    }
+    found
+}
+
+/// Whether one of `slots` ([`target_slots`], found a while ago) that still shows
+/// one of the host textures `raws` of title texture `at` counts as a use of it.
+/// `cutoff`: `None` while it is not known (a use then).
+#[cfg(windows)]
+pub(crate) fn target_slots_read(at: usize, raws: &[usize], slots: &[TargetSlot], frame: u64, cutoff: Option<u64>) -> bool {
+    let set: std::collections::HashSet<usize> = raws.iter().copied().collect();
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    slots.iter().any(|slot| {
+        if !heaps.iter().any(|&(_, _, h)| h == slot.heap) {
+            return false;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let heap = unsafe { &*(slot.heap as *const Heap) };
+        let Some(host) = heap.host.get().and_then(|h| h.as_ref()).filter(|host| host.id() == slot.heap_id) else {
+            return false;
+        };
+        let shows = host.slot_showing(slot.index, &set, frame, cutoff.unwrap_or(frame));
+        shows.is_some_and(|(index, _, _, ok, lately, indexed)| {
+            cutoff.is_none_or(|cutoff| target_slot_read(heap, index, at, ok || indexed, lately, cutoff))
+        })
+    })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_slot_is_no_use_of_a_target_only_if_the_marks_say_so() {
+    assert!(!slot_uses(true, false, Some(false)));
+    assert!(slot_uses(true, false, Some(true)));
+    assert!(slot_uses(true, false, None), "not known");
+    assert!(slot_uses(true, true, Some(false)), "a draw's table showed it");
+    // Shaders write through it, or it is a list's own.
+    assert!(slot_uses(false, false, Some(false)));
+}
+
 /// Resets title descriptor slots still pinning a dead render-target host copy
 /// (`expected_raw`) back to null and records them in `WAITING` (so a rare reuse
 /// remakes them via [`texture_made`]), without re-queuing them into the sampled

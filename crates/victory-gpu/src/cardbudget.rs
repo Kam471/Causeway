@@ -43,7 +43,7 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::Graphics::Direct3D12::{ID3D12Object, ID3D12Resource};
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
 /// Whether the guard is asked for (`VICTORY_BUDGET_GUARD=1`).
@@ -229,14 +229,21 @@ pub(crate) fn alive(resource: &ID3D12Resource, bytes: u64) {
         return;
     }
     const KEY: GUID = GUID::from_u128(0x2b1c8d52_74a0_4c8e_9f0d_6a31c95e07d4);
-    let bytes = bytes.next_multiple_of(64 << 10);
-    let counted = Box::into_raw(Box::new(Counted { methods: &COUNTED.0, references: AtomicU32::new(1), bytes }));
-    BUFFERS.fetch_add(bytes, Relaxed);
+    if let Ok(object) = resource.cast::<ID3D12Object>() {
+        watch(&object, &KEY, bytes.next_multiple_of(64 << 10), &BUFFERS);
+    }
+}
+
+/// `bytes` are counted in `to` until the last reference to `object` goes (its
+/// private data `key` is an object of ours).
+pub(crate) fn watch(object: &ID3D12Object, key: &GUID, bytes: u64, to: &'static AtomicU64) {
+    let counted = Box::into_raw(Box::new(Counted { methods: &COUNTED.0, references: AtomicU32::new(1), bytes, to }));
+    to.fetch_add(bytes, Relaxed);
     // SAFETY: a COM object of ours with one reference, which this takes and
-    // drops at the end (the count falls then if the buffer did not take its own).
+    // drops at the end (the count falls then if `object` did not take its own).
     unsafe {
-        let object = IUnknown::from_raw(counted.cast());
-        let _ = resource.SetPrivateDataInterface(&KEY, &object);
+        let ours = IUnknown::from_raw(counted.cast());
+        let _ = object.SetPrivateDataInterface(key, &ours);
     }
 }
 
@@ -245,6 +252,8 @@ struct Counted {
     methods: &'static [*const (); 3],
     references: AtomicU32,
     bytes: u64,
+    /// Where they are counted.
+    to: &'static AtomicU64,
 }
 
 struct Methods([*const (); 3]);
@@ -282,7 +291,7 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
         let left = (*this.cast::<Counted>()).references.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
             let gone = Box::from_raw(this.cast::<Counted>());
-            BUFFERS.fetch_sub(gone.bytes, Relaxed);
+            gone.to.fetch_sub(gone.bytes, Relaxed);
         }
         left
     }
@@ -361,9 +370,12 @@ pub(crate) fn line(memory: Option<[u64; 4]>) {
     let buffers = BUFFERS.load(Relaxed);
     let (scratch, ready) = (crate::host::scratch_spare_bytes(), crate::ahead::card_bytes());
     let other = buffers.saturating_sub(copies + befores + windows + mapped + arenas + scratch + ready);
-    let kinds = [textures, room, targets, arena, pool, buffers];
+    // (The swap chain's by its size: what it takes over that has no name yet.)
+    let [chain_buffers, chain, chain_rose] = crate::host::swap_chain_memory();
+    let kinds = [textures, room, targets, arena, pool, buffers, chain];
     let (not_named, too_many) = unnamed(used, &kinds);
     let mb = |bytes: u64| bytes >> 20;
+    let ages = crate::targetidle::ages();
     let gave: Vec<String> = GAVE_NAMES
         .iter()
         .zip(&GAVE)
@@ -374,9 +386,10 @@ pub(crate) fn line(memory: Option<[u64; 4]>) {
         "card memory by kind: {} MB in use of a budget of {} MB ({} % of it{}); textures the title fills {} MB, free room in their blocks {} MB, \
          render targets, depth and other textures shaders write {} MB, the arena mirror's heaps {} MB ({} MB of them free tiles, {arena_empty} heaps \
          empty, {let_go} given back since the start), the pool mirror's heaps {} MB, buffers {} MB (copies of title buffers {} MB, their hashes {} MB, \
-         card windows {} MB, windows the CPU maps {} MB, by-address arenas {} MB, spare scratch {} MB, ready-made {} MB, others {} MB), no counter \
-         names {} MB{} (the swap chain, DLSS and frame generation, pipelines, descriptor heaps, the driver); given back since the last line: [{}]; \
-         windows the guard kept in the PC's memory since: {} ({} MB)",
+         card windows {} MB, windows the CPU maps {} MB, by-address arenas {} MB, spare scratch {} MB, ready-made {} MB, others {} MB), the swap \
+         chain's {chain_buffers} buffers by their size {} MB (the use rose by {} MB while it was made, frame generation's first part with it), no \
+         counter names {} MB{} (DLSS and frame generation{}, pipelines, descriptor heaps, the driver, overlays; VICTORY_CARD_COUNT=1 says who asked \
+         for it); given back since the last line: [{}]; windows the guard kept in the PC's memory since: {} ({} MB)",
         mb(used),
         mb(budget),
         used * 100 / budget.max(1),
@@ -396,12 +409,42 @@ pub(crate) fn line(memory: Option<[u64; 4]>) {
         mb(scratch),
         mb(ready),
         mb(other),
+        mb(chain),
+        mb(chain_rose),
         mb(not_named),
         if too_many == 0 { String::new() } else { format!(" ({} MB counted more than is in use)", mb(too_many)) },
+        match crate::streamline::framegen_estimate() {
+            0 => String::new(),
+            bytes => format!(" ({} MB as it says itself)", mb(bytes)),
+        },
         gave.join(", "),
         refused[0],
         mb(refused[1]),
     );
+    let largest: Vec<String> = ages.largest.iter().map(|l| l.1.clone()).collect();
+    tracing::info!(
+        "render targets, depth and textures shaders write, by when the layer last asked for them (a shader that picks one by index does not ask, so \
+         one not asked for may be read every frame): in the last 10 s {} ({} MB), 10 to 30 s ago {} ({} MB), 30 s to \
+         2 min ago {} ({} MB), longer ago {} ({} MB); not looked at {} host textures ({} MB: a newer target has their address, a thread or a list \
+         holds them); {} MB of those looked at are the twins of depth textures; the largest of those not asked for in 30 s: \
+         [{}]; {} of them ({} MB) have a low priority (VICTORY_IDLE_TARGETS_LOW); of 4 MB and more made since the last line: [{}]",
+        ages.count[0],
+        mb(ages.bytes[0]),
+        ages.count[1],
+        mb(ages.bytes[1]),
+        ages.count[2],
+        mb(ages.bytes[2]),
+        ages.count[3],
+        mb(ages.bytes[3]),
+        ages.skipped[0],
+        mb(ages.skipped[1]),
+        mb(ages.twins),
+        largest.join("; "),
+        crate::targetidle::low()[0],
+        mb(crate::targetidle::low()[1]),
+        crate::targetidle::new_ones().join("; "),
+    );
+    crate::cardcount::line(used);
 }
 
 #[cfg(test)]
