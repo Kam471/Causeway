@@ -613,6 +613,8 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     for (why, (n, hash)) in failed {
         println!("  {n:>5}  {why}  (e.g. {hash})");
     }
+    // The mesh programs by the size of their declared outputs (a log line).
+    victory_hle::modules::d3d12x::say_mesh_census();
     Ok(())
 }
 

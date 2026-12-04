@@ -161,6 +161,13 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
     }
 }
 
+/// After [`precompile`]: one log line with the mesh programs counted by the
+/// size of their declared outputs (`VICTORY_MESH_DIET`).
+pub fn say_mesh_census() {
+    #[cfg(windows)]
+    victory_gpu::shader_cache::say_mesh_census();
+}
+
 /// The fork's offline warm-up (`victory translate --warm`), by
 /// [`precompile`]: whether it was translated now.
 pub fn warm_shader(container: &[u8]) -> Result<bool, String> {

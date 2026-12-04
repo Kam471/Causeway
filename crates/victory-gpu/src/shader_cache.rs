@@ -225,6 +225,12 @@ fn build() -> [u8; 32] {
                 bytes.extend_from_slice(b"VICTORY_HW_RT_LIFT=0\0");
             }
         }
+        // The mesh output diet (`VICTORY_MESH_DIET=1`): mesh maxima at the
+        // lanes, links from 16 KiB. Only when on, as above: `0`, unset and
+        // any other value translate alike and share their key.
+        if victory_shader::emit::mesh_diet() {
+            bytes.extend_from_slice(b"VICTORY_MESH_DIET=1\0");
+        }
         bytes
     });
     let mut hash = blake3::Hasher::new();
@@ -253,6 +259,13 @@ fn append_setting_value(bytes: &mut Vec<u8>, value: Option<&std::ffi::OsStr>) {
 /// What tells one set of translations from another ([`build`]).
 pub(crate) fn translation() -> [u8; 32] {
     build()
+}
+
+/// The count of the mesh programs handed out so far by the size of their
+/// declared outputs, and of their links, as one log line (`mesh_census`):
+/// for the end of a preload.
+pub fn say_mesh_census() {
+    crate::mesh_census::say(true);
 }
 
 /// Puts the translation of `container` into the cache before any title asks
@@ -443,7 +456,18 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
     let shader = match CACHE.get() {
         Some(cache) => cached(cache, &key, container, translate),
         None => translate(container),
-    }?;
+    };
+    // The count of mesh programs by declared outputs, and of their links.
+    match &link {
+        None if !masked => {
+            if let Ok(shader) = &shader {
+                crate::mesh_census::note_program(container, shader);
+            }
+        }
+        Some(MeshLink::Mesh(_)) => crate::mesh_census::note_link(container, &key, shader.as_ref().ok()),
+        _ => {}
+    }
+    let shader = shader?;
     // Its static samplers into the list every process makes them from.
     #[cfg(windows)]
     crate::pipeline::samplers::know(&shader.static_samplers);
@@ -1227,6 +1251,8 @@ mod tests {
             "VICTORY_HW_RT",
             // Keyed only when 0 and hardware ray tracing is on (no loop lifted).
             "VICTORY_HW_RT_LIFT",
+            // The mesh output diet: keyed only when on (`1`), as VICTORY_HW_RT.
+            "VICTORY_MESH_DIET",
         ];
         // What it says or writes out beside a translation, the host it is told
         // of (`host_settings` holds what it learns of it), where its tools are,
@@ -1334,5 +1360,24 @@ cache-key-of-child={}", blake3::Hash::from_bytes(build()));
         assert_eq!(stage, key("on"), "two names of one setting");
         let unset = key_with(ME, &["VICTORY_LOOP_TOTAL"], &[]);
         assert!([&off, &stage].contains(&&unset), "unset is one of the two");
+    }
+
+    /// A run with the mesh output diet is not served the translations of a
+    /// run without it, nor the other way. `0`, unset and any other value
+    /// translate alike and share one key.
+    #[test]
+    fn the_mesh_diet_changes_the_shader_cache_key() {
+        const ME: &str = "the_mesh_diet_changes_the_shader_cache_key";
+        if std::env::var_os(KEY_CHILD).is_some() {
+            println!("\ncache-key-of-child={}", blake3::Hash::from_bytes(build()));
+            return;
+        }
+        const NAME: &str = "VICTORY_MESH_DIET";
+        let key = |value: &str| key_with(ME, &[], &[(NAME, value)]);
+        let unset = key_with(ME, &[NAME], &[]);
+        let on = key("1");
+        assert_ne!(on, unset, "the diet's translations are keyed apart");
+        assert_eq!(key("0"), unset, "=0 is the old translation and its key");
+        assert_eq!(key("yes"), unset, "only 1 turns it on");
     }
 }

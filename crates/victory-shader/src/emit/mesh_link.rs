@@ -1,9 +1,12 @@
 //! Link oversized mesh output signatures against the paired pixel program.
 //! Do this after translating the original exports. Their half packing and all
 //! root bindings are then identical for every use of the same title shader.
+//! Oversized: past 32 KiB, or past 16 KiB with the mesh output diet
+//! (`VICTORY_MESH_DIET=1`, `mesh_diet`).
 use super::{
     HostShader,
     container::{self, SigElement},
+    mesh_diet::Declared,
     shader::Shader,
 };
 use crate::dxbc::u32_at;
@@ -31,35 +34,12 @@ fn link_enabled(setting: Option<&std::ffi::OsStr>) -> bool {
     setting.is_none_or(|v| v != "0")
 }
 
-/// Whether a translated mesh template needs its pixel signature before PSO creation.
+/// Whether a translated mesh template needs its pixel signature before PSO
+/// creation: its declared outputs pass 32 KiB, or 16 KiB with the mesh
+/// output diet (`VICTORY_MESH_DIET=1`, `mesh_diet`).
 pub fn mesh_requires_link(dxil: &[u8]) -> Result<bool, ShaderError> {
-    let c = Container::parse(dxil)?;
-    let p = c
-        .part(FourCC::PSV0)
-        .ok_or(ShaderError::Malformed("missing mesh PSV"))?
-        .data;
-    let limits = u32_at(p, 16)?;
-    let bytes = |tag, limit: u32| -> Result<u64, ShaderError> {
-        let Some(part) = c.part(tag) else {
-            return Ok(0);
-        };
-        let data = part.data;
-        let count = u32_at(data, 0)? as usize;
-        let start = u32_at(data, 4)? as usize;
-        let rows = data
-            .get(start..)
-            .and_then(|s| s.get(..count.checked_mul(32)?))
-            .ok_or(ShaderError::Malformed("truncated mesh signature"))?;
-        let scalars: u64 = rows
-            .chunks_exact(32)
-            .map(|r| u64::from(r[24].count_ones()))
-            .sum();
-        Ok(4 * scalars * u64::from(limit).next_multiple_of(32))
-    };
-    Ok(
-        bytes(FourCC::OSG1, limits & 0xffff)? + bytes(FourCC::PSG1, limits >> 16)?
-            > container::MESH_OUTPUT_LIMIT,
-    )
+    let floor = super::mesh_diet::link_floor(super::mesh_diet::mesh_diet());
+    Ok(Declared::of(dxil)?.bytes() > floor)
 }
 
 /// Materialize the mesh variant for a specific translated pixel shader, or a depth-only draw.
@@ -76,7 +56,9 @@ pub fn link_mesh(source: &[u8], pixel: Option<&[u8]>) -> Result<HostShader, Shad
         }
     }
     let linked = scoped_translate(source, inputs)?;
-    if mesh_requires_link(&linked.dxil)? {
+    // D3D12's limit, also with the diet: a link that leaves more than 16 KiB
+    // still fits and declares no more than the template.
+    if Declared::of(&linked.dxil)?.bytes() > container::MESH_OUTPUT_LIMIT {
         return Err(ShaderError::Unsupported {
             offset: 0,
             what: "live mesh outputs exceed the 32 KiB limit",

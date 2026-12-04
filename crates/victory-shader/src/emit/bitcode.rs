@@ -804,6 +804,50 @@ impl Module {
             .collect()
     }
 
+    /// A mesh program's output writes (`storeVertexOutput`,
+    /// `storePrimitiveOutput`, `emitIndices`) by the vertex or triangle they
+    /// write (tests): [the lane's own (`flattenedThreadIdInGroup`), a culled
+    /// triangle past the lanes (the lane's plus a constant, all three indices
+    /// 0), any other].
+    #[cfg(test)]
+    pub(crate) fn mesh_rows(&self) -> [usize; 3] {
+        let is_lane = |v: V| {
+            let V::Inst(i) = v else { return false };
+            matches!(&self.insts[i as usize].op, Op::Call(f, _)
+                if self.funcs[*f as usize].name == "dx.op.flattenedThreadIdInGroup.i32")
+        };
+        let mut rows = [0; 3];
+        for inst in &self.insts {
+            let Op::Call(f, args) = &inst.op else { continue };
+            let name = self.funcs[*f as usize].name.as_str();
+            let (row, indices) = if name.starts_with("dx.op.storeVertexOutput.")
+                || name.starts_with("dx.op.storePrimitiveOutput.")
+            {
+                (args[args.len() - 1], &[][..])
+            } else if name == "dx.op.emitIndices" {
+                (args[1], &args[2..])
+            } else {
+                continue;
+            };
+            let culled_past = |row: V| {
+                let V::Inst(i) = row else { return false };
+                matches!(&self.insts[i as usize].op, Op::Bin(Bin::Add, a, b)
+                    if is_lane(*a) && self.int_value(*b).is_some())
+                    && !indices.is_empty()
+                    && indices.iter().all(|&x| self.int_value(x) == Some(0))
+            };
+            let kind = if is_lane(row) {
+                0
+            } else if culled_past(row) {
+                1
+            } else {
+                2
+            };
+            rows[kind] += 1;
+        }
+        rows
+    }
+
     #[cfg(test)]
     pub(crate) fn select_count(&self) -> usize {
         self.insts

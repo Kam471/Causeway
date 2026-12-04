@@ -771,9 +771,10 @@ impl HostPipeline {
             // new name keeps such entries, stored before, from being
             // looked up again.
             let mesh_shader = &stages[0].0;
-            // A mesh program whose outputs pass D3D12's 32 KiB is taken
-            // without those this pipeline's pixel program never reads, and
-            // that one with the inputs to match (`mesh_link`, #4672).
+            // A mesh program whose outputs pass D3D12's 32 KiB (16 KiB with
+            // `VICTORY_MESH_DIET=1`) is taken without those this pipeline's
+            // pixel program never reads, and that one with the inputs to
+            // match (`mesh_link`, #4672).
             // shortcut: a pair that does not link, or passes the limit
             // linked too, is made as translated (what every such pair got
             // before linking): the driver may take it.
