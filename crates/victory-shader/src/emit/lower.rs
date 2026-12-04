@@ -441,6 +441,36 @@ pub(super) fn with_inline_doubles<R>(on: bool, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// `VICTORY_CNDMASK_UNIFORM=1` (off by default): `v_cndmask_b32` also takes
+/// a lane mask that is the same in every lane (one only SCC values decide,
+/// such as `s_cselect_b32 vcc_lo, -1, 0`) and the inline constants 0 and -1.
+/// Off, as before: pixel and vertex programs with such a select are refused
+/// ("a select on an untracked mask") and compute programs read the mask as a
+/// number, a cross-lane read. From jaxe pull request #98 (not merged there).
+pub(crate) fn cndmask_uniform() -> bool {
+    #[cfg(test)]
+    if let Some(on) = CNDMASK_UNIFORM_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CNDMASK_UNIFORM").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: [`cndmask_uniform`] on this thread.
+    static CNDMASK_UNIFORM_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: runs `f` with [`cndmask_uniform`] `on` on this thread.
+#[cfg(test)]
+pub(super) fn with_cndmask_uniform<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = CNDMASK_UNIFORM_TEST.replace(Some(on));
+    let r = f();
+    CNDMASK_UNIFORM_TEST.set(before);
+    r
+}
+
 /// The f16 bits of inline float constant `c` (240..=248: 0.5, -0.5, 1.0,
 /// -1.0, 2.0, -2.0, 4.0, -4.0, 1/(2 pi)).
 pub(super) fn inline_f16(c: u8) -> u32 {
@@ -10615,16 +10645,45 @@ impl<'a> Lower<'a> {
                     _ => None,
                 };
                 const UNTRACKED: Why = "a select on an untracked mask";
-                let cond = match mask.and_then(|v| self.x.st.masks.get(&v).copied().map(|m| (v, m))) {
-                    Some((v, m)) => {
+                let tracked = mask.and_then(|v| self.x.st.masks.get(&v).copied().map(|m| (v, m)));
+                // With `VICTORY_CNDMASK_UNIFORM=1`: a mask that only SCC
+                // values decide (an SCC select such as `s_cselect_b32
+                // vcc_lo, -1, 0`, and scalar operations on such), or the
+                // constant 0 or -1. Each lane takes its bit from its own
+                // SCC, as a uniform branch does, with no lane numbers. An
+                // SCC with no value here (one a scalar operation on a lane
+                // mask set, which the lowering refuses) leaves the mask to
+                // the number path below, as before.
+                let same_everywhere = if tracked.is_none() && cndmask_uniform() {
+                    let st = self.x.st;
+                    let uniform = mask.and_then(|m| st.other.get(&m).copied()).filter(|&m| {
+                        st.bools.support(m).iter().all(|a| matches!(a, Atom::Uniform(_)))
+                    });
+                    match uniform {
+                        Some(m) => self.boolean(m, c).ok(),
+                        // Only 0 and -1: an inline constant sign-extends, so
+                        // in wave64 too they are no lane and every lane.
+                        None => match v.src.get(2) {
+                            Some(&Operand::Const(k)) => crate::resource::inline(k)
+                                .filter(|&x| x == 0 || x == u32::MAX)
+                                .map(|x| self.s.m.bool(x != 0)),
+                            _ => None,
+                        },
+                    }
+                } else {
+                    None
+                };
+                let cond = match (tracked, same_everywhere) {
+                    (Some((v, m)), _) => {
                         let on = self.boolean(m, c)?;
                         self.launched_mask(c, on, v)
                     }
+                    (None, Some(x)) => x,
                     // A mask the code holds as a number (a constant bit
                     // pattern: every other lane, every other pair...):
                     // this lane's bit of it. Exact where host lanes are
                     // the console's.
-                    None if self.mask_data == MaskData::Console => {
+                    (None, None) if self.mask_data == MaskData::Console => {
                         // Each host wave taken as a wave of its own has no
                         // console lane numbers to pick the bits by.
                         if self.local {
@@ -10646,7 +10705,7 @@ impl<'a> Lower<'a> {
                         self.cross_lane(false)?;
                         self.lane_bit(c, lo, hi)
                     }
-                    None => return Err(UNTRACKED),
+                    (None, None) => return Err(UNTRACKED),
                 };
                 // Sign-bit moves on the bits a select passes through
                 // (a host `fabs`/`fneg` may flush a denormal or quiet an sNaN).

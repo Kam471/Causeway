@@ -989,6 +989,54 @@ fn v_permlane16_and_x16_read_the_lanes_their_selectors_pick() {
     }
 }
 
+/// With `VICTORY_CNDMASK_UNIFORM=1`, v_cndmask_b32 by a mask the same in
+/// every lane: an SCC select (`s_cselect_b32 s6, -1, 0` after
+/// `s_cmp_eq_u32 s0, 0`), or the constant -1 or 0. Each lane takes src1
+/// (v3) where the mask is set, src0 (v2) where it is not. (From jaxe pull
+/// request #98.)
+#[test]
+fn v_cndmask_selects_by_uniform_and_constant_masks() {
+    let mut body = vec![0xBF06_8000, sop2(0x0A, 6, 0xC1, 0x80)];
+    body.extend(vop3(0x101, 0, vgpr(2), vgpr(3), sgpr(6))); // v_cndmask_b32 v0, v2, v3, s6
+    let shader = lower::with_cndmask_uniform(true, || build_valu_cs(&body));
+    let cases = [[0, 7, 9, 0], [1, 7, 9, 0]];
+    run_cases(&shader, &cases, |backend, i, _, got| {
+        let want = [9, 7][i];
+        assert_eq!(got, want, "{backend}: s0 = {i}: {got}, want {want}");
+    });
+    for (mask, want) in [(0xC1, 9), (0x80, 7)] {
+        // v_cndmask_b32 v0, v2, v3, -1 (or 0)
+        let shader = lower::with_cndmask_uniform(true, || build_valu_cs(&vop3(0x101, 0, vgpr(2), vgpr(3), mask)));
+        run_cases(&shader, &[[0, 7, 9, 0]], |backend, _, _, got| {
+            assert_eq!(got, want, "{backend}: mask {mask:#x}: {got}, want {want}");
+        });
+    }
+}
+
+/// With the switch on, an SCC select after a scalar operation on a lane
+/// mask (`s_and_b32 s6, vcc_lo, exec_lo`, whose SCC the lowering has no
+/// value for) still selects through the mask as a number in a program with
+/// console lanes (`v_mbcnt_lo_u32_b32`), as before: 32 threads, the lanes
+/// below s0 in VCC, so the select is -1 where s0 > 0 and 0 where s0 is 0.
+#[test]
+fn v_cndmask_by_a_select_on_a_lane_mask_operation_still_translates() {
+    let mut body = vec![
+        0x7D88_0000,               // v_cmp_gt_u32 vcc_lo, s0, v0
+        sop2(0x0E, 6, 0x6A, 0x7E), // s_and_b32 s6, vcc_lo, exec_lo
+        sop2(0x0A, 7, 0xC1, 0x80), // s_cselect_b32 s7, -1, 0
+    ];
+    body.extend(vop3(0x365, 5, 0xC1, 0x80, 0x80)); // v_mbcnt_lo_u32_b32 v5, -1, 0
+    body.extend(vop3(0x101, 0, vgpr(2), vgpr(3), sgpr(7))); // v_cndmask_b32 v0, v2, v3, s7
+    for on in [false, true] {
+        let shader = lower::with_cndmask_uniform(on, || build_cs(&body, 32, 0));
+        let cases = [[4, 7, 9, 0], [0, 7, 9, 0]];
+        run_cases(&shader, &cases, |backend, i, _, got| {
+            let want = [9, 7][i];
+            assert_eq!(got, want, "{backend}: switch {on}, case {i}: {got}, want {want}");
+        });
+    }
+}
+
 #[test]
 fn v_med3_f32_matches_rdna2_with_nan() {
     // v_med3_f32 v0, v1, v2, v3 (VOP3 opcode 0x157)
