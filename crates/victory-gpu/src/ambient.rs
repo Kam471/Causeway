@@ -271,6 +271,12 @@ fn specular() -> Option<Specular> {
     *SET.get_or_init(|| parse_specular(&std::env::var("VICTORY_AMBIENT_SPECULAR").unwrap_or_default()))
 }
 
+/// Whether the reflection stand-in is asked for (`VICTORY_AMBIENT_SPECULAR`): only then does
+/// anything follow a dispatch of the miss program.
+pub(crate) fn specular_on() -> bool {
+    specular().is_some()
+}
+
 /// `VICTORY_AMBIENT_ONCE=1`: the estimate is one bounce of the light the
 /// title's own lighting put there, not of the stand-in's too.
 ///

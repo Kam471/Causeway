@@ -5933,6 +5933,11 @@ impl State {
             && sky_miss_out(
                 *ASKED.get_or_init(|| std::env::var_os("VICTORY_RAYMISS_KEEP").map(|v| v != "0")),
                 crate::pipeline::rays_found,
+                || {
+                    crate::asked_for!("VICTORY_RAYMISS_ESTIMATED")
+                        && crate::ambient::specular_on()
+                        && crate::ambient::on(crate::ambient::Role::Miss)
+                },
             )
     }
 
@@ -9366,18 +9371,24 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 }
 
 /// Whether the reflections' miss program for opaque surfaces is left out, from
-/// `VICTORY_RAYMISS_KEEP` (`asked`: `None` unset, else whether it is other than `0`)
-/// and whether the title's rays find something this frame (`rays_found`: the
-/// structure builder runs, or hardware RT is on).
+/// `VICTORY_RAYMISS_KEEP` (`asked`: `None` unset, else whether it is other than `0`),
+/// whether the title's rays find something this frame (`rays_found`: the
+/// structure builder runs, or hardware RT is on), and whether the reflection
+/// stand-in follows it (`estimated`: `VICTORY_RAYMISS_ESTIMATED=1` with the
+/// stand-in on).
 ///
-/// Unset: left out only with ray tracing off. Then nearly every ray reaches the
+/// Unset: left out only with ray tracing off, unless the stand-in follows the
+/// program and replaces its sky light. Then nearly every ray reaches the
 /// program and gets the sky's light (white grain on floors, tunnels lit as if
 /// open). With ray tracing on, a ray that reaches it missed for real; left out,
 /// windows and glass that face the sky showed black squares. `=1` runs it
 /// always, `=0` never (as before this change, when unset meant never). From
-/// Darner bc39df5 (GPL-3.0), merged there as f382662.
-fn sky_miss_out(asked: Option<bool>, rays_found: impl FnOnce() -> bool) -> bool {
-    !asked.unwrap_or_else(rays_found)
+/// Darner bc39df5 (GPL-3.0), merged there as f382662, and f0d1027 (the estimate).
+fn sky_miss_out(asked: Option<bool>, rays_found: impl FnOnce() -> bool, estimated: impl FnOnce() -> bool) -> bool {
+    match asked {
+        Some(keep) => !keep,
+        None => !rays_found() && !estimated(),
+    }
 }
 
 #[cfg(test)]
@@ -9385,16 +9396,20 @@ mod tests {
     use super::{SharedTables, asked_wait, clamp_asks, clamp_waited, narrow_waits, sky_miss_out, staging_budget_per_frame};
 
     /// `VICTORY_RAYMISS_KEEP`: unset follows ray tracing, `1` always runs the
-    /// sky's miss program, `0` always leaves it out (the old unset).
+    /// sky's miss program, `0` always leaves it out (the old unset). With
+    /// `estimated` the stand-in follows it, so unset + ray tracing off runs it too.
     #[test]
     fn the_sky_miss_program_runs_when_rays_find_something() {
-        assert!(sky_miss_out(None, || false), "unset, ray tracing off: left out");
-        assert!(!sky_miss_out(None, || true), "unset, ray tracing on: runs");
-        assert!(!sky_miss_out(Some(true), || false), "=1: runs with ray tracing off");
-        assert!(!sky_miss_out(Some(true), || true), "=1: runs with ray tracing on");
-        assert!(sky_miss_out(Some(false), || true), "=0: left out with ray tracing on");
-        assert!(sky_miss_out(Some(false), || false), "=0: left out with ray tracing off");
-        assert!(!sky_miss_out(Some(true), || panic!("not asked when the switch is set")));
+        assert!(sky_miss_out(None, || false, || false), "unset, ray tracing off: left out");
+        assert!(!sky_miss_out(None, || true, || false), "unset, ray tracing on: runs");
+        assert!(!sky_miss_out(Some(true), || false, || false), "=1: runs with ray tracing off");
+        assert!(!sky_miss_out(Some(true), || true, || false), "=1: runs with ray tracing on");
+        assert!(sky_miss_out(Some(false), || true, || false), "=0: left out with ray tracing on");
+        assert!(sky_miss_out(Some(false), || false, || false), "=0: left out with ray tracing off");
+        assert!(!sky_miss_out(Some(true), || panic!("not asked when the switch is set"), || false));
+        // The estimate runs the program with ray tracing off (`VICTORY_RAYMISS_ESTIMATED=1`).
+        assert!(!sky_miss_out(None, || false, || true), "unset, ray tracing off, estimate follows: runs");
+        assert!(!sky_miss_out(Some(true), || panic!("not asked"), || panic!("not asked")), "a set switch decides alone");
     }
 
     /// What a clamp's narrow wait leaves for the title's own full wait
