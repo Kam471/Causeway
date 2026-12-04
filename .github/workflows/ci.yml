@@ -14,6 +14,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # .cargo/config.toml builds for the owner's Raptor Lake (AVX-VNNI and more). Hosted runners are
+  # often other processors, where the tests then stop with STATUS_ILLEGAL_INSTRUCTION, depending on
+  # which machine the job lands on. RUSTFLAGS takes the place of that section here: x86-64-v3 (AVX2,
+  # FMA, BMI), which every hosted runner has and which the layer needs anyway.
+  RUSTFLAGS: -C target-cpu=x86-64-v3
 
 jobs:
   check:
