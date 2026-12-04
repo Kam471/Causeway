@@ -5606,19 +5606,22 @@ impl State {
             .unwrap_or(u32::MAX)
     }
 
-    /// Whether this dispatch of `p` is the reflections' miss program for opaque surfaces, which
-    /// is left out (`VICTORY_RAYMISS_KEEP=1`: run, as before). Without the ray-tracing structures
-    /// nearly every ray the screen-space march does not resolve reaches it, and it gives each the
-    /// sky's light: on floors seen at a grazing angle, a white grain the title's denoiser cannot
-    /// smooth (play session 2026-11-27, the house's parquet). Left out, those rays keep what the
-    /// screen-space passes found. The transparent layer's runs: left out too, glass reflections
-    /// formed in squares and slow shapes (RTX 5060 Ti, 2026-12-01). Water's are kept: without
-    /// them its reflections hold earlier frames' bytes.
+    /// Whether this dispatch of `p` is the reflections' miss program for opaque surfaces, left
+    /// out when the title's rays find nothing to hit ([`sky_miss_out`]). Without the ray-tracing
+    /// structures nearly every ray the screen-space march does not resolve reaches it, and it
+    /// gives each the sky's light: on floors seen at a grazing angle, a white grain the title's
+    /// denoiser cannot smooth (play session 2026-11-27, the house's parquet). Left out, those
+    /// rays keep what the screen-space passes found. The transparent layer's runs: left out too,
+    /// glass reflections formed in squares and slow shapes (RTX 5060 Ti, 2026-12-01). Water's are
+    /// kept: without them its reflections hold earlier frames' bytes.
     fn sky_miss_left_out(&self, p: &HostPipeline) -> bool {
-        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        !*KEEP.get_or_init(|| crate::switch::on("VICTORY_RAYMISS_KEEP"))
-            && p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
+        static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
             && self.miss_layer(p) == crate::ambient::MISS_OPAQUE
+            && sky_miss_out(
+                *ASKED.get_or_init(|| std::env::var_os("VICTORY_RAYMISS_KEEP").map(|v| v != "0")),
+                crate::pipeline::rays_found,
+            )
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`
@@ -7552,7 +7555,7 @@ impl State {
             return false;
         };
         if kind == DISPATCH && self.sky_miss_left_out(p) {
-            once!("reflections' miss program left out for opaque surfaces (VICTORY_RAYMISS_KEEP=1 runs it)");
+            once!("reflections' miss program left out for opaque surfaces: ray tracing off or VICTORY_RAYMISS_KEEP=0 (=1 runs it)");
             return false;
         }
         // Indirect rectangles (the title's tiled lighting, 256
@@ -9041,9 +9044,37 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
     }
 }
 
+/// Whether the reflections' miss program for opaque surfaces is left out, from
+/// `VICTORY_RAYMISS_KEEP` (`asked`: `None` unset, else whether it is other than `0`)
+/// and whether the title's rays find something this frame (`rays_found`: the
+/// structure builder runs, or hardware RT is on).
+///
+/// Unset: left out only with ray tracing off. Then nearly every ray reaches the
+/// program and gets the sky's light (white grain on floors, tunnels lit as if
+/// open). With ray tracing on, a ray that reaches it missed for real; left out,
+/// windows and glass that face the sky showed black squares. `=1` runs it
+/// always, `=0` never (as before this change, when unset meant never). From
+/// Darner bc39df5 (GPL-3.0), merged there as f382662.
+fn sky_miss_out(asked: Option<bool>, rays_found: impl FnOnce() -> bool) -> bool {
+    !asked.unwrap_or_else(rays_found)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SharedTables, asked_wait, clamp_asks, clamp_waited, narrow_waits, staging_budget_per_frame};
+    use super::{SharedTables, asked_wait, clamp_asks, clamp_waited, narrow_waits, sky_miss_out, staging_budget_per_frame};
+
+    /// `VICTORY_RAYMISS_KEEP`: unset follows ray tracing, `1` always runs the
+    /// sky's miss program, `0` always leaves it out (the old unset).
+    #[test]
+    fn the_sky_miss_program_runs_when_rays_find_something() {
+        assert!(sky_miss_out(None, || false), "unset, ray tracing off: left out");
+        assert!(!sky_miss_out(None, || true), "unset, ray tracing on: runs");
+        assert!(!sky_miss_out(Some(true), || false), "=1: runs with ray tracing off");
+        assert!(!sky_miss_out(Some(true), || true), "=1: runs with ray tracing on");
+        assert!(sky_miss_out(Some(false), || true), "=0: left out with ray tracing on");
+        assert!(sky_miss_out(Some(false), || false), "=0: left out with ray tracing off");
+        assert!(!sky_miss_out(Some(true), || panic!("not asked when the switch is set")));
+    }
 
     /// What a clamp's narrow wait leaves for the title's own full wait
     /// (`VICTORY_CLAMP_WAITS_NARROW`).

@@ -299,6 +299,87 @@ fn tx_copy_on() -> bool {
     crate::toggled!("VICTORY_HWRT_TX_COPY")
 }
 
+/// `VICTORY_HW_RT_BLAS=0` (a test for the RT device loss; off): no BLAS is
+/// built or refitted on the card. The inputs are still prepared and the size
+/// answers still written, so every TLAS is built with all its instances
+/// masked (a BLAS never shown). Tells the BLAS builds apart from the TLAS
+/// builds in a device loss. From Darner de8d420 (GPL-3.0).
+fn blas_builds_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_HW_RT_BLAS").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: no BLAS is built on the card (VICTORY_HW_RT_BLAS=0); every instance is masked, RT shows nothing");
+        }
+        on
+    })
+}
+
+/// Of a build's postbuild requests, those answered from the size told at
+/// prebuild alone (kinds 0, compacted size, and 3, current size): with
+/// `VICTORY_HW_RT_BLAS=0` no structure is built, so no answer may read one.
+fn size_requests(postbuild: &[(u64, u32)]) -> Vec<(u64, u32)> {
+    postbuild.iter().copied().filter(|&(_, t)| t == 0 || t == 3).collect()
+}
+
+/// `VICTORY_HW_RT_TLAS_INSTANCES=0` (a test for the RT device loss; off):
+/// every TLAS is built empty, with no instance remap before it; BLASes are
+/// built as usual. From Darner de8d420 (GPL-3.0).
+fn tlas_instances_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_HW_RT_TLAS_INSTANCES").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: every TLAS is built with no instances (VICTORY_HW_RT_TLAS_INSTANCES=0); RT shows nothing");
+        }
+        on
+    })
+}
+
+/// `VICTORY_HW_RT_TLAS_FRESH=1` (a test for the RT device loss; off): every
+/// TLAS build gets a buffer of its own instead of rebuilding the last one in
+/// place. A TLAS copy makes its destination name the source's buffer at
+/// record time, and lists are recorded on several threads in another order
+/// than they run: a build recorded before the copy rebuilds in place the
+/// buffer that the copy's readers (a frame's tracing, perhaps on another
+/// queue) still read. The old buffers go when no list keeps them. From
+/// Darner 3a7f6b9 (GPL-3.0).
+///
+/// Its own risk: a new buffer is put in the title's descriptor slots when it
+/// is made (`HwRtManager::alloc_or_reuse_as`, `refresh_tlas_views`), before
+/// the build runs on the card. Work already sent that reads those slots
+/// later may then see a structure not built yet, the same danger the 4 MB
+/// floor there keeps rare, now at every build. A hang with this on does not
+/// by itself show that the rebuild in place is the cause.
+fn tlas_fresh() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_HW_RT_TLAS_FRESH").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("hardware RT: every TLAS build gets a buffer of its own (VICTORY_HW_RT_TLAS_FRESH=1)");
+        }
+        on
+    })
+}
+
+/// `VICTORY_HW_RT_REHYDRATE=0` (a test for the RT device loss; off): the
+/// title's rehydrated (console-built, static) BLASes are not built, so their
+/// instances are masked and static geometry is missing from ray-traced
+/// reflections and shadows. Darner's reason: an RTX 4090 hung within 1-2 min
+/// with hardware RT in four runs, frame generation and BLAS refits off too,
+/// each time right after rehydrates and TLAS builds. From Darner c758153
+/// (GPL-3.0).
+fn rehydrate_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_HW_RT_REHYDRATE").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: the title's rehydrated BLASes are left out (VICTORY_HW_RT_REHYDRATE=0); static geometry is missing from RT");
+        }
+        on
+    })
+}
+
 /// Inputs of a BLAS build the CPU reads out of title memory as the build is
 /// recorded ([`no_cpu_inputs`]): quant24 vertices decoded, meshlet indices
 /// decoded (or found decoded), a transform copied (not 16-byte aligned on the
@@ -506,10 +587,7 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
             let index_buffer = g.data[3];
             let vertex_buffer = g.data[4];
             let vertex_stride = g.data[5];
-            let tx_copy = (tx_copy_on() && transform3x4 != 0 && title_readable(transform3x4, 48)).then(|| {
-                // SAFETY: `title_readable(transform3x4, 48)` verified.
-                unsafe { (transform3x4 as *const [u32; 12]).read_unaligned() }
-            });
+            let tx_copy = if tx_copy_on() { transform_words(transform3x4) } else { None };
             out.push(OwnedGeometry::Triangles {
                 flags: g.flags & 0x3,
                 transform3x4,
@@ -609,9 +687,69 @@ fn format_bytes(fmt: DXGI_FORMAT) -> u64 {
     crate::resource::element(fmt.0 as u32).map_or(12, |(b, _)| b)
 }
 
-/// Returns how many contiguous committed, CPU-readable bytes exist starting at
-/// `addr` (capped at `max_bytes`).
+/// `VICTORY_HWRT_READ_PROBE` (on unless `0`): [`readable_len`] reads one byte
+/// of each 4 KiB page to find where the readable bytes end, instead of asking
+/// `VirtualQuery`. `VirtualQuery` walks the page tables to the end of the
+/// region under the process's address-space lock, which in the title's big
+/// pools takes milliseconds a call: structure rehydrates (on title threads)
+/// kept two threads in it for whole seconds, and the submitting thread's
+/// write-watch asking waited for that lock behind them, up to 1.3 s a frame
+/// (an xperf trace on an RTX 4080 with hardware RT, Darner 6dbe5dd, merged as
+/// a1eac5e; GPL-3.0). `=0`: `VirtualQuery`, as before.
+fn read_probe() -> bool {
+    crate::toggled!("VICTORY_HWRT_READ_PROBE")
+}
+
+/// Returns how many contiguous CPU-readable bytes exist starting at `addr`
+/// (capped at `max_bytes`), to the start of the first page that cannot be
+/// read ([`read_probe`]), or with the switch at `0` to the end of the
+/// committed, readable regions `VirtualQuery` names.
 fn readable_len(addr: u64, max_bytes: u64) -> u64 {
+    if !read_probe() {
+        return readable_len_queried(addr, max_bytes);
+    }
+    /// Whether the page holding `at` can be read: one byte of it is copied
+    /// with a copy that fails instead of faulting ([`crate::safecopy`]; the
+    /// kernel's read with `VICTORY_SAFE_COPY=0`).
+    fn page_readable(at: u64) -> bool {
+        let mut byte = 0u8;
+        if crate::safecopy::on() {
+            // SAFETY: the destination is our byte; an unreadable source page
+            // fails the copy.
+            return unsafe { crate::safecopy::copy(&mut byte, at as *const u8, 1) };
+        }
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: the kernel checks the source and writes only our byte.
+        unsafe {
+            ReadProcessMemory(GetCurrentProcess(), at as _, (&raw mut byte).cast(), 1, std::ptr::null_mut()) != 0
+        }
+    }
+
+    if addr == 0 || max_bytes == 0 {
+        return 0;
+    }
+    // A range past the end of all addresses (the title's garbage, such as all
+    // ones) is not there.
+    let Some(end) = addr.checked_add(max_bytes) else { return 0 };
+    // As in `readable_len_queried`: views in the runtime's books alone made
+    // mappings, and pages the arena's no-access probe shut opened, first.
+    crate::watch::materialize(addr as usize, max_bytes as usize);
+    crate::arena::probe::open(addr as usize, max_bytes as usize);
+    let mut page = addr;
+    while page < end {
+        if !page_readable(page) {
+            return page - addr;
+        }
+        page = (page | 0xFFF).saturating_add(1);
+    }
+    max_bytes
+}
+
+/// [`readable_len`] by `VirtualQuery` (`VICTORY_HWRT_READ_PROBE=0`): how many
+/// contiguous committed, CPU-readable bytes exist starting at `addr` (capped
+/// at `max_bytes`).
+fn readable_len_queried(addr: u64, max_bytes: u64) -> u64 {
     #[repr(C)]
     #[derive(Default)]
     struct MemBasicInfo {
@@ -673,6 +811,58 @@ fn readable_len(addr: u64, max_bytes: u64) -> u64 {
 
 fn title_readable(addr: u64, len: u64) -> bool {
     len > 0 && readable_len(addr, len) >= len
+}
+
+/// `VICTORY_HW_RT_SOFT_READS` (on unless `0`): the title memory some BLAS
+/// inputs are read from on the CPU (transforms, quant24 vertices decoded on
+/// the CPU, and the plain index range scan) is read as the GPU side reads it
+/// ([`read_title`]), not through [`title_readable`], which first makes every
+/// view the runtime keeps in its books alone (`VICTORY_SOFT_VIEWS`, `copies`
+/// in `victory play`) a mapping of the host's. One such read ran on the
+/// title's thread for every geometry with a transform (the deferred-build
+/// transform copy, [`tx_copy_on`]). In Darner, driving with hardware RT on an
+/// RTX 5090, that made 1,400-2,400 host mappings every 10 s (none with RT
+/// off), and BLAS prep took about 200 ms of CPU a second; with this and the
+/// rest of Darner fa0b1fc, about 25 ms. The meshlet index decode keeps its
+/// own reads here (its stamps, `VICTORY_HWRT_MESHLET_CHECK`, read title
+/// memory in place). `=0`: through [`title_readable`], as before. From Darner
+/// fa0b1fc (merged as fadbb6b; GPL-3.0), the reads only.
+fn soft_reads() -> bool {
+    crate::toggled!("VICTORY_HW_RT_SOFT_READS")
+}
+
+/// `len` bytes of title memory at `addr`, read as the GPU side reads it
+/// ([`crate::host::read_into`]: views in the runtime's books alone read from
+/// their pages, no view of the host's made); `None` if a page is not there.
+fn read_title(addr: u64, len: usize) -> Option<Vec<u8>> {
+    if addr == 0 || len == 0 {
+        return None;
+    }
+    let mut bytes = vec![0u8; len];
+    crate::host::read_into(addr as *const u8, &mut bytes).then_some(bytes)
+}
+
+/// The little-endian `u32` at byte `at` of `b`.
+#[inline]
+fn word_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+/// A transform's 12 words at `addr` in title memory, read as [`read_title`]
+/// reads them, or with [`soft_reads`] off (or that copy failing) through
+/// [`title_readable`], as before. `None` for no transform or one that cannot
+/// be read.
+fn transform_words(addr: u64) -> Option<[u32; 12]> {
+    if addr == 0 {
+        return None;
+    }
+    if soft_reads()
+        && let Some(b) = read_title(addr, 48)
+    {
+        return Some(std::array::from_fn(|i| word_at(&b, i * 4)));
+    }
+    // SAFETY: `title_readable(addr, 48)` verified.
+    title_readable(addr, 48).then(|| unsafe { (addr as *const [u32; 12]).read_unaligned() })
 }
 
 #[inline]
@@ -961,6 +1151,82 @@ fn decode_title_meshlet_ib(
 /// - `vb - 0x20`: `bias: [f32; 3]`, `swizzle: u32` (`0`, `1`, `2`)
 /// - `vb - 0x10`: `scale: [f32; 3]`
 fn decode_title_quant24_vb(
+    vb_va: u64,
+    vcount: u32,
+    stride: u64,
+    stage: &mut Vec<u8>,
+) -> Option<(u64, [f32; 3], [f32; 3], u32, [f32; 3])> {
+    if soft_reads()
+        && let Some(done) = decode_title_quant24_vb_read(vb_va, vcount, stride, stage)
+    {
+        return done;
+    }
+    decode_title_quant24_vb_mapped(vb_va, vcount, stride, stage)
+}
+
+/// The most bytes [`decode_title_quant24_vb_read`] copies (256 MiB, some 20
+/// million vertices at 12 bytes); larger ones are read in place.
+const SOFT_READ_MOST: usize = 256 << 20;
+
+/// [`decode_title_quant24_vb`] from one copy of the header and vertices
+/// ([`read_title`], [`soft_reads`]): `None` if it could not be read or is
+/// larger than [`SOFT_READ_MOST`] (the caller then reads in place, as
+/// before), else the decode's answer.
+#[allow(clippy::type_complexity)]
+fn decode_title_quant24_vb_read(
+    vb_va: u64,
+    vcount: u32,
+    stride: u64,
+    stage: &mut Vec<u8>,
+) -> Option<Option<(u64, [f32; 3], [f32; 3], u32, [f32; 3])>> {
+    let actual_stride = (stride & 0x7FFF).max(8) as usize;
+    if vb_va < 0x20 || vcount == 0 {
+        return Some(None);
+    }
+    let vbytes = (vcount as usize - 1).checked_mul(actual_stride)?.checked_add(8)?;
+    // A copy is made before anything is known to be readable: a count from
+    // the title's garbage would ask for gigabytes and abort the process. Past
+    // this size it is read in place, as before, which stops at the first page
+    // that cannot be read.
+    if 0x20 + vbytes > SOFT_READ_MOST {
+        return None;
+    }
+    let b = read_title(vb_va - 0x20, 0x20 + vbytes)?;
+    let f = |i: usize| f32::from_bits(word_at(&b, i * 4));
+    let (bias, swizzle, scale) = ([f(0), f(1), f(2)], word_at(&b, 12), [f(4), f(5), f(6)]);
+    if !bias.iter().all(|f| f.is_finite()) || !scale.iter().all(|f| f.is_finite()) {
+        return Some(None);
+    }
+    let stage_off = align_stage(stage);
+    stage.reserve((vcount as usize) * 12);
+    let mut first_pos = [0.0f32; 3];
+    for i in 0..vcount as usize {
+        let at = 0x20 + i * actual_stride;
+        let (w0, w1) = (word_at(&b, at), word_at(&b, at + 4));
+        let q0 = w0 >> 8;
+        let q1 = ((w1 & 0xFFFF) << 8) | (w0 & 0xFF);
+        let q2 = w1 >> 16;
+        let a = scale[0].mul_add(q0 as f32, bias[0]);
+        let bb = scale[1].mul_add(q1 as f32, bias[1]);
+        let c = scale[2].mul_add(q2 as f32, bias[2]);
+        let pos = sane_position(match swizzle {
+            0 => [c, bb, a],
+            1 => [bb, c, a],
+            _ => [a, bb, c],
+        });
+        if i == 0 {
+            first_pos = pos;
+        }
+        stage.extend_from_slice(&pos[0].to_le_bytes());
+        stage.extend_from_slice(&pos[1].to_le_bytes());
+        stage.extend_from_slice(&pos[2].to_le_bytes());
+    }
+    Some(Some((stage_off, bias, scale, swizzle, first_pos)))
+}
+
+/// [`decode_title_quant24_vb`] reading title memory in place, after
+/// [`title_readable`] (`VICTORY_HW_RT_SOFT_READS=0`, or a copy that failed).
+fn decode_title_quant24_vb_mapped(
     vb_va: u64,
     vcount: u32,
     stride: u64,
@@ -2365,9 +2631,9 @@ impl<T> MeshletCache<T> {
         Some(entry.value)
     }
 
-    fn forget(&mut self, lo: u64, hi: u64) -> Vec<T> {
+    fn forget(&mut self, gone: impl Fn(u64) -> bool) -> Vec<T> {
         self.generation = self.generation.wrapping_add(1);
-        self.entries.extract_if(|&(va, ..), _| lo <= va && va < hi)
+        self.entries.extract_if(|&(va, ..), _| gone(va))
             .map(|(_, entry)| {
                 self.bytes -= entry.bytes;
                 entry.value
@@ -3359,7 +3625,7 @@ impl HwRtManager {
         force_new: bool,
     ) -> Option<Arc<HostAs>> {
         let need = size.max(256).next_multiple_of(256);
-        if !force_new {
+        if !force_new && !(kind == AsKind::Tlas && tlas_fresh()) {
             let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(&console_va)
                 && existing.kind == kind
@@ -3710,6 +3976,22 @@ impl HwRtManager {
         wave_scratch: u64,
     ) {
         if wave.is_empty() {
+            return;
+        }
+        if !blas_builds_on() {
+            // `VICTORY_HW_RT_BLAS=0`: not built, not shown; only the size
+            // answers the title waits for (kinds 0 and 3, answered from the
+            // size told, never read from a structure).
+            let sizes: Vec<(u64, u64, Vec<(u64, u32)>)> = wave
+                .drain(..)
+                .map(|r| {
+                    (r.dest_as.gpu_va, r.dest_as.size, size_requests(r.postbuild))
+                })
+                .filter(|post| !post.2.is_empty())
+                .collect();
+            let posts: Vec<(u64, u64, &[(u64, u32)])> =
+                sizes.iter().map(|(va, size, asked)| (*va, *size, asked.as_slice())).collect();
+            self.emit_postbuild(list, list4, &posts);
             return;
         }
         // The wave's own scratch: no other list, nor another execution of
@@ -4615,6 +4897,25 @@ impl HwRtManager {
                 };
                 let scanned_max = if let Some(m) = cached_max {
                     Some(m)
+                } else if soft_reads() {
+                    // Read as the GPU side reads it ([`soft_reads`]).
+                    let m = read_title(index_buffer, ibytes as usize).map(|b| {
+                        if ifmt == DXGI_FORMAT_R16_UINT {
+                            b[..icount as usize * 2]
+                                .chunks_exact(2)
+                                .map(|c| u32::from(u16::from_le_bytes([c[0], c[1]])))
+                                .max()
+                                .unwrap_or(0)
+                        } else {
+                            b[..icount as usize * 4].chunks_exact(4).map(|c| word_at(c, 0)).max().unwrap_or(0)
+                        }
+                    });
+                    if let Some(m) = m
+                        && !b.is_rehydrate
+                    {
+                        self.validated_ibs.write().unwrap_or_else(|e| e.into_inner()).insert(ib_key, m);
+                    }
+                    m
                 } else if title_readable(index_buffer, ibytes) {
                     let m: u32 = if ifmt == DXGI_FORMAT_R16_UINT {
                         // SAFETY: `title_readable` verified `ibytes`.
@@ -4747,12 +5048,12 @@ impl HwRtManager {
                     dst
                 } else if leave_out_cpu(CPU_TX) {
                     return None;
-                } else if title_readable(transform3x4, 48) {
+                } else if let Some(words) = transform_words(transform3x4) {
                     stale_read(crate::rtcard::stale::TX, transform3x4, 48);
                     let tx_off = align_stage(stage);
-                    // SAFETY: `title_readable(transform3x4, 48)` verified.
-                    let slice = unsafe { std::slice::from_raw_parts(transform3x4 as *const u8, 48) };
-                    stage.extend_from_slice(slice);
+                    for w in words {
+                        stage.extend_from_slice(&w.to_le_bytes());
+                    }
                     staged |= 4;
                     tx_off
                 } else if tx_missing_out() {
@@ -4829,7 +5130,7 @@ impl HwRtManager {
             let n = b.num_descs;
             let mut host_inst_va = 0u64;
             let mut dst_inst_used: Option<ID3D12Resource> = None;
-            if n > 0 && b.instance_descs_va != 0 {
+            if n > 0 && b.instance_descs_va != 0 && tlas_instances_on() {
                 let ibytes = u64::from(n) * 64;
                 let Some(src_shadow) = crate::shadow::find(b.instance_descs_va, ibytes) else {
                     tracing::warn!(
@@ -5525,6 +5826,11 @@ pub fn rehydrate_batched2(
     if num_descs == 0 {
         return S_OK;
     }
+    if !rehydrate_on() {
+        // Never built: the TLAS masks their instances (a BLAS not in the map).
+        STATS[3].fetch_add(u64::from(num_descs), Ordering::Relaxed);
+        return S_OK;
+    }
     let mut builds = Vec::with_capacity(num_descs as usize);
     for i in 0..num_descs as usize {
         // SAFETY: title passed `num_descs` descriptors.
@@ -5661,30 +5967,72 @@ pub(crate) fn tlas_for_descriptor(console_tlas_va: u64) -> Option<(u64, ID3D12Re
 /// Evicts any host acceleration structures keyed inside `[at, at + len)` when
 /// the title frees or unmaps that memory.
 pub(crate) fn title_memory_freed(at: usize, len: usize) {
-    if len == 0 || !requested() {
+    title_memory_freed_many(&[(at as u64, len as u64)]);
+}
+
+/// Whether the ranges a page-mapping copy unmaps reach
+/// [`title_memory_freed_many`] once at its end (`VICTORY_HW_RT_FREED_GATHERED`,
+/// on unless `0`) rather than a page at a time. Each call walks every table
+/// here (11,000-13,000 structures and as many decoded index buffers after a
+/// few minutes of driving) under their write locks: a page at a time that was
+/// 97% of the title's page-mapping copies, about 80 us a page, calls of
+/// 400-7,000 pages taking 20-105 ms on the title's thread (the frame waits for
+/// it), and more the longer the drive, as the tables grow (Darner 7a9d3fd,
+/// merged as 775a0c7; GPL-3.0). `=0`: a page at a time, as before.
+pub(crate) fn freed_gathered() -> bool {
+    crate::toggled!("VICTORY_HW_RT_FREED_GATHERED")
+}
+
+/// `ranges` (`(address, length)`, in any order) joined, in order.
+fn joined_spans(ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut spans: Vec<(u64, u64)> =
+        ranges.iter().filter(|r| r.1 != 0).map(|&(at, len)| (at, at.saturating_add(len))).collect();
+    spans.sort_unstable();
+    let mut joined: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
+    for (lo, hi) in spans {
+        match joined.last_mut() {
+            Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+            _ => joined.push((lo, hi)),
+        }
+    }
+    joined
+}
+
+/// Whether `va` is inside one of `spans` (joined, in order).
+fn in_spans(spans: &[(u64, u64)], va: u64) -> bool {
+    let i = spans.partition_point(|s| s.1 <= va);
+    spans.get(i).is_some_and(|s| s.0 <= va)
+}
+
+/// [`title_memory_freed`] of many ranges: each table walked once for all.
+pub(crate) fn title_memory_freed_many(ranges: &[(u64, u64)]) {
+    if !requested() {
+        return;
+    }
+    let spans = joined_spans(ranges);
+    if spans.is_empty() {
         return;
     }
     let Some(mgr) = manager() else { return };
-    let lo = at as u64;
-    let hi = lo.saturating_add(len as u64);
+    let gone = |va: u64| in_spans(&spans, va);
     let mut map = mgr.as_map.write().unwrap_or_else(|e| e.into_inner());
     let before = map.len();
-    map.retain(|&va, _| !(lo <= va && va < hi));
+    map.retain(|&va, _| !gone(va));
     let mut removed = before - map.len();
     drop(map);
-    mgr.hide(|va| lo <= va && va < hi);
+    mgr.hide(gone);
     // Requests waiting for a structure there go with it.
-    removed += mgr.queue.lock().unwrap_or_else(|e| e.into_inner()).waiting.retain(|va| !(lo <= va && va < hi));
+    removed += mgr.queue.lock().unwrap_or_else(|e| e.into_inner()).waiting.retain(|va| !gone(va));
     // Nor are those evicted built again.
-    mgr.lru.lock().unwrap_or_else(|e| e.into_inner()).forget(|va| lo <= va && va < hi);
+    mgr.lru.lock().unwrap_or_else(|e| e.into_inner()).forget(gone);
     let stale = {
         let mut ibs = mgr.decoded_ibs.write().unwrap_or_else(|e| e.into_inner());
-        ibs.forget(lo, hi)
+        ibs.forget(gone)
     };
     drop(stale);
     {
         let mut vibs = mgr.validated_ibs.write().unwrap_or_else(|e| e.into_inner());
-        vibs.retain(|&(ib_va, ..), _| !(lo <= ib_va && ib_va < hi));
+        vibs.retain(|&(ib_va, ..), _| !gone(ib_va));
     }
     if removed > 0 {
         mgr.as_map_version.fetch_add(1, Ordering::Release);
@@ -5696,7 +6044,7 @@ pub(crate) fn title_memory_freed(at: usize, len: usize) {
 #[cfg(test)]
 mod tests {
     use super::{FAR_BITS, LEASE_MIN, LEASE_SPARE, LeasePool, NAN_BITS, SANITIZE_HLSL, lift_class, sane_position, sane_triangle};
-    use super::{Backlog, BlasJob, Budget, Caps, Remap, chunks, remap_lookup, table_entries};
+    use super::{Backlog, BlasJob, Budget, Caps, Remap, chunks, in_spans, joined_spans, remap_lookup, table_entries};
     use std::collections::HashSet;
     use victory_shader::emit::RayQueries;
 
@@ -5921,7 +6269,7 @@ mod tests {
         let key = (64, 3, 3, false);
         let generation = cache.generation;
         assert!(cache.insert(key, 1, allocation, 1, generation).is_empty());
-        assert_eq!(cache.forget(64, 128), [1]);
+        assert_eq!(cache.forget(|va| (64..128).contains(&va)), [1]);
         assert_eq!(cache.bytes, 0);
         assert_eq!(cache.insert(key, 2, allocation, 2, generation), [2]);
         assert_eq!(cache.insert(key, 3, 3 * allocation, 2, cache.generation), [3]);
@@ -6071,6 +6419,112 @@ mod tests {
 
     fn keys_of(live: &[LiveBlas], picked: Vec<usize>) -> Vec<u64> {
         picked.into_iter().map(|i| live[i].keys[0]).collect()
+    }
+
+    /// `VICTORY_HW_RT_SOFT_READS`: quant24 vertices decoded from a copy
+    /// give the same bytes as those decoded in place; so does a transform.
+    #[test]
+    fn decodes_from_copies_match_those_in_place() {
+        use super::{decode_title_quant24_vb_mapped, decode_title_quant24_vb_read, transform_words};
+        // A 32-byte header (bias, swizzle 1, scale), then 50 vertices of 12 bytes.
+        let mut vb: Vec<u8> = Vec::new();
+        for f in [1.5f32, -2.0, 0.25] {
+            vb.extend_from_slice(&f.to_le_bytes());
+        }
+        vb.extend_from_slice(&1u32.to_le_bytes());
+        for f in [0.001f32, 0.002, 0.5] {
+            vb.extend_from_slice(&f.to_le_bytes());
+        }
+        vb.extend_from_slice(&0u32.to_le_bytes());
+        for i in 0..50u32 {
+            vb.extend_from_slice(&i.wrapping_mul(2_654_435_761).to_le_bytes());
+            vb.extend_from_slice(&i.wrapping_mul(40_503).to_le_bytes());
+            vb.extend_from_slice(&0xAAu32.to_le_bytes());
+        }
+        let va = vb.as_ptr() as u64 + 0x20;
+        let (mut a, mut b) = (vec![7u8; 5], vec![7u8; 5]);
+        let ra = decode_title_quant24_vb_mapped(va, 50, 12, &mut a);
+        let rb = decode_title_quant24_vb_read(va, 50, 12, &mut b).expect("readable");
+        assert!(ra.is_some());
+        assert_eq!(ra.map(|r| (r.0, r.3)), rb.map(|r| (r.0, r.3)));
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 16 + 50 * 12, "aligned to 16, then 12 bytes a vertex");
+        // A header that is not finite: no decode either way.
+        let mut bad = vb.clone();
+        bad[0..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        let va = bad.as_ptr() as u64 + 0x20;
+        assert!(decode_title_quant24_vb_mapped(va, 50, 12, &mut Vec::new()).is_none());
+        assert_eq!(decode_title_quant24_vb_read(va, 50, 12, &mut Vec::new()), Some(None));
+        // A count and stride from garbage: no copy of some 140 TB is asked
+        // for (that allocation would fail and abort the process); it is left
+        // to the read in place.
+        assert_eq!(decode_title_quant24_vb_read(va, u32::MAX, 0x7FFF, &mut Vec::new()), None);
+        // A transform: the 12 words where they are, unaligned too.
+        let words: Vec<u8> = (0..13u32).flat_map(|w| (w * 1000 + 1).to_le_bytes()).collect();
+        let at = words.as_ptr() as u64 + 2;
+        let read = transform_words(at).expect("readable");
+        // SAFETY: 50 bytes of `words` from `at`, 48 read.
+        let there = unsafe { (at as *const [u32; 12]).read_unaligned() };
+        assert_eq!(read, there);
+        assert_eq!(transform_words(0), None);
+    }
+
+    /// `VICTORY_HW_RT_BLAS=0` answers only the requests that need no built
+    /// structure: every one it keeps is answered from the size told.
+    #[test]
+    fn with_no_blas_built_only_size_answers_are_written() {
+        use super::{PostbuildAnswer, postbuild_answer, size_requests};
+        let asked = [(0x100, 0), (0x200, 1), (0x300, 2), (0x400, 3), (0x500, 0x10)];
+        let kept = size_requests(&asked);
+        assert_eq!(kept, vec![(0x100, 0), (0x400, 3)]);
+        for (_, kind) in kept {
+            assert!(matches!(postbuild_answer(kind, 0x1234), PostbuildAnswer::Size(_)), "kind {kind}");
+        }
+        assert!(size_requests(&[(0x300, 2)]).is_empty(), "a serialization request reads the structure: left out");
+    }
+
+    /// `VICTORY_HW_RT_FREED_GATHERED`: the ranges a page-mapping copy
+    /// unmapped, joined once, name what is inside one of them and only that,
+    /// as a page at a time did.
+    #[test]
+    fn freed_ranges_joined_name_what_each_alone_names() {
+        let ranges = [(0x3000, 0x1000), (0x1000, 0x1000), (0x2000, 0x1000), (0x9000, 0x2000), (0x5000, 0), (0x9800, 0x100)];
+        let spans = joined_spans(&ranges);
+        assert_eq!(spans, vec![(0x1000, 0x4000), (0x9000, 0xb000)]);
+        for va in (0..0xc000u64).step_by(0x80) {
+            let alone = ranges.iter().any(|&(at, len)| at <= va && va < at + len);
+            assert_eq!(in_spans(&spans, va), alone, "{va:#x}");
+        }
+        assert!(joined_spans(&[(0x1000, 0)]).is_empty());
+        // A range that runs past the end of all addresses stops there.
+        assert_eq!(joined_spans(&[(u64::MAX - 0xfff, 0x2000)]), vec![(u64::MAX - 0xfff, u64::MAX)]);
+    }
+
+    /// `VICTORY_HWRT_READ_PROBE`: the readable bytes end at the first page
+    /// that cannot be read, and the old `VirtualQuery` way gives the same
+    /// answers on committed memory followed by reserved memory.
+    #[test]
+    fn readable_bytes_end_at_the_first_page_that_cannot_be_read() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        // Three pages reserved, the first two committed.
+        // SAFETY: plain allocation, freed below.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 3 << 12, MEM_RESERVE, PAGE_READWRITE) } as u64;
+        assert_ne!(base, 0);
+        // SAFETY: inside the reservation.
+        assert!(!unsafe { VirtualAlloc(base as _, 2 << 12, MEM_COMMIT, PAGE_READWRITE) }.is_null());
+        for len in [super::readable_len, super::readable_len_queried] {
+            assert_eq!(len(base + 100, 3 << 12), (2 << 12) - 100);
+            assert_eq!(len(base + 100, 50), 50);
+            assert_eq!(len(base + (2 << 12), 16), 0);
+            assert_eq!(len(0, 16), 0);
+        }
+        assert!(super::title_readable(base + 4000, 200), "across the first two pages");
+        assert!(!super::title_readable(base + (2 << 12) - 8, 16), "into the third");
+        assert_eq!(super::readable_len(u64::MAX, 48), 0, "all ones");
+        assert_eq!(super::readable_len(0xFFFF_8000_0000_0000, 48), 0, "the kernel's half");
+        assert_eq!(super::readable_len(0x8000_0000_0000_0000, 48), 0, "not canonical");
+        // SAFETY: our reservation.
+        unsafe { VirtualFree(base as _, 0, MEM_RELEASE) };
     }
 
     #[test]
