@@ -155,8 +155,7 @@ const FATAL: [i32; 6] = [
 /// return). Each site is logged once. A check that failed may still end the run later.
 /// (from Darner, `DARNER_SKIP_TITLE_ASSERTS`.)
 fn skip_title_asserts() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SKIP_TITLE_ASSERTS").is_some_and(|v| v == "1"))
+    victory_core::asked_for!("VICTORY_SKIP_TITLE_ASSERTS")
 }
 
 /// Whether the byte after a title's `int3` is code it goes on with (see
@@ -572,9 +571,8 @@ fn writes_zero(record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTIO
 /// `VICTORY_STACKS_AT_KILL=1`: on the first such write, every other
 /// thread's stack, to name what the frame loop was stuck in.
 fn stacks_at_kill() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    *ON.get_or_init(|| std::env::var_os("VICTORY_STACKS_AT_KILL").is_some_and(|v| v == "1"))
+    victory_core::asked_for!("VICTORY_STACKS_AT_KILL")
         && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
