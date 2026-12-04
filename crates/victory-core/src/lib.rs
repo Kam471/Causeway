@@ -5,11 +5,13 @@
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
 //! * [`pad`]: the keys of the keyboard's stand-in gamepad.
+//! * [`switch`]: `asked_for!` and `toggled!`, the on/off switches below `victory-gpu`.
 
 pub mod config;
 pub mod logging;
 pub mod pad;
 pub mod policy;
+pub mod switch;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};
