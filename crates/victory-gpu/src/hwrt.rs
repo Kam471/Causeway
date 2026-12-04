@@ -2189,7 +2189,7 @@ struct BlasQueue {
 
 /// The budget, since the start: 0 builds deferred, 1 rehydrates deferred,
 /// 2 refits deferred, 3 frames that began with requests waiting, 4 chunks,
-/// 5 given past the budget (with postbuild info); since
+/// 5 given past the budget (with postbuild info, or with VICTORY_HW_RT_SMALL_BURSTS=0 a copy's source); since
 /// the last line: 6 the most builds and rehydrates a frame gave, 7 the most
 /// a frame deferred, 8 the most waiting at once; 9 instances masked for a
 /// BLAS not built yet at the last line (the card's count).
@@ -4611,6 +4611,31 @@ impl HwRtManager {
         requeued
     }
 
+    /// The behaviour before Darner pull request 268, kept for
+    /// `VICTORY_HW_RT_SMALL_BURSTS=0`: a copy (or compaction) from `src` to
+    /// `dest`: a build of `src` that waits is given now, before it; one of
+    /// `dest` is dropped (the copy replaces it).
+    fn copy_waiting_forced(&self, list: &HostList, bound: &mut bool, dest: u64, src: u64) {
+        let (from, dropped) = {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let from = q.waiting.remove(src);
+            if let Some((_, job, bytes)) = &from {
+                q.budget.force(*job, *bytes);
+                BUDGET[5].fetch_add(1, Ordering::Relaxed);
+            }
+            (from, q.waiting.remove(dest).is_some())
+        };
+        if from.is_some() || dropped {
+            self.as_map_version.fetch_add(1, Ordering::Release);
+        }
+        if let Some((b, _, _)) = from {
+            BUDGET[4].fetch_add(1, Ordering::Relaxed);
+            #[cfg(feature = "diagnostics")]
+            list.note_op(|| format!("hardware RT: BLAS chunk for a copy: 1 waiting build {src:#x} (to {dest:#x})"));
+            self.execute_blas_batch(list, bound, std::slice::from_ref(&b));
+        }
+    }
+
     /// `bound`: set when it bound a pipeline of its own (the sanitising
     /// copies; the title's is set again before its next dispatch).
     fn execute_blas_batch(&self, list: &HostList, bound: &mut bool, builds: &[OwnedBuild]) {
@@ -5999,7 +6024,12 @@ pub(crate) fn execute_op(list: &HostList, op: HwRtOp) -> bool {
             }
         }
         HwRtOp::Copy { dest, src, mode } => {
-            if !mgr.copy_waiting(dest, src, mode) {
+            // `VICTORY_HW_RT_SMALL_BURSTS=0`: the old way, a waiting build of
+            // `src` forced into this list before the copy.
+            if !small_bursts() {
+                mgr.copy_waiting_forced(list, &mut bound, dest, src);
+                mgr.execute_copy(list, dest, src, mode);
+            } else if !mgr.copy_waiting(dest, src, mode) {
                 mgr.execute_copy(list, dest, src, mode);
             }
         }
