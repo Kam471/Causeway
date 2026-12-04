@@ -22,6 +22,10 @@
 //!   reported before the lists' steps were taken (the console's rule: the
 //!   title writes what a submission reads before it submits).
 //!
+//! With `VICTORY_ARENA_MIRROR_COMPACT=1` (off by default) tiles move between the
+//! mirror's heaps here too ([`Moving`]; `crate::arena::mirror`'s `moves_due` says
+//! why that is safe).
+//!
 //! Its own list, not the first list's prelude: that prelude belongs to the
 //! title's list and is recorded again whenever that list is submitted; with
 //! the copies in it, nearly every submission recorded one where none was
@@ -96,9 +100,11 @@ pub(super) fn send_after(host: &Host, first: &HostList, swept: Option<crate::are
     let taken = crate::arena::mirror::take_dirty();
     let words = crate::arena::mirror::take_words();
     crate::arena::mirror::map_pending(&host.device, host.queue());
-    if taken.is_empty() && words.is_empty() {
+    let moving = if crate::arena::mirror::compact_on() { Moving::begin(host, &taken) } else { None };
+    if taken.is_empty() && words.is_empty() && moving.is_none() {
         return None;
     }
+    let sends = !taken.is_empty() || !words.is_empty();
     let ranges = taken;
     let started = std::time::Instant::now();
     let mut copies: Vec<Copy> = Vec::new();
@@ -124,17 +130,27 @@ pub(super) fn send_after(host: &Host, first: &HostList, swept: Option<crate::are
             bytes += n as u64;
         }
     }
-    crate::arena::mirror::sent(copies.len() as u64, bytes, started.elapsed().as_micros() as u64);
-    if copies.is_empty() && stores.is_empty() {
+    if sends {
+        crate::arena::mirror::sent(copies.len() as u64, bytes, started.elapsed().as_micros() as u64);
+    }
+    if copies.is_empty() && stores.is_empty() && moving.is_none() {
         return None;
     }
-    let Some(list) = record(host, &copies, &stores) else {
+    let Some(list) = record(host, &copies, &stores, moving.as_ref()) else {
+        // (Nothing of the tiles is on the queue yet.)
+        if let Some(moving) = moving {
+            moving.undone();
+        }
         // Not sent after all: at the next submission.
         let ranges: Vec<(usize, usize)> = copies.iter().map(|c| (c.5, c.4 as usize)).collect();
         crate::arena::mirror::again(&ranges);
         crate::arena::mirror::words_again(&words);
         return None;
     };
+    // From here on the list is the first of the submission, whatever comes.
+    if let Some(moving) = moving {
+        moving.go(host);
+    }
     // (See the module's notes: a texture that looked since the notice is
     // detiled again. Counted by 64 KiB block: once for the ranges that lie
     // in the same one, one after the other.)
@@ -150,6 +166,205 @@ pub(super) fn send_after(host: &Host, first: &HostList, swept: Option<crate::are
         crate::cardpool::card_written(at as u64, 4);
     }
     Some(list)
+}
+
+/// Buffers on the card the moving tiles go through ([`Moving`]), at the most: a
+/// move has one until its submission has run and a while more (`bury_lag`), a few
+/// frames. They stay for the whole run.
+const BETWEENS: usize = 4;
+/// Milliseconds to the next try after one could not be made.
+const BETWEEN_AGAIN_MS: u64 = 30_000;
+
+/// Those nobody uses, how many there are, whether more are being made, and no
+/// try before when.
+struct Betweens {
+    free: Vec<ID3D12Resource>,
+    made: usize,
+    making: bool,
+    next: u64,
+}
+
+// SAFETY: D3D12 resources are free-threaded.
+unsafe impl Send for Betweens {}
+
+static BETWEEN: Mutex<Betweens> = Mutex::new(Betweens { free: Vec::new(), made: 0, making: false, next: 0 });
+
+/// One of [`BETWEEN`]'s in use, given back when it is dropped: retired behind the
+/// submission that runs its lists (`retire`, which waits for it always. Not the
+/// scratch pool: `VICTORY_UAV_POOL=0` frees at once there, and a full card
+/// empties it every second).
+struct Between(ID3D12Resource);
+
+impl Between {
+    /// One that nobody uses. (Never made here, on the submitting thread.)
+    fn take() -> Option<Between> {
+        BETWEEN.lock().unwrap_or_else(|e| e.into_inner()).free.pop().map(Between)
+    }
+
+    /// None was free: the first time they are made, on a thread of their own.
+    fn make() {
+        {
+            let mut betweens = BETWEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if betweens.making || betweens.made >= BETWEENS || now_ms() < betweens.next {
+                return;
+            }
+            betweens.making = true;
+        }
+        let spawned = std::thread::Builder::new().name("victory-compact".into()).spawn(|| {
+            fill_betweens(|| {
+                let made = host()?.uav_buffer_now(crate::arena::mirror::MOVE_BYTES)?;
+                name(&made, || "the arena mirror's tiles that move".into());
+                Some(made)
+            });
+        });
+        if spawned.is_err() {
+            fill_betweens(|| None);
+        }
+    }
+}
+
+/// [`BETWEENS`] buffers of `make`'s there, or as many as it makes.
+fn fill_betweens(make: impl Fn() -> Option<ID3D12Resource>) {
+    loop {
+        let one = make();
+        let mut betweens = BETWEEN.lock().unwrap_or_else(|e| e.into_inner());
+        match one {
+            Some(one) => {
+                betweens.free.push(one);
+                betweens.made += 1;
+            }
+            None => betweens.next = now_ms() + BETWEEN_AGAIN_MS,
+        }
+        if betweens.made >= BETWEENS || betweens.next > now_ms() {
+            betweens.making = false;
+            return;
+        }
+    }
+}
+
+impl Drop for Between {
+    fn drop(&mut self) {
+        BETWEEN.lock().unwrap_or_else(|e| e.into_inner()).free.push(self.0.clone());
+    }
+}
+
+/// Tiles that move to other heap tiles with this submission
+/// (`VICTORY_ARENA_MIRROR_COMPACT=1`, `crate::arena::mirror`'s `moves_due`): the
+/// list that copies them out (recorded, not sent), and the buffer they go to. The
+/// submission's list of copies ([`record`]) copies them back.
+struct Moving {
+    moves: crate::arena::mirror::Moves,
+    out: ID3D12CommandList,
+    between: Between,
+}
+
+/// What a move leaves behind once its lists are on the queue, to be retired: the
+/// heap tiles it left and the buffer it went through.
+struct Behind {
+    _moved: crate::arena::mirror::Moved,
+    _between: Between,
+}
+
+impl Moving {
+    /// Those that move with the submission that sends `taken`, if any. Nothing is
+    /// on the queue yet but mappings that waited.
+    fn begin(host: &Host, taken: &[(usize, usize, ID3D12Resource, u64)]) -> Option<Moving> {
+        let clear = || all_sent() && !two_queues::on();
+        let (mut between, mut none) = (None, false);
+        let buffer = || {
+            between = Between::take();
+            none = between.is_none();
+            !none
+        };
+        let moves = crate::arena::mirror::moves_due(&host.device, host.queue(), taken, clear, buffer);
+        if none {
+            Between::make();
+        }
+        let mut moves = moves?;
+        let Some(between) = between else {
+            moves.undone();
+            return None;
+        };
+        let started = std::time::Instant::now();
+        let Some(out) = record_with(host, "arena mirror (its compaction)", |list| copy_out(list, &between.0, &moves.pieces)) else {
+            moves.undone();
+            return None;
+        };
+        moves.spent += started.elapsed();
+        Some(Moving { moves, out, between })
+    }
+
+    /// The tiles are copied out, and mapped to their new heap tiles behind that.
+    /// The list that copies them back is recorded and is the first of what is left
+    /// of the submission to touch the mirror.
+    fn go(self, host: &Host) {
+        let started = std::time::Instant::now();
+        let spent = self.moves.spent;
+        let (behind, calls) = self.go_on(&host.device, host.queue());
+        retire(behind);
+        crate::arena::mirror::move_took(spent + started.elapsed(), calls);
+    }
+
+    /// [`Moving::go`] on `queue`, and the mapping calls. What comes back is kept
+    /// until the submission has run.
+    fn go_on(self, device: &ID3D12Device, queue: &ID3D12CommandQueue) -> (Behind, u64) {
+        before_send(queue);
+        // SAFETY: a closed list of ours on our queue; it and the buffer are
+        // retired behind the submission now being prepared, and nothing of the
+        // title's is sent to the queue before its copies back (`moves_due`).
+        unsafe { queue.ExecuteCommandLists(&[Some(self.out)]) };
+        let (moved, calls) = self.moves.go(device, queue);
+        (Behind { _moved: moved, _between: self.between }, calls)
+    }
+
+    /// They stay where they are. (Nothing on the queue names the buffer.)
+    fn undone(self) {
+        self.moves.undone();
+    }
+}
+
+/// Copies `pieces` of the mirror's windows (the window's buffer, the offset in
+/// it, the offset in `between`, bytes) into `between`, behind everything the lists
+/// before wrote there.
+fn copy_out(list: &ID3D12GraphicsCommandList, between: &ID3D12Resource, pieces: &[(ID3D12Resource, u64, u64, u64)]) {
+    let mut windows: Vec<&ID3D12Resource> = Vec::new();
+    for (window, ..) in pieces {
+        if !windows.iter().any(|w| w.as_raw() == window.as_raw()) {
+            windows.push(window);
+        }
+    }
+    let states = |from: D3D12_RESOURCE_STATES, to: D3D12_RESOURCE_STATES| windows.iter().map(|w| transition(w, from, to)).collect::<Vec<_>>();
+    let (common, source) = (D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    let mut before = states(common, source);
+    before.push(transition(between, common, D3D12_RESOURCE_STATE_COPY_DEST));
+    let mut after = states(source, common);
+    after.push(transition(between, D3D12_RESOURCE_STATE_COPY_DEST, common));
+    // SAFETY: an open list; live buffers, in the states named, and the ranges lie
+    // in them.
+    unsafe {
+        crate::barstat::rb(list, &before);
+        for (window, offset, at, bytes) in pieces {
+            list.CopyBufferRegion(between, *at, window, *offset, *bytes);
+        }
+        crate::barstat::rb(list, &after);
+    }
+}
+
+/// Copies `pieces` ([`copy_out`]'s) from `between` back to where they came from.
+/// Their windows are copy destinations from here on, and noted in `windows`.
+fn copy_back_in<'a>(
+    list: &ID3D12GraphicsCommandList,
+    between: &ID3D12Resource,
+    pieces: &'a [(ID3D12Resource, u64, u64, u64)],
+    windows: &mut Vec<&'a ID3D12Resource>,
+) {
+    for (window, offset, at, bytes) in pieces {
+        // SAFETY: live buffers, and the ranges lie in them.
+        unsafe { list.CopyBufferRegion(window, *offset, between, *at, *bytes) };
+        if !windows.iter().any(|w| w.as_raw() == window.as_raw()) {
+            windows.push(window);
+        }
+    }
 }
 
 /// Words to store into one window of the mirror: their window's buffer and
@@ -193,14 +408,15 @@ fn stores(host: &Host, first: &HostList, words: &[crate::arena::mirror::Words]) 
     (out, stored)
 }
 
-/// Records `copies` into a list of ours: each of the mirror's window buffers
+/// Records `copies` into a list of ours (and `moving`'s tiles back into the
+/// mirror, whose new places they get there): each of the mirror's window buffers
 /// is promoted to the copy destination by its first copy (a buffer in the
 /// common state, as every buffer is at the start of an
 /// `ExecuteCommandLists` call), and put back to the common state after the
 /// last, which also makes the copies seen by
 /// whatever reads the mirror behind them. The list is retired behind the
 /// submission now being prepared.
-fn record(host: &Host, copies: &[Copy], stores: &[Store]) -> Option<ID3D12CommandList> {
+fn record(host: &Host, copies: &[Copy], stores: &[Store], moving: Option<&Moving>) -> Option<ID3D12CommandList> {
     let taken = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
     let copier = match taken {
         Some(copier) => copier,
@@ -226,18 +442,45 @@ fn record(host: &Host, copies: &[Copy], stores: &[Store]) -> Option<ID3D12Comman
             }
         }
     };
+    let pass = if stores.is_empty() { None } else { super::send::pass(host) };
+    let moving = moving.map(|m| (&m.between.0, &m.moves.pieces[..]));
+    if let Err((call, e)) = record_into(&copier, copies, pass.map(|pass| (pass, stores)), moving) {
+        tracing::error!(%e, call, copies = copies.len(), "arena mirror: its copies' list did not record; they wait for the next submission");
+        // (Not given back: it may be left open.)
+        return None;
+    }
+    let list = copier.list.cast().ok();
+    retire(InUse(Some(copier)));
+    list
+}
+
+/// Tiles that move: the buffer between, and [`copy_out`]'s pieces.
+type Back<'a> = (&'a ID3D12Resource, &'a [(ID3D12Resource, u64, u64, u64)]);
+
+/// [`record`]'s list: `copies`, the `stores` with their pass, and the tiles that
+/// move back into the mirror. On an error, the call that made it.
+fn record_into(
+    copier: &Copier,
+    copies: &[Copy],
+    stores: Option<(&super::send::Pass, &[Store])>,
+    moving: Option<Back<'_>>,
+) -> Result<(), (&'static str, windows::core::Error)> {
     // SAFETY: the allocator and list are ours and idle (new, or given back
     // after their submission finished); the buffers are live and the ranges
     // lie in them.
-    let recorded = unsafe {
+    unsafe {
         copier.allocator.Reset().map_err(|e| ("ID3D12CommandAllocator::Reset", e)).and_then(|()| {
             copier.list.Reset(&copier.allocator, None).map_err(|e| ("ID3D12GraphicsCommandList::Reset", e))?;
             let mut windows: Vec<&ID3D12Resource> = Vec::new();
+            // (Nothing copied below meets them, and the words are the pool's.)
+            if let Some((between, pieces)) = moving {
+                copy_back_in(&copier.list, between, pieces, &mut windows);
+            }
             // The words first (the window's buffer promoted to unordered
             // access by its first dispatch): a range that holds one of them
             // was read later, and is newer or the same.
             let mut stored: Vec<&ID3D12Resource> = Vec::new();
-            if !stores.is_empty() && let Some(pass) = super::send::pass(host) {
+            if let Some((pass, stores)) = stores {
                 copier.list.SetComputeRootSignature(&pass.root);
                 copier.list.SetPipelineState(&pass.pso);
                 for store in stores {
@@ -273,15 +516,7 @@ fn record(host: &Host, copies: &[Copy], stores: &[Store]) -> Option<ID3D12Comman
             }
             copier.list.Close().map_err(|e| ("ID3D12GraphicsCommandList::Close (an invalid copy or barrier)", e))
         })
-    };
-    if let Err((call, e)) = recorded {
-        tracing::error!(%e, call, copies = copies.len(), "arena mirror: its copies' list did not record; they wait for the next submission");
-        // (Not given back: it may be left open.)
-        return None;
     }
-    let list = copier.list.cast().ok();
-    retire(InUse(Some(copier)));
-    list
 }
 
 /// The pool's mirror (`VICTORY_POOL_MIRROR`): the ranges shaders of the
@@ -344,7 +579,7 @@ pub(super) fn pool_back(host: &Host, runs: &[&HostList], number: u64) -> (Option
         (Some((first, last)), _) => (Some(first), Some(last)),
         // (The pull alone, or the copy-back could not record it.)
         (None, Some((plan, (buffer, data)))) => {
-            let last = record_with(host, |list| {
+            let last = record_with(host, "pool mirror (its writes are not landed)", |list| {
                 // SAFETY: our buffer; the windows live (the mirror holds
                 // them), read as copy sources after the lists' writes.
                 unsafe {
@@ -421,7 +656,7 @@ fn copy_back(host: &Host, ranges: Vec<(usize, usize)>, number: u64, pull: &mut P
     let copy = &scratch.copy;
     let out = &scratch.out;
     // Before: the mirror's bytes, copied in the card's memory.
-    let first = record_with(host, |list| {
+    let first = record_with(host, "pool mirror (its writes are not landed)", |list| {
         // SAFETY: our buffers; the windows live (the mirror holds them) and
         // are read as copy sources by promotion from the common state.
         unsafe {
@@ -442,7 +677,7 @@ fn copy_back(host: &Host, ranges: Vec<(usize, usize)>, number: u64, pull: &mut P
     });
     // After: the pass, a group per block.
     let copy_gpu = scratch.copy_gpu;
-    let last = record_with(host, |list| {
+    let last = record_with(host, "pool mirror (its writes are not landed)", |list| {
         // SAFETY: as above; the pass's root signature is in its code, its
         // views are root views of live buffers.
         unsafe {
@@ -692,8 +927,9 @@ fn uav_all() -> D3D12_RESOURCE_BARRIER {
     }
 }
 
-/// A list of ours (retired as [`record`]'s), recorded by `fill`.
-fn record_with(host: &Host, fill: impl FnOnce(&ID3D12GraphicsCommandList)) -> Option<ID3D12CommandList> {
+/// A list of ours (retired as [`record`]'s), recorded by `fill`. `who` it is for,
+/// in the log.
+fn record_with(host: &Host, who: &str, fill: impl FnOnce(&ID3D12GraphicsCommandList)) -> Option<ID3D12CommandList> {
     let taken = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
     let copier = match taken {
         Some(copier) => copier,
@@ -710,7 +946,7 @@ fn record_with(host: &Host, fill: impl FnOnce(&ID3D12GraphicsCommandList)) -> Op
             match made {
                 Ok(copier) => copier,
                 Err(e) => {
-                    tracing::warn!(%e, "pool mirror: CreateCommandAllocator/CreateCommandList failed; its writes are not landed");
+                    tracing::warn!(%e, "{who}: CreateCommandAllocator/CreateCommandList failed; its list is left out");
                     return None;
                 }
             }
@@ -725,7 +961,7 @@ fn record_with(host: &Host, fill: impl FnOnce(&ID3D12GraphicsCommandList)) -> Op
         })
     };
     if let Err((call, e)) = recorded {
-        tracing::error!(%e, call, "pool mirror: its list did not record; its writes are not landed");
+        tracing::error!(%e, call, "{who}: its list did not record and is left out");
         return None;
     }
     let list = copier.list.cast().ok();
@@ -760,4 +996,543 @@ fn pull_buffer(host: &Host) -> Option<(ID3D12Resource, usize)> {
         .get_or_init(|| host.shared_buffer_own(crate::arena::mirror::PULL_BYTES as u64).map(|(b, d)| Held(b, d as usize)))
         .as_ref()
         .map(|h| (h.0.clone(), h.1))
+}
+
+#[cfg(test)]
+mod moving_tests {
+    use windows::Win32::Foundation::CloseHandle;
+
+    use super::*;
+    use crate::arena::mirror::Rig;
+
+    const TILE: usize = 64 << 10;
+    const TILES: usize = 200;
+
+    /// One of these tests at a time: they share [`BETWEEN`].
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// No buffer of another test's device there.
+    fn no_betweens() {
+        let mut betweens = BETWEEN.lock().unwrap_or_else(|e| e.into_inner());
+        *betweens = Betweens { free: Vec::new(), made: 0, making: false, next: 0 };
+    }
+
+    /// The software adapter, or the card with `VICTORY_TILES_TEST_CARD=1`.
+    /// `VICTORY_TILES_TEST_LAYER=1`: with Windows' D3D12 debug layer, if it has it
+    /// (the test alone then: the layer takes the devices made before it away).
+    struct Card {
+        messages: Option<ID3D12InfoQueue>,
+        device: ID3D12Device,
+        queue: ID3D12CommandQueue,
+        fence: ID3D12Fence,
+        sent: std::cell::RefCell<Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)>>,
+        value: std::cell::Cell<u64>,
+    }
+
+    impl Card {
+        fn new() -> Option<Card> {
+            // SAFETY: plain object creation on a device of our own.
+            unsafe {
+                let asked = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+                if asked("VICTORY_TILES_TEST_LAYER") {
+                    let mut layer: Option<ID3D12Debug> = None;
+                    let _ = D3D12GetDebugInterface(&mut layer);
+                    layer.iter().for_each(|l| l.EnableDebugLayer());
+                }
+                let mut device: Option<ID3D12Device> = None;
+                let card = asked("VICTORY_TILES_TEST_CARD");
+                // (Skipped without the software adapter. A device that cannot be
+                // made where there is one is a failure: the test before lost it.)
+                if card {
+                    D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).expect("a device on the card");
+                } else {
+                    let adapter = crate::host::warp_adapter().ok()?;
+                    D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).expect("a device on the software adapter");
+                }
+                let device = device?;
+                let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+                device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32).ok()?;
+                if options.TiledResourcesTier.0 < 1 {
+                    return None;
+                }
+                let queue = device
+                    .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                    .ok()?;
+                let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+                let messages = device.cast::<ID3D12InfoQueue>().ok();
+                eprintln!(
+                    "tiles that move, {}: tiled resources tier {}, debug layer {}",
+                    if card { "ON THE CARD" } else { "on the software adapter" },
+                    options.TiledResourcesTier.0,
+                    if messages.is_some() { "on" } else { "off" }
+                );
+                Some(Card { messages, device, queue, fence, sent: Default::default(), value: Default::default() })
+            }
+        }
+
+        fn buffer(&self, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES, bytes: usize) -> ID3D12Resource {
+            let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+            let mut desc = crate::cardpool::buffer_desc(bytes as u64);
+            if kind != D3D12_HEAP_TYPE_DEFAULT {
+                desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+            }
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: valid descriptions; the out pointer is ours.
+            unsafe { self.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made) }.unwrap();
+            made.unwrap()
+        }
+
+        /// Upload memory holding `dwords`.
+        fn upload(&self, dwords: impl Iterator<Item = u32>) -> ID3D12Resource {
+            let dwords: Vec<u32> = dwords.collect();
+            let buffer = self.buffer(D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, dwords.len() * 4);
+            let mut data = std::ptr::null_mut();
+            // SAFETY: an upload buffer of so many bytes, mapped.
+            unsafe {
+                buffer.Map(0, None, Some(&mut data)).unwrap();
+                std::ptr::copy_nonoverlapping(dwords.as_ptr(), data.cast::<u32>(), dwords.len());
+                buffer.Unmap(0, None);
+            }
+            buffer
+        }
+
+        /// A buffer of `bytes` placed over the beginning of `heap`.
+        fn placed(&self, heap: &ID3D12Heap, bytes: usize) -> ID3D12Resource {
+            let mut made: Option<ID3D12Resource> = None;
+            let desc = crate::cardpool::buffer_desc(bytes as u64);
+            // SAFETY: a valid description; the out pointer is ours.
+            unsafe { self.device.CreatePlacedResource(heap, 0, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made) }.unwrap();
+            made.unwrap()
+        }
+
+        fn read(&self, buffer: &ID3D12Resource, dwords: usize) -> Vec<u32> {
+            let mut data = std::ptr::null_mut();
+            let mut out = vec![0u32; dwords];
+            // SAFETY: a read-back buffer of so many bytes, mapped; the card is done with it.
+            unsafe {
+                buffer.Map(0, None, Some(&mut data)).unwrap();
+                std::ptr::copy_nonoverlapping(data.cast::<u32>(), out.as_mut_ptr(), dwords);
+                buffer.Unmap(0, None);
+            }
+            out
+        }
+
+        /// A list, closed and not sent.
+        fn record(&self, fill: impl FnOnce(&ID3D12GraphicsCommandList)) -> ID3D12CommandList {
+            // SAFETY: plain objects of our own, kept until the end.
+            unsafe {
+                let allocator: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                let list: ID3D12GraphicsCommandList = self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                fill(&list);
+                list.Close().unwrap();
+                let run = list.cast().unwrap();
+                self.sent.borrow_mut().push((allocator, list));
+                run
+            }
+        }
+
+        /// A list for [`record_into`].
+        fn copier(&self) -> Copier {
+            // SAFETY: plain objects of our own.
+            unsafe {
+                let allocator: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                let list: ID3D12GraphicsCommandList = self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                list.Close().unwrap();
+                Copier { allocator, list }
+            }
+        }
+
+        fn send(&self, list: ID3D12CommandList) {
+            // SAFETY: a closed list on our queue.
+            unsafe { self.queue.ExecuteCommandLists(&[Some(list)]) };
+        }
+
+        fn wait(&self) {
+            self.value.set(self.value.get() + 1);
+            // SAFETY: our queue, fence and event.
+            unsafe {
+                self.queue.Signal(&self.fence, self.value.get()).unwrap();
+                let event = CreateEventW(None, false, false, None).unwrap();
+                self.fence.SetEventOnCompletion(self.value.get(), event).unwrap();
+                let waited = WaitForSingleObject(event, 20_000);
+                let _ = CloseHandle(event);
+                if let Err(e) = self.device.GetDeviceRemovedReason() {
+                    panic!("the device is lost: {e}");
+                }
+                assert_eq!(waited, WAIT_OBJECT_0);
+            }
+            assert_eq!(self.errors(), 0, "the debug layer reports errors");
+        }
+
+        /// The errors the debug layer reported, if it is on, said.
+        fn errors(&self) -> usize {
+            let Some(queue) = &self.messages else {
+                return 0;
+            };
+            let mut errors = 0;
+            // SAFETY: each message is read into a buffer of the size the queue
+            // reports, then the queue is emptied.
+            unsafe {
+                for i in 0..queue.GetNumStoredMessages() {
+                    let mut size = 0;
+                    if queue.GetMessage(i, None, &mut size).is_err() || size == 0 {
+                        continue;
+                    }
+                    let mut buffer = vec![0u64; size.div_ceil(8)];
+                    let message = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                    if queue.GetMessage(i, Some(message), &mut size).is_ok() {
+                        let m = &*message;
+                        let text = std::slice::from_raw_parts(m.pDescription, m.DescriptionByteLength);
+                        eprintln!("D3D12 says (severity {}, id {}): {}", m.Severity.0, m.ID.0, String::from_utf8_lossy(text));
+                        errors += usize::from(m.Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0);
+                    }
+                }
+                queue.ClearStoredMessages();
+            }
+            errors
+        }
+    }
+
+    /// `from` copied whole to `to`, which is put back to the common state.
+    fn copy_all(list: &ID3D12GraphicsCommandList, to: &ID3D12Resource, from: &ID3D12Resource, common: bool) {
+        // SAFETY: live buffers of [`TILES`] tiles.
+        unsafe { list.CopyBufferRegion(to, 0, from, 0, (TILES * TILE) as u64) };
+        if common {
+            // SAFETY: an open list, and the copy above left it in that state.
+            unsafe { crate::barstat::rb(list, &[transition(to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]) };
+        }
+    }
+
+    /// What [`Moving`] puts on the queue, without a wait anywhere: lists sent
+    /// before read the old places, lists sent after the new ones, both the same
+    /// bytes; a send in the same list, next to what moves, lands; a list of ours
+    /// between the move and the copies back does no harm; a write behind the move
+    /// lands in the new place. The old places stay taken until the submission has
+    /// finished, and can hold something else then.
+    #[test]
+    fn a_tile_moves_between_lists_on_the_queue() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(card) = Card::new() else {
+            return;
+        };
+        no_betweens();
+        let words = TILES * TILE / 4;
+        let pattern = |salt: u32| (0..words as u32).map(move |i| i.wrapping_mul(0x9e37_79b1) ^ salt);
+        let (first, second, junk) = (card.upload(pattern(1)), card.upload(pattern(2)), card.upload(pattern(3)));
+        let reads: Vec<ID3D12Resource> =
+            (0..4).map(|_| card.buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, TILES * TILE)).collect();
+        let between = Between(card.buffer(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, crate::arena::mirror::MOVE_BYTES as usize));
+        let busy = card.buffer(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, TILES * TILE);
+        let rig = Rig::new(&card.device, &card.queue, 1, 2, |slot| (slot < TILES).then_some(slot));
+        let window = &rig.windows[0];
+        // Runs, single tiles, and the second heap's places in no order.
+        let tiles: Vec<(usize, usize)> = [(3, 255), (4, 254), (5, 10), (6, 11), (40, 0), (41, 1), (100, 77)]
+            .into_iter()
+            .chain((150..199).map(|t| (t, t)))
+            .map(|(tile, to)| (tile, Rig::HEAP_TILES + to))
+            .collect();
+        assert!(tiles.len() <= 64);
+        let moves = rig.moves(&tiles);
+        assert_eq!(moves.pieces.len(), 4, "tiles next to each other in one piece");
+        let counts = rig.counts();
+        assert_eq!((counts.1, counts.3), (2 * Rig::HEAP_TILES - TILES - Rig::HEAP_TILES, (TILES + tiles.len()) as u64));
+
+        card.send(card.record(|list| copy_all(list, window, &first, true)));
+        // Something for the card to do, then a reader of the old places.
+        card.send(card.record(|list| {
+            for _ in 0..30 {
+                copy_all(list, &busy, window, false);
+            }
+            copy_all(list, &reads[0], window, false);
+        }));
+        let out = card.record(|list| copy_out(list, &between.0, &moves.pieces));
+        // Sent in the same list, on both sides of tiles that move: 2 and 7, 8.
+        let sent = [2usize, 7, 8];
+        let copies: Vec<Copy> = sent
+            .iter()
+            .map(|&tile| (second.clone(), (tile * TILE) as u64, window.clone(), (tile * TILE) as u64, TILE as u64, 0))
+            .collect();
+        let back = card.copier();
+        record_into(&back, &copies, None, Some((&between.0, &moves.pieces))).unwrap();
+        let (behind, calls) = Moving { moves, out, between }.go_on(&card.device, &card.queue);
+        assert_eq!(calls, 1, "one window, one heap");
+        // Another list of ours before the copies back.
+        card.send(card.record(|list| copy_all(list, &busy, &second, false)));
+        card.send(back.list.cast().unwrap());
+        card.send(card.record(|list| copy_all(list, &reads[1], window, false)));
+        // A later write, half into tiles that moved (3, 4) and half not (10, 11).
+        card.send(card.record(|list| {
+            // SAFETY: live buffers, the ranges in them.
+            unsafe {
+                list.CopyBufferRegion(window, (3 * TILE) as u64, &second, (3 * TILE) as u64, 2 * TILE as u64);
+                list.CopyBufferRegion(window, (10 * TILE) as u64, &second, (10 * TILE) as u64, 2 * TILE as u64);
+                crate::barstat::rb(list, &[transition(window, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
+            }
+        }));
+        card.send(card.record(|list| copy_all(list, &reads[2], window, false)));
+
+        // Retired as submission 1000: the old places and the buffer are not free
+        // before it, and are with it.
+        let (lag, shards) = (bury_lag(), [Mutex::new(RetirementQueue::new())]);
+        shards[0].lock().unwrap().push_back((1_000, Retired::Any(Box::new(behind))));
+        bury_shards(&shards, 999 + lag);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(rig.counts(), counts, "the old places are taken until it has finished");
+        assert!(Between::take().is_none(), "so is the buffer");
+        card.wait();
+        bury_shards(&shards, 1_000 + lag);
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.counts().3 != TILES as u64 || BETWEEN.lock().unwrap().free.is_empty() {
+            assert!(Instant::now() < until, "they are never free: {:?}", rig.counts());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(rig.counts().1, counts.1 + tiles.len());
+
+        let (a, b): (Vec<u32>, Vec<u32>) = (pattern(1).collect(), pattern(2).collect());
+        let check = |seen: &[u32], changed: &[usize], why: &str| {
+            for tile in 0..TILES {
+                let of = tile * TILE / 4..(tile + 1) * TILE / 4;
+                let want = if changed.contains(&tile) { &b } else { &a };
+                assert!(seen[of.clone()] == want[of], "tile {tile} {why}");
+            }
+        };
+        check(&card.read(&reads[0], words), &[], "before the move");
+        check(&card.read(&reads[1], words), &sent, "behind it");
+        let written = [2, 7, 8, 3, 4, 10, 11];
+        check(&card.read(&reads[2], words), &written, "after the write");
+        for tile in 0..TILES {
+            let moved = tiles.iter().find(|t| t.0 == tile);
+            assert_eq!(rig.place(tile), moved.map_or(tile, |t| t.1));
+        }
+
+        // The old places get other bytes, through a buffer placed over the heap:
+        // what moved does not see it, what did not move does.
+        let over = card.placed(&rig.heaps[0], TILES * TILE);
+        card.send(card.record(|list| copy_all(list, &over, &junk, true)));
+        card.wait();
+        card.send(card.record(|list| copy_all(list, &reads[3], window, false)));
+        card.wait();
+        let (seen, c): (Vec<u32>, Vec<u32>) = (card.read(&reads[3], words), pattern(3).collect());
+        for tile in 0..TILES {
+            let of = tile * TILE / 4..(tile + 1) * TILE / 4;
+            let want = match (tiles.iter().any(|t| t.0 == tile), written.contains(&tile)) {
+                (false, _) => &c,
+                (true, true) => &b,
+                (true, false) => &a,
+            };
+            assert!(seen[of.clone()] == want[of], "tile {tile} with other bytes in the old places");
+        }
+        no_betweens();
+    }
+
+    /// A small mirror compacted as the submitting thread would do it, with the
+    /// planner, sends in the same lists, readers behind every step and waits only
+    /// now and then: every tile holds what was last sent to it, at every step and
+    /// with other bytes in the emptied heaps. And the ways out: a submission not
+    /// sent yet, no buffer, a list that did not record.
+    #[test]
+    fn a_mirror_is_compacted_while_it_is_written_and_read() {
+        const HEAPS: usize = 11;
+        const WORDS: usize = TILE / 4;
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(card) = Card::new() else {
+            return;
+        };
+        no_betweens();
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut roll = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % n
+        };
+        // About a quarter of the heap tiles used, the tiles in two windows.
+        let lies: Vec<Option<usize>> =
+            (0..HEAPS * Rig::HEAP_TILES).map(|slot| (roll(100) < 24).then_some(if slot % 3 == 0 { Rig::WINDOW_TILES + slot } else { slot })).collect();
+        let tiles: Vec<usize> = lies.iter().flatten().copied().collect();
+        let rig = Rig::new(&card.device, &card.queue, 2, HEAPS, |slot| lies[slot]);
+        let at = |tile: usize| (&rig.windows[tile / Rig::WINDOW_TILES], (tile % Rig::WINDOW_TILES * TILE) as u64);
+        let word = |tile: usize, version: u32, i: usize| (i as u32).wrapping_mul(0x9e37_79b1) ^ (tile as u32 * 7919 + version * 104_729);
+        let mut version: std::collections::HashMap<usize, u32> = tiles.iter().map(|&tile| (tile, 0)).collect();
+        // Tiles sent: the copies, from upload memory of their own.
+        let sends = |tiles: &[(usize, u32)]| -> Vec<Copy> {
+            let from = card.upload(tiles.iter().flat_map(|&(tile, version)| (0..WORDS).map(move |i| word(tile, version, i))));
+            let copy = |(i, &(tile, _)): (usize, &(usize, u32))| {
+                let (window, offset) = at(tile);
+                (from.clone(), (i * TILE) as u64, window.clone(), offset, TILE as u64, 0)
+            };
+            tiles.iter().enumerate().map(copy).collect()
+        };
+        // Reads of tiles, to be looked at once the card is done.
+        let reader = |tiles: &[usize]| {
+            let to = card.buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, tiles.len() * TILE);
+            let list = card.record(|list| {
+                for (i, &tile) in tiles.iter().enumerate() {
+                    let (window, offset) = at(tile);
+                    // SAFETY: live buffers, the ranges in them.
+                    unsafe { list.CopyBufferRegion(&to, (i * TILE) as u64, window, offset, TILE as u64) };
+                }
+            });
+            (to, list)
+        };
+        let check = |read: &ID3D12Resource, tiles: &[(usize, u32)], why: &str| {
+            let seen = card.read(read, tiles.len() * WORDS);
+            for (i, &(tile, version)) in tiles.iter().enumerate() {
+                let right = (0..WORDS).all(|k| seen[i * WORDS + k] == word(tile, version, k));
+                assert!(right, "tile {tile} {why}");
+            }
+        };
+
+        let begin = card.copier();
+        let all: Vec<(usize, u32)> = tiles.iter().map(|&tile| (tile, 0)).collect();
+        let copies = sends(&all);
+        record_into(&begin, &copies, None, None).unwrap();
+        card.send(begin.list.cast().unwrap());
+        card.wait();
+        drop(copies);
+        // The planner's first minute, and the second it watches for.
+        assert!(rig.due((1_000, 1), &[], || true, || true).is_none());
+        assert!(rig.due((62_000, 2), &[], || true, || panic!("nothing is due yet")).is_none());
+        // A submission not sent yet: nothing is looked at.
+        let counts = rig.counts();
+        assert!(rig.due((64_000, 3), &[], || false, || panic!("asked for a buffer")).is_none());
+        assert_eq!((rig.said().0, rig.counts(), rig.closed().len()), (1, counts, 0));
+        // No buffer: nothing is chosen.
+        assert!(rig.due((64_000, 3), &[], || true, || Between::take().is_some()).is_none());
+        assert_eq!((rig.said().1, rig.counts(), rig.closed().len()), (1, counts, 0));
+        // A list did not record: all of it is as it was.
+        let places: Vec<usize> = tiles.iter().map(|&tile| rig.place(tile)).collect();
+        let moves = rig.due((65_000, 4), &[], || true, || true).expect("a move");
+        assert_eq!((rig.counts().1, rig.closed().len()), (counts.1 - moves.tiles().len(), 1));
+        moves.undone();
+        assert_eq!((rig.said().2, rig.counts(), rig.said().3), (1, counts, 0));
+        assert_eq!(places, tiles.iter().map(|&tile| rig.place(tile)).collect::<Vec<_>>());
+        assert!(rig.due((66_000, 5), &[], || true, || panic!("so soon")).is_none());
+
+        fill_betweens(|| Some(card.buffer(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, crate::arena::mirror::MOVE_BYTES as usize)));
+        assert_eq!(BETWEEN.lock().unwrap().free.len(), BETWEENS);
+        let other = [0; 2].map(|_| card.buffer(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, 1 << 20));
+        // (What the card reads is kept until it is done.)
+        let (mut kept, mut uploads, mut lists, mut looked, mut moved, mut met) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0, 0);
+        for step in 0..60u64 {
+            let mut sent: Vec<usize> = (0..24).map(|_| tiles[roll(tiles.len())]).collect();
+            sent.sort_unstable();
+            sent.dedup();
+            let new: Vec<(usize, u32)> = sent
+                .iter()
+                .map(|&tile| {
+                    let version = version.get_mut(&tile).unwrap();
+                    *version += 1;
+                    (tile, *version)
+                })
+                .collect();
+            let closed = rig.closed();
+            met += sent.iter().filter(|&&tile| closed.contains(&(rig.place(tile) / Rig::HEAP_TILES))).count();
+            let mut between = None;
+            let moves = rig.due((71_000 + 100 * step, 6 + step), &sent, || true, || {
+                between = Between::take();
+                between.is_some()
+            });
+            let mut look: Vec<usize> = sent.iter().copied().take(6).collect();
+            let list = card.copier();
+            let copies = sends(&new);
+            match moves {
+                Some(moves) => {
+                    let between = between.expect("only with a buffer");
+                    let of = moves.tiles();
+                    assert!(of.iter().all(|(tile, _)| !sent.contains(tile)), "a tile sent with it");
+                    look.extend(of.iter().map(|t| t.0).step_by(5));
+                    moved += of.len();
+                    let out = card.record(|list| copy_out(list, &between.0, &moves.pieces));
+                    record_into(&list, &copies, None, Some((&between.0, &moves.pieces))).unwrap();
+                    let (behind, calls) = Moving { moves, out, between }.go_on(&card.device, &card.queue);
+                    assert!(calls <= 6, "{calls} mapping calls");
+                    kept.push(behind);
+                    // SAFETY: live buffers of one size, in the common state.
+                    card.send(card.record(|list| unsafe { list.CopyResource(&other[0], &other[1]) }));
+                }
+                None => record_into(&list, &copies, None, None).unwrap(),
+            }
+            card.send(list.list.cast().unwrap());
+            lists.push(list);
+            uploads.push(copies);
+            let (read, list) = reader(&look);
+            card.send(list);
+            looked.push((read, look.iter().map(|&tile| (tile, version[&tile])).collect::<Vec<_>>()));
+            if step % 4 == 3 {
+                card.wait();
+                kept.clear();
+                uploads.clear();
+                for (read, tiles) in looked.drain(..) {
+                    check(&read, &tiles, "right after a step");
+                }
+            }
+        }
+        card.wait();
+        kept.clear();
+        let (_, _, empty, held) = rig.counts();
+        assert!(moved > 100 && empty >= 3, "{moved} tiles moved, {empty} heaps empty");
+        assert_eq!((held, rig.said().3), (tiles.len() as u64, empty as u64));
+        assert!(rig.closed().is_empty());
+        assert!(met > 0, "no send met a heap being emptied");
+
+        // Other bytes all over the emptied heaps: nothing of the mirror is there.
+        let used: std::collections::HashSet<usize> = tiles.iter().map(|&tile| rig.place(tile) / Rig::HEAP_TILES).collect();
+        let bytes = Rig::HEAP_TILES * TILE;
+        let junk = card.upload((0..bytes as u32 / 4).map(|i| !i));
+        let mut over = Vec::new();
+        for (n, heap) in rig.heaps.iter().enumerate().filter(|(n, _)| !used.contains(n)) {
+            let buffer = card.placed(heap, bytes);
+            // SAFETY: live buffers of so many bytes.
+            card.send(card.record(|list| unsafe { list.CopyBufferRegion(&buffer, 0, &junk, 0, bytes as u64) }));
+            over.push((n, buffer));
+        }
+        assert_eq!(over.len(), empty);
+        card.wait();
+        let (read, list) = reader(&tiles);
+        card.send(list);
+        card.wait();
+        check(&read, &tiles.iter().map(|&tile| (tile, version[&tile])).collect::<Vec<_>>(), "at the end");
+        no_betweens();
+    }
+
+    /// The buffers between are made once, as many as are wanted; after a refusal
+    /// there is no try for a while.
+    #[test]
+    fn the_buffers_between_are_few_and_not_asked_for_again_at_once() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(card) = Card::new() else {
+            return;
+        };
+        no_betweens();
+        let tries = std::cell::Cell::new(0);
+        let make = |most: usize| {
+            BETWEEN.lock().unwrap().making = true;
+            fill_betweens(|| {
+                tries.set(tries.get() + 1);
+                (tries.get() <= most).then(|| card.buffer(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, 65_536))
+            });
+        };
+        make(2);
+        assert_eq!(tries.get(), 3, "refused once, and no more tries");
+        {
+            let betweens = BETWEEN.lock().unwrap();
+            assert!(!betweens.making && betweens.made == 2 && betweens.next > now_ms() + BETWEEN_AGAIN_MS / 2);
+        }
+        // (It is too soon: no thread is started.)
+        Between::make();
+        assert!(!BETWEEN.lock().unwrap().making);
+        BETWEEN.lock().unwrap().next = 0;
+        make(99);
+        let (one, two) = (Between::take().unwrap(), Between::take().unwrap());
+        {
+            let betweens = BETWEEN.lock().unwrap();
+            assert_eq!((betweens.made, betweens.free.len()), (BETWEENS, BETWEENS - 2));
+        }
+        Between::make();
+        assert!(!BETWEEN.lock().unwrap().making, "no more than those");
+        drop((one, two));
+        assert_eq!(BETWEEN.lock().unwrap().free.len(), BETWEENS);
+        no_betweens();
+    }
 }

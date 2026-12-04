@@ -15,6 +15,10 @@
 //!   released, and one of them would keep a whole heap of the arena's.
 //! - A heap that has been empty for a while is named ([`Slabs::empties`]) and
 //!   taken out ([`Slabs::let_go`]). Its number may be used again later.
+//! - A heap being emptied (`super::compact`, off by default) is closed
+//!   ([`Slabs::close`]): a new range goes there only when no other heap has a
+//!   free tile, and then it is open again. It is also open again once it is
+//!   empty: a long range finds it there, as any other empty heap.
 //!
 //! Nothing here talks to the device (`H` is the heap, whatever it is), and
 //! nothing here waits for the card: the caller does both.
@@ -40,6 +44,24 @@ struct Slab<H> {
     left: usize,
     /// When it last became empty (milliseconds); it counts only while it is.
     since: u64,
+    /// Being emptied by the compaction ([`Slabs::close`]).
+    closed: bool,
+    /// Emptied by it, and nothing taken from it since.
+    emptied: bool,
+    /// When it was made, closed or opened, was last seen empty
+    /// ([`Slabs::rest`]), or last got a tile of another heap's
+    /// ([`Slabs::take_in`]): the compaction leaves it alone for a while.
+    touched: u64,
+}
+
+/// A heap as the compaction sees it ([`Slabs::seen`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub(super) number: usize,
+    /// Tiles of it in use.
+    pub(super) used: usize,
+    pub(super) closed: bool,
+    pub(super) touched: u64,
 }
 
 impl<H> Slab<H> {
@@ -99,11 +121,29 @@ impl<H> Slabs<H> {
     /// `owner`'s, taken: the first and how many. The fullest heap that has them
     /// all in a row; if none has, the longest row there is, of the fullest heap
     /// with one so long. `None`: no heap of its has a free tile.
+    ///
+    /// Closed heaps come last, and one that is taken from is open again: what is
+    /// asked for goes before what is being emptied.
     pub(super) fn take(&mut self, owner: u8, most: usize) -> Option<(usize, usize)> {
         let want = most.clamp(1, self.per);
+        let (number, from, n) = match self.pick(owner, want, false) {
+            Some(found) => found,
+            None => {
+                let found = self.pick(owner, want, true)?;
+                self.slabs[found.0].closed = false;
+                found
+            }
+        };
+        self.mark_taken(number, from, n);
+        Some((number * self.per + from, n))
+    }
+
+    /// Where [`Slabs::take`] takes `want` tiles from, among the closed heaps or
+    /// the others: the heap's number, the first tile and how many.
+    fn pick(&self, owner: u8, want: usize, closed: bool) -> Option<(usize, usize, usize)> {
         // (Tiles left, the heap's number, the run): the fewest left so far.
         let mut whole: Option<(usize, usize, usize)> = None;
-        let of_owner = |slab: &Slab<H>| slab.heap.is_some() && slab.owner == owner && slab.left != 0;
+        let of_owner = |slab: &Slab<H>| slab.heap.is_some() && slab.owner == owner && slab.left != 0 && slab.closed == closed;
         for (number, slab) in self.slabs.iter().enumerate().filter(|(_, slab)| of_owner(slab)) {
             if slab.left >= want
                 && whole.is_none_or(|(left, ..)| slab.left < left)
@@ -113,28 +153,82 @@ impl<H> Slabs<H> {
                 whole = Some((slab.left, number, from));
             }
         }
-        let (number, from, n) = match whole {
-            Some((_, number, from)) => (number, from, want),
+        match whole {
+            Some((_, number, from)) => Some((number, from, want)),
             None => {
                 let runs = self.slabs.iter().enumerate().filter(|(_, slab)| of_owner(slab));
                 let runs = runs.filter_map(|(number, slab)| Some((slab.left, number, slab.run(self.per, want)?)));
                 let (_, number, (from, n)) = runs.min_by_key(|&(left, number, (_, n))| (std::cmp::Reverse(n), left, number))?;
-                (number, from, n)
+                Some((number, from, n))
             }
-        };
+        }
+    }
+
+    /// The free tiles `[from, from + n)` of heap `number` are in use.
+    fn mark_taken(&mut self, number: usize, from: usize, n: usize) {
         let slab = &mut self.slabs[number];
         for tile in from..from + n {
             slab.free[tile / 64] &= !(1 << (tile % 64));
         }
         slab.left -= n;
+        slab.emptied = false;
+    }
+
+    /// Up to `most` free heap tiles next to each other in heap `number`, taken
+    /// at `now` for tiles of another heap's (`super::compact`).
+    pub(super) fn take_in(&mut self, number: usize, most: usize, now: u64) -> Option<(usize, usize)> {
+        let slab = self.slabs.get(number).filter(|s| s.heap.is_some() && s.left != 0)?;
+        let (from, n) = slab.run(self.per, most.clamp(1, self.per))?;
+        self.mark_taken(number, from, n);
+        self.slabs[number].touched = now;
         Some((number * self.per + from, n))
+    }
+
+    /// `owner`'s heaps.
+    pub(super) fn seen(&self, owner: u8) -> Vec<Seen> {
+        let heaps = self.slabs.iter().enumerate().filter(|(_, s)| s.heap.is_some() && s.owner == owner);
+        heaps.map(|(number, s)| Seen { number, used: self.per - s.left, closed: s.closed, touched: s.touched }).collect()
+    }
+
+    /// Heap `number` is being emptied, from `now` on.
+    pub(super) fn close(&mut self, number: usize, now: u64) {
+        self.set_closed(number, true, now);
+    }
+
+    /// Heap `number` is as any other again, from `now` on.
+    pub(super) fn open(&mut self, number: usize, now: u64) {
+        self.set_closed(number, false, now);
+    }
+
+    fn set_closed(&mut self, number: usize, closed: bool, now: u64) {
+        if let Some(slab) = self.slabs.get_mut(number).filter(|s| s.heap.is_some()) {
+            slab.closed = closed;
+            slab.touched = now;
+        }
+    }
+
+    /// Whether heap `number` is closed ([`Slabs::close`]).
+    pub(super) fn is_closed(&self, number: usize) -> bool {
+        self.slabs.get(number).is_some_and(|s| s.heap.is_some() && s.closed)
+    }
+
+    /// Heap `number` is left alone by the compaction, from `now` on.
+    pub(super) fn rest(&mut self, number: usize, now: u64) {
+        if let Some(slab) = self.slabs.get_mut(number) {
+            slab.touched = now;
+        }
+    }
+
+    /// Whether heap `number` became empty while closed, and is so still.
+    pub(super) fn was_emptied(&self, number: usize) -> bool {
+        self.slabs.get(number).is_some_and(|s| s.heap.is_some() && s.emptied)
     }
 
     /// A new heap of `owner`'s, all its tiles free, made at `now`.
     pub(super) fn add(&mut self, owner: u8, heap: H, now: u64) {
         let mut free = [0u64; MOST / 64];
         free[..self.per / 64].fill(u64::MAX);
-        let slab = Slab { heap: Some(heap), owner, free, left: self.per, since: now };
+        let slab = Slab { heap: Some(heap), owner, free, left: self.per, since: now, closed: false, emptied: false, touched: now };
         match self.slabs.iter().position(|s| s.heap.is_none()) {
             Some(number) => self.slabs[number] = slab,
             None => self.slabs.push(slab),
@@ -155,6 +249,8 @@ impl<H> Slabs<H> {
         slab.left += 1;
         if slab.left == self.per {
             slab.since = now;
+            // (Nothing is left to empty.)
+            slab.emptied = std::mem::take(&mut slab.closed);
         }
     }
 
@@ -193,6 +289,8 @@ impl<H> Slabs<H> {
         let heap = slab.heap.take()?;
         slab.left = 0;
         slab.free = [0; MOST / 64];
+        slab.closed = false;
+        slab.emptied = false;
         Some(heap)
     }
 
@@ -367,6 +465,96 @@ mod tests {
         s.give_back(64, 9_500);
         assert!(s.empties(ARENA, 10_000, 5_000, 0, 9).is_empty());
         assert_eq!(s.empties(ARENA, 14_000, 5_000, 0, 9), [1]);
+    }
+
+    /// A heap being emptied gets new tiles only when no other has one, and is
+    /// not being emptied from then on.
+    #[test]
+    fn a_closed_heap_is_the_last_one_taken_from() {
+        let mut s = made(3);
+        for _ in 0..3 {
+            s.take(ARENA, 64);
+        }
+        for (heap, n) in [(0, 10), (1, 60), (2, 20)] {
+            for tile in 0..n {
+                s.give_back(heap * 64 + tile, 1);
+            }
+        }
+        s.close(1, 7);
+        assert!(s.is_closed(1) && !s.is_closed(0) && !s.is_closed(9));
+        assert_eq!(s.take(ARENA, 40), Some((128, 20)), "heap 1 has 60 in a row, and is closed");
+        assert_eq!(s.take(ARENA, 40), Some((0, 10)));
+        assert_eq!(
+            s.seen(ARENA),
+            [
+                Seen { number: 0, used: 64, closed: false, touched: 0 },
+                Seen { number: 1, used: 4, closed: true, touched: 7 },
+                Seen { number: 2, used: 64, closed: false, touched: 0 },
+            ]
+        );
+        assert_eq!(s.take(ARENA, 40), Some((64, 40)), "before a new heap is made");
+        assert!(!s.is_closed(1));
+        assert_eq!(s.take(ARENA, 40), Some((104, 20)));
+        assert_eq!(s.take(ARENA, 1), None);
+    }
+
+    #[test]
+    fn tiles_are_taken_in_the_heap_named() {
+        let mut s = made(2);
+        s.take(ARENA, 64);
+        s.take(ARENA, 64);
+        for tile in [64 + 3, 64 + 4, 64 + 9, 5] {
+            s.give_back(tile, 1);
+        }
+        assert_eq!(s.take_in(1, 8, 30), Some((67, 2)));
+        assert_eq!(s.take_in(1, 8, 31), Some((73, 1)));
+        assert_eq!(s.take_in(1, 8, 32), None);
+        assert_eq!(s.take_in(7, 8, 32), None, "no such heap");
+        assert_eq!(s.seen(ARENA)[1], Seen { number: 1, used: 64, closed: false, touched: 31 });
+        // A heap let go is not closed any more, nor is the one with its number.
+        s.close(1, 39);
+        for tile in 64..128 {
+            s.give_back(tile, 40);
+        }
+        assert!(s.was_emptied(1));
+        s.close(1, 41);
+        assert_eq!(s.let_go(1), Some(1));
+        s.close(1, 42);
+        assert!(!s.is_closed(1) && !s.was_emptied(1) && s.take_in(1, 1, 43).is_none());
+        s.add(ARENA, 8, 44);
+        assert!(!s.is_closed(1) && !s.was_emptied(1));
+    }
+
+    /// A heap that was emptied is there for a long range before the holes in
+    /// other heaps are, and counts as emptied until something is taken from it.
+    #[test]
+    fn an_emptied_heap_serves_a_long_range_in_one_piece() {
+        let mut s = made(3);
+        for _ in 0..3 {
+            s.take(ARENA, 64);
+        }
+        // Single holes in heaps 0 and 2.
+        for tile in (0..64).step_by(2) {
+            s.give_back(tile, 1);
+            s.give_back(128 + tile, 1);
+        }
+        s.close(1, 5);
+        for tile in 64..128 {
+            assert!(s.is_closed(1), "not all of it is free");
+            s.give_back(tile, 6);
+        }
+        assert!(!s.is_closed(1) && s.was_emptied(1) && !s.was_emptied(0));
+        // What fits a hole goes there, as it does with any empty heap.
+        assert_eq!(s.take(ARENA, 1), Some((0, 1)));
+        assert!(s.was_emptied(1));
+        assert_eq!(s.take(ARENA, 64), Some((64, 64)), "in one piece");
+        assert!(!s.was_emptied(1));
+        // Empty again without the compaction: not its doing.
+        for tile in 64..128 {
+            s.give_back(tile, 7);
+        }
+        assert!(!s.was_emptied(1));
+        assert_eq!(s.empties(ARENA, 9_000, 1_000, 0, 9), [1]);
     }
 
     #[test]
