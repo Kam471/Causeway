@@ -348,9 +348,7 @@ bounded warm-up/timing measurements, see [the deterministic SR check](upscaler-v
   downloads it by itself from the mod's own GitHub release (v1.7.2, about 5 MB,
   checked against the SHA-256 its author published) into
   `%LOCALAPPDATA%\victory\mfg-unlocker`, and every start loads it. Nothing is
-  renamed or copied. The script launcher loads it too
-  (`scripts\play-nvidia.ps1`, and Steam through it): before, only
-  `victory play` did, so a start from the script carried the switch and no mod.
+  renamed or copied.
   What it unlocks is DLSS frame generation, so **DLSS has to be on and FRAME
   GENERATION at 2X or more**; with frame generation off, or FSR 3 picked, the
   mod is left out rather than loaded for nothing, and the start says so.
@@ -371,8 +369,8 @@ bounded warm-up/timing measurements, see [the deterministic SR check](upscaler-v
 NVIDIA's place: Streamline then reports DLSS Frame Generation as supported, and
 the mod makes the frames itself (FSR 3.1 based), so the F1 menu's 2X to 6X run
 on an RTX 20 or 30. NVIDIA does not support this. Tried: DLSS Enabler 4.9.0 on
-an RTX 2080 8 GB, driver 621.40, Windows 11, with the script launcher
-(`PLAY_FRAMEGEN.cmd`, `scripts\play-nvidia.ps1`).
+an RTX 2080 8 GB, driver 621.40, Windows 11, with the script launcher of
+that time (since removed).
 
 1. Its `version.dll` goes beside `target\release\victory.exe` as `winmm.dll`:
    victory.exe imports `winmm.dll`, not `version.dll`, so a `version.dll` there
