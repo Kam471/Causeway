@@ -366,6 +366,7 @@ pub(crate) fn line(memory: Option<[u64; 4]>) {
     let room = crate::pool::texture_room();
     let targets = crate::resource::card_targets();
     let [arena, arena_free, arena_empty, let_go, pool] = crate::arena::mirror::card_bytes();
+    let compaction = crate::arena::mirror::compaction_on_card();
     // The buffers of our own: all of them, and which.
     let [copies, befores, windows, mapped, arenas] = crate::shadow::card_kinds();
     let buffers = BUFFERS.load(Relaxed);
@@ -386,7 +387,7 @@ pub(crate) fn line(memory: Option<[u64; 4]>) {
     tracing::info!(
         "card memory by kind: {} MB in use of a budget of {} MB ({} % of it{}); textures the title fills {} MB, free room in their blocks {} MB, \
          render targets, depth and other textures shaders write {} MB, the arena mirror's heaps {} MB ({} MB of them free tiles, {arena_empty} heaps \
-         empty, {let_go} given back since the start), the pool mirror's heaps {} MB, buffers {} MB (copies of title buffers {} MB, their hashes {} MB, \
+         empty, {let_go} given back since the start{compaction}), the pool mirror's heaps {} MB, buffers {} MB (copies of title buffers {} MB, their hashes {} MB, \
          card windows {} MB, windows the CPU maps {} MB, by-address arenas {} MB, spare scratch {} MB, ready-made {} MB, others {} MB), the swap \
          chain's {chain_buffers} buffers by their size {} MB (the use rose by {} MB while it was made, frame generation's first part with it), no \
          counter names {} MB{} (DLSS and frame generation{}, pipelines, descriptor heaps, the driver, overlays; VICTORY_CARD_COUNT=1 says who asked \

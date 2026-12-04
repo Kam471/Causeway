@@ -30,6 +30,7 @@
 //! noted them ([`check`]).
 #![cfg(windows)]
 
+mod compact;
 pub(crate) mod due_diff;
 pub(crate) mod heat;
 pub(crate) mod homes;

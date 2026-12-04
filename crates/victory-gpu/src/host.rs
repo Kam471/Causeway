@@ -6851,6 +6851,17 @@ fn wait_sent() {
     SEND_STATS[3].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
 }
 
+/// Whether [`sender`] has done everything published so far. Under the submission
+/// lock it stays so until its holder publishes or lets go: everything of the
+/// title's is on the queue then, as none is sent in any other way.
+fn all_sent() -> bool {
+    if !EVER_PUBLISHED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let sends = SENDS.lock().unwrap_or_else(|e| e.into_inner());
+    sends.1 == sends.2
+}
+
 /// The thread that sends published submissions ([`split_send`]), in order.
 fn sender() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};

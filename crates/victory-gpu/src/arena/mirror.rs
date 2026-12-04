@@ -93,6 +93,10 @@
 //!   a heap none of whose tiles is in use any more goes back to the system
 //!   ([`let_go_empty`]), the sooner the fuller the card is ([`empty_rule`]).
 //!   Without it the heaps stay for the whole run.
+//! - `VICTORY_ARENA_MIRROR_COMPACT=1` ([`compact_on`], off by default; with the
+//!   two above): tiles move from the emptiest heaps to free places in fuller
+//!   ones, so that more heaps become empty and go back ([`moves_due`] says how,
+//!   `super::compact` chooses).
 //!
 //! With `VICTORY_BUDGET_GUARD=1` (`crate::cardbudget`), while the card is over
 //! its budget line: tiles nobody holds go after [`OVER_KEEP_MS`] and below the
@@ -108,6 +112,7 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
+use super::compact;
 use super::slabs::{Slabs, past_floor};
 
 /// A tile of a reserved buffer.
@@ -257,6 +262,14 @@ fn heaps_back_on() -> bool {
     *ON.get_or_init(|| give_back_on() && std::env::var_os("VICTORY_ARENA_MIRROR_HEAPS_BACK").is_none_or(|v| v != "0"))
 }
 
+/// Whether tiles move to make heaps empty ([`moves_due`];
+/// `VICTORY_ARENA_MIRROR_COMPACT=1`, off by default; not without
+/// [`heaps_back_on`], as it would give nothing back). Read once.
+pub(crate) fn compact_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR_COMPACT").is_some_and(|v| v == "1") && heaps_back_on())
+}
+
 /// The size of the heaps the tiles are taken from
 /// (`VICTORY_ARENA_MIRROR_HEAP_MB`: 4, 8, 16, 32 or 64; 16 unless set). It was
 /// 64 MiB: a heap goes back only when all of it is free, and what is asked for
@@ -367,6 +380,10 @@ struct Heaps {
     released: u64,
     /// Heaps given back to the system since the start ([`let_go_empty`]).
     let_go: u64,
+    /// Of them, those the compaction emptied ([`moves_due`]).
+    compacted: u64,
+    /// The arena's tiles given memory since the start ([`give`]).
+    given: u64,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -381,6 +398,8 @@ static HEAPS: std::sync::LazyLock<Mutex<Heaps>> = std::sync::LazyLock::new(|| {
         leaving: BTreeMap::new(),
         released: 0,
         let_go: 0,
+        compacted: 0,
+        given: 0,
     })
 });
 
@@ -1216,6 +1235,9 @@ fn give(made: &Made, heaps: &mut Heaps, missing: &[usize]) -> Result<(), Refused
             made.committed[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
         }
         heaps.tiles += n as u64;
+        if made.idx == ARENA {
+            heaps.given += n as u64;
+        }
         i += n;
     }
     Ok(())
@@ -1330,12 +1352,11 @@ fn let_go_empty(heaps: &mut Heaps) -> Vec<ID3D12Heap> {
     }
     LAST.store(now, Relaxed);
     let (wait, kept, most) = empty_rule(crate::cardbudget::used_percent(), crate::cardbudget::over(), heap_bytes());
-    let gone: Vec<ID3D12Heap> = heaps
-        .slabs
-        .empties(ARENA, now, wait, kept, most)
-        .into_iter()
-        .filter_map(|number| heaps.slabs.let_go(number))
-        .collect();
+    let mut gone: Vec<ID3D12Heap> = Vec::new();
+    for number in heaps.slabs.empties(ARENA, now, wait, kept, most) {
+        heaps.compacted += u64::from(heaps.slabs.was_emptied(number));
+        gone.extend(heaps.slabs.let_go(number));
+    }
     heaps.let_go += gone.len() as u64;
     crate::cardbudget::gave(crate::cardbudget::Gave::MirrorHeaps, gone.len() as u64 * heap_bytes());
     gone
@@ -1366,7 +1387,7 @@ fn put_pending(device: &ID3D12Device, queue: &ID3D12CommandQueue, pending: Vec<(
         if let Some(made) = made_by(idx).filter(|_| !of.is_empty()) {
             let (gone, maps) = standing(&of);
             unmap(queue, made, &gone);
-            map_region(device, queue, made, maps);
+            map_region(device, queue, made, maps, false);
         }
     }
 }
@@ -1458,8 +1479,9 @@ fn unmap(queue: &ID3D12CommandQueue, made: &Made, gone: &BTreeMap<usize, usize>)
     }
 }
 
-/// [`map_pending`] for one region's mappings.
-fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mut pending: Vec<(u32, u32, ID3D12Heap, u32)>) {
+/// [`map_pending`] for one region's mappings. `moved`: of tiles that are mapped
+/// already, to other heap tiles from here on ([`Moves::go`]). The calls it took.
+fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mut pending: Vec<(u32, u32, ID3D12Heap, u32)>, moved: bool) -> u64 {
     let tiles = made.len.div_ceil(TILE);
     // Pages at home on the card: a tile is mapped again each time the title
     // shows another page there; of a tile's mappings since the last
@@ -1488,7 +1510,7 @@ fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mu
         let twice = (first..first + count)
             .filter(|&tile| made.mapped[tile / 64].fetch_or(1 << (tile % 64), SeqCst) & (1 << (tile % 64)) != 0)
             .count();
-        if twice != 0 && !again {
+        if twice != 0 && !again && !moved {
             tracing::error!(first, count, twice, "arena mirror: tiles given out to be mapped again left out");
             return false;
         }
@@ -1567,6 +1589,344 @@ fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mu
             "arena mirror: the device is removed right after UpdateTileMappings of its tiles"
         );
     }
+    calls
+}
+
+/// The compaction's choosing ([`moves_due`]). Its lock is taken by the submitting
+/// thread and the lines of the log, never under [`HEAPS`]', and nothing is
+/// written under it.
+static COMPACTION: Mutex<compact::Compactor> = Mutex::new(compact::Compactor::new());
+
+/// What the compaction costs the submitting thread, in microseconds: moves since
+/// the start (how many, all, mapping calls, the longest since the last line), and
+/// looks that moved nothing (as many, without the calls).
+static MOVE_COST: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static LOOK_COST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A move took the submitting thread so long, with so many mapping calls.
+pub(crate) fn move_took(spent: std::time::Duration, calls: u64) {
+    let us = spent.as_micros() as u64;
+    MOVE_COST[0].fetch_add(1, Relaxed);
+    MOVE_COST[1].fetch_add(us, Relaxed);
+    MOVE_COST[2].fetch_add(calls, Relaxed);
+    MOVE_COST[3].fetch_max(us, Relaxed);
+}
+
+/// The tiles as the compaction sees them, under [`HEAPS`]' lock.
+struct Look<'a> {
+    made: &'a Made,
+    /// Tiles this submission sends.
+    sends: BTreeMap<usize, usize>,
+    /// Tiles with a mapping given out and not put on the queue.
+    pending: BTreeMap<usize, usize>,
+}
+
+impl Look<'_> {
+    /// The heap tile `tile` has, if it has memory.
+    fn slot(&self, tile: usize) -> Option<usize> {
+        let place = self.made.place.get(tile).filter(|_| self.made.is_committed(tile))?;
+        (place.load(Relaxed) as usize).checked_sub(1)
+    }
+}
+
+impl compact::Tiles for Look<'_> {
+    fn lying_in(&self, first: usize, n: usize) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (a, b) in self.made.committed_runs(0, self.made.place.len()) {
+            for tile in a..b {
+                if let Some(slot) = (self.made.place[tile].load(Relaxed) as usize).checked_sub(1)
+                    && (first..first + n).contains(&slot)
+                    && self.lies_in(tile, slot)
+                {
+                    out.push((tile, slot));
+                }
+            }
+        }
+        out
+    }
+
+    fn lies_in(&self, tile: usize, slot: usize) -> bool {
+        self.slot(tile) == Some(slot)
+            && self.made.mapped[tile / 64].load(SeqCst) & (1 << (tile % 64)) != 0
+            && !meets(&self.pending, tile, tile + 1)
+            // (A tile cut by the arena's end is not a whole one.)
+            && (tile + 1) * TILE <= self.made.len
+    }
+
+    fn busy(&self, tile: usize) -> bool {
+        meets(&self.sends, tile, tile + 1)
+    }
+
+    fn held(&self) -> Vec<usize> {
+        let cut = (self.made.len / TILE, self.made.len.div_ceil(TILE));
+        let ranges = self.sends.iter().chain(&self.pending).map(|(&a, &b)| (a, b)).chain([cut]);
+        ranges.flat_map(|(a, b)| a..b).filter_map(|tile| self.slot(tile)).collect()
+    }
+
+    fn window(&self, tile: usize) -> usize {
+        tile / WINDOW_TILES
+    }
+}
+
+/// What a move is of: a mirror, the heaps its tiles have, and the choosing. (A
+/// test has its own.)
+#[derive(Clone, Copy)]
+struct Parts {
+    made: &'static Made,
+    heaps: &'static Mutex<Heaps>,
+    plan: &'static Mutex<compact::Compactor>,
+}
+
+/// Tiles that move with a submission ([`moves_due`]).
+pub(crate) struct Moves {
+    of: Parts,
+    moves: Vec<compact::Move>,
+    /// Their new mappings.
+    maps: Vec<(u32, u32, ID3D12Heap, u32)>,
+    /// Their bytes: the window's buffer, the offset in it, the offset in the
+    /// buffer between ([`MOVE_BYTES`]) and how many.
+    pub(crate) pieces: Vec<(ID3D12Resource, u64, u64, u64)>,
+    /// The time the submitting thread spent on them so far.
+    pub(crate) spent: std::time::Duration,
+    /// When they were chosen.
+    ms: u64,
+}
+
+/// The size of the buffer the tiles go through.
+pub(crate) const MOVE_BYTES: u64 = (compact::BATCH * TILE) as u64;
+
+/// The compaction's part in a submission ([`compact_on`]), on the submitting
+/// thread, behind [`map_pending`]: the tiles to move with it, if any. `taken`:
+/// what it sends ([`take_dirty`]). `clear`: every submission before it is on the
+/// direct queue, and no other queue reads the mirror. `buffer`: there is a buffer
+/// for them to go through; asked before any tile is chosen, and only with
+/// something to gain.
+///
+/// How a tile moves (`crate::host`'s `arena_uploads` does it). On the queue, in
+/// this order:
+/// 1. a list of ours copies the tile to a buffer of ours on the card;
+/// 2. its mapping changes to the new heap tile ([`Moves::go`]);
+/// 3. the list that begins every submission, where the sends are, copies it
+///    back to the same card address.
+///
+/// What else of ours goes to the queue between 2 and 3 (a list that sends title
+/// buffers to the card, a copy for the CPU to read) does not touch the mirror.
+/// The tile's address, its placements, its descriptors and its committed bit
+/// stay. Nothing crosses the bus, and title memory is not read: what shaders
+/// wrote moves along too.
+///
+/// Why nobody reads wrong bytes or a tile without memory:
+/// - Work already on the queue reads the old heap tile: the queue changes a
+///   mapping where the call stands among its lists. The old heap tile is not
+///   free until this submission and all before it have finished ([`Moved`], as
+///   [`Gone`]), and stays as it was until then.
+/// - Lists recorded before, and preludes recorded later by the sending thread,
+///   name the address. They are sent behind step 3 and read the same bytes.
+/// - A submission published and not sent yet (`VICTORY_SUBMIT_SPLIT=1`) would
+///   come behind step 2 without step 3's bytes: with one there nothing moves
+///   (`clear`). None comes in between: this is under the submission lock, all
+///   others are sent under it or published in its order.
+/// - A send of this submission does not meet a tile that moves with it
+///   ([`Look::busy`]): both are copies in one list. All other sends are lists
+///   before step 1 or behind step 3.
+/// - With a second queue nothing moves (`clear`). Frame generation reads
+///   pictures, not the mirror.
+/// - If a list cannot be recorded, steps 1 to 3 are all left out
+///   ([`Moves::undone`]).
+///
+/// The tile's state does not change meanwhile on another thread: it has memory
+/// and is not `leaving`, so [`commit`] and [`Gone`] pass it by, and [`release`]
+/// is this thread's. One with a mapping still `pending` does not move.
+pub(crate) fn moves_due(
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    taken: &[(usize, usize, ID3D12Resource, u64)],
+    clear: impl FnOnce() -> bool,
+    buffer: impl FnOnce() -> bool,
+) -> Option<Moves> {
+    if !compact_on() {
+        return None;
+    }
+    let made = MADE.get().and_then(Option::as_ref).filter(|m| on() && m.gives_back())?;
+    let of = Parts { made, heaps: &HEAPS, plan: &COMPACTION };
+    let (_, kept, _) = empty_rule(crate::cardbudget::used_percent(), crate::cardbudget::over(), heap_bytes());
+    let (moves, pending) = of.moves(crate::host::coarse_ms(), crate::queue::frame_count(), kept, taken, clear, buffer)?;
+    put_pending(device, queue, pending);
+    if moves.pieces.is_empty() || moves.maps.len() != moves.moves.len() {
+        tracing::error!("arena mirror: tiles to move in a window without a buffer, or to no heap, left out");
+        moves.undone();
+        return None;
+    }
+    Some(moves)
+}
+
+impl Parts {
+    /// [`moves_due`] at `ms` in frame `frame`, with `kept` empty heaps that stay:
+    /// the tiles that move, their new heap tiles taken, and the mappings that wait
+    /// for the queue and go there first.
+    #[allow(clippy::type_complexity)]
+    fn moves(
+        self,
+        ms: u64,
+        frame: u64,
+        kept: usize,
+        taken: &[(usize, usize, ID3D12Resource, u64)],
+        clear: impl FnOnce() -> bool,
+        buffer: impl FnOnce() -> bool,
+    ) -> Option<(Moves, Vec<(u8, u32, u32, Option<ID3D12Heap>, u32)>)> {
+        let made = self.made;
+        let mut plan = self.plan.lock().unwrap_or_else(|e| e.into_inner());
+        if !plan.due(ms, frame) {
+            return None;
+        }
+        if !clear() {
+            plan.idle(compact::Idle::NotSent);
+            return None;
+        }
+        let began = std::time::Instant::now();
+        let mut sends = BTreeMap::new();
+        for &(at, len, ..) in taken {
+            // (The pool's lie elsewhere.)
+            let (from, to) = (at.max(made.at), (at + len).min(made.at + made.len));
+            if from < to {
+                insert(&mut sends, (from - made.at) / TILE, (to - made.at).div_ceil(TILE));
+            }
+        }
+        let (moves, maps, pending) = {
+            let mut guard = self.heaps.lock().unwrap_or_else(|e| e.into_inner());
+            let heaps = &mut *guard;
+            let mut pending = BTreeMap::new();
+            for p in heaps.pending.iter().filter(|p| p.0 == ARENA) {
+                insert(&mut pending, p.1 as usize, (p.1 + p.2) as usize);
+            }
+            let look = Look { made, sends, pending };
+            let moves = plan.step(&compact::Now { ms, frame, given: heaps.given, kept }, ARENA, &mut heaps.slabs, &look, buffer);
+            if moves.is_empty() {
+                drop(guard);
+                let us = began.elapsed().as_micros() as u64;
+                LOOK_COST[0].fetch_add(1, Relaxed);
+                LOOK_COST[1].fetch_add(us, Relaxed);
+                LOOK_COST[2].fetch_max(us, Relaxed);
+                return None;
+            }
+            heaps.tiles += moves.len() as u64;
+            let maps: Vec<(u32, u32, ID3D12Heap, u32)> = moves
+                .iter()
+                .filter_map(|m| heaps.slabs.heap_of(m.to).map(|(heap, at)| (m.tile as u32, 1, heap.clone(), at as u32)))
+                .collect();
+            // A heap tile taken now may be free since `map_pending`, the going of
+            // its last tile's mapping still here: it goes first, as always.
+            (moves, maps, std::mem::take(&mut heaps.pending))
+        };
+        drop(plan);
+        let pieces = pieces_of(made, &moves).unwrap_or_default();
+        Some((Moves { of: self, moves, maps, pieces, spent: began.elapsed(), ms }, pending))
+    }
+}
+
+/// [`Moves::pieces`] of `moves`, which come in the tiles' order: one after the
+/// other in the buffer between, tiles next to each other in one piece. `None`: a
+/// window without a buffer.
+fn pieces_of(made: &Made, moves: &[compact::Move]) -> Option<Vec<(ID3D12Resource, u64, u64, u64)>> {
+    let mut out: Vec<(ID3D12Resource, u64, u64, u64)> = Vec::new();
+    for (i, m) in moves.iter().enumerate() {
+        let (window, offset) = made.window_of(made.at + m.tile * TILE)?;
+        match out.last_mut() {
+            Some(last) if last.0.as_raw() == window.buffer.as_raw() && last.1 + last.3 == offset => last.3 += TILE as u64,
+            _ => out.push((window.buffer.clone(), offset, (i * TILE) as u64, TILE as u64)),
+        }
+    }
+    Some(out)
+}
+
+impl Moves {
+    /// Their bytes are in the buffer between, as far as `queue` goes, and the
+    /// list that copies them back is the first one to touch the mirror: their
+    /// mappings change here. The heap tiles they were in, for the caller to
+    /// retire, and the mapping calls.
+    pub(crate) fn go(self, device: &ID3D12Device, queue: &ID3D12CommandQueue) -> (Moved, u64) {
+        {
+            let _heaps = self.of.heaps.lock().unwrap_or_else(|e| e.into_inner());
+            for m in &self.moves {
+                self.of.made.place[m.tile].store(m.to as u32 + 1, Relaxed);
+            }
+        }
+        let slots = self.moves.iter().map(|m| m.from as u32).collect();
+        let calls = map_region(device, queue, self.of.made, self.maps, true);
+        (Moved { heaps: self.of.heaps, slots }, calls)
+    }
+
+    /// They do not move: their new heap tiles are free again (never mapped).
+    pub(crate) fn undone(self) {
+        let mut plan = self.of.plan.lock().unwrap_or_else(|e| e.into_inner());
+        let mut heaps = self.of.heaps.lock().unwrap_or_else(|e| e.into_inner());
+        heaps.tiles -= self.moves.len() as u64;
+        plan.undo(&self.moves, &mut heaps.slabs, self.ms);
+    }
+}
+
+/// The heap tiles that tiles moved out of, to be retired: dropped once every
+/// submission that may have read them has finished, on whatever thread. They are
+/// free then (nothing is mapped to them since the move).
+pub(crate) struct Moved {
+    heaps: &'static Mutex<Heaps>,
+    slots: Vec<u32>,
+}
+
+impl Drop for Moved {
+    fn drop(&mut self) {
+        let now = crate::host::coarse_ms();
+        let mut heaps = self.heaps.lock().unwrap_or_else(|e| e.into_inner());
+        for &slot in &self.slots {
+            heaps.slabs.give_back(slot as usize, now);
+            heaps.tiles -= 1;
+        }
+    }
+}
+
+/// The compaction's part of the card memory line (empty without it).
+pub(crate) fn compaction_on_card() -> String {
+    if !compact_on() {
+        return String::new();
+    }
+    let moved = COMPACTION.lock().unwrap_or_else(|e| e.into_inner()).moved;
+    let back = HEAPS.lock().unwrap_or_else(|e| e.into_inner()).compacted;
+    format!(
+        ", {back} of those by compaction, which moved {moved} tiles, {} MB, on the card and sent 0 MB for it",
+        (moved as usize * TILE) >> 20
+    )
+}
+
+/// The compaction's line (none without it).
+fn compaction_line() {
+    if !compact_on() {
+        return;
+    }
+    let back = HEAPS.lock().unwrap_or_else(|e| e.into_inner()).compacted;
+    // (The submitting thread takes this lock at every submission: the line is
+    // written without it.)
+    let (moved, batches, emptied, given_up, undone, looks) = {
+        let mut plan = COMPACTION.lock().unwrap_or_else(|e| e.into_inner());
+        (plan.moved, plan.batches, plan.emptied, plan.given_up, plan.undone, std::mem::take(&mut plan.looks))
+    };
+    let looks: Vec<String> =
+        compact::IDLE_NAMES.iter().zip(looks).filter(|&(_, n)| n != 0).map(|(name, n)| format!("{name} {n}")).collect();
+    let [moves, move_us, calls] = std::array::from_fn(|i| MOVE_COST[i].load(Relaxed));
+    let [idle, idle_us] = std::array::from_fn(|i| LOOK_COST[i].load(Relaxed));
+    let each = |all: u64, n: u64| all as f64 / n.max(1) as f64;
+    tracing::info!(
+        "arena mirror's compaction (VICTORY_ARENA_MIRROR_COMPACT=1), since the start: {moved} tiles moved ({} MB, each copied twice on the card, \
+         none sent over the bus) in {batches} times, {emptied} heaps emptied, {back} given back, {given_up} given up, {undone} times undone; on the \
+         submitting thread a move took {:.0} us on average ({} at the longest since the last line) with {:.1} mapping calls, a look that moved \
+         nothing {:.0} us ({} at the longest); looks since the last line that moved nothing: [{}]",
+        (moved as usize * TILE) >> 20,
+        each(move_us, moves),
+        MOVE_COST[3].swap(0, Relaxed),
+        each(calls, moves),
+        each(idle_us, idle),
+        LOOK_COST[2].swap(0, Relaxed),
+        looks.join(", "),
+    );
 }
 
 /// Whether `[at, at + len)` touches the arena with the mirror on (for the
@@ -4200,6 +4560,7 @@ pub(crate) fn line(frames: f64) {
             AGAIN.load(Relaxed),
             per(FRESH_BYTES.swap(0, Relaxed)) / 1e6,
         );
+        compaction_line();
     }
     if super::due_diff::on() {
         tracing::info!("mirror{}{}", super::due_diff::line(frames), super::heat::line(frames));
@@ -4218,9 +4579,185 @@ pub(crate) fn line(frames: f64) {
     }
 }
 
+/// A mirror of its own on a test's device, for the tests of the moves
+/// (`crate::host`'s `arena_uploads`): its windows, heaps and planner.
+#[cfg(test)]
+pub(crate) struct Rig {
+    of: Parts,
+    pub(crate) windows: Vec<ID3D12Resource>,
+    pub(crate) heaps: Vec<ID3D12Heap>,
+}
+
+#[cfg(test)]
+impl Rig {
+    pub(crate) const HEAP_TILES: usize = 256;
+    pub(crate) const WINDOW_TILES: usize = WINDOW_TILES;
+    const AT: usize = 0x10_0000_0000;
+
+    /// `heaps` heaps and `windows` windows; heap tile `slot` is mapped, on `queue`,
+    /// to tile `lies(slot)`, or free.
+    pub(crate) fn new(
+        device: &ID3D12Device,
+        queue: &ID3D12CommandQueue,
+        windows: usize,
+        heaps: usize,
+        lies: impl Fn(usize) -> Option<usize>,
+    ) -> Rig {
+        let made: &'static Made = Box::leak(Box::new(region(0, Rig::AT, windows * WINDOW)));
+        let heaps: Vec<ID3D12Heap> = (0..heaps)
+            .map(|_| {
+                let desc = D3D12_HEAP_DESC {
+                    SizeInBytes: (Rig::HEAP_TILES * TILE) as u64,
+                    Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    Alignment: 0,
+                    Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+                };
+                let mut heap: Option<ID3D12Heap> = None;
+                // SAFETY: a valid description; the out pointer is ours.
+                unsafe { device.CreateHeap(&desc, &mut heap) }.unwrap();
+                heap.unwrap()
+            })
+            .collect();
+        let windows: Vec<ID3D12Resource> = made
+            .windows
+            .iter()
+            .map(|window| {
+                let mut buffer: Option<ID3D12Resource> = None;
+                let desc = crate::cardpool::buffer_desc(WINDOW as u64);
+                // SAFETY: as above.
+                unsafe { device.CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer) }.unwrap();
+                let buffer = buffer.unwrap();
+                // SAFETY: a live buffer.
+                let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+                assert!(window.set(Some(Window { buffer: buffer.clone(), gpu })).is_ok());
+                buffer
+            })
+            .collect();
+        let mut slabs = Slabs::new(Rig::HEAP_TILES);
+        for heap in &heaps {
+            slabs.add(ARENA, heap.clone(), 0);
+        }
+        let (mut tiles, mut maps) = (0, Vec::new());
+        while slabs.take(ARENA, Rig::HEAP_TILES).is_some() {}
+        for slot in 0..heaps.len() * Rig::HEAP_TILES {
+            let Some(tile) = lies(slot) else {
+                slabs.give_back(slot, 0);
+                continue;
+            };
+            made.committed[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
+            made.place[tile].store(slot as u32 + 1, Relaxed);
+            let heap = heaps[slot / Rig::HEAP_TILES].clone();
+            maps.push((tile as u32, 1, heap, (slot % Rig::HEAP_TILES) as u32));
+            tiles += 1;
+        }
+        map_region(device, queue, made, maps, false);
+        let heaps_of = Heaps { slabs, tiles, pending: Vec::new(), leaving: BTreeMap::new(), released: 0, let_go: 0, compacted: 0, given: 0 };
+        let of = Parts { made, heaps: Box::leak(Box::new(Mutex::new(heaps_of))), plan: Box::leak(Box::new(Mutex::new(compact::Compactor::new()))) };
+        Rig { of, windows, heaps }
+    }
+
+    /// The move of `tiles` (in order): each, and the heap tile it goes to.
+    pub(crate) fn moves(&self, tiles: &[(usize, usize)]) -> Moves {
+        let moves: Vec<compact::Move> =
+            tiles.iter().map(|&(tile, to)| compact::Move { tile, from: self.place(tile), to }).collect();
+        {
+            let mut heaps = self.of.heaps.lock().unwrap();
+            heaps.tiles += tiles.len() as u64;
+            // (Those asked for are taken one by one, so the others are too.)
+            while heaps.slabs.take_in(tiles[0].1 / Rig::HEAP_TILES, 1, 0).is_some() {}
+        }
+        let map = |&(tile, to): &(usize, usize)| (tile as u32, 1, self.heaps[to / Rig::HEAP_TILES].clone(), (to % Rig::HEAP_TILES) as u32);
+        let maps = tiles.iter().map(map).collect();
+        let pieces = pieces_of(self.of.made, &moves).unwrap();
+        Moves { of: self.of, moves, maps, pieces, spent: Default::default(), ms: 0 }
+    }
+
+    /// [`moves_due`] here, at `ms` in frame `frame`, with the tiles `sends` sent.
+    /// What waits for the queue is left out of the answer, and must be nothing.
+    pub(crate) fn due(
+        &self,
+        (ms, frame): (u64, u64),
+        sends: &[usize],
+        clear: impl FnOnce() -> bool,
+        buffer: impl FnOnce() -> bool,
+    ) -> Option<Moves> {
+        let taken: Vec<(usize, usize, ID3D12Resource, u64)> =
+            sends.iter().map(|&tile| (Rig::AT + tile * TILE, TILE, self.windows[0].clone(), 0)).collect();
+        let (moves, pending) = self.of.moves(ms, frame, 0, &taken, clear, buffer)?;
+        assert!(pending.is_empty() && moves.maps.len() == moves.moves.len());
+        Some(moves)
+    }
+
+    /// Where the mirror has `tile` now: the heap tile.
+    pub(crate) fn place(&self, tile: usize) -> usize {
+        self.of.made.place[tile].load(Relaxed) as usize - 1
+    }
+
+    /// Its heaps, their free tiles, the empty heaps, and the tiles it counts.
+    pub(crate) fn counts(&self) -> (usize, usize, usize, u64) {
+        let heaps = self.of.heaps.lock().unwrap();
+        let (held, free, empty) = heaps.slabs.counts(ARENA);
+        (held, free, empty, heaps.tiles)
+    }
+
+    /// The heaps being emptied.
+    pub(crate) fn closed(&self) -> Vec<usize> {
+        let heaps = self.of.heaps.lock().unwrap();
+        (0..self.heaps.len()).filter(|&n| heaps.slabs.is_closed(n)).collect()
+    }
+
+    /// Times a look found a submission not sent, no buffer, and a move undone;
+    /// heaps emptied.
+    pub(crate) fn said(&self) -> (u64, u64, u64, u64) {
+        let plan = self.of.plan.lock().unwrap();
+        (plan.looks[compact::Idle::NotSent as usize], plan.looks[compact::Idle::NoBuffer as usize], plan.undone, plan.emptied)
+    }
+}
+
+#[cfg(test)]
+impl Moves {
+    /// The tiles, and the heap tile each goes to.
+    pub(crate) fn tiles(&self) -> Vec<(usize, usize)> {
+        self.moves.iter().map(|m| (m.tile, m.to)).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tile is the compaction's to move when it is mapped where the mirror says,
+    /// nothing about it waits, and the submission does not send it.
+    #[test]
+    fn the_compaction_sees_tiles_that_stand_still() {
+        use compact::Tiles;
+        let made: &'static Made = Box::leak(Box::new(region(0, 0x10_0000_0000, 200 * TILE + 4096)));
+        let bit = |bits: &[AtomicU64], tile: usize| bits[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
+        for (tile, slot) in [(3, 256), (4, 257), (70, 300), (71, 511), (72, 512), (73, 310), (74, 311), (200, 320)] {
+            made.place[tile].store(slot + 1, Relaxed);
+            // (73 was released: it has a place and no memory. 74 is not mapped yet.)
+            if tile != 73 {
+                bit(&made.committed, tile);
+            }
+            if tile != 74 {
+                bit(&made.mapped, tile);
+            }
+        }
+        let look = Look {
+            made,
+            sends: [(3, 4), (71, 73), (90, 99)].into_iter().collect(),
+            pending: [(60, 71)].into_iter().collect(),
+        };
+        // (70's mapping waits; 72 lies in another heap; 200 is cut by the end.)
+        assert_eq!(look.lying_in(256, 256), [(3, 256), (4, 257), (71, 511)]);
+        assert!(look.lies_in(72, 512) && !look.lies_in(72, 513) && !look.lies_in(5, 1) && !look.lies_in(9_999, 1));
+        assert!(look.busy(3) && !look.busy(4) && !look.busy(70) && look.busy(72));
+        // (Those sent, the one that waits, and the one that is cut.)
+        let mut held = compact::Tiles::held(&look);
+        held.sort_unstable();
+        assert_eq!(held, [256, 300, 320, 511, 512]);
+        assert_eq!((look.window(WINDOW_TILES - 1), look.window(WINDOW_TILES)), (0, 1));
+    }
 
     /// Committed tiles are told apart by what they were taken for, and
     /// texture tiles by whether shaders write them.
