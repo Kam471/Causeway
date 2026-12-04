@@ -122,6 +122,10 @@ try {
         # with a DualSense connected at the start (or CONTROLS DUALSENSE); Xbox pads and keys and mouse play as without them.
         $sets += ",VICTORY_DS_TRIGGERS=1"
     }
+    # SandBar's automatic RAM keeping off (VICTORY_KEEP_RAM_GB=0, the behaviour before it). With it on, x-n9 lost the card while
+    # loading in 3 of 4 starts (0x887A0007 about a minute in, the PC down to 0.4-0.7 GB free); with it off (q31, 2026-12-04) 3 of
+    # 3 starts reached the world in 72 s with no loss, 23.5-23.8 fps. -Extra VICTORY_KEEP_RAM_GB=<n> sets a fixed minimum instead.
+    $sets += ",VICTORY_KEEP_RAM_GB=0"
     [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory $exe -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
 } finally {
