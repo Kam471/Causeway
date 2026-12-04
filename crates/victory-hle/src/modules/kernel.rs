@@ -795,6 +795,39 @@ fn priority_rules(
     }
 }
 
+/// `VICTORY_TITLE_PRIORITY_MAX=n` (-1 to 2, off by default): every title thread
+/// held at `n` at most for the whole run, but for "time critical" (the title's
+/// audio thread), which is kept. Ten of the title's job threads ask for
+/// "highest" and spin while they wait; above the submitting thread and its
+/// helpers ("above normal") they take their processors from them (wait
+/// profile of 2026-11-29 on a 6-core Ryzen 5 7500X3D: 10 % of the submitting
+/// thread's time ready but not running; with `n = 0` the frame went from 52.6
+/// to 48.1 ms on a fixed bench, before this port). Darner a606a44 (GPL-3.0),
+/// Series S, RTX 5070 + Ryzen 5 7500X3D: heavy part 44.7 to 40.8 ms a frame,
+/// p99 55.6 to 50.5, the texture stand-in read about five times less often.
+fn priority_max() -> Option<i32> {
+    static MAX: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let max = std::env::var("VICTORY_TITLE_PRIORITY_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .map(|n| n.clamp(-1, 2));
+        if let Some(n) = max {
+            tracing::info!(n, "the title's thread priorities are capped (VICTORY_TITLE_PRIORITY_MAX), time critical kept");
+        }
+        max
+    })
+}
+
+/// `given` held at `max` at most, "time critical" kept ([`priority_max`]).
+fn held_at(given: i32, max: Option<i32>) -> i32 {
+    const TIME_CRITICAL: i32 = 15;
+    match max {
+        Some(max) if given != TIME_CRITICAL => given.min(max),
+        _ => given,
+    }
+}
+
 /// `VICTORY_STARTUP_PRIORITIES`, in seconds.
 fn startup_window() -> Option<std::time::Duration> {
     static WINDOW: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
@@ -915,7 +948,7 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
             raised.push((kept as usize, priority));
         }
     }
-    let given = title_priority(priority, raise, cap);
+    let given = held_at(title_priority(priority, raise, cap), priority_max());
     let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     if !asked.contains(&priority) {
         asked.push(priority);
@@ -1681,6 +1714,22 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// `VICTORY_TITLE_PRIORITY_MAX`: highest and above normal held at the cap,
+    /// time critical kept, the rest unchanged; off, nothing changes.
+    #[test]
+    fn priority_max_holds_all_but_time_critical() {
+        let asks = [-15, -2, -1, 0, 1, 2, 15];
+        let held = |max| -> Vec<i32> {
+            asks.iter()
+                .map(|&p| held_at(title_priority(p, true, false), max))
+                .collect()
+        };
+        assert_eq!(held(None), [-1, -1, -1, 0, 1, 2, 15]);
+        assert_eq!(held(Some(0)), [-1, -1, -1, 0, 0, 0, 15]);
+        assert_eq!(held(Some(1)), [-1, -1, -1, 0, 1, 1, 15]);
+        assert_eq!(held(Some(-1)), [-1, -1, -1, -1, -1, -1, 15]);
     }
 
     /// Idle, lowest, normal, highest and time critical asks under each
