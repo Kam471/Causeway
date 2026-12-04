@@ -449,6 +449,7 @@ impl Worker {
             }
             drop(last);
             self.queue.Signal(&self.fence, value)?;
+            crate::hang::signalled("copy queue, texture uploads", &self.fence, value);
             // (Without an event: this waits.)
             self.fence.SetEventOnCompletion(value, windows::Win32::Foundation::HANDLE::default())?;
         }

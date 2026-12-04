@@ -1455,6 +1455,7 @@ pub(super) mod put_off {
         super::late::COUNTS[6].fetch_add(fills.len() as u64, Ordering::Relaxed);
         super::late::COUNTS[7].fetch_add(1, Ordering::Relaxed);
         let value = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::hang::signalled("a thread of ours: fills put off", &fence.0, value);
         JOBS.lock().unwrap_or_else(|e| e.into_inner()).push_back(Job {
             card: Fence(card.clone()),
             after,
@@ -1825,6 +1826,7 @@ impl Host {
                 copied.push((to.clone(), *dst, *dst + op.len));
             }
         }
+        own.list.own_pass(crate::hang::Own::Steps);
         #[cfg(feature = "diagnostics")]
         own.list.note_op(|| {
             format!(

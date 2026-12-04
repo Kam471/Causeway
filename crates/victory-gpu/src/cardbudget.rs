@@ -158,6 +158,7 @@ pub(crate) fn look(memory: Option<[u64; 4]>) {
         return;
     };
     USED_PERCENT.store(used.saturating_mul(100).checked_div(budget).unwrap_or(0), Relaxed);
+    crate::hang::memory_looked(used, budget);
     if !on() {
         return;
     }

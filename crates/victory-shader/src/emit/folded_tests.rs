@@ -22,14 +22,14 @@ fn op(e: Encoding, name: &str) -> u32 {
 
 /// Console code being written, with labels for branches.
 #[derive(Default)]
-struct Code {
-    a: Asm,
+pub(super) struct Code {
+    pub(super) a: Asm,
     labels: std::collections::HashMap<&'static str, usize>,
     jumps: Vec<(usize, &'static str)>,
 }
 
 impl Code {
-    fn vop2(&mut self, name: &str, d: u8, s0: Src, s1: u8) {
+    pub(super) fn vop2(&mut self, name: &str, d: u8, s0: Src, s1: u8) {
         let (c, lit) = match s0 {
             Src::Code(c) => (u32::from(c), None),
             Src::Lit(l) => (255, Some(l)),
@@ -38,13 +38,13 @@ impl Code {
         self.a.words.extend(lit);
     }
 
-    fn vopc(&mut self, name: &str, s0: Src, s1: u8) {
+    pub(super) fn vopc(&mut self, name: &str, s0: Src, s1: u8) {
         let Src::Code(c) = s0 else { panic!("literal") };
         self.a.words.push(0b011_1110 << 25 | op(Encoding::Vopc, name) << 17 | u32::from(s1) << 9 | u32::from(c));
     }
 
     /// `buffer_store_dword v<data>, v<addr>, s[8:11], 0 offen offset:<offset>`
-    fn store(&mut self, data: u8, addr: u8, offset: u32) {
+    pub(super) fn store(&mut self, data: u8, addr: u8, offset: u32) {
         self.a.words.push(0x38 << 26 | op(Encoding::Mubuf, "buffer_store_dword") << 18 | 1 << 12 | offset);
         self.a.words.push(0x80 << 24 | 2 << 16 | u32::from(data) << 8 | u32::from(addr));
     }
@@ -54,16 +54,16 @@ impl Code {
         self.a.words.push(u32::from(dst) << 24 | u32::from(data) << 8 | u32::from(addr));
     }
 
-    fn label(&mut self, name: &'static str) {
+    pub(super) fn label(&mut self, name: &'static str) {
         self.labels.insert(name, self.a.words.len());
     }
 
-    fn branch(&mut self, name: &str, to: &'static str) {
+    pub(super) fn branch(&mut self, name: &str, to: &'static str) {
         self.jumps.push((self.a.words.len(), to));
         self.a.sopp(name, 0);
     }
 
-    fn words(mut self) -> Vec<u32> {
+    pub(super) fn words(mut self) -> Vec<u32> {
         for (at, to) in self.jumps {
             let d = self.labels[to] as i64 - at as i64 - 1;
             self.a.words[at] |= u32::from(d as i16 as u16);

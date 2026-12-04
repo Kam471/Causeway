@@ -311,6 +311,7 @@ pub(crate) fn light(list: &HostList, lit: This, colour: This, rect: RECT) -> boo
     list.keep(cells);
     list.keep(points);
     list.keep(&pipeline);
+    list.own_pass(crate::hang::Own::Mirror);
     let l = &list.list;
     // SAFETY: an open list; a slot of our heap; live resources and objects
     // (the pass's own live as long as the process, the pipeline is kept by

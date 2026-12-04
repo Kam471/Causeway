@@ -422,6 +422,7 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
             a.queue.ExecuteCommandLists(&[Some(a.list.clone())]);
             a.value += 1;
             a.queue.Signal(&a.fence, a.value)?;
+            crate::hang::signalled(MAPPING, &a.fence, a.value);
             if a.fence.GetCompletedValue() < a.value {
                 a.fence.SetEventOnCompletion(a.value, a.event)?;
                 WaitForSingleObject(a.event, INFINITE);
@@ -453,6 +454,9 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
     }
     Ok(())
 }
+
+/// The fence of [`mapped`]'s copy queue, in the report of a hang.
+const MAPPING: &str = "copy queue, new memory mapped";
 
 /// Times, microseconds, longest, and coalesced waiters of [`mapped`].
 static MAPPED: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
@@ -513,6 +517,7 @@ pub(crate) fn with_copy_queue_sync(
         f(&a.queue);
         a.value += 1;
         a.queue.Signal(&a.fence, a.value)?;
+        crate::hang::signalled(MAPPING, &a.fence, a.value);
         if a.fence.GetCompletedValue() < a.value {
             a.fence.SetEventOnCompletion(a.value, a.event)?;
             WaitForSingleObject(a.event, INFINITE);
@@ -776,6 +781,7 @@ pub(crate) fn resident_soon(device: &ID3D12Device, object: &impl Interface, map:
         // SAFETY: a live heap or resource of the device's, our fence.
         unsafe { asker.EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE, &[Some(object)], fence, value)? };
         ASKED.store(value, Ordering::Release);
+        crate::hang::signalled(NEW_MEMORY, fence, value);
         LATER_STATS[0].fetch_add(1, Ordering::Relaxed);
         LATER_STATS[1].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         return Ok(());
@@ -852,6 +858,9 @@ pub(crate) fn before_send(queue: &ID3D12CommandQueue) {
     before_run(queue);
 }
 
+/// [`resident_soon`]'s fence, in the report of a hang.
+const NEW_MEMORY: &str = "Windows: new memory made resident";
+
 /// [`before_send`] for [`resident_soon`] alone.
 fn before_run(queue: &ID3D12CommandQueue) {
     let asked = ASKED.load(Ordering::Acquire);
@@ -862,6 +871,9 @@ fn before_run(queue: &ID3D12CommandQueue) {
     // SAFETY: our fence and a live queue.
     unsafe {
         if fence.GetCompletedValue() < asked {
+            if crate::hang::watching() && queue.GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT {
+                crate::hang::direct_waits(NEW_MEMORY, fence, asked);
+            }
             let _ = queue.Wait(fence, asked);
             LATER_STATS[5].fetch_add(1, Ordering::Relaxed);
         }
@@ -1412,12 +1424,21 @@ pub(crate) fn removal_context() -> String {
 /// the device-removed data the runtime kept ([`dred_kept`]: the faulting
 /// address in every build, breadcrumbs with hardware ray tracing): called by
 /// whoever finds the host device removed. Always: a crash path.
+///
+/// Several threads find it removed at once, and each ends the process next:
+/// those behind the first wait until all is said
+/// (`VICTORY_REMOVAL_WAIT_MS`, 3000; 0: they do not).
 pub(crate) fn log_removal_context() {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SAID.swap(true, Ordering::Relaxed) {
-        return;
-    }
+    static SAID: crate::hang::SaidOnce = crate::hang::SaidOnce::new();
+    SAID.say(thread_id(), crate::hang::removal_wait(), say_removal_context);
+}
+
+fn say_removal_context() {
     tracing::error!("when the host device went: {}", removal_context());
+    // (Ahead of the rest: it takes no lock a failing thread may hold.)
+    if crate::hang::watching() {
+        tracing::error!("where the card stood (VICTORY_D3D12_DRED):{}", crate::hang::report());
+    }
     let Some(host) = host() else { return };
     // SAFETY: plain queries of a removed device.
     let reason = match unsafe { host.device.GetDeviceRemovedReason() } {
@@ -1434,18 +1455,12 @@ pub(crate) fn log_removal_context() {
 
 /// What device-removed data the runtime is asked to keep, at the device's
 /// making: `(faulting address, breadcrumbs)`, only as asked for with
-/// `VICTORY_D3D12_DRED` (`faults`; `light` or on: diagnostics builds). Upstream
-/// keeps the faulting address in every build and breadcrumbs with hardware ray
-/// tracing; in SandBar new diagnostics stay off unless asked for, so a removed
-/// device's reason is always logged, its data only when kept.
+/// `VICTORY_D3D12_DRED` (`faults`, `marks`, `light`; on: diagnostics builds).
+/// Upstream keeps the faulting address in every build and breadcrumbs with
+/// hardware ray tracing; in SandBar new diagnostics stay off unless asked for,
+/// so a removed device's reason is always logged, its data only when kept.
 pub(crate) fn dred_kept() -> (bool, bool) {
-    static KEPT: OnceLock<(bool, bool)> = OnceLock::new();
-    *KEPT.get_or_init(|| {
-        if std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "0") {
-            return (false, false);
-        }
-        (dred_any(), dred_on() || dred_light())
-    })
+    (dred_any(), dred_on() || dred_light())
 }
 
 /// Time spent in submissions since the last frame-rate line, in
@@ -2058,6 +2073,7 @@ fn create() -> anyhow::Result<Host> {
         let rtv_start = rtvs.GetCPUDescriptorHandleForHeapStart().ptr;
         let dsv_start = dsvs.GetCPUDescriptorHandleForHeapStart().ptr;
         tracing::info!("host D3D12 device ready");
+        crate::hang::start(&device);
         crate::upload::reserve_early();
         say_separation_switches();
         Ok(Host {
@@ -2548,6 +2564,8 @@ pub(crate) struct HostList {
     /// What its indirect executions ran, for the report of a removed device.
     #[cfg(feature = "diagnostics")]
     indirects: indirects::Shared,
+    /// The programs it binds, for the same ([`crate::hang`]), if asked for.
+    hang: Option<std::sync::Arc<crate::hang::ListBook>>,
     /// The work its indirect executions may still do (`indirect`): a
     /// shader-writable word, zeroed when the list is submitted, and after
     /// it what the clamp notes about mesh records. In memory the CPU maps:
@@ -3600,35 +3618,30 @@ fn record_twin_copy(
 /// Whether device-removed data is on (`VICTORY_D3D12_DRED`, diagnostics
 /// builds).
 pub(crate) fn dred_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_DRED") && !dred_faults() && !dred_light())
+    crate::hang::mode() == crate::hang::Mode::Full
 }
 
-/// Breadcrumbs and the faulting address, but no markers and no texts
-/// (`VICTORY_D3D12_DRED=light`): which list a removed device stopped in, at
-/// which of its commands, and the pipelines the list binds; formatting a text
-/// for every command is what makes the whole of it slow.
+/// Breadcrumbs and the faulting address, but no texts
+/// (`VICTORY_D3D12_DRED=light`, every build): which list a removed device
+/// stopped in, at which of its commands, and the program bound there
+/// ([`crate::hang`]); formatting a text for every command is what makes the
+/// whole of it slow.
 pub(crate) fn dred_light() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "light")
-    })
+    crate::hang::mode() == crate::hang::Mode::Light
 }
 
-/// Any of the three.
-pub(crate) fn dred_any() -> bool {
-    dred_on() || dred_light() || dred_faults()
-}
-
-/// Whether only the faulting address of a removed device is kept
-/// (`VICTORY_D3D12_DRED=faults`): no breadcrumbs, no markers and no texts, so
-/// it costs next to nothing and can stay on while the title is played. In every
-/// build, not only diagnostics ones: the rig launcher asks for it, so that a
-/// hung card (0x887A0006) leaves the address it faulted at and the names of the
+/// Any of them.
+///
+/// With `VICTORY_D3D12_DRED=faults` only the faulting address of a removed
+/// device is kept: no breadcrumbs, no markers and no texts, so it costs next to
+/// nothing and can stay on while the title is played. In every build, not only
+/// diagnostics ones: the rig launcher asks for it, so that a hung card
+/// (0x887A0006) leaves the address it faulted at and the names of the
 /// allocations there. (The book of objects stays with diagnostics builds.)
-pub(crate) fn dred_faults() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "faults"))
+/// `marks` keeps that too, and has the card mark where it is
+/// ([`crate::hang`]).
+pub(crate) fn dred_any() -> bool {
+    crate::hang::mode() != crate::hang::Mode::Off
 }
 
 /// The lists alive while device-removed data is on, by the number their name
@@ -3647,14 +3660,8 @@ static LIST_NOTES: Mutex<
     >,
 > = Mutex::new(std::collections::BTreeMap::new());
 
-/// The number in the name of a list of ours ("victory host list 7", which the
-/// debug layer ends with a note of its own in brackets).
 #[cfg(feature = "diagnostics")]
-fn list_number(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix("victory host list ")?;
-    let digits = rest.split(' ').next()?;
-    (rest.len() == digits.len() || rest[digits.len()..].starts_with(" (")).then(|| digits.parse().ok()).flatten()
-}
+use crate::hang::list_number;
 
 /// Indirect mesh dispatches since the last frame line: the largest group
 /// count a record asked for, and the groups asked in all (from the lists'
@@ -7777,6 +7784,9 @@ mod beside {
         value: u64,
     }
 
+    /// Its fence, in the report of a hang.
+    const BESIDE: &str = "a thread of ours: fills made beside";
+
     struct Beside {
         fence: ID3D12Fence,
         jobs: Mutex<std::sync::mpsc::Sender<Job>>,
@@ -7909,6 +7919,8 @@ mod beside {
             }
         }
         let value = beside.sent.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::hang::signalled(BESIDE, &beside.fence, value);
+        crate::hang::direct_waits(BESIDE, &beside.fence, value);
         let jobs = beside.jobs.lock().unwrap_or_else(|e| e.into_inner());
         if jobs.send(Job { fills, value }).is_err() {
             fail(format_args!("the thread that makes fills beside submissions is gone"));
@@ -8860,6 +8872,10 @@ impl Host {
                     self.device
                         .CreateCommandList(0, kind, &allocator, None)?;
                 list.Close()?;
+                // (For the breadcrumbs alone.)
+                if dred_kept().1 {
+                    name(&list, || "victory list of copies or state changes".to_owned());
+                }
                 Ok((allocator, list))
             })()
         };
@@ -8898,11 +8914,13 @@ impl Host {
             let pipelines = std::sync::Arc::<Mutex<std::collections::BTreeSet<String>>>::default();
             #[cfg(feature = "diagnostics")]
             let indirects = indirects::Shared::default();
+            let hang = crate::hang::ListBook::new();
+            if let Some(book) = &hang {
+                name(&list, || format!("victory host list {}", book.id()));
+            }
             #[cfg(feature = "diagnostics")]
-            if dred_on() || dred_light() {
-                static NUMBER: AtomicU32 = AtomicU32::new(0);
-                let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-                name(&list, || format!("victory host list {number}"));
+            if let Some(book) = &hang {
+                let number = book.id();
                 let mut all = LIST_NOTES.lock().unwrap_or_else(|e| e.into_inner());
                 if number.is_multiple_of(256) {
                     all.retain(|_, l| l.0.strong_count() > 0);
@@ -8916,7 +8934,10 @@ impl Host {
                     ),
                 );
             }
-            // The list is open and empty: its run is timed from here.
+            // The list is open and empty: its run is timed, and marked, from here.
+            if let Some(book) = &hang {
+                book.opened(&list);
+            }
             let meter = crate::cardmeter::begin(&list, crate::cardmeter::Kind::Lists).raw();
             Ok(HostList {
                 allocator: Mutex::new((allocator, now_ms())),
@@ -8934,6 +8955,7 @@ impl Host {
                 pipelines,
                 #[cfg(feature = "diagnostics")]
                 indirects,
+                hang,
                 budget: OnceLock::new(),
                 card_budget: OnceLock::new(),
                 queries: Mutex::default(),
@@ -9006,6 +9028,7 @@ impl Host {
         let target = state.0;
         // SAFETY: our queue and the clock's fence.
         let _ = unsafe { self.queue.Signal(&clock.fence, target) };
+        crate::hang::signalled("direct queue, every send", &clock.fence, target);
         if let Some((since, worked_then)) = state.1.take() {
             gaps::change(gaps::Change::Empty(false));
             crate::timeline::point("queue empty interval ends", target);
@@ -10248,6 +10271,7 @@ impl Host {
                     before_send(queue);
                     queue.ExecuteCommandLists(&lists);
                     queue.Signal(&fence, sent)?;
+                    crate::hang::signalled("copy queue, fetches of what shaders wrote", &fence, sent);
                     meanwhile();
                     fence.SetEventOnCompletion(sent, event)?;
                     #[cfg(feature = "diagnostics")]
@@ -10265,6 +10289,7 @@ impl Host {
                 drop(order);
                 self.card_sent();
                 self.queue.Signal(&fence, sent)?;
+                crate::hang::signalled("direct queue, fetches of what shaders wrote", &fence, sent);
                 meanwhile();
                 fence.SetEventOnCompletion(sent, event)?;
                 #[cfg(feature = "diagnostics")]
@@ -10736,6 +10761,7 @@ impl Host {
     /// Signals the fence submissions signal with `value`, behind all that was
     /// sent so far.
     fn signal_fence(&self, value: u64) -> windows::core::Result<()> {
+        crate::hang::signalled(crate::hang::SUBMISSIONS, &self.fence, value);
         match second_queue::queues() {
             Some(two) => two.finish(&self.queue, &self.fence, value),
             // SAFETY: our queue and fence.
@@ -11073,6 +11099,7 @@ impl Host {
                 self.queue.Signal(&self.fence, h.fence)
             }
         };
+        crate::hang::signalled(crate::hang::SUBMISSIONS, &self.fence, h.fence);
         awake::sent(&self.device);
         #[cfg(feature = "diagnostics")]
         crate::timeline::sent(sending, h.fence, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
@@ -11909,6 +11936,7 @@ impl Host {
                     .collect();
                 crate::copycount::rule_submitted(this_submission, ranges);
             }
+            crate::hang::submitted(this_submission, *submitted, runs.iter().map(|l| l.hang()), lists.len());
             let handoff = Handoff {
                 number: this_submission,
                 fence: *submitted,
@@ -11966,6 +11994,7 @@ impl Host {
         let sending = crate::timeline::ticks();
         if late {
             *submitted += 1;
+            crate::hang::submitted(this_submission, *submitted, runs.iter().map(|l| l.hang()), lists.len());
             #[cfg(feature = "diagnostics")]
             if let Some([front, behind]) = self.span_lists(*submitted) {
                 lists.insert(0, Some(front));
@@ -11978,6 +12007,7 @@ impl Host {
             if let Some(fills) = own.as_ref().map(|own| own.put_off()).filter(|fills| !fills.is_empty())
                 && let Some((fence, value)) = card_steps::put_off::send(&self.device, &self.fence, *submitted - 1, fills)
             {
+                crate::hang::direct_waits("a thread of ours: fills put off", &fence, value);
                 // SAFETY: a live fence its thread always signals.
                 let _ = unsafe { self.queue.Wait(&fence, value) };
             }
@@ -11994,6 +12024,7 @@ impl Host {
                     self.queue.Signal(&self.fence, *submitted)
                 }
             };
+            crate::hang::signalled(crate::hang::SUBMISSIONS, &self.fence, *submitted);
             awake::sent(&self.device);
             #[cfg(feature = "diagnostics")]
             crate::timeline::sent(sending, *submitted, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
@@ -12056,6 +12087,7 @@ impl Host {
         submitting(2, runs.len());
         for (i, group) in groups.iter().enumerate() {
             *submitted += 1;
+            crate::hang::submitted(this_submission, *submitted, runs.iter().map(|l| l.hang()), lists.len());
             let started = std::time::Instant::now();
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
@@ -12076,6 +12108,7 @@ impl Host {
                 if let Err(e) = signalled {
                     fail(format_args!("host submission could not be followed by a fence signal ({e})"));
                 }
+                crate::hang::signalled(crate::hang::SUBMISSIONS, &self.fence, *submitted);
                 #[cfg(feature = "diagnostics")]
                 crate::timeline::sent(sending, *submitted, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
                 working(false);
@@ -12247,7 +12280,7 @@ impl Host {
             }
             // The plain output: the extended one (with marker texts) came
             // back without stopped lists on this host.
-            if dred_faults() {
+            if !dred_kept().1 {
                 return text;
             }
             let crumbs = match dred.GetAutoBreadcrumbsOutput() {
@@ -12267,11 +12300,17 @@ impl Host {
                 progress.push(format!("{done}/{} {index:?}", p.BreadcrumbCount));
                 node = p.pNext;
             }
-            text.push_str(&format!("; breadcrumbs (done/count, list) {progress:?}"));
+            if !dred_light() {
+                text.push_str(&format!("; breadcrumbs (done/count, list) {progress:?}"));
+            }
             let mut plain = crumbs.pHeadAutoBreadcrumbNode;
+            let mut not_begun = 0;
             while let Some(p) = plain.as_ref() {
                 let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
-                if done < p.BreadcrumbCount && !p.pCommandHistory.is_null() {
+                // (`light`: the lists begun alone, some hundred others are only counted.)
+                if dred_light() && done == 0 && p.BreadcrumbCount > 0 {
+                    not_begun += 1;
+                } else if done < p.BreadcrumbCount && !p.pCommandHistory.is_null() {
                     let history =
                         std::slice::from_raw_parts(p.pCommandHistory, p.BreadcrumbCount as usize);
                     text.push_str(&format!(
@@ -12291,6 +12330,7 @@ impl Host {
                     .next()
                     .unwrap_or_default();
                     text.push_str(&format!(" of \"{named}\""));
+                    let light = dred_light().then(|| crate::hang::light(&named, history, done as usize)).flatten();
                     // Not one of the caller's: by the name.
                     #[cfg(feature = "diagnostics")]
                     let by_name = list_number(&named).and_then(|n| {
@@ -12327,7 +12367,9 @@ impl Host {
                     let markers: Vec<(u32, String)> = Vec::new();
                     #[cfg(not(feature = "diagnostics"))]
                     let _ = fault_va;
-                    if done > 0 {
+                    if let Some(light) = &light {
+                        text.push_str(light);
+                    } else if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
                     }
                     #[cfg(feature = "diagnostics")]
@@ -12336,7 +12378,8 @@ impl Host {
                     }
                     // (Without markers a list that stopped midway says what
                     // it may have been at only by what it binds.)
-                    if (done == 0 || markers.is_empty())
+                    if light.is_none()
+                        && (done == 0 || markers.is_empty())
                         && let Some(bound) = bound
                     {
                         let pipelines = bound.lock().unwrap_or_else(|e| e.into_inner());
@@ -12344,6 +12387,9 @@ impl Host {
                     }
                 }
                 plain = p.pNext;
+            }
+            if dred_light() {
+                text.push_str(&format!("; lists of which no command was finished (most never begun): {not_begun}"));
             }
         }
         text
@@ -12659,6 +12705,9 @@ impl HostList {
                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
             }
         }
+        if let Some(book) = &self.hang {
+            book.closing(&self.list);
+        }
         // SAFETY: our list.
         let closed = unsafe { self.list.Close() };
         let closed = match closed {
@@ -12697,6 +12746,9 @@ impl HostList {
         // its allocator is the one it was recorded with.
         let empty = unsafe { self.list.Reset(&allocator.0, None).and_then(|()| self.list.Close()) };
         drop(allocator);
+        if let Some(book) = &self.hang {
+            book.emptied();
+        }
         if let Err(again) = empty {
             tracing::error!(error = %again, "a host command list that did not close could not be closed empty either");
             return false;
@@ -12947,6 +12999,10 @@ impl HostList {
             // SAFETY: the list is not executing and its allocator is ready.
             if let Err(e) = unsafe { self.list.Reset(&*allocator, None) } {
                 fail(format_args!("{}", reset_error("list", &e)));
+            }
+            // (One left open holds the mark of the reset before.)
+            if let Some(book) = &self.hang {
+                book.opened(&self.list);
             }
         }
         // The list is open and empty. One left open was begun when it was reset
@@ -13319,6 +13375,8 @@ impl HostList {
         }
         self.settle(depth, DEPTH_WRITE);
         self.settle(plane, PIXEL_SHADER_RESOURCE);
+        // (The caller sets the title's program again, or the list closes.)
+        self.own_pass(crate::hang::Own::DepthTwin);
         record_plane_pass(&self.list, &depth.texture, &plane.texture, &twin.plane_views);
         self.settle(plane, UNORDERED_ACCESS);
     }
@@ -13342,7 +13400,12 @@ impl HostList {
         };
         self.settle(from, COPY_SOURCE);
         self.settle(to, COPY_DEST);
+        self.own_pass(crate::hang::Own::DepthTwin);
         record_twin_copy(&self.list, &depth.texture, twin, colour);
+        // (Copies alone: the title's program is bound still.)
+        if let Some(book) = &self.hang {
+            book.own_over(&self.list);
+        }
         self.settle(&twin.colour, UNORDERED_ACCESS);
     }
 
@@ -13632,6 +13695,9 @@ impl HostList {
         let record = |allocator: &ID3D12CommandAllocator, list: &ID3D12GraphicsCommandList, fresh: bool| unsafe {
             (if fresh { Ok(()) } else { allocator.Reset() }).and_then(|()| {
                 list.Reset(allocator, None)?;
+                if let Some(book) = &self.hang {
+                    book.prelude(list, false);
+                }
                 // First, while every buffer is as the call found it (common).
                 card_fills::record(list, &plan.card_fills);
                 if !plan.aliasing.is_empty() {
@@ -13656,6 +13722,9 @@ impl HostList {
                 // Buffers only: the textures' states above are not touched.
                 for staging in &plan.detiles {
                     staging.record_detile(list, plan.submission);
+                }
+                if let Some(book) = &self.hang {
+                    book.prelude(list, true);
                 }
                 list.Close()
             })
@@ -13778,6 +13847,20 @@ impl HostList {
     pub(crate) fn ran_indirect(&self, pipeline: usize, name: &str, kind: u32, count: u32, user: &[u32]) {
         if dred_on() || dred_light() {
             self.indirects.lock().unwrap_or_else(|e| e.into_inner()).note(pipeline, name, kind, count, user);
+        }
+    }
+
+    /// The list's record of its programs, if one is kept ([`crate::hang`]).
+    #[inline]
+    pub(crate) fn hang(&self) -> Option<&std::sync::Arc<crate::hang::ListBook>> {
+        self.hang.as_ref()
+    }
+
+    /// Passes of ours are about to be recorded into the list.
+    #[inline]
+    pub(crate) fn own_pass(&self, what: crate::hang::Own) {
+        if let Some(book) = &self.hang {
+            book.own(&self.list, what);
         }
     }
 
@@ -18955,6 +19038,7 @@ impl Host {
                 None => &p.copy,
             };
             copy.reset();
+            copy.own_pass(crate::hang::Own::Present);
             copy.keep(texture);
             let list = &copy.list;
             let composed = if let Some((base_fmt, over)) = planes {
@@ -19189,6 +19273,7 @@ impl Host {
                     0
                 }
             };
+            crate::hang::presented();
             if sampled_copied {
                 crate::sampled::sent(flown, frame);
             }

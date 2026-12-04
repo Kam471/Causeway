@@ -3246,6 +3246,9 @@ impl State {
             }
             // The title may release the pipeline before it submits the list.
             list.bind_pipeline(&p.name, &p.pso, &p.root);
+            if let Some(book) = list.hang() {
+                book.bound(&list.list, crate::hang::What::bound(p.compute, p.mesh), p.hang_id());
+            }
         }
         #[cfg(feature = "diagnostics")]
         crate::copystat::stage("bind.heaps_root_pso", &mut mark);
@@ -7630,6 +7633,11 @@ impl State {
             list.note_op(|| {
                 self.op_text(format!("indirect kind {kind} max {max} at {arguments:#x}"), kind == DISPATCH)
             });
+            if kind == DISPATCH
+                && let Some(book) = list.hang()
+            {
+                book.indirect(&list.list, p.hang_id());
+            }
             let epoch = list.epoch();
             if joining && call.single && !call.alone {
                 // Held back for the next ones to join.
@@ -7667,8 +7675,11 @@ impl State {
                 }
             }
         }
+        // (One joined to the run before it records no command of its own.)
         #[cfg(feature = "diagnostics")]
-        list.ran_indirect(p.pso.as_raw() as usize, &p.name, kind, max, &self.user);
+        if !joined {
+            list.ran_indirect(p.pso.as_raw() as usize, &p.name, kind, max, &self.user);
+        }
         if kind == DISPATCH {
             if crate::barstat::on() {
                 let access = self.barstat_access(p, true).map(|mut a| {

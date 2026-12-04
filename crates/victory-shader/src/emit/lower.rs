@@ -44,6 +44,9 @@ pub(super) mod pair;
 mod minmax;
 mod cube_array;
 use cube_array::cube_arrays;
+mod total;
+#[cfg(test)]
+pub(crate) use total::Party;
 mod trips;
 pub(crate) mod keep_old;
 pub(crate) mod lds_batch;
@@ -118,6 +121,12 @@ pub(crate) struct Lowered {
     #[cfg(test)]
     #[allow(dead_code)] // (no test reads it at present)
     pub loop_caps: Vec<u32>,
+    /// The loops that count to a total ([`total`]), by who goes round them together.
+    #[cfg(test)]
+    pub total_loops: Vec<Party>,
+    /// Those of them whose lanes stop together though each has a count of its own.
+    #[cfg(test)]
+    pub total_together: usize,
 }
 
 pub(crate) struct Parts<'a> {
@@ -633,6 +642,15 @@ struct Lower<'a> {
     trips: HashMap<usize, u32>,
     #[cfg(test)]
     loop_caps: Vec<u32>,
+    /// The counts the loops of an invocation share ([`total`]).
+    totals: Vec<total::Total>,
+    /// Loops (headers) whose lanes stop together though each brings a count of its own
+    /// ([`total`]).
+    total_together: HashSet<usize>,
+    #[cfg(test)]
+    total_together_loops: usize,
+    #[cfg(test)]
+    total_loops: Vec<Party>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
     /// Mesh loops whose latches jump back unconditionally and stop at the
@@ -761,7 +779,7 @@ pub(super) use analysis::{
 #[cfg(test)]
 pub(super) use analysis::wave64_why_reasons;
 use analysis::{
-    UavOrder, all_lane_blocks_of, every_thread_blocks, lane_constant_masks, lane_uniform,
+    UavOrder, all_lane_blocks_of, every_thread_blocks, host_wave_blocks, lane_constant_masks, lane_uniform,
     lds_analyze, lds_bounds, lds_init_hoist_on, log_wave64_why, meeting_mode, need, uav_order,
 };
 
@@ -1108,6 +1126,11 @@ pub(super) fn host_max_wave() -> u32 {
 
 #[cfg(test)]
 thread_local! {
+    /// The loops that counted to a total in the programs lowered on this thread (a test empties it).
+    pub(super) static TOTAL_LOOPS: std::cell::RefCell<Vec<Party>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// A test's compute programs run in waves of any size (WARP's may be 4 lanes), for its thread
+    /// only: their thread ids are then those of the first wave, over and over.
+    pub(super) static TEST_ANY_WAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A test's host wave size, for its thread only ([`set_host_max_wave`] is the process's).
     pub(super) static TEST_HOST_WAVE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
@@ -1607,6 +1630,10 @@ impl<'a> Lower<'a> {
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
             }
+            #[cfg(test)]
+            if TEST_ANY_WAVE.get() {
+                s.wave_size = None;
+            }
         }
         // `with_exact_lds`: a folded program's LDS accesses in order across its lanes
         if FOLDED.get() && EXACT_LDS.get() && s.lds_dwords > 0 && !split_lds
@@ -1659,6 +1686,8 @@ impl<'a> Lower<'a> {
                 at(from) != usize::MAX && at(to) <= at(from)
             };
             x.st.exits.iter().enumerate().any(|(b, e)| matches!(*e, LaneExit::Jump(t) if back(b, t)))
+                // (with a loop total: the outer of two loops one branch closes, too)
+                || total::may_leave(&x.native.io, x.st, &place, |b| rq_ref.skipped_blocks.contains(&b))
         };
         // With console waves meeting on their own: the IR blocks every thread of the group runs
         // once, where a group barrier waits for no one who does not come (as the title's own
@@ -1914,6 +1943,12 @@ impl<'a> Lower<'a> {
             trips: HashMap::new(),
             #[cfg(test)]
             loop_caps: Vec::new(),
+            totals: Vec::new(),
+            total_together: HashSet::new(),
+            #[cfg(test)]
+            total_together_loops: 0,
+            #[cfg(test)]
+            total_loops: Vec::new(),
             abort: None,
             exit_caps: HashMap::new(),
             half_meet,
@@ -2648,6 +2683,7 @@ impl<'a> Lower<'a> {
         if self.s.mesh.is_some() {
             self.find_exit_caps(&order);
         }
+        self.find_totals();
         self.cur = self.s.entry;
         self.hoist_lds_inits();
         self.find_sections();
@@ -2674,8 +2710,10 @@ impl<'a> Lower<'a> {
                 .filter(|&q| self.block[q].is_some())
                 .collect();
             self.exported[b] = !preds.is_empty() && preds.iter().all(|&q| self.exported_out(q));
-            if self.rq.by_header.contains_key(&b) {
+            self.totals_at(b);
+            if let Some(&q) = self.rq.by_header.get(&b) {
                 self.emit_ray_query(b)?;
+                self.totals_through(b, self.rq.query_list[q].latch);
                 continue;
             }
             if let Some(mids) = self.rq.merged_by_block.get(&b).cloned() {
@@ -2792,6 +2830,8 @@ impl<'a> Lower<'a> {
             self.s.flags |= flags::EARLY_DEPTH_STENCIL;
         }
         super::mesh_link::apply(&mut self.s);
+        #[cfg(test)]
+        TOTAL_LOOPS.with_borrow_mut(|all| all.extend(&self.total_loops));
         Ok(Lowered {
             wave_size,
             cmp_samplers,
@@ -2818,6 +2858,10 @@ impl<'a> Lower<'a> {
             selects: self.s.m.select_count(),
             #[cfg(test)]
             loop_caps: self.loop_caps,
+            #[cfg(test)]
+            total_loops: self.total_loops,
+            #[cfg(test)]
+            total_together: self.total_together_loops,
             dxil: self.s.finish(),
             user_data,
             samplers: self.samplers,
@@ -6974,11 +7018,7 @@ impl<'a> Lower<'a> {
                 let mut mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
                 // Without the wait for the group (bit 0) where not every
                 // lane arrives, or where the switch says so.
-                let waits = match super::group_sync() {
-                    0 => false,
-                    1 => !self.fence_only.contains(&b),
-                    _ => true,
-                };
+                let waits = self.barrier_waits(b);
                 if !waits {
                     mode &= !1;
                 }
@@ -14659,6 +14699,16 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// Whether an `s_barrier` in IR block `b` waits for the group ([`super::group_sync`]).
+    fn barrier_waits(&self, b: usize) -> bool {
+        !self.no_barrier.contains(&b)
+            && match super::group_sync() {
+                0 => false,
+                1 => !self.fence_only.contains(&b),
+                _ => true,
+            }
+    }
+
     fn exit(&mut self, b: usize) -> Result<(), Stop> {
         let offset = self.x.p.blocks[b]
             .insts
@@ -14668,10 +14718,12 @@ impl<'a> Lower<'a> {
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
                 if self.exit_caps.values().any(|&(h, _)| h == t) {
                     // The loop's exit stops it (`find_exit_caps`).
+                    self.total_round(b, t);
                     self.count_on(t);
                     return self.end_exit(b, Term::Br(self.block[t].expect("reachable")));
                 }
-                let ok = self.count_iteration(t, pred::IULT);
+                let count = self.total_round(b, t);
+                let ok = self.count_iteration(t, pred::IULT, count);
                 let abort = self.abort_block();
                 Term::CondBr(ok, self.block[t].expect("reachable"), abort)
             }
@@ -14706,13 +14758,20 @@ impl<'a> Lower<'a> {
                 // A back edge is taken only below the iteration limit.
                 let back =
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
+                // The outer loop, where the branch closes two: with the totals its
+                // edge is tested apart ([`Self::total_latch`]) and the inner one's here.
+                // shortcut: without them the branch tests its taken edge alone, so the
+                // other loop runs on past its cap (the outer one, or the inner one).
+                let outer = if self.totals.is_empty() { None } else { self.closes_two(b) };
                 // (No `xor` of a compare: a loop exit testing one hung the
                 // AMD driver.)
-                let cond = if back(self, taken) {
-                    let ok = self.count_iteration(taken, pred::IULT);
+                let cond = if back(self, taken) && outer != Some(taken) {
+                    let count = self.total_round(b, taken);
+                    let ok = self.count_iteration(taken, pred::IULT, count);
                     self.s.m.bin(self.cur, Bin::And, cond, ok)
                 } else if back(self, not_taken) {
-                    let stop = self.count_iteration(not_taken, pred::IUGE);
+                    let count = self.total_round(b, not_taken);
+                    let stop = self.count_iteration(not_taken, pred::IUGE, count);
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
                 } else if let Some(&(h, out)) = self.exit_caps.get(&b) {
                     // This exit also leaves once the count reaches the limit.
@@ -14728,6 +14787,9 @@ impl<'a> Lower<'a> {
                 };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
+                if let Some(outer) = outer {
+                    self.total_latch(b, outer);
+                }
                 let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
                 for (to, via) in [(taken, t), (not_taken, f)] {
                     if !back(self, to) {
@@ -14853,11 +14915,11 @@ impl<'a> Lower<'a> {
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
         self.s.m.tag(next, Tag::Counter);
-        let limit = self.loop_cap(h);
-        let limit = self.s.m.i32(limit);
+        let limit = self.loop_bound(h);
         let t = self.s.m.cmp(c, p, next, limit);
         self.s.m.tag(t, Tag::Counter);
-        t
+        let count = self.total_next(h);
+        self.total_test(h, t, p, count)
     }
 
     /// A forward edge into loop header `to` (from DXIL block `via`) starts
@@ -14871,15 +14933,15 @@ impl<'a> Lower<'a> {
 
     /// A back edge to header `to` (a back edge keeps its block, no
     /// critical-edge block): the count goes up; the result compares it with
-    /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
-    fn count_iteration(&mut self, to: usize, p: u8) -> V {
+    /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop). `count`: what
+    /// [`Self::total_round`] gave for this edge.
+    fn count_iteration(&mut self, to: usize, p: u8, count: Option<(V, u32)>) -> V {
         let c = self.cur;
         let next = self.count_on(to);
-        let limit = self.loop_cap(to);
-        let limit = self.s.m.i32(limit);
+        let limit = self.loop_bound(to);
         let over = self.s.m.cmp(c, p, next, limit);
         self.s.m.tag(over, Tag::Counter);
-        over
+        self.total_test(to, over, p, count)
     }
 
     /// A back edge to header `to`: the count goes up by one.
@@ -14978,9 +15040,10 @@ impl<'a> Lower<'a> {
             .iter()
             .filter(|&&q| self.block[q].is_some())
             .count();
-        // Back edges stay as they are: the exiting block is the latch.
+        // Back edges stay as they are: the exiting block is the latch. (But for
+        // the block [`Self::total_latch`] put on one.)
         if preds < 2 || self.rpo[to] <= self.rpo[from] {
-            return target;
+            return self.edges.get(&(from, to)).copied().unwrap_or(target);
         }
         let e = self.s.m.new_block();
         self.s.m.terminate(e, Term::Br(target));
@@ -15167,6 +15230,7 @@ impl<'a> Lower<'a> {
         for (phi, incoming) in std::mem::take(&mut self.counters).into_values() {
             self.s.m.set_phi(phi, incoming);
         }
+        self.fill_totals();
         Ok(())
     }
 }
