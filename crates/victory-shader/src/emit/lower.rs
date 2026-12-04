@@ -217,6 +217,38 @@ fn counted_in_threads(parts: &Parts) -> bool {
         && crate::spill::is_spilled(parts.native)
 }
 
+/// Whether `v_cvt_{i32,u32,flr_i32,rpi_i32}_f32` clamp their operand before
+/// the conversion (NaN to 0; past the range its top: +inf and 2^31 give
+/// 0x7fffffff, as RDNA 2 does) instead of leaving it to the host's
+/// conversion (on; `VICTORY_CVT_SATURATE=0`: as before). In DXIL's own terms
+/// a conversion out of range is undefined and a driver may fold it with what
+/// follows: culling programs turn `ceil(log2(x))` back into a float for the
+/// level of a depth pyramid they read. From jaxe's main (there after
+/// voidopcode/vilocity eaa934e).
+pub(crate) fn cvt_saturate() -> bool {
+    #[cfg(test)]
+    if let Some(on) = CVT_SATURATE_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CVT_SATURATE").is_none_or(|v| v != "0"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: [`cvt_saturate`] on this thread.
+    static CVT_SATURATE_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: runs `f` with [`cvt_saturate`] `on` on this thread.
+#[cfg(test)]
+pub(super) fn with_cvt_saturate<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = CVT_SATURATE_TEST.replace(Some(on));
+    let r = f();
+    CVT_SATURATE_TEST.set(before);
+    r
+}
+
 /// [`lower`]; `counted`: enforce `shader.rs` `USER_DISPATCH_THREADS_X` for lanes
 /// past the thread count (early return when safe, else `partial_active`).
 pub(super) fn lower_counted(parts: &Parts, counted: bool) -> Result<Lowered, ShaderError> {
@@ -10291,12 +10323,46 @@ impl<'a> Lower<'a> {
                     a = self.unary(27, a);
                 }
                 // Retain the D3D conversion's saturation and NaN handling.
+                // With [`cvt_saturate`] the operand is also clamped here
+                // first: in DXIL's own terms a conversion out of range is
+                // undefined, and a driver may fold it with what follows.
                 let op = if name == "v_cvt_u32_f32" {
                     Cast::FpToUi
                 } else {
                     Cast::FpToSi
                 };
+                let over = if cvt_saturate() {
+                    // The bounds are the largest floats inside the range;
+                    // past the top the result is the range's top after the
+                    // conversion.
+                    let (low, high, top) = if name == "v_cvt_u32_f32" {
+                        (0.0f32, 4_294_967_040.0f32, u32::MAX)
+                    } else {
+                        (-2_147_483_648.0f32, 2_147_483_520.0f32, i32::MAX as u32)
+                    };
+                    let nan = self.is_nan_f32(a);
+                    let (low, high) = (self.s.m.f32(low.to_bits()), self.s.m.f32(high.to_bits()));
+                    // (Not a NaN, told by its bits: a driver under fast
+                    // math may take an ordered compare of a NaN as true.)
+                    let above = self.s.m.cmp(c, pred::OGT, a, high);
+                    let no = self.s.m.bool(false);
+                    let over = self.s.m.select(c, nan, no, above);
+                    let t = self.binary(35, a, low);
+                    let t = self.binary(36, t, high);
+                    let zero = self.s.m.f32(0);
+                    a = self.s.m.select(c, nan, zero, t);
+                    Some((over, top))
+                } else {
+                    None
+                };
                 let r = self.s.m.cast(c, op, a, self.s.t.i32);
+                let r = match over {
+                    Some((over, top)) => {
+                        let top = self.s.m.i32(top);
+                        self.s.m.select(c, over, top, r)
+                    }
+                    None => r,
+                };
                 int(self, r)
             }
             "v_cvt_f32_f64" => {
