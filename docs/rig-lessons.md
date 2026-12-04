@@ -115,7 +115,7 @@ Every gain named here is the other fork's number or an estimate, not measured on
      which our row clamp only partly closes.
    - 4f54eb1 (`OCCLUSION_FAR`): the scene empties for a blink when the occlusion image is a stand-in.
    - Soak with `VICTORY_D3D12_DRED=light`.
-5. **Glass**: the DLSS mode (see the final results), Darner's two window-glass fixes (above), then DLSS Ray
+5. **Glass**: the DLSS mode (see the final results), Darner's two window-glass fixes (above), then DLSS Ray Reconstruction: plan in [rr-plan.md](rr-plan.md), start with its stage 1 (log the G-buffer formats in one drive). Ray
    Reconstruction (large: new Streamline feature, title buffers as its inputs).
 6. Yasmani's `CLAMP_GONE` (b58e5bb) replaces the argument-check passes by reading the arguments where the title's
    barriers name them. Large, risk of hangs; do it after 1-3. Yasmani's world LOD scale (500f2a7) cuts draws but
