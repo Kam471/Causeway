@@ -1,6 +1,6 @@
 //! Partition the fence observer's empty time using the last observed lane state.
 #[cfg(windows)]
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lane {
@@ -83,8 +83,7 @@ impl Clock {
 
 #[cfg(windows)]
 pub(crate) fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_GAPS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_QUEUE_GAPS")
 }
 
 #[cfg(windows)]

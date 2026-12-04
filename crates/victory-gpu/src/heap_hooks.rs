@@ -645,8 +645,7 @@ fn parts_of_slots(block: usize, count: usize, written: impl Fn(usize) -> bool) -
 /// lead were refreshed by the block: 8.5 MB a frame copied for 1.6 MB changed
 /// (2026-12-01).
 fn parts_told() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_HOOKS_PARTS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_HEAP_HOOKS_PARTS")
 }
 
 /// The parts of blocks of the heap at `start` whose slots a round of the sync

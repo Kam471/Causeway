@@ -25,8 +25,7 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 /// Whether the recycler is on (`VICTORY_BUFFER_RECYCLE=1`).
 pub(crate) fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_RECYCLE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_BUFFER_RECYCLE")
 }
 
 /// Milliseconds a buffer stays unheld before it is handed out again.

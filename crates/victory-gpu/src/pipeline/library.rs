@@ -126,8 +126,7 @@ pub(crate) static SAVED: AtomicU64 = AtomicU64::new(0);
 /// Whether the library's file is mapped ([`Blob`]) and saved through a
 /// mapping. On by default; `VICTORY_LIBRARY_MAP=0` uses buffers, as before.
 fn mapped() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_MAP").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LIBRARY_MAP")
 }
 
 /// Whether the mapped library file's handle is kept open while it is
@@ -135,8 +134,7 @@ fn mapped() -> bool {
 /// the mapping's pages into zeros as they leave memory). On by default;
 /// `VICTORY_LIBRARY_HANDLE=0` closes it after mapping, as before.
 fn holds() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_HANDLE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LIBRARY_HANDLE")
 }
 
 /// A whole file mapped into memory: read-only (the library's file) or
@@ -476,11 +474,10 @@ pub(crate) fn removal_note() -> String {
 /// (hundreds of thousands of pages), once after each burst of loads.
 /// `VICTORY_LIBRARY_TRIM=0`: the pages stay until Windows takes them.
 pub(crate) fn trim() {
-    static ON: OnceLock<bool> = OnceLock::new();
     let (at, len) = (VIEW[0].load(Ordering::Relaxed), VIEW[1].load(Ordering::Relaxed));
     if at == 0
         || TRIMMED.load(Ordering::Relaxed)
-        || !*ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_TRIM").is_none_or(|v| v != "0"))
+        || !crate::toggled!("VICTORY_LIBRARY_TRIM")
     {
         return;
     }
@@ -578,8 +575,7 @@ impl Drop for LoadTurn {
 /// instead of going into the driver beside it (most slow loads we logged
 /// overlapped a save).
 fn hold_for_save() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_LOAD_HOLD").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_LIBRARY_LOAD_HOLD")
 }
 
 /// `VICTORY_LIBRARY_SAVE_QUIET=ms`: a save on the clock waits until no
@@ -720,7 +716,7 @@ fn library() -> Option<&'static Library> {
                 if scoped.is_none() {
                     tracing::warn!("host adapter could not be identified; pipeline library writes are disabled");
                 }
-                let keep_old = std::env::var_os("VICTORY_LIBRARY_KEEP_OLD").is_some_and(|v| v == "1");
+                let keep_old = crate::asked_for!("VICTORY_LIBRARY_KEEP_OLD");
                 load_cache(root, scoped, keep_old)
             });
             let library = open(&pipeline_device, blob).map(|mut library| {
@@ -1114,8 +1110,7 @@ fn loads_running() -> bool {
 /// `VICTORY_LIBRARY_SAVE_AFTER_LOADS=1`: [`save_while_busy`] waits for a
 /// moment no load runs. Off by default.
 fn save_after_loads() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_SAVE_AFTER_LOADS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_LIBRARY_SAVE_AFTER_LOADS")
 }
 
 /// As [`save`], from a worker while more pipelines are still queued.
@@ -1205,8 +1200,7 @@ fn store(library: &Library, name: &HSTRING, pso: &ID3D12PipelineState) {
 /// takes seconds, and every pipeline made meanwhile, one a frame waits for
 /// among them, waited for it before it was used.
 fn store_later() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_STORE_LATER").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LIBRARY_STORE_LATER")
 }
 
 /// A pipeline made during a save, for [`LATER`].
@@ -1328,8 +1322,7 @@ fn held_back(since: Option<std::time::Duration>, every: std::time::Duration, qui
 /// `VICTORY_LIBRARY_SAVE_FOLLOW=0`: no follow-up saves ([`follow_up`]), as
 /// before. On by default.
 fn follow_up_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_SAVE_FOLLOW").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LIBRARY_SAVE_FOLLOW")
 }
 
 /// When the follow-up save is due ([`follow_up`]), and its thread's wake-up.
@@ -1847,8 +1840,7 @@ fn used() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
 /// requested before or not, so that the driver's own cache holds it for
 /// later runs.
 pub(crate) fn wanted_early(key: &str) -> bool {
-    static ALL: OnceLock<bool> = OnceLock::new();
-    if *ALL.get_or_init(|| std::env::var_os("VICTORY_EARLY_ALL").is_some_and(|v| v == "1")) {
+    if crate::asked_for!("VICTORY_EARLY_ALL") {
         return true;
     }
     used().as_ref().is_some_and(|s| s.contains(key))

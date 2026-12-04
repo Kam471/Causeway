@@ -69,8 +69,7 @@ pub(crate) fn on() -> bool {
 
 /// `VICTORY_BINK_READS=1`: the diagnostic of how the card reads the planes.
 pub(crate) fn reads_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BINK_READS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_BINK_READS")
 }
 
 /// A plane opened in the PC's memory: one [`RunRam`] for each run of a

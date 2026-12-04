@@ -377,8 +377,7 @@ enum Arena {
 /// shaders, as before, and goes back to the title the next time a declared
 /// range holds its piece (before: never).
 pub(crate) fn cards() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_BUFFERS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_CARD_BUFFERS")
 }
 
 /// Default `(min_mb, max_mb)` for [`card_limits`] chosen from the adapter's
@@ -524,8 +523,7 @@ static CARD_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// a copy is made up to 97 hundredths of the budget (its room was kept),
 /// and the room of a copy turned down is given up ([`CARD_REFUSED`]).
 fn card_room_kept_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_ROOM_FOR_BUFFERS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_CARD_ROOM_FOR_BUFFERS")
 }
 
 /// Title buffers big enough for a copy in the card's memory that were
@@ -692,8 +690,7 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
 /// (`crate::host::send` has the order of those right for copies with two
 /// sides), and so are the bytes put in beside shaders' writes.
 fn card_all() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_ALL").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_CARD_ALL")
 }
 
 fn card_copy_size_allowed(size: u64, least: u64) -> bool {

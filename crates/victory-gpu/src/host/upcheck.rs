@@ -29,8 +29,7 @@ use super::*;
 use crate::shadow::Shadow;
 
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UPCOPY_CHECK").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_UPCOPY_CHECK")
 }
 
 /// One dispatch looks at up to a piece: `words` words of the card's buffer

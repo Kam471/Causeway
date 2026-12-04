@@ -315,8 +315,7 @@ fn partial_due(at: Option<u64>, frame: u64, written: bool) -> bool {
 /// the next frame (`VICTORY_PARTIAL_WRITTEN=1`; off by default: every 30th
 /// frame only, as before).
 fn partial_written() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PARTIAL_WRITTEN").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PARTIAL_WRITTEN")
 }
 
 /// Whether a guarded texture whose memory the hash found changed although
@@ -332,8 +331,7 @@ fn partial_written() -> bool {
 /// never caught changing). `VICTORY_TEXTURE_HOT=0`: every eighth frame
 /// only, as before.
 fn hot_textures() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_HOT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_TEXTURE_HOT")
 }
 
 /// Where in the turn's frames a texture's turn falls. By its 64 KB block
@@ -342,8 +340,7 @@ fn hot_textures() -> bool {
 /// `VICTORY_TEXTURE_TURN_SPREAD=1` mixes the page number instead, so the
 /// same bytes spread over all the frames.
 fn turn_phase(start: usize) -> u64 {
-    static SPREAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *SPREAD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_TURN_SPREAD").is_some_and(|v| v == "1")) {
+    if crate::asked_for!("VICTORY_TEXTURE_TURN_SPREAD") {
         (start as u64 >> 12).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40
     } else {
         (start >> 16) as u64

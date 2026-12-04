@@ -86,7 +86,7 @@ pub(crate) use occlusion::*;
 mod occlusion {
     use super::*;
     use std::collections::HashMap;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
     use windows::Win32::Graphics::Direct3D12::*;
 
@@ -122,8 +122,7 @@ mod occlusion {
     }
 
     pub(crate) fn enabled() -> bool {
-        static ENABLED: OnceLock<bool> = OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var_os("VICTORY_QUERIES").is_some_and(|v| v == "1"))
+        crate::asked_for!("VICTORY_QUERIES")
     }
 
     pub(crate) fn note_result(measured: bool) {

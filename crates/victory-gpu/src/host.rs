@@ -148,8 +148,7 @@ impl<T> RetirementQueue<T> {
 /// the exception, with hundreds of thousands of entries waiting: the scan would walk them all at
 /// every burial).
 fn retire_scan() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RETIRE_SCAN").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_RETIRE_SCAN")
 }
 
 static RETIRED: [Mutex<RetirementQueue<Retired>>; RETIRED_SHARDS] =
@@ -284,8 +283,7 @@ pub(crate) fn vram_keep_below(budget: u64, used: u64, line: u64) -> (u64, u64) {
 /// (12 GB) had to be made and uploaded again.
 /// `VICTORY_TEXTURE_KEEP=0`: 5 s there too, as before.
 pub(crate) fn vram_idle_ms(video_memory: Option<[u64; 4]>) -> u64 {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    let keep = *KEEP.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_KEEP").is_none_or(|v| v != "0"));
+    let keep = crate::toggled!("VICTORY_TEXTURE_KEEP");
     vram_idle_for(video_memory, keep)
 }
 
@@ -325,8 +323,7 @@ fn vram_idle_for(video_memory: Option<[u64; 4]>, keep: bool) -> u64 {
 /// device losses of the night of 2026-11-25 were that (run n08: the fault
 /// lay in a texture made in the same tenth of a second, in a new block).
 fn wait_resident() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_RESIDENT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_WAIT_RESIDENT")
 }
 
 /// Whether plain buffers are waited for as well ([`wait_resident`]).
@@ -760,8 +757,7 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
 /// 167-240 s and stay there, the card busy at low power, as if something it
 /// reads every frame went to the PC's memory.
 fn residency_high() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RESIDENCY_HIGH").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_RESIDENCY_HIGH")
 }
 
 /// Gives new card memory shaders use every frame the highest residency
@@ -798,8 +794,7 @@ static HOT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Atom
 /// queue before lists are sent to it ([`before_send`]: on the card). Memory the
 /// CPU maps where it is made is still waited for there.
 fn resident_later() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RESIDENT_LATER").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_RESIDENT_LATER")
 }
 
 /// The fence [`resident_soon`] asks with, and the device that asks.
@@ -950,8 +945,7 @@ static RESIDENT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic:
 /// for five minutes with 12 GiB of the PC's memory free, and 1 GiB of
 /// scratch chunks.
 pub(crate) fn keep_freed() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_FREED").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_KEEP_FREED")
 }
 
 /// Effective idle timeout (in milliseconds) for system-RAM caches (staging
@@ -1007,8 +1001,7 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
 /// Pressure-only retirement of idle host lists and oversized fetch buffers.
 /// A process-wide opt-out for matched measurements and compatibility diagnosis.
 fn idle_reclaim() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_IDLE_RECLAIM").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_IDLE_RECLAIM")
 }
 
 /// Once a second, before a submission starts: lets go of what nothing
@@ -1018,8 +1011,7 @@ fn idle_reclaim() -> bool {
 fn sweep() {
     // The in-place probe and census, if asked for (`VICTORY_INPLACE_PROBE`).
     crate::inplace::tick();
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_SWEEP") {
         return;
     }
     let mut reclaimed_request = false;
@@ -1165,8 +1157,7 @@ fn what_is_released_aside_is_released_all_of_it() {
 /// asked for was already done at the next look. A look still going when
 /// the next is due is not doubled. `VICTORY_SWEEP_THREAD=0`: as before.
 fn textures_let_go() {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_THREAD").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_SWEEP_THREAD") {
         crate::resource::let_go_idle();
         return;
     }

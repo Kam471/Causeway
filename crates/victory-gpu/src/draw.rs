@@ -40,8 +40,7 @@ pub(crate) fn defrag_counts() -> (u64, u64, u64) {
 /// triggers a process-local `DXGI_ERROR_DEVICE_REMOVED` (`0x887A0005`, no page
 /// fault, empty DRED breadcrumbs) even when `ExecuteIndirect` itself is skipped.
 pub(crate) fn rt_resolve_cull_on() -> bool {
-    static REQ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let requested = *REQ.get_or_init(|| std::env::var_os("VICTORY_RT_RESOLVE_CULL").is_some_and(|v| v == "1"));
+    let requested = crate::asked_for!("VICTORY_RT_RESOLVE_CULL");
     requested && crate::host::host().is_none_or(|h| h.is_nvidia())
 }
 

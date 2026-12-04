@@ -466,8 +466,7 @@ fn stale(pushed_at: impl Iterator<Item = u64>, now: u64, max_age: u64) -> usize 
 /// `VICTORY_LIST_POOL=0`: each is made new and thrown away, as before).
 #[cfg(windows)]
 fn pools() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_POOL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LIST_POOL")
 }
 
 /// Whether a submitted list is left without a host list until the title
@@ -480,7 +479,7 @@ fn pools() -> bool {
 pub(crate) fn lazy() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_LIST_LAZY").is_some_and(|v| v == "1");
+        let on = crate::asked_for!("VICTORY_LIST_LAZY");
         if on {
             tracing::info!("submitted lists keep no host list until their reset (VICTORY_LIST_LAZY)");
         }
@@ -1222,8 +1221,7 @@ fn title_wait(this: This, global: bool) {
 /// calls are written down ([`thin`]), where every call between the two is
 /// seen ([`thin::binds_only`]).
 fn wait_share() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_WAIT_SHARE").as_deref() == Ok("1"))
+    crate::asked_for!("VICTORY_WAIT_SHARE")
 }
 
 crate::hot_local::hot_local! {
@@ -1259,8 +1257,7 @@ fn wait_shared(list: &crate::host::HostList) -> bool {
 /// the list since our last full wait (as `VICTORY_QUIET_WAITS` for the
 /// title's own). Off by default; the census is counted either way.
 pub(crate) fn uav_fold() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_UAV_FOLD").as_deref() == Ok("1"))
+    crate::asked_for!("VICTORY_UAV_FOLD")
 }
 
 /// Leaves out the unordered access barriers of `host` that `wrote` (a
@@ -2298,8 +2295,7 @@ fn read_back(
     use windows::Win32::Graphics::Direct3D12::D3D12_BOX;
     use windows::core::Interface;
     const FOOTPRINT: u32 = 1;
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_READ_BACK").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_READ_BACK") {
         return Err("switched off");
     }
     if dst.kind != FOOTPRINT || src.kind == FOOTPRINT {
@@ -3599,8 +3595,7 @@ impl ValueWait {
         if self.address == 0 {
             return true;
         }
-        static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *ASK.get_or_init(|| std::env::var_os("VICTORY_WAIT_ASK").is_some_and(|v| v == "1"))
+        if crate::asked_for!("VICTORY_WAIT_ASK")
             && !crate::texture::committed(self.address as *const u8, bytes)
         {
             return true;
@@ -4506,8 +4501,7 @@ fn value_written(this: This, address: u64, value: u64) {
                 format!("WRITE VALUE at {address:#x} value {value:#x}")
             });
         }
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var_os("VICTORY_CUT_WRITES").is_some_and(|v| v == "1"))
+        if !crate::asked_for!("VICTORY_CUT_WRITES")
             || !crate::queue::cuts()
         {
             return;

@@ -1142,13 +1142,11 @@ const SIZES: usize = usize::MAX - (9 << 33);
 /// asked for two frames earlier and landed in that frame, none of those with
 /// the right size.
 fn no_wait() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MEMORY_NO_WAIT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_MEMORY_NO_WAIT")
 }
 
 fn sizes_wait() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_SIZES_WAIT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_BVH_SIZES_WAIT")
 }
 
 /// Whether a dispatch of the builder is its program of a structure's size:
@@ -1483,8 +1481,7 @@ mod trace {
     const NEAR: u64 = 10;
 
     fn on() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_TRACE").is_some_and(|v| v == "1"))
+        crate::asked_for!("VICTORY_BVH_TRACE")
     }
 
     fn value(at: u64) -> u64 {

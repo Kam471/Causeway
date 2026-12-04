@@ -21,8 +21,7 @@ static REPORTED: AtomicBool = AtomicBool::new(false);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_STALL_REPORT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_STALL_REPORT")
 }
 
 /// A frame was shown: the clock starts again, and the first one starts the watch.

@@ -267,8 +267,7 @@ fn leave_out() -> &'static [String] {
 const WATER_LIGHT: [&str; 2] = ["5dc3b25986622949", "6f225b641c5b0708"];
 
 fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
-    static ASKED: OnceLock<bool> = OnceLock::new();
-    !*ASKED.get_or_init(|| std::env::var_os("VICTORY_WATER_LIGHT").is_some_and(|v| v == "1"))
+    !crate::asked_for!("VICTORY_WATER_LIGHT")
         && victory_shader::emit::host_settings()[0] == 32
         && shaders.iter().any(|s| WATER_LIGHT.contains(&s.hash.as_str()))
 }
@@ -608,8 +607,7 @@ fn screens_first() -> bool {
 /// seconds while its pipeline was made. Off: they wait as other draws, as
 /// before.
 fn character_wait() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CHARACTER_WAIT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_CHARACTER_WAIT")
 }
 
 /// `VICTORY_PIPELINE_WAIT_ALL` (on; `0` off): every draw waits for its
@@ -622,8 +620,7 @@ fn character_wait() -> bool {
 /// run) against a picture with things missing. While it is on, waits stop
 /// once a frame is held 20 s ([`held_limit`]), under the title's 30 s watchdog.
 fn wait_all() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_WAIT_ALL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PIPELINE_WAIT_ALL")
 }
 
 /// Skinned pipelines seen ([`character_wait`]).
@@ -636,8 +633,7 @@ static CHARACTERS: AtomicU64 = AtomicU64::new(0);
 /// their waits ran out 10 s at a time, and the title's 30 s watchdog killed
 /// it. Off by default.
 fn screen_early() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SCREEN_EARLY").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_SCREEN_EARLY")
 }
 
 /// Pipelines queued and not made yet.
@@ -780,8 +776,7 @@ struct Dropped {
 }
 
 fn dropped(p: &Arc<Pending>, frame: u64) {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_DROP_LOG").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_PIPELINE_DROP_LOG") {
         return;
     }
     static DROPPED: Mutex<Option<Dropped>> = Mutex::new(None);
@@ -880,8 +875,7 @@ fn compute_spent(frame: u64, took: Duration) {
 }
 
 fn compute_waits() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_COMPUTE_WAIT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PIPELINE_COMPUTE_WAIT")
 }
 
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
@@ -897,8 +891,7 @@ pub(crate) fn now(p: &Arc<Pending>) -> bool {
 /// `VICTORY_PIPELINE_PREFETCH=0`: the early list's pipelines are started only
 /// when the title creates them, as before.
 fn prefetch_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_PREFETCH").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PIPELINE_PREFETCH")
 }
 
 /// The early list's pipelines by key, made ready from the book of known
@@ -1110,8 +1103,7 @@ pub(crate) fn masked_drawn(plain: &Pending) {
 /// Whether the sample-mask variants of early-listed pipelines are made at creation
 /// (`VICTORY_MASKED_EARLY`, on by default; `=0`: on the first masked draw only, as before).
 pub(crate) fn masked_early_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MASKED_EARLY").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_MASKED_EARLY")
 }
 
 /// Whether an earlier run drew with the sample-mask variant of `plain`: made at creation then,

@@ -306,8 +306,7 @@ fn scaled_default_with(small_ram: bool, found: Option<u64>, small: u64, large: u
 /// minute and never leaves; and under it the texture budget halves instead of
 /// a flat 64 MB ([`prefetch_limit`]). Read once.
 pub(crate) fn pressure_relative() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRESSURE_RELATIVE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PRESSURE_RELATIVE")
 }
 
 /// [`pressure_relative`]'s rule. Commit first (what fails: uploads refused at
@@ -410,8 +409,7 @@ pub(crate) fn pressured() -> bool {
 /// taken, so mapped, hot textures keep the full cache.
 /// `VICTORY_HOST_TEXTURE_SWEEP=0` restores the card-only rule.
 pub(crate) fn host_texture_idle_ms() -> Option<u64> {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HOST_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_HOST_TEXTURE_SWEEP") {
         return None;
     }
     host_texture_idle_for(headroom()?, total_physical())

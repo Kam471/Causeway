@@ -38,7 +38,7 @@ fn run(size: [u32; 2], frames: u32, lifecycle: bool, focus_wait: std::time::Dura
         return Err("unset VICTORY_FRAMEGEN_CYCLE: the probe owns phase transitions".into());
     }
     let mut asked = Asked::from_env()?;
-    let degrade = combined && std::env::var("VICTORY_CHECK_DEGRADE").as_deref() == Ok("1");
+    let degrade = combined && crate::asked_for!("VICTORY_CHECK_DEGRADE");
     asked.dlss = combined;
     asked.framegen = true;
     asked.fsr_framegen = false;
@@ -64,7 +64,7 @@ fn run(size: [u32; 2], frames: u32, lifecycle: bool, focus_wait: std::time::Dura
     if code != 0 { return Err(format!("FG capabilities query: {code}")); }
     let max = caps.num_frames_to_generate_max.saturating_add(1);
     // Probe-only negative control: restrict the observed capability, never expand it.
-    let max = if std::env::var("VICTORY_CHECK_FG_CAP_2").as_deref() == Ok("1") { max.min(2) } else { max };
+    let max = if crate::asked_for!("VICTORY_CHECK_FG_CAP_2") { max.min(2) } else { max };
     let mut requested = framegen_wanted();
     if requested > max {
         if !degrade { return Err(format!("requested {requested}x exceeds SDK maximum {max}x")); }
@@ -89,7 +89,7 @@ fn run(size: [u32; 2], frames: u32, lifecycle: bool, focus_wait: std::time::Dura
         }
         set_framegen(mode);
         let mut sr = if combined {
-            let init = if std::env::var("VICTORY_CHECK_SR_INIT_FAIL").as_deref() == Ok("1") {
+            let init = if crate::asked_for!("VICTORY_CHECK_SR_INIT_FAIL") {
                 Err("injected SR initialization failure (probe control)".into())
             } else if !DLSS_READY.load(Acquire) {
                 Err("SR device unavailable".into())

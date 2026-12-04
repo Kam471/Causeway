@@ -97,8 +97,7 @@ fn placed_order() -> bool {
     if let Some(on) = crate::ab::pick("VICTORY_PLACED_ORDER") {
         return on;
     }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_ORDER").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PLACED_ORDER")
 }
 
 /// Whether a fill behind a copy at its place in a list that reads only bytes the copy writes is
@@ -1201,8 +1200,7 @@ mod late {
     pub(super) static COUNTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
 
     pub(super) fn on() -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_STEPS_LEARN").is_some_and(|v| v == "1"))
+        crate::asked_for!("VICTORY_CARD_STEPS_LEARN")
     }
 
     /// `VICTORY_LEARN_FORGET`: the waits a learned page is found the same
@@ -1401,8 +1399,7 @@ pub(super) mod put_off {
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 
     pub(in super::super) fn on() -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("VICTORY_LATE_FILLS").is_some_and(|v| v == "1"))
+        crate::asked_for!("VICTORY_LATE_FILLS")
     }
 
     struct Fence(ID3D12Fence);

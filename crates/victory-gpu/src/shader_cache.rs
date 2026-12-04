@@ -185,7 +185,7 @@ fn build() -> [u8; 32] {
         // switch says (`victory_shader::emit::bvh_miss`): keyed then too, so a
         // run with `VICTORY_BVH_MISS=0` or unset is not served the walks of
         // the builds before (the switch's value alone said "walk").
-        if std::env::var_os("VICTORY_BVH_MISS").is_some_and(|v| v == "1") || victory_shader::emit::hw_rt() {
+        if crate::asked_for!("VICTORY_BVH_MISS") || victory_shader::emit::hw_rt() {
             bytes.extend_from_slice(if victory_shader::emit::bvh_miss() { b"rays miss every node\0".as_slice() } else { b"rays walk: the builder runs\0" });
         }
         // So is whether pixel programs keep the console's early depth test
@@ -199,7 +199,7 @@ fn build() -> [u8; 32] {
             bytes.push(0);
         }
         // And the NaN scrub (`VICTORY_NAN_SCRUB=1`), only while it is on, as above.
-        if std::env::var_os("VICTORY_NAN_SCRUB").is_some_and(|v| v == "1") {
+        if crate::asked_for!("VICTORY_NAN_SCRUB") {
             bytes.extend_from_slice(b"VICTORY_NAN_SCRUB=1");
             bytes.push(0);
         }

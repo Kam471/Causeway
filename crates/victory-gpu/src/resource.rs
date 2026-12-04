@@ -431,8 +431,7 @@ pub(crate) fn has_twin(this: This) -> bool {
 /// view first needs it, and syncs into it are skipped until then.
 #[cfg(windows)]
 fn lazy_twins() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LAZY_TWINS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_LAZY_TWINS")
 }
 
 /// Ensures title texture `this`'s depth-UAV colour twin is allocated if eligible.
@@ -523,8 +522,7 @@ fn twin_texture(
     if desc.dimension == BUFFER || desc.flags & DEPTH_AND_UNORDERED != DEPTH_AND_UNORDERED {
         return None;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_DEPTH_TWINS").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_DEPTH_TWINS") {
         return None;
     }
     // R32G8X24 and R24G8 typeless: depth with a stencil plane, whose twin
@@ -1552,7 +1550,7 @@ struct Hosted {
 pub(crate) fn held_only() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var_os("VICTORY_HELD_LEVELS").is_none_or(|v| v != "0") && !crate::tiles::wanted()
+        crate::toggled!("VICTORY_HELD_LEVELS") && !crate::tiles::wanted()
     })
 }
 
@@ -2053,9 +2051,8 @@ pub(crate) fn is_aliased(this: This) -> bool {
 #[cfg(windows)]
 fn alias_with<R>(this: This, found: impl FnOnce(This) -> R) -> Option<R> {
     use std::sync::atomic::Ordering::Relaxed;
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if this.is_null()
-        || !*ON.get_or_init(|| std::env::var_os("VICTORY_ALIAS_COPY").is_none_or(|v| v != "0"))
+        || !crate::toggled!("VICTORY_ALIAS_COPY")
     {
         return None;
     }
@@ -2170,8 +2167,7 @@ fn placed_inside_target(address: u64, this: This) {
 /// as before.
 #[cfg(windows)]
 fn lazy() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LAZY_TEXTURES").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LAZY_TEXTURES")
 }
 
 /// Whether a texture described by `desc` takes its contents from title
@@ -3095,8 +3091,7 @@ pub(crate) fn room_line(budget: u64) -> u64 {
 /// (`VICTORY_VRAM_GAP=1`; off by default: our sweep's low line is already
 /// well under the texture line, unlike ReVIctory's two lines at 90).
 pub(crate) fn vram_gap() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_VRAM_GAP").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_VRAM_GAP")
 }
 
 /// The least number of points between the two lines ([`gap_line`]). The

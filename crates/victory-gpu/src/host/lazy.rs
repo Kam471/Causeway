@@ -68,7 +68,7 @@ fn sweep_len() -> usize {
 pub(super) fn narrow() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = min().is_some() && std::env::var_os("VICTORY_LAZY_NARROW").is_some_and(|v| v == "1");
+        let on = min().is_some() && crate::asked_for!("VICTORY_LAZY_NARROW");
         if on {
             tracing::info!("flights' writes to big card copies count only where written lately (VICTORY_LAZY_NARROW)");
         }

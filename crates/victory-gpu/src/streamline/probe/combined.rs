@@ -196,8 +196,8 @@ impl Combined {
         // SAFETY: live device; a plain fence of our own.
         let fence: ID3D12Fence = unsafe { d.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(err)?;
         Ok(Self { out, overlay, depth, motion, camera, textures, list, mode,
-            colour, moving: std::env::var("VICTORY_CHECK_MOTION").as_deref() == Ok("1"), edge: render[0]/2, staging: Vec::new(),
-            evaluations: 0, skip: std::env::var("VICTORY_CHECK_SKIP_EVALUATE").is_ok_and(|v| v == "1"),
+            colour, moving: crate::asked_for!("VICTORY_CHECK_MOTION"), edge: render[0]/2, staging: Vec::new(),
+            evaluations: 0, skip: crate::asked_for!("VICTORY_CHECK_SKIP_EVALUATE"),
             asynchronous: asynchronous(), fence, fenced: 0 })
     }
 
@@ -290,13 +290,13 @@ impl Combined {
 /// `VICTORY_CHECK_SR_ASYNC=1`: send SR without waiting (the `VICTORY_RELAY`
 /// style overlap). Default: waited for, as every default-mode submission is.
 pub(super) fn asynchronous() -> bool {
-    std::env::var("VICTORY_CHECK_SR_ASYNC").is_ok_and(|v| v == "1")
+    crate::asked_for!("VICTORY_CHECK_SR_ASYNC")
 }
 
 /// `VICTORY_CHECK_SPLIT_TOKEN=1`: SR and FG take separate frame-token
 /// indices, as before VN03E-opt (A/B only).
 pub(super) fn split_token() -> bool {
-    std::env::var("VICTORY_CHECK_SPLIT_TOKEN").is_ok_and(|v| v == "1")
+    crate::asked_for!("VICTORY_CHECK_SPLIT_TOKEN")
 }
 
 /// Process memory counters: (private commit, peak private commit, peak working set) in bytes.

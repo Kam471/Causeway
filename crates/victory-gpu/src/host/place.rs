@@ -41,8 +41,7 @@ use super::*;
 use crate::shadow::Shadow;
 
 pub(super) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COPIES_IN_PLACE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_COPIES_IN_PLACE")
 }
 
 /// The most bytes copied out of memory shaders do not write.
@@ -319,8 +318,7 @@ pub(super) fn read_by(runs: &[&HostList], mut ranges: Vec<(usize, usize)>, forwa
 /// counts where no flight may write its source: title memory there is what
 /// the wait would have found.
 pub(super) fn forward_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FORWARD_PLACED").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_FORWARD_PLACED")
 }
 
 /// A fill that takes its bytes from a copy at its place: each by its list's
@@ -463,8 +461,7 @@ fn shaders_own(src: usize, len: usize) -> Option<std::sync::Arc<Shadow>> {
 /// source counts as the title's CPU's, and the copy takes the bytes title
 /// memory has at submission: the sizes from before the builder stored them.
 pub(crate) fn by_address_sources() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_SIZE_COPY").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_BVH_SIZE_COPY")
 }
 
 /// Whether a source's host copy is the shaders' ([`shaders_own`]): written by

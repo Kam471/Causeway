@@ -47,8 +47,7 @@ const WINDOW: u64 = 3;
 const GROUPS: usize = 16;
 
 pub(crate) fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_GPU_READS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_GPU_READS")
 }
 
 const KINDS: [&str; 4] = ["loads", "stores", "read-modify-writes", "locked"];

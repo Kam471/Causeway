@@ -830,7 +830,7 @@ fn memory_bench_pressure_lets_idle_go() {
         );
     }
     drop(rig);
-    if std::env::var_os("VICTORY_MEMBENCH_STRICT").is_some_and(|v| v == "1") {
+    if crate::asked_for!("VICTORY_MEMBENCH_STRICT") {
         assert!(
             kept.is_empty(),
             "pressure keeps what a spike made: {kept:?}"

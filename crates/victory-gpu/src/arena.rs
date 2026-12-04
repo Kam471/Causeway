@@ -73,8 +73,7 @@ pub(crate) fn upload_on() -> bool {
 /// Whether a sample of the arena's copies is compared with title memory
 /// (`VICTORY_ARENA_UPLOAD_CHECK=1`, off by default).
 pub(crate) fn check_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_UPLOAD_CHECK").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_ARENA_UPLOAD_CHECK")
 }
 
 /// The title reserved `[at, at + len)` as a placeholder (`xmem`'s

@@ -48,8 +48,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 /// Whether executions are joined (`VICTORY_INDIRECT_MERGE=1`).
 pub(crate) fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_MERGE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_INDIRECT_MERGE")
 }
 
 /// An indirect execution as the joining weighs it.

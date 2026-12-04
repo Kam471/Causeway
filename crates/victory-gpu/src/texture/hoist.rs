@@ -37,8 +37,7 @@ use super::PreludeUpload;
 /// Whether `VICTORY_THIN_UPLOAD_ORDER` is on (`=1`; off by default here,
 /// thin lists or not).
 fn wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_THIN_UPLOAD_ORDER").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_THIN_UPLOAD_ORDER")
 }
 
 /// Whether uploads recorded by texture passes are claimed at the next

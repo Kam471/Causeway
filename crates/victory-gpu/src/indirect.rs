@@ -321,7 +321,7 @@ fn wide_card(device: &ID3D12Device) -> bool {
 /// (`VICTORY_INDIRECT_REST=1`; off by default so one oversized record takes
 /// nothing and later valid draws still run).
 fn rest() -> u32 {
-    u32::from(std::env::var("VICTORY_INDIRECT_REST").is_ok_and(|v| v == "1"))
+    u32::from(crate::asked_for!("VICTORY_INDIRECT_REST"))
 }
 
 /// The clamp compiled from `source` (ours, or in the benchmark the one it

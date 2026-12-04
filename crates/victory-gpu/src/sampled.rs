@@ -142,7 +142,7 @@ fn used_words_for(null: u32) -> usize {
 pub(crate) fn evict_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        victory_shader::emit::sampled_marks_on() && std::env::var_os("VICTORY_SAMPLED_EVICT").is_some_and(|v| v == "1")
+        victory_shader::emit::sampled_marks_on() && crate::asked_for!("VICTORY_SAMPLED_EVICT")
     })
 }
 
