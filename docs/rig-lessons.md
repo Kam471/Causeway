@@ -179,7 +179,7 @@ Tried or ruled out:
   before starting another drive, or two games start at once and overwrite the saved settings.
 - Keep C: above 40 GB free. Debug build folders grow to 8-18 GB each; release folders are what is worth keeping.
 - One test in `victory-gpu` (`watch::ask_holds::what_was_asked_ahead_is_asked_again_where_we_wrote`) fails now and
-  then when run beside the others and passes alone: it is flaky, not a regression.
+  then when run beside the others and passes alone: it is flaky, not a regression. `watch::tests::a_late_fault_leaves_the_guard_taken_since` does the same. The first also fails in a one-thread run of the `watch::` module (it depends on test order), and it fails Causeway's CI on main as of 2026-12-04.
 
 ## Working with helper models
 
