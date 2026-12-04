@@ -22,6 +22,8 @@ use crate::resource::PAGEABLE_IIDS;
 #[cfg(windows)]
 pub(crate) mod thin;
 
+mod clip;
+
 const ALLOCATOR_IIDS: [Iid; 4] = [
     guid(
         0x6102dee4,
@@ -2082,7 +2084,64 @@ extern "system" fn copy_texture_region(
         ensure_state(list, dst.resource, COPY_DEST);
         let mut to_location = dst;
         to_location.resource = to.as_raw().cast_const().cast();
-        let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
+        let mut host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
+        // A region larger than the destination level, cut to it
+        // (`clip::copy_clip`); the cut box lives until the copy is recorded.
+        let mut cut_box = None;
+        if let Some(texture) = source_texture.filter(|_| dst.kind != FOOTPRINT && clip::copy_clip()) {
+            // SAFETY: live textures; the box is the title's or null.
+            let (to_desc, from_desc, given) =
+                unsafe { (to.GetDesc(), texture.GetDesc(), host_box.map(|b| b.cast::<[u32; 6]>().read_unaligned())) };
+            let clipped = clip::clip_to_destination(
+                clip::Shape::of(&to_desc),
+                dst.footprint.offset as u32,
+                [x, y, z],
+                clip::Shape::of(&from_desc),
+                src.footprint.offset as u32,
+                given,
+            );
+            let counted = |i: usize| {
+                let n = clip::CLIPPED_COPIES[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n <= 8 || n.is_power_of_two() {
+                    tracing::info!(
+                        copies = n,
+                        destination = format_args!(
+                            "{}x{} f{} sub {}",
+                            to_desc.Width,
+                            to_desc.Height,
+                            to_desc.Format.0,
+                            dst.footprint.offset as u32
+                        ),
+                        at = ?[x, y, z],
+                        source = format_args!(
+                            "{}x{} f{} sub {}",
+                            from_desc.Width,
+                            from_desc.Height,
+                            from_desc.Format.0,
+                            src.footprint.offset as u32
+                        ),
+                        given = ?given,
+                        cut = ?clipped,
+                        "a texture copy larger than its destination level was {} (VICTORY_COPY_CLIP)",
+                        if i == 0 { "cut to it" } else { "left out: nothing of it fits" }
+                    );
+                }
+            };
+            match clipped {
+                None => {
+                    counted(1);
+                    return;
+                }
+                Some(Some(b)) if Some(b) != given => {
+                    counted(0);
+                    cut_box = Some(b);
+                }
+                _ => {}
+            }
+        }
+        if let Some(b) = &cut_box {
+            host_box = Some(std::ptr::from_ref(b).cast::<D3D12_BOX>());
+        }
         #[cfg(feature = "diagnostics")]
         {
             let text = || {
