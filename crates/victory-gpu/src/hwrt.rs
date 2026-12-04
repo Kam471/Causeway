@@ -580,10 +580,7 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
             let index_buffer = g.data[3];
             let vertex_buffer = g.data[4];
             let vertex_stride = g.data[5];
-            let tx_copy = (tx_copy_on() && transform3x4 != 0 && title_readable(transform3x4, 48)).then(|| {
-                // SAFETY: `title_readable(transform3x4, 48)` verified.
-                unsafe { (transform3x4 as *const [u32; 12]).read_unaligned() }
-            });
+            let tx_copy = if tx_copy_on() { transform_words(transform3x4) } else { None };
             out.push(OwnedGeometry::Triangles {
                 flags: g.flags & 0x3,
                 transform3x4,
@@ -807,6 +804,58 @@ fn readable_len_queried(addr: u64, max_bytes: u64) -> u64 {
 
 fn title_readable(addr: u64, len: u64) -> bool {
     len > 0 && readable_len(addr, len) >= len
+}
+
+/// `VICTORY_HW_RT_SOFT_READS` (on unless `0`): the title memory some BLAS
+/// inputs are read from on the CPU (transforms, quant24 vertices decoded on
+/// the CPU, and the plain index range scan) is read as the GPU side reads it
+/// ([`read_title`]), not through [`title_readable`], which first makes every
+/// view the runtime keeps in its books alone (`VICTORY_SOFT_VIEWS`, `copies`
+/// in `victory play`) a mapping of the host's. One such read ran on the
+/// title's thread for every geometry with a transform (the deferred-build
+/// transform copy, [`tx_copy_on`]). In Darner, driving with hardware RT on an
+/// RTX 5090, that made 1,400-2,400 host mappings every 10 s (none with RT
+/// off), and BLAS prep took about 200 ms of CPU a second; with this and the
+/// rest of Darner fa0b1fc, about 25 ms. The meshlet index decode keeps its
+/// own reads here (its stamps, `VICTORY_HWRT_MESHLET_CHECK`, read title
+/// memory in place). `=0`: through [`title_readable`], as before. From Darner
+/// fa0b1fc (merged as fadbb6b; GPL-3.0), the reads only.
+fn soft_reads() -> bool {
+    crate::toggled!("VICTORY_HW_RT_SOFT_READS")
+}
+
+/// `len` bytes of title memory at `addr`, read as the GPU side reads it
+/// ([`crate::host::read_into`]: views in the runtime's books alone read from
+/// their pages, no view of the host's made); `None` if a page is not there.
+fn read_title(addr: u64, len: usize) -> Option<Vec<u8>> {
+    if addr == 0 || len == 0 {
+        return None;
+    }
+    let mut bytes = vec![0u8; len];
+    crate::host::read_into(addr as *const u8, &mut bytes).then_some(bytes)
+}
+
+/// The little-endian `u32` at byte `at` of `b`.
+#[inline]
+fn word_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+/// A transform's 12 words at `addr` in title memory, read as [`read_title`]
+/// reads them, or with [`soft_reads`] off (or that copy failing) through
+/// [`title_readable`], as before. `None` for no transform or one that cannot
+/// be read.
+fn transform_words(addr: u64) -> Option<[u32; 12]> {
+    if addr == 0 {
+        return None;
+    }
+    if soft_reads()
+        && let Some(b) = read_title(addr, 48)
+    {
+        return Some(std::array::from_fn(|i| word_at(&b, i * 4)));
+    }
+    // SAFETY: `title_readable(addr, 48)` verified.
+    title_readable(addr, 48).then(|| unsafe { (addr as *const [u32; 12]).read_unaligned() })
 }
 
 #[inline]
@@ -1095,6 +1144,70 @@ fn decode_title_meshlet_ib(
 /// - `vb - 0x20`: `bias: [f32; 3]`, `swizzle: u32` (`0`, `1`, `2`)
 /// - `vb - 0x10`: `scale: [f32; 3]`
 fn decode_title_quant24_vb(
+    vb_va: u64,
+    vcount: u32,
+    stride: u64,
+    stage: &mut Vec<u8>,
+) -> Option<(u64, [f32; 3], [f32; 3], u32, [f32; 3])> {
+    if soft_reads()
+        && let Some(done) = decode_title_quant24_vb_read(vb_va, vcount, stride, stage)
+    {
+        return done;
+    }
+    decode_title_quant24_vb_mapped(vb_va, vcount, stride, stage)
+}
+
+/// [`decode_title_quant24_vb`] from one copy of the header and vertices
+/// ([`read_title`], [`soft_reads`]): `None` if it could not be read (the
+/// caller then reads in place, as before), else the decode's answer.
+#[allow(clippy::type_complexity)]
+fn decode_title_quant24_vb_read(
+    vb_va: u64,
+    vcount: u32,
+    stride: u64,
+    stage: &mut Vec<u8>,
+) -> Option<Option<(u64, [f32; 3], [f32; 3], u32, [f32; 3])>> {
+    let actual_stride = (stride & 0x7FFF).max(8) as usize;
+    if vb_va < 0x20 || vcount == 0 {
+        return Some(None);
+    }
+    let vbytes = (vcount as usize - 1).checked_mul(actual_stride)?.checked_add(8)?;
+    let b = read_title(vb_va - 0x20, 0x20 + vbytes)?;
+    let f = |i: usize| f32::from_bits(word_at(&b, i * 4));
+    let (bias, swizzle, scale) = ([f(0), f(1), f(2)], word_at(&b, 12), [f(4), f(5), f(6)]);
+    if !bias.iter().all(|f| f.is_finite()) || !scale.iter().all(|f| f.is_finite()) {
+        return Some(None);
+    }
+    let stage_off = align_stage(stage);
+    stage.reserve((vcount as usize) * 12);
+    let mut first_pos = [0.0f32; 3];
+    for i in 0..vcount as usize {
+        let at = 0x20 + i * actual_stride;
+        let (w0, w1) = (word_at(&b, at), word_at(&b, at + 4));
+        let q0 = w0 >> 8;
+        let q1 = ((w1 & 0xFFFF) << 8) | (w0 & 0xFF);
+        let q2 = w1 >> 16;
+        let a = scale[0].mul_add(q0 as f32, bias[0]);
+        let bb = scale[1].mul_add(q1 as f32, bias[1]);
+        let c = scale[2].mul_add(q2 as f32, bias[2]);
+        let pos = sane_position(match swizzle {
+            0 => [c, bb, a],
+            1 => [bb, c, a],
+            _ => [a, bb, c],
+        });
+        if i == 0 {
+            first_pos = pos;
+        }
+        stage.extend_from_slice(&pos[0].to_le_bytes());
+        stage.extend_from_slice(&pos[1].to_le_bytes());
+        stage.extend_from_slice(&pos[2].to_le_bytes());
+    }
+    Some(Some((stage_off, bias, scale, swizzle, first_pos)))
+}
+
+/// [`decode_title_quant24_vb`] reading title memory in place, after
+/// [`title_readable`] (`VICTORY_HW_RT_SOFT_READS=0`, or a copy that failed).
+fn decode_title_quant24_vb_mapped(
     vb_va: u64,
     vcount: u32,
     stride: u64,
@@ -4765,6 +4878,25 @@ impl HwRtManager {
                 };
                 let scanned_max = if let Some(m) = cached_max {
                     Some(m)
+                } else if soft_reads() {
+                    // Read as the GPU side reads it ([`soft_reads`]).
+                    let m = read_title(index_buffer, ibytes as usize).map(|b| {
+                        if ifmt == DXGI_FORMAT_R16_UINT {
+                            b[..icount as usize * 2]
+                                .chunks_exact(2)
+                                .map(|c| u32::from(u16::from_le_bytes([c[0], c[1]])))
+                                .max()
+                                .unwrap_or(0)
+                        } else {
+                            b[..icount as usize * 4].chunks_exact(4).map(|c| word_at(c, 0)).max().unwrap_or(0)
+                        }
+                    });
+                    if let Some(m) = m
+                        && !b.is_rehydrate
+                    {
+                        self.validated_ibs.write().unwrap_or_else(|e| e.into_inner()).insert(ib_key, m);
+                    }
+                    m
                 } else if title_readable(index_buffer, ibytes) {
                     let m: u32 = if ifmt == DXGI_FORMAT_R16_UINT {
                         // SAFETY: `title_readable` verified `ibytes`.
@@ -4897,12 +5029,12 @@ impl HwRtManager {
                     dst
                 } else if leave_out_cpu(CPU_TX) {
                     return None;
-                } else if title_readable(transform3x4, 48) {
+                } else if let Some(words) = transform_words(transform3x4) {
                     stale_read(crate::rtcard::stale::TX, transform3x4, 48);
                     let tx_off = align_stage(stage);
-                    // SAFETY: `title_readable(transform3x4, 48)` verified.
-                    let slice = unsafe { std::slice::from_raw_parts(transform3x4 as *const u8, 48) };
-                    stage.extend_from_slice(slice);
+                    for w in words {
+                        stage.extend_from_slice(&w.to_le_bytes());
+                    }
                     staged |= 4;
                     tx_off
                 } else if tx_missing_out() {
@@ -6268,6 +6400,50 @@ mod tests {
 
     fn keys_of(live: &[LiveBlas], picked: Vec<usize>) -> Vec<u64> {
         picked.into_iter().map(|i| live[i].keys[0]).collect()
+    }
+
+    /// `VICTORY_HW_RT_SOFT_READS`: quant24 vertices decoded from a copy
+    /// give the same bytes as those decoded in place; so does a transform.
+    #[test]
+    fn decodes_from_copies_match_those_in_place() {
+        use super::{decode_title_quant24_vb_mapped, decode_title_quant24_vb_read, transform_words};
+        // A 32-byte header (bias, swizzle 1, scale), then 50 vertices of 12 bytes.
+        let mut vb: Vec<u8> = Vec::new();
+        for f in [1.5f32, -2.0, 0.25] {
+            vb.extend_from_slice(&f.to_le_bytes());
+        }
+        vb.extend_from_slice(&1u32.to_le_bytes());
+        for f in [0.001f32, 0.002, 0.5] {
+            vb.extend_from_slice(&f.to_le_bytes());
+        }
+        vb.extend_from_slice(&0u32.to_le_bytes());
+        for i in 0..50u32 {
+            vb.extend_from_slice(&i.wrapping_mul(2_654_435_761).to_le_bytes());
+            vb.extend_from_slice(&i.wrapping_mul(40_503).to_le_bytes());
+            vb.extend_from_slice(&0xAAu32.to_le_bytes());
+        }
+        let va = vb.as_ptr() as u64 + 0x20;
+        let (mut a, mut b) = (vec![7u8; 5], vec![7u8; 5]);
+        let ra = decode_title_quant24_vb_mapped(va, 50, 12, &mut a);
+        let rb = decode_title_quant24_vb_read(va, 50, 12, &mut b).expect("readable");
+        assert!(ra.is_some());
+        assert_eq!(ra.map(|r| (r.0, r.3)), rb.map(|r| (r.0, r.3)));
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 16 + 50 * 12, "aligned to 16, then 12 bytes a vertex");
+        // A header that is not finite: no decode either way.
+        let mut bad = vb.clone();
+        bad[0..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        let va = bad.as_ptr() as u64 + 0x20;
+        assert!(decode_title_quant24_vb_mapped(va, 50, 12, &mut Vec::new()).is_none());
+        assert_eq!(decode_title_quant24_vb_read(va, 50, 12, &mut Vec::new()), Some(None));
+        // A transform: the 12 words where they are, unaligned too.
+        let words: Vec<u8> = (0..13u32).flat_map(|w| (w * 1000 + 1).to_le_bytes()).collect();
+        let at = words.as_ptr() as u64 + 2;
+        let read = transform_words(at).expect("readable");
+        // SAFETY: 50 bytes of `words` from `at`, 48 read.
+        let there = unsafe { (at as *const [u32; 12]).read_unaligned() };
+        assert_eq!(read, there);
+        assert_eq!(transform_words(0), None);
     }
 
     /// `VICTORY_HW_RT_BLAS=0` answers only the requests that need no built
