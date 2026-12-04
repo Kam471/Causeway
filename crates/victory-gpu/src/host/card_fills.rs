@@ -86,7 +86,7 @@ pub(super) struct Fill {
     src: usize,
     /// The number of the list's steps when the fill was noted: it stands
     /// in front of the step of that index.
-    step: usize,
+    pub(super) step: usize,
 }
 
 /// A copy for the prelude ([`record`]): source, offset, destination,

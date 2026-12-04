@@ -3069,6 +3069,9 @@ fn face_headroom_bytes() -> u64 {
 /// of `budget`: `VICTORY_TEXTURE_ROOM_PERCENT`'s share of it if set, else
 /// [`line_for`] it. An automatic frame-generation setting without an
 /// available backend caps this at 80 % to leave more room for other GPU work.
+/// With `VICTORY_VRAM_GAP=1` it is kept at least [`LEAST_GAP`] points above
+/// the line the slot sweep drains to ([`gap_line`]); off by default here,
+/// because our lines differ from ReVIctory's.
 #[cfg(windows)]
 pub(crate) fn room_line(budget: u64) -> u64 {
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -3078,7 +3081,66 @@ pub(crate) fn room_line(budget: u64) -> u64 {
         None
     };
     let framegen_reserve = std::env::var_os("VICTORY_FRAMEGEN_ROOM_RESERVE").is_some();
-    room_line_for(budget, percent, framegen_reserve, crate::streamline::framegen_available())
+    let line = room_line_for(budget, percent, framegen_reserve, crate::streamline::framegen_available());
+    // (`VICTORY_VRAM_GAP=1`: the line new textures stop at stays above the
+    // line the slot sweep drains to, so the sweep works while textures are
+    // still admitted. No sweep on: no line to keep above.)
+    match slot_evict_settings() {
+        Some((_, low, _)) => gap_line(budget, line, low, vram_gap()),
+        None => line,
+    }
+}
+
+/// Whether [`room_line`] is kept above the sweep's drain line
+/// (`VICTORY_VRAM_GAP=1`; off by default: our sweep's low line is already
+/// well under the texture line, unlike ReVIctory's two lines at 90).
+pub(crate) fn vram_gap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_VRAM_GAP").is_some_and(|v| v == "1"))
+}
+
+/// The least number of points between the two lines ([`gap_line`]). The
+/// system's own count moves by some 100 MB between two looks a second apart
+/// (1 % of an 11 GB budget), and the sweep takes a second or more to empty
+/// and give back a block. From ReVIctory 0f7d986 (GPL-3.0).
+const LEAST_GAP: u64 = 3;
+
+/// `line` (bytes of `budget`) raised so it lies at least [`LEAST_GAP`] points
+/// of the budget above the line the sweep drains to, `drain` percent;
+/// `gap` off: `line` as it is.
+#[cfg(any(windows, test))]
+fn gap_line(budget: u64, line: u64, drain: u64, gap: bool) -> u64 {
+    if !gap {
+        return line;
+    }
+    line.max(budget / 100 * (drain + LEAST_GAP).min(97))
+}
+
+#[cfg(test)]
+mod vram_gap_tests {
+    use super::{LEAST_GAP, gap_line};
+
+    const MB: u64 = 1 << 20;
+
+    /// What new textures are admitted up to must lie above the line the
+    /// sweep drains to, whatever is set, and at most at 97 %.
+    #[test]
+    fn new_textures_have_room_above_the_line_the_sweep_drains_to() {
+        for budget in [4_096 * MB, 8_192 * MB, 11_354 * MB, 15_419 * MB, 24_576 * MB] {
+            for drain in [40, 60, 75, 85, 90, 94] {
+                let line = budget / 100 * drain;
+                let raised = gap_line(budget, line, drain, true);
+                assert!(raised >= budget / 100 * (drain + LEAST_GAP), "{budget} {drain}");
+                assert!(raised <= budget / 100 * 97);
+                assert_eq!(gap_line(budget, line, drain, false), line, "off: the line as it is");
+            }
+        }
+        // Our room line (90 to 95 %) is already above the sweep's low line
+        // (75 % by default): the gap changes nothing with the lines as the
+        // project sets them.
+        let budget = 12 * 1024 * MB;
+        assert_eq!(gap_line(budget, budget / 100 * 92, 75, true), budget / 100 * 92);
+    }
 }
 
 #[cfg(any(windows, test))]

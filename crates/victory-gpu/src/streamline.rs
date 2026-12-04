@@ -355,6 +355,84 @@ static EVALUATED_ALL: AtomicU64 = AtomicU64::new(0);
 /// and in all.
 static OVER_BUDGET: AtomicU64 = AtomicU64::new(0);
 static OVER_BUDGET_ALL: AtomicU64 = AtomicU64::new(0);
+/// DLSS's "out of VRAM" answers in the present window of upscalings: the
+/// upscalings counted (high 32 bits) and the failures among them (low 32).
+/// [`DLSS_OUT_OF_VRAM_STEP`] failures within [`DLSS_OUT_OF_VRAM_WINDOW`] upscalings
+/// (about four seconds at 30 fps) take the budget a step down
+/// (`crate::host::dlss_out_of_memory`); a window without that many starts
+/// again. Ported from foxhound (GPL-3.0).
+static DLSS_OUT_OF_VRAM_STATE: AtomicU64 = AtomicU64::new(0);
+const DLSS_OUT_OF_VRAM_STEP: u64 = 30;
+const DLSS_OUT_OF_VRAM_WINDOW: u64 = 120;
+
+/// [`DLSS_OUT_OF_VRAM_STATE`] after one more upscaling (`out_of_vram`: DLSS answered
+/// so), and whether the budget comes a step down now.
+fn out_of_vram_next(state: u64, out_of_vram: bool) -> (u64, bool) {
+    let (seen, failed) = ((state >> 32) + 1, (state & 0xffff_ffff) + u64::from(out_of_vram));
+    if failed >= DLSS_OUT_OF_VRAM_STEP {
+        return (0, true);
+    }
+    if seen >= DLSS_OUT_OF_VRAM_WINDOW {
+        return (0, false);
+    }
+    ((seen << 32) | failed, false)
+}
+
+/// An upscaling's answer into [`DLSS_OUT_OF_VRAM_STATE`]: the budget a step down when
+/// a window holds enough "out of VRAM".
+fn note_out_of_vram(out_of_vram: bool) {
+    let mut step = false;
+    let _ = DLSS_OUT_OF_VRAM_STATE.fetch_update(Relaxed, Relaxed, |state| {
+        let (next, now) = out_of_vram_next(state, out_of_vram);
+        step = now;
+        Some(next)
+    });
+    if step {
+        crate::host::dlss_out_of_memory();
+    }
+}
+
+#[cfg(test)]
+mod out_of_vram_tests {
+    use super::{DLSS_OUT_OF_VRAM_STEP, DLSS_OUT_OF_VRAM_WINDOW, out_of_vram_next};
+
+    /// Feeds `answers` (true: out of VRAM) from an empty window; the
+    /// upscalings after which the budget stepped down.
+    fn steps(answers: impl IntoIterator<Item = bool>) -> Vec<usize> {
+        let mut state = 0;
+        let mut at = Vec::new();
+        for (k, oom) in answers.into_iter().enumerate() {
+            let (next, step) = out_of_vram_next(state, oom);
+            state = next;
+            if step {
+                at.push(k);
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn failures_between_successes_step_the_budget_down() {
+        // Every other upscaling out of VRAM: never 30 in a row, 30 within
+        // the window; a step at each 30th failure, the window starting again
+        // after each.
+        let alternating = (0..DLSS_OUT_OF_VRAM_WINDOW as usize).map(|k| k % 2 == 0);
+        let first = 2 * (DLSS_OUT_OF_VRAM_STEP as usize - 1);
+        assert_eq!(steps(alternating), vec![first, first + 2 * DLSS_OUT_OF_VRAM_STEP as usize]);
+    }
+
+    #[test]
+    fn thirty_in_a_row_still_step_it_down_once() {
+        assert_eq!(steps(std::iter::repeat(true).take(DLSS_OUT_OF_VRAM_STEP as usize)), vec![DLSS_OUT_OF_VRAM_STEP as usize - 1]);
+    }
+
+    #[test]
+    fn rare_failures_never_do() {
+        // One in five: 24 within a window of 120, then the window starts
+        // again.
+        assert!(steps((0..10 * DLSS_OUT_OF_VRAM_WINDOW as usize).map(|k| k % 5 == 0)).is_empty());
+    }
+}
 
 /// The driver's DLSS refused the evaluations Streamline gave it ("NGX
 /// evaluate feature failed", reported through [`log_message`]), and how
@@ -2416,6 +2494,15 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
     let Some(over_budget) = evaluated(code) else {
         return Err(format!("slEvaluateFeature: {} ({code})", abi::result_name(code)));
     };
+    // Out of the card's memory often enough within a window of upscalings:
+    // the budget comes down a step (and again after as many more, up to the
+    // host's most). A run without them gives a step back.
+    note_out_of_vram(over_budget);
+    if over_budget {
+        crate::host::dlss_memory_short();
+    } else {
+        crate::host::dlss_memory_fine();
+    }
     if let Some(began) = began {
         spent(T_UPSCALE, began);
     }
