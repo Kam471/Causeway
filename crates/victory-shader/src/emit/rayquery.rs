@@ -7080,6 +7080,11 @@ impl<'a> Lower<'a> {
                     for i in *start..*end {
                         self.inst(*block, i)?;
                     }
+                    // Marks queued by the callback's fetches are written here, where their
+                    // slot indices are defined (the block's own end comes after the query).
+                    if marks_in_callbacks() {
+                        self.flush_block_marks();
+                    }
                     self.cur
                 }
                 CallbackKind::Blocks { blocks, merge_block } => {
@@ -7137,6 +7142,9 @@ impl<'a> Lower<'a> {
                             if let Some(end) =
                                 self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end)
                             {
+                                if marks_in_callbacks() {
+                                    self.flush_block_marks();
+                                }
                                 for j in i + 1..end {
                                     let inst = &p.blocks[b].insts[j];
                                     if super::whole_wave_side_effect(inst) {
@@ -7148,6 +7156,11 @@ impl<'a> Lower<'a> {
                                 continue;
                             }
                             i += 1;
+                        }
+                        // As `run`: marks queued in this block are written before it ends, so a
+                        // slot index defined in the callback is never read outside it.
+                        if marks_in_callbacks() {
+                            self.flush_block_marks();
                         }
                         // (as `run`: after the exit, which a meet may move on)
                         self.exit(b)?;
@@ -7588,3 +7601,17 @@ impl<'a> Lower<'a> {
     }
 }
 
+/// `VICTORY_RQ_CALLBACK_MARKS` (on unless `0`): the sampled-slot marks
+/// (`VICTORY_SAMPLED_MARKS=1`) that texture fetches inside a ray query's
+/// candidate callback queue are written inside the callback, where their slot
+/// indices are defined. Before, they were written at the end of the enclosing
+/// block, after the query, so a mark could read a value from a part of the
+/// function that does not come before it: the emitter panicked ("forward
+/// reference outside a phi") on four of the title's compute programs with
+/// hardware RT and the marks on. With the marks off nothing is queued and the
+/// output is the same either way. `=0`: written at the block's end, as before.
+/// In the shader cache key. From Darner 619e417 (merged as fc3642e; GPL-3.0).
+fn marks_in_callbacks() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RQ_CALLBACK_MARKS").is_none_or(|v| v != "0"))
+}
