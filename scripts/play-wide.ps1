@@ -125,6 +125,11 @@ try {
         # 2026-12-04 (q37, x-n10, RT on): 23.9 and 24.3 fps against 24.5, 24.1 and 23.6 without, so no measurable cost.
         # -Extra VICTORY_DLSS_PRESET= (empty) goes back to the default model; the F1 menu's DLSS MODEL row shows it.
         $sets += ",VICTORY_DLSS_PRESET=k"
+        # The card's memory filled after about 20 minutes of the owner's first hour on x-n11 (15 GB of a 14.5 GB budget);
+        # card time went from 30 to 55 ms. The budget guard frees our own copies and windows first when the card nears its
+        # budget (nothing below 97 %), and residency priority keeps the title's textures above our copies. On at the
+        # owner's request on 2026-12-04 for the owner's own test; not measured here. -Extra VICTORY_BUDGET_GUARD=0,VICTORY_RESIDENCY_PRIORITY=0 turns them off.
+        $sets += ",VICTORY_BUDGET_GUARD=1,VICTORY_RESIDENCY_PRIORITY=1"
     }
     # SandBar's automatic RAM keeping off (VICTORY_KEEP_RAM_GB=0, the behaviour before it). With it on, x-n9 lost the card while
     # loading in 3 of 4 starts (0x887A0007 about a minute in, the PC down to 0.4-0.7 GB free); with it off (q31, 2026-12-04) 3 of
