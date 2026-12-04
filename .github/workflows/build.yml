@@ -1,7 +1,7 @@
 name: Build
 
 # A release victory.exe for the owner's PC, as a downloadable artifact. Runs by hand
-# (Actions, "Build", Run workflow) or on a push to a claude/ branch. Not part of CI's
+# only (Actions, "Build", Run workflow), so pushes spend no minutes on it. Not part of CI's
 # definition of green.
 #
 # Built with .cargo/config.toml's target-cpu=raptorlake for the owner's i7-14700KF: the
@@ -14,8 +14,6 @@ name: Build
 
 on:
   workflow_dispatch:
-  push:
-    branches: ['claude/**']
 
 permissions:
   contents: read
