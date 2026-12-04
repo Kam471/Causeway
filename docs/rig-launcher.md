@@ -170,7 +170,7 @@ Runs on this PC, 2026-12-02:
   (4,000 to 6,000: 28.3 against 27.7; 6,000 to 8,000: 24.9 against 24.8), so nothing got faster or slower that shows.
   10 freezes over 1 s, the longest 4.7 s; 9 of the 10 stand beside a logged wait for a pipeline being made (screen passes
   0.9 to 1.9 s, compute 3.8 and 4.0 s). Under memory pressure (3.0 GB of RAM free) from 17:36:49 to the end.
-- 18:01 to 18:15, unattended (`bench.ps1`, not in the repo: load the save, stand still, 75 s measured), with #28's preload
+- 18:01 to 18:15, unattended (`scripts\bench.ps1`: load the save, stand still, 75 s measured), with #28's preload
   done (14,320 of 14,329 pipelines in the library, 58 s): `VICTORY_LISTED_TWINS` and `VICTORY_SAME_DIRECT` as before
   the change, then as changed, twice each. Median fps 24.3 and 25.7 before, 24.2 and 25.4 changed: no difference that
   shows. The idle camera moved, so draws a frame were 7,900 to 12,500 in the mean of a run; only seconds with like draws
@@ -219,6 +219,17 @@ Looked at and left out for now: `JAXE_SHADER_FRESH` (this cache is keyed by the 
 are no older entries to refresh), the mesh loop exits (here already, without a switch), and the speed switches that
 need a profile of this PC first (AVX2 BCPack, window pool, upload spares by size, the page-mapping thread, the
 write-watch and lock switches).
+
+## Switch fixes from the cleanup audit (2026-12-04)
+
+Three switches read differently in different places. None of these changes what `Play-Wide.cmd` or `Play-MyRig.cmd`
+start: the launchers set none of them. Not measured here; there is nothing to measure.
+
+| Change | Why | Old behaviour with |
+|---|---|---|
+| The list buffer recycler (`host/recycle.rs`) is now `VICTORY_BUFFER_RECYCLE=1` (off by default) | It shared `VICTORY_BUFFER_POOL` with the buffer pool (`pool.rs`), which reads it as on unless `0`: `=1` turned the recycler on as a side effect | `VICTORY_BUFFER_RECYCLE=1` where `VICTORY_BUFFER_POOL=1` was set for it |
+| `victory replay` translates for an AMD RDNA card only with `VICTORY_HOST_RDNA=1`, as `victory translate` and the game do | It was on unless `0`, so replay could translate shaders differently from the game on an NVIDIA card | `VICTORY_HOST_RDNA=1` |
+| `VICTORY_D3D12_DEBUG=0` (the translator's test device) and `VICTORY_GPU_TIMING=0` (the late-stage choice in `host.rs`) now mean off | Those two sites took any value, `0` too, as on; every other reader already used `0` as off | `=1` |
 
 ## Full screen on a wider monitor (21:9, 32:9)
 

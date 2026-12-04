@@ -6030,7 +6030,7 @@ pub(crate) fn late() -> bool {
 fn late_stage() -> u8 {
     static STAGE: OnceLock<u8> = OnceLock::new();
     *STAGE.get_or_init(|| {
-        if std::env::var_os("VICTORY_GPU_TIMING").is_some() {
+        if crate::switch::on("VICTORY_GPU_TIMING") {
             return 0;
         }
         match std::env::var("VICTORY_LATE_WAIT").as_deref() {
@@ -9047,7 +9047,7 @@ pub use resubmit::{resubmit_counts, resubmit_refused, set_resubmit_waits};
 pub(crate) mod scout;
 
 /// A buffer of at least `size` bytes for one recording of a list: taken
-/// again from [`recycle`] (`VICTORY_BUFFER_POOL=1`) or made by `make`. Its
+/// again from [`recycle`] (`VICTORY_BUFFER_RECYCLE=1`) or made by `make`. Its
 /// bytes may be another recording's: for callers that write all they read.
 fn recycled(
     kind: recycle::Kind,
