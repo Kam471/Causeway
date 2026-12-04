@@ -2,7 +2,7 @@
 # (docs/rig-launcher.md, the nights of 2026-12-02 and 12-03). The saved DLSS and frame generation settings and the
 # launcher's remembered victory.exe are put back when the game closes, so Play-MyRig.cmd stays the normal game. -FrameGen 0
 # turns frame generation off; -Extra adds switches and wins over the ones here. -Safe (Play-Wide-Safe.cmd) is the build
-# and the switches of the last clean long drive, without what is newer. ASCII only.
+# and the switches of the last clean long drive, plus VICTORY_QUIET_WAITS=0 (not driven), without what is newer. ASCII only.
 param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no', [switch]$Safe, [switch]$KeepHdr)
 $g = Split-Path $PSScriptRoot -Parent; $h = "$env:LOCALAPPDATA\victory"; $utf8 = New-Object System.Text.UTF8Encoding($false)
 $set = "$h\victory-settings.txt"; $json = "$h\rig-launcher.json"
@@ -99,8 +99,8 @@ try {
     # The safe build does not know VICTORY_CLAMP_WAITS_NARROW, so it gets no quiet waits at all: with them the wait before an
     # argument check let the title's next full wait be left out (the strongest suspect for the 0x887A0006 hang).
     if ($Safe) { $exe = "$g\safe\victory.exe"; $sets += ",VICTORY_QUIET_WAITS=0" } else {
-        # Newest, not driven yet: the next group looked at beside the current one, the mirror's sweep and the present's copy
-        # off the submitting thread.
+        # The next group looked at beside the current one, the mirror's sweep and the present's copy off the submitting
+        # thread (driven in q19 to q22).
         $sets += ",VICTORY_ASK_NEXT=1,VICTORY_SWEEP_BESIDE=1,VICTORY_PRESENT_COPY_SENT=1,VICTORY_ARENA_MIRROR_MB=2560,VICTORY_CARD_WINDOWS_MB=4096"
         # Fewer argument checks: mode 4 (which counts the waits before them narrow), 16 sources and up to 4,096 records a pass,
         # the checks recorded at the front of their list, calls whose count is known left out. q22: 27.3 and 27.1 fps against

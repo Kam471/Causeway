@@ -169,7 +169,7 @@ const SETTINGS: &[(&str, &str)] = &[
     // full wait, so the title's next full wait was left out and a later draw
     // could read a buffer still being written (a lost device suspect, the
     // 0x887A0006 hang of 2026-12-03). Narrow waits count it as what it is.
-    // Its cost was not measured apart: 26.5 fps in one 150 s drive (q22, x-n4).
+    // Its cost was not measured apart: 26.5 and 26.4 fps in two 150 s drives (q22, x-n4).
     // `--set VICTORY_CLAMP_WAITS_NARROW=0` brings back the old count.
     ("VICTORY_CLAMP_WAITS_NARROW", "1"),
     // Not VICTORY_COMPILE_MEMORY=0 (it was in v2026.11.30.01): without the
