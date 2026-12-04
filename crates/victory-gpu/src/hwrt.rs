@@ -1925,15 +1925,31 @@ struct Work {
 // TLAS meanwhile.
 
 /// Builds and rehydrates given per frame, at most. At least one is always
-/// given, whatever its size, so nothing waits for ever.
-const BUILDS_PER_FRAME: u32 = 256;
+/// given, whatever its size, so nothing waits for ever. Kept at 64 / 16 MiB
+/// (was 256 / 64 MiB) so large area-streaming and rehydrate bursts spread
+/// across several frames instead of packing 500+
+/// `BuildRaytracingAccelerationStructure` commands into one submission and
+/// triggering Windows' 2 s TDR (`DXGI_ERROR_DEVICE_HUNG` 0x887A0006).
+/// `VICTORY_HW_RT_SMALL_BURSTS=0` restores the larger bursts.
+fn small_bursts() -> bool {
+    crate::toggled!("VICTORY_HW_RT_SMALL_BURSTS")
+}
+fn builds_per_frame() -> u32 {
+    if small_bursts() { 64 } else { 256 }
+}
 /// Bytes of their inputs (indices, vertices, boxes) per frame, at most.
-const BUILD_BYTES_PER_FRAME: u64 = 64 << 20;
+fn build_bytes_per_frame() -> u64 {
+    if small_bursts() { 16 << 20 } else { 64 << 20 }
+}
 /// Refits per frame, at most: cheap each, but thousands still add up.
 const REFITS_PER_FRAME: u32 = 2048;
 /// One chunk of BLAS work (its own DRED marker): builds and input bytes.
-const CHUNK_BUILDS: usize = 64;
-const CHUNK_BYTES: u64 = 16 << 20;
+fn chunk_builds() -> usize {
+    if small_bursts() { 32 } else { 64 }
+}
+fn chunk_bytes() -> u64 {
+    if small_bursts() { 8 << 20 } else { 16 << 20 }
+}
 
 /// What a BLAS request costs: builds and rehydrates share one budget.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1950,7 +1966,9 @@ struct Caps {
     refits: u32,
 }
 
-const CAPS: Caps = Caps { builds: BUILDS_PER_FRAME, bytes: BUILD_BYTES_PER_FRAME, refits: REFITS_PER_FRAME };
+fn caps() -> Caps {
+    Caps { builds: builds_per_frame(), bytes: build_bytes_per_frame(), refits: REFITS_PER_FRAME }
+}
 
 /// What the current frame has given so far.
 #[derive(Debug)]
@@ -2062,6 +2080,29 @@ impl<T> Backlog<T> {
         Some((w.item, w.job, w.bytes))
     }
 
+    /// Re-key (`move_src = true`, e.g. compaction `mode == 1`) or clone
+    /// (`move_src = false`, e.g. clone `mode == 0`) a waiting recipe from
+    /// `src` to `dest`, updating its destination via `retarget`. Returns
+    /// `(requeued, dropped_dest)`.
+    fn copy_entry(&mut self, dest: u64, src: u64, move_src: bool, retarget: impl FnOnce(&mut T)) -> (bool, bool)
+    where
+        T: Clone,
+    {
+        let dropped = self.remove(dest).is_some();
+        let from = if move_src {
+            self.remove(src)
+        } else {
+            self.items.get(&src).map(|w| (w.item.clone(), w.job, w.bytes))
+        };
+        if let Some((mut item, job, bytes)) = from {
+            retarget(&mut item);
+            self.push(dest, item, job, bytes);
+            (true, dropped)
+        } else {
+            (false, dropped)
+        }
+    }
+
     /// Those that `budget` admits, oldest first. Builds (with rehydrates) and
     /// refits each stop at their first refused: none passes one older.
     fn take(&mut self, budget: &mut Budget) -> Vec<(u64, T, BlasJob)> {
@@ -2148,7 +2189,7 @@ struct BlasQueue {
 
 /// The budget, since the start: 0 builds deferred, 1 rehydrates deferred,
 /// 2 refits deferred, 3 frames that began with requests waiting, 4 chunks,
-/// 5 given past the budget (with postbuild info, or a copy's source); since
+/// 5 given past the budget (with postbuild info); since
 /// the last line: 6 the most builds and rehydrates a frame gave, 7 the most
 /// a frame deferred, 8 the most waiting at once; 9 instances masked for a
 /// BLAS not built yet at the last line (the card's count).
@@ -2879,11 +2920,12 @@ pub(crate) fn report_line(frames: f64) {
     let b = |i: usize| BUDGET[i].load(Ordering::Relaxed);
     let most = |i: usize| BUDGET[i].swap(0, Ordering::Relaxed);
     tracing::info!(
-        "hardware RT budget (per frame {BUILDS_PER_FRAME} builds+rehydrates / {} MB inputs, {REFITS_PER_FRAME} refits): \
+        "hardware RT budget (per frame {} builds+rehydrates / {} MB inputs, {REFITS_PER_FRAME} refits): \
          deferred builds {}, rehydrates {}, refits {}; per frame at most {} given, {} deferred; at most {} waiting, \
          {waiting} now; frames with a backlog {}; chunks {}; past the budget (postbuild/copy) {}; instances masked \
          for a BLAS not built yet {masked}",
-        BUILD_BYTES_PER_FRAME >> 20,
+        builds_per_frame(),
+        build_bytes_per_frame() >> 20,
         b(0),
         b(1),
         b(2),
@@ -3160,7 +3202,7 @@ impl HwRtManager {
                 stats,
                 stats_rb,
             }),
-            queue: Mutex::new(BlasQueue { budget: Budget::new(CAPS), waiting: Backlog::new() }),
+            queue: Mutex::new(BlasQueue { budget: Budget::new(caps()), waiting: Backlog::new() }),
             lru: Mutex::new(BlasLru::new(BLAS_KEEP_FRAMES)),
             readbacks: Mutex::new(LeasePool::new()),
             blas_budget: Mutex::new((BLAS_BUDGET_LEAST, u64::MAX)),
@@ -3891,6 +3933,10 @@ impl HwRtManager {
             };
             if still != Still::Changed || !check {
                 list.keep(&entry.buffer);
+                // Hold `Arc<DecodedIb>` until `list` completes on the GPU so
+                // an eviction while this thin list is still open cannot retire
+                // and overwrite its `ArenaSlot` before the list executes.
+                list.hold(Box::new(entry.clone()));
                 stale_read(stale::MIB_HIT, ib_va, meshlet_extent(ib_va));
                 return Some((entry.gpu_va, entry.icount, if check { entry.stamp } else { 0 }));
             }
@@ -3963,6 +4009,7 @@ impl HwRtManager {
             }
         };
         list.keep(&entry.buffer);
+        list.hold(Box::new(entry.clone()));
         drop(retired);
         STATS[9].fetch_add(1, Ordering::Relaxed);
         Some((entry.gpu_va, entry.icount, if check { entry.stamp } else { 0 }))
@@ -4007,8 +4054,14 @@ impl HwRtManager {
 
         for r in wave.iter() {
             list.keep(&r.dest_as.buffer);
+            // Hold `Arc<HostAs>` until `list` completes on the GPU so
+            // `alloc_or_reuse_as` / `flush_blas_waves` (`Arc::strong_count == 1`)
+            // never overwrite an in-flight BLAS buffer in place from a
+            // concurrent thin worker thread or the next frame's submission.
+            list.hold(Box::new(r.dest_as.clone()));
             if let Some(ref src) = r.src_as {
                 list.keep(&src.buffer);
+                list.hold(Box::new(src.clone()));
             }
             let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
                 Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
@@ -4481,7 +4534,7 @@ impl HwRtManager {
             return;
         }
         let bytes: Vec<u64> = go.iter().map(|g| g.2).collect();
-        let parts = chunks(&bytes, CHUNK_BUILDS, CHUNK_BYTES);
+        let parts = chunks(&bytes, chunk_builds(), chunk_bytes());
         let count = parts.len();
         let mut go = go.into_iter();
         for (k, r) in parts.into_iter().enumerate() {
@@ -4511,28 +4564,28 @@ impl HwRtManager {
         }
     }
 
-    /// A copy (or compaction) from `src` to `dest`: a build of `src` that
-    /// waits is given now, before it; one of `dest` is dropped (the copy
-    /// replaces it).
-    fn copy_waiting(&self, list: &HostList, bound: &mut bool, dest: u64, src: u64) {
-        let (from, dropped) = {
+    /// A copy (or compaction) from `src` to `dest`: if `src` is still waiting
+    /// in the backlog, move (for `mode == 1` compaction) or clone (for other
+    /// modes) its waiting recipe to `dest` so it builds under the normal
+    /// per-frame budget instead of forcing unbounded synchronous BLAS builds
+    /// into one command list. Returns `true` when `src` was waiting (nothing
+    /// in `as_map` yet for `execute_copy` to alias).
+    fn copy_waiting(&self, dest: u64, src: u64, mode: u32) -> bool {
+        if dest == 0 || src == 0 || dest == src {
+            return false;
+        }
+        let (requeued, dropped) = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            let from = q.waiting.remove(src);
-            if let Some((_, job, bytes)) = &from {
-                q.budget.force(*job, *bytes);
-                BUDGET[5].fetch_add(1, Ordering::Relaxed);
-            }
-            (from, q.waiting.remove(dest).is_some())
+            q.waiting.copy_entry(dest, src, mode == 1, |b| b.dest_va = dest)
         };
-        if from.is_some() || dropped {
+        if requeued || dropped {
             self.as_map_version.fetch_add(1, Ordering::Release);
+            if requeued {
+                self.hide(|k| k == dest);
+                self.lru.lock().unwrap_or_else(|e| e.into_inner()).copied(dest, src, crate::frame::current());
+            }
         }
-        if let Some((b, _, _)) = from {
-            BUDGET[4].fetch_add(1, Ordering::Relaxed);
-            #[cfg(feature = "diagnostics")]
-            list.note_op(|| format!("hardware RT: BLAS chunk for a copy: 1 waiting build {src:#x} (to {dest:#x})"));
-            self.execute_blas_batch(list, bound, std::slice::from_ref(&b));
-        }
+        requeued
     }
 
     /// `bound`: set when it bound a pipeline of its own (the sanitising
@@ -5922,8 +5975,9 @@ pub(crate) fn execute_op(list: &HostList, op: HwRtOp) -> bool {
             }
         }
         HwRtOp::Copy { dest, src, mode } => {
-            mgr.copy_waiting(list, &mut bound, dest, src);
-            mgr.execute_copy(list, dest, src, mode);
+            if !mgr.copy_waiting(dest, src, mode) {
+                mgr.execute_copy(list, dest, src, mode);
+            }
         }
     }
     bound
@@ -6663,5 +6717,38 @@ mod tests {
         let wanted = lru.take_wanted();
         assert_eq!(wanted.len(), 1);
         assert_eq!(wanted[0].1.dest_va, 0xC);
+    }
+
+    #[test]
+    fn backlog_copy_entry_moves_compact_and_clones_other_without_forcing_build() {
+        let mut backlog = Backlog::new();
+        backlog.push(0x100, blas(0x100, 0), BlasJob::Rehydrate, 4096);
+        // Compaction (mode 1): moves 0x100 -> 0x200 so the uncompacted src is not built twice.
+        let (requeued, dropped) = backlog.copy_entry(0x200, 0x100, true, |b| b.dest_va = 0x200);
+        assert!(requeued);
+        assert!(!dropped);
+        assert!(!backlog.contains(0x100));
+        assert!(backlog.contains(0x200));
+
+        // Clone (mode 0): keeps 0x200 waiting and queues a copy at 0x300.
+        let (requeued, dropped) = backlog.copy_entry(0x300, 0x200, false, |b| b.dest_va = 0x300);
+        assert!(requeued);
+        assert!(!dropped);
+        assert!(backlog.contains(0x200));
+        assert!(backlog.contains(0x300));
+
+        let mut budget = Budget::new(Caps { builds: 1, bytes: 1 << 20, refits: 1 });
+        budget.roll(1);
+        let taken = backlog.take(&mut budget);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].0, 0x200);
+        assert_eq!(taken[0].1.dest_va, 0x200);
+        // The second item waits cleanly for the next frame's budget.
+        assert_eq!(backlog.len(), 1);
+        budget.roll(2);
+        let taken2 = backlog.take(&mut budget);
+        assert_eq!(taken2.len(), 1);
+        assert_eq!(taken2[0].0, 0x300);
+        assert_eq!(taken2[0].1.dest_va, 0x300);
     }
 }
