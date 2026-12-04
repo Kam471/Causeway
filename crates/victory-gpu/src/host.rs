@@ -2834,9 +2834,50 @@ const BATCH_SPARES_KEPT: usize = 512;
 /// (`crate::indirect::batch::Shape`).
 const BATCHES: u32 = 8;
 
-/// As many as fit of `jobs` records each.
-const fn batches_each(jobs: u32) -> u32 {
-    BATCHES * crate::indirect::batch::JOBS / jobs
+/// The bytes of one of this run's scratch buffers for batches.
+fn batch_args_bytes() -> u64 {
+    crate::indirect::batch::Shape::current().scratch_bytes(uav_pool::BATCH_ARGS_BYTES)
+}
+
+/// As many as fit of a run's plain batches (`Shape::jobs` records each).
+fn batches_each(shape: crate::indirect::batch::Shape) -> u32 {
+    (shape.scratch_bytes(uav_pool::BATCH_ARGS_BYTES) / u64::from(crate::indirect::batch::SLOT * shape.jobs)) as u32
+}
+
+/// Where the next batch of a recording goes, with room for `used` plain
+/// batches taken, `each` to a buffer, if it takes the room of `wide` of them
+/// side by side: the buffer, the first one's place in it, and what is taken
+/// then. The rest of a buffer it does not fit into is left.
+fn batch_room(used: u32, each: u32, wide: u32) -> (usize, u32, u32) {
+    let at = if used % each + wide > each { used.next_multiple_of(each) } else { used };
+    ((at / each) as usize, at % each, at + wide)
+}
+
+#[cfg(test)]
+mod batch_room_tests {
+    use super::{batch_room, batches_each};
+    use crate::indirect::batch::Shape;
+
+    /// As before for batches of one size; a wide one takes a buffer of its
+    /// own and leaves none half named.
+    #[test]
+    fn batches_go_side_by_side_and_a_wide_one_into_a_whole_buffer() {
+        assert_eq!([Shape::NARROW, Shape::WIDE, Shape::WIDEST].map(batches_each), [8, 2, 4]);
+        for each in [8, 2] {
+            let mut used = 0;
+            for n in 0..20 {
+                let (buffer, i, next) = batch_room(used, each, 1);
+                assert_eq!((buffer, i, next), ((n / each) as usize, n % each, n + 1));
+                used = next;
+            }
+        }
+        // A plain one, a wide one, a plain one, and two wide ones in a row.
+        let (a, b) = (batch_room(0, 4, 1), batch_room(1, 4, 4));
+        assert_eq!((a, b), ((0, 0, 1), (1, 0, 8)));
+        assert_eq!(batch_room(8, 4, 1), (2, 0, 9));
+        assert_eq!(batch_room(9, 4, 4), (3, 0, 16));
+        assert_eq!(batch_room(16, 4, 4), (4, 0, 20));
+    }
 }
 
 /// A host command list and its allocator, always used together.
@@ -2884,6 +2925,9 @@ pub(crate) struct HostList {
     /// back when the list is reset (every submission of it has run).
     /// With it, when its allocator was made ([`allocator_trim`]).
     prelude: Mutex<Option<(Prelude, u64)>>,
+    /// Those of its later places in a submission that names it more than once
+    /// ([`HostList::record_prelude`]), given back likewise.
+    more_preludes: Mutex<Vec<(Prelude, u64)>>,
     /// The pipelines the list binds, for reports of slow submissions.
     pipelines: std::sync::Arc<Mutex<std::collections::BTreeSet<String>>>,
     /// What its indirect executions ran, for the report of a removed device.
@@ -2990,8 +3034,10 @@ static PRELUDES: Mutex<Vec<(Prelude, u64)>> = Mutex::new(Vec::new());
 impl Drop for HostList {
     fn drop(&mut self) {
         crate::streamline::discard_pending(*self.upscale.get_mut());
-        if self.prelude.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
-            PRELUDES_ALIVE.fetch_sub(1, Ordering::Relaxed);
+        let held = usize::from(self.prelude.get_mut().unwrap_or_else(|e| e.into_inner()).is_some())
+            + self.more_preludes.get_mut().unwrap_or_else(|e| e.into_inner()).len();
+        if held > 0 {
+            PRELUDES_ALIVE.fetch_sub(held as u64, Ordering::Relaxed);
         }
         let mut uavs = Vec::new();
         if let Some(card) = self.card_budget.take().flatten() {
@@ -3001,7 +3047,7 @@ impl Drop for HostList {
             uavs.push(ind);
         }
         let batches = std::mem::take(&mut self.batch_args.get_mut().unwrap_or_else(|e| e.into_inner()).0);
-        uavs.extend(batches.into_iter().map(|b| (b, uav_pool::BATCH_ARGS_BYTES)));
+        uavs.extend(batches.into_iter().map(|b| (b, batch_args_bytes())));
         uav_pool::retire_uavs(uavs);
     }
 }
@@ -3212,11 +3258,16 @@ struct PreludePlan {
     /// The submission's constant fills made by the card ([`card_fills`]):
     /// in the first list's prelude only, which runs in front of them all.
     card_fills: Vec<card_fills::Copy>,
+    /// The checks of arguments in front of this list, and of later ones of its
+    /// part (`crate::indirect::front`).
+    front: Vec<crate::indirect::front::Pass>,
 }
 
 struct PreludeJob {
     list: *const HostList,
     plan: PreludePlan,
+    /// An earlier place of the list in this submission has a prelude too.
+    again: bool,
 }
 
 // SAFETY: D3D12 allocators, lists, resources and barriers are free-threaded;
@@ -3305,7 +3356,7 @@ static PRELUDES_LATER: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::a
 impl PreludePlan {
     /// Whether the plan only moves states and copies twins.
     fn states_only(&self) -> bool {
-        self.uploads.is_empty() && self.detiles.is_empty() && self.card_fills.is_empty()
+        self.uploads.is_empty() && self.detiles.is_empty() && self.card_fills.is_empty() && self.front.is_empty()
     }
 
     /// Whether, of those, it only moves states.
@@ -3331,7 +3382,7 @@ fn record_preludes(jobs: &[(usize, PreludeJob)]) -> Vec<Option<ID3D12CommandList
             .iter()
             .map(|(_, job)| {
                 // SAFETY: `job.list` borrows a live `HostList` from `runs`.
-                unsafe { (*job.list).record_prelude(&job.plan) }
+                unsafe { (*job.list).record_prelude(&job.plan, job.again) }
             })
             .collect();
     }
@@ -3339,7 +3390,7 @@ fn record_preludes(jobs: &[(usize, PreludeJob)]) -> Vec<Option<ID3D12CommandList
     crate::land::each_under(jobs.len(), &|i| {
         let job = &jobs[i].1;
         // SAFETY: every `job.list` pointer is unique and alive across `each_under`.
-        let cmd = unsafe { (*job.list).record_prelude(&job.plan) };
+        let cmd = unsafe { (*job.list).record_prelude(&job.plan, job.again) };
         // SAFETY: index `i` is written exclusively by this worker.
         unsafe { slots.write(i, cmd) };
     });
@@ -3357,7 +3408,7 @@ fn record_later(lists: &mut [Option<ID3D12CommandList>], preludes: Vec<(usize, P
     for (at, job) in preludes {
         // SAFETY: the list is one of the flight's, which keeps it until the
         // card ran it, and the flight is not sent yet.
-        lists[at] = unsafe { (*job.list).record_prelude(&job.plan) };
+        lists[at] = unsafe { (*job.list).record_prelude(&job.plan, job.again) };
     }
     PRELUDES_LATER[1].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
 }
@@ -3499,8 +3550,86 @@ mod mirror_beside_tests {
 }
 
 #[cfg(test)]
-mod prelude_tests {
-    use super::all_unique_ptrs;
+pub(crate) mod prelude_tests {
+    use super::*;
+
+    /// A small texture in the common state.
+    fn texture(host: &Host) -> Option<std::sync::Arc<crate::resource::HostTexture>> {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let mut desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 16,
+            Height: 16,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            ..Default::default()
+        };
+        desc.SampleDesc.Count = 1;
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: plain object creation.
+        unsafe {
+            host.device
+                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made)
+                .ok()?;
+        }
+        Some(std::sync::Arc::new(crate::resource::HostTexture::for_test(made?, 0)))
+    }
+
+    /// Moves a new texture in `list` from one state to another: whenever the
+    /// list runs, its prelude first moves it to the first of them.
+    pub(crate) fn needs_prelude(host: &Host, list: &HostList) -> bool {
+        let Some(texture) = texture(host) else {
+            return false;
+        };
+        list.settle(&texture, D3D12_RESOURCE_STATE_COPY_DEST.0 as u32);
+        list.settle(&texture, D3D12_RESOURCE_STATE_COPY_SOURCE.0 as u32);
+        true
+    }
+
+    /// The preludes `list` has for its later places in one call.
+    pub(crate) fn later_preludes(list: &HostList) -> usize {
+        list.more_preludes.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// A list named three times by one call has a prelude for each place: the
+    /// first moves its texture from the state it was made in, the others from
+    /// the one the list leaves it in. (With one prelude all three moved it from
+    /// there. With the debug layer on that is an error.)
+    #[test]
+    fn a_list_named_again_has_a_prelude_of_its_own_there() {
+        // (A submission asks the write watch, whose own tests count that.)
+        let _view = crate::watch::one_view_test();
+        let Some(host) = host() else {
+            return;
+        };
+        let _ = host.log_messages();
+        let (Ok(a), Ok(b)) = (host.new_list(), host.new_list()) else {
+            return;
+        };
+        for _ in 0..2 {
+            assert!(needs_prelude(host, &a) && needs_prelude(host, &b));
+            a.close();
+            b.close();
+            host.execute(&[&a, &b, &a, &a]);
+            assert_eq!(host.log_messages(), None, "the debug layer found an error");
+            {
+                let first = a.prelude.lock().unwrap();
+                let more = a.more_preludes.lock().unwrap();
+                let mut all: Vec<usize> =
+                    first.iter().chain(more.iter()).flat_map(|p| [p.0.0.as_raw() as usize, p.0.1.as_raw() as usize]).collect();
+                assert_eq!(all.len(), 6, "an allocator and a list for each of three places");
+                all.sort_unstable();
+                all.dedup();
+                assert_eq!(all.len(), 6, "none of them twice");
+            }
+            assert_eq!(later_preludes(&b), 0);
+            a.reset();
+            b.reset();
+            assert_eq!(later_preludes(&a), 0, "given back");
+        }
+    }
 
     #[test]
     fn unique_ptr_check_guards_parallel_prelude_recording() {
@@ -5568,6 +5697,9 @@ struct Deferred {
     /// Ranges declared written by shaders since the open batched clamp
     /// ([`HostList::batch_opened`]).
     batch_writes: Option<crate::indirect::batch::WriteLog>,
+    /// The check of arguments in front of the list
+    /// (`VICTORY_INDIRECT_BATCH_FRONT`).
+    front: crate::indirect::front::Front,
     /// Scratch memory [`HostList::fill_scratch`] fills since the list last
     /// wrote title memory (source, bytes): its host address.
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
@@ -5684,7 +5816,12 @@ impl Deferred {
         self.gpu_written.trim();
         self.filled.trim();
         self.constants.trim();
-        self.batch_writes = None;
+        if let Some(log) = self.batch_writes.take().filter(|_| crate::indirect::batch::why()) {
+            crate::indirect::batch::log_ends(&log);
+        }
+        if crate::indirect::front::tracks() {
+            self.front = Default::default();
+        }
         self.pool_writes.clear();
         self.read_by_us.clear();
         self.textures.trim();
@@ -8683,6 +8820,7 @@ pub(crate) mod awake;
 mod bus;
 mod card_fills;
 mod card_steps;
+mod front;
 pub(crate) mod heap_order;
 #[cfg(feature = "diagnostics")]
 mod fill_wait;
@@ -9282,6 +9420,7 @@ impl Host {
                 has_prelude_uploads: std::sync::atomic::AtomicBool::new(false),
                 has_twins: std::sync::atomic::AtomicBool::new(false),
                 prelude,
+                more_preludes: Mutex::default(),
                 pipelines,
                 #[cfg(feature = "diagnostics")]
                 indirects,
@@ -12055,6 +12194,10 @@ impl Host {
         // that texture passes recorded go on the prelude of the first title
         // list, ahead of that list's own (`crate::texture::hoist`).
         let mut hoisted = if crate::texture::hoist::on() { crate::texture::hoist::take() } else { Vec::new() };
+        // The checks of arguments in front of the lists, by the list whose
+        // prelude has them (`VICTORY_INDIRECT_BATCH_FRONT`).
+        let named_twice = !all_unique_ptrs(&runs.iter().map(|list| std::ptr::from_ref(*list) as usize).collect::<Vec<_>>());
+        let mut fronts = front::assign(runs, &parts, named_twice);
         for (run_idx, list) in runs.iter().enumerate() {
             let mut claimed = Vec::new();
             if run_idx == 0 && !hoisted.is_empty() {
@@ -12078,8 +12221,10 @@ impl Host {
                 uploads = claimed;
             }
             let card_copies = if run_idx == 0 { std::mem::take(&mut card_copies) } else { Vec::new() };
-            if let Some(plan) = list.prepare_prelude(uploads, this_submission, card_copies) {
-                pending_preludes.push((run_idx, PreludeJob { list: *list, plan }));
+            let checks = fronts.get_mut(run_idx).map(std::mem::take).unwrap_or_default();
+            if let Some(plan) = list.prepare_prelude(uploads, this_submission, card_copies, checks) {
+                let again = named_twice && pending_preludes.iter().any(|(_, job)| std::ptr::eq(job.list, *list));
+                pending_preludes.push((run_idx, PreludeJob { list: *list, plan, again }));
             }
         }
         // The arena mirrored on the card (`VICTORY_ARENA_MIRROR=1`): its new
@@ -13214,20 +13359,24 @@ impl HostList {
     /// Its prelude to [`PRELUDES`] (or gone, past [`PRELUDES_KEPT`]). Only
     /// after the list's last submission finished.
     pub(crate) fn give_prelude(&self) {
+        let give = |prelude: (Prelude, u64)| {
+            let mut kept = PRELUDES.lock().unwrap_or_else(|e| e.into_inner());
+            if kept.len() < preludes_kept() {
+                kept.push(prelude);
+            } else {
+                drop(kept);
+                drop(prelude);
+                PRELUDES_ALIVE.fetch_sub(1, Ordering::Relaxed);
+            }
+        };
+        std::mem::take(&mut *self.more_preludes.lock().unwrap_or_else(|e| e.into_inner())).into_iter().for_each(give);
         if !prelude_pool() {
             return;
         }
         let Some(prelude) = self.prelude.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return;
         };
-        let mut kept = PRELUDES.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.len() < preludes_kept() {
-            kept.push(prelude);
-        } else {
-            drop(kept);
-            drop(prelude);
-            PRELUDES_ALIVE.fetch_sub(1, Ordering::Relaxed);
-        }
+        give(prelude);
     }
 
     /// Returns this list's read-back buffers straight to the pool. Call only
@@ -13889,6 +14038,7 @@ impl HostList {
         uploads: Vec<(crate::texture::PreludeUpload, bool)>,
         submission: u64,
         card_fills: Vec<card_fills::Copy>,
+        front: Vec<crate::indirect::front::Pass>,
     ) -> Option<PreludePlan> {
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
@@ -13906,6 +14056,7 @@ impl HostList {
             && detiles.is_empty()
             && aliased_prelude.is_empty()
             && card_fills.is_empty()
+            && front.is_empty()
         {
             return None;
         }
@@ -14014,7 +14165,10 @@ impl HostList {
             && aliasing.is_empty()
             && card_fills.is_empty()
         {
-            return None;
+            if front.is_empty() {
+                return None;
+            }
+            crate::indirect::front::prelude_for_this();
         }
         Some(PreludePlan {
             syncs,
@@ -14026,18 +14180,37 @@ impl HostList {
             _aliased: aliased_prelude,
             submission,
             card_fills,
+            front,
         })
     }
 
     /// Records `plan` (from [`HostList::prepare_prelude`]) into this list's
-    /// prelude command allocator and list.
-    fn record_prelude(&self, plan: &PreludePlan) -> Option<ID3D12CommandList> {
-        let mut held = self.prelude.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_none() {
+    /// prelude command allocator and list. `again`: the submission names the
+    /// list more than once and an earlier place of it has a prelude, whose
+    /// commands have not run: this one gets an allocator and a list of its own.
+    /// (Recorded over the first, it ran in both places, and what the first was
+    /// to do (texture states, an upload, the checks in front of the list) was
+    /// lost.)
+    fn record_prelude(&self, plan: &PreludePlan, again: bool) -> Option<ID3D12CommandList> {
+        let new = || {
             let kept = if prelude_pool() { PRELUDES.lock().unwrap_or_else(|e| e.into_inner()).pop() } else { None };
-            *held = kept.or_else(|| host().and_then(|h| h.make_prelude()).map(|p| (p, now_ms())));
-        }
-        let Some(((allocator, list), made)) = held.as_mut() else {
+            kept.or_else(|| host().and_then(|h| h.make_prelude()).map(|p| (p, now_ms())))
+        };
+        let (mut held, mut more);
+        let prelude = if again {
+            more = self.more_preludes.lock().unwrap_or_else(|e| e.into_inner());
+            new().and_then(|prelude| {
+                more.push(prelude);
+                more.last_mut()
+            })
+        } else {
+            held = self.prelude.lock().unwrap_or_else(|e| e.into_inner());
+            if held.is_none() {
+                *held = new();
+            }
+            held.as_mut()
+        };
+        let Some(((allocator, list), made)) = prelude else {
             fail(format_args!("no host list for a state prelude"));
         };
         // (`VICTORY_ALLOCATOR_TRIM=1`: an old allocator is taken anew here,
@@ -14071,7 +14244,20 @@ impl HostList {
                 for (upload, _) in &plan.uploads {
                     upload.record(list);
                 }
-                if !plan.barriers.is_empty() {
+                // Behind all the prelude copies into buffers, and what makes
+                // the records readable goes with the textures' states: one stop.
+                let book = self.hang.as_ref().zip(crate::indirect::front::bound_for(&plan.front));
+                if let Some((book, lists)) = &book {
+                    book.checks_begin(list, lists);
+                }
+                let records = if plan.front.is_empty() { Vec::new() } else { crate::indirect::front::record(list, &plan.front) };
+                if let Some((book, _)) = &book {
+                    book.checks_end(list);
+                }
+                if !records.is_empty() {
+                    let all: Vec<D3D12_RESOURCE_BARRIER> = plan.barriers.iter().cloned().chain(records).collect();
+                    crate::barstat::rb(list, &all);
+                } else if !plan.barriers.is_empty() {
                     crate::barstat::rb(list, &plan.barriers);
                 }
                 // Buffers only: the textures' states above are not touched.
@@ -14416,6 +14602,9 @@ impl HostList {
         if let Some(log) = &mut deferred.batch_writes {
             log.note(address as u64, len as u64);
         }
+        if crate::indirect::front::tracks() {
+            deferred.front.wrote(address as u64, len as u64);
+        }
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.gpu_written.insert(key) || !declare_once() {
             deferred.copies.push(Step::GpuWrite(shadow.clone(), address, len));
@@ -14426,14 +14615,22 @@ impl HostList {
     /// from here on is noted for [`HostList::batch_written`]
     /// (`VICTORY_INDIRECT_BATCH=3` and `4`).
     pub(crate) fn batch_opened(&self) {
-        self.deferred().batch_writes = Some(crate::indirect::batch::WriteLog::default());
+        use crate::indirect::batch;
+        let before = self.deferred().batch_writes.replace(batch::WriteLog::default());
+        if let Some(log) = before.filter(|_| batch::why()) {
+            batch::log_ends(&log);
+        }
     }
 
     /// Shaders of the list may write `len` bytes from title `address` on
     /// (`crate::shadow::Shadow::shader_writes`, `gpu_writes`).
     pub(crate) fn note_batch_write(&self, address: u64, len: u64) {
-        if let Some(log) = &mut self.deferred().batch_writes {
+        let mut deferred = self.deferred();
+        if let Some(log) = &mut deferred.batch_writes {
             log.note(address, len);
+        }
+        if crate::indirect::front::tracks() {
+            deferred.front.wrote(address, len);
         }
     }
 
@@ -14456,6 +14653,12 @@ impl HostList {
     /// `address` on since the last batched clamp (true if none was noted).
     pub(crate) fn batch_written(&self, address: u64, len: u64) -> bool {
         self.deferred().batch_writes.as_ref().is_none_or(|log| log.touches(address, len))
+    }
+
+    /// Whether shaders may have written anything since then (true if none was
+    /// noted).
+    pub(crate) fn batch_wrote(&self) -> bool {
+        self.deferred().batch_writes.as_ref().is_none_or(|log| log.any())
     }
 
     /// A read back: once the list has run, `rows` rows of `row` bytes go
@@ -14636,8 +14839,17 @@ impl HostList {
                 }
             });
             deferred.copies.push(Step::Host(notes, (0, 0)));
+            // (With the checks in front of the list: there, as those charge it.)
+            let in_front = card.is_some() && crate::indirect::front::level() > 0;
+            if in_front {
+                deferred.front.zero = card.cloned();
+            } else if card.is_some() && crate::indirect::front::tracks() {
+                deferred.front.zeroed_in_list = true;
+            }
             drop(deferred);
-            if let Some(card) = card {
+            if let Some(card) = card
+                && !in_front
+            {
                 self.zero_card_budget(card);
             }
         }
@@ -14759,16 +14971,31 @@ impl HostList {
         Some(buffer)
     }
 
-    /// Where the next batch of clamped records goes: a device-local buffer
+    /// Where the next batch of `jobs` clamped records goes: a device-local buffer
     /// the list keeps from recording to recording, the batch's place in it
     /// and the state the buffer is in. Every batch of a recording has a place
     /// of its own: the executions before it may still read theirs.
-    pub(crate) fn batch_place(&self) -> Option<(ID3D12Resource, u32, D3D12_RESOURCE_STATES)> {
+    pub(crate) fn batch_place(&self, jobs: u32) -> Option<(ID3D12Resource, u32, D3D12_RESOURCE_STATES)> {
         use crate::indirect::batch::{SLOT, Shape};
-        let jobs = Shape::current().jobs;
-        let each = batches_each(jobs);
+        let plain = Shape::current();
+        let (buffer, i) = self.batch_buffer(jobs.div_ceil(plain.jobs))?;
+        // (Its first batch finds it as the recording before left it:
+        // `batches_common`.)
+        let state = if i == 0 { D3D12_RESOURCE_STATE_COMMON } else { D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
+        Some((buffer, i * plain.jobs * SLOT, state))
+    }
+
+    /// A whole one of those buffers, in the common state, which the list's
+    /// commands or its prelude leave in `INDIRECT_ARGUMENT`.
+    fn batch_whole(&self) -> Option<ID3D12Resource> {
+        self.batch_buffer(batches_each(crate::indirect::batch::Shape::current())).map(|(buffer, _)| buffer)
+    }
+
+    /// The buffer with room for `wide` plain batches side by side, and the
+    /// place of the first of them in it.
+    fn batch_buffer(&self, wide: u32) -> Option<(ID3D12Resource, u32)> {
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-        let (buffer, i) = ((args.1 / each) as usize, args.1 % each);
+        let (buffer, i, taken) = batch_room(args.1, batches_each(crate::indirect::batch::Shape::current()), wide);
         if buffer == args.0.len() {
             // One a list that has run gave back ([`HostList::reset`]), else a
             // new one.
@@ -14776,7 +15003,7 @@ impl HostList {
             let made = match spare {
                 Some(spare) => spare,
                 None => {
-                    let size = uav_pool::BATCH_ARGS_BYTES;
+                    let size = batch_args_bytes();
                     let made = uav_pool::take_uav(host()?, size)?;
                     name(&made, || format!("indirect batches {size:#x}"));
                     made
@@ -14784,11 +15011,8 @@ impl HostList {
             };
             args.0.push(made);
         }
-        args.1 += 1;
-        // (Its first batch finds it as the recording before left it:
-        // `batches_common`.)
-        let state = if i == 0 { D3D12_RESOURCE_STATE_COMMON } else { D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
-        Some((args.0[buffer].clone(), i * jobs * SLOT, state))
+        args.1 = taken;
+        Some((args.0[buffer].clone(), i))
     }
 
     /// Before the list closes: the buffers of `HostList::between` go back to
@@ -14812,7 +15036,7 @@ impl HostList {
     /// back to the common state, where the next recording expects them.
     fn batches_common(&self) {
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-        let each = batches_each(crate::indirect::batch::Shape::current().jobs);
+        let each = batches_each(crate::indirect::batch::Shape::current());
         let used = std::mem::take(&mut args.1).div_ceil(each) as usize;
         if close_lean() >= 2 {
             return;
@@ -14822,8 +15046,8 @@ impl HostList {
             .map(|b| transition(b, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON))
             .collect();
         if !barriers.is_empty() {
-            // SAFETY: an open list and live buffers this recording left in
-            // `INDIRECT_ARGUMENT`.
+            // SAFETY: an open list and live buffers this recording, or its
+            // prelude, left in `INDIRECT_ARGUMENT`.
             unsafe { crate::barstat::rb(&self.list, &barriers) };
         }
     }

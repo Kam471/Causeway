@@ -696,7 +696,9 @@ fn windows() -> bool {
 /// or not looked at yet, the structure builder) ends the batch, as with 1.
 /// Copies the title places in the list end it in every setting. Neither the
 /// title's waits nor its draws do: the pass waits for what was recorded
-/// before it, and what comes after is told apart by address.
+/// before it, and what comes after is told apart by address. (So each pass
+/// waits for the buffers it reads, whatever the passes before it waited for:
+/// [`narrow_waits`]. With 3 too.)
 ///
 /// On an RTX 4060 Ti (jaxe's author, waterside, 1,080 to 1,440 lines): 175 to
 /// 186 passes a frame against 928, the card busy 3.67 +-0.43 ms less. Not
@@ -717,6 +719,33 @@ pub(crate) fn batches() -> u8 {
         }
     }
     batches_set()
+}
+
+/// Whether [`batches`] is 4, or `VICTORY_AB` can make it 4.
+pub(crate) fn batches_can_be_4() -> bool {
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(|| {
+        #[cfg(any(feature = "diagnostics", feature = "ab"))]
+        if crate::ab::bit("VICTORY_INDIRECT_BATCH_4").is_some() {
+            return true;
+        }
+        batches_set() == 4
+    })
+}
+
+/// Whether [`batches`] is one of the settings in which a batch stays open past
+/// the title's waits (3 and 4), or `VICTORY_AB` can make it one. There a pass
+/// has to have waited for all that ran before it: the title's later wait does
+/// not bring its records up to date any more.
+fn batches_pass_waits() -> bool {
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(|| {
+        #[cfg(any(feature = "diagnostics", feature = "ab"))]
+        if crate::ab::bit("VICTORY_INDIRECT_BATCH_3").is_some() {
+            return true;
+        }
+        batches_can_be_4() || batches_set() == 3
+    })
 }
 
 /// `VICTORY_INDIRECT_BATCH`'s value ([`batches`]).
@@ -808,7 +837,8 @@ pub(crate) fn quiet_waits() -> bool {
 }
 
 /// Whether the wait before a clamp's pass is taken for what it is
-/// (`VICTORY_CLAMP_WAITS_NARROW=1`; off by default; of use with
+/// (`VICTORY_CLAMP_WAITS_NARROW=1`; off by default with
+/// `VICTORY_INDIRECT_BATCH` up to 2, always on with 3 and 4; of use with
 /// [`quiet_waits`]): one for its argument buffers and the list's budget
 /// alone. Otherwise it counts as a full wait, as it was one before it was
 /// narrowed: a dispatch writes a buffer, the pass for an indirect draw of
@@ -816,7 +846,44 @@ pub(crate) fn quiet_waits() -> bool {
 /// though nothing has waited for that buffer. It also counts as one where
 /// the pass then cannot be recorded (the batched clamp not made yet).
 fn clamp_waits_narrow() -> bool {
-    crate::asked_for!("VICTORY_CLAMP_WAITS_NARROW")
+    narrow_waits(crate::asked_for!("VICTORY_CLAMP_WAITS_NARROW"), batches_pass_waits())
+}
+
+/// [`clamp_waits_narrow`], of the switch and [`batches_pass_waits`]. With a
+/// batch that stays open past the title's waits it is no choice: a dispatch
+/// writes record R of buffer 9; the pass for a draw of buffer 1 waits for
+/// buffer 1; the pass for another draw of buffer 9 would wait for nothing, as
+/// the one before it counted for everything; the title waits; and a draw of R
+/// then reads what that second pass took of it beside the dispatch.
+fn narrow_waits(asked: bool, pass_waits: bool) -> bool {
+    asked || pass_waits
+}
+
+/// Whether the pass for records in title memory itself waits for every shader
+/// write ([`crate::indirect::Wait::All`]), not for those to the buffers it
+/// reads: `VICTORY_CLAMP_WAIT_ALL=1` always, `=0` never, unset with
+/// `VICTORY_INDIRECT_BATCH=3` and `4`.
+fn clamp_waits_all() -> bool {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALL.get_or_init(|| match std::env::var("VICTORY_CLAMP_WAIT_ALL").as_deref().map(str::trim) {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => batches_pass_waits(),
+    })
+}
+
+/// The wait of a clamp's pass that is about to be recorded (`quiet`:
+/// [`State::quiet`]). `all`: it is for every shader write. `narrow`: one that
+/// is not counts for its own buffers alone ([`narrow_waits`]). One for every
+/// shader write is what the title's own full wait is, but counts as one only
+/// once the pass is recorded ([`clamp_waited`]).
+fn clamp_asks(quiet: &mut bool, all: bool, narrow: bool) -> bool {
+    asked_wait(quiet, !all && !narrow)
+}
+
+/// A clamp's pass was recorded behind `wait`.
+fn clamp_waited(quiet: &mut bool, wait: crate::indirect::Wait) {
+    *quiet |= wait == crate::indirect::Wait::All;
 }
 
 /// A wait is about to be recorded (`quiet`: [`State::quiet`]): whether it has
@@ -840,8 +907,9 @@ struct Batch {
 /// as the executions after the first may read theirs from another one.
 static ARGUMENT_COPIES: std::sync::Mutex<Vec<std::sync::Weak<crate::shadow::Shadow>>> = std::sync::Mutex::new(Vec::new());
 
-/// [`ARGUMENT_COPIES`] that live, and `first` put in front of them.
-fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, ID3D12Resource)> {
+/// [`ARGUMENT_COPIES`] that live, and `first` put in front of them; and
+/// whether any of all these is title memory in place.
+fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> (Vec<(u64, ID3D12Resource)>, bool) {
     let mut copies = ARGUMENT_COPIES.lock().unwrap_or_else(|e| e.into_inner());
     let live: Vec<_> = copies.iter().filter_map(std::sync::Weak::upgrade).filter(|s| s.id() != first.id()).collect();
     *copies = std::iter::once(first)
@@ -849,7 +917,8 @@ fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, I
         .take(crate::indirect::batch::Shape::current().sources)
         .map(std::sync::Arc::downgrade)
         .collect();
-    live.iter().map(|s| (s.id(), s.buffer.clone())).collect()
+    let in_place = first.in_place() || live.iter().any(|s| s.in_place());
+    (live.iter().map(|s| (s.id(), s.buffer.clone())).collect(), in_place)
 }
 
 /// What one title list has set, and what its host list was last given.
@@ -5484,7 +5553,7 @@ impl State {
             let access = self.barstat_access(p, true);
             self.bar.dispatch(access, false);
         }
-        self.dispatched(p);
+        self.dispatched(list, p);
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on(role)
@@ -6177,7 +6246,7 @@ impl State {
                     }
                     // SAFETY: an open list with the pipeline bound and a grid within host limits.
                     unsafe { l6.DispatchMesh(x, y, z) };
-                    self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
+                    self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
                     self.mesh_scissor(list, false);
                     self.finish_depth_writes(list);
                     DRAWN.fetch_add(1, Ordering::Relaxed);
@@ -6904,7 +6973,7 @@ impl State {
             if count == 3 && instances == 1 {
                 self.record_framegen_camera(list);
             }
-            self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
+            self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
             self.finish_depth_writes(list);
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
@@ -7086,7 +7155,7 @@ impl State {
                 list.list
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
             };
-            self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
+            self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
             self.finish_depth_writes(list);
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
@@ -7136,7 +7205,7 @@ impl State {
     /// A dispatch with the pipeline `p` was recorded: if its shader can store
     /// to buffers, arguments may be others from here on
     /// ([`crate::indirect::batch::dispatch_writes`]).
-    fn dispatched(&mut self, p: &HostPipeline) {
+    fn dispatched(&mut self, list: &HostList, p: &HostPipeline) {
         use crate::indirect::batch::{Ended, dispatch_writes};
         // (What it writes to textures a later wait waits for too.)
         self.quiet = false;
@@ -7149,6 +7218,9 @@ impl State {
         // where each counts as one that may have written any record.)
         let asked = mode == 4 || mode == 2 && crate::indirect::batch::written_rule() > 1 && self.batch.is_some();
         let told = asked && stores && self.stores_told(p);
+        if !told {
+            list.front_unknown();
+        }
         if self.batch.as_mut().is_some_and(|b| !b.since.stored(mode, told)) {
             self.end_batch(if mode == 4 { Ended::Untold } else { Ended::Stored });
         }
@@ -7233,7 +7305,7 @@ impl State {
     /// A draw with the pipeline `p` was recorded: if its shaders can store to
     /// buffers the batch ends, with `VICTORY_INDIRECT_BATCH=4` only if the
     /// list was not told of all they may write.
-    fn drew(&mut self, p: Option<&HostPipeline>) {
+    fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
         use crate::indirect::batch::Ended;
         if crate::barstat::on() {
             self.bar.other_work();
@@ -7241,10 +7313,14 @@ impl State {
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
             if batches() == 4 {
                 let told = p.is_some_and(|p| self.stores_told(p));
+                if !told {
+                    list.front_unknown();
+                }
                 if self.batch.as_mut().is_some_and(|b| !b.since.stored(4, told)) {
                     self.end_batch(Ended::Untold);
                 }
             } else {
+                list.front_unknown();
                 self.end_batch(Ended::Stored);
             }
         }
@@ -7265,16 +7341,27 @@ impl State {
     }
 
     /// As [`State::wait_needed`] for the wait before a clamp's pass
-    /// ([`clamp_waits_narrow`]).
-    fn clamp_wait_needed(&mut self, list: &HostList) -> bool {
-        self.wait_asked(list, !clamp_waits_narrow())
+    /// ([`clamp_waits_narrow`]). `in_place`: some of what it reads is title
+    /// memory itself ([`clamp_waits_all`]). Once the pass is recorded:
+    /// [`clamp_waited`].
+    fn clamp_wait(&mut self, list: &HostList, in_place: bool) -> crate::indirect::Wait {
+        use crate::indirect::Wait;
+        let all = in_place && clamp_waits_all();
+        if !self.wait_of(list, |quiet| clamp_asks(quiet, all, clamp_waits_narrow())) {
+            return Wait::Not;
+        }
+        if all { Wait::All } else { Wait::Named }
     }
 
     fn wait_asked(&mut self, list: &HostList, whole: bool) -> bool {
+        self.wait_of(list, |quiet| asked_wait(quiet, whole))
+    }
+
+    fn wait_of(&mut self, list: &HostList, ask: impl FnOnce(&mut bool) -> bool) -> bool {
         if list.first_use(Self::QUIET_USE) {
             self.quiet = false;
         }
-        let needed = asked_wait(&mut self.quiet, whole);
+        let needed = ask(&mut self.quiet);
         #[cfg(feature = "diagnostics")]
         if !needed {
             crate::copystat::add(crate::copystat::C::WaitsQuiet, 1);
@@ -7345,11 +7432,20 @@ impl State {
             self.synced();
         }
         let (id, offset) = (args.id(), args.offset(arguments));
+        // In front of the list, if nothing in it wrote the record before
+        // (`crate::indirect::front`).
+        if crate::indirect::front::level() > 0
+            && batches() == 4
+            && let Some((scratch, at)) = list.front_place((id, &args.buffer), (arguments, len), (offset, kind), args.in_place())
+        {
+            return Some((scratch, at, SLOT, false));
+        }
+        let mut ended = Ended::Elsewhere;
         if let Some(b) = &mut self.batch {
             let (mode, since) = (batches(), b.since);
             let written = || {
                 list.batch_written(arguments, len)
-                    || mode == 4 && args.in_place() && written_elsewhere(list, arguments, len)
+                    || mode == 4 && args.in_place() && list.batch_wrote() && written_elsewhere(list, arguments, len)
             };
             if since.stale(mode, written) {
                 #[cfg(feature = "diagnostics")]
@@ -7361,21 +7457,29 @@ impl State {
                     2..=4 => Ended::Written,
                     _ => Ended::Stored,
                 });
-            } else if let Some(at) = b.table.place(id, offset, kind) {
-                if batch::why() {
-                    batch::read_from_one();
+            } else {
+                match b.table.try_place(id, offset, kind) {
+                    Ok(at) => {
+                        if batch::why() {
+                            batch::read_from_one();
+                        }
+                        return Some((b.scratch.clone(), at, SLOT, false));
+                    }
+                    Err(refused) => ended = refused.ended(),
                 }
-                return Some((b.scratch.clone(), at, SLOT, false));
             }
         }
-        self.end_batch(Ended::Full);
+        self.end_batch(ended);
         // What is held back runs before the new batch's pass.
         unsettle_indirect(list);
-        let wait = self.clamp_wait_needed(list);
-        let (mut table, scratch) = crate::indirect::open_batch(list, (id, &args.buffer), &argument_copies(args), wait)?;
+        let (recent, in_place) = argument_copies(args);
+        let wait = self.clamp_wait(list, in_place);
+        let shape = batch::Shape::current().after(self.batch_ended);
+        let (mut table, scratch) = crate::indirect::open_batch(list, shape, (id, &args.buffer), &recent, wait)?;
+        clamp_waited(&mut self.quiet, wait);
         self.clamped();
         batch::opened(std::mem::take(&mut self.batch_ended));
-        let at = table.place(id, offset, kind)?;
+        let at = table.try_place(id, offset, kind).ok()?;
         self.batch = Some(Batch { table, scratch: scratch.clone(), since: Default::default() });
         // (Before the execution's own binding: what it writes is another
         // execution's record.)
@@ -7559,7 +7663,8 @@ impl State {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 // More than the record asked for: a window clamped ahead,
                 // whose unfilled slots must not spend the list's budget.
-                let wait = self.clamp_wait_needed(list);
+                let in_place = args.in_place() || counter.as_ref().is_some_and(|(s, _)| s.in_place());
+                let wait = self.clamp_wait(list, in_place);
                 let bounded = if windowed && records > 1 {
                     crate::indirect::bound_ahead(list, (&args.buffer, offset), (kind, step, records), wait)
                 } else {
@@ -7571,6 +7676,7 @@ impl State {
                     why("not bounded (no clamp, or arguments not 4-byte aligned)");
                     return false;
                 };
+                clamp_waited(&mut self.quiet, wait);
                 self.clamped();
                 self.window = windowed.then(|| Window {
                     copy: args.id(),
@@ -7717,9 +7823,9 @@ impl State {
                 });
                 self.bar.dispatch(access, true);
             }
-            self.dispatched(p);
+            self.dispatched(list, p);
         } else {
-            self.drew(Some(p));
+            self.drew(list, Some(p));
         }
         // The stand-in for reflections after the program that gives rays
         // that found nothing the sky (`crate::ambient`, `Role::Miss`): the
@@ -7756,14 +7862,10 @@ impl State {
 /// title shows the same memory at (in place the card writes the memory
 /// itself, whatever its address).
 fn written_elsewhere(list: &HostList, address: u64, len: u64) -> bool {
-    const PAGE: u64 = 64 << 10;
-    let end = address.saturating_add(len);
-    crate::inplace::shown_elsewhere(address as usize, end as usize).into_iter().any(|(page, others)| {
-        let page = page as u64;
-        let from = address.max(page) - page;
-        let to = end.min(page + PAGE).saturating_sub(page);
-        others.into_iter().any(|other| list.batch_written(other as u64 + from, to.saturating_sub(from)))
-    })
+    let (shown, many) = crate::inplace::bytes_shown_elsewhere(address, len);
+    // (At very many addresses, which are not looked through: whatever was
+    // written may be it.)
+    many && list.batch_wrote() || shown.into_iter().any(|(at, len)| list.batch_written(at, len))
 }
 
 /// Before something is recorded into `list` for an indirect execution (a
@@ -8916,7 +9018,7 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{SharedTables, asked_wait, staging_budget_per_frame};
+    use super::{SharedTables, asked_wait, clamp_asks, clamp_waited, narrow_waits, staging_budget_per_frame};
 
     /// What a clamp's narrow wait leaves for the title's own full wait
     /// (`VICTORY_CLAMP_WAITS_NARROW`).
@@ -8934,6 +9036,40 @@ mod tests {
         // Nothing written since that: neither has anything to wait for.
         assert!(!asked_wait(&mut quiet, false));
         assert!(!asked_wait(&mut quiet, true));
+    }
+
+    /// A dispatch writes record R of buffer 9; a draw's pass reads buffer 1;
+    /// another's reads buffer 9. Where batches stay open past the title's wait
+    /// (`VICTORY_INDIRECT_BATCH=3` and `4`), the second pass has to wait too:
+    /// a draw behind the title's wait reads R from it.
+    #[test]
+    fn a_pass_on_other_arguments_waits_where_batches_pass_waits() {
+        use crate::indirect::Wait;
+        let passes = |asked: bool, pass_waits: bool, all: bool| {
+            let mut quiet = false;
+            let narrow = narrow_waits(asked, pass_waits);
+            let pass = |quiet: &mut bool| {
+                let needed = clamp_asks(quiet, all, narrow);
+                clamp_waited(quiet, if !needed { Wait::Not } else if all { Wait::All } else { Wait::Named });
+                needed
+            };
+            let passes = [pass(&mut quiet), pass(&mut quiet)];
+            // And the title's own full wait behind them.
+            (passes, asked_wait(&mut quiet, true))
+        };
+        // With 2 and without the switch, as before: the second does not.
+        assert_eq!(passes(false, false, false), ([true, false], false));
+        assert_eq!(passes(true, false, false), ([true, true], true), "the switch");
+        assert_eq!(passes(false, true, false), ([true, true], true), "3 and 4");
+        // A first pass that waited for every shader write waited for buffer 9
+        // too, and is what the title's wait is.
+        for (asked, pass_waits) in [(false, false), (true, false), (false, true)] {
+            assert_eq!(passes(asked, pass_waits, true), ([true, false], false));
+        }
+        // But only once it is recorded (its pipeline may not be there yet).
+        let mut quiet = false;
+        assert!(clamp_asks(&mut quiet, true, false));
+        assert!(asked_wait(&mut quiet, true), "the title's: nothing has waited");
     }
 
     #[test]

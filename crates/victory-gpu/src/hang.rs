@@ -333,6 +333,10 @@ struct Note {
 
 /// The mark at a list's end; the one at its start is 1.
 const END: u16 = u16::MAX;
+/// The marks ahead of and behind the checks of arguments in the list of copies
+/// and state changes ahead of a list (`VICTORY_INDIRECT_BATCH_FRONT`).
+const CHECKS: u16 = 2;
+const CHECKED: u16 = 3;
 /// Changes of a graphics program from one mark to the next.
 const GRAPHICS_EACH: u8 = 8;
 
@@ -346,6 +350,8 @@ struct Recording {
     closed: bool,
     graphics: u8,
     notes: Vec<Note>,
+    /// The lists whose arguments are checked ahead of this one.
+    checks: Vec<u32>,
 }
 
 fn next_number(number: u16) -> u16 {
@@ -364,6 +370,7 @@ impl Recording {
         self.closed = false;
         self.graphics = 0;
         self.notes.clear();
+        self.checks.clear();
     }
 
     /// Notes a program, and gives the mark to record, if one is due and `ask`
@@ -617,6 +624,26 @@ impl ListBook {
         if self.place.is_some() {
             let number = lock(&self.state).number;
             self.write(list, 8, value(number, if ends { END } else { 1 }));
+        }
+    }
+
+    /// In it, the checks of the arguments of `lists` (their numbers) begin.
+    pub(crate) fn checks_begin(&self, list: &ID3D12GraphicsCommandList, lists: &[u32]) {
+        if self.place.is_some() {
+            let number = {
+                let mut s = lock(&self.state);
+                s.checks = lists.to_vec();
+                s.number
+            };
+            self.write(list, 8, value(number, CHECKS));
+        }
+    }
+
+    /// They end.
+    pub(crate) fn checks_end(&self, list: &ID3D12GraphicsCommandList) {
+        if self.place.is_some() {
+            let number = lock(&self.state).number;
+            self.write(list, 8, value(number, CHECKED));
         }
     }
 
@@ -1310,7 +1337,7 @@ pub(crate) fn report() -> String {
         }
     }
     if mode() == Mode::Marks && buffer().is_some() {
-        text.push_str(&marks_text(&waiting, &seen, &came_to));
+        text.push_str(&marks_text(&waiting, &seen, &came_to, &checks_of));
     }
     drop(book);
     text.push_str("\n  fences (u64 values; a fence that reached less than was sent has work or a wait in front of it):");
@@ -1340,6 +1367,9 @@ enum Copies {
     Begun,
     /// Everything before them is finished and they are not.
     There,
+    /// The same of the checks of arguments among them: the copies ahead of
+    /// the checks are finished, the checks are not.
+    Checks,
 }
 
 /// `list` and `ahead`: how far the card came in a list and in the copies ahead.
@@ -1348,6 +1378,7 @@ fn copies([list, ahead]: [Progress; 2]) -> Copies {
         // (All before the list's own first mark is finished: so are they.)
         (Progress::Finished | Progress::Running { done: 1.., .. }, _) => Copies::Nothing,
         (_, Progress::Running { done: 0, .. }) => Copies::Begun,
+        (_, Progress::Running { done: CHECKS, .. }) => Copies::Checks,
         (_, Progress::Running { .. }) => Copies::There,
         _ => Copies::Nothing,
     }
@@ -1356,6 +1387,13 @@ fn copies([list, ahead]: [Progress; 2]) -> Copies {
 /// How far the card came in a list's recording and in the copies ahead of it.
 fn seen((id, number): (u32, u16)) -> Option<[Progress; 2]> {
     list_book(id)?.progress(number)
+}
+
+/// The lists whose arguments are checked ahead of a list's recording.
+fn checks_of((id, number): (u32, u16)) -> Vec<u32> {
+    let book = list_book(id);
+    let state = book.as_ref().map(|b| lock(&b.state));
+    state.filter(|s| s.number == number).map(|s| s.checks.clone()).unwrap_or_default()
 }
 
 /// [`running`] for a list's recording.
@@ -1375,6 +1413,7 @@ fn list_text(id: u32, seen: Option<[Progress; 2]>) -> String {
     };
     let state = match (copies(seen), seen[0]) {
         (Copies::There, _) => "the card is in the copies ahead of it".to_owned(),
+        (Copies::Checks, _) => "the card is in the checks of indirect arguments ahead of it".to_owned(),
         (Copies::Begun, _) => "copies ahead of it begun, work before them not finished".to_owned(),
         (Copies::Nothing, Progress::NotStarted) => "not started".to_owned(),
         (Copies::Nothing, Progress::Finished) => "finished".to_owned(),
@@ -1385,12 +1424,13 @@ fn list_text(id: u32, seen: Option<[Progress; 2]>) -> String {
     format!("{id} ({state})")
 }
 
-/// The lists of the submissions not finished that the card had begun; `seen`
-/// and `came_to`: the functions of these names.
+/// The lists of the submissions not finished that the card had begun; `seen`,
+/// `came_to` and `checks_of`: the functions of these names.
 fn marks_text(
     waiting: &[&Submission],
     seen: &dyn Fn((u32, u16)) -> Option<[Progress; 2]>,
     came_to: &dyn Fn((u32, u16), u16, u16) -> String,
+    checks_of: &dyn Fn((u32, u16)) -> Vec<u32>,
 ) -> String {
     let mut text = String::new();
     let (mut described, mut more, mut not_started, mut finished) = (0, 0, 0, 0);
@@ -1409,6 +1449,15 @@ fn marks_text(
                         text,
                         "\n  list {id} of submission {}: THE CARD IS IN THE COPIES AHEAD OF IT (uploads, detiling, state changes)",
                         s.number
+                    );
+                }
+                Copies::Checks => {
+                    there += 1;
+                    let _ = write!(
+                        text,
+                        "\n  list {id} of submission {}: THE CARD IS IN THE CHECKS OF INDIRECT ARGUMENTS AHEAD OF IT (of the lists {:?})",
+                        s.number,
+                        checks_of((id, number))
                     );
                 }
             }
@@ -1954,6 +2003,13 @@ mod tests {
             (NotStarted, run(0, 1), Copies::Begun),
             (NotStarted, run(0, END), Copies::Begun),
             (NotStarted, run(1, 1), Copies::There),
+            // The copies are not finished, the checks behind them begun.
+            (NotStarted, run(1, CHECKED), Copies::There),
+            (NotStarted, run(CHECKS, CHECKS), Copies::Checks),
+            (run(0, 1), run(CHECKS, END), Copies::Checks),
+            (NotStarted, run(CHECKED, END), Copies::There),
+            (run(1, 1), run(CHECKS, END), Copies::Nothing),
+            (NotStarted, run(0, CHECKS), Copies::Begun),
             (NotStarted, run(1, END), Copies::There),
             (run(0, 1), run(1, END), Copies::There),
             (run(0, 1), run(0, END), Copies::Begun),
@@ -1993,6 +2049,7 @@ mod tests {
             &waiting,
             &|(id, _)| lists.get(id as usize - 1).copied(),
             &|(id, _), done, reached| format!("L{id} {done} {reached}"),
+            &|(id, _)| vec![id, id + 5],
         )
     }
 
@@ -2056,6 +2113,40 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains(NONE_BETWEEN), "{text}");
+    }
+
+    /// The hang is in the checks of arguments ahead of a list: said as that,
+    /// with the lists whose arguments they are.
+    #[test]
+    fn a_hang_in_the_checks_ahead_of_a_list_is_told_from_one_in_its_copies() {
+        use Progress::{Finished, NotStarted};
+        let text = marks_of(&[
+            [Finished, Finished],
+            [NotStarted, run(CHECKS, CHECKS)],
+            [NotStarted, run(0, 1)],
+        ]);
+        assert!(
+            text.starts_with("\n  list 2 of submission 9: THE CARD IS IN THE CHECKS OF INDIRECT ARGUMENTS AHEAD OF IT (of the lists [2, 7])"),
+            "{text}"
+        );
+        assert!(
+            !text.contains(IN_COPIES) && text.contains(FIRST) && !text.contains(NONE_BETWEEN),
+            "{text}"
+        );
+        assert_eq!(
+            list_text(7, Some([NotStarted, run(CHECKS, CHECKS)])),
+            "7 (the card is in the checks of indirect arguments ahead of it)"
+        );
+    }
+
+    /// The lists that are checked ahead of another are of one recording.
+    #[test]
+    fn the_checks_ahead_of_a_list_are_forgotten_with_its_recording() {
+        let mut r = Recording::default();
+        r.begin();
+        r.checks = vec![4, 5];
+        r.begin();
+        assert!(r.checks.is_empty());
     }
 
     #[test]
