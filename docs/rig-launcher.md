@@ -254,6 +254,11 @@ hardware.
 | `VICTORY_HW_RT_BLAS_BUDGET_MB=<n>`: the BLAS budget fixed at n MB instead of 10 % of the card's budget (1.45 GB here). The name is MiniVI's, so a value from there means the same | idea from MiniVI 48379ce (GPL-3.0); `hwrt.rs` | not measured here | unset or `0` |
 | `VICTORY_HW_RT_BLAS_GUARD=1` (with `VICTORY_BUDGET_GUARD=1`): over the guard's line the BLAS budget drops to two thirds, far over it to a half, so BLASes no TLAS named lately go before Windows pages the title's textures out. The guard alone never touches ray-tracing memory | ours (the long-session memory audit, 2026-12-04) | not measured here. Cost: BLASes named again are built again | unset |
 | `VICTORY_PASS_PROBE=1` (or a comma list of name words): once a second per named compute pass, the format, size and table place of every view it reads or writes. Logs no pixels and no hashes. `1` picks reflection, denoise and G-buffer words. This is stage 1 of [rr-plan.md](rr-plan.md): one drive says whether Ray Reconstruction has inputs to work with | ours; `passprobe.rs`, `draw.rs` | a diagnostic, nothing to measure | unset |
+## Taken from SandBar's arena branch (2026-12-04)
+
+| Change | Source | Measured | Off with |
+|---|---|---|---|
+| `VICTORY_ARENA_MIRROR_READ=1`: an arena mirror texture takes only the levels read (from the first level read on), not the texture's whole size. A streamed texture's memory holds its small levels alone, and its whole size reached over the pages past them (a Bink plane, which then went back to the copy). The Bink plane census (`VICTORY_BINK_READS`) uses the same length. Aimed at the 3.5 GB arena mirror of long sessions | SandBar arena c6fe5a38 (found by ruubie, GPL-3.0), `crates/victory-gpu/src/texture.rs`; `mirror_len` has a unit test | not measured here. SandBar: 1024x1024 BC1 read from level 3 takes 12 KB, was 0xab000; 0 MB copied for Bink in the world | off (unset or `0`: the whole size, as before) |
 
 ## Switch fixes from the cleanup audit (2026-12-04)
 
