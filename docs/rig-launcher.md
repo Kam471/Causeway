@@ -196,6 +196,22 @@ test, so watch for wrong constants: flicker, skin) and `-Try land` (the second c
 `-Compare` now gives a verdict for `-Try submit`, `fills`, `land` and `strides` as well (it knew only `cores` and
 `room`). `-Try strides` takes `wc` (this branch) or `wb` (`VICTORY_STRIDES_WB=1`, as SandBar had it).
 
+## Taken from jaxe (branch `rig/jx1`, 2026-12-04)
+
+jaxe (github.com/eikkapine/jaxe, GPL-3.0) comes from the same origin as this layer; its switches are named
+`JAXE_*` there. Each change below is behind a switch that puts the old behaviour back. None is measured on this
+PC; the numbers are jaxe's, on the hardware named. A change of the translator (the rows marked "translator")
+changes the shader cache's key: the first run after it translates every shader again.
+
+| Change | Source | Their measurement | Off with |
+|---|---|---|---|
+| The submission line (on with `VICTORY_THIN=1`, as here) forces its oldest wait once it has stood 2 s at waits nothing meets with no present behind them. Before, only a present forced it, so a title thread that blocks before its present froze the game until the title's own 30 s watchdog. The line's wait for landings also gives up after 250 ms so it can look again, and a thread logs what the line stands at after 5 s of standing still | jaxe pull request #132 (realKarasu), not merged there | theirs: a crash with the relay on, no numbers. Here: tests only, not measured | `VICTORY_STALL_FORCE_MS=0` (or another number of ms); also off with `VICTORY_WAIT_FORCE=0`. The report thread only logs and stays |
+
+Looked at and left out for now: `JAXE_SHADER_FRESH` (this cache is keyed by the translator's own source, so there
+are no older entries to refresh), the mesh loop exits (here already, without a switch), and the speed switches that
+need a profile of this PC first (AVX2 BCPack, window pool, upload spares by size, the page-mapping thread, the
+write-watch and lock switches).
+
 ## Full screen on a wider monitor (21:9, 32:9)
 
 Before this branch the launcher made the window borderless over the whole monitor 15 s into play. The swap chain

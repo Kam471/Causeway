@@ -3554,6 +3554,16 @@ impl ValueWait {
         self.holds_for(u64::from_le_bytes(raw))
     }
 
+    /// What memory holds where the value waited for is, if it can be read
+    /// (for reports).
+    #[cfg(windows)]
+    pub(crate) fn current(&self) -> Option<u64> {
+        let bytes = if self.wide { 8 } else { 4 };
+        let mut raw = [0u8; 8];
+        (self.address != 0 && crate::host::read_into(self.address as *const u8, &mut raw[..bytes]))
+            .then(|| u64::from_le_bytes(raw))
+    }
+
     /// Where the value waited for is: address and bytes.
     #[cfg(windows)]
     pub(crate) fn place(&self) -> (usize, usize) {

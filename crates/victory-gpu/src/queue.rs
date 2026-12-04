@@ -173,6 +173,31 @@ fn forces() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_FORCE").is_none_or(|v| v != "0"))
 }
 
+/// How long the submission line ([`behind`]) may stand still at waits
+/// nothing meets, with no present behind them, before the oldest goes
+/// anyway (`VICTORY_STALL_FORCE_MS`; 2000 ms by default, 0: never; never
+/// either with `VICTORY_WAIT_FORCE=0`). Without it a title thread that
+/// blocks before its present waits for the line, and the line for that
+/// thread, until the title's own watchdog ends the game. (From jaxe pull
+/// request #132.)
+#[cfg(windows)]
+pub(super) fn stall_force() -> Option<std::time::Duration> {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let ms = *MS.get_or_init(|| {
+        if !forces() {
+            return 0;
+        }
+        stall_force_ms(std::env::var("VICTORY_STALL_FORCE_MS").ok().as_deref())
+    });
+    (ms > 0).then(|| std::time::Duration::from_millis(ms))
+}
+
+/// `VICTORY_STALL_FORCE_MS` read: 2000 when unset or not a number.
+#[cfg(windows)]
+fn stall_force_ms(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse().ok()).unwrap_or(2000)
+}
+
 /// A submission to a queue whose lists are cut at their waits ([`cuts`]).
 /// The lists before the first one that waits run at once if the queue
 /// holds nothing; the rest goes behind what the queue holds, part by part
@@ -683,6 +708,18 @@ fn census_line(frames: f64) {
 #[cfg(windows)]
 fn value_met(wait: &crate::list::ValueWait) -> bool {
     wait.met() || (crate::host::late() && crate::host::late_met(wait))
+}
+
+/// [`value_met`] for the thread of [`behind`]: with [`stall_force`] it waits
+/// for landings at most a quarter of a second, then says not met and looks
+/// at its line again (where it may find the line standing still).
+#[cfg(windows)]
+fn value_met_lane(wait: &crate::list::ValueWait) -> bool {
+    if stall_force().is_none() {
+        return value_met(wait);
+    }
+    wait.met()
+        || (crate::host::late() && crate::host::late_met_within(wait, std::time::Duration::from_millis(250)))
 }
 
 fn queue<'a>(this: This) -> &'a Queue {
@@ -1946,6 +1983,17 @@ const _: () = assert!(object::slots(&NEWER_FUNCTIONS) >= object::console_slots::
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    /// `VICTORY_STALL_FORCE_MS`: 2000 when unset or unreadable, 0 turns it
+    /// off, any other number is taken.
+    #[cfg(windows)]
+    #[test]
+    fn the_stall_limit_is_two_seconds_unless_set() {
+        assert_eq!(stall_force_ms(None), 2000);
+        assert_eq!(stall_force_ms(Some("x")), 2000);
+        assert_eq!(stall_force_ms(Some(" 0 ")), 0);
+        assert_eq!(stall_force_ms(Some("5000")), 5000);
+    }
 
     #[test]
     fn the_queue_table_has_room_after_its_last_method() {

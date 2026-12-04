@@ -8191,10 +8191,30 @@ fn late_threads() {
 /// as waiting for the card. The caller may hold the submission lock: the
 /// thread that lands flights never takes it.
 fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
+    relay_wait_within(why, done, None);
+}
+
+/// Threads inside [`relay_wait`] now, by `why` (as [`LATE_WAITED`]): for the
+/// report of a submission line that stands still.
+static RELAY_WAITING: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+
+/// [`relay_wait`], given up after `within` if that is given: whether `done`
+/// said so (or the line went empty).
+fn relay_wait_within(why: usize, done: impl Fn(&Line) -> bool, within: Option<std::time::Duration>) -> bool {
     let mut line = line();
     if done(&line) {
-        return;
+        return true;
     }
+    let slot = why.min(10);
+    RELAY_WAITING[slot].fetch_add(1, Ordering::Relaxed);
+    struct Out(usize);
+    impl Drop for Out {
+        fn drop(&mut self) {
+            RELAY_WAITING[self.0].fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let _out = Out(slot);
+    let mut met = true;
     LATE_STATS[1].fetch_add(1, Ordering::Relaxed);
     LATE_STATS[why].fetch_add(1, Ordering::Relaxed);
     let was_working = working(false);
@@ -8220,7 +8240,16 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
             }
             break;
         }
-        line = LINE_LANDED.wait(line).unwrap_or_else(|e| e.into_inner());
+        match within {
+            None => line = LINE_LANDED.wait(line).unwrap_or_else(|e| e.into_inner()),
+            Some(within) => {
+                let Some(left) = within.checked_sub(waiting.elapsed()).filter(|d| !d.is_zero()) else {
+                    met = false;
+                    break;
+                };
+                line = LINE_LANDED.wait_timeout(line, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
     }
     drop(line);
     stood(waiting);
@@ -8239,6 +8268,84 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     #[cfg(feature = "diagnostics")]
     blamed(why, us);
+    met
+}
+
+/// [`late_met`] for the thread that sends what is in the submission line
+/// (`crate::queue::behind`): the wait for landings is given up after
+/// `within`, as not met, so that the thread can look at its line again (and
+/// see it stand still, `VICTORY_STALL_FORCE_MS`).
+pub(crate) fn late_met_within(wait: &crate::list::ValueWait, within: std::time::Duration) -> bool {
+    if let Some(met) = late_met_known(wait) {
+        return met;
+    }
+    if !late() || host().is_none() {
+        return wait.met();
+    }
+    if relay() {
+        // What `settle_now` waits for, without the submission lock (the
+        // thread that lands flights never takes it either).
+        let landed = if settle_unlocked() {
+            let mark = {
+                let line = line();
+                line.landed_items + line.taking + line.line.len() as u64
+            };
+            relay_wait_within(WHY_VALUE, |line| line.landed_items >= mark, Some(within))
+        } else {
+            let landed = relay_wait_within(WHY_VALUE, |line| line.line.is_empty() && !line.settling, Some(within));
+            if landed {
+                bury(FINISHED.load(Ordering::Acquire));
+            }
+            landed
+        };
+        if !landed {
+            return false;
+        }
+    } else {
+        settle_now(WHY_VALUE);
+    }
+    wait.met()
+}
+
+/// What the relay's line holds, for the report of a submission line that
+/// stands still. Never blocks: a lock that is held is said to be.
+pub(crate) fn relay_state() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    if let Some(host) = host() {
+        // SAFETY: a plain query.
+        let completed = unsafe { host.fence.GetCompletedValue() };
+        let _ = write!(out, "host fence completed {completed}");
+    }
+    match LINE.try_lock() {
+        Ok(l) => {
+            let runs = l.line.iter().filter(|i| matches!(i, Late::Run(_))).count();
+            let writes = l.line.iter().filter(|i| matches!(i, Late::Write(..))).count();
+            let signals = l.line.iter().filter(|i| matches!(i, Late::Signal(..))).count();
+            let _ = write!(
+                out,
+                "; relay line: {} items ({runs} flights, {writes} writes, {signals} signals), {} lists, target {}, settling {}, landed {}, taking {}, in hand {}",
+                l.line.len(),
+                l.lists,
+                l.target,
+                l.settling,
+                l.landed_items,
+                l.taking,
+                l.in_hand.len()
+            );
+        }
+        Err(_) => out.push_str("; relay line: its lock is held"),
+    }
+    let waiting: Vec<String> = RELAY_WAITING
+        .iter()
+        .enumerate()
+        .filter_map(|(why, n)| {
+            let n = n.load(Ordering::Relaxed);
+            (n > 0).then(|| format!("why {why}: {n}"))
+        })
+        .collect();
+    let _ = write!(out, "; threads waiting for landings: [{}]", waiting.join(", "));
+    out
 }
 
 /// Fills of upload memory that wait only for flights, made beside the

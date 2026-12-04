@@ -108,6 +108,15 @@ pub(super) trait Work: Send {
     /// Told just before [`Work::go`] of a submission: the highest mark of
     /// what it is made of and of the waits its queue went past.
     fn marked(&mut self, _mark: u64) {}
+    /// How long the line may stand still at waits not met, with no present
+    /// behind them, before the oldest goes anyway (forced). `None`: never.
+    fn stall_force() -> Option<Duration> {
+        None
+    }
+    /// What it is, for a report of the line standing still.
+    fn describe(&self) -> String {
+        String::new()
+    }
     /// Before the line is looked at: whoever looks at what stands in it is
     /// done.
     fn looks() {}
@@ -151,6 +160,10 @@ struct State<W> {
     /// Since when a present has stood behind work whose parts are not known
     /// yet, with nothing going.
     stuck: Option<Instant>,
+    /// The number of the oldest entry when the line was first seen standing
+    /// at it with nothing free to run and no present behind it, and since
+    /// when ([`Work::stall_force`]). Cleared whenever an entry goes.
+    standing: Option<(u64, Instant)>,
 }
 
 impl<W> State<W> {
@@ -187,6 +200,33 @@ pub(super) struct Lane<W: Work> {
     moved: Condvar,
     /// [`fold_force`] for this line.
     fold_force: OnceLock<Option<Duration>>,
+    /// [`Work::stall_force`] for this line.
+    stall_force: OnceLock<Option<Duration>>,
+    /// [`clock`] when an entry last went: for the report of the line
+    /// standing still ([`watch`]).
+    progress: AtomicU64,
+    /// Threads of the title waiting at a present, for room, for a drain.
+    blocked: [AtomicU64; 3],
+}
+
+/// Milliseconds since the first call: the clock of the reports of the line
+/// standing still.
+fn clock() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Whether a line seen standing at entry `first` now has stood there for
+/// `most` (and records where it stands): `standing` is what was recorded
+/// the last time it was seen so.
+fn stood_too_long(standing: &mut Option<(u64, Instant)>, first: u64, most: Duration) -> bool {
+    match *standing {
+        Some((at, since)) if at == first => since.elapsed() >= most,
+        _ => {
+            *standing = Some((first, Instant::now()));
+            false
+        }
+    }
 }
 
 /// `VICTORY_FOLD_FORCE_MS=n`: a present that has stood n ms behind work
@@ -214,11 +254,71 @@ impl<W: Work> Lane<W> {
                 runs: 0,
                 floors: Vec::new(),
                 stuck: None,
+                standing: None,
             }),
             work: Condvar::new(),
             moved: Condvar::new(),
             fold_force: OnceLock::new(),
+            stall_force: OnceLock::new(),
+            progress: AtomicU64::new(0),
+            blocked: [const { AtomicU64::new(0) }; 3],
         }
+    }
+
+    /// Milliseconds since an entry last went, if the line holds anything.
+    fn idle_ms(&self) -> Option<u64> {
+        let state = self.state.try_lock().ok()?;
+        if state.items.is_empty() {
+            return None;
+        }
+        drop(state);
+        Some(clock().saturating_sub(self.progress.load(Relaxed)))
+    }
+
+    /// The first entry of each queue in the line (at most 8), for reports.
+    fn heads_of(state: &State<W>) -> String {
+        use std::fmt::Write as _;
+        let mut queues: Vec<usize> = Vec::new();
+        let mut out = String::new();
+        for e in state.items.iter() {
+            if queues.contains(&e.queue) {
+                continue;
+            }
+            queues.push(e.queue);
+            let behind = state.items.iter().filter(|o| o.queue == e.queue).count() - 1;
+            let _ = write!(out, "\n  queue {:#x}: #{} {} ({behind} behind it)", e.queue, e.number, e.what.describe());
+            if queues.len() >= 8 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// What the line holds and who waits for it, for a report of it standing
+    /// still. Never blocks.
+    fn report(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = write!(out, "nothing done for {} ms", clock().saturating_sub(self.progress.load(Relaxed)));
+        let [at_present, room, drain] = [0, 1, 2].map(|i| self.blocked[i].load(Relaxed));
+        let _ = write!(out, "; title threads waiting: {at_present} at a present, {room} for room, {drain} for a drain");
+        match self.state.try_lock() {
+            Ok(state) => {
+                let _ = write!(
+                    out,
+                    "; line: {} entries, {} presents, {} submissions, running {:?}, asked {} served {}{}",
+                    state.items.len(),
+                    state.presents,
+                    state.runs,
+                    state.running,
+                    state.asked,
+                    state.served,
+                    Self::heads_of(&state)
+                );
+            }
+            Err(_) => out.push_str("; line: its lock is held"),
+        }
+        out
     }
 
     fn lock(&self) -> MutexGuard<'_, State<W>> {
@@ -238,6 +338,11 @@ impl<W: Work> Lane<W> {
         let what: Vec<W> = what.into_iter().collect();
         let mark = if what.iter().any(W::runs) { W::mark_now() } else { 0 };
         let mut state = self.lock();
+        if state.items.is_empty() {
+            // (An empty line did not stand still: [`Lane::report`] counts
+            // from here.)
+            self.progress.store(clock(), Relaxed);
+        }
         for what in what {
             Self::put(&mut state, queue, what, mark);
         }
@@ -253,6 +358,9 @@ impl<W: Work> Lane<W> {
     pub(super) fn push_behind(&self, queue: usize, always: bool, what: W, now: impl FnOnce()) {
         let mut state = self.lock();
         if always || state.running == Some(queue) || state.items.iter().any(|e| e.queue == queue) {
+            if state.items.is_empty() {
+                self.progress.store(clock(), Relaxed);
+            }
             Self::put(&mut state, queue, what, 0);
         } else {
             now();
@@ -289,26 +397,38 @@ impl<W: Work> Lane<W> {
         gaps::change(Change::Notify);
         let ticket = state.asked;
         self.work.notify_one();
+        self.blocked[2].fetch_add(1, Relaxed);
         while state.served < ticket {
             state = self.moved.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+        self.blocked[2].fetch_sub(1, Relaxed);
     }
 
     /// Waits until at most `most` presents are in the line.
     pub(super) fn wait_presents(&self, most: usize) {
         let mut state = self.lock();
+        if state.presents <= most {
+            return;
+        }
+        self.blocked[0].fetch_add(1, Relaxed);
         while state.presents > most {
             state = self.moved.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+        self.blocked[0].fetch_sub(1, Relaxed);
     }
 
     /// Waits until at most `most` submissions are in the line, or what is
     /// left of it stands at something.
     pub(super) fn wait_runs(&self, most: usize) {
         let mut state = self.lock();
+        if !(state.runs > most && state.served < state.asked) {
+            return;
+        }
+        self.blocked[1].fetch_add(1, Relaxed);
         while state.runs > most && state.served < state.asked {
             state = self.moved.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+        self.blocked[1].fetch_sub(1, Relaxed);
     }
 
     /// Looks at the line for as long as the process runs.
@@ -432,9 +552,26 @@ impl<W: Work> Lane<W> {
                     };
                     (present, true)
                 } else {
-                    let state = self.lock();
+                    let mut state = self.lock();
                     if !super::forces() || !state.items.iter().any(|e| e.number < limit && e.what.shows()) {
-                        return Err(blocked());
+                        // No present behind it: the oldest goes anyway
+                        // once the line has stood at it that long, with
+                        // nothing done meanwhile (`VICTORY_STALL_FORCE_MS`).
+                        let Some(most) = *self.stall_force.get_or_init(W::stall_force) else {
+                            return Err(blocked());
+                        };
+                        if !stood_too_long(&mut state.standing, first, most) {
+                            return Err(blocked());
+                        }
+                        STALLS.fetch_add(1, Relaxed);
+                        static TOLD: AtomicU64 = AtomicU64::new(0);
+                        if TOLD.fetch_add(1, Relaxed) < 20 {
+                            tracing::warn!(
+                                ms = most.as_millis() as u64,
+                                heads = %Self::heads_of(&state),
+                                "the submission line stood still at a wait nothing met, with no present behind it: the oldest goes anyway (VICTORY_STALL_FORCE_MS)"
+                            );
+                        }
                     }
                     (first, true)
                 }
@@ -449,6 +586,8 @@ impl<W: Work> Lane<W> {
                 return Err(Reason::Unknown);
             };
             state.stuck = None;
+            state.standing = None;
+            self.progress.store(clock(), Relaxed);
             state.running = Some(entry.queue);
             entry
         };
@@ -663,8 +802,34 @@ impl Work for Job {
     fn met(ask: &Ask) -> bool {
         match ask {
             Ask::Wait(fence, value) => crate::fence::completed(fence.as_this()) >= *value,
-            Ask::Value(wait) => super::value_met(wait),
+            Ask::Value(wait) => super::value_met_lane(wait),
             Ask::Lists(recordings) => recordings.iter().all(|r| r.done()),
+        }
+    }
+
+    fn stall_force() -> Option<Duration> {
+        super::stall_force()
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Job::Wait(_, fence, value) => format!(
+                "waits for fence {:#x} to reach {value} (it is at {})",
+                fence.as_this() as usize,
+                crate::fence::completed(fence.as_this())
+            ),
+            Job::Value(_, wait) => format!("waits for memory {wait:?} (it holds {:x?})", wait.current()),
+            Job::Lists(_, recordings) => format!(
+                "a submission being translated ({} lists, {} done)",
+                recordings.len(),
+                recordings.iter().filter(|r| r.done()).count()
+            ),
+            Job::Run(_, _, order) => format!("a submission ({} lists)", order.len()),
+            Job::Joined(_, _, order, parts, signals, _) => {
+                format!("{} parts joined ({} lists, {} signals)", 1 + parts.len(), order.len(), signals.len())
+            }
+            Job::Signal(_, fence, value) => format!("signals fence {:#x} to {value}", fence.as_this() as usize),
+            Job::Present(..) => "a present".to_string(),
         }
     }
 
@@ -1080,6 +1245,38 @@ const JOINED: usize = 10;
 /// given to the title's lists), under the line's lock and not in [`BUSY`].
 const UNFOLDING: usize = 11;
 
+/// Times the line stood still and its oldest entry went anyway
+/// ([`Work::stall_force`]), since the start.
+static STALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Reports the line when nothing in it went for 5 seconds (then every 10
+/// seconds it still stands, at most 12 times): what each queue stands at,
+/// who waits for it, what the relay holds. The title's own watchdog ends
+/// the game after about 30 seconds of that. Only a report: it changes
+/// nothing.
+fn watch() {
+    let mut told = 0;
+    let mut last = 0;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let Some(idle) = LANE.idle_ms() else {
+            continue;
+        };
+        let now = clock();
+        if idle < 5000 || now.saturating_sub(last) < 10_000 || told >= 12 {
+            continue;
+        }
+        told += 1;
+        last = now;
+        tracing::warn!(
+            stalls = STALLS.load(Relaxed),
+            "the submission line stands still: {}\n  {}",
+            LANE.report(),
+            crate::host::relay_state()
+        );
+    }
+}
+
 /// How many submissions may be in the line when a submit call returns
 /// (`VICTORY_SUBMIT_DEPTH`; 64: about two frames of the title's).
 fn runs_most() -> usize {
@@ -1150,6 +1347,9 @@ fn started() -> bool {
         };
         match std::thread::Builder::new().name("victory-submit".into()).spawn(worker) {
             Ok(_) => {
+                if let Err(e) = std::thread::Builder::new().name("victory-submit-watch".into()).spawn(watch) {
+                    tracing::warn!(error = %e, "no thread to report the submission line standing still");
+                }
                 tracing::info!(
                     frames = frames_most(),
                     runs = runs_most(),
@@ -1630,6 +1830,41 @@ mod tests {
         assert_eq!(FORCED_HERE.get(), 1);
         let state = lane.lock();
         assert_eq!((state.presents, state.runs, state.items.len()), (0, 0, 0));
+    }
+
+    /// A wait nothing meets, with no present behind it, holds its queue for
+    /// good without a stall limit; with one (`VICTORY_STALL_FORCE_MS`) it goes
+    /// once the line has stood at it that long with nothing done, not
+    /// before, and what went on another queue meanwhile restarts the count.
+    #[test]
+    fn a_line_standing_still_without_a_present_goes_after_the_stall_limit() {
+        let log: Log = Default::default();
+        let f = fence();
+        let run = |name| T::Run(name, log.clone());
+        let lane = Lane::new();
+        lane.push(1, [T::Wait(f, 9), run("held")]);
+        look(&lane);
+        std::thread::sleep(Duration::from_millis(40));
+        look(&lane);
+        assert!(log.lock().unwrap().is_empty(), "without the limit it stands");
+        assert_eq!(FORCED_HERE.get(), 0);
+        let lane = Lane::new();
+        lane.stall_force.set(Some(Duration::from_millis(300))).unwrap();
+        lane.push(1, [T::Wait(f, 9), run("held")]);
+        look(&lane);
+        std::thread::sleep(Duration::from_millis(150));
+        // Something done on another queue: the count starts again.
+        lane.push(2, [run("other queue")]);
+        look(&lane);
+        std::thread::sleep(Duration::from_millis(150));
+        look(&lane);
+        assert_eq!(*log.lock().unwrap(), ["other queue"], "not before the limit");
+        std::thread::sleep(Duration::from_millis(200));
+        look(&lane);
+        assert_eq!(*log.lock().unwrap(), ["other queue", "held"]);
+        assert_eq!(FORCED_HERE.get(), 1);
+        let state = lane.lock();
+        assert_eq!((state.presents, state.runs, state.items.len(), state.standing), (0, 0, 0, None));
     }
 
     /// Work whose parts are not known holds a present, which is not forced
