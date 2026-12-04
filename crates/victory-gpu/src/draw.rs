@@ -5935,9 +5935,10 @@ impl State {
                 *ASKED.get_or_init(|| std::env::var_os("VICTORY_RAYMISS_KEEP").map(|v| v != "0")),
                 crate::pipeline::rays_found,
                 || {
-                    crate::asked_for!("VICTORY_RAYMISS_ESTIMATED")
-                        && crate::ambient::specular_on()
-                        && crate::ambient::on(crate::ambient::Role::Miss)
+                    (crate::ambient::fill_asked() && crate::ambient::on(crate::ambient::Role::Miss))
+                        || (crate::asked_for!("VICTORY_RAYMISS_ESTIMATED")
+                            && crate::ambient::specular_on()
+                            && crate::ambient::on(crate::ambient::Role::Miss))
                 },
             )
     }
@@ -6266,6 +6267,15 @@ impl State {
                     depth_size: [of.Width as u32, of.Height],
                 })
         };
+        // The light around in every texel of the rays' image, whatever depth the tables hold
+        // (`VICTORY_AMBIENT_SPECULAR_FILL=1`, `crate::ambient::fill_asked`).
+        if role == Role::Miss
+            && crate::ambient::fill_asked()
+            && image.as_ref().is_some_and(|(of, image)| without_depth(of, *image))
+        {
+            crate::ambient::note_miss(MissNote::Bound);
+            return true;
+        }
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
             // With the image and no depth: the light around, without a
