@@ -121,6 +121,10 @@ const SETTINGS: &[(&str, &str)] = &[
     // Rays miss every node while the structure builder is off (no garbage
     // light from unbuilt structures: purple/magenta plants)
     ("VICTORY_BVH_MISS", "1"),
+    // Hardware RT decodes the inputs the CPU read out of title memory (quant24 vertices, meshlet
+    // indices, unaligned transforms) on the card, from what this frame's shaders wrote: no smear
+    // in reflections (RTX 3080, Jason's house, Series X 1440, 2026-12-04). Read only with RT on.
+    ("VICTORY_HWRT_CARD_DECODE", "1"),
     // NaN and infinity in written colours become 0 (no black blobs spread
     // by blur and the temporal upscaler)
     ("VICTORY_NAN_SCRUB", "1"),
@@ -200,6 +204,13 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_ARENA_UPLOAD", "1"),
     // Cached GPU memory the title reads back written by the card in place:
     ("VICTORY_LAND_IN_PLACE", "2"),
+    // The 185 MiB reservation's cached 100 MiB back in a heap of the PC's
+    // memory at its own address, which the card reads in place: no copy on
+    // the card, no refresh, compare or landing (cardpool.rs). City save,
+    // RTX 3080, back to back (2026-12-04): RT off 20.8 -> 21.8 fps, copying
+    // back -2.5 ms, VRAM -161 MB; hardware RT on 19.0 -> 20.8 fps,
+    // preparing -6 ms, VRAM -264 MB; the picture as before.
+    ("VICTORY_POOL_BACK_IN_PLACE", "1"),
     // The title's 1277 MiB pool mirrored on the card: one sweep and upload a
     // submission, shader writes landed by a compare on the card
     // (arena/mirror.rs). Some faces still load gray with it.
@@ -1774,21 +1785,33 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     Ok(Ready { exe, series_s, warmup_mark, preload_mark })
 }
 
-/// `VICTORY_KEEP_RAM_GB=<n>` (unset: nothing): a hard minimum of `n` GB for
-/// this process's working set, so that Windows does not trim the game's
-/// memory out to the page file under pressure. On a 32 GB PC the game
-/// commits about 28 GB; when the PC ran low, Windows cut its working set
-/// from 15 GB to 2 GB at once and the game ran at half speed for minutes
-/// while it read its memory back from disk. Other programs are paged out
-/// instead. Too large a number for the PC, and Windows refuses it (logged).
+/// `VICTORY_KEEP_RAM_GB=<n>`: a hard minimum of `n` GB for this process's
+/// working set, so that Windows does not trim the game's memory out to the
+/// page file under pressure. On a 32 GB PC the game commits about 28 GB; when
+/// the PC ran low, Windows cut its working set from 15 GB to 2 GB at once and
+/// the game ran at half speed for minutes while it read its memory back from
+/// disk. Other programs are paged out instead. Too large a number for the PC,
+/// and Windows refuses it (logged). `=0`: nothing is kept.
+///
+/// Unset (the default), the minimum follows the game on its own
+/// ([`keep_ram_auto`]): every two seconds it is set to what the game holds in
+/// RAM now, but never past what the PC has less a share left to Windows and
+/// other programs ([`keep_ram_target`]), so the game's memory stays in RAM as
+/// it grows and the PC is never asked for more than it has.
 fn keep_ram() {
-    let Some(gb) = std::env::var("VICTORY_KEEP_RAM_GB")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|gb| *gb > 0)
-    else {
-        return;
-    };
+    match std::env::var("VICTORY_KEEP_RAM_GB").ok().map(|v| v.trim().parse::<usize>()) {
+        Some(Ok(0)) => {}
+        Some(Ok(gb)) => match set_working_set_min(gb << 30) {
+            Ok(()) => println!("Memory: at least {gb} GB of the game's memory is kept in RAM (VICTORY_KEEP_RAM_GB)."),
+            Err(error) => println!("Memory: Windows refused to keep {gb} GB in RAM (error {error}); running without it."),
+        },
+        _ => keep_ram_auto(),
+    }
+}
+
+/// The working set's hard minimum set to `min` bytes, the maximum only a
+/// hint; `Err(GetLastError())` when Windows refuses it.
+fn set_working_set_min(min: usize) -> std::result::Result<(), u32> {
     unsafe extern "system" {
         fn GetCurrentProcess() -> isize;
         fn SetProcessWorkingSetSizeEx(process: isize, min: usize, max: usize, flags: u32) -> i32;
@@ -1797,17 +1820,101 @@ fn keep_ram() {
     // QUOTA_LIMITS_HARDWS_MIN_ENABLE: the minimum is kept even under
     // pressure; QUOTA_LIMITS_HARDWS_MAX_DISABLE: the maximum is only a hint.
     const FLAGS: u32 = 0x1 | 0x8;
-    let min = gb << 30;
     // SAFETY: our own process's pseudo handle and plain sizes.
-    let (ok, error) = unsafe {
-        let ok = SetProcessWorkingSetSizeEx(GetCurrentProcess(), min, min.saturating_mul(2), FLAGS) != 0;
-        (ok, if ok { 0 } else { GetLastError() })
-    };
-    if ok {
-        println!("Memory: at least {gb} GB of the game's memory is kept in RAM (VICTORY_KEEP_RAM_GB).");
-    } else {
-        println!("Memory: Windows refused to keep {gb} GB in RAM (error {error}); running without it.");
+    unsafe {
+        if SetProcessWorkingSetSizeEx(GetCurrentProcess(), min, min.saturating_mul(2), FLAGS) != 0 {
+            Ok(())
+        } else {
+            Err(GetLastError())
+        }
     }
+}
+
+/// The PC's physical memory in all and what this process holds in RAM now,
+/// in bytes; `None` where Windows does not say.
+fn ram_now() -> Option<(u64, u64)> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged_pool: usize,
+        quota_paged_pool: usize,
+        quota_peak_non_paged_pool: usize,
+        quota_non_paged_pool: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+    }
+    // SAFETY: plain out structures of the sizes given; our own process's pseudo handle.
+    unsafe {
+        let mut status: MemoryStatusEx = std::mem::zeroed();
+        status.length = size_of::<MemoryStatusEx>() as u32;
+        let mut counters: ProcessMemoryCounters = std::mem::zeroed();
+        counters.cb = size_of::<ProcessMemoryCounters>() as u32;
+        (GlobalMemoryStatusEx(&mut status) != 0
+            && K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) != 0)
+            .then_some((status.total_phys, counters.working_set as u64))
+    }
+}
+
+/// The working set's minimum on a PC with `total` bytes of physical memory
+/// whose game holds `held` bytes in RAM: what it holds, in steps of 256 MiB,
+/// but at most what the PC has less what is left to Windows and other
+/// programs (an eighth of it, 4 GiB at least). `0`: nothing to keep.
+fn keep_ram_target(total: u64, held: u64) -> u64 {
+    const STEP: u64 = 256 << 20;
+    let left = (total / 8).max(4 << 30);
+    held.min(total.saturating_sub(left)) / STEP * STEP
+}
+
+/// [`keep_ram`] with no number given: a thread sets the minimum to
+/// [`keep_ram_target`] every two seconds, when it moved by 512 MiB or more.
+/// A minimum Windows refuses is tried again 1 GiB lower from then on.
+fn keep_ram_auto() {
+    let Some((total, _)) = ram_now() else { return };
+    const GIB: f64 = (1u64 << 30) as f64;
+    println!(
+        "Memory: the game's memory is kept in RAM as it grows, up to {:.1} of the PC's {:.1} GB (VICTORY_KEEP_RAM_GB=<n>: a fixed amount; =0: none).",
+        keep_ram_target(total, u64::MAX) as f64 / GIB,
+        total as f64 / GIB,
+    );
+    let _ = std::thread::Builder::new().name("keep ram".into()).spawn(|| {
+        let mut kept = 0u64;
+        let mut lower = 0u64;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let Some((total, held)) = ram_now() else { continue };
+            let want = keep_ram_target(total, held).saturating_sub(lower);
+            if want.abs_diff(kept) < 512 << 20 {
+                continue;
+            }
+            match set_working_set_min(want as usize) {
+                Ok(()) => kept = want,
+                Err(error) => {
+                    lower += 1 << 30;
+                    println!("Memory: Windows refused to keep {} MB in RAM (error {error}); 1 GB lower from now on.", want >> 20);
+                }
+            }
+        }
+    });
 }
 
 /// What a plain `victory play` puts into the environment, for `shaders`, `warm` and
@@ -2372,6 +2479,21 @@ VICTORY_MENU_ULTRA=1
         assert_eq!(get("VICTORY_FRAMEGEN"), Some("1"));
     }
 
+    /// The automatic minimum follows what the game holds, in steps, and
+    /// leaves Windows an eighth of the PC (4 GiB at least).
+    #[test]
+    fn the_kept_ram_follows_the_game_under_what_the_pc_has() {
+        const GIB: u64 = 1 << 30;
+        // 32 GB PC: up to 28 GiB kept; 20 GiB 600 MiB held is kept as 20.5 GiB.
+        assert_eq!(keep_ram_target(32 * GIB, 20 * GIB + (600 << 20)), 20 * GIB + (512 << 20));
+        assert_eq!(keep_ram_target(32 * GIB, 40 * GIB), 28 * GIB);
+        // 16 GB PC: 12 GiB at most; 64 GB: 56.
+        assert_eq!(keep_ram_target(16 * GIB, 30 * GIB), 12 * GIB);
+        assert_eq!(keep_ram_target(64 * GIB, u64::MAX), 56 * GIB);
+        // A PC of 4 GiB or less: nothing.
+        assert_eq!(keep_ram_target(4 * GIB, 3 * GIB), 0);
+    }
+
     /// The memory model's settings, as the launchers had them, are in every
     /// plain start, Series X and S alike (the pool mirror's size aside, which
     /// each profile's own test checks).
@@ -2387,6 +2509,7 @@ VICTORY_MENU_ULTRA=1
                 ("VICTORY_CARD_FILLS", "1"),
                 ("VICTORY_ARENA_UPLOAD", "1"),
                 ("VICTORY_LAND_IN_PLACE", "2"),
+                ("VICTORY_POOL_BACK_IN_PLACE", "1"),
                 ("VICTORY_POOL_MIRROR_TEXTURES", "1"),
                 ("VICTORY_POOL_BACK", "0"),
                 ("VICTORY_POOL_COHERENT", "1"),

@@ -4457,7 +4457,7 @@ impl HostHeap {
             let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
                 continue;
             };
-            if let Some(kept) = make(&view, self.at(slot)) {
+            if let Some(kept) = make_in(&view, self.at(slot), None, self.sampler) {
                 self.put(slot);
                 self.keep(slot, kept);
                 remade += 1;
@@ -4735,7 +4735,7 @@ impl HostHeap {
                 return false;
             };
             let stale = self.note_buffer(index, Some(&view), true);
-            if let Some(kept) = make(&view, self.at(index)) {
+            if let Some(kept) = make_in(&view, self.at(index), None, self.sampler) {
                 self.put(index);
                 self.quick_is(index, 0);
                 self.clear_twin(index);
@@ -4805,7 +4805,7 @@ impl HostHeap {
                     continue;
                 }
             }
-            if let Some(kept) = make(&view, self.at(f.index)) {
+            if let Some(kept) = make_in(&view, self.at(f.index), None, self.sampler) {
                 #[cfg(feature = "diagnostics")]
                 note_before(f.index, shown, if f.late.is_some() { "shown after its upload" } else { "flip" });
                 self.put(f.index);
@@ -5660,7 +5660,7 @@ impl HostHeap {
     /// Makes slot `index` (a dynamic one) from `view`; a null view if the
     /// host cannot.
     pub(crate) fn make_at(&self, index: u32, view: &View) {
-        let kept = make_twinned(view, self.at(index), self.twin(index));
+        let kept = make_in(view, self.at(index), self.twin(index), self.sampler);
         let stand_in = if kept.is_none() {
             neutral_for(view, self.at(index))
         } else {
@@ -5720,9 +5720,10 @@ impl HostHeap {
             }
             let twin = twinned(&view);
             // (Asked of the program, not of this heap: the view is kept for other
-            // heaps of this recording too.)
+            // heaps of this recording too. A list's views are a heap of views: no
+            // sampler there.)
             let place = listed_twin_wanted(victory_shader::emit::raw_views(), listed_twins_always()).then(|| views.slot(at + 1));
-            let kept = make_twinned(&view, views.slot(at), place)?;
+            let kept = make_in(&view, views.slot(at), place, false)?;
             let stride_word = view_stride_word(&view);
             let listed = Listed {
                 kind: crate::draw::view_kind(&view),
@@ -6383,7 +6384,7 @@ impl HostHeap {
             let kept = if later {
                 None
             } else {
-                make_twinned(&view, self.at(index), self.twin(index))
+                make_in(&view, self.at(index), self.twin(index), self.sampler)
             };
             let stand_in = if kept.is_none() && !self.sampler {
                 neutral_for(&view, self.at(index))
@@ -7502,6 +7503,46 @@ mod listed_twin_tests {
     }
 }
 
+/// [`make_twinned`] into a slot of a heap of samplers (`sampler_heap`) or of
+/// views, where no sampler is made: `None` for a sampler's record in a heap
+/// of views, as for any view the host cannot make (said, the first 16 times
+/// and then at each doubling). (Ported from the ReVIctory fork, commit
+/// c8e29fa7.)
+///
+/// Why: the title's heap of views lies in its frame allocator's memory, and
+/// a slot of it can hold the record of a sampler (left there from an
+/// earlier use of the memory, or put there by the title: which is not
+/// known). Nothing else tells a record's kind from its heap's, and
+/// [`make_twinned`] calls `CreateSampler` at whatever slot it is given.
+/// D3D12 allows `CreateSampler` only at a slot of a sampler heap; elsewhere
+/// it is undefined. On the AMD driver (an RX 9070 XT, as read from a crash
+/// dump on that fork) a CPU handle of a heap the card does not see points
+/// at a 32-byte entry that begins with the address of the descriptor's
+/// bytes, and `CreateSampler` wrote its 16 bytes of sampler state over it;
+/// the `CopyDescriptorsSimple` that then took the slot to the heap the card
+/// sees read the state as an address and faulted inside the driver (a read
+/// of 0xffffffffffffffff on a views thread): 17 of the 48 crashes in one
+/// machine's log, and none of that kind in the next eleven hours with this
+/// check. A sampler is never read through a slot of a heap of views, so
+/// nothing drawn changes. Always on: it only keeps a call D3D12 forbids
+/// from being made.
+fn make_in(
+    view: &View,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    sampler_heap: bool,
+) -> Option<Kept> {
+    if !sampler_heap && matches!(view, View::Sampler(_) | View::ConsoleSampler(_)) {
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        let seen = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
+        if seen <= 16 || seen.is_power_of_two() {
+            tracing::warn!(seen, "a sampler's record in a heap of views: not made there (D3D12 makes samplers only in sampler heaps)");
+        }
+        return None;
+    }
+    make_twinned(view, at, twin)
+}
+
 /// [`make`]; `twin`: where the raw twin of a buffer view goes
 /// ([`raw_twins`]; a constant buffer's is the same view again, other views
 /// have none).
@@ -7551,6 +7592,7 @@ fn make_twinned(
             if let Some(console_va) = tlas_view_va(view)
                 && crate::hwrt::active()
             {
+                crate::rtcard::stale::add(crate::rtcard::stale::TLAS_HEAP_VIEWS, 1);
                 let (host_va, kept) = crate::hwrt::tlas_for_descriptor(console_va)?;
                 // SAFETY: a slot of our heap and a live host structure.
                 unsafe { device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&tlas_srv(host_va)), at) };

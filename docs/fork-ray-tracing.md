@@ -29,8 +29,9 @@ ecc49d5b and 72f8316a):
   back: <reason>", and every 5 s "ray queries: lifted shaders N, partly N,
   fell back N (software)" and "hardware RT: BLAS live ...".
 
-`VICTORY_HW_RT_REFIT=0` builds dynamic bottom levels whole every time instead
-of refitting them; `VICTORY_HW_RT_WHY=1` (`=2`: more) logs why a loop is not
+`VICTORY_HW_RT_REFIT=1` refits dynamic bottom levels (off by default: they
+are built whole every time; refits left skinned characters lit from an older
+pose); `VICTORY_HW_RT_WHY=1` (`=2`: more) logs why a loop is not
 lifted. `VICTORY_HW_RT_LIFT=0` (diagnostic, #3706) keeps all of the
 hardware path's structure work (the HLE builder, bottom/top level builds and
 refits, the instances' remap, the index/vertex copies) but lifts no loop, so

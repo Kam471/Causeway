@@ -28,6 +28,30 @@
 //!   once the list that used it has run its last time ([`LeasePool`]), and a
 //!   TLAS keeps the BLASes it may name until it is built again or let go
 //!   (idea from akimfomin/VIctory-NVIDIA-Lab issue #8 (TuxBox #455)).
+//!
+//! Meshlet index buffers decoded on the CPU are kept by address
+//! ([`HwRtManager::cached_meshlet_ib`]), and were let go only when the
+//! runtime unmapped their memory: never when the title's own allocators
+//! gave the address to another mesh, or the title wrote the buffer again,
+//! which it does without freeing anything. With `VICTORY_HWRT_STALE_STATS`
+//! (city save, RTX 3080, RT on, 2026-12-03) 97.7 decodes a frame were found
+//! against 2.7 made, and of a sample of the memory found, title memory
+//! differed from its copy (3.3 KB of 166 KB): RT was built from triangles
+//! the title no longer had, a suspect for the speckled self-shadowing on
+//! characters and blotchy road shadows. `VICTORY_HWRT_MESHLET_CHECK` (on
+//! unless `0`) stamps the bytes a decode reads and uses a decode found only
+//! while title memory still has that stamp, looked at once a frame
+//! ([`meshlet_still`]); the stamp is also part of a refit's topology, so a
+//! buffer written anew is built, not refitted from the old triangles.
+//!
+//! What the CPU reads of title memory as a BLAS build is recorded (quant24
+//! vertices, meshlet indices, transforms not 16-byte aligned on the card, a
+//! deferred build's transform) is read before this frame's shaders ran on
+//! the card, and never sees what they wrote into a copy in the card's memory
+//! (`VICTORY_WC_NO_BACK`). `VICTORY_HWRT_NO_CPU_INPUTS` (diagnostic) leaves
+//! such geometries out, to tell by eye whether RT's flicker comes from there.
+//! `VICTORY_HWRT_CARD_DECODE` ([`card_decode`]) decodes them on the card
+//! from the copy the build reads, as the build runs.
 
 // The `XboxBvhBuilder` entry points take the title's pointers as the DLL's do
 // (`victory-hle`'s `xboxbvh` calls them from its exports), as `descriptor.rs`.
@@ -78,12 +102,36 @@ pub fn requested() -> bool {
     })
 }
 
-/// Whether per-frame dynamic BLAS `PERFORM_UPDATE` refits are enabled
-/// (on by default when `VICTORY_HW_RT=1`; set `VICTORY_HW_RT_REFIT=0` to
-/// force full BLAS rebuilds).
+/// `VICTORY_HWRT_FREEZE=1` (diagnostic, off by default): a BLAS built once
+/// is never built or updated again, so skinned and animated meshes keep the
+/// pose of their first build. Tells a flicker from per-frame BLAS inputs
+/// (vertex buffers read mid-write or from the wrong half) apart from one
+/// elsewhere: with this on, such a flicker is gone and animated meshes stand
+/// still in reflections and shadows. Requests left out: [`FROZEN`], in the
+/// five-second line.
+fn freeze_on() -> bool {
+    crate::asked_for!("VICTORY_HWRT_FREEZE")
+}
+
+/// BLAS requests [`freeze_on`] left out.
+static FROZEN: AtomicU64 = AtomicU64::new(0);
+
+/// Whether per-frame dynamic BLAS `PERFORM_UPDATE` refits are made
+/// (`VICTORY_HW_RT_REFIT=1`; off by default: an update request is built
+/// whole, as with `=0` before).
+///
+/// With refits, skinned characters kept their RT lighting and self-shadow
+/// from an older pose (shadows stuck to the arms), gone with `=0` (RTX
+/// 3080, Jason's house, Series X, 1440, `VICTORY_HWRT_CARD_DECODE=1`,
+/// 2026-12-04), with no frame rate seen lost: that session built 186,623
+/// update requests whole against 8,360 builds. A likely reason: DXR keeps
+/// the triangles a build found inactive (a NaN position, which `copy_vb`
+/// makes of a far or non-finite one, as in a skinned buffer not written
+/// yet) inactive through every update of it, and an update keeps the
+/// build's tree, so a mesh first built in another pose stays wrong.
 fn blas_refit_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_REFIT").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_REFIT").is_some_and(|v| v == "1"))
 }
 
 /// Queries the host D3D12 device's DXR raytracing tier.
@@ -207,6 +255,11 @@ pub(crate) enum OwnedGeometry {
         index_buffer: u64,
         vertex_buffer: u64,
         vertex_stride: u64,
+        /// The transform's 12 floats as title memory held them when the
+        /// title recorded the build, and the frame it did: a build the
+        /// budget defers to a later frame takes these ([`tx_copy_on`]).
+        tx_copy: Option<[u32; 12]>,
+        asked: u64,
     },
     Aabbs {
         flags: u32,
@@ -232,6 +285,175 @@ pub(crate) struct OwnedBuild {
 pub(crate) enum HwRtOp {
     Build(Vec<OwnedBuild>),
     Copy { dest: u64, src: u64, mode: u32 },
+}
+
+/// `VICTORY_HWRT_TX_COPY` (on unless `0`): a BLAS build the per-frame budget
+/// defers past the frame the title recorded it in takes the transform as
+/// title memory held it then ([`OwnedGeometry::Triangles::tx_copy`]), not
+/// as it holds it at the build. In the original VIctory-NVIDIA (6a5f7ee) the title had used that
+/// memory for something else by then: 63 of 690 deferred builds read
+/// garbage there (2e18 and up), kilometre-wide triangles that shadowed and
+/// mirrored what is not there; none of 217 built in their own frame did.
+/// `=0`: title memory at the build, as before.
+fn tx_copy_on() -> bool {
+    crate::toggled!("VICTORY_HWRT_TX_COPY")
+}
+
+/// Inputs of a BLAS build the CPU reads out of title memory as the build is
+/// recorded ([`no_cpu_inputs`]): quant24 vertices decoded, meshlet indices
+/// decoded (or found decoded), a transform copied (not 16-byte aligned on the
+/// card, or a deferred build's copy taken when the title recorded it).
+const CPU_Q24: u8 = 1;
+const CPU_MIB: u8 = 2;
+const CPU_TX: u8 = 4;
+
+/// `VICTORY_HWRT_NO_CPU_INPUTS` (diagnostic, off by default): geometries
+/// whose inputs come from a CPU read of title memory at the record are given
+/// inactive in their place (`GeometryIndex` kept), so that a run shows by eye
+/// whether RT's flicker comes from those reads. The CPU reads title memory
+/// before this frame's shaders (skinning, vertex animation) have run on the
+/// card, and with the copies in the card's memory and `VICTORY_WC_NO_BACK`
+/// what shaders write never comes back to title memory at all; in a copy in
+/// place (title memory is the card's) it reads what the card wrote a frame
+/// before, or while the card writes it. `1` or `all`: every kind; else a
+/// comma list of `q24` (quant24 vertices), `mib` (meshlet indices), `tx`
+/// (transforms). Objects of those kinds are then missing from RT (shadows,
+/// reflections); the rest stays.
+fn no_cpu_inputs() -> u8 {
+    static BITS: OnceLock<u8> = OnceLock::new();
+    *BITS.get_or_init(|| {
+        let bits = cpu_kinds(std::env::var("VICTORY_HWRT_NO_CPU_INPUTS").ok().as_deref());
+        if bits != 0 {
+            tracing::warn!(
+                q24 = bits & CPU_Q24 != 0,
+                mib = bits & CPU_MIB != 0,
+                tx = bits & CPU_TX != 0,
+                "VICTORY_HWRT_NO_CPU_INPUTS (diagnostic): BLAS geometries whose inputs the CPU reads out of title memory \
+                 are given inactive; those objects are missing from ray tracing"
+            );
+        }
+        bits
+    })
+}
+
+/// The kinds [`no_cpu_inputs`] names in `value`.
+fn cpu_kinds(value: Option<&str>) -> u8 {
+    let Some(value) = value.map(str::trim) else { return 0 };
+    if value == "1" || value.eq_ignore_ascii_case("all") {
+        return CPU_Q24 | CPU_MIB | CPU_TX;
+    }
+    value.split(',').fold(0, |bits, kind| {
+        bits | match kind.trim().to_ascii_lowercase().as_str() {
+            "q24" | "quant24" => CPU_Q24,
+            "mib" | "meshlet" => CPU_MIB,
+            "tx" | "transform" => CPU_TX,
+            _ => 0,
+        }
+    })
+}
+
+/// Whether a geometry with an input of `kind` read by the CPU is left out
+/// ([`no_cpu_inputs`]); counted if so.
+fn leave_out_cpu(kind: u8) -> bool {
+    let out = no_cpu_inputs() & kind != 0;
+    if out {
+        CPU_INPUTS[kind.trailing_zeros() as usize].fetch_add(1, Ordering::Relaxed);
+    }
+    out
+}
+
+/// Since the start: geometries left out by [`no_cpu_inputs`] for quant24
+/// vertices, meshlet indices, transforms read by the CPU.
+static CPU_INPUTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// `VICTORY_HWRT_TX_MISSING_OUT` (on unless `0`): a geometry whose title
+/// transform has no copy on the card, or one not 16-byte aligned there that
+/// the CPU cannot read, is given inactive in its place; before (`=0`) it was
+/// built with no transform, the identity, so it stood at the origin of its
+/// BLAS instead of where the title put it. Counted ([`EVENTS`]).
+fn tx_missing_out() -> bool {
+    let out = crate::toggled!("VICTORY_HWRT_TX_MISSING_OUT");
+    if out {
+        TX_MISSING.fetch_add(1, Ordering::Relaxed);
+    }
+    out
+}
+
+/// Since the start: geometries left out by [`tx_missing_out`].
+static TX_MISSING: AtomicU64 = AtomicU64::new(0);
+
+/// `VICTORY_HWRT_NO_DEFER=1` (diagnostic, off by default): every BLAS
+/// request is built in the frame it comes in, past the per-frame budget
+/// (#3706), so no instance is masked while its build waits and no deferred
+/// build takes a transform copied a frame or more before. Big streaming
+/// bursts then go in one frame (hitches, and the TDR risk the budget was
+/// made for).
+fn no_defer() -> bool {
+    crate::asked_for!("VICTORY_HWRT_NO_DEFER")
+}
+
+/// `VICTORY_HWRT_NO_EVICT=1` (diagnostic, off by default): no BLAS is
+/// evicted past the BLAS memory budget (#3706); they go only when the title
+/// frees their memory. An evicted one is masked until an instance names it
+/// and its build comes round again.
+fn no_evict() -> bool {
+    crate::asked_for!("VICTORY_HWRT_NO_EVICT")
+}
+
+/// `VICTORY_HWRT_EVENTS=1` (diagnostic, off by default): a log line for every
+/// frame with what changed what RT sees since the last: TLAS lookups that
+/// found no host TLAS (an empty one taken: every ray misses), TLAS builds,
+/// TLAS and BLAS made in a new buffer, BLAS builds and refits, BLAS requests
+/// deferred, evicted, removed with the title's memory, built again after
+/// eviction, geometries given inactive and those for a missing transform.
+/// A spike once a second beside a picture that changes once a second names
+/// its cause.
+fn events_on() -> bool {
+    crate::asked_for!("VICTORY_HWRT_EVENTS")
+}
+
+/// For [`events_on`]: TLAS made in a new buffer, BLAS made in a new buffer.
+static EVENTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// [`events_on`]: at the first call of a new frame, the line of the last.
+fn events_tick() {
+    if !events_on() {
+        return;
+    }
+    const N: usize = 12;
+    static LAST: Mutex<(u64, [u64; N], Option<std::time::Instant>)> = Mutex::new((u64::MAX, [0; N], None));
+    let frame = crate::frame::current();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == frame {
+        return;
+    }
+    let s = |i: usize| STATS[i].load(Ordering::Relaxed);
+    let deferred = BUDGET[0].load(Ordering::Relaxed) + BUDGET[1].load(Ordering::Relaxed) + BUDGET[2].load(Ordering::Relaxed);
+    let now: [u64; N] = [
+        s(7),
+        s(2),
+        EVENTS[0].load(Ordering::Relaxed),
+        EVENTS[1].load(Ordering::Relaxed),
+        s(0) + s(10),
+        s(1),
+        deferred,
+        LRU[0].load(Ordering::Relaxed),
+        s(5),
+        LRU[2].load(Ordering::Relaxed),
+        SANITY[2].load(Ordering::Relaxed),
+        TX_MISSING.load(Ordering::Relaxed),
+    ];
+    let started = *last.2.get_or_insert_with(std::time::Instant::now);
+    if last.0 != u64::MAX {
+        let d: [u64; N] = std::array::from_fn(|i| now[i].saturating_sub(last.1[i]));
+        tracing::info!(
+            frame = last.0,
+            ms = started.elapsed().as_millis() as u64,
+            "hardware RT events (VICTORY_HWRT_EVENTS): TLAS misses {}, TLAS builds {}, TLAS new buffers {}, BLAS new              buffers {}, BLAS builds {}, refits {}, deferred {}, evicted {}, freed with title memory {}, rebuilt after              eviction {}, geometries inactive {}, transform missing {}",
+            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11],
+        );
+    }
+    *last = (frame, now, last.2);
 }
 
 /// Converts a slice of `XboxGeometryDesc` (array or array-of-pointers) into
@@ -264,6 +486,8 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
                     index_buffer: 0,
                     vertex_buffer: 0,
                     vertex_stride: 0,
+                    tx_copy: None,
+                    asked: 0,
                 });
                 continue;
             }
@@ -282,6 +506,10 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
             let index_buffer = g.data[3];
             let vertex_buffer = g.data[4];
             let vertex_stride = g.data[5];
+            let tx_copy = (tx_copy_on() && transform3x4 != 0 && title_readable(transform3x4, 48)).then(|| {
+                // SAFETY: `title_readable(transform3x4, 48)` verified.
+                unsafe { (transform3x4 as *const [u32; 12]).read_unaligned() }
+            });
             out.push(OwnedGeometry::Triangles {
                 flags: g.flags & 0x3,
                 transform3x4,
@@ -292,6 +520,8 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
                 index_buffer,
                 vertex_buffer,
                 vertex_stride,
+                tx_copy,
+                asked: crate::frame::current(),
             });
         } else {
             out.push(OwnedGeometry::Aabbs {
@@ -454,28 +684,62 @@ fn align_stage(stage: &mut Vec<u8>) -> u64 {
     stage.len() as u64
 }
 
-/// Decodes the title's meshlet-compressed index buffer (`IndexFormat == 53`,
-/// `DXGI_FORMAT_R16_TYPELESS`) into standard `DXGI_FORMAT_R16_UINT` indices
-/// appended into `stage`.
-///
-/// Format (verified against `XboxBvhBuilder.dll::LoadTriangles`):
-/// - `[0..4]`: `num_meshlets = w0 & 0x1FFFF`
-/// - `[4..8]`: `num_packed_tris = w1`
-/// - `[12 .. 12 + num_meshlets*16]`: 16-byte meshlet headers;
-///   `base_vi = ((m0 << 2) & 0x10000) | (m1 & 0xFFFF)`
-/// - `[packed_tris_off .. packed_tris_off + num_packed_tris*4]`: 4-byte packed
-///   triangles `(i0_loc:7, i1_loc:7, i2_loc:7, meshlet_id:11)`
-/// - `[vertex_indices_off ..]`: `u16` vertex indices referenced by `base_vi + i_loc`
-fn decode_title_meshlet_ib(
-    ib_va: u64,
-    icount: u32,
-    vertex_count: u32,
-    flip_winding: bool,
-    stage: &mut Vec<u8>,
-) -> Option<(u64, u32)> {
+/// `VICTORY_HWRT_STALE_STATS` ([`crate::rtcard::stale`]): the CPU reads `len`
+/// bytes of title memory at `addr` as a build is recorded (`kind`): whether a
+/// shader wrote them lately, and if title memory differs from the copy there.
+fn stale_read(kind: usize, addr: u64, len: u64) {
+    use crate::rtcard::stale::{BYTES, DIFFER, N, NO_COPY, SAMPLED, WROTE, add, on, read};
+    if !on() || addr == 0 || len == 0 {
+        return;
+    }
+    add(read(kind, N), 1);
+    add(read(kind, BYTES), len);
+    match crate::shadow::find(addr, len) {
+        Some(sh) => {
+            let (wrote, sampled, differ) = sh.stale_probe(addr, len);
+            add(read(kind, WROTE), wrote as u64);
+            add(read(kind, SAMPLED), sampled as u64);
+            add(read(kind, DIFFER), differ as u64);
+        }
+        None => add(read(kind, NO_COPY), 1),
+    }
+}
+
+/// The bytes of a meshlet index buffer up to its vertex indices (header,
+/// meshlets, packed triangles; [`decode_title_meshlet_ib`]), 0 if unreadable.
+fn meshlet_extent(ib_va: u64) -> u64 {
+    let ib = ib_va & !3;
+    if ib == 0 || !title_readable(ib, 12) {
+        return 0;
+    }
+    // SAFETY: `title_readable(ib, 12)` verified.
+    let (w0, w1) = unsafe {
+        let p = ib as *const u32;
+        (p.read_unaligned(), p.add(1).read_unaligned())
+    };
+    12 + u64::from(w0 & 0x1_FFFF) * 16 + u64::from(w1) * 4
+}
+
+/// Where the parts of a title meshlet index buffer lie ([`decode_title_meshlet_ib`]).
+struct MeshletLayout {
+    /// The buffer (4-byte aligned).
+    ib: u64,
+    num_meshlets: u32,
+    /// Triangles decoded: those asked for, at most those packed.
+    tris: u32,
+    packed_tris_off: u64,
+    vertex_indices_off: u64,
+    /// `u16` vertex indices readable from `vertex_indices_off` on, as far
+    /// as a triangle can reach.
+    max_vi_u16s: u64,
+}
+
+/// The layout of the meshlet index buffer at `ib_va` for `icount` indices,
+/// `None` if it is not readable or holds nothing to decode.
+fn meshlet_layout(ib_va: u64, icount: u32) -> Option<MeshletLayout> {
     let ib = ib_va & !3;
     let req_tris = icount / 3;
-    if ib == 0 || req_tris == 0 || vertex_count == 0 || !title_readable(ib, 12) {
+    if ib == 0 || req_tris == 0 || !title_readable(ib, 12) {
         return None;
     }
     // SAFETY: `title_readable(ib, 12)` verified.
@@ -501,45 +765,162 @@ fn decode_title_meshlet_ib(
     if max_vi_u16s == 0 {
         return None;
     }
+    Some(MeshletLayout { ib, num_meshlets, tris, packed_tris_off, vertex_indices_off, max_vi_u16s })
+}
+
+/// Of a packed triangle of `l`, the `u16` vertex indices it reads (their
+/// index past the start of the vertex indices), `None` if it names a
+/// meshlet or a vertex index out of range (decoded as `0,0,0`).
+///
+/// # Safety
+/// `l` is the layout of readable title memory ([`meshlet_layout`]).
+#[inline]
+unsafe fn meshlet_triangle(l: &MeshletLayout, packed: u32) -> Option<[u64; 3]> {
+    let i0_loc = packed & 0x7F;
+    let i1_loc = (packed >> 7) & 0x7F;
+    let i2_loc = (packed >> 14) & 0x7F;
+    let meshlet_id = (packed >> 21) & 0x7FF;
+    if meshlet_id >= l.num_meshlets {
+        return None;
+    }
+    let m_off = 12u64 + u64::from(meshlet_id) * 16;
+    // SAFETY: `meshlet_id < num_meshlets` is inside `[12, packed_tris_off)`,
+    // readable (the caller).
+    let (m0, m1) = unsafe {
+        let mp = (l.ib + m_off) as *const u32;
+        (mp.read_unaligned(), mp.add(1).read_unaligned())
+    };
+    let base_vi = ((m0 << 2) & 0x1_0000) | (m1 & 0xFFFF);
+    let max_loc = i0_loc.max(i1_loc).max(i2_loc);
+    if u64::from(base_vi + max_loc) >= l.max_vi_u16s {
+        return None;
+    }
+    Some([u64::from(base_vi + i0_loc), u64::from(base_vi + i1_loc), u64::from(base_vi + i2_loc)])
+}
+
+/// The title memory a decode of the meshlet index buffer at `ib_va`
+/// ([`decode_title_meshlet_ib`]) reads, from `ib_va & !3` on: the header,
+/// meshlets and packed triangles, and the vertex indices up to the last any
+/// decoded triangle names (they follow the packed triangles). `None` where
+/// the decode gives nothing.
+fn meshlet_source_len(ib_va: u64, icount: u32) -> Option<u64> {
+    let l = meshlet_layout(ib_va, icount)?;
+    let packed_ptr = (l.ib + l.packed_tris_off) as *const u32;
+    let mut vi_end = 0u64;
+    for t in 0..l.tris as usize {
+        // SAFETY: `meshlet_layout` verified the packed triangles readable.
+        let packed = unsafe { packed_ptr.add(t).read_unaligned() };
+        // SAFETY: `l` is the layout of readable title memory.
+        if let Some(v) = unsafe { meshlet_triangle(&l, packed) } {
+            vi_end = vi_end.max(v[0].max(v[1]).max(v[2]) + 1);
+        }
+    }
+    Some(l.vertex_indices_off + vi_end * 2)
+}
+
+/// A 64-bit stamp of `len` bytes at `at`: four lanes of 8-byte words, each
+/// step a bijection of the lane, so a change within one lane's words always
+/// changes the stamp and any other a 2^-64 chance of not. Not for an
+/// adversary; to tell whether title memory still holds what a decode read.
+///
+/// # Safety
+/// `len` bytes at `at` are readable.
+unsafe fn stamp_bytes(at: *const u8, len: usize) -> u64 {
+    const K: [u64; 4] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F, 0x1656_67B1_9E37_79F9, 0xD6E8_FEB8_6659_FD93];
+    // SAFETY: `i + 8 <= len` at every read (the caller: `len` readable).
+    let word = |i: usize| unsafe { at.add(i).cast::<u64>().read_unaligned() };
+    let mut h = K;
+    let mut i = 0;
+    while i + 32 <= len {
+        for (l, h) in h.iter_mut().enumerate() {
+            *h = (*h ^ word(i + l * 8)).wrapping_mul(K[l]).rotate_left(31);
+        }
+        i += 32;
+    }
+    let mut t = len as u64;
+    while i + 8 <= len {
+        t = (t ^ word(i)).wrapping_mul(K[0]).rotate_left(27);
+        i += 8;
+    }
+    while i < len {
+        // SAFETY: `i < len`.
+        t = (t ^ u64::from(unsafe { at.add(i).read() })).wrapping_mul(K[1]);
+        i += 1;
+    }
+    for (l, h) in h.iter().enumerate() {
+        t = (t ^ h).wrapping_mul(K[(l + 1) & 3]).rotate_left(29);
+    }
+    t ^ (t >> 32)
+}
+
+/// The stamp ([`stamp_bytes`]) of the `len` bytes of title memory a meshlet
+/// decode read at `ib_va` ([`meshlet_source_len`]), `None` if they are not
+/// all readable now.
+fn meshlet_stamp(ib_va: u64, len: u64) -> Option<u64> {
+    let ib = ib_va & !3;
+    if !title_readable(ib, len) {
+        return None;
+    }
+    // SAFETY: `title_readable(ib, len)` verified.
+    Some(unsafe { stamp_bytes(ib as *const u8, len as usize) })
+}
+
+/// `VICTORY_HWRT_MESHLET_CHECK` (on unless `0`): a decoded meshlet index
+/// buffer found in the cache ([`HwRtManager::cached_meshlet_ib`]) is used
+/// only while title memory still holds the bytes it was decoded from (its
+/// stamp, [`meshlet_stamp`], looked at once a frame), else decoded again;
+/// and a build's refit asks for the same stamp as the build it refits.
+/// `=0`: as before, a decode kept until the runtime unmaps its memory.
+fn meshlet_check() -> bool {
+    crate::toggled!("VICTORY_HWRT_MESHLET_CHECK")
+}
+
+/// Decodes the title's meshlet-compressed index buffer (`IndexFormat == 53`,
+/// `DXGI_FORMAT_R16_TYPELESS`) into standard `DXGI_FORMAT_R16_UINT` indices
+/// appended into `stage`.
+///
+/// Format (verified against `XboxBvhBuilder.dll::LoadTriangles`):
+/// - `[0..4]`: `num_meshlets = w0 & 0x1FFFF`
+/// - `[4..8]`: `num_packed_tris = w1`
+/// - `[12 .. 12 + num_meshlets*16]`: 16-byte meshlet headers;
+///   `base_vi = ((m0 << 2) & 0x10000) | (m1 & 0xFFFF)`
+/// - `[packed_tris_off .. packed_tris_off + num_packed_tris*4]`: 4-byte packed
+///   triangles `(i0_loc:7, i1_loc:7, i2_loc:7, meshlet_id:11)`
+/// - `[vertex_indices_off ..]`: `u16` vertex indices referenced by `base_vi + i_loc`
+fn decode_title_meshlet_ib(
+    ib_va: u64,
+    icount: u32,
+    vertex_count: u32,
+    flip_winding: bool,
+    stage: &mut Vec<u8>,
+) -> Option<(u64, u32)> {
+    if vertex_count == 0 {
+        return None;
+    }
+    let l = meshlet_layout(ib_va, icount)?;
+    let (ib, num_meshlets, tris) = (l.ib, l.num_meshlets, l.tris);
 
     let stage_off = align_stage(stage);
     stage.reserve((tris as usize) * 6);
-    let base_ptr = ib as *const u8;
-    let packed_ptr = (ib + packed_tris_off) as *const u32;
-    let vi_ptr = vi_addr as *const u16;
+    let packed_ptr = (ib + l.packed_tris_off) as *const u32;
+    let vi_ptr = (ib + l.vertex_indices_off) as *const u16;
     let mut bad_tris = 0u32;
 
     for t in 0..tris as usize {
-        // SAFETY: `title_readable(ib, vertex_indices_off)` covers all packed tris.
+        // SAFETY: `meshlet_layout` verified all packed triangles readable.
         let packed = unsafe { packed_ptr.add(t).read_unaligned() };
-        let i0_loc = packed & 0x7F;
-        let i1_loc = (packed >> 7) & 0x7F;
-        let i2_loc = (packed >> 14) & 0x7F;
-        let meshlet_id = (packed >> 21) & 0x7FF;
-        if meshlet_id >= num_meshlets {
+        // SAFETY: `l` is the layout of readable title memory.
+        let Some(v) = (unsafe { meshlet_triangle(&l, packed) }) else {
             bad_tris += 1;
             stage.extend_from_slice(&[0u8; 6]);
             continue;
-        }
-        let m_off = 12usize + (meshlet_id as usize) * 16;
-        // SAFETY: `meshlet_id < num_meshlets` is inside `[12, packed_tris_off)`.
-        let (m0, m1) = unsafe {
-            let mp = base_ptr.add(m_off).cast::<u32>();
-            (mp.read_unaligned(), mp.add(1).read_unaligned())
         };
-        let base_vi = ((m0 << 2) & 0x1_0000) | (m1 & 0xFFFF);
-        let max_loc = i0_loc.max(i1_loc).max(i2_loc);
-        if u64::from(base_vi + max_loc) >= max_vi_u16s {
-            bad_tris += 1;
-            stage.extend_from_slice(&[0u8; 6]);
-            continue;
-        }
-        // SAFETY: `base_vi + max_loc < max_vi_u16s` verified by `readable_len`.
+        // SAFETY: each below `max_vi_u16s`, verified by `readable_len`.
         let (mut v0, v1, mut v2) = unsafe {
             (
-                vi_ptr.add((base_vi + i0_loc) as usize).read_unaligned(),
-                vi_ptr.add((base_vi + i1_loc) as usize).read_unaligned(),
-                vi_ptr.add((base_vi + i2_loc) as usize).read_unaligned(),
+                vi_ptr.add(v[0] as usize).read_unaligned(),
+                vi_ptr.add(v[1] as usize).read_unaligned(),
+                vi_ptr.add(v[2] as usize).read_unaligned(),
             )
         };
         if flip_winding {
@@ -734,6 +1115,122 @@ void copy_vb(uint3 tid : SV_DispatchThreadID) {
     g_dst.Store3(v * 12, p);
 }
 "#;
+
+/// `VICTORY_HWRT_CARD_DECODE=1` (off by default here; `victory play` sets it): the inputs
+/// the CPU decoded out of title memory as a build was recorded are decoded
+/// on the card instead, from the copy the build reads, when the build runs:
+/// quant24 vertices (`quant24`) and meshlet indices (`meshlet`) by the passes
+/// below, a transform not 16-byte aligned in its copy by `copy_vb` (four
+/// float3, with its rule). They then see what this frame's shaders wrote
+/// there (skinning, vertex animation) and what refreshes sent, as `copy_vb`
+/// and `clamp_ib` do, behind a UAV barrier at the start of the batch (as
+/// `VICTORY_HWRT_PRE_BARRIER`, which this takes with it). Where the source
+/// has no copy, its copy is not 4-byte aligned or the pass is missing, the
+/// CPU decodes as before. The CPU still reads the meshlet buffer's header
+/// and meshlet records (counts and offsets, to size the pass) and, with
+/// `VICTORY_HWRT_MESHLET_CHECK`, stamps the buffer up to its vertex indices
+/// (a refit's topology). A deferred build's transform (`VICTORY_HWRT_TX_COPY`)
+/// stays the copy taken when the title recorded it.
+fn card_decode() -> bool {
+    crate::asked_for!("VICTORY_HWRT_CARD_DECODE")
+}
+
+/// [`card_decode`]'s passes: quant24 positions to float3 with
+/// [`sane_position`]'s rule (and NaN for a header not finite, which the CPU
+/// gave inactive), and meshlet indices to 32-bit ones with
+/// [`sane_triangle`]'s rule (and `0,0,0` for a triangle naming a meshlet or a
+/// vertex index out of range), as [`decode_title_quant24_vb`] and
+/// [`decode_title_meshlet_ib`] do. Every read lies inside the range the CPU
+/// sized from the counts and refreshed: the source view is 16-byte aligned,
+/// `src_bias` bytes in.
+const DECODE_HLSL: &str = r#"
+#define RS "RootConstants(num32BitConstants=8, b0), SRV(t0), UAV(u0)"
+
+cbuffer Params : register(b0) {
+    uint count;       // vertices (quant24) or triangles (meshlet)
+    uint limit;       // quant24: source stride in bytes; meshlet: vertex count
+    uint src_bias;    // quant24: the header (32 bytes before the vertices); meshlet: the buffer
+    uint flip;        // meshlet: 1 to flip the winding
+    uint meshlets;    // meshlet: meshlet records
+    uint packed_off;  // meshlet: packed triangles, from the buffer
+    uint vi_off;      // meshlet: vertex indices, from the buffer
+    uint vi_count;    // meshlet: vertex indices that may be read
+};
+ByteAddressBuffer g_src : register(t0);
+RWByteAddressBuffer g_dst : register(u0);
+
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void quant24(uint3 tid : SV_DispatchThreadID) {
+    uint v = tid.x;
+    if (v >= count) {
+        return;
+    }
+    uint3 bias_bits = g_src.Load3(src_bias);
+    uint swizzle = g_src.Load(src_bias + 12);
+    uint3 scale_bits = g_src.Load3(src_bias + 16);
+    uint2 w = g_src.Load2(src_bias + 32 + v * limit);
+    uint q0 = w.x >> 8;
+    uint q1 = ((w.y & 0xFFFFu) << 8) | (w.x & 0xFFu);
+    uint q2 = w.y >> 16;
+    float3 bias = asfloat(bias_bits);
+    float3 scale = asfloat(scale_bits);
+    float a = mad(scale.x, (float)q0, bias.x);
+    float b = mad(scale.y, (float)q1, bias.y);
+    float c = mad(scale.z, (float)q2, bias.z);
+    float3 p = swizzle == 0 ? float3(c, b, a) : (swizzle == 1 ? float3(b, c, a) : float3(a, b, c));
+    uint3 bits = asuint(p);
+    uint3 m = bits & 0x7FFFFFFFu;
+    uint3 hb = bias_bits & 0x7FFFFFFFu;
+    uint3 hs = scale_bits & 0x7FFFFFFFu;
+    if (m.x > 0x501502F9u || m.y > 0x501502F9u || m.z > 0x501502F9u
+        || hb.x >= 0x7F800000u || hb.y >= 0x7F800000u || hb.z >= 0x7F800000u
+        || hs.x >= 0x7F800000u || hs.y >= 0x7F800000u || hs.z >= 0x7F800000u) {
+        bits = uint3(0x7FC00000u, 0x7FC00000u, 0x7FC00000u);
+    }
+    g_dst.Store3(v * 12, bits);
+}
+
+uint u16_at(uint at) {
+    uint w = g_src.Load(at & ~3u);
+    return (at & 2u) != 0 ? (w >> 16) : (w & 0xFFFFu);
+}
+
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void meshlet(uint3 tid : SV_DispatchThreadID) {
+    uint t = tid.x;
+    if (t >= count) {
+        return;
+    }
+    uint packed = g_src.Load(src_bias + packed_off + t * 4);
+    uint i0 = packed & 0x7Fu;
+    uint i1 = (packed >> 7) & 0x7Fu;
+    uint i2 = (packed >> 14) & 0x7Fu;
+    uint id = (packed >> 21) & 0x7FFu;
+    uint3 tri = uint3(0, 0, 0);
+    if (id < meshlets) {
+        uint2 m = g_src.Load2(src_bias + 12 + id * 16);
+        uint base_vi = ((m.x << 2) & 0x10000u) | (m.y & 0xFFFFu);
+        if (base_vi + max(i0, max(i1, i2)) < vi_count) {
+            uint at = src_bias + vi_off;
+            tri = uint3(u16_at(at + (base_vi + i0) * 2), u16_at(at + (base_vi + i1) * 2), u16_at(at + (base_vi + i2) * 2));
+            if (flip != 0) {
+                tri = tri.zyx;
+            }
+            if (tri.x >= limit || tri.y >= limit || tri.z >= limit) {
+                tri = uint3(0, 0, 0);
+            }
+        }
+    }
+    g_dst.Store3(t * 12, tri);
+}
+"#;
+
+/// Since the start ([`card_decode`]): quant24 vertex buffers and meshlet
+/// index buffers decoded on the card, transforms copied there; quant24 and
+/// meshlet buffers the CPU decoded all the same (no copy, or not aligned).
+static CARD_DECODED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// The most threads one of the sanitising copies is given (one dimension of
 /// 64-thread groups).
@@ -1272,6 +1769,11 @@ impl<T> Backlog<T> {
         self.items.contains_key(&key)
     }
 
+    /// How many of `job` wait.
+    fn count(&self, job: BlasJob) -> usize {
+        self.items.values().filter(|w| w.job == job).count()
+    }
+
     fn keys(&self) -> impl Iterator<Item = u64> + '_ {
         self.order.iter().copied()
     }
@@ -1614,6 +2116,8 @@ enum GeomKey {
         /// The title's index buffer (0 without one): the topology must be
         /// the same under a DXR 1.1 `PERFORM_UPDATE` refit. The host's copy
         /// moves at every build (`clamp_ib`), the title's buffer does not.
+        /// Of a meshlet buffer, xored with the stamp of the bytes decoded
+        /// ([`meshlet_check`]).
         index_buffer: u64,
     },
     Aabbs {
@@ -1741,10 +2245,47 @@ struct CachedBlasTable {
     refs: Option<Arc<BlasRefs>>,
 }
 
+/// Whether a decode found in the cache may be used ([`meshlet_still`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Still {
+    /// Title memory was found to hold its bytes earlier in this frame.
+    Trusted,
+    /// Found now to hold them.
+    Same,
+    /// It holds others, or cannot be read: decoded again.
+    Changed,
+}
+
+/// Of a decode whose source had `stamp`, last found in title memory at
+/// frame `checked_at`: whether title memory still holds it, looked at
+/// (`now`: the stamp of what it holds) once a frame. The title writes a
+/// meshlet buffer before it records the builds that read it, not between
+/// two of a frame, so one look a frame bounds the cost by the buffers a
+/// frame builds from, not the builds.
+fn meshlet_still(checked_at: &AtomicU64, stamp: u64, frame: u64, now: impl FnOnce() -> Option<u64>) -> Still {
+    if checked_at.load(Ordering::Relaxed) == frame {
+        return Still::Trusted;
+    }
+    if now() == Some(stamp) {
+        checked_at.store(frame, Ordering::Relaxed);
+        Still::Same
+    } else {
+        Still::Changed
+    }
+}
+
 struct DecodedIb {
     buffer: ID3D12Resource,
     gpu_va: u64,
     icount: u32,
+    /// The title memory decoded, from the buffer on ([`meshlet_source_len`]),
+    /// and its stamp before the decode ([`meshlet_stamp`]; 0 when it could
+    /// not be read).
+    source: u64,
+    stamp: u64,
+    /// The frame title memory was last found to hold `stamp` (`u64::MAX`
+    /// never).
+    checked_at: AtomicU64,
 }
 
 type MeshletKey = (u64, u32, u32, bool);
@@ -1816,6 +2357,14 @@ impl<T> MeshletCache<T> {
         retired
     }
 
+    /// Takes out the entry of `key` (title memory there no longer holds
+    /// what it was decoded from).
+    fn remove(&mut self, key: &MeshletKey) -> Option<T> {
+        let entry = self.entries.remove(key)?;
+        self.bytes -= entry.bytes;
+        Some(entry.value)
+    }
+
     fn forget(&mut self, lo: u64, hi: u64) -> Vec<T> {
         self.generation = self.generation.wrapping_add(1);
         self.entries.extract_if(|&(va, ..), _| lo <= va && va < hi)
@@ -1860,6 +2409,9 @@ struct HwRtManager {
     sanitize_root: ID3D12RootSignature,
     clamp_ib_pso: ID3D12PipelineState,
     copy_vb_pso: ID3D12PipelineState,
+    /// `DECODE_HLSL` with [`card_decode`]: its root signature, `quant24`,
+    /// `meshlet` (`None` without the switch, or if they could not be made).
+    decode: Option<(ID3D12RootSignature, ID3D12PipelineState, ID3D12PipelineState)>,
     /// Three NaN vertices (at 0) and a NaN box (at 64): what a geometry that
     /// cannot be given is built from, inactive, in its place.
     inactive: ID3D12Resource,
@@ -1878,7 +2430,8 @@ struct HwRtManager {
     /// Lock order: after `as_map`.
     shown: RwLock<HashMap<u64, Shown>>,
     /// Cache of decoded title meshlet index buffers, bounded in committed upload bytes.
-    /// Skinned dynamic BLAS updates reuse the same immutable meshlet IB every frame.
+    /// Skinned dynamic BLAS updates reuse the same meshlet IB every frame; the
+    /// title's memory there is not immutable ([`meshlet_check`]).
     decoded_ibs: RwLock<MeshletCache<Arc<DecodedIb>>>,
     /// Cache of scanned `max_idx` for standard (non-meshlet) index buffers so
     /// per-frame dynamic BLAS updates skip `VirtualQuery` + linear CPU scans.
@@ -1970,6 +2523,9 @@ pub(crate) fn report_line(frames: f64) {
         "ray queries: lifted shaders {whole}, partly {partly}, fell back {none} (software); per frame \
          {dw:.1} dispatches all lifted, {dp:.1} partly, {dn:.1} none"
     );
+    if freeze_on() {
+        tracing::info!(left_out = FROZEN.load(Ordering::Relaxed), "VICTORY_HWRT_FREEZE: BLAS requests left out so far (each BLAS keeps its first build)");
+    }
     let Some(mgr) = manager() else {
         tracing::info!("hardware RT: no DXR 1.1 manager (the card lacks tier 1.1, or it failed to start)");
         return;
@@ -2013,6 +2569,29 @@ pub(crate) fn report_line(frames: f64) {
         z(5) >> 20,
         spare >> 20,
     );
+    if no_cpu_inputs() != 0 {
+        let c = |i: usize| CPU_INPUTS[i].load(Ordering::Relaxed);
+        tracing::info!(
+            "hardware RT inputs read by the CPU, geometries left out (VICTORY_HWRT_NO_CPU_INPUTS): quant24 {}, \
+             meshlet {}, transform {}",
+            c(0),
+            c(1),
+            c(2),
+        );
+    }
+    if card_decode() {
+        let c = |i: usize| CARD_DECODED[i].load(Ordering::Relaxed);
+        tracing::info!(
+            "hardware RT inputs decoded on the card (VICTORY_HWRT_CARD_DECODE): quant24 {}, meshlet {}, transforms {}; \
+             decoded by the CPU all the same (no copy or not aligned): quant24 {}, meshlet {}; passes made {}",
+            c(0),
+            c(1),
+            c(2),
+            c(3),
+            c(4),
+            mgr.decode.is_some(),
+        );
+    }
     let (meshlets, meshlet_bytes) = {
         let cache = mgr.decoded_ibs.read().unwrap_or_else(|e| e.into_inner());
         (cache.entries.len(), cache.bytes)
@@ -2163,6 +2742,41 @@ impl HwRtManager {
             let copy = pso(&copy_code)?;
             (root, clamp, copy)
         };
+        let decode = if card_decode() {
+            let made = (|| -> windows::core::Result<_> {
+                let q24_code = crate::host::compile(DECODE_HLSL, s!("quant24"), s!("cs_5_1"))?;
+                let mib_code = crate::host::compile(DECODE_HLSL, s!("meshlet"), s!("cs_5_1"))?;
+                // SAFETY: compiled shaders carrying the same root signature.
+                unsafe {
+                    let root: ID3D12RootSignature = device.CreateRootSignature(0, &q24_code)?;
+                    let pso = |code: &[u8]| -> windows::core::Result<ID3D12PipelineState> {
+                        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                            pRootSignature: std::mem::transmute_copy(&root),
+                            CS: D3D12_SHADER_BYTECODE {
+                                pShaderBytecode: code.as_ptr().cast(),
+                                BytecodeLength: code.len(),
+                            },
+                            ..Default::default()
+                        })
+                    };
+                    let q24 = pso(&q24_code)?;
+                    let mib = pso(&mib_code)?;
+                    Ok((root, q24, mib))
+                }
+            })();
+            match made {
+                Ok(made) => {
+                    tracing::info!("VICTORY_HWRT_CARD_DECODE=1: quant24 vertices, meshlet indices and unaligned transforms decoded on the card");
+                    Some(made)
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "VICTORY_HWRT_CARD_DECODE=1: the decode passes could not be made; the CPU decodes as before");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let inactive = {
             let mut res: Option<ID3D12Resource> = None;
             // SAFETY: plain upload buffer creation, filled once through a map.
@@ -2265,6 +2879,7 @@ impl HwRtManager {
             sanitize_root,
             clamp_ib_pso,
             copy_vb_pso,
+            decode,
             inactive,
             leases: Mutex::new(LeasePool::new()),
             empty_tlas,
@@ -2443,6 +3058,9 @@ impl HwRtManager {
     /// ([`BlasMemory`]); named again, they are built again (`blas_work`).
     /// Never one waiting, nor one without a request to build it from.
     fn evict_over_budget(&self, frame: u64, waiting: &std::collections::HashSet<u64>) {
+        if no_evict() {
+            return;
+        }
         let budget = self.blas_budget_now(frame);
         let live: Vec<LiveBlas> = {
             let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
@@ -2553,6 +3171,141 @@ impl HwRtManager {
         }
     }
 
+    /// One of `DECODE_HLSL`'s passes ([`card_decode`]): `count` threads from
+    /// `src` (a 4-byte aligned card address) to `dst` (16-byte aligned);
+    /// `rest` the constants after `count` but `src_bias`.
+    #[allow(clippy::too_many_arguments)]
+    fn decode(
+        &self,
+        list: &HostList,
+        list4: &ID3D12GraphicsCommandList4,
+        root: &ID3D12RootSignature,
+        pso: &ID3D12PipelineState,
+        (src_buffer, src): (&ID3D12Resource, u64),
+        dst: u64,
+        count: u32,
+        rest: [u32; 6],
+    ) {
+        let params: [u32; 8] = [count, rest[0], (src & 15) as u32, rest[1], rest[2], rest[3], rest[4], rest[5]];
+        // A root view of the source: promoted to a read state, as the
+        // sanitising copies' ([`Self::sanitize`]).
+        list.read_by_us(src_buffer);
+        // SAFETY: open list; the source is a shadow kept on the list, the
+        // destination a lease it holds; the title's binding is set again
+        // after it (`bound`).
+        unsafe {
+            list4.SetComputeRootSignature(root);
+            list4.SetPipelineState(pso);
+            list4.SetComputeRoot32BitConstants(0, 8, params.as_ptr().cast(), 0);
+            list4.SetComputeRootShaderResourceView(1, src & !15);
+            list4.SetComputeRootUnorderedAccessView(2, dst);
+            list4.Dispatch(count.div_ceil(64), 1, 1);
+        }
+    }
+
+    /// [`card_decode`]: the title's quant24 vertex buffer at `vb_va`
+    /// ([`decode_title_quant24_vb`]) decoded on the card from its copy into a
+    /// piece of `work` (float3, stride 12): its address, `None` where the CPU
+    /// decodes it.
+    #[allow(clippy::too_many_arguments)]
+    fn quant24_on_card(
+        &self,
+        list: &HostList,
+        list4: &ID3D12GraphicsCommandList4,
+        vb_va: u64,
+        vcount: u32,
+        stride: u64,
+        work: &mut Work,
+    ) -> Option<u64> {
+        let (root, pso, _) = self.decode.as_ref()?;
+        let stride = (stride & 0x7FFF).max(8);
+        if vb_va < 0x20 || vcount == 0 || vcount > SANITIZE_MOST || !stride.is_multiple_of(4) {
+            CARD_DECODED[3].fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let at = vb_va - 0x20;
+        let bytes = u64::from(vcount - 1).checked_mul(stride)?.checked_add(0x28)?;
+        let found = crate::shadow::find(at, bytes).map(|sh| (sh.gpu(at), sh));
+        let Some((src, sh)) = found.filter(|(src, _)| *src != 0 && src.is_multiple_of(4) && (src & 15) + bytes <= u64::from(u32::MAX)) else {
+            CARD_DECODED[3].fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        sh.refresh_rt(list, at, bytes);
+        list.keep(&sh.buffer);
+        let dst = self.work(list, work, u64::from(vcount) * 12)?;
+        #[cfg(feature = "diagnostics")]
+        list.note_op(|| format!("hardware RT: quant24 decode on the card, {vcount} vertices"));
+        self.decode(list, list4, root, pso, (&sh.buffer, src), dst, vcount, [stride as u32, 0, 0, 0, 0, 0]);
+        CARD_DECODED[0].fetch_add(1, Ordering::Relaxed);
+        Some(dst)
+    }
+
+    /// [`card_decode`]: the title's meshlet index buffer at `ib_va`
+    /// ([`decode_title_meshlet_ib`]) decoded on the card from its copy into a
+    /// piece of `work` (32-bit indices): its address, the indices, and the
+    /// stamp of its bytes up to the vertex indices with [`meshlet_check`] (0
+    /// without); `None` where the CPU decodes it. The CPU reads the header
+    /// and the meshlet records, to size what the pass may read.
+    #[allow(clippy::too_many_arguments)]
+    fn meshlet_on_card(
+        &self,
+        list: &HostList,
+        list4: &ID3D12GraphicsCommandList4,
+        ib_va: u64,
+        icount: u32,
+        vertex_count: u32,
+        flip_winding: bool,
+        work: &mut Work,
+    ) -> Option<(u64, u32, u64)> {
+        let (root, _, pso) = self.decode.as_ref()?;
+        let fallback = || {
+            CARD_DECODED[4].fetch_add(1, Ordering::Relaxed);
+            None
+        };
+        if vertex_count == 0 {
+            return fallback();
+        }
+        let Some(l) = meshlet_layout(ib_va, icount) else { return fallback() };
+        if l.tris > SANITIZE_MOST {
+            return fallback();
+        }
+        // The vertex indices a triangle can name: up to the highest base of
+        // a meshlet and 127 past it.
+        let mut top = 0u64;
+        for m in 0..u64::from(l.num_meshlets) {
+            // SAFETY: the meshlet records lie in `[12, packed_tris_off)`,
+            // readable (`meshlet_layout`).
+            let (m0, m1) = unsafe {
+                let mp = (l.ib + 12 + m * 16) as *const u32;
+                (mp.read_unaligned(), mp.add(1).read_unaligned())
+            };
+            top = top.max(u64::from(((m0 << 2) & 0x1_0000) | (m1 & 0xFFFF)) + 0x80);
+        }
+        let vi_count = top.min(l.max_vi_u16s);
+        let bytes = l.vertex_indices_off + vi_count * 2;
+        let found = crate::shadow::find(l.ib, bytes).map(|sh| (sh.gpu(l.ib), sh));
+        let Some((src, sh)) = found.filter(|(src, _)| *src != 0 && src.is_multiple_of(4) && (src & 15) + bytes <= u64::from(u32::MAX)) else {
+            return fallback();
+        };
+        sh.refresh_rt(list, l.ib, bytes);
+        list.keep(&sh.buffer);
+        let content = if meshlet_check() { meshlet_stamp(l.ib, l.vertex_indices_off).unwrap_or(0) } else { 0 };
+        let dst = self.work(list, work, u64::from(l.tris) * 12)?;
+        #[cfg(feature = "diagnostics")]
+        list.note_op(|| format!("hardware RT: meshlet decode on the card, {} triangles", l.tris));
+        let rest = [
+            vertex_count,
+            u32::from(flip_winding),
+            l.num_meshlets,
+            l.packed_tris_off as u32,
+            l.vertex_indices_off as u32,
+            vi_count as u32,
+        ];
+        self.decode(list, list4, root, pso, (&sh.buffer, src), dst, l.tris, rest);
+        CARD_DECODED[1].fetch_add(1, Ordering::Relaxed);
+        Some((dst, l.tris * 3, content))
+    }
+
     /// A geometry that cannot be given, inactive in its place (NaN vertices
     /// or box), so the geometries after it keep their `GeometryIndex`.
     fn inactive_geometry(&self, triangles: bool, flags: u32) -> D3D12_RAYTRACING_GEOMETRY_DESC {
@@ -2659,6 +3412,7 @@ impl HwRtManager {
             let mut map = self.as_map.write().unwrap_or_else(|e| e.into_inner());
             map.insert(console_va, entry.clone());
         }
+        EVENTS[usize::from(kind == AsKind::Blas)].fetch_add(1, Ordering::Relaxed);
         if kind == AsKind::Blas {
             self.as_map_version.fetch_add(1, Ordering::Release);
         } else {
@@ -2673,6 +3427,9 @@ impl HwRtManager {
     /// changes, then issues one sequential write-only `memcpy` into WC memory.
     /// The BLASes the table names ([`BlasRefs`]).
     fn fill_blas_table(&self, cap: u32, dst_ptr: *mut [u64; 2]) -> Arc<BlasRefs> {
+        if crate::rtcard::stale::on() {
+            self.stale_table();
+        }
         let ver = self.as_map_version.load(Ordering::Acquire);
         let mut cached = self.blas_table.lock().unwrap_or_else(|e| e.into_inner());
         if cached.version != ver
@@ -2722,6 +3479,42 @@ impl HwRtManager {
             std::ptr::copy_nonoverlapping(cached.entries.as_ptr(), dst_ptr, cap as usize);
         }
         cached.refs.clone().unwrap_or_default()
+    }
+
+    /// `VICTORY_HWRT_STALE_STATS` ([`crate::rtcard::stale`]): of the BLASes a
+    /// table filled now names (shown, as submitted; not waiting nor evicted),
+    /// those whose structure in `as_map` (as recorded) is another, and those
+    /// not in it.
+    fn stale_table(&self) {
+        use crate::rtcard::stale::{AHEAD, FILLS, FILLS_REFITS, GONE, NAMED, REFITS_WAITING, add};
+        let (mut masked, refits): (std::collections::HashSet<u64>, usize) = {
+            let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            (queue.waiting.keys().collect(), queue.waiting.count(BlasJob::Refit))
+        };
+        // Refits deferred past `REFITS_PER_FRAME`: masked in this table
+        // (`table_entries`), not given their old structure.
+        add(REFITS_WAITING, refits as u64);
+        add(FILLS_REFITS, u64::from(refits > 0));
+        masked.extend(self.lru.lock().unwrap_or_else(|e| e.into_inner()).evicted.keys().copied());
+        let shown: Vec<(u64, u64)> = {
+            let shown = self.shown.read().unwrap_or_else(|e| e.into_inner());
+            shown.iter().filter(|(k, _)| **k != 0 && !masked.contains(k)).map(|(&k, s)| (k, s.gpu_va)).collect()
+        };
+        let (mut ahead, mut gone) = (0u64, 0u64);
+        {
+            let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
+            for &(k, gpu_va) in &shown {
+                match map.get(&k) {
+                    Some(e) if e.gpu_va != gpu_va => ahead += 1,
+                    Some(_) => {}
+                    None => gone += 1,
+                }
+            }
+        }
+        add(FILLS, 1);
+        add(NAMED, shown.len() as u64);
+        add(AHEAD, ahead);
+        add(GONE, gone);
     }
 
     /// What top levels submitted from `list` on may name at these console addresses: from when
@@ -2786,6 +3579,10 @@ impl HwRtManager {
     /// Looks up or decodes a title meshlet index buffer (`IndexFormat == 53`)
     /// into a cached host `UPLOAD` buffer (in system RAM under `no_upload_hvv`),
     /// avoiding repeated CPU decodes on per-frame skinned BLAS updates.
+    /// With [`meshlet_check`] a decode found is used only while title memory
+    /// holds the bytes it came from ([`meshlet_still`]), else it is decoded
+    /// again in its place. Also gives the stamp of the bytes decoded (0
+    /// without the check), which a refit must find the same.
     fn cached_meshlet_ib(
         &self,
         list: &HostList,
@@ -2793,17 +3590,50 @@ impl HwRtManager {
         icount: u32,
         vertex_count: u32,
         flip_winding: bool,
-    ) -> Option<(u64, u32)> {
+    ) -> Option<(u64, u32, u64)> {
+        use crate::rtcard::stale::{self, MIB_CHANGED, MIB_CHECK_BYTES, MIB_CHECK_US, MIB_CHECKED, MIB_TRUSTED};
+        let check = meshlet_check();
+        let stats = stale::on();
         let key = (ib_va & !3, icount, vertex_count, flip_winding);
         let frame = crate::frame::current();
-        let generation = {
+        let (found, generation) = {
             let cache = self.decoded_ibs.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = cache.get(&key, frame) {
-                list.keep(&entry.buffer);
-                return Some((entry.gpu_va, entry.icount));
-            }
-            cache.generation
+            (cache.get(&key, frame).cloned(), cache.generation)
         };
+        if let Some(entry) = found {
+            // Without the check nor its counts, as before: no title memory read.
+            let still = if check || stats {
+                let started = stats.then(std::time::Instant::now);
+                let still = meshlet_still(&entry.checked_at, entry.stamp, frame, || {
+                    stale::add(MIB_CHECK_BYTES, entry.source);
+                    meshlet_stamp(ib_va, entry.source)
+                });
+                if let Some(started) = started {
+                    stale::add(MIB_CHECK_US, started.elapsed().as_micros() as u64);
+                }
+                stale::add(
+                    match still {
+                        Still::Trusted => MIB_TRUSTED,
+                        Still::Same => MIB_CHECKED,
+                        Still::Changed => MIB_CHANGED,
+                    },
+                    1,
+                );
+                still
+            } else {
+                Still::Trusted
+            };
+            if still != Still::Changed || !check {
+                list.keep(&entry.buffer);
+                stale_read(stale::MIB_HIT, ib_va, meshlet_extent(ib_va));
+                return Some((entry.gpu_va, entry.icount, if check { entry.stamp } else { 0 }));
+            }
+        }
+        stale_read(stale::MIB, ib_va, meshlet_extent(ib_va));
+        // The stamp before the decode: bytes the title writes meanwhile are
+        // decoded again at the next look, never kept under a stamp of theirs.
+        let source = meshlet_source_len(ib_va, icount)?;
+        let stamp = meshlet_stamp(ib_va, source).unwrap_or(0);
         let mut bytes = Vec::new();
         let (_, decoded_icount) =
             decode_title_meshlet_ib(ib_va, icount, vertex_count, flip_winding, &mut bytes)?;
@@ -2844,6 +3674,9 @@ impl HwRtManager {
                 buffer,
                 gpu_va,
                 icount: decoded_icount,
+                source,
+                stamp,
+                checked_at: AtomicU64::new(frame),
             })
         };
         // A committed buffer uses a whole D3D12 placement unit even when
@@ -2851,17 +3684,22 @@ impl HwRtManager {
         let charge = width.next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64);
         let (entry, retired) = {
             let mut cache = self.decoded_ibs.write().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = cache.get(&key, frame) {
-                (existing.clone(), vec![entry])
-            } else {
-                let retired = cache.insert(key, entry.clone(), charge, frame, generation);
-                (entry, retired)
+            match cache.get(&key, frame) {
+                // Another thread decoded the same bytes meanwhile.
+                Some(existing) if !check || existing.stamp == stamp => (existing.clone(), vec![entry]),
+                // Decoded from bytes title memory no longer holds: ours
+                // takes its place.
+                _ => {
+                    let mut retired: Vec<_> = cache.remove(&key).into_iter().collect();
+                    retired.extend(cache.insert(key, entry.clone(), charge, frame, generation));
+                    (entry, retired)
+                }
             }
         };
         list.keep(&entry.buffer);
         drop(retired);
         STATS[9].fetch_add(1, Ordering::Relaxed);
-        Some((entry.gpu_va, entry.icount))
+        Some((entry.gpu_va, entry.icount, if check { entry.stamp } else { 0 }))
     }
 
     fn emit_blas_wave(
@@ -3248,7 +4086,19 @@ impl HwRtManager {
     /// rest waits ([`Backlog`]), its instances masked in the TLAS meanwhile.
     /// A request with postbuild info is never deferred (the title reads it).
     /// Given in chunks, each behind a DRED marker naming its counts.
-    fn blas_work(&self, list: &HostList, bound: &mut bool, new: Vec<OwnedBuild>) {
+    fn blas_work(&self, list: &HostList, bound: &mut bool, mut new: Vec<OwnedBuild>) {
+        if freeze_on() {
+            // Every BLAS built once keeps its first build: a request into one
+            // already there (an update or a build again) is left out.
+            let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
+            let before = new.len();
+            new.retain(|b| {
+                b.is_rehydrate
+                    || !b.postbuild.is_empty()
+                    || !map.get(&b.dest_va).is_some_and(|e| e.kind == AsKind::Blas)
+            });
+            FROZEN.fetch_add((before - new.len()) as u64, Ordering::Relaxed);
+        }
         let mut go: Vec<(OwnedBuild, BlasJob, u64)> = Vec::new();
         let frame = crate::frame::current();
         let moved = {
@@ -3274,7 +4124,10 @@ impl HwRtManager {
                 self.evict_over_budget(frame, &held);
             }
             let mut taken: HashMap<u64, usize> = HashMap::new();
-            for (key, b, job) in waiting.take(budget) {
+            // With `VICTORY_HWRT_NO_DEFER` all of it, past the budget.
+            let mut open = Budget::new(Caps { builds: u32::MAX, bytes: u64::MAX, refits: u32::MAX });
+            let taking = if no_defer() { &mut open } else { &mut *budget };
+            for (key, b, job) in waiting.take(taking) {
                 moved = true;
                 taken.insert(key, go.len());
                 let bytes = input_bytes(&b);
@@ -3306,7 +4159,7 @@ impl HwRtManager {
                     waiting.remove(key);
                     moved = true;
                 }
-                if !b.postbuild.is_empty() {
+                if !b.postbuild.is_empty() || no_defer() {
                     budget.force(job, bytes);
                     BUDGET[5].fetch_add(1, Ordering::Relaxed);
                     go.push((b, job, bytes));
@@ -3319,11 +4172,13 @@ impl HwRtManager {
                         BlasJob::Refit => 2,
                     };
                     BUDGET[i].fetch_add(1, Ordering::Relaxed);
+                    crate::rtcard::stale::add(crate::rtcard::stale::DEFERRED, 1);
                     budget.deferred += 1;
                     moved |= waiting.push(key, b, job, bytes);
                 }
             }
             BUDGET[8].fetch_max(waiting.len() as u64, Ordering::Relaxed);
+            crate::rtcard::stale::most(crate::rtcard::stale::WAITING, waiting.len() as u64);
             {
                 let mut lru = self.lru.lock().unwrap_or_else(|e| e.into_inner());
                 if !lru.rebuilding.is_empty() {
@@ -3406,6 +4261,19 @@ impl HwRtManager {
             return;
         };
         let started = std::time::Instant::now();
+        // `VICTORY_HWRT_PRE_BARRIER=1` (trial, off by default): the skinning
+        // and other writes ahead in this list made visible before our own
+        // passes over the inputs (copy_vb, clamp_ib in `prepare_triangles`),
+        // not only before the builds (`flush_blas_waves`). The title's
+        // barrier names the build stage, which does not order our compute
+        // passes, so they could read the copy before this frame's writes.
+        // `VICTORY_HWRT_CARD_DECODE=1` takes it with it: its passes read
+        // what this frame's shaders wrote.
+        if crate::asked_for!("VICTORY_HWRT_PRE_BARRIER") || card_decode() {
+            let uav_barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
+            // SAFETY: open list.
+            unsafe { list4.ResourceBarrier(&[uav_barrier]) };
+        }
         let mut stage: Vec<u8> = Vec::new();
         let mut work = Work::default();
         let mut prepared: Vec<PreparedBlas<'_>> = Vec::with_capacity(builds.len().min(64));
@@ -3435,7 +4303,7 @@ impl HwRtManager {
                 match *g {
                     OwnedGeometry::Triangles { flags: gflags, index_buffer, .. } => {
                         match self.prepare_triangles(list, &list4, bound, b, g, &mut stage, &mut work, was_update_req) {
-                            Some((desc, staged)) => {
+                            Some((desc, staged, content)) => {
                                 for (bit, kind) in [(1u8, 1u8), (2, 2), (4, 3)] {
                                     if staged & bit != 0 {
                                         patches.push((gi, kind));
@@ -3444,7 +4312,10 @@ impl HwRtManager {
                                 // SAFETY: a `TRIANGLES` descriptor of ours.
                                 let indexed = unsafe { desc.Anonymous.Triangles.IndexCount } != 0;
                                 host_geoms.push(desc);
-                                topology.push(if indexed { index_buffer } else { 0 });
+                                // A meshlet buffer the title wrote anew at
+                                // the same address is another topology:
+                                // built again, not refitted.
+                                topology.push(if indexed { index_buffer ^ content } else { 0 });
                             }
                             None => {
                                 host_geoms.push(self.inactive_geometry(true, gflags));
@@ -3538,7 +4409,7 @@ impl HwRtManager {
         stage: &mut Vec<u8>,
         work: &mut Work,
         was_update_req: bool,
-    ) -> Option<(D3D12_RAYTRACING_GEOMETRY_DESC, u8)> {
+    ) -> Option<(D3D12_RAYTRACING_GEOMETRY_DESC, u8, u64)> {
         let OwnedGeometry::Triangles {
             flags: gflags,
             transform3x4,
@@ -3549,6 +4420,8 @@ impl HwRtManager {
             index_buffer,
             vertex_buffer,
             vertex_stride,
+            tx_copy,
+            asked,
         } = *g
         else {
             return None;
@@ -3557,6 +4430,10 @@ impl HwRtManager {
             return None;
         }
         let mut staged = 0u8;
+        // Of a meshlet index buffer, the stamp of the bytes decoded
+        // ([`meshlet_check`]; 0 otherwise): part of the topology a refit
+        // must find the same ([`GeomKey`]).
+        let mut content = 0u64;
         // Bit 15 of StrideInBytes is title's winding-flip flag
         // for meshlet index buffers (`LoadTriangles`: `s14 >> 15`).
         let flip_winding = (vertex_stride & 0x8000) != 0;
@@ -3566,7 +4443,18 @@ impl HwRtManager {
         // or the title's buffer on the card.
         // The host copy the vertices are read from by address, if any.
         let mut vb_buffer: Option<ID3D12Resource> = None;
-        let (mut vfmt, mut host_vb, mut vstride, vb_staged) = if vertex_format == TITLE_QUANT24_VFMT {
+        // Decoded on the card from the copy ([`card_decode`]): sane already,
+        // and as fixed in count as one decoded into `stage`.
+        let q24_card = (vertex_format == TITLE_QUANT24_VFMT && card_decode())
+            .then(|| self.quant24_on_card(list, list4, vertex_buffer, vertex_count, actual_stride, work))
+            .flatten();
+        let (mut vfmt, mut host_vb, mut vstride, vb_staged) = if let Some(dst) = q24_card {
+            *bound = true;
+            (DXGI_FORMAT_R32G32B32_FLOAT, dst, 12u64, true)
+        } else if vertex_format == TITLE_QUANT24_VFMT {
+            if leave_out_cpu(CPU_Q24) {
+                return None;
+            }
             let Some((vb_off, bias, scale, swizzle, first_pos)) =
                 decode_title_quant24_vb(vertex_buffer, vertex_count, actual_stride, stage)
             else {
@@ -3584,6 +4472,11 @@ impl HwRtManager {
                 return None;
             };
             STATS[15].fetch_add(u64::from(vertex_count) * 12, Ordering::Relaxed);
+            stale_read(
+                crate::rtcard::stale::Q24,
+                vertex_buffer,
+                u64::from(vertex_count.saturating_sub(1)) * actual_stride.max(8) + 8,
+            );
             let qn = STATS[8].fetch_add(1, Ordering::Relaxed);
             if qn < 6 {
                 tracing::debug!(
@@ -3631,8 +4524,16 @@ impl HwRtManager {
             (vfmt, host_vb, vstride, false)
         };
 
-        let (host_ib, icount, ifmt_eff, vcount_eff) = if index_format == TITLE_MESHLET_IFMT {
-            if index_buffer == 0 || index_count < 3 {
+        let mib_card = (index_format == TITLE_MESHLET_IFMT && index_buffer != 0 && index_count >= 3 && card_decode())
+            .then(|| self.meshlet_on_card(list, list4, index_buffer, index_count, vertex_count, flip_winding, work))
+            .flatten();
+        let (host_ib, icount, ifmt_eff, vcount_eff) = if let Some((dst, n, stamp)) = mib_card {
+            // Decoded on the card from the copy ([`card_decode`]).
+            content = stamp;
+            *bound = true;
+            (dst, n, DXGI_FORMAT_R32_UINT, vertex_count)
+        } else if index_format == TITLE_MESHLET_IFMT {
+            if index_buffer == 0 || index_count < 3 || leave_out_cpu(CPU_MIB) {
                 return None;
             }
             // Decoded on the CPU: triangles out of range are `0,0,0`
@@ -3640,12 +4541,24 @@ impl HwRtManager {
             let decoded = if !b.is_rehydrate {
                 // Dynamic/skinned BLASes rebuild every frame with the same
                 // immutable meshlet IB: cache the decoded buffer once.
-                self.cached_meshlet_ib(list, index_buffer, index_count, vertex_count, flip_winding)
+                self.cached_meshlet_ib(list, index_buffer, index_count, vertex_count, flip_winding).map(
+                    |(ib, n, stamp)| {
+                        content = stamp;
+                        (ib, n)
+                    },
+                )
             } else {
                 // Static rehydrated BLASes are built once: pack into the
                 // shared batch upload chunk without allocating per-mesh buffers.
+                // The stamp before the decode, for a refit of this one.
+                if meshlet_check() {
+                    content = meshlet_source_len(index_buffer, index_count)
+                        .and_then(|len| meshlet_stamp(index_buffer, len))
+                        .unwrap_or(0);
+                }
                 decode_title_meshlet_ib(index_buffer, index_count, vertex_count, flip_winding, stage).map(
                     |(off, n)| {
+                        stale_read(crate::rtcard::stale::MIB, index_buffer, meshlet_extent(index_buffer));
                         STATS[9].fetch_add(1, Ordering::Relaxed);
                         STATS[15].fetch_add(u64::from(n) * 2, Ordering::Relaxed);
                         staged |= 2;
@@ -3798,7 +4711,20 @@ impl HwRtManager {
             (vfmt, host_vb, vstride) = (DXGI_FORMAT_R32G32B32_FLOAT, dst, 12);
         }
 
-        let host_tx = if transform3x4 != 0 {
+        // A build deferred past the frame the title recorded it in takes the
+        // transform as it was then ([`tx_copy_on`]; the original VIctory-NVIDIA 6a5f7ee).
+        let deferred_tx = (tx_copy_on() && crate::frame::current() != asked).then_some(tx_copy).flatten();
+        let host_tx = if let Some(words) = deferred_tx {
+            if leave_out_cpu(CPU_TX) {
+                return None;
+            }
+            let tx_off = align_stage(stage);
+            for w in words {
+                stage.extend_from_slice(&w.to_le_bytes());
+            }
+            staged |= 4;
+            tx_off
+        } else if transform3x4 != 0 {
             if let Some(sh) = crate::shadow::find(transform3x4, 48) {
                 sh.refresh_rt(list, transform3x4, 48);
                 list.keep(&sh.buffer);
@@ -3807,16 +4733,35 @@ impl HwRtManager {
                     // Read by the build where it is.
                     list.read_by_us(&sh.buffer);
                     tx
+                } else if card_decode()
+                    && tx.is_multiple_of(4)
+                    && let Some(dst) = self.work(list, work, 48)
+                {
+                    // Copied on the card from the copy ([`card_decode`]):
+                    // four float3 by `copy_vb`, 16-byte aligned.
+                    #[cfg(feature = "diagnostics")]
+                    list.note_op(|| "hardware RT: transform copy on the card".to_string());
+                    self.sanitize(list, list4, &self.copy_vb_pso, (&sh.buffer, tx), dst, 4, 12, 3);
+                    *bound = true;
+                    CARD_DECODED[2].fetch_add(1, Ordering::Relaxed);
+                    dst
+                } else if leave_out_cpu(CPU_TX) {
+                    return None;
                 } else if title_readable(transform3x4, 48) {
+                    stale_read(crate::rtcard::stale::TX, transform3x4, 48);
                     let tx_off = align_stage(stage);
                     // SAFETY: `title_readable(transform3x4, 48)` verified.
                     let slice = unsafe { std::slice::from_raw_parts(transform3x4 as *const u8, 48) };
                     stage.extend_from_slice(slice);
                     staged |= 4;
                     tx_off
+                } else if tx_missing_out() {
+                    return None;
                 } else {
                     0
                 }
+            } else if tx_missing_out() {
+                return None;
             } else {
                 0
             }
@@ -3848,6 +4793,7 @@ impl HwRtManager {
                 },
             },
             staged,
+            content,
         ))
     }
 
@@ -3931,15 +4877,19 @@ impl HwRtManager {
                     // The TLAS keeps the BLASes the table names until its
                     // next build (those its builds in flight name are
                     // retired, past them).
-                    let tlas = {
+                    // Under the map's read lock, with no clone of the TLAS
+                    // held: a clone raised its count, and a build of it
+                    // recorded meanwhile on another thread then failed
+                    // `alloc_or_reuse_as`'s count of 1, took a new buffer
+                    // and named it in the views before it was built (the original VIctory-NVIDIA
+                    // a27e063). (`refs` is locked only here.)
+                    let old = {
                         let map = mgr.as_map.read().unwrap_or_else(|e| e.into_inner());
-                        map.get(&tlas_va).filter(|e| e.kind == AsKind::Tlas).cloned()
+                        match map.get(&tlas_va).filter(|e| e.kind == AsKind::Tlas) {
+                            Some(tlas) => tlas.refs.lock().unwrap_or_else(|e| e.into_inner()).replace(refs),
+                            None => Some(refs),
+                        }
                     };
-                    let old = match &tlas {
-                        Some(tlas) => tlas.refs.lock().unwrap_or_else(|e| e.into_inner()).replace(refs),
-                        None => Some(refs),
-                    };
-                    drop(tlas);
                     if let Some(old) = old {
                         retire(old);
                     }
@@ -4618,6 +5568,7 @@ pub fn copy_as(list: This, dest_va: u64, src_va: u64, mode: u32) {
 /// bound a pipeline of its own.
 pub(crate) fn execute_op(list: &HostList, op: HwRtOp) -> bool {
     let Some(mgr) = manager() else { return false };
+    events_tick();
     let mut bound = false;
     let _span = crate::timeline::span("hwrt: an op");
     // In the trail a device loss prints (`crate::host::log_removal_context`):
@@ -4901,6 +5852,34 @@ mod tests {
     }
 
     #[test]
+    fn the_card_decodes_follow_the_cpu_rules_and_compile() {
+        use super::DECODE_HLSL;
+        // quant24: the CPU's bit layout and swizzles, NaN past 1e10 or for a header not finite.
+        assert!(DECODE_HLSL.contains("uint q1 = ((w.y & 0xFFFFu) << 8) | (w.x & 0xFFu);"));
+        assert!(DECODE_HLSL.contains("swizzle == 0 ? float3(c, b, a) : (swizzle == 1 ? float3(b, c, a) : float3(a, b, c))"));
+        assert!(DECODE_HLSL.contains("0x501502F9u") && DECODE_HLSL.contains("0x7FC00000u"));
+        // meshlet: the CPU's base and range checks, `0,0,0` in place.
+        assert!(DECODE_HLSL.contains("uint base_vi = ((m.x << 2) & 0x10000u) | (m.y & 0xFFFFu);"));
+        assert!(DECODE_HLSL.contains("tri.x >= limit || tri.y >= limit || tri.z >= limit"));
+        for entry in [windows::core::s!("quant24"), windows::core::s!("meshlet")] {
+            let code = crate::host::compile(DECODE_HLSL, entry, windows::core::s!("cs_5_1"));
+            assert!(code.is_ok_and(|c| !c.is_empty()), "DECODE_HLSL compiles");
+        }
+    }
+
+    #[test]
+    fn the_kinds_of_cpu_inputs_left_out_are_read_from_the_switch() {
+        use super::{CPU_MIB, CPU_Q24, CPU_TX, cpu_kinds};
+        assert_eq!(cpu_kinds(None), 0);
+        assert_eq!(cpu_kinds(Some("0")), 0);
+        assert_eq!(cpu_kinds(Some("1")), CPU_Q24 | CPU_MIB | CPU_TX);
+        assert_eq!(cpu_kinds(Some("All")), CPU_Q24 | CPU_MIB | CPU_TX);
+        assert_eq!(cpu_kinds(Some("tx")), CPU_TX);
+        assert_eq!(cpu_kinds(Some(" q24 , MIB")), CPU_Q24 | CPU_MIB);
+        assert_eq!(cpu_kinds(Some("nothing")), 0);
+    }
+
+    #[test]
     fn the_card_copies_follow_the_cpu_rules_and_compile() {
         assert!(SANITIZE_HLSL.contains("0x501502F9u"), "copy_vb compares FAR_BITS");
         assert!(SANITIZE_HLSL.contains("0x7FC00000u"), "copy_vb writes NAN_BITS");
@@ -4948,6 +5927,89 @@ mod tests {
         assert_eq!(cache.insert(key, 3, 3 * allocation, 2, cache.generation), [3]);
         assert!(cache.get(&key, 2).is_none());
         assert_eq!(cache.bytes, 0);
+    }
+
+    #[test]
+    fn a_meshlet_decode_is_replaced_in_the_cache() {
+        use super::MeshletCache;
+
+        let mut cache = MeshletCache::new(4 << 16);
+        let key = (64, 3, 3, false);
+        let generation = cache.generation;
+        assert!(cache.insert(key, 1, 1 << 16, 1, generation).is_empty());
+        assert_eq!(cache.remove(&key), Some(1));
+        assert_eq!(cache.bytes, 0);
+        assert!(cache.remove(&key).is_none());
+        assert!(cache.insert(key, 2, 1 << 16, 2, generation).is_empty());
+        assert_eq!(cache.get(&key, 2), Some(&2));
+    }
+
+    #[test]
+    fn a_stamp_changes_with_any_one_byte() {
+        use super::stamp_bytes;
+
+        for len in [0usize, 1, 7, 8, 9, 31, 32, 33, 64, 100, 4099] {
+            let mut bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            // SAFETY: `len` bytes of a vector.
+            let stamp = |b: &[u8]| unsafe { stamp_bytes(b.as_ptr(), b.len()) };
+            let before = stamp(&bytes);
+            assert_eq!(before, stamp(&bytes));
+            for i in 0..len {
+                for bit in [0x01u8, 0x80] {
+                    bytes[i] ^= bit;
+                    assert_ne!(stamp(&bytes), before, "len {len}, byte {i}");
+                    bytes[i] ^= bit;
+                }
+            }
+            if len > 0 {
+                assert_ne!(stamp(&bytes[..len - 1]), before, "a shorter run");
+            }
+        }
+    }
+
+    #[test]
+    fn a_found_meshlet_decode_is_looked_at_once_a_frame() {
+        use super::{Still, meshlet_still};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let checked_at = AtomicU64::new(5);
+        // Decoded (or looked at) in this frame: not read again.
+        assert_eq!(meshlet_still(&checked_at, 7, 5, || panic!("read again")), Still::Trusted);
+        assert_eq!(meshlet_still(&checked_at, 7, 6, || Some(7)), Still::Same);
+        assert_eq!(checked_at.load(Ordering::Relaxed), 6);
+        assert_eq!(meshlet_still(&checked_at, 7, 7, || Some(8)), Still::Changed);
+        assert_eq!(meshlet_still(&checked_at, 7, 7, || None), Still::Changed);
+        assert_eq!(checked_at.load(Ordering::Relaxed), 6, "a change is not trusted later in the frame");
+    }
+
+    #[test]
+    fn a_meshlet_stamp_covers_what_the_decode_reads() {
+        use super::{decode_title_meshlet_ib, meshlet_source_len, meshlet_stamp};
+
+        // One meshlet (base 0), two packed triangles (0,1,2) and (1,2,3),
+        // vertex indices 10..=13 and one no triangle names.
+        let packed = |a: u32, b: u32, c: u32| a | (b << 7) | (c << 14);
+        let vi = |lo: u16, hi: u16| u32::from(lo) | (u32::from(hi) << 16);
+        let mut ib: Vec<u32> = vec![1, 2, 0, 0, 0, 0, 0, packed(0, 1, 2), packed(1, 2, 3), vi(10, 11), vi(12, 13), vi(99, 0)];
+        let at = ib.as_ptr() as u64;
+        let len = meshlet_source_len(at, 6).expect("readable");
+        assert_eq!(len, 12 + 16 + 2 * 4 + 4 * 2);
+        let mut stage = Vec::new();
+        assert_eq!(decode_title_meshlet_ib(at, 6, 20, false, &mut stage), Some((0, 6)));
+        let indices: Vec<u16> = stage.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(indices, [10, 11, 12, 11, 12, 13]);
+        let before = meshlet_stamp(at, len);
+        assert!(before.is_some());
+        // What no triangle names: the same.
+        ib[11] = vi(98, 7);
+        assert_eq!(meshlet_stamp(ib.as_ptr() as u64, len), before);
+        // A vertex index, a packed triangle, a meshlet's base: another.
+        for (word, value) in [(10, vi(12, 14)), (8, packed(1, 2, 0)), (4, 1)] {
+            let old = ib[word];
+            ib[word] = value;
+            assert_ne!(meshlet_stamp(ib.as_ptr() as u64, len), before, "word {word}");
+            ib[word] = old;
+        }
     }
 
     #[test]

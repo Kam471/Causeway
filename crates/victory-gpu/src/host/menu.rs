@@ -395,8 +395,8 @@ fn about_item(var: &str) -> [&'static str; 3] {
         ],
         "VICTORY_PANEL_FPS" => [
             "FRAMES A SECOND, HOW LONG A FRAME TAKES, AND THE",
-            "LONGEST FRAME LATELY (A STUTTER SHOWS UP THERE).",
-            "",
+            "LONGEST FRAME LATELY (A STUTTER SHOWS UP THERE). 1% LOW",
+            "AND HITCHES (80 MS OR MORE) OF THE LAST 600 FRAMES.",
         ],
         "VICTORY_PANEL_GAME" => [
             "WHICH CONSOLE THE GAME THINKS IT RUNS ON (SERIES X OR S)",
@@ -424,9 +424,9 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "",
         ],
         "VICTORY_PANEL_GRAPHS" => [
-            "THE LAST TWO MINUTES AS GRAPHS: FPS, THE GAME CPU USE,",
-            "ITS RAM AND ITS VIDEO MEMORY.",
-            "",
+            "THE TIMES OF THE LAST 240 FRAMES (A LINE AT 30 FPS),",
+            "THEN THE LAST TWO MINUTES AS GRAPHS: FPS, THE GAME CPU",
+            "USE, ITS RAM AND ITS VIDEO MEMORY.",
         ],
         "VICTORY_PANEL_COST" => [
             "HOW MANY MICROSECONDS THE PANEL ITSELF TAKES A FRAME.",

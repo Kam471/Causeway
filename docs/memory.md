@@ -75,8 +75,19 @@ into parts with different memory kinds. Card pools split it the same way:
   placed at the title's own address, so the title's CPU stores go straight
   into VRAM. **Its stores are the upload**: no copy, no write watch, no guard,
   no compare.
-- the **100 MiB back**, cached memory, stays in PC memory; its copy for the
-  GPU is in a second heap of card memory.
+- the **100 MiB back**, cached memory, stays in PC memory. With
+  `VICTORY_POOL_BACK_IN_PLACE=1` (on in `victory play`; `=0`: its copy in a
+  second heap of card memory, as before) it is no copy: the back is
+  a heap of ours in PC memory cached for the CPU (custom heap, pool L0,
+  write-back), made right behind the front so that the driver maps it at the
+  back's address, with the title's pages mapped there left out as the
+  front's are. The 174 MiB buffer's tiles behind the card part are that
+  heap's, and the card reads and writes the title's bytes over the bus: no
+  refresh, compare or landing. (A heap opened on title memory with
+  `OpenExistingHeapFromAddress` cannot take tiles: it is cross-adapter, and
+  `UpdateTileMappings` onto it removes the device.) City save, RTX 3080, back
+  to back: RT off 20.8 -> 21.8 fps and 161 MB less VRAM; hardware RT on
+  19.0 -> 20.8 fps, preparing 6 ms shorter, 264 MB less VRAM.
 
 The driver gives each heap its address range when it is made, from the bottom
 up; the layer makes the heap and reserves the PC parts right before and behind
@@ -335,7 +346,7 @@ the time. It is now off unless asked for, as the other diagnostics are.
 |---|---|---|---|---|
 | Card pools: lead (descriptor heap) | 38 MiB | PC memory, with a copy for the GPU | heap hooks tell the records written; guards on the heap | as before (compare and landing) |
 | Card pools: write-combined part | 47 MiB | **card memory, mapped for the CPU through the BAR** | the title's stores are already there | (title does not read it) |
-| Card pools: cached back | 100 MiB | PC memory, with a copy in card memory | guards and refresh, as before | as before (compare and landing) |
+| Card pools: cached back | 100 MiB | PC memory, read by the card in place (`VICTORY_POOL_BACK_IN_PLACE`) | none: no copy | none: shaders write it in place |
 | Write-combined GPU pool | 1277 MiB | PC memory, **mirrored** in reserved card buffers; textures over it detiled from the mirror | one write-watch sweep and batched upload per submission | not copied back (`VICTORY_POOL_BACK=0`); the GPU's own readers see the mirror |
 | GPU arena | 16 GiB reserved | PC memory, with copies for the GPU | refreshed from the writers' notices only | (title does not read it back) |
 | Cached GPU memory the title reads back | varies | PC memory, **opened in place** as a host heap | (the card reads it in place) | the GPU writes it in place, nothing to land |

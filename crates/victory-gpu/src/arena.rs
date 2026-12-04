@@ -83,6 +83,7 @@ pub(crate) fn check_on() -> bool {
 pub fn arena_reserved(at: usize, len: usize, protect: u32) {
     remaps::reserved(at, len, protect);
     probe::placeholder(at, len);
+    crate::rtcard::stale::placeholder(at, len, protect);
     if !upload_on() || len < SMALLEST || at == 0 {
         return;
     }
@@ -135,6 +136,12 @@ pub fn arena_reserved(at: usize, len: usize, protect: u32) {
     if !probe::page_pool_asked() {
         probe::start(at, len);
     }
+}
+
+/// Whether the arena upload-on-write took (from the guards, `watch::own`)
+/// is the one at `at`.
+pub(crate) fn taken_at(at: usize) -> bool {
+    at != 0 && AT.load(Ordering::Acquire) == at
 }
 
 /// The title freed or decommitted `[at, at + len)` (no length: the whole

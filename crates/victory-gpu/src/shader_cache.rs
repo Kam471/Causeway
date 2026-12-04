@@ -389,6 +389,7 @@ fn variant_key(
 fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool) -> Result<HostShader, String> {
     let masked = variant_masked(link.as_ref(), masked);
     use victory_shader::emit;
+    let floor = cull_floor(container);
     // (The container's name as run logs give it, for the settings that name programs.)
     let translate = |c: &[u8]| {
         let _turn = worker_turn();
@@ -398,8 +399,20 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
             Some(MeshLink::Pixel { .. }) => emit::link_pixel(c),
             Some(MeshLink::Mesh(pixel)) => emit::link_mesh(c, *pixel),
         };
+        // The title's batch culling programs: a floor under their stores
+        // through the view of the title's whole heap ([`cull_floor`]).
+        let floored = || match floor {
+            None => run(),
+            Some(mb) => {
+                let (out, stores) = emit::with_store_floor(CULL_VIEW, mb << 20, run);
+                if out.is_ok() {
+                    floor_translated(&hash[..16], mb, stores);
+                }
+                out
+            }
+        };
         emit::with_program(&hash[..16], || {
-            let out = if masked { emit::with_pixel_mask(run) } else { run() };
+            let out = if masked { emit::with_pixel_mask(floored) } else { floored() };
             // (The programs still held to their header's LDS size, to find the face ones
             // missing from the exempt list.)
             #[cfg(feature = "diagnostics")]
@@ -415,7 +428,16 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
         })
         .map_err(|e| e.to_string())
     };
-    let key = variant_key(build(), link.as_ref(), masked);
+    let mut key = variant_key(build(), link.as_ref(), masked);
+    // (A translation with the floor, or with another one, is cached apart:
+    // never served for the other.)
+    if let Some(mb) = floor {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&key);
+        hasher.update(b"cull-floor");
+        hasher.update(&mb.to_le_bytes());
+        key = *hasher.finalize().as_bytes();
+    }
     let shader = match CACHE.get() {
         Some(cache) => cached(cache, &key, container, translate),
         None => translate(container),
@@ -424,6 +446,122 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
     #[cfg(windows)]
     crate::pipeline::samplers::know(&shader.static_samplers);
     Ok(shader)
+}
+
+/// The title's batch culling programs, by the first 16 hex digits of their
+/// containers' BLAKE3: `CS_Prop_BatchCull` (`17af15c4015cb4b6`),
+/// `CS_Tree_BatchCull` (`55679a0547649d0b`), `CS_Tree_BatchCull_ImposterOnly`
+/// (`89d08e561897d4e5`) and `CS_Prop_BatchNoCull` (`fdd56d97a806bcca`), the
+/// four `draw.rs` and `host/card_steps.rs` name too. They are translated with
+/// a floor under their stores ([`cull_floor_mb`]).
+///
+/// What they do: each dispatch is given one raw unordered-access view of the
+/// title's whole 174 MB heap ([`CULL_VIEW`]: the buffer at the start of the
+/// title's 185 MiB reservation, the one card pools put on the card) and
+/// writes all it makes through it, at byte addresses it works out from job
+/// records it reads through other views: an interlocked add of 1 at
+/// `X + 4 + 20 * i` for an instance that passes (`X` is dword 9 of the job's
+/// record), a second add at a stride of 16 bytes, and plain stores of the
+/// instance slots. The view bounds nothing: wherever the address comes out,
+/// the card writes.
+///
+/// What goes wrong, as the ReVIctory fork measured it (commit c8e29fa7, an
+/// RX 9070 XT): every few minutes of play a burst of these adds lands at the
+/// heap's first bytes instead: the same amount added to every 20-byte slot
+/// over tens of KiB (0xec7 in one burst, 0x140 in another), every burst seen
+/// within 262 KiB of the heap's start. The job records were not at fault
+/// there (759,282 dispatches looked at at submission: none with a small
+/// `X`; those sampled lay 90 to 115 MB into the heap), so the address goes
+/// wrong between the host copies the dispatch reads and the program on the
+/// card. Where is not known, and nothing here puts it right.
+///
+/// Why it matters: the start of the heap is not the culling passes' to
+/// write. The title keeps there what it builds for the frame, among it its
+/// descriptor tables (the 32-byte records `descriptor` leaves in the title's
+/// slots) and the nodes of its frame allocator's lists. A count added to a
+/// node's pointer moves it by that many bytes; the title follows it some
+/// frames later and faults in its own code (an access violation at title
+/// image +0x4e9b54a, a read at a pointer plus 0xc: seen on that fork, and in
+/// two crash records of our own on an RTX 3080, 2026-12-01). With card pools
+/// the card writes title memory, or a copy landed into it, and nothing on
+/// the CPU side can tell such an add from the title's own data in time.
+const CULLS: [&str; 4] = ["17af15c4015cb4b6", "55679a0547649d0b", "89d08e561897d4e5", "fdd56d97a806bcca"];
+
+/// The byte of the title's bindless table at which the descriptor of the
+/// culling programs' view of the whole heap sits (heap index
+/// `(table + 5920) >> 5`; `host/card_steps.rs` names it too). It is the only
+/// view the culling programs load from that byte.
+const CULL_VIEW: u32 = 5920;
+
+/// `VICTORY_CULL_FLOOR_MB` (16 by default; `0`: off): in the culling programs
+/// ([`CULLS`]), a thread whose byte of the whole-heap view lies below this
+/// many MiB skips its store or atomic through it. (Ported from the ReVIctory
+/// fork, commit c8e29fa7.)
+///
+/// The check is part of the translated program
+/// (`victory_shader::emit::with_store_floor`), so it holds wherever the
+/// write would have gone: title memory in place on the card as much as a
+/// host copy that is landed. A stray add is dropped. What it should have
+/// counted is missing where it belonged either way, so the picture is as it
+/// was; the title's records and list nodes are spared.
+///
+/// The floor is a line drawn between what was seen, not a bound the title
+/// gives: strays within 262 KiB of the start, the records' own places 90 MB
+/// in and more. A stray above the floor is not caught, and the other
+/// programs that write through the same view are left alone. Culling output
+/// the title should ever place below the floor would be dropped with the
+/// strays (plants and props gone there for good, not for a frame): lower the
+/// floor then. Each value is a translation of its own in the shader cache;
+/// `0` keys and translates exactly as before.
+fn cull_floor_mb() -> u32 {
+    static MB: OnceLock<u32> = OnceLock::new();
+    *MB.get_or_init(|| parse_cull_floor(std::env::var("VICTORY_CULL_FLOOR_MB").ok().as_deref()))
+}
+
+/// [`cull_floor_mb`]'s reading of the variable: unset or not a number 16, at
+/// most 2047 (the floor in bytes stays below 2^31).
+fn parse_cull_floor(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(16).min(2047)
+}
+
+/// The floor in MiB `container` is translated with: one of [`CULLS`] while
+/// [`cull_floor_mb`] is not 0. Said once per program.
+fn cull_floor(container: &[u8]) -> Option<u32> {
+    let mb = cull_floor_mb();
+    if mb == 0 {
+        return None;
+    }
+    let hash = blake3::hash(container).to_hex();
+    let hash = &hash[..16];
+    if !CULLS.contains(&hash) {
+        return None;
+    }
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|s| s == hash) {
+        said.push(hash.to_owned());
+        tracing::info!(
+            shader = hash,
+            mb,
+            "VICTORY_CULL_FLOOR_MB: this culling program's stores through its view of the title's whole heap are skipped below that many MiB of it (=0: off)"
+        );
+    }
+    Some(mb)
+}
+
+/// A culling program translated with the floor: how many of its stores got
+/// the check; none means the view is no longer told by its table byte, and
+/// nothing keeps the program's strays from the heap's first bytes.
+fn floor_translated(hash: &str, mb: u32, stores: u32) {
+    if stores == 0 {
+        tracing::warn!(
+            shader = hash,
+            mb,
+            "VICTORY_CULL_FLOOR_MB: no store of this culling program was found to go through the view at byte 5920 of its table: nothing keeps it from the first bytes of the title's heap"
+        );
+    } else {
+        tracing::info!(shader = hash, mb, stores, "VICTORY_CULL_FLOOR_MB: culling program translated with the floor");
+    }
 }
 
 /// The cache entry's converter: the build and the container in, the
@@ -734,6 +872,15 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cull_floor_reads_mib_with_16_by_default() {
+        assert_eq!(parse_cull_floor(None), 16);
+        assert_eq!(parse_cull_floor(Some("junk")), 16);
+        assert_eq!(parse_cull_floor(Some("0")), 0);
+        assert_eq!(parse_cull_floor(Some(" 4 ")), 4);
+        assert_eq!(parse_cull_floor(Some("99999")), 2047);
+    }
 
     fn shader() -> HostShader {
         HostShader {

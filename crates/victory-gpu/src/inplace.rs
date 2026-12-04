@@ -2808,4 +2808,379 @@ pub(crate) mod tests {
         assert!(!view_big_enough(0, 1 << 40), "off");
         assert!(!view_big_enough(0, 0));
     }
+
+    /// Check 1 of `VICTORY_POOL_BACK_IN_PLACE` (the card pools' 100 MiB back
+    /// read by the card in place): can one reserved buffer have tiles on a
+    /// default heap, on a GPU upload heap and on a heap opened from a private
+    /// committed allocation's address, as the title's 174 MiB buffer would
+    /// (lead copy, card part, back in title memory), with the CPU writing the
+    /// private memory while the card reads and writes it? Steps are printed
+    /// as they go, the risky mapping last. `VICTORY_TILES_OPEN=region` opens
+    /// the whole allocation (`OpenExistingHeapFromAddress`), anything else a
+    /// part (`OpenExistingHeapFromAddress1`); `VICTORY_TILES_DEBUG=1` turns
+    /// the runtime's debug layer on and prints its messages. The opened
+    /// heap's tiles only with `VICTORY_TILES_OPENED=1`.
+    ///
+    /// RTX 3080, 2026-12-04: private memory opens (a part) as a custom
+    /// write-back heap in the PC's memory, shared and cross-adapter (flags
+    /// 0x421), and while it stands a guard over its pages is refused (error
+    /// 87): the pages are pinned. Tiles on the default and the GPU upload
+    /// heap are fine; the one `UpdateTileMappings` onto the opened heap
+    /// removes the device at once (`DXGI_ERROR_INVALID_CALL`, 0x887A0001;
+    /// the debug layer: "UpdateTileMappings does not work with cross-adapter
+    /// shared heaps"), as onto one opened from a section. A heap of our own
+    /// in the PC's memory instead (custom, pool L0, write-back; flags 0xc0,
+    /// not cross-adapter) takes the tiles beside the other two: the card
+    /// reads its bytes and the front's through them, a copy and a shader's
+    /// stores through them show at its CPU address, ~19,000 rounds of the
+    /// card copying it all and writing into it in 3 s while four CPU threads
+    /// write and read it, and the device stands. A 100 MiB one is mapped at
+    /// its own allocation's base (64 KiB aligned, private read-write memory);
+    /// small ones are carved out of a shared allocation.
+    ///
+    #[test]
+    #[ignore = "a measurement on the card, which may remove its own device: run alone, never beside the game"]
+    fn tiles_onto_a_heap_opened_from_private_memory() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Dxgi::*;
+        const TILES: usize = 16;
+        const SIZE: usize = TILES * K64;
+        let debug = std::env::var("VICTORY_TILES_DEBUG").is_ok_and(|v| v == "1");
+        if debug {
+            let mut layer: Option<ID3D12Debug> = None;
+            // SAFETY: the runtime's debug interface, turned on before any device.
+            if unsafe { D3D12GetDebugInterface(&mut layer) }.is_ok()
+                && let Some(layer) = layer
+            {
+                // SAFETY: as above.
+                unsafe { layer.EnableDebugLayer() };
+                println!("debug layer on");
+            }
+        }
+        // The adapter with the most memory of its own.
+        // SAFETY: plain DXGI queries and device creation; out pointers are ours.
+        let device = unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).expect("a factory");
+            let mut best: Option<(usize, IDXGIAdapter1, String)> = None;
+            for i in 0.. {
+                let Ok(a) = factory.EnumAdapters1(i) else { break };
+                let Ok(d) = a.GetDesc1() else { continue };
+                let name = String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string();
+                if best.as_ref().is_none_or(|b| d.DedicatedVideoMemory > b.0) {
+                    best = Some((d.DedicatedVideoMemory, a, name));
+                }
+            }
+            let Some((_, adapter, name)) = best else { return };
+            println!("adapter: {name}");
+            let mut device: Option<ID3D12Device> = None;
+            if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_err() {
+                println!("no device");
+                return;
+            }
+            device.expect("made")
+        };
+        let messages = |device: &ID3D12Device| {
+            let Ok(q) = device.cast::<ID3D12InfoQueue>() else { return };
+            // SAFETY: the queue's own messages, each read into a buffer of the size it says.
+            unsafe {
+                for i in 0..q.GetNumStoredMessages() {
+                    let mut len = 0usize;
+                    if q.GetMessage(i, None, &mut len).is_err() || len == 0 {
+                        continue;
+                    }
+                    let mut buf = vec![0u64; len.div_ceil(8)];
+                    let m = buf.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                    if q.GetMessage(i, Some(m), &mut len).is_ok() {
+                        let text = std::ffi::CStr::from_ptr((*m).pDescription.cast()).to_string_lossy();
+                        println!("  debug layer: {text}");
+                    }
+                }
+                q.ClearStoredMessages();
+            }
+        };
+        let removed = |device: &ID3D12Device| -> String {
+            // SAFETY: a plain query.
+            match unsafe { device.GetDeviceRemovedReason() } {
+                Ok(()) => "the device stands".to_owned(),
+                Err(e) => format!("THE DEVICE IS REMOVED {:#010x} ({})", e.code().0, e.message().trim()),
+            }
+        };
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+        // SAFETY: the structure the query fills, of its size.
+        let _ = unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, std::ptr::from_mut(&mut options).cast(), size_of_val(&options) as u32) };
+        println!("tiled resources tier {}", options.TiledResourcesTier.0);
+        let make = |kind: D3D12_HEAP_TYPE| -> Option<ID3D12Heap> {
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: SIZE as u64,
+                Properties: D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() },
+                Alignment: 0,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: a valid description; the out pointer is ours.
+            let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+            println!("a heap of type {}: {}", kind.0, hr(&made));
+            heap
+        };
+        let (Some(lead), Some(front)) = (make(D3D12_HEAP_TYPE_DEFAULT), make(D3D12_HEAP_TYPE_GPU_UPLOAD)) else { return };
+        // The title's back as private memory: reserved and committed at once,
+        // read-write, write-watched as `xmem`'s are, 64 KiB aligned (an
+        // allocation's base always is).
+        // SAFETY: our own allocation of `SIZE` bytes, released at the end.
+        let base = unsafe { mem::VirtualAlloc(std::ptr::null(), SIZE, mem::MEM_RESERVE | mem::MEM_COMMIT | MEM_WRITE_WATCH, mem::PAGE_READWRITE) }.cast::<u8>();
+        assert!(!base.is_null());
+        fill(base, SIZE, 11);
+        let region = std::env::var("VICTORY_TILES_OPEN").is_ok_and(|v| v == "region");
+        let opened = if region { open(&device, From::Region(base as usize)) } else { open(&device, From::Part(base as usize, SIZE)) };
+        println!("private memory opened ({}): {}", if region { "whole allocation" } else { "a part" }, hr(&opened));
+        let Ok(back) = opened else {
+            messages(&device);
+            return;
+        };
+        println!("  {}", describe(&back));
+        // Pinning: what the title could still do with the pages.
+        // SAFETY: a page of our allocation; protection put back.
+        unsafe {
+            let mut old = 0;
+            let protect = mem::VirtualProtect(base.add(K64).cast(), K64, mem::PAGE_READONLY, &mut old) != 0;
+            let error = windows_sys::Win32::Foundation::GetLastError();
+            if protect {
+                mem::VirtualProtect(base.add(K64).cast(), K64, mem::PAGE_READWRITE, &mut old);
+            }
+            println!("  pinned: a guard (read-only) over a page while the heap stands: {protect} (error {error})");
+        }
+        let mut rig = Rig::new(&device).expect("a rig");
+        // One reserved buffer: two tiles on the lead's heap, two on the
+        // front's, then the back's.
+        let (n_lead, n_front, n_back) = (2u32, 2u32, TILES as u32);
+        let total = (n_lead + n_front + n_back) as u64 * K64 as u64;
+        let mut reserved: Option<ID3D12Resource> = None;
+        // SAFETY: a valid description; the out pointer is ours.
+        let made = unsafe { device.CreateReservedResource(&buffer_desc(total, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_RESOURCE_STATE_COMMON, None, &mut reserved) };
+        println!("a reserved buffer of {} tiles: {made:?}", n_lead + n_front + n_back);
+        let Some(reserved) = reserved else { return };
+        let map = |rig: &Rig, x: u32, tiles: u32, heap: &ID3D12Heap| {
+            let start = D3D12_TILED_RESOURCE_COORDINATE { X: x, Y: 0, Z: 0, Subresource: 0 };
+            let size = D3D12_TILE_REGION_SIZE { NumTiles: tiles, UseBox: false.into(), Width: tiles, Height: 1, Depth: 1 };
+            // SAFETY: one region inside the buffer onto as many tiles from the heap's start.
+            unsafe {
+                rig.queue.UpdateTileMappings(&reserved, 1, Some(&start), Some(&size), heap, 1, Some(&D3D12_TILE_RANGE_FLAG_NONE), Some(&0), Some(&tiles), D3D12_TILE_MAPPING_FLAG_NONE)
+            };
+        };
+        map(&rig, 0, n_lead, &lead);
+        map(&rig, n_lead, n_front, &front);
+        let sane = rig.run(|_| {});
+        println!("tiles on the default and the GPU upload heap: {:?}; {}", sane.as_ref().err(), removed(&device));
+        messages(&device);
+        // The route without an opened heap: a heap of our own in the PC's
+        // memory, cached for the CPU (custom, pool L0, write-back), mapped
+        // for the CPU through a buffer placed over it, its tiles in the same
+        // reserved buffer behind the front's.
+        {
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: SIZE as u64,
+                Properties: D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_CUSTOM,
+                    CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+                    MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                    ..Default::default()
+                },
+                Alignment: 0,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: a valid description; the out pointer is ours.
+            let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+            println!("a custom heap in the PC's memory, write-back: {}", hr(&made));
+            if let Some(heap) = heap {
+                println!("  {}", describe(&heap));
+                let mut cpu: Option<ID3D12Resource> = None;
+                // SAFETY: a buffer over the whole heap; the out pointer is ours.
+                let placed = unsafe { device.CreatePlacedResource(&heap, 0, &buffer_desc(SIZE as u64, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COMMON, None, &mut cpu) };
+                println!("  a buffer placed over it: {}", hr(&placed));
+                let cpu = cpu.expect("placed");
+                let mut at = std::ptr::null_mut();
+                // SAFETY: our buffer, mapped whole while the test runs.
+                let mapped = unsafe { cpu.Map(0, None, Some(&mut at)) };
+                let mut front_at = std::ptr::null_mut();
+                let mut fb: Option<ID3D12Resource> = None;
+                // SAFETY: a buffer over the front heap, mapped; out pointers ours.
+                unsafe {
+                    let _ = device.CreatePlacedResource(&front, 0, &buffer_desc(SIZE as u64, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COMMON, None, &mut fb);
+                    if let Some(fb) = &fb {
+                        let _ = fb.Map(0, None, Some(&mut front_at));
+                    }
+                }
+                println!("  mapped for the CPU at {:#x} ({}); the GPU upload heap's mapping at {:#x}", at as usize, hr(&mapped), front_at as usize);
+                let region = |a: usize| {
+                    let mut m = mem::MEMORY_BASIC_INFORMATION::default();
+                    // SAFETY: a query of our own address space.
+                    unsafe { mem::VirtualQuery(a as *const c_void, &mut m, size_of_val(&m)) };
+                    format!("allocation base {:#x}, region {:#x}+{:#x}, type {:#x}, protect {:#x}", m.AllocationBase as usize, m.BaseAddress as usize, m.RegionSize, m.Type, m.Protect)
+                };
+                println!("  its mapping: {}", region(at as usize));
+                println!("  the GPU upload heap's: {}", region(front_at as usize));
+                // Bigger ones, as the back would be: where their mappings fall.
+                for mib in [100u64, 100] {
+                    let desc = D3D12_HEAP_DESC { SizeInBytes: mib << 20, ..desc };
+                    let mut h: Option<ID3D12Heap> = None;
+                    let mut b: Option<ID3D12Resource> = None;
+                    let mut p = std::ptr::null_mut();
+                    // SAFETY: valid descriptions; out pointers ours; leaked for the test's life.
+                    unsafe {
+                        let _ = device.CreateHeap(&desc, &mut h);
+                        if let Some(h) = &h {
+                            let _ = device.CreatePlacedResource(h, 0, &buffer_desc(mib << 20, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COMMON, None, &mut b);
+                        }
+                        if let Some(b) = &b {
+                            let _ = b.Map(0, None, Some(&mut p));
+                        }
+                    }
+                    println!("  a {mib} MiB one mapped at {:#x}: {}", p as usize, region(p as usize));
+                    std::mem::forget((h, b));
+                }
+                let at = at.cast::<u8>();
+                fill(at, SIZE, 23);
+                let x = n_lead + n_front;
+                let start = D3D12_TILED_RESOURCE_COORDINATE { X: x, Y: 0, Z: 0, Subresource: 0 };
+                let size = D3D12_TILE_REGION_SIZE { NumTiles: n_back, UseBox: false.into(), Width: n_back, Height: 1, Depth: 1 };
+                // SAFETY: one region inside the buffer onto as many tiles from the heap's start.
+                unsafe {
+                    rig.queue.UpdateTileMappings(&reserved, 1, Some(&start), Some(&size), &heap, 1, Some(&D3D12_TILE_RANGE_FLAG_NONE), Some(&0), Some(&n_back), D3D12_TILE_MAPPING_FLAG_NONE)
+                };
+                let after = rig.run(|_| {});
+                println!("  its tiles mapped behind the front's: {:?}; {}", after.as_ref().err(), removed(&device));
+                messages(&device);
+                if after.is_ok() {
+                    let off = x as u64 * K64 as u64;
+                    let read = rig.fetch(&reserved, off, SIZE);
+                    println!("  the card reads its bytes through the tiles: {}", read.as_ref().is_ok_and(|b| same(at, b)));
+                    let read = rig.fetch(&reserved, n_lead as u64 * K64 as u64, n_front as usize * K64);
+                    println!("  and the front's through its tiles: {}", read.as_ref().is_ok_and(|b| same(front_at.cast(), b)));
+                    let new: Vec<u8> = (0..K64).map(|i| (i as u8) ^ 0x3c).collect();
+                    let stored = rig.store(&reserved, off + 4 * K64 as u64, &new);
+                    // SAFETY: inside the mapping.
+                    println!("  a copy into its tiles shows at its CPU address: {}", stored.is_ok() && same(unsafe { at.add(4 * K64) }, &new));
+                    // CPU writers and readers while the card reads all and writes a part, 3 s.
+                    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let base_w = at as usize + 8 * K64;
+                    let writers: Vec<_> = (0..4usize)
+                        .map(|t| {
+                            let stop = stop.clone();
+                            std::thread::spawn(move || {
+                                let (mut k, mut n, mut sum) = (t * 4096, 0u32, 0u32);
+                                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                    k = (k + 64 * 97) % (8 * K64 - 4);
+                                    let p = (base_w + (k & !3)) as *mut u32;
+                                    // SAFETY: inside the mapping, held until joined.
+                                    unsafe {
+                                        p.write_volatile(n);
+                                        sum = sum.wrapping_add(p.read_volatile());
+                                    }
+                                    n = n.wrapping_add(1);
+                                }
+                                std::hint::black_box(sum);
+                            })
+                        })
+                        .collect();
+                    let sink = rig.committed(D3D12_HEAP_TYPE_DEFAULT, total, D3D12_RESOURCE_STATE_COMMON).expect("a sink");
+                    let began = std::time::Instant::now();
+                    let (mut rounds, mut ok) = (0, true);
+                    while began.elapsed().as_secs() < 3 {
+                        // SAFETY: live buffers, ranges inside them.
+                        if rig.run(|l| unsafe {
+                            l.CopyBufferRegion(&sink, 0, &reserved, 0, total);
+                            l.CopyBufferRegion(&reserved, off, &sink, 0, K64 as u64);
+                        }).is_err() {
+                            ok = false;
+                            break;
+                        }
+                        rounds += 1;
+                    }
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    for w in writers {
+                        let _ = w.join();
+                    }
+                    println!("  {rounds} rounds of the card copying it all and writing the back while the CPU writes and reads it: ok {ok}; {}", removed(&device));
+                    // Shader writes through a root view into the back's tiles.
+                    // SAFETY: inside the mapping.
+                    unsafe { at.cast::<[u32; 3]>().write([40, 2, 0]) };
+                    // SAFETY: a live buffer.
+                    let shaded = rig.shade(unsafe { reserved.GetGPUVirtualAddress() } + off);
+                    // SAFETY: as above.
+                    println!("  a shader's store through the tiles shows at the CPU address: {} ({})", shaded.is_ok() && unsafe { at.cast::<[u32; 3]>().read()[2] } == 42, hr(&shaded));
+                    messages(&device);
+                }
+            }
+        }
+        if std::env::var("VICTORY_TILES_OPENED").as_deref() != Ok("1") {
+            println!("(the opened heap's tiles are tried only with VICTORY_TILES_OPENED=1)");
+            return;
+        }
+        println!("now the tiles onto the opened heap");
+        map(&rig, n_lead + n_front, n_back, &back);
+        println!("  right after the call: {}", removed(&device));
+        let after = rig.run(|_| {});
+        println!("  after a fence: {:?}; {}", after.as_ref().err(), removed(&device));
+        messages(&device);
+        if after.is_err() {
+            // SAFETY: our allocation; the heap goes first.
+            drop(back);
+            unsafe { mem::VirtualFree(base.cast(), 0, mem::MEM_RELEASE) };
+            return;
+        }
+        let at = (n_lead + n_front) as u64 * K64 as u64;
+        let read = rig.fetch(&reserved, at, SIZE);
+        println!("the card reads the private memory through the tiles: {}", match &read {
+            Ok(b) => if same(base, b) { "its bytes".to_owned() } else { "OTHER BYTES".to_owned() },
+            Err(e) => format!("failed {e}"),
+        });
+        // The card writes through the tiles; the CPU reads it at its address.
+        let new: Vec<u8> = (0..K64).map(|i| (i as u8) ^ 0x6c).collect();
+        let stored = rig.store(&reserved, at + 4 * K64 as u64, &new);
+        println!("a copy into the tiles shows in the private memory: {}", stored.is_ok() && same(unsafe { base.add(4 * K64) }, &new));
+        // CPU writers into the rest while the card copies the whole buffer, 3 s.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writers: Vec<_> = (0..4usize)
+            .map(|t| {
+                let stop = stop.clone();
+                let at = base as usize + 8 * K64;
+                std::thread::spawn(move || {
+                    let mut k = t * 4096;
+                    let mut n = 0u32;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        k = (k + 64 * 97) % (8 * K64 - 4);
+                        // SAFETY: inside the allocation, held until the writers are joined.
+                        unsafe { ((at + (k & !3)) as *mut u32).write_volatile(n) };
+                        n = n.wrapping_add(1);
+                    }
+                })
+            })
+            .collect();
+        let sink = rig.committed(D3D12_HEAP_TYPE_DEFAULT, total, D3D12_RESOURCE_STATE_COMMON).expect("a sink");
+        let began = std::time::Instant::now();
+        let (mut rounds, mut ok) = (0, true);
+        while began.elapsed().as_secs() < 3 {
+            // SAFETY: two live buffers, ranges inside both.
+            if rig.run(|l| unsafe {
+                l.CopyBufferRegion(&sink, 0, &reserved, 0, total);
+                l.CopyBufferRegion(&reserved, at, &sink, 0, K64 as u64);
+            }).is_err() {
+                ok = false;
+                break;
+            }
+            rounds += 1;
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for w in writers {
+            let _ = w.join();
+        }
+        println!("{rounds} rounds of the card copying all of it and writing the back while the CPU writes it: ok {ok}; {}", removed(&device));
+        messages(&device);
+        drop(reserved);
+        drop(back);
+        // SAFETY: our allocation, the heap gone.
+        let freed = unsafe { mem::VirtualFree(base.cast(), 0, mem::MEM_RELEASE) } != 0;
+        println!("released after the heap went: {freed}");
+    }
 }

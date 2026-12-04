@@ -5,7 +5,9 @@
 //! is shown, so that a screenshot carries them, with what it costs itself on
 //! the submitting thread. Made again twice a second from the counters of
 //! the frame-rate line, memory and textures; a frame itself only copies the
-//! box out of a buffer in the card's memory. Copied onto the swap chain's
+//! box out of a buffer in the card's memory. Every frame's time is kept too,
+//! for the 1% low, the hitches and a frame-time graph above the others (as the
+//! HUDs of the VIctory-xmem, VIctory-LITE and VIctory-Fast forks show them). Copied onto the swap chain's
 //! buffer, behind the title's picture: saved frames and the frame recorder
 //! see the title's own.
 //!
@@ -13,6 +15,7 @@
 //! of its theme, scaled by the picture's height. The start's notice and the
 //! advisor (F2), at the top in the middle, are drawn the same way.
 
+use std::collections::VecDeque;
 use std::sync::{Once, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -39,6 +42,19 @@ const HISTORY: usize = 240;
 /// What each graph shows, written in its corner.
 const GRAPH_NAMES: [&str; GRAPHS] = ["FPS/60", "CPU", "RAM/PC", "VRAM"];
 const GRAPH_COLOURS: [Rgb; GRAPHS] = [theme::CYAN, theme::PINK, theme::AMBER, theme::MINT];
+
+/// Every frame's time is kept for the last [`FRAMES`] frames (about 25 s at 24 fps): the
+/// 1% low and the hitches are told of them. A hidden panel keeps none.
+const FRAMES: usize = 600;
+/// The frame-time graph above the others: the last frames, one bar each with a gap between
+/// (as many as fit, [`FRAME_GRAPH`] at most), 0 to [`FRAME_GRAPH_MS`] high (a bar 6% high at
+/// least), a line at [`FRAME_TARGET_MS`] (30 fps, half the height).
+const FRAME_GRAPH: usize = 240;
+const FRAME_GRAPH_MS: f32 = 2e3 / 30.0;
+const FRAME_TARGET_MS: f32 = 1e3 / 30.0;
+const FRAME_GRAPH_NAME: &str = "FRAME MS";
+/// A frame this long or longer is a hitch.
+const HITCH_MS: f32 = 80.0;
 
 /// The texts are put into one of these in turn: the card reads the others,
 /// at most half a second old.
@@ -120,7 +136,7 @@ enum Kind {
 /// The stats panel's width at 100%, and the most rows it shows (every part on): rows of a
 /// name and a number, rows of smaller text, and lines between parts.
 const STATS_WIDTH: u32 = 264;
-const STATS_MOST: (u32, u32, u32) = (20, 6, 7);
+const STATS_MOST: (u32, u32, u32) = (22, 6, 7);
 
 /// The biggest picture of a box of `kind` at `pct` percent, in pixels: its buffers are that
 /// big, and what is drawn of it may be less high.
@@ -130,7 +146,7 @@ fn box_size(kind: Kind, pct: u32) -> (u32, u32) {
         Kind::Stats => {
             let m = stats_measures(pct);
             let (rows, small, dividers) = STATS_MOST;
-            let graphs = m.divider + GRAPHS as u32 * (m.graph + m.graph_gap) - m.graph_gap;
+            let graphs = m.divider + m.frame_graph + m.graph_gap + GRAPHS as u32 * (m.graph + m.graph_gap) - m.graph_gap;
             (m.width, m.top + rows * m.step + small * m.small_step + dividers * m.divider + graphs + m.bottom)
         }
         Kind::Notice(columns, lines) => {
@@ -325,6 +341,9 @@ fn upscaler(dlss: Option<(&str, Option<char>)>) -> StatRow {
 struct Numbers {
     ms: f64,
     worst: f64,
+    /// The 1% low in frames a second, and the hitches, of the last [`FRAMES`] frames ([`lows`]).
+    low: Option<f64>,
+    hitches: usize,
     cost: f64,
     c: [f64; COUNTERS],
     pc: Pc,
@@ -356,10 +375,18 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     let small = |label: &str, value: String| StatRow::Metric { label: label.to_owned(), value, color: theme::MUTED, bold: false, small: true };
     let mut groups: Vec<Vec<StatRow>> = Vec::new();
     if parts.fps {
+        // A 1% low under 60% of the frame rate (uneven frames) shows in the note's colour, and
+        // so do hitches.
+        let low = match n.low {
+            Some(low) => metric("1% LOW", format!("{low:.1}"), if low < fps * 0.6 { theme::AMBER } else { theme::TEXT }),
+            None => metric("1% LOW", "--".to_owned(), theme::MUTED),
+        };
         groups.push(vec![
             StatRow::Metric { label: "FPS".to_owned(), value: format!("{fps:.1}"), color: theme::CYAN, bold: true, small: false },
             metric("FRAME", format!("{ms:.1} MS"), theme::TEXT),
+            low,
             metric("LONGEST", format!("{:.0} MS", n.worst), theme::MUTED),
+            metric("HITCHES", format!("{}", n.hitches), if n.hitches > 0 { theme::AMBER } else { theme::MUTED }),
         ]);
     }
     if parts.game {
@@ -422,9 +449,24 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     out
 }
 
-/// The numbers now. `c`: [`Counters`] per frame, `output` the picture's size.
+/// Of frame times in milliseconds: the 1% low, in frames a second over the slowest 1% of
+/// them (at least one), and how many are hitches ([`HITCH_MS`] or longer). None of none.
+fn lows(times: &VecDeque<f32>) -> Option<(f64, usize)> {
+    if times.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<f32> = times.iter().copied().collect();
+    sorted.sort_unstable_by(|a, b| b.total_cmp(a));
+    let slowest = &sorted[..sorted.len().div_ceil(100)];
+    let mean = slowest.iter().map(|&t| f64::from(t)).sum::<f64>() / slowest.len() as f64;
+    let hitches = sorted.iter().take_while(|&&t| t >= HITCH_MS).count();
+    Some((1e3 / mean.max(0.001), hitches))
+}
+
+/// The numbers now. `c`: [`Counters`] per frame, `output` the picture's size, `lows` the
+/// last frames' ([`lows`]).
 #[allow(clippy::too_many_arguments)]
-fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (u32, u32), host: &Host, parts: Parts) -> Numbers {
+fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, lows: Option<(f64, usize)>, cost: f64, pc: Pc, output: (u32, u32), host: &Host, parts: Parts) -> Numbers {
     let (_, private) = process_memory();
     let [budget, used, _, shared] = host.video_memory().unwrap_or_default();
     let console = match crate::console::current() {
@@ -444,6 +486,8 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
     Numbers {
         ms,
         worst,
+        low: lows.map(|(low, _)| low),
+        hitches: lows.map_or(0, |(_, hitches)| hitches),
         cost,
         c,
         pc,
@@ -480,6 +524,8 @@ struct StatsMeasures {
     divider_at: u32,
     graph: u32,
     graph_gap: u32,
+    /// The frame-time graph's height.
+    frame_graph: u32,
 }
 
 fn stats_measures(pct: u32) -> StatsMeasures {
@@ -497,6 +543,7 @@ fn stats_measures(pct: u32) -> StatsMeasures {
         divider_at: s(2, lp),
         graph: s(14, lp),
         graph_gap: s(4, lp),
+        frame_graph: s(30, lp),
     }
 }
 
@@ -506,6 +553,8 @@ fn stats_measures(pct: u32) -> StatsMeasures {
 #[derive(Debug, PartialEq)]
 struct StatsPlaces {
     rows: Vec<u32>,
+    /// The frame-time graph's top, above the others.
+    frame: Option<u32>,
     graphs: Vec<u32>,
     height: u32,
 }
@@ -523,23 +572,48 @@ fn stats_places(rows: &[StatRow], graphs: bool, pct: u32) -> StatsPlaces {
         };
     }
     let mut graph_tops = Vec::new();
+    let mut frame = None;
     if graphs {
         // A dividing line, unless the graphs are all there is.
         if !rows.is_empty() {
             y += m.divider;
         }
+        frame = Some(y);
+        y += m.frame_graph + m.graph_gap;
         for _ in 0..GRAPHS {
             graph_tops.push(y);
             y += m.graph + m.graph_gap;
         }
         y -= m.graph_gap;
     }
-    StatsPlaces { rows: tops, graphs: graph_tops, height: y + m.bottom }
+    StatsPlaces { rows: tops, frame, graphs: graph_tops, height: y + m.bottom }
+}
+
+/// The colour of a frame's bar in the frame-time graph: within 30 fps, within 20, or slower.
+fn frame_colour(ms: f32) -> Rgb {
+    if ms <= FRAME_TARGET_MS + 0.5 {
+        theme::MINT
+    } else if ms <= 50.0 {
+        theme::AMBER
+    } else {
+        theme::CORAL
+    }
+}
+
+/// A graph's name in its upper left corner, on a patch of the graph's background: the bars
+/// under it are bright.
+fn graph_name(c: &mut Canvas, (x0, x1): (u32, u32), top: u32, high: u32, name: &str, pct: u32) {
+    let line = border(pct);
+    let face = Face::mono(text_px(9, pct), true);
+    let patch = c.text_width(name, face).max(0) as u32 + 2 * line + 2;
+    c.fill_rect(x0, top, (x0 + patch).min(x1), top + (face.px + 2 * line).min(high), theme::GRAPH_BG);
+    c.text(x0 as i32 + 2, top as i32, name, face, theme::TEXT, 0);
 }
 
 /// The stats panel's picture and how much of its height is drawn. `graphs`: the samples of
-/// each graph, 0 to 1 of its scale, or none for a panel without graphs.
-fn render_stats(rows: &[StatRow], graphs: Option<&[Vec<f32>]>, pct: u32) -> Option<(Canvas, u32)> {
+/// each graph, 0 to 1 of its scale, or none for a panel without graphs; `frame_ms`: the last
+/// frames' times in milliseconds for the frame-time graph, the newest last.
+fn render_stats(rows: &[StatRow], graphs: Option<&[Vec<f32>]>, frame_ms: &[f32], pct: u32) -> Option<(Canvas, u32)> {
     let (w, most) = box_size(Kind::Stats, pct);
     let mut c = Canvas::new(w, most)?;
     let m = stats_measures(pct);
@@ -573,12 +647,32 @@ fn render_stats(rows: &[StatRow], graphs: Option<&[Vec<f32>]>, pct: u32) -> Opti
         }
     }
     if let Some(history) = graphs {
-        if let (Some(&first), false) = (places.graphs.first(), rows.is_empty()) {
+        if let (Some(first), false) = (places.frame, rows.is_empty()) {
             let at = first - m.divider + m.divider_at;
             c.fill_rect(m.pad, at, w - m.pad, at + line, theme::DIVIDER);
         }
         let (x0, x1) = (m.pad, w - m.pad);
         let across = x1 - x0;
+        if let Some(top) = places.frame {
+            let high = m.frame_graph;
+            c.fill_rect(x0, top, x1, top + high, theme::GRAPH_BG);
+            // One bar a frame, the newest on the right, a gap between bars (as the
+            // VIctory-xmem fork's HUD draws it): as many frames as there are bars.
+            let wide = s(2, layout_scale(pct)).max(1);
+            let pitch = wide + (wide / 2).max(1);
+            let bars = (across / pitch) as usize;
+            let kept = frame_ms.len().min(FRAME_GRAPH).min(bars);
+            let recent = &frame_ms[frame_ms.len() - kept..];
+            // 30 fps at half the height, under the bars.
+            let at = top + high - ((FRAME_TARGET_MS / FRAME_GRAPH_MS) * high as f32).round() as u32;
+            c.fill_rect(x0, at, x1, at + line, theme::DIVIDER);
+            for (back, &ms) in recent.iter().rev().enumerate() {
+                let bx = x1 - back as u32 * pitch - wide;
+                let bar = ((ms / FRAME_GRAPH_MS).clamp(0.06, 1.0) * high as f32).round().max(1.0) as u32;
+                c.fill_rect(bx, top + high - bar, bx + wide, top + high, frame_colour(ms));
+            }
+            graph_name(&mut c, (x0, x1), top, high, FRAME_GRAPH_NAME, pct);
+        }
         for (i, &top) in places.graphs.iter().enumerate() {
             c.fill_rect(x0, top, x1, top + m.graph, theme::GRAPH_BG);
             let samples = history.get(i).map_or(&[][..], Vec::as_slice);
@@ -589,12 +683,7 @@ fn render_stats(rows: &[StatRow], graphs: Option<&[Vec<f32>]>, pct: u32) -> Opti
                 let high = (value.clamp(0.0, 1.0) * m.graph as f32).round() as u32;
                 c.fill_rect(x0 + dx, top + m.graph - high, x0 + dx + 1, top + m.graph, GRAPH_COLOURS[i]);
             }
-            // Its name in its corner, on a patch of the graph's background: the bars under it
-            // are bright.
-            let face = Face::mono(text_px(9, pct), true);
-            let patch = c.text_width(GRAPH_NAMES[i], face).max(0) as u32 + 2 * line + 2;
-            c.fill_rect(x0, top, (x0 + patch).min(x1), top + (face.px + 2 * line).min(m.graph), theme::GRAPH_BG);
-            c.text(x0 as i32 + 2, top as i32, GRAPH_NAMES[i], face, theme::TEXT, 0);
+            graph_name(&mut c, (x0, x1), top, m.graph, GRAPH_NAMES[i], pct);
         }
     }
     Some((c, height))
@@ -820,6 +909,11 @@ pub(super) struct Panel {
     output: (u32, u32),
     /// The graphs' samples, 0 to 1 of their scales ([`GRAPHS`]).
     history: Vec<Vec<f32>>,
+    /// Every frame's time in milliseconds, the last [`FRAMES`]; when the last frame came
+    /// (none while hidden); and the frame-time graph's frames at the last text.
+    times: VecDeque<f32>,
+    frame_at: Option<Instant>,
+    frame_ms: Vec<f32>,
     /// [`cpu_times`] at the last text, and when.
     cpu: Option<((u64, u64, u64), Instant)>,
 }
@@ -844,6 +938,9 @@ impl Panel {
             failed_at: None,
             output: (0, 0),
             history: vec![Vec::new(); GRAPHS],
+            times: VecDeque::with_capacity(FRAMES),
+            frame_at: None,
+            frame_ms: Vec::new(),
             cpu: None,
         }
     }
@@ -878,9 +975,18 @@ impl Panel {
         }
         if !shown().load(Ordering::Relaxed) {
             self.frames = 0;
+            // Re-shown, its frame times start over: the hidden gap is none of them.
+            self.frame_at = None;
+            self.times.clear();
             return;
         }
         let now = Instant::now();
+        if let Some(at) = self.frame_at.replace(now) {
+            if self.times.len() == FRAMES {
+                self.times.pop_front();
+            }
+            self.times.push_back(((now - at).as_secs_f64() * 1e3) as f32);
+        }
         if self.frames == 0 {
             // Shown from here on, whatever the hidden gap was: a window
             // that keeps it in `since` and `last` prints the gap as a
@@ -904,8 +1010,10 @@ impl Panel {
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
         let pc = self.sample(1e3 / ms.max(0.001), host);
         let parts = parts();
-        self.rows = rows(&numbers(c, ms, self.worst, cost, pc, self.output, host, parts), parts);
+        self.rows = rows(&numbers(c, ms, self.worst, lows(&self.times), cost, pc, self.output, host, parts), parts);
         self.graphs = parts.graphs;
+        self.frame_ms.clear();
+        self.frame_ms.extend(self.times.iter().skip(self.times.len().saturating_sub(FRAME_GRAPH)));
         self.made = true;
         self.changed = true;
         (self.since, self.frames, self.worst) = (now, 0, 0.0);
@@ -949,7 +1057,7 @@ impl Panel {
         }
         let Some(buffers) = &mut self.buffers else { return };
         if std::mem::take(&mut self.changed)
-            && let Some((canvas, drawn)) = render_stats(&self.rows, self.graphs.then_some(&self.history[..]), pct)
+            && let Some((canvas, drawn)) = render_stats(&self.rows, self.graphs.then_some(&self.history[..]), &self.frame_ms, pct)
         {
             buffers.write(&canvas, drawn);
         }
@@ -1351,6 +1459,7 @@ mod tests {
         shown().store(true, Ordering::Relaxed);
         p.frame(false);
         assert_eq!(p.worst, 0.0, "the hidden gap became a frame time");
+        assert!(p.times.is_empty(), "the hidden gap became a frame time");
         assert_eq!(p.frames, 1);
         shown().store(was, Ordering::Relaxed);
     }
@@ -1441,6 +1550,8 @@ mod tests {
         Numbers {
             ms: 9999.9,
             worst: 99_999.0,
+            low: Some(9999.9),
+            hitches: 99_999,
             cost: 99_999.0,
             c,
             pc: Pc { cpu_game: 100.0, cpu_pc: 100.0, free: 127 << 30, total: 128 << 30, commit_left: 199 << 30 },
@@ -1478,7 +1589,7 @@ mod tests {
                 .collect()
         };
         assert!(labels(NONE).is_empty());
-        assert_eq!(labels(Parts { fps: true, ..NONE }), ["FPS", "FRAME", "LONGEST"]);
+        assert_eq!(labels(Parts { fps: true, ..NONE }), ["FPS", "FRAME", "1% LOW", "LONGEST", "HITCHES"]);
         assert_eq!(labels(Parts { game: true, ..NONE }), ["CONSOLE", "BUILD"]);
         assert_eq!(labels(Parts { picture: true, ..NONE }), ["SCENE", "OUTPUT", "DLSS", "FRAME GEN 6X", "RAY TRACING"]);
         assert_eq!(labels(Parts { gpu: true, ..NONE }), ["GPU BUSY", "WAITS FOR GPU", "DRAWS", "DROPPED"]);
@@ -1486,7 +1597,7 @@ mod tests {
         assert_eq!(labels(Parts { cpu: true, ..NONE }), ["CPU GAME", "CPU PC", "FREE RAM", "RAM + PAGE FILE LEFT"]);
         assert_eq!(labels(Parts { specs: true, ..NONE }), ["LINE 40"; 4]);
         assert_eq!(labels(Parts { cost: true, ..NONE }), ["THIS PANEL"]);
-        assert_eq!(labels(Parts { fps: true, cost: true, ..NONE }), ["FPS", "FRAME", "LONGEST", "-", "THIS PANEL"]);
+        assert_eq!(labels(Parts { fps: true, cost: true, ..NONE }), ["FPS", "FRAME", "1% LOW", "LONGEST", "HITCHES", "-", "THIS PANEL"]);
         let all = labels(ALL);
         assert_eq!(all.iter().filter(|l| *l == "-").count(), 7);
         assert!(all.first().is_some_and(|l| l != "-") && all.last().is_some_and(|l| l != "-"));
@@ -1505,6 +1616,32 @@ mod tests {
         assert_eq!(colour(&calm, "DROPPED"), Some(theme::MINT));
         assert_eq!(colour(&calm, "VRAM"), Some(theme::TEXT));
         assert_eq!(colour(&calm, "FREE RAM"), Some(theme::AMBER));
+        // Uneven frames and hitches show in the note's colour; none yet is told so.
+        let even = rows(&Numbers { ms: 40.0, low: Some(22.0), hitches: 0, ..fullest() }, Parts { fps: true, ..NONE });
+        assert_eq!(colour(&even, "1% LOW"), Some(theme::TEXT));
+        assert_eq!(colour(&even, "HITCHES"), Some(theme::MUTED));
+        let uneven = rows(&Numbers { ms: 40.0, low: Some(12.0), hitches: 2, ..fullest() }, Parts { fps: true, ..NONE });
+        assert_eq!(colour(&uneven, "1% LOW"), Some(theme::AMBER));
+        assert_eq!(colour(&uneven, "HITCHES"), Some(theme::AMBER));
+        let none = rows(&Numbers { low: None, ..fullest() }, Parts { fps: true, ..NONE });
+        assert_eq!(label_and_value(&none[2]), ("1% LOW", "--"));
+    }
+
+    /// The 1% low is the frame rate of the slowest 1% of the frames, at least one of them,
+    /// and a hitch a frame of 80 ms or more.
+    #[test]
+    fn the_slowest_frames_make_the_1_percent_low() {
+        assert_eq!(lows(&VecDeque::new()), None);
+        // 200 frames: 198 of 40 ms, one of 100 and one of 50. 1% of 200 is 2: (100 + 50) / 2.
+        let mut times: VecDeque<f32> = std::iter::repeat_n(40.0, 198).collect();
+        times.extend([100.0, 50.0]);
+        let (low, hitches) = lows(&times).unwrap();
+        assert!((low - 1e3 / 75.0).abs() < 1e-6, "{low}");
+        assert_eq!(hitches, 1);
+        // Fewer than 100 frames: the slowest alone.
+        let (low, hitches) = lows(&[40.0, 80.0, 20.0].into_iter().collect()).unwrap();
+        assert!((low - 12.5).abs() < 1e-6, "{low}");
+        assert_eq!(hitches, 1);
     }
 
     /// The fullest panel fits its box at every scale: each row across it, and all of them
@@ -1537,8 +1674,9 @@ mod tests {
     fn a_box_is_painted() {
         let full = rows(&fullest(), ALL);
         let history = vec![vec![0.5; HISTORY]; GRAPHS];
+        let frames = vec![40.0; FRAME_GRAPH];
         for pct in SCALES {
-            let (canvas, drawn) = render_stats(&full, Some(&history), pct).expect("a picture");
+            let (canvas, drawn) = render_stats(&full, Some(&history), &frames, pct).expect("a picture");
             let (w, most) = box_size(Kind::Stats, pct);
             assert_eq!((canvas.width, canvas.height), (w, most));
             assert_eq!(drawn, stats_places(&full, true, pct).height);
@@ -1571,7 +1709,7 @@ mod tests {
     fn graphs_are_bars_of_their_samples() {
         for pct in SCALES {
             let graphs = vec![vec![0.0, 1.0], vec![0.5], Vec::new(), vec![1.0; HISTORY]];
-            let (canvas, drawn) = render_stats(&[], Some(&graphs), pct).expect("a picture");
+            let (canvas, drawn) = render_stats(&[], Some(&graphs), &[], pct).expect("a picture");
             let places = stats_places(&[], true, pct);
             let m = stats_measures(pct);
             let (left, right) = (m.pad, m.width - m.pad - 1);
@@ -1597,6 +1735,39 @@ mod tests {
             assert_eq!(canvas.pixel(left - 1, fourth + m.graph - 1), theme::BG);
             // The box holds the graphs.
             assert!(fourth + m.graph < drawn);
+        }
+    }
+
+    /// The frame-time graph: a bar a frame with gaps between, the newest on the right, as
+    /// high as its time of 66.7 ms and coloured by it; no frames yet, its background.
+    #[test]
+    fn frame_times_are_bars_above_the_graphs() {
+        for pct in SCALES {
+            let m = stats_measures(pct);
+            let places = stats_places(&[], true, pct);
+            let top = places.frame.expect("a frame-time graph");
+            assert!(top + m.frame_graph < places.graphs[0]);
+            let (left, right) = (m.pad, m.width - m.pad - 1);
+            let bottom = top + m.frame_graph - 1;
+            let (empty, _) = render_stats(&[], Some(&[]), &[], pct).expect("a picture");
+            assert_eq!(empty.pixel(right, bottom), theme::GRAPH_BG);
+            // Many frames of 20 ms, then one of 150 (a stutter, above the scale), then the
+            // newest of 40.
+            let mut frames = vec![20.0; FRAME_GRAPH * 2];
+            frames.extend([150.0, 40.0]);
+            let (canvas, _) = render_stats(&[], Some(&[]), &frames, pct).expect("a picture");
+            // The newest, 40 of 66.7 ms: amber, at the right edge, its top under the graph's top.
+            assert_eq!(canvas.pixel(right, bottom), theme::AMBER);
+            assert_eq!(canvas.pixel(right, top + m.frame_graph / 4), theme::GRAPH_BG);
+            // The stutter, one bar back, reaches the top: coral.
+            assert!((right - 12..=right).any(|x| canvas.pixel(x, top) == theme::CORAL), "the stutter was lost at {pct}%");
+            // Frames within 30 fps are mint, low in the graph, with gaps between the bars,
+            // as far as the graph's left edge.
+            let row = |y: u32, a: u32| (a..a + 6).map(|x| canvas.pixel(x, y)).collect::<Vec<_>>();
+            let middle = row(bottom, right - (right - left) / 2);
+            assert!(middle.contains(&theme::MINT) && middle.contains(&theme::GRAPH_BG), "bars with gaps at {pct}%");
+            assert!((left..left + 16).any(|x| canvas.pixel(x, bottom) == theme::MINT), "the oldest bar near the left edge at {pct}%");
+            assert!(!row(top + m.frame_graph / 4, right - (right - left) / 2).contains(&theme::MINT));
         }
     }
 
@@ -1738,13 +1909,16 @@ mod tests {
             std::fs::write(dir.join(format!("{name}.ppm")), ppm).unwrap();
         };
         let history: Vec<Vec<f32>> = (0..GRAPHS).map(|g| (0..HISTORY).map(|i| 0.5 + 0.4 * ((i + g * 40) as f32 / 17.0).sin()).collect()).collect();
-        let (canvas, drawn) = render_stats(&rows(&fullest(), ALL), Some(&history), pct).expect("a picture");
+        let frames: Vec<f32> = (0..FRAME_GRAPH).map(|i| if i % 97 == 50 { 120.0 } else { 38.0 + 8.0 * (i as f32 / 9.0).sin() }).collect();
+        let (canvas, drawn) = render_stats(&rows(&fullest(), ALL), Some(&history), &frames, pct).expect("a picture");
         shot("panel-fullest", &canvas, drawn);
         let mut c = [0.0; COUNTERS];
         (c[1], c[3], c[10]) = (4000.0, 1200.0, 3120.0);
         let usual = Numbers {
             ms: 36.4,
             worst: 52.0,
+            low: Some(19.6),
+            hitches: 1,
             c,
             pc: Pc { cpu_game: 31.0, cpu_pc: 44.0, free: 14 << 30, total: 32 << 30, commit_left: 21 << 30 },
             private: 11 << 30,
@@ -1760,7 +1934,7 @@ mod tests {
             specs: ["CPU AMD RYZEN 7 7800X3D 8-CORE", "CPU 4.85 GHZ  16 THREADS", "RAM 32 GB  6000 MT/S  2 STICKS", "GPU GEFORCE RTX 5070  12 GB"].map(str::to_owned).to_vec(),
             ..fullest()
         };
-        let (canvas, drawn) = render_stats(&rows(&usual, Parts { cost: false, ..ALL }), Some(&history), pct).expect("a picture");
+        let (canvas, drawn) = render_stats(&rows(&usual, Parts { cost: false, ..ALL }), Some(&history), &frames, pct).expect("a picture");
         shot("panel-usual", &canvas, drawn);
         let lines: Vec<String> = super::super::menu::warmup_notice(120);
         let kind = Kind::Notice(lines.iter().map(|l| l.len() as u32).max().unwrap().min(NOTICE_COLUMNS), lines.len() as u32);
