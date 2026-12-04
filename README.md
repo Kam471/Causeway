@@ -1,126 +1,91 @@
-# VIctory-SandBar
+# Causeway
 
-VIctory-SandBar runs an Xbox Series title's own executable natively on Windows,
-with its graphics translated to Direct3D 12. It continues the
-[VIctory](https://github.com/Marvisak/VIctory) line of work (DLSS, frame
-generation, the F1 menu), and its own focus is the memory model: the title's
-memory placed in the card's memory over resizable BAR ("ReBar"), instead of
-copied there every frame.
+Causeway runs the Xbox Series build of the title natively on Windows, with its
+graphics translated to Direct3D 12, tuned for one kind of PC: a recent NVIDIA
+card, a 32:9 monitor, ray tracing on, DLSS frame generation, and a DualSense.
 
-![Before and after: where the title's memory lives and what is copied](docs/images/memory-model.png)
-
-> [!IMPORTANT]
-> **Requires Windows 11 version 24H2 or newer, a GeForce RTX 30 series or newer
-> card, and resizable BAR enabled.**
->
-> SandBar's memory model puts the title's memory in the card's memory through
-> resizable BAR ("ReBar"), using Direct3D 12 GPU upload heaps. Microsoft's runtime
-> offers them only on Windows 11 24H2 (build 26100) and newer, and only when the
-> **whole** of the card's memory is visible through ReBar. Windows 10 and Windows 11
-> 23H2 or older never offer them, even with ReBar on. **GeForce RTX 20 and GTX 16
-> cards have no ReBar support from NVIDIA**, so they cannot use it at all.
->
-> - Check your Windows version with `winver`: it must say 24H2 or newer.
-> - Update your graphics driver (NVIDIA 531.41 or newer is needed; use the latest).
-> - In the motherboard BIOS: boot in UEFI mode with **CSM off**, and turn on **Above 4G
->   Decoding** and **Re-Size BAR Support**. An old motherboard BIOS may need an update
->   to show these options.
-> - Check that the NVIDIA Control Panel's Help > System Information shows
->   **Resizable BAR: Yes** (or GPU-Z shows Resizable BAR: Enabled).
-> - Still "No" on an **RTX 3060 Ti, 3070, 3080 or 3090**? Many of these cards, made
->   before spring 2021, need a graphics card firmware (VBIOS) update before ReBar
->   works: NVIDIA's
->   [Resizable BAR Firmware Update Tool](https://nvidia.custhelp.com/app/answers/detail/a_id/5165)
->   for Founders Edition cards, or your card maker's support page for its model
->   (ASUS, MSI, Gigabyte, Zotac, EVGA, Palit, Gainward, Galax/KFA2, Inno3D...). Never
->   flash firmware meant for another card. Laptops: ReBar depends on the laptop
->   maker's BIOS updates.
-> - Without all of this, the game still runs, without the card pools and a little
->   slower, and says so in a message box at start.
+It is a merge fork. It takes [SandBar](https://github.com/SandBar-developer/VIctory-SandBar)'s
+memory model, [Darner](https://git.gtahub.st/trustno1/Darner)'s fixes and
+PlayStation pad support, and jaxe's shader-translation fixes, and keeps each
+one behind a switch, so any of them can be turned off on its own.
 
 > **No game files, code or assets are included.** You need your own legally
 > obtained copy of the title. Not affiliated with or endorsed by the title's
 > developer or publisher, nor by NVIDIA. See
 > [docs/asset-policy.md](docs/asset-policy.md).
 
-## Download
+## What it adds
 
-**[Latest release](https://github.com/SandBar-developer/VIctory-SandBar/releases)**:
-a zip with `victory.exe` and the rig launcher `Play-MyRig.cmd`. No game files.
-
-## Quick start
-
-1. Put the zip's contents next to `game_scarlett_master.exe` in **your own
-   dump** of the title's Xbox Series build v1.0.2.1.
-2. Double-click `victory.exe` (or `Play-MyRig.cmd`, which checks the PC first
-   and picks settings: [docs/rig-launcher.md](docs/rig-launcher.md)). Windows
-   may say the publisher is unknown: "More info", then "Run anyway".
-3. The first start asks once to download NVIDIA's DLSS files (about 70 MB), and
-   builds every shader before the first frame. This takes a while, once per
-   version.
-4. Press **F1** in the game for settings, **F3** for the stats panel. Every
-   setting: [docs/settings.md](docs/settings.md).
-5. If the memory model misbehaves, turn its parts off one at a time with a line
-   such as `VICTORY_POOL_MIRROR=0` in
-   `%LOCALAPPDATA%\victory\victory-settings.txt`
-   ([how](docs/memory.md#defaults-and-turning-one-off)).
+- **32:9 at full width.** `Play-Wide.cmd` starts the Series X profile at
+  5120x1440 with DLSS and frame generation 2x, and turns Windows HDR off for the
+  session (it is put back when the game closes).
+- **Ray tracing on by default**, with SandBar's ray tracing fixes pinned on and
+  the big ray tracing shaders set aside while they build, so there are no 2-5 s
+  freezes the first time they appear. `-Extra VICTORY_HW_RT=0` turns it off.
+- **DualSense**: adaptive triggers, light bar, PlayStation button prompts and
+  cursor, from Darner. Xbox pads and keyboard and mouse play as before.
+- **No crash while loading on 32 GB PCs.** SandBar's automatic RAM keeping is
+  off in the launcher: with it on, 3 of 4 starts lost the graphics card about a
+  minute in; with it off, 3 of 3 loaded.
+- **Darner's and jaxe's fixes**: freeze reports, log flushing at exit, a
+  low-memory warning, crash reports, and many translator and library fixes.
+  Each is listed with its switch and default in
+  [docs/rig-launcher.md](docs/rig-launcher.md).
 
 ## Requirements
 
-- **Windows 11 24H2 or newer, an RTX 30 series or newer card, and resizable BAR
-  on** for the memory model (see the note at the top). Windows 10, older
-  Windows 11 and RTX 20 / GTX 16 cards run without it.
-- A CPU with AVX2, 32 GB of RAM or more, an SSD.
-- An NVIDIA GeForce RTX card (RTX 20 or later: shader model 6.6 and mesh
-  shaders) with a recent driver. GTX 10 and 16 cards do not work.
+- Windows 11 24H2 or newer, a GeForce RTX 30 series or newer card, and
+  **resizable BAR on** (BIOS: UEFI boot with CSM off, Above 4G Decoding and
+  Re-Size BAR Support on; the NVIDIA Control Panel's System Information must
+  say Resizable BAR: Yes). Without it the game still runs, a little slower, and
+  says so at start. Details: [docs/memory.md](docs/memory.md).
+- A CPU with AVX2, 32 GB of RAM, an SSD, a recent NVIDIA driver.
+- Ray tracing at 5120x1440 wants a 16 GB card. The Series X profile without
+  ray tracing fills a 10 GB card; on 8 GB, use Series S.
 - Frame generation: DLSS on RTX 40 and 50, FSR 3 (2x) on RTX 20 and 30
   ([docs/dlss.md](docs/dlss.md#frame-generation-what-your-card-supports)).
-- The Series X profile fills a 10 GB card; on 8 GB, use Series S.
-- Windows 10: the first start offers Microsoft's newer Direct3D 12 runtime
-  (about 22 MB), which the shaders need.
+
+## Quick start
+
+1. Build it (below) or copy `victory.exe` next to `game_scarlett_master.exe` in
+   **your own dump** of the title's Xbox Series build v1.0.2.1, with the
+   `Play-*.cmd` files and the `scripts` folder.
+2. Double-click **`Play-Wide.cmd`** (32:9), or `Play-MyRig.cmd`, which checks
+   the PC and picks settings for any monitor
+   ([docs/rig-launcher.md](docs/rig-launcher.md)). `Play-Wide-Safe.cmd` starts
+   with the newest speed switches off, for when something breaks.
+3. The first start downloads NVIDIA's DLSS files (about 70 MB) and builds every
+   shader before the first frame. This takes a while, once per version.
+4. In the game: **F1** for settings, **F3** for the stats panel
+   ([docs/settings.md](docs/settings.md)).
+5. To turn one part off, add a line such as `VICTORY_HW_RT=0` to
+   `%LOCALAPPDATA%\victory\victory-settings.txt`, or pass it to the launcher
+   with `-Extra`.
 
 ## Results
 
-One PC: RTX 3080 10 GB with resizable BAR, Ryzen 9 7900X3D.
+Measured on one PC: RTX 5070 Ti 16 GB, Core i7-14700KF, 32 GB RAM, 5120x1440,
+Series X profile, ray tracing on, DLSS Performance, a drive through the city.
 
-| Profile | Before this work | Now |
+| Build | Rendered fps (before frame generation) | Loads without a crash |
 |---|---|---|
-| Series S, 1280x720, no DLSS, standing still | 21.7-22.7 fps, 1% low about 10 | **28.9 fps** (0.2.0: 26.0) |
-| Series X, DLSS Performance to 2560x1440 | | about **21 fps** |
-| Series X, DLSS Quality to 2560x1440, the prison yard (a diagnostics build) | 0.3.0 could hang at the start | **23-24 fps**, 1% low about 12 |
+| Causeway, 2026-12-04 | 23.5-23.8 | 3 of 3 |
 
-It also uses less memory: about 7.1 GB of video memory and 18.5 GB of RAM in
-that scene. A frame takes as long as the slower of the CPU and the card; here
-the card is about 84% busy. Please report
-your card and frame rate. Details: [docs/memory.md](docs/memory.md#measured-results).
+The card is the limit here: about 35 ms a frame, most of it spent on the
+number of draws in the scene. The 30 fps cap with frame generation is on
+purpose, to leave the card headroom. Numbers from other forks or other PCs are
+not measurements of this one.
 
 ## Known issues
 
-- Series X with DLSS could fail to start, or freeze so hard that only a restart
-  of Windows ended it (#6, #17). Fixed in 0.3.1: DLSS's CUDA no longer takes
-  52 GB of the game's address space, and a full address space is refused at once
-  instead of searched without end.
-- Some faces may still load gray at times (likely video memory on a 10 GB card).
-  Faces that stayed frozen in their rest pose (#8, #9, #11) move again since 0.3.0.
-- Smeared reflections, and indoor reflections that show only the sky for a moment
-  after the view changes, are being looked into.
-- Resizable BAR placement is new and tested on one card. If it fails, the game
-  goes on without it and a message box says why: Ctrl+C copies the text, Yes
-  opens the report form.
-- `victory.exe` is not signed, so Windows and some antivirus programs warn.
-  Windows Defender has flagged it for some players. That is a false positive
-  from what an emulation layer has to do: it loads another program's code into
-  its own process, patches a few of its instructions, hooks its imports and
-  memory writes, makes memory executable, and is linked with lower address
-  randomisation (`/HIGHENTROPYVA:NO`, so the card's memory can be mapped where
-  the game expects it). New, unsigned files from a small project also have no
-  reputation yet. Check the zip's SHA-256 against the release page, or build it
-  yourself from source (below); if Defender quarantines it, you can restore it
-  and add an exclusion for its folder, or report the false positive to Microsoft
-  at <https://www.microsoft.com/wdsi/filesubmission>.
-- No ray tracing by default; the first run of a new build stutters until
-  shaders are built. More in
-  [docs/troubleshooting.md](docs/troubleshooting.md#known-problems).
+- Rendered frame rate is just under 25 fps in busy streets with ray tracing on,
+  so frame generation can make stutters show. Work on the card's cost per draw
+  is ongoing.
+- Reflections on glass are better with ray tracing on, but still soft.
+- `victory.exe` is not signed, so Windows and some antivirus programs warn. An
+  emulation layer loads and patches another program's code, which looks
+  suspicious to them. Build it yourself if in doubt.
+- More in [docs/troubleshooting.md](docs/troubleshooting.md#known-problems).
 
 ## Building from source
 
@@ -128,80 +93,46 @@ Needs [Rust](https://rustup.rs) and the Visual Studio Build Tools with
 "Desktop development with C++".
 
 ```powershell
-git clone https://github.com/SandBar-developer/VIctory-SandBar
-cd VIctory-SandBar
 cargo build --release --locked -p victory
 .\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
-The script launcher, its options, Steam and data folders:
-[docs/launcher.md](docs/launcher.md).
-
-## Reporting issues
-
-Search, then report at
-[the issues page](https://github.com/SandBar-developer/VIctory-SandBar/issues).
-Attach both logs (the play log in `%LOCALAPPDATA%\victory\logs\` and
-`crashes.log`), your GPU, Windows version and release; see
-[docs/troubleshooting.md](docs/troubleshooting.md#before-you-report-a-problem).
+The program and its switches keep the `victory` / `VICTORY_` names, so
+settings and docs from VIctory, SandBar and Darner still apply.
 
 ## Docs
 
+- [docs/rig-launcher.md](docs/rig-launcher.md): `Play-Wide.cmd`, `Play-MyRig.cmd`, and every switch this fork sets, with where it came from and what was measured.
 - [docs/settings.md](docs/settings.md): the F1 menu, controls, pads.
-- [docs/launcher.md](docs/launcher.md): first start, Steam, building, script launcher options.
-- [docs/rig-launcher.md](docs/rig-launcher.md): `Play-MyRig.cmd`.
-- [docs/memory.md](docs/memory.md): the memory model, measurements, switches.
-- [docs/dlss.md](docs/dlss.md): DLSS, frame generation, MFG Unlocker.
+- [docs/memory.md](docs/memory.md): SandBar's memory model.
+- [docs/dlss.md](docs/dlss.md): DLSS and frame generation.
 - [docs/troubleshooting.md](docs/troubleshooting.md): common errors.
-- [docs/windows-memory.md](docs/windows-memory.md): RAM and VRAM limits on Windows.
-- [docs/crash-addresses.md](docs/crash-addresses.md): known crash addresses.
-- [docs/architecture.md](docs/architecture.md), [docs/findings.md](docs/findings.md),
-  [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md),
-  [docs/unified-memory-classes.md](docs/unified-memory-classes.md),
-  [docs/linux-proton.md](docs/linux-proton.md) (experimental).
+- [docs/launcher.md](docs/launcher.md): the script launcher and its options.
 
 ## Credits
 
-A tree of other people's work with a little on top; the history is kept.
+Causeway is other people's work put together, with the history kept.
 
-- **trustno1-coder**, who maintains the
-  [NVIDIA fork](https://codeberg.org/TrustNo1-Coder/VIctory-NVIDIA) this project continues,
-  and everyone who sent it pull requests: everything above the memory model.
-- **[foxhound](https://github.com/readmet3xt-lab/foxhound)** by
-  readmet3xt-lab: the base of that work since 2026-11-26, and through it:
+- **[SandBar](https://github.com/SandBar-developer/VIctory-SandBar)** by
+  SandBar-developer: the base of this tree, the resizable BAR memory model and
+  ray tracing fixes.
+- **[Darner](https://git.gtahub.st/trustno1/Darner)** by trustno1 and its
+  contributors: crash and freeze fixes, DualSense and PlayStation support, and
+  pull requests ported here. Each commit names the Darner commit or pull request
+  it came from.
+- **jaxe** by eikkapine: shader-translation fixes and the motion blur finding.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
   contributors: the loader, the runtime services, the Direct3D 12 back end and
   the shader recompiler.
-- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**,
-  **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**,
-  **[codec-d/cool_fox](https://github.com/codec-d/cool_fox)**,
-  **[DexNom/VIctory](https://github.com/DexNom/VIctory)**,
-  Leonida, Kelvaroq's fork, Neptune, xcl, and the others foxhound's README
-  names.
-- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**:
-  ported here by hand, among them the descriptor-heap record switches
-  (`VICTORY_SYNC_FINE`, `VICTORY_SPANS_QUICK`, `VICTORY_HEAP_SYNC_AT_SUBMIT`),
-  the frame-rate switch and the texture-queue work; the commits name the
-  Belobug commits they came from.
-- **[lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)**: sharing
-  the title's memory between CPU and GPU by residency instead of by copies,
-  done there with a driver patch on Linux/RADV, was the inspiration for this
-  fork's memory model. No code of it is used here.
-- Testing save sharing (F1 > EXPORT SAVE / IMPORT SAVE) with their own saves:
-  [DueTonight](https://github.com/DueTonight) and
-  [mikan123pro](https://github.com/mikan123pro).
+- The NVIDIA fork, foxhound and the other forks SandBar's history names.
 - NVIDIA Streamline, DLSS and Reflex are NVIDIA's; they are loaded at run time
   from a folder you supply.
-- Much of this fork's code was written with
+- Much of this fork's merging, porting and testing was done with
   [Claude Code](https://claude.com/claude-code).
-
-What it carries from earlier forks, in detail:
-[docs/findings.md](docs/findings.md#what-victory-sandbar-carries-from-earlier-victory-forks).
 
 ## License
 
-GPL-3.0-or-later, as VIctory and foxhound. See
-[LICENSE](LICENSE); the one file that is not covered is named in
-[docs/asset-policy.md](docs/asset-policy.md). NVIDIA's, AMD's and Microsoft's
-files are downloaded at run time from their own sources, under their own
-licences, and are not part of this repository or its releases.
+GPL-3.0-or-later, as VIctory, SandBar and Darner. See [LICENSE](LICENSE); the
+one file that is not covered is named in [docs/asset-policy.md](docs/asset-policy.md).
+NVIDIA's, AMD's and Microsoft's files are downloaded at run time from their own
+sources, under their own licences, and are not part of this repository.
