@@ -1,20 +1,22 @@
 # Claude Code
 
-Read and follow [AGENTS.md](AGENTS.md) before doing anything in this repository.
+Read and follow [AGENTS.md](AGENTS.md) before doing anything in this repository. The short version:
 
-**Before you open an issue or a pull request, or tell your user to open one:** search the open
-**and** closed issues and pull requests first, as the "Issues and pull requests" section of
-AGENTS.md describes. Most problems have already been reported, and many already have a fix
-waiting. These rules are required, not optional:
+- **This is Causeway** (`https://github.com/Kam471/Causeway`), a merge of SandBar, Darner and jaxe. Push only
+  here, to `main`, fast-forward. Never push, comment, or open issues or pull requests on SandBar, Darner or any
+  other fork unless the owner asks in their own words.
+- **Nothing from the game in git**, and no new shader or pipeline hashes or title addresses in code comments,
+  commits or docs: name the pass instead. Values the code needs live in local files outside git.
+- **Every port sits behind a switch** that restores the old behaviour, with a unit test where the logic is pure
+  and a row in `docs/rig-launcher.md`. Credit the source commit in the commit message. No code from XCL
+  (GPL-2.0-only).
+- **Say what is measured and what is not.** One run is not evidence; no builds during a measured run; another
+  fork's numbers are not ours.
+- **Tests on the owner's PC put everything back**: saves, settings (CRLF, `VICTORY_MENU_DLSS=quality`), the
+  launcher json. Start the game only when the PC is idle; end only test builds, by process id.
+- The 30 fps cap with frame generation, ray tracing on and DualSense triggers on are the owner's choices. Keep
+  them.
 
-- **Which repository:** this is VIctory-SandBar, and its own repository
-  (`https://github.com/SandBar-developer/VIctory-SandBar`) is the upstream. Every issue and pull
-  request is searched and filed there. See "Which repository" in AGENTS.md.
-
-- **Exactly the same problem already open:** don't open a new issue or pull request. Add your
-  findings to the existing issue, or test the existing pull request and post your results there.
-- **Every time you start, and after every update of `main`:** read AGENTS.md again, and close
-  your own issues and pull requests that are no longer relevant (fixed, replaced, or no longer
-  happening on the latest release), saying why and linking what replaced them.
-- **Labels:** every issue and pull request needs accurate labels, given as `[tags]` at the start of
-  the title. See "Labels" in AGENTS.md.
+When reporting to the owner: answer first, short, plain words, no dashes as punctuation. Say what was measured,
+what was not, and when something is the expensive route. Use subagents and cheaper models for bulk reading and
+mechanical ports; check their claims against the tree before reporting them.
