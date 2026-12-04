@@ -18,6 +18,15 @@
 //! as before. (Ported from ReVIctory, GPL-3.0, without its
 //! `VICTORY_CLAMP_SCAN`, which needs `VICTORY_INDIRECT_REST=1`.)
 //!
+//! `VICTORY_INDIRECT_BATCH_WIDE=2` (off by default): up to 4,096 jobs, read
+//! from up to 16 host copies, the most a job's word can name. The width of a
+//! pass is settled when it is recorded, before its jobs are known, and a
+//! thread group costs a little even when it has nothing to do. So a table
+//! begins with the 1,024 jobs of `=1` (the same 16 groups), and only the one
+//! that follows a full table has 4,096 ([`Shape::after`]). (Dispatching
+//! through a group count in the table itself would be exact, but the card's
+//! front end would stand for the read of it over the bus in every pass.)
+//!
 //! Which shaders end an open batch is [`Since`]; what ended the ones before
 //! is counted ([`opened`], [`line`]).
 
@@ -25,7 +34,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
-use super::{Clamp, pre_clamp_barriers};
+use super::front::Ranges;
+use super::{Clamp, Wait, pre_clamp_barriers};
 use crate::host::transition;
 
 /// The jobs of a pass of the default shape.
@@ -39,11 +49,23 @@ pub(crate) const TABLE: u64 = table_bytes(JOBS);
 pub(crate) const SLOT: u32 = 32;
 /// The source buffers a pass of the default shape can read.
 pub(crate) const SOURCES: usize = 4;
-/// The most source buffers a pass of any shape reads.
-pub(crate) const MOST_SOURCES: usize = 8;
+/// The source buffers of a wide one.
+const WIDE_SOURCES: usize = 8;
+/// The jobs of the table that follows a full one with
+/// `VICTORY_INDIRECT_BATCH_WIDE=2`.
+pub(crate) const WIDEST_JOBS: u32 = 4096;
+/// The most source buffers a pass of any shape reads (`=2`; a job's word has
+/// four bits for the one it names).
+pub(crate) const MOST_SOURCES: usize = 16;
 /// The most executions charged by one job: the most a record costs (2^26)
 /// as often still fits 32 bits.
 pub(crate) const TIMES: u32 = 31;
+/// The same in a wide table, which stays open past the title's waits, so that
+/// one record may be read many times from it. A job runs whole or not at all:
+/// with 31 a record of 5 million threads, read 31 times, asked for more than
+/// the list's budget (2^27) at once, and none of the 31 ran. In eights most do
+/// (so they did in mode 2, whose waits put them into several passes).
+const WIDE_TIMES: u32 = 8;
 
 /// The bytes of a table of `jobs` jobs.
 pub(crate) const fn table_bytes(jobs: u32) -> u64 {
@@ -55,28 +77,57 @@ pub(crate) const fn table_bytes(jobs: u32) -> u64 {
 pub(crate) struct Shape {
     pub(crate) jobs: u32,
     pub(crate) sources: usize,
+    /// The jobs of the table behind a full one ([`Shape::after`]).
+    pub(crate) most: u32,
+    /// The most executions one job is charged for.
+    pub(crate) times: u32,
 }
 
 impl Shape {
     /// The shape without the switch.
-    pub(crate) const NARROW: Shape = Shape { jobs: JOBS, sources: SOURCES };
+    pub(crate) const NARROW: Shape = Shape { jobs: JOBS, sources: SOURCES, most: JOBS, times: TIMES };
     /// The shape with it (`VICTORY_INDIRECT_BATCH_WIDE=1`).
-    pub(crate) const WIDE: Shape = Shape { jobs: WIDE_JOBS, sources: MOST_SOURCES };
+    pub(crate) const WIDE: Shape = Shape { jobs: WIDE_JOBS, sources: WIDE_SOURCES, most: WIDE_JOBS, times: WIDE_TIMES };
+    /// The shape with `VICTORY_INDIRECT_BATCH_WIDE=2`.
+    pub(crate) const WIDEST: Shape =
+        Shape { jobs: WIDE_JOBS, sources: MOST_SOURCES, most: WIDEST_JOBS, times: WIDE_TIMES };
 
     /// The shape of this run's passes.
     pub(crate) fn current() -> Shape {
         static SHAPE: std::sync::OnceLock<Shape> = std::sync::OnceLock::new();
         *SHAPE.get_or_init(|| {
-            let wide = std::env::var_os("VICTORY_INDIRECT_BATCH_WIDE").is_some_and(|v| v == "1");
-            if wide {
+            let asked = std::env::var("VICTORY_INDIRECT_BATCH_WIDE");
+            let (shape, wide) = match asked.as_deref() {
+                Ok("1") => (Shape::WIDE, 1),
+                Ok("2") => (Shape::WIDEST, 2),
+                _ => (Shape::NARROW, 0),
+            };
+            if wide > 0 {
                 tracing::info!(
-                    jobs = WIDE_JOBS,
-                    sources = MOST_SOURCES,
-                    "batched argument clamps: wider tables (VICTORY_INDIRECT_BATCH_WIDE=1)"
+                    jobs = shape.jobs,
+                    after_a_full_one = shape.most,
+                    sources = shape.sources,
+                    "batched argument clamps: wider tables (VICTORY_INDIRECT_BATCH_WIDE={wide})"
                 );
             }
-            if wide { Shape::WIDE } else { Shape::NARROW }
+            shape
         })
+    }
+
+    /// The shape of the batch that follows one that ended for `ended`: the
+    /// list has shown that it fills a table.
+    pub(crate) fn after(self, ended: Ended) -> Shape {
+        match ended {
+            Ended::Full => Shape { jobs: self.most, ..self },
+            _ => self,
+        }
+    }
+
+    /// The bytes of one scratch buffer of the clamped records
+    /// (`crate::host::HostList::batch_place`): as many batches as fit in
+    /// `least`, or one of the widest.
+    pub(crate) fn scratch_bytes(self, least: u64) -> u64 {
+        least.max(u64::from(self.most) * u64::from(SLOT))
     }
 
     /// The bytes of its table.
@@ -270,6 +321,10 @@ pub(crate) struct Table {
     /// The host copies it can read, by number ([`crate::shadow::Shadow::id`];
     /// 0: none).
     sources: [u64; MOST_SOURCES],
+    /// How many of `sources` the pass reads.
+    reads: usize,
+    /// The most executions a job is charged for ([`Shape::times`]).
+    most_times: u32,
     /// How many executions each job is charged for so far.
     times: Vec<u32>,
     /// The job of a record (source, offset, kind).
@@ -301,31 +356,63 @@ impl Table {
         for (to, from) in named.iter_mut().zip(sources.iter().take(shape.sources)) {
             *to = *from;
         }
-        Table { at: at as usize, base, jobs: shape.jobs, sources: named, ..Table::default() }
+        Table {
+            at: at as usize,
+            base,
+            jobs: shape.jobs,
+            sources: named,
+            reads: shape.sources,
+            most_times: shape.times,
+            ..Table::default()
+        }
+    }
+
+    /// The jobs it has.
+    pub(crate) fn len(&self) -> u32 {
+        self.times.len() as u32
+    }
+
+    /// The pass can read the host copy `id` from here on, as its source of
+    /// the number that comes back (a pass that is not recorded yet), if the
+    /// table takes the record of `kind` at `offset` of it. Else why not, and
+    /// the copy has no place.
+    pub(crate) fn add_source(&mut self, id: u64, offset: u64, kind: u32) -> Result<usize, Refused> {
+        let free = self.sources[..self.reads].iter().position(|&s| s == 0).ok_or(Refused::Buffer)?;
+        record_at(offset, kind)?;
+        if self.len() >= self.jobs {
+            return Err(Refused::Full);
+        }
+        self.sources[free] = id;
+        Ok(free)
+    }
+
+    /// [`Table::try_place`], whatever stands in the way.
+    #[cfg(test)]
+    pub(crate) fn place(&mut self, id: u64, offset: u64, kind: u32) -> Option<u64> {
+        self.try_place(id, offset, kind).ok()
     }
 
     /// The place in the scratch buffer of the record of `kind` at `offset`
     /// of the host copy `id`, once the pass has run: a job of it is added if
-    /// there is none. `None` if the pass cannot read that copy or has no
-    /// room for another job.
-    pub(crate) fn place(&mut self, id: u64, offset: u64, kind: u32) -> Option<u64> {
-        let source = self.sources.iter().position(|&s| s == id && s != 0)? as u32;
-        let offset = u32::try_from(offset).ok().filter(|o| o.is_multiple_of(4))?;
-        offset.checked_add(words(kind)? * 4)?;
+    /// there is none. Else why it cannot be.
+    pub(crate) fn try_place(&mut self, id: u64, offset: u64, kind: u32) -> Result<u64, Refused> {
+        let reads = &self.sources[..self.reads];
+        let source = reads.iter().position(|&s| s == id && s != 0).ok_or(Refused::Buffer)? as u32;
+        let offset = record_at(offset, kind)?;
         let key = (source, offset, kind);
         let table = self.at as *mut u32;
         let place = |i: u32| u64::from(self.base + i * SLOT);
         if let Some(&i) = self.known.get(&key)
-            && self.times[i as usize] < TIMES
+            && self.times[i as usize] < self.most_times
         {
             self.times[i as usize] += 1;
             // SAFETY: the job's own word of the table ([`Table::with_shape`]).
             unsafe { table.add(4 + 4 * i as usize).write_volatile(job(source, kind, self.times[i as usize])) };
-            return Some(place(i));
+            return Ok(place(i));
         }
         let i = self.times.len() as u32;
         if i >= self.jobs {
-            return None;
+            return Err(Refused::Full);
         }
         self.times.push(1);
         self.known.insert(key, i);
@@ -338,53 +425,69 @@ impl Table {
             to.add(3).write_volatile(0);
             table.write_volatile(i + 1);
         }
-        Some(place(i))
+        Ok(place(i))
+    }
+}
+
+/// The offset of a record of `kind` as a job says it, if a pass can read it.
+fn record_at(offset: u64, kind: u32) -> Result<u32, Refused> {
+    let offset = u32::try_from(offset).ok().filter(|o| o.is_multiple_of(4)).ok_or(Refused::Record)?;
+    words(kind).and_then(|words| offset.checked_add(words * 4)).ok_or(Refused::Record)?;
+    Ok(offset)
+}
+
+/// Why a table does not take a record ([`Table::try_place`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// Its pass does not read that buffer.
+    Buffer,
+    /// It has no room for another job.
+    Full,
+    /// No pass reads such a record (its place, its kind).
+    Record,
+}
+
+impl Refused {
+    /// What ended the batch whose table refused a record.
+    pub(crate) fn ended(self) -> Ended {
+        match self {
+            Refused::Full => Ended::Full,
+            Refused::Buffer | Refused::Record => Ended::Elsewhere,
+        }
     }
 }
 
 /// Title ranges shaders were declared to write since a pass was recorded
 /// (`VICTORY_INDIRECT_BATCH=3` and `4`): a record in none of them is as the pass
-/// read it. Past [`WriteLog::MOST`] ranges every record counts as written.
+/// read it. Past [`Ranges::MOST`] ranges every record counts as written.
+/// (Kept in order and joined: a list that writes two buffers in turn, in small
+/// pieces, filled a plain list of them, which each execution went through.)
 #[derive(Default)]
-pub(crate) struct WriteLog {
-    /// Start and end of each range.
-    ranges: Vec<(u64, u64)>,
-    full: bool,
-}
+pub(crate) struct WriteLog(Ranges);
 
 impl WriteLog {
-    const MOST: usize = 4096;
-
     /// Shaders may write `len` bytes from `address` on.
     pub(crate) fn note(&mut self, address: u64, len: u64) {
-        let end = address.saturating_add(len);
-        if self.full || end == address {
-            return;
-        }
-        // The same views are declared by dispatch after dispatch.
-        if let Some(last) = self.ranges.last_mut()
-            && address <= last.1
-            && last.0 <= end
-        {
-            *last = (last.0.min(address), last.1.max(end));
-            return;
-        }
-        if self.ranges.iter().rev().any(|&(a, b)| a <= address && end <= b) {
-            return;
-        }
-        if self.ranges.len() == Self::MOST {
-            self.ranges = Vec::new();
-            self.full = true;
-            return;
-        }
-        self.ranges.push((address, end));
+        self.0.add(address, len);
     }
 
     /// Whether shaders may have written any of `len` bytes from `address` on.
     pub(crate) fn touches(&self, address: u64, len: u64) -> bool {
-        let end = address.saturating_add(len);
-        self.full || self.ranges.iter().any(|&(a, b)| address < b && a < end)
+        self.0.touches(address, len)
     }
+
+    /// Whether shaders may have written anything.
+    pub(crate) fn any(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+
+/// The longest write log since the last line ([`why`]).
+static LONGEST: AtomicU64 = AtomicU64::new(0);
+
+/// A list lets go of `log` (asked with [`why`]).
+pub(crate) fn log_ends(log: &WriteLog) {
+    LONGEST.fetch_max(log.0.pieces() as u64, Ordering::Relaxed);
 }
 
 /// What an open batch has to know of the shaders recorded since its pass
@@ -506,12 +609,14 @@ pub(crate) enum Ended {
     Copied,
     /// The record lies in a range declared written since its pass (3, 4).
     Written,
-    /// Its table was full, or it did not read the record's buffer.
+    /// Its table was full.
     Full,
+    /// It did not read the record's buffer.
+    Elsewhere,
 }
 
 /// Batches opened since the last line, by [`Ended`].
-static OPENED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static OPENED: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 /// Executions that read from an open batch ([`why`]).
 static READ: AtomicU64 = AtomicU64::new(0);
 /// Clamp passes that are no batch's (records with a count, windows).
@@ -550,9 +655,10 @@ pub(crate) fn ended_by(program: &str, reason: &str) {
 /// The frame lines of the batches: per frame of the last `frames`.
 pub(crate) fn line(frames: f64) {
     let per = |n: &AtomicU64| n.swap(0, Ordering::Relaxed) as f64 / frames;
-    let [first, stored, untold, copied, written, full] = OPENED.each_ref().map(per);
+    let [first, stored, untold, copied, written, full, elsewhere] = OPENED.each_ref().map(per);
     let alone = per(&ALONE);
-    let batches = first + stored + untold + copied + written + full;
+    let batches = first + stored + untold + copied + written + full + elsewhere;
+    super::front::line(frames);
     if batches + alone == 0.0 {
         return;
     }
@@ -560,21 +666,23 @@ pub(crate) fn line(frames: f64) {
     tracing::info!(
         "indirect argument checks per frame: {batches:.0} batch passes (VICTORY_INDIRECT_BATCH={mode}; up to {} records \
          of {} buffers each), {alone:.0} passes of one execution",
-        shape.jobs,
+        shape.most,
         shape.sources
     );
     if !why() {
         return;
     }
     let read = per(&READ);
+    let longest = LONGEST.swap(0, Ordering::Relaxed);
     let asked = crate::pipeline::BOUND_SAID.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
     let mut by: Vec<_> = UNTOLD.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default().into_iter().collect();
     by.sort_by_key(|u| std::cmp::Reverse(u.1));
     tracing::info!(
         "  batch passes per frame by what ended the batch before (VICTORY_BATCH_WHY=1): {first:.0} the first of their list, \
          {stored:.0} a shader that stores to buffers, {untold:.0} one whose stores are not all known, {copied:.0} a copy, \
-         {written:.0} a record in a range written since the pass, {full:.0} a full table or another buffer; {read:.0} \
-         executions read from an open batch; shaders looked at since: {} store through declared views alone, {} do not; \
+         {written:.0} a record in a range written since the pass, {full:.0} a full table, {elsewhere:.0} a record of another buffer; {read:.0} \
+         executions read from an open batch; the longest list of ranges written since a pass: {longest}; \
+         shaders looked at since: {} store through declared views alone, {} do not; \
          ended for stores not known: {}",
         asked[0],
         asked[1],
@@ -585,8 +693,8 @@ pub(crate) fn line(frames: f64) {
 /// Records the pass over the table at `jobs` (a host address) into `dst`,
 /// which is in state `before` and left in `INDIRECT_ARGUMENT`: ordered after
 /// earlier shader writes to `source_bufs` (the title's argument passes) and
-/// `budget.0` (earlier clamps on this list) when `wait` is set, before what
-/// reads the clamped records. `c` is of `shape`, which says how many of
+/// `budget.0` (earlier clamps on this list), or to anything, as `wait` says,
+/// before what reads the clamped records. `c` is of `shape`, which says how many of
 /// `sources` it reads (the first again for those there are none of).
 pub(super) fn record(
     (c, shape): (&Clamp, Shape),
@@ -595,7 +703,7 @@ pub(super) fn record(
     (budget_buf, budget_gpu): (&ID3D12Resource, u64),
     (source_bufs, sources): (&[&ID3D12Resource], &[u64]),
     jobs: u64,
-    wait: bool,
+    wait: Wait,
 ) {
     #[cfg(feature = "diagnostics")]
     let waits = crate::copystat::barrier_test() & 2 == 0;
@@ -606,7 +714,7 @@ pub(super) fn record(
     uavs[..n].copy_from_slice(&source_bufs[..n]);
     uavs[n] = budget_buf;
     let (first, first_len) =
-        pre_clamp_barriers::<{ MOST_SOURCES + 2 }>(&uavs[..=n], dst, before, wait && waits);
+        pre_clamp_barriers::<{ MOST_SOURCES + 2 }>(&uavs[..=n], dst, before, wait.only_if(waits));
     let after = transition(
         dst,
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -636,7 +744,7 @@ pub(super) fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::{Since, WriteLog, dispatch_writes};
+    use super::{Ranges, Since, WriteLog, dispatch_writes};
 
     /// With 4 a record in a range written since the pass opens a new batch,
     /// and one past the range does not.
@@ -754,7 +862,7 @@ mod tests {
         log.note(0x1000, 0x100);
         log.note(0x1000, 0x100);
         log.note(0x1080, 0x100);
-        assert_eq!(log.ranges, [(0x1000, 0x1180)]);
+        assert_eq!(log.0.iter().collect::<Vec<_>>(), [(0x1000, 0x1180)]);
         assert!(log.touches(0x1170, 16));
         assert!(log.touches(0xff8, 16));
         assert!(!log.touches(0x1180, 16));
@@ -763,18 +871,35 @@ mod tests {
         assert!(!log.touches(0x8000, 4));
         log.note(0x9000, 0x10);
         log.note(0x1010, 0x10);
-        assert_eq!(log.ranges, [(0x1000, 0x1180), (0x9000, 0x9010)]);
+        assert_eq!(log.0.iter().collect::<Vec<_>>(), [(0x1000, 0x1180), (0x9000, 0x9010)]);
+    }
+
+    /// Two buffers written in turn, in small pieces: two ranges, however many
+    /// pieces (they were one range each, and then "anything").
+    #[test]
+    fn pieces_of_two_buffers_in_turn_are_two_ranges() {
+        let mut log = WriteLog::default();
+        assert!(!log.any());
+        for i in 0..4096u64 {
+            log.note(0x10_0000 + i * 0x20, 0x20);
+            log.note(0x90_0000 + i * 0x20, 0x20);
+        }
+        assert!(log.any());
+        assert_eq!(log.0.pieces(), 2);
+        assert!(log.touches(0x10_0000, 12) && log.touches(0x90_0000 + 4095 * 0x20, 12));
+        assert!(!log.touches(0x80_0000, 12), "between the two: not written");
     }
 
     #[test]
     fn write_log_full() {
         let mut log = WriteLog::default();
-        for i in 0..WriteLog::MOST as u64 {
+        for i in 0..Ranges::MOST as u64 {
             log.note(i * 0x100, 0x10);
         }
         assert!(!log.touches(0x80, 16));
+        assert_eq!(log.0.pieces(), Ranges::MOST);
         log.note(u64::MAX - 0x100, 0x10);
-        assert!(log.full);
-        assert!(log.touches(0x80, 16));
+        assert!(log.0.pieces() > Ranges::MOST);
+        assert!(log.touches(0x80, 16) && log.any());
     }
 }

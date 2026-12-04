@@ -996,20 +996,41 @@ pub(crate) fn shown_elsewhere(start: usize, end: usize) -> Vec<(usize, Vec<usize
     shown_elsewhere_in([(start, end)])
 }
 
+/// The `len` bytes at title address `at` at the other addresses the title
+/// shows them at (start and length), and whether some of them lie in a page it
+/// shows in very many views, which are not among those.
+pub(crate) fn bytes_shown_elsewhere(at: u64, len: u64) -> (Vec<(u64, u64)>, bool) {
+    let end = at.saturating_add(len);
+    let (pages, many) = shown_elsewhere_or_many([(at as usize, end as usize)]);
+    let mut out = Vec::new();
+    for (page, others) in pages {
+        let page = page as u64;
+        let (from, to) = (at.max(page) - page, end.min(page + K64 as u64).saturating_sub(page));
+        out.extend(others.into_iter().map(|other| (other as u64 + from, to.saturating_sub(from))));
+    }
+    (out, many)
+}
+
 /// Resolves all of a landing job's spans under one view-table read lock.
 pub(crate) fn shown_elsewhere_in(spans: impl IntoIterator<Item = (usize, usize)>) -> Vec<(usize, Vec<usize>)> {
+    shown_elsewhere_or_many(spans).0
+}
+
+/// [`shown_elsewhere_in`], and whether any page of the spans is one of those
+/// shown in very many views.
+fn shown_elsewhere_or_many(spans: impl IntoIterator<Item = (usize, usize)>) -> (Vec<(usize, Vec<usize>)>, bool) {
+    let (mut out, mut many) = (Vec::new(), false);
     if PAGES_TWICE.load(Ordering::Acquire) == 0 {
-        return Vec::new();
+        return (out, many);
     }
     let min = VIEWS_MIN.load(Ordering::Acquire);
     let max = VIEWS_MAX.load(Ordering::Acquire);
     if min >= max {
-        return Vec::new();
+        return (out, many);
     }
     let v = views();
-    let mut out = Vec::new();
     if v.pages_twice == 0 {
-        return out;
+        return (out, many);
     }
     for (start, end) in spans {
         if start >= end || end <= min || start >= max {
@@ -1022,13 +1043,14 @@ pub(crate) fn shown_elsewhere_in(spans: impl IntoIterator<Item = (usize, usize)>
                 let Some(shown) = v.pages.get(&(section, offset + (page - base) as u64)) else {
                     continue;
                 };
+                many |= shown.len() > crate::watch::MANY_VIEWS;
                 if (2..=crate::watch::MANY_VIEWS).contains(&shown.len()) {
                     out.push((page, shown.iter().copied().filter(|&at| at != page).collect()));
                 }
             }
         }
     }
-    out
+    (out, many)
 }
 
 /// If `[start, start + len)` (rounded up to 64 KiB pages) is completely mapped
@@ -2197,6 +2219,37 @@ pub(crate) mod tests {
         assert_eq!(runs(0, 2 * K64), vec![(at, K64)]);
         super::views_gone(at, 8 * K64);
         assert_eq!(shown(0, 8 * K64), None);
+    }
+
+    /// Bytes at the other addresses of their page, at the same place in it;
+    /// of a page shown at very many addresses that it is one.
+    #[test]
+    fn bytes_of_a_page_shown_at_many_addresses_are_told() {
+        let _view = crate::watch::one_view_test();
+        const K64: usize = 64 << 10;
+        // Addresses nothing has: only the record is asked.
+        let at = 0x7ff5_0000_0000_usize;
+        let many = at + (1 << 24);
+        let section = 0x7ff5_0001;
+        super::title_memory_view(at, 2 * K64, section, 0);
+        super::title_memory_view(at + 8 * K64, K64, section, K64 as u64);
+        let shown = |from: usize, len: u64| super::bytes_shown_elsewhere((at + from) as u64, len);
+        assert_eq!(shown(100, 12), (Vec::new(), false));
+        assert_eq!(shown(K64 + 100, 12), (vec![((at + 8 * K64 + 100) as u64, 12)], false));
+        assert_eq!(shown(K64 - 4, 12), (vec![((at + 8 * K64) as u64, 8)], false), "what lies in that page");
+        // The first page at as many addresses as are looked through, and one
+        // more.
+        for n in 1..crate::watch::MANY_VIEWS {
+            super::title_memory_view(many + n * K64, K64, section, 0);
+        }
+        let (others, is_many) = shown(100, 12);
+        assert_eq!((others.len(), is_many), (crate::watch::MANY_VIEWS - 1, false));
+        super::title_memory_view(many, K64, section, 0);
+        assert_eq!(shown(100, 12), (Vec::new(), true), "not looked through, but told");
+        assert_eq!(shown(K64 + 100, 12).1, false);
+        assert!(super::shown_elsewhere(at, at + K64).is_empty(), "as before for who does not ask");
+        super::views_gone(at, 9 * K64);
+        super::views_gone(many, crate::watch::MANY_VIEWS * K64);
     }
 
     #[test]

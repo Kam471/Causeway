@@ -156,6 +156,8 @@ pub(crate) struct Translated {
     /// Whether it can store to buffer memory otherwise than through a buffer
     /// view ([`stores_past_views`]); true when its code is not known. Asked
     /// only of shaders that store to buffers (`stores`): false of the others.
+    /// With `VICTORY_BATCH_CALLS_KNOWN=1` without the calls and jumps whose
+    /// code is known ([`stores_past_views_or_known_code`]).
     pub(crate) stores_past_views: bool,
     /// Whether it can store anywhere a later command may read, textures
     /// included ([`writes`]).
@@ -278,7 +280,8 @@ fn translate(container: &[u8], masked: bool) -> Result<Translated, String> {
         crate::shader_cache::host_shader(container)?
     };
     let (stores, stores_by_address) = store_kinds(&programs);
-    let stores_past_views = stores && (programs.is_empty() || programs.iter().any(stores_past_views));
+    let past = if calls_known() { stores_past_views_or_known_code } else { stores_past_views };
+    let stores_past_views = stores && (programs.is_empty() || programs.iter().any(past));
     let threads = programs.iter().find_map(|p| match &p.io {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
         _ => None,
@@ -529,6 +532,44 @@ fn classify_stores(program: &victory_shader::NativeProgram) -> (bool, bool) {
 /// (`VICTORY_INDIRECT_BATCH=4`, `crate::draw`). (Ported from jaxe, GPL-3.0.)
 #[cfg(windows)]
 fn stores_past_views(program: &victory_shader::NativeProgram) -> bool {
+    stores_past(program, |n| matches!(n, "s_setpc_b64" | "s_swappc_b64"))
+}
+
+/// [`stores_past_views`], but for the jumps and calls whose code is known.
+/// Of the nine programs that ended batches for their stores in every frame of
+/// two runs (2026-12-04), six are vertex programs that store nothing: what
+/// counted is the call of the vertex fetch code, which the host does not run
+/// (its input assembler reads the vertices: `s_swappc_b64` in
+/// `victory_shader::emit`). Three are compute programs of 140 to 490 KB with
+/// the jumps a compiler makes past the reach of a branch. Those are followed
+/// by `victory_shader::gfx10::decode`; a program with one that is not, which
+/// goes on in code nobody has looked at, is told apart by [`stores_bound`]
+/// ([`jumps_are_known`]).
+#[cfg(windows)]
+fn stores_past_views_or_known_code(program: &victory_shader::NativeProgram) -> bool {
+    let vertex = program.stage == victory_shader::HwStage::Vs;
+    stores_past(program, |n| n == "s_swappc_b64" && !vertex)
+}
+
+/// Whether every jump to an address in registers goes to code of the program
+/// itself that is known.
+#[cfg(windows)]
+fn jumps_are_known(p: &victory_shader::ir::Program) -> bool {
+    p.blocks.iter().all(|b| b.exit != victory_shader::ir::Exit::Indirect)
+}
+
+/// `VICTORY_BATCH_CALLS_KNOWN=1` (off by default): a batch of indirect records
+/// stays open past a program for the sake of [`stores_past_views_or_known_code`].
+#[cfg(windows)]
+pub(crate) fn calls_known() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_BATCH_CALLS_KNOWN"))
+}
+
+/// [`stores_past_views`]; `elsewhere`: which scalar instructions go on in code
+/// that is not the program's.
+#[cfg(windows)]
+fn stores_past(program: &victory_shader::NativeProgram, elsewhere: impl Fn(&str) -> bool) -> bool {
     use victory_shader::gfx10::{Encoding, decode};
     let Ok(code) = decode(&program.code) else {
         return true;
@@ -540,7 +581,7 @@ fn stores_past_views(program: &victory_shader::NativeProgram) -> bool {
             Encoding::Smem | Encoding::Flat | Encoding::Global => {
                 name.is_none_or(|n| (n.contains("store") || n.contains("atomic")) && !n.contains("scratch"))
             }
-            Encoding::Sop1 => name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64")),
+            Encoding::Sop1 => name.is_none_or(&elsewhere),
             _ => false,
         }
     })
@@ -572,19 +613,32 @@ fn stores_past_views(program: &victory_shader::NativeProgram) -> bool {
 /// tracking does not follow: no. A program that stores to no buffer: yes.
 /// (Ported from jaxe, GPL-3.0.)
 #[cfg(windows)]
-fn stores_in_bound_views(program: &victory_shader::NativeProgram) -> bool {
+fn stores_in_bound_views(program: &victory_shader::NativeProgram, calls_known: bool) -> bool {
     use victory_shader::gfx10::Fields;
     use victory_shader::native::{ResourceType, RootType};
     use victory_shader::resource::{Role, Source};
     if !classify_stores(program).0 {
         return true;
     }
-    if stores_past_views(program) || victory_shader::spill::is_spilled(program) {
+    let past = if calls_known { stores_past_views_or_known_code(program) } else { stores_past_views(program) };
+    if past || victory_shader::spill::is_spilled(program) {
         return false;
     }
     let Ok(p) = victory_shader::spill::build(program) else {
         return false;
     };
+    if calls_known {
+        if !jumps_are_known(&p) {
+            return false;
+        }
+        // (A vertex program that only calls its fetch code: nothing to track.)
+        let stores = |i: &victory_shader::ir::Inst| {
+            matches!(i.fields, Fields::Buffer { .. }) && (i.name().contains("store") || i.name().contains("atomic"))
+        };
+        if !p.blocks.iter().flat_map(|b| &b.insts).any(stores) {
+            return true;
+        }
+    }
     // (As `crate::picked`: the structure only where plain tracking needs it.)
     let plain = victory_shader::resource::track(&p, &program.layout, program.stage, None);
     let res = plain.or_else(|_| {
@@ -643,11 +697,11 @@ fn stores_in_bound_views(program: &victory_shader::NativeProgram) -> bool {
 /// list the host binds by ([`translate`]: the first that is translated). No
 /// for code that is not known.
 #[cfg(windows)]
-fn bound_programs(all: &[victory_shader::NativeProgram]) -> bool {
+fn bound_programs(all: &[victory_shader::NativeProgram], calls_known: bool) -> bool {
     use victory_shader::HwStage;
     let first = all.iter().position(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs));
     !all.is_empty()
-        && all.iter().enumerate().all(|(i, p)| !classify_stores(p).0 || (Some(i) == first && stores_in_bound_views(p)))
+        && all.iter().enumerate().all(|(i, p)| !classify_stores(p).0 || (Some(i) == first && stores_in_bound_views(p, calls_known)))
 }
 
 /// What [`stores_bound`] knows of a shader ([`Translated::bound`]).
@@ -699,7 +753,7 @@ fn ask_bound(shader: Arc<Shader>) {
             // SAFETY: this thread's own.
             unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
             for shader in asks {
-                let yes = shader.programs().is_some_and(|all| bound_programs(&all));
+                let yes = shader.programs().is_some_and(|all| bound_programs(&all, calls_known()));
                 BOUND_SAID[usize::from(!yes)].fetch_add(1, Relaxed);
                 if let Some(t) = shader.translated() {
                     t.bound.store(if yes { BOUND_YES } else { BOUND_NO }, Relaxed);
@@ -2173,7 +2227,7 @@ mod bound_tests {
     fn stores_through_bound_views_are_told_from_the_others() {
         use ResourceType::{Srv, Uav};
         use RootType::{Descriptor, Table};
-        let yes = |p: NativeProgram| super::stores_in_bound_views(&p);
+        let yes = |p: NativeProgram| super::stores_in_bound_views(&p, false);
         // Descriptor 1 of the table, the first of an entry of unordered access: declared at every bind.
         assert!(yes(program(Table, vec![used(Srv, Table, 0), used(Uav, Table, 8)], &table_store(0x20, false))));
         // The same entry named as read only: the bind declares nothing for it.
@@ -2191,11 +2245,11 @@ mod bound_tests {
         assert!(!yes(program(Table, vec![used(Uav, Table, 8)], &[0xFFFF_FFFF])));
         // Of a shader's programs, the one that stores must be the one the host binds by.
         let bound = program(Table, vec![used(Srv, Table, 0), used(Uav, Table, 8)], &table_store(0x20, false));
-        assert!(super::bound_programs(std::slice::from_ref(&bound)));
-        assert!(!super::bound_programs(&[]));
+        assert!(super::bound_programs(std::slice::from_ref(&bound), false));
+        assert!(!super::bound_programs(&[], false));
         let mut ps = bound.clone();
         ps.stage = HwStage::Ps;
-        assert!(!super::bound_programs(&[bound.clone(), ps]), "a second storing program the host does not bind by");
+        assert!(!super::bound_programs(&[bound.clone(), ps], false), "a second storing program the host does not bind by");
     }
 
     /// A store by raw address is none through a view, whatever else the
@@ -2213,6 +2267,69 @@ mod bound_tests {
         let mut both = table_store(0x20, false);
         both.extend([0xDC70_0000, 0]);
         let declared = vec![used(ResourceType::Uav, RootType::Table, 8)];
-        assert!(!super::stores_in_bound_views(&program(RootType::Table, declared, &both)));
+        assert!(!super::stores_in_bound_views(&program(RootType::Table, declared, &both), false));
+    }
+
+    /// `s_getpc_b64 s[8:9]`, 24 further on (over a word that is not code):
+    /// the far jump a compiler makes, which decoding follows.
+    const FAR_JUMP: [u32; 6] = [
+        0xBE88_1F00, // s_getpc_b64 s[8:9]
+        0x8008_FF08,
+        20,          // s_add_u32 s8, s8, 20
+        0x8209_8009, // s_addc_u32 s9, s9, 0
+        0xBE80_2008, // s_setpc_b64 s[8:9]
+        0xFFFF_FFFF, // not code
+    ];
+
+    /// `s_swappc_b64 s[0:1], s[2:3]` (a vertex program's call of its fetch code).
+    const CALL: u32 = 0xBE80_2102;
+
+    /// `VICTORY_BATCH_CALLS_KNOWN`: a vertex program's call of its fetch code
+    /// is no store, and a jump is judged by the code it goes to. Nothing else
+    /// changes: what is not known stays a store anywhere.
+    #[test]
+    fn calls_and_jumps_whose_code_is_known_are_no_stores() {
+        let declared = || vec![used(ResourceType::Srv, RootType::Table, 0), used(ResourceType::Uav, RootType::Table, 8)];
+        let cs = |code: &[u32]| program(RootType::Table, declared(), code);
+        let vs = |code: &[u32]| NativeProgram {
+            stage: HwStage::Vs,
+            io: StageIo::Vs { inputs: Vec::new(), outputs: Vec::new() },
+            ..cs(code)
+        };
+        // (Past views by the plain answer, past them by the other, in bound views by each.)
+        let said = |p: NativeProgram| {
+            [
+                super::stores_past_views(&p),
+                super::stores_past_views_or_known_code(&p),
+                super::stores_in_bound_views(&p, false),
+                super::stores_in_bound_views(&p, true),
+            ]
+        };
+        let (known, as_before) = ([true, false, false, true], [true, true, false, false]);
+        assert_eq!(super::classify_stores(&vs(&[CALL])), (true, false), "still asked about");
+        assert_eq!(said(vs(&[CALL])), known, "a vertex program that only calls its fetch code");
+        assert_eq!(said(cs(&[CALL])), as_before, "a call of a compute program");
+        assert_eq!(said(vs(&[CALL, 0xDC70_0000, 0])), as_before, "and a store by address");
+        // A far jump, with a store through a declared view behind it.
+        let behind = |store: &[u32]| [&FAR_JUMP[..], store].concat();
+        assert_eq!(said(cs(&behind(&[]))), known, "nothing stored behind the jump");
+        assert_eq!(said(cs(&behind(&table_store(0x20, false)))), known, "through a declared view");
+        // Through a view that is not declared, or any of the table's.
+        let elsewhere = [true, false, false, false];
+        assert_eq!(said(cs(&behind(&table_store(0x40, false)))), elsewhere, "a view nothing declares");
+        assert_eq!(said(cs(&behind(&table_store(0x20, true)))), elsewhere, "a view the program computes");
+        // By address behind the jump.
+        assert_eq!(said(cs(&behind(&[0xDC70_0000, 0]))), as_before);
+        // A jump through registers nobody loaded with a place of this code.
+        let lost = [&table_store(0x20, false)[..], &[0xBE80_2018]].concat();
+        assert_eq!(said(cs(&lost)), elsewhere, "goes on in code nobody looked at");
+        // Without a call or a jump both answers are the same.
+        assert_eq!(said(cs(&table_store(0x20, false))), [false, false, true, true]);
+        assert_eq!(said(cs(&table_store(0x40, false))), [false, false, false, false]);
+        // All of a shader: by the switch's answer too.
+        assert!(super::bound_programs(&[vs(&[CALL])], true) && !super::bound_programs(&[vs(&[CALL])], false));
+        let mut ps = cs(&table_store(0x20, false));
+        ps.stage = HwStage::Ps;
+        assert!(!super::bound_programs(&[vs(&[CALL]), ps], true), "a second storing program the host does not bind by");
     }
 }

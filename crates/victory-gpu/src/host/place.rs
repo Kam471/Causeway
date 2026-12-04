@@ -679,6 +679,9 @@ impl HostList {
             from: scratch.map(|s| s.2 as usize),
         }));
         deferred.title_written();
+        if crate::indirect::front::tracks() {
+            deferred.front.unknown();
+        }
         self.has_placed.store(true, Ordering::Relaxed);
         self.changed_something();
         true

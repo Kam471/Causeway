@@ -504,7 +504,7 @@ mod tests {
             let ind2m = list.indirect_scratch((1 << 20) + 4096).expect("indirect 2 MiB");
             assert_eq!(unsafe { ind2m.GetDesc() }.Width, 2 << 20);
 
-            let (batch_buf, batch_off, batch_state) = list.batch_place().expect("batch_place");
+            let (batch_buf, batch_off, batch_state) = list.batch_place(crate::indirect::batch::Shape::current().jobs).expect("batch_place");
             assert_eq!(batch_off, 0);
             assert_eq!(batch_state, D3D12_RESOURCE_STATE_COMMON);
             assert_eq!(unsafe { batch_buf.GetDesc() }.Width, 64 << 10);
@@ -577,7 +577,7 @@ mod tests {
             assert_eq!(unsafe { ind2.GetDesc() }.Width, 2 << 20);
             assert_eq!(ind2.as_raw() as usize, ind2m_raw);
 
-            let (batch2, _, _) = list2.batch_place().expect("batch_place 2");
+            let (batch2, _, _) = list2.batch_place(crate::indirect::batch::Shape::current().jobs).expect("batch_place 2");
             assert_eq!(unsafe { batch2.GetDesc() }.Width, 64 << 10);
             unsafe {
                 list2.list.ResourceBarrier(&[transition(
@@ -641,7 +641,7 @@ mod tests {
             // and also report cold-to-warm behavior.
             let record_wave = |l: &HostList| {
                 let _ = l.budget();
-                if let Some((batch, _, state)) = l.batch_place() {
+                if let Some((batch, _, state)) = l.batch_place(crate::indirect::batch::Shape::current().jobs) {
                     unsafe {
                         l.list.ResourceBarrier(&[transition(
                             &batch,
