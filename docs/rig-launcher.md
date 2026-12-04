@@ -454,6 +454,41 @@ stand behind it on the card (paired: +0.11 +- 0.86 ms), and the present's copy s
 thread 24.3 to 22.9 ms, the frame -0.13 +- 0.35: the card is the limit with frame generation on). All geometry left out (`VICTORY_MESH_TEST=skip`, a broken picture) takes the card from 25.6 to
 17.8 ms and the frame from 33.2 to 29.1: translating mesh shaders with tighter counts could win a part of that at most.
 
+## Open work (from the 2026-12-02 handoff)
+
+Carried over from the handoff brief written when this fork was a cloud-only build; check each against the tables above before acting, some may be done.
+
+### Known problems on this hardware
+
+- "Device hung" `0x887A0006` 15 to 40 minutes in, reported on 14700KF + 5070 Ti in Darner and SandBar issues. Not
+  fixed by anything here. Try one NVIDIA driver version up or down; keep the log.
+- 32 GB of RAM: the game commits about 48 GB. Shared GPU memory (about half of RAM) runs out first, then
+  `0x8007000E`. Page file system-managed or 48 to 64 GB; close browsers and launchers.
+- `-Wide` (5120x1440): upstream saw a seam at 74 % of the width and a ghosted half-head past 2560 columns
+  ("the title's upscaler and window stay 2560 wide", `apps/victory/src/native_1440p.rs`).
+
+### Backlog, best first (not ported; read the source diff before touching anything)
+
+1. Measure everything above. Revert (switch off in the launcher) anything that loses.
+2. Darner page buffers, mode 3: about 3,200 lines, saved 2.7 to 2.9 GB of commit in Darner's runs. On 32 GB that
+   matters most. Big and invasive; check it does not fight SandBar's card pools (`VICTORY_CARD_POOLS`).
+3. mandy PR #2670: `let_go_apart` plus `VICTORY_SWEEP_AHEAD` (the trim done asynchronously, the sweep ahead of the
+   submit thread). Judged plausible, medium risk; unmeasured on SandBar.
+4. ReVIctory 59143e23: merges the title's cache-flush submission (a title patch). Measured on AMD only, 27.8 to 29.0
+   fps. Try it behind a switch and A/B it here.
+5. Title physical pages in sections (ReVIctory PR #3, mandy `LEONIDA_SECTION_MB`). Conflict to check: SandBar's
+   in-place landing needs ranges inside one section, and `VICTORY_SOFT_VIEWS=copies` changes the picture.
+6. Real 32:9 rendering: with `-Wide`, find why columns past 2560 break. Start from mandy's `docs/ultrawide.md`
+   (the render-size function, the Settings viewport, the 16/9 constant loads) and foxhound's 3440x1440 output
+   (in foxhound's tree; scene at 0.7 without an upscaler).
+7. Left out on purpose, with reasons in `docs/rig-launcher.md`: Darner's graphics-heap twin (fights the card
+   pools), mandy's 4 KiB refresh blocks, Darner's present on the sender with FG, foxhound's card steps recorded
+   aside. Only revisit with a measurement that says otherwise.
+
+Upstream moves fast. Before porting, check what changed: `git fetch upstream` (SandBar), and Darner
+(`https://codeberg.org/TrustNo1-Coder/Darner`), mandy (`ProjectLeonida/mandy`), foxhound
+(`readmet3xt-lab/foxhound`), ReVIctory (`ReTerryDavis/ReVIctory`), VIctory-xmem (`lobomfz/VIctory-xmem`).
+
 ## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
 
 Read-only, at below-normal priority, every 5 s: the newest play log, Windows' commit, the game's

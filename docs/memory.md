@@ -542,8 +542,7 @@ message in the log only.
 
 ## See also
 
-- [unified-memory-audit.md](unified-memory-audit.md) and
-  [unified-memory-classes.md](unified-memory-classes.md): the shadow's memory
+- [unified-memory-classes.md](unified-memory-classes.md): the shadow's memory
   classes and copy-back as inherited from earlier VIctory forks.
 - [copy-bridges.md](copy-bridges.md): placed copies and the copy machinery.
 - [memory-separation.md](memory-separation.md) and

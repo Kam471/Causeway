@@ -107,7 +107,9 @@ settings and docs from VIctory, SandBar and Darner still apply.
 - [docs/memory.md](docs/memory.md): SandBar's memory model.
 - [docs/dlss.md](docs/dlss.md): DLSS and frame generation.
 - [docs/troubleshooting.md](docs/troubleshooting.md): common errors.
-- [docs/launcher.md](docs/launcher.md): the script launcher and its options.
+- [docs/launcher.md](docs/launcher.md): building, the first start, data folders, Steam.
+- [docs/architecture.md](docs/architecture.md): how the layer is put together.
+- [docs/bug-journal.md](docs/bug-journal.md) and [docs/findings.md](docs/findings.md): dated notes from earlier runs (findings.md is another PC).
 
 ## Credits
 
