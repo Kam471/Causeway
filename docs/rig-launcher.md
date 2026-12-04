@@ -220,6 +220,17 @@ are no older entries to refresh), the mesh loop exits (here already, without a s
 need a profile of this PC first (AVX2 BCPack, window pool, upload spares by size, the page-mapping thread, the
 write-watch and lock switches).
 
+## Taken from Darner (branch `rig/p7`, 2026-12-04)
+
+Darner (git.gtahub.st/trustno1/Darner, GPL-3.0) is the preferred source when two forks fix the same thing; its
+switches are `DARNER_*` there, `VICTORY_*` here. Each change below is behind a switch that puts the old behaviour
+back. None is measured on this PC ("not measured here"); the numbers, where given, are Darner's, on the hardware
+named. Translator rows change the shader cache's key: the first run after one translates every shader again.
+
+| Change | Source | Measured | Off with |
+|---|---|---|---|
+| A dynamic constant-buffer row index past D3D12's 64 KiB limit (row 4095) raises an instant device removal (0x887A0005, no page fault, no TDR, empty breadcrumbs) on NVIDIA Ada instead of returning zero. The translator clamps `cbufferLoadLegacy` row indices to < 4096 and masks out-of-range reads to 0, so `LDC` never indexes past the limit. A translator change, so it shifts the shader cache key | Darner 0f5138d (hingeowl, GPL-3.0), `crates/victory-shader/src/emit/lower.rs` | not measured here. A crash fix: watch the device-removed incidence over ≥3 starts | `VICTORY_CBUF_ROW_CLAMP=0` (on by default) |
+
 ## Full screen on a wider monitor (21:9, 32:9)
 
 Before this branch the launcher made the window borderless over the whole monitor 15 s into play. The swap chain

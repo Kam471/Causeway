@@ -211,6 +211,20 @@ pub(crate) fn lshl_add_scc() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_LSHL_ADD_SCC").is_none_or(|v| v != "0"))
 }
 
+/// Whether a constant-buffer byte offset lies inside D3D12's 64 KiB CBV limit
+/// (row `byte >> 4` is < 4096). Pure, tested.
+pub(super) fn cbv_row_in_bounds(byte: u32) -> bool {
+    (byte >> 4) < 4096
+}
+
+/// `VICTORY_CBUF_ROW_CLAMP` (on unless `0`): clamp `cbufferLoadLegacy` row
+/// indices to < 4096 (D3D12's 64 KiB constant-buffer limit). A dynamic index
+/// past it raises a device removal on NVIDIA Ada instead of returning zero.
+fn cbuf_row_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CBUF_ROW_CLAMP").is_none_or(|v| v != "0"))
+}
+
 /// Whether the title dispatches the program by a count of threads whose last
 /// group may be partial: the structure builder's programs of one dimension.
 /// Where no group barrier, two-wave exchange, or loop back to the entry
@@ -8314,24 +8328,28 @@ impl<'a> Lower<'a> {
         for k in 0..count {
             let x = match constant {
                 Some(base) => {
-                    let byte = base + 4 * k;
-                    let row = match rows.get(&(byte >> 4)) {
-                        Some(&r) => r,
-                        None => {
-                            let ri = self.s.m.i32(byte >> 4);
-                            let r = self.s.op(
-                                c,
-                                "cbufferLoadLegacy.i32",
-                                Attr::ReadOnly,
-                                self.s.t.cbuf_ret,
-                                59,
-                                &[h, ri],
-                            );
-                            rows.insert(byte >> 4, r);
-                            r
-                        }
-                    };
-                    self.s.m.extract(c, row, (byte >> 2) & 3)
+                    let byte = base.wrapping_add(4 * k);
+                    if cbuf_row_clamp() && !cbv_row_in_bounds(byte) {
+                        self.s.m.i32(0)
+                    } else {
+                        let row = match rows.get(&(byte >> 4)) {
+                            Some(&r) => r,
+                            None => {
+                                let ri = self.s.m.i32(byte >> 4);
+                                let r = self.s.op(
+                                    c,
+                                    "cbufferLoadLegacy.i32",
+                                    Attr::ReadOnly,
+                                    self.s.t.cbuf_ret,
+                                    59,
+                                    &[h, ri],
+                                );
+                                rows.insert(byte >> 4, r);
+                                r
+                            }
+                        };
+                        self.s.m.extract(c, row, (byte >> 2) & 3)
+                    }
                 }
                 None => {
                     let off = self.s.m.i32(4 * k);
@@ -8463,13 +8481,27 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let four = self.s.m.i32(4);
         let ri = self.s.m.bin(c, Bin::LShr, a, four);
+        // D3D12 constant buffers hold at most 4096 16-byte vectors (64 KiB).
+        // On NVIDIA Ada (RTX 40-series), a dynamic `cbufferLoadLegacy` (`LDC`)
+        // past row 4095 raises an instant hardware warp exception (`Invalid
+        // Constant Address LDC` -> `DXGI_ERROR_DEVICE_REMOVED` 0x887A0005)
+        // instead of returning zero. Clamp the row index and mask out-of-range
+        // reads to 0 so `LDC` never indexes past the 64 KiB DXIL CBV limit.
+        let (row, in_bounds) = if cbuf_row_clamp() {
+            let limit = self.s.m.i32(4096);
+            let zero = self.s.m.i32(0);
+            let in_bounds = self.s.m.cmp(c, pred::IULT, ri, limit);
+            (self.s.m.select(c, in_bounds, ri, zero), Some(in_bounds))
+        } else {
+            (ri, None)
+        };
         let r = self.s.op(
             c,
             "cbufferLoadLegacy.i32",
             Attr::ReadOnly,
             self.s.t.cbuf_ret,
             59,
-            &[h, ri],
+            &[h, row],
         );
         let two = self.s.m.i32(2);
         let three = self.s.m.i32(3);
@@ -8482,7 +8514,12 @@ impl<'a> Lower<'a> {
             let is = self.s.m.cmp(c, pred::EQ, comp, jc);
             x = self.s.m.select(c, is, e, x);
         }
-        x
+        if let Some(in_bounds) = in_bounds {
+            let zero = self.s.m.i32(0);
+            self.s.m.select(c, in_bounds, x, zero)
+        } else {
+            x
+        }
     }
 
     /// Read a byte or halfword through aligned dword loads.

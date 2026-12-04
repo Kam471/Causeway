@@ -2763,6 +2763,14 @@ fn cbv_byte_and_halfword_loads_read_the_addressed_bytes() {
 }
 
 #[test]
+fn cbv_row_bounds_hold_at_64_kib() {
+    assert!(lower::cbv_row_in_bounds(0));
+    assert!(lower::cbv_row_in_bounds(0xffff)); // row 4095, in bounds
+    assert!(!lower::cbv_row_in_bounds(0x10000)); // row 4096, out
+    assert!(!lower::cbv_row_in_bounds(u32::MAX));
+}
+
+#[test]
 fn cbv_writes_report_the_instruction_offset() {
     for op in [0x18, 0x32] { // buffer_store_byte and buffer_atomic_add
         let mut body = s_load_dwordx4_off(8, 4, 0).to_vec();
