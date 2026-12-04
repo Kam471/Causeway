@@ -99,12 +99,15 @@ In F1, **CONTROLS** selects Auto, Keyboard, Gamepad, or DualSense (Native). Save
     aiming disabled, the existing **F1 > MOUSE AND KEYBOARD** mode uses the
     custom keys and sensitivity in `bindings.ini`.
 
-Prompts follow the F1 settings only, nothing is detected: Xbox button prompts
-by default, keyboard keys when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on.
+Prompts follow the F1 settings: Xbox button prompts by default, keyboard keys
+when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, PlayStation buttons when
+CONTROLS is DUALSENSE, `VICTORY_PROMPTS=playstation` is set, or a PlayStation
+pad is connected at the start (`VICTORY_PROMPTS=xbox` keeps the Xbox pictures,
+with a PlayStation pad connected or mouse and keyboard on)
+([playstation-prompts.md](playstation-prompts.md)).
 Animated hold prompts keep their original icons. A custom mouse-and-keyboard
-bindings file keeps the gamepad pictures. `VICTORY_PROMPTS` names one outright:
-`dualsense` (or `playstation`, `ps`: the DualSense's own buttons), `keys` or
-`gamepad` (Xbox). Anything else gives the Xbox pictures; empty is the settings' choice.
+bindings file keeps the gamepad pictures. The old values `dualsense`, `ps`,
+`keys` and `gamepad` no longer pick anything: they act like `auto`.
 
 ## The F1 menu: every setting explained
 
@@ -245,7 +248,7 @@ input gets slightly more delay.
 
 | Setting | Options | Default | What it does |
 | --- | --- | --- | --- |
-| **CONTROLS** | AUTO, KEYBOARD, GAMEPAD, DUALSENSE (NATIVE) | **AUTO** | AUTO shows controller prompts, or keyboard prompts when MOUSE AND KEYBOARD is on. KEYBOARD makes the game always see keyboard and mouse. GAMEPAD and DUALSENSE are controllers only; DUALSENSE reads a PlayStation 5 controller directly, over USB or Bluetooth. |
+| **CONTROLS** | AUTO, KEYBOARD, GAMEPAD, DUALSENSE (NATIVE) | **AUTO** | AUTO shows controller prompts, or keyboard prompts when MOUSE AND KEYBOARD is on. KEYBOARD makes the game always see keyboard and mouse. GAMEPAD and DUALSENSE are controllers only; DUALSENSE reads a PlayStation 5 controller directly, over USB or Bluetooth, and shows PlayStation button prompts. |
 | **MOUSE CAPTURE** | OFF, ON | **OFF** | ON keeps the mouse inside the game window and hides the pointer while you play. |
 | **MOUSE AND KEYBOARD** | OFF, ON | **OFF** | ON lets you play with keyboard and mouse, with keyboard prompts. The keys are set in KEY BINDINGS (saved in `%LOCALAPPDATA%\victory\bindings.ini`). |
 | **KEY BINDINGS** | ENTER OPENS | **(no setting: a button)** | Opens the list of actions and their keys. Pick one, press Enter, then press the new key or mouse button. Needs MOUSE AND KEYBOARD on (and a restart after turning it on). |

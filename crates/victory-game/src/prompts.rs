@@ -1,18 +1,14 @@
-//! Key caps or DualSense buttons in place of the title's gamepad pictures.
+//! Keyboard key caps or PlayStation symbols in place of the title's Xbox
+//! button pictures.
 //!
 //! The title draws a control's prompt as an icon of one UI movie, picked by
-//! an icon number, and has icons for gamepad controls only. [`draw_prompts`]
+//! an icon number, and has icons for gamepad controls only. [`key_caps`]
 //! redraws that movie: each icon becomes the key that the keyboard's stand-in
-//! gamepad binds to the icon's control, or, for a player holding a DualSense,
-//! the button of that pad at the control's own place: A the cross, B the
-//! circle, X the square and Y the triangle, LB `L1`, LT `L2`, View the
-//! touchpad, Menu `Options`, and a stick's click `L3` or `R3`. Both pads draw the
-//! direction pad's arrows and the sticks' directions the same way, so those
-//! icons keep the title's pictures. [`Style`] is what `VICTORY_PROMPTS`
-//! picks, once, before the title runs. [`hook`] hands the redrawn movie to
-//! the title. The movie is recognised by its structure, and nothing of it is
-//! kept here. Prompts do not follow rebinding or a device change, and the
-//! title's animated prompts keep their own pictures.
+//! gamepad binds to the icon's control. [`playstation`] redraws the letters
+//! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
+//! movie to the title. The movie is recognised by its structure, and nothing
+//! of it is kept here. Prompts do not follow rebinding or a device change,
+//! and the title's animated prompts keep their own pictures.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -29,6 +25,34 @@ use victory_formats::gfx::{
 mod font;
 #[cfg(windows)]
 pub mod hook;
+mod playstation;
+
+/// What the icon movie's button pictures become.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    /// Key caps of the keys the keyboard's stand-in gamepad binds.
+    KeyCaps,
+    /// A PlayStation pad's symbols, in the title's own button frames.
+    PlayStation,
+}
+
+impl Style {
+    /// `movie` redrawn in this style, its lettering from `glyph`.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "only the Windows hook redraws the movie")
+    )]
+    pub(crate) fn redraw(
+        self,
+        movie: &[u8],
+        glyph: &dyn Fn(char) -> Option<Glyph>,
+    ) -> Result<Vec<u8>, Refusal> {
+        match self {
+            Self::KeyCaps => key_caps(movie, glyph),
+            Self::PlayStation => playstation::playstation(movie, glyph),
+        }
+    }
+}
 
 /// An offset from an image's base to an 8-byte pointer.
 #[derive(Debug, Clone, Copy)]
@@ -126,14 +150,6 @@ const LABEL_MARGIN_TWIPS: i32 = 250;
 const TALLEST_ROW_TWIPS: f64 = 640.0;
 /// The distance between a label's two rows, in ems.
 const ROW_EMS: f64 = 1.05;
-/// How far a PlayStation symbol reaches from the cell's middle: exactly the
-/// box a key's label had, so that a pad's button sits where the key did.
-const SYMBOL_SPAN_TWIPS: i32 = CELL_TWIPS / 2 - LABEL_MARGIN_TWIPS;
-/// The stroke of a PlayStation symbol: about a tenth of the cell, the weight
-/// of the DualSense's own buttons.
-const SYMBOL_STROKE_TWIPS: i32 = 80;
-/// How many quadratics a symbol's circle is cut into.
-const CIRCLE_STEPS: usize = 8;
 
 const WHITE: [u8; 4] = [0xFF; 4];
 const BLACK: [u8; 4] = [0, 0, 0, 0xFF];
@@ -148,38 +164,6 @@ pub(crate) type EmPoint = [f64; 2];
 pub(crate) struct Glyph {
     pub(crate) contours: Vec<Contour<EmPoint>>,
     pub(crate) advance_ems: f64,
-}
-
-/// What a redrawn prompt shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Style {
-    /// The key that the keyboard's stand-in gamepad binds to the control.
-    Keys,
-    /// The button of a DualSense at the control's own place on the pad.
-    PlayStation,
-}
-
-impl Style {
-    /// The style `VICTORY_PROMPTS` names, or `None` for a value that leaves
-    /// the title's own pictures: `gamepad`, and every name this build does
-    /// not know.
-    #[must_use]
-    pub fn asked(name: &str) -> Option<Self> {
-        match name {
-            "keys" => Some(Self::Keys),
-            "dualsense" | "playstation" | "ps" => Some(Self::PlayStation),
-            _ => None,
-        }
-    }
-
-    /// What a run calls the pictures this style draws.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Keys => "keyboard keys",
-            Self::PlayStation => "DualSense buttons",
-        }
-    }
 }
 
 /// What a key cap shows for a virtual key; `None` for a key without one.
@@ -255,55 +239,6 @@ fn labels_for(
         .collect()
 }
 
-/// The DualSense's name for a control that has a word rather than a symbol;
-/// `None` for one whose picture the title draws the same way for both pads.
-fn pad_label(control: PadControl) -> Option<&'static str> {
-    Some(match control {
-        PadControl::LeftShoulder => "L1",
-        PadControl::RightShoulder => "R1",
-        PadControl::LeftTrigger => "L2",
-        PadControl::RightTrigger => "R2",
-        PadControl::LeftStick => "L3",
-        PadControl::RightStick => "R3",
-        PadControl::Menu => "Options",
-        _ => return None,
-    })
-}
-
-/// What an icon shows.
-enum Picture {
-    /// A symbol drawn into the icon's back shape.
-    Symbol(Vec<Contour>),
-    /// Keys spelt across the icon's cap.
-    Keys(Vec<&'static str>),
-}
-
-impl Picture {
-    /// The keys the picture is spelt with: a symbol needs none.
-    fn keys(&self) -> &[&'static str] {
-        match self {
-            Self::Symbol(_) => &[],
-            Self::Keys(keys) => keys,
-        }
-    }
-}
-
-/// What the icon of `controls` shows in `style`; `None` for an icon whose
-/// picture the title draws suitably already.
-fn picture(style: Style, controls: &[PadControl]) -> Option<Picture> {
-    let control = match (style, controls) {
-        (Style::Keys, _) => return Some(Picture::Keys(input_labels(controls)?)),
-        (Style::PlayStation, &[control]) => control,
-        // A direction pad or a stick's axis: one icon for two or four
-        // controls, drawn the same way on both pads.
-        (Style::PlayStation, _) => return None,
-    };
-    Some(match pad_symbol(control) {
-        Some(symbol) => Picture::Symbol(symbol),
-        None => Picture::Keys(vec![pad_label(control)?]),
-    })
-}
-
 /// The key cap: a rounded square, clockwise.
 fn cap() -> Contour {
     let (low, high) = (CAP_MARGIN_TWIPS, CELL_TWIPS - CAP_MARGIN_TWIPS);
@@ -326,218 +261,6 @@ fn cap() -> Contour {
             corner(low, low, near, low),
         ],
     }
-}
-
-/// The PlayStation picture of a control that is a symbol rather than a word:
-/// the face buttons. `None` for a control whose picture both pads draw the
-/// same way.
-fn pad_symbol(control: PadControl) -> Option<Vec<Contour>> {
-    let middle = CELL_TWIPS / 2;
-    let outer = SYMBOL_SPAN_TWIPS;
-    let inner = outer - SYMBOL_STROKE_TWIPS;
-    Some(match control {
-        // A is the bottom button of both pads, and the cross; B (right) is
-        // the circle, X (left) the square, Y (top) the triangle.
-        PadControl::A => vec![cross(middle)],
-        PadControl::B => [circle(middle, outer, true), circle(middle, inner, false)].to_vec(),
-        PadControl::X => square(middle, outer, inner),
-        PadControl::Y => triangle(middle, f64::from(outer), f64::from(inner)),
-        // View is the touchpad on this pad, not Create: Create is the
-        // console's capture button, and the title asks for View where it opens
-        // the map ("Press [View] to open the map"). A word would not fit the
-        // cell, and a wide pad is what the eye looks for.
-        PadControl::View => touchpad(middle, outer, inner),
-        _ => return None,
-    })
-}
-
-/// The DualSense's touchpad: a wide rounded rectangle in two outlines, the
-/// pad's edge and the inner edge a stroke in, the inner wound the other way
-/// so it cuts the hole. `outer` and `inner` are half widths; the pad is
-/// `outer * 5 / 12` half high, about the DualSense's own 2.4 to 1.
-fn touchpad(middle: i32, outer: i32, inner: i32) -> Vec<Contour> {
-    let edge = |half_width: i32, half_height: i32, clockwise: bool| -> Contour {
-        let (left, right) = (middle - half_width, middle + half_width);
-        let (top, bottom) = (middle - half_height, middle + half_height);
-        let radius = (half_height / 3).max(1);
-        let (near_left, near_right) = (left + radius, right - radius);
-        let (near_top, near_bottom) = (top + radius, bottom - radius);
-        let point = |x, y| Point { x, y };
-        let corner = |cx, cy, x, y| Edge::Curve {
-            control: point(cx, cy),
-            to: point(x, y),
-        };
-        if clockwise {
-            Contour {
-                start: point(near_left, top),
-                edges: vec![
-                    Edge::Line(point(near_right, top)),
-                    corner(right, top, right, near_top),
-                    Edge::Line(point(right, near_bottom)),
-                    corner(right, bottom, near_right, bottom),
-                    Edge::Line(point(near_left, bottom)),
-                    corner(left, bottom, left, near_bottom),
-                    Edge::Line(point(left, near_top)),
-                    corner(left, top, near_left, top),
-                ],
-            }
-        } else {
-            Contour {
-                start: point(near_left, top),
-                edges: vec![
-                    corner(left, top, left, near_top),
-                    Edge::Line(point(left, near_bottom)),
-                    corner(left, bottom, near_left, bottom),
-                    Edge::Line(point(near_right, bottom)),
-                    corner(right, bottom, right, near_bottom),
-                    Edge::Line(point(right, near_top)),
-                    corner(right, top, near_right, top),
-                    Edge::Line(point(near_left, top)),
-                ],
-            }
-        }
-    };
-    let tall = outer * 5 / 12;
-    let inner_tall = inner * 5 / 12;
-    vec![edge(outer, tall, true), edge(inner, inner_tall, false)]
-}
-
-/// A closed outline: `start`, a line to each of `rest`, and a line back to
-/// `start`.
-fn polygon(start: Point, rest: &[Point]) -> Contour {
-    Contour {
-        start,
-        edges: rest
-            .iter()
-            .map(|&point| Edge::Line(point))
-            .chain([Edge::Line(start)])
-            .collect(),
-    }
-}
-
-/// The point `radius` twips from `middle` at `degrees`, y down: 0 is to the
-/// right of the middle and 90 below it.
-fn turn(middle: i32, degrees: f64, radius: f64) -> Point {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a position inside one icon cell"
-    )]
-    let place = |radians: f64| (middle as f64 + radius * radians).round() as i32;
-    let radians = degrees.to_radians();
-    Point {
-        x: place(radians.cos()),
-        y: place(radians.sin()),
-    }
-}
-
-/// A circle of `radius` twips about `middle` as eight quadratics, clockwise
-/// (y down) when `clockwise`.
-fn circle(middle: i32, radius: i32, clockwise: bool) -> Contour {
-    let radius = f64::from(radius);
-    let way = if clockwise { 1.0 } else { -1.0 };
-    let step = way * 360.0 / CIRCLE_STEPS as f64;
-    // A quadratic meets the arc's tangents where they cross, further out
-    // than the arc by 1/cos of half a step.
-    let reach = radius / (180.0 / CIRCLE_STEPS as f64).to_radians().cos();
-    let top = -90.0;
-    let anchor = |index: usize| turn(middle, top + step * index as f64, radius);
-    let control = |index: usize| turn(middle, top + step * (index as f64 + 0.5), reach);
-    let mut edges: Vec<Edge> = (1..CIRCLE_STEPS)
-        .map(|index| Edge::Curve {
-            control: control(index - 1),
-            to: anchor(index),
-        })
-        .collect();
-    edges.push(Edge::Curve {
-        control: control(CIRCLE_STEPS - 1),
-        to: anchor(0),
-    });
-    Contour {
-        start: anchor(0),
-        edges,
-    }
-}
-
-/// The cross of the bottom button: two bars crossing at 45°, as a twelve
-/// point outline, clockwise.
-fn cross(middle: i32) -> Contour {
-    let span = SYMBOL_SPAN_TWIPS;
-    // The tip face of an arm is perpendicular to it, so its corners come in
-    // from the span by half the stroke times the root of two.
-    let half = f64::from(SYMBOL_STROKE_TWIPS) / 2.0;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a position inside one icon cell"
-    )]
-    let (near, inner) = (
-        (f64::from(span) - half * std::f64::consts::SQRT_2).round() as i32,
-        (half * std::f64::consts::SQRT_2).round() as i32,
-    );
-    let at = |x: i32, y: i32| Point {
-        x: middle + x,
-        y: middle + y,
-    };
-    polygon(
-        at(near, -span),
-        &[
-            at(span, -near),
-            at(inner, 0),
-            at(span, near),
-            at(near, span),
-            at(0, inner),
-            at(-near, span),
-            at(-span, near),
-            at(-inner, 0),
-            at(-span, -near),
-            at(-near, -span),
-            at(0, -inner),
-        ],
-    )
-}
-
-/// The square of the left button: a square, its hole running the other way.
-fn square(middle: i32, outer: i32, inner: i32) -> Vec<Contour> {
-    let corner = |x: i32, y: i32| Point {
-        x: middle + x,
-        y: middle + y,
-    };
-    vec![
-        polygon(
-            corner(-outer, -outer),
-            &[
-                corner(outer, -outer),
-                corner(outer, outer),
-                corner(-outer, outer),
-            ],
-        ),
-        polygon(
-            corner(-inner, -inner),
-            &[
-                corner(-inner, inner),
-                corner(inner, inner),
-                corner(inner, -inner),
-            ],
-        ),
-    ]
-}
-
-/// The triangle of the top button: an upright triangle, its hole running the
-/// other way. `outer` and `inner` are the radii of their corners about the
-/// middle.
-fn triangle(middle: i32, outer: f64, inner: f64) -> Vec<Contour> {
-    let corners = |radius: f64, way: f64| {
-        [
-            turn(middle, -90.0, radius),
-            turn(middle, -90.0 + way * 120.0, radius),
-            turn(middle, -90.0 + way * 240.0, radius),
-        ]
-    };
-    let [top, right, left] = corners(outer, 1.0);
-    let [hole_top, hole_left, hole_right] = corners(inner, -1.0);
-    vec![
-        polygon(top, &[right, left]),
-        polygon(hole_top, &[hole_left, hole_right]),
-    ]
 }
 
 /// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
@@ -683,30 +406,28 @@ pub(crate) enum Refusal {
     NothingDrawn,
 }
 
-/// `movie` with each known icon drawn in `style`: a key cap with a label of
-/// `glyph`'s outlines, or the DualSense's own symbol. `glyph` is asked only
-/// for the characters a cap's label is spelt with.
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "only the Windows hook draws prompts")
-)]
-pub(crate) fn draw_prompts(
-    movie: &[u8],
-    style: Style,
-    glyph: &dyn Fn(char) -> Option<Glyph>,
-) -> Result<Vec<u8>, Refusal> {
+/// The icon movie, read: the movie, and each icon that may be drawn anew,
+/// as its number and its shapes back to front. An icon is left out when a
+/// shape of it is drawn elsewhere too, or is not one shape this module
+/// writes.
+struct Icons<'a> {
+    movie: Movie<'a>,
+    icons: Vec<(u32, Vec<u16>)>,
+}
+
+/// Reads `movie` as the icon movie.
+fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
     let movie = Movie::parse(movie).ok_or(Refusal::NotIconMovie)?;
     // The class table first: it alone tells most movies apart. The first
     // class of each known number names that icon's sprite.
     let mut numbers = HashSet::new();
-    let mut wanted: HashMap<u16, &'static [PadControl]> = HashMap::new();
+    let mut wanted: HashMap<u16, u32> = HashMap::new();
     for (sprite, name) in movie.classes().ok_or(Refusal::NotIconMovie)? {
-        let Some((number, controls)) = icon_number(name).and_then(|n| Some((n, controls(n)?)))
-        else {
+        let Some(number) = icon_number(name).filter(|&n| controls(n).is_some()) else {
             continue;
         };
         if numbers.insert(number) {
-            wanted.entry(sprite).or_insert(controls);
+            wanted.entry(sprite).or_insert(number);
         }
     }
     let has_icon = |button: PadControl| {
@@ -723,7 +444,7 @@ pub(crate) fn draw_prompts(
     let sprites = movie.sprites().ok_or(Refusal::Unreadable)?;
     let timeline = movie.timeline().ok_or(Refusal::Unreadable)?;
     let uses = uses(&sprites, &timeline).ok_or(Refusal::Unreadable)?;
-    let icons: Vec<(&[PadControl], Vec<u16>)> = sprites
+    let mut icons: Vec<(u32, Vec<u16>)> = sprites
         .iter()
         .filter_map(|sprite| Some((wanted.remove(&sprite.id)?, still_shapes(sprite)?)))
         .collect();
@@ -731,18 +452,33 @@ pub(crate) fn draw_prompts(
         return Err(Refusal::NotIconMovie);
     }
     let definitions = movie.shape_counts();
-    let pictures: Vec<Option<Picture>> = icons
-        .iter()
-        .map(|(controls, _)| picture(style, controls))
-        .collect();
+    icons.retain(|(_, shapes)| {
+        shapes
+            .iter()
+            .all(|shape| uses.get(shape) == Some(&1) && definitions.get(shape) == Some(&1))
+    });
+    Ok(Icons { movie, icons })
+}
+
+/// `movie` with each known icon drawn as a key cap, labelled with `glyph`'s
+/// outlines.
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only the Windows hook draws key caps")
+)]
+pub(crate) fn key_caps(
+    movie: &[u8],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+) -> Result<Vec<u8>, Refusal> {
+    let Icons { movie, icons } = read_icons(movie)?;
     // The font is asked for each character once.
     let mut asked = HashSet::new();
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
-    for character in pictures
+    for character in icons
         .iter()
+        .filter_map(|&(number, _)| input_labels(controls(number)?))
         .flatten()
-        .flat_map(Picture::keys)
-        .flat_map(|key| key.chars())
+        .flat_map(str::chars)
     {
         if asked.insert(character)
             && let Some(found) = glyph(character)
@@ -751,41 +487,23 @@ pub(crate) fn draw_prompts(
         }
     }
     let mut bodies: Vec<ShapeBody> = Vec::new();
-    for ((_, shapes), picture) in icons.iter().zip(&pictures) {
-        // The back shape becomes the picture, the next one the label, and
-        // any further ones nothing. An icon keeps its own picture when a
-        // shape of it is drawn elsewhere too, or is not one shape this
-        // module writes.
+    for (number, shapes) in &icons {
+        // The back shape becomes the cap, the next one the label, and any
+        // further ones nothing.
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        if shapes
-            .iter()
-            .any(|shape| uses.get(shape) != Some(&1) || definitions.get(shape) != Some(&1))
-        {
+        let Some(keys) = controls(*number).and_then(input_labels) else {
             continue;
-        }
-        let Some(picture) = picture else {
+        };
+        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
+        else {
             continue;
         };
         // Fill style 0, as the title's own shapes have it: with the cap's
         // colour as style 1, the first screen stayed black in one run.
-        match picture {
-            Picture::Symbol(symbol) => {
-                bodies.push(gfx::shape(*back, WHITE, symbol).ok_or(Refusal::Unreadable)?);
-                // The icon's second shape keeps its place and draws nothing.
-                bodies.push(gfx::shape(*front, BLACK, &[]).ok_or(Refusal::Unreadable)?);
-            }
-            Picture::Keys(keys) => {
-                let Some(label) =
-                    label(keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
-                else {
-                    continue;
-                };
-                bodies.push(gfx::shape(*back, WHITE, &[cap()]).ok_or(Refusal::Unreadable)?);
-                bodies.push(label);
-            }
-        }
+        bodies.push(gfx::shape(*back, WHITE, &[cap()]).ok_or(Refusal::Unreadable)?);
+        bodies.push(label);
         for &shape in rest {
             bodies.push(gfx::shape(shape, BLACK, &[]).ok_or(Refusal::Unreadable)?);
         }
@@ -794,12 +512,6 @@ pub(crate) fn draw_prompts(
         return Err(Refusal::NothingDrawn);
     }
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
-}
-
-/// [`draw_prompts`] in [`Style::Keys`], the form the tests read.
-#[cfg(test)]
-fn key_caps(movie: &[u8], glyph: &dyn Fn(char) -> Option<Glyph>) -> Result<Vec<u8>, Refusal> {
-    draw_prompts(movie, Style::Keys, glyph)
 }
 
 /// Hand-built movies for the tests of this module and of [`hook`].
@@ -943,17 +655,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use victory_core::pad::{PadControl, VK_BACK, VK_RETURN, fallback_key};
-    use victory_formats::gfx::{Contour, Edge, Movie, Point};
+    use victory_formats::gfx::{Contour, Edge, Point};
 
     use super::fixtures::{
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
         place, tag,
     };
-    use super::{
-        CELL_TWIPS, CIRCLE_STEPS, FACE_BUTTONS, Glyph, ICONS, LABEL_MARGIN_TWIPS, Refusal, Style,
-        controls, draw_prompts, icon_number, input_labels, key_caps, key_label, label, pad_label,
-        pad_symbol,
-    };
+    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
 
     #[test]
     fn look_prompts_match_the_stock_controls() {
@@ -1020,38 +728,6 @@ mod tests {
         &body[9..17]
     }
 
-    /// The body of a written shape that draws nothing.
-    fn empty(id: u16) -> Vec<u8> {
-        [
-            &id.to_le_bytes()[..],
-            &[0x08, 0x00, 1, 0, 0, 0, 0, 0xFF, 0, 0x10, 0x00],
-        ]
-        .concat()
-    }
-
-    /// The bounding box a written shape states, left, right, top and bottom:
-    /// after the id, a five-bit field width and four signed fields.
-    fn stated_bounds(body: &[u8]) -> [i32; 4] {
-        let mut at = 16;
-        let mut take = |count: usize| {
-            let mut value = 0i32;
-            for _ in 0..count {
-                value = (value << 1) | i32::from(body[at / 8] >> (7 - at % 8) & 1);
-                at += 1;
-            }
-            value
-        };
-        let width = usize::try_from(take(5)).unwrap();
-        std::array::from_fn(|_| {
-            let value = take(width);
-            if width > 0 && value & (1 << (width - 1)) != 0 {
-                value - (1 << width)
-            } else {
-                value
-            }
-        })
-    }
-
     const WHITE_FILL: [u8; 8] = [1, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0x10];
     const BLACK_FILL: [u8; 8] = [1, 0, 0, 0, 0, 0xFF, 0, 0x10];
 
@@ -1075,11 +751,16 @@ mod tests {
         let bodies = shape_bodies(&redrawn);
         assert_eq!(bodies.len(), 3 * ICONS.len() + 2);
         for (id, body) in bodies {
+            let empty = [
+                &id.to_le_bytes()[..],
+                &[0x08, 0x00, 1, 0, 0, 0, 0, 0xFF, 0, 0x10, 0x00],
+            ]
+            .concat();
             match (id < 100, id % 100) {
                 (true, _) => assert_eq!(body, picture(id), "{id}"),
                 (false, 0) => assert_eq!(fill(body), WHITE_FILL, "{id}"),
                 (false, 1) => assert_eq!(fill(body), BLACK_FILL, "{id}"),
-                (false, _) => assert_eq!(body, empty(id), "{id}"),
+                (false, _) => assert_eq!(body, empty, "{id}"),
             }
         }
         assert_eq!(
@@ -1310,188 +991,6 @@ mod tests {
         assert_eq!(key_label(VK_BACK), Some("\u{232B}"));
         assert_eq!(controls(30), Some(&[PadControl::A][..]));
         assert_eq!(controls(31), Some(&[PadControl::B][..]));
-    }
-
-    #[test]
-    fn the_switch_names_the_key_caps_and_the_dualsense_buttons() {
-        assert_eq!(Style::asked("keys"), Some(Style::Keys));
-        for name in ["dualsense", "playstation", "ps"] {
-            assert_eq!(Style::asked(name), Some(Style::PlayStation), "{name}");
-        }
-        // The title's own pictures: `gamepad`, a name this build does not
-        // know, and a value in another case.
-        for name in ["gamepad", "DualSense", "Keys", "xbox", ""] {
-            assert_eq!(Style::asked(name), None, "{name}");
-        }
-        assert_eq!(Style::Keys.name(), "keyboard keys");
-        assert_eq!(Style::PlayStation.name(), "DualSense buttons");
-    }
-
-    #[test]
-    fn the_dualsense_names_the_buttons_the_title_has_only_xbox_names_for() {
-        for (control, name) in [
-            (PadControl::LeftShoulder, "L1"),
-            (PadControl::RightShoulder, "R1"),
-            (PadControl::LeftTrigger, "L2"),
-            (PadControl::RightTrigger, "R2"),
-            (PadControl::LeftStick, "L3"),
-            (PadControl::RightStick, "R3"),
-            (PadControl::Menu, "Options"),
-        ] {
-            assert_eq!(pad_label(control), Some(name), "{control:?}");
-        }
-        for control in FACE_BUTTONS.into_iter().chain([PadControl::View]) {
-            assert!(pad_symbol(control).is_some(), "{control:?}");
-            assert_eq!(pad_label(control), None, "{control:?}");
-        }
-        // Both pads draw the direction pad's arrows and the sticks'
-        // directions the same way.
-        for control in [
-            PadControl::Up,
-            PadControl::Down,
-            PadControl::Left,
-            PadControl::Right,
-            PadControl::LeftStickUp,
-            PadControl::RightStickLeft,
-        ] {
-            assert!(pad_symbol(control).is_none(), "{control:?}");
-            assert_eq!(pad_label(control), None, "{control:?}");
-        }
-    }
-
-    #[test]
-    fn each_face_button_is_drawn_as_a_closed_symbol_inside_the_label_box() {
-        let lowest = LABEL_MARGIN_TWIPS;
-        let highest = CELL_TWIPS - LABEL_MARGIN_TWIPS;
-        for control in FACE_BUTTONS.into_iter().chain([PadControl::View]) {
-            let symbol = pad_symbol(control).unwrap();
-            assert!(!symbol.is_empty(), "{control:?}");
-            for contour in &symbol {
-                // Closed, as `gfx::shape` reads an outline.
-                assert_eq!(
-                    contour.edges.last().map(|edge| edge.points()[1]),
-                    Some(contour.start),
-                    "{control:?}"
-                );
-                for point in contour.points() {
-                    assert!(
-                        (lowest..=highest).contains(&point.x),
-                        "{control:?} {point:?}"
-                    );
-                    assert!(
-                        (lowest..=highest).contains(&point.y),
-                        "{control:?} {point:?}"
-                    );
-                }
-            }
-        }
-        // The cross is twelve straight points; the circle a ring of two
-        // eight-curve contours; the square and the triangle two contours of
-        // four lines and three each, their holes running the other way.
-        let edges = |control| {
-            pad_symbol(control)
-                .unwrap()
-                .into_iter()
-                .map(|contour| contour.edges.len())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(edges(PadControl::A), [12]);
-        assert_eq!(edges(PadControl::B), [CIRCLE_STEPS; 2]);
-        assert_eq!(edges(PadControl::X), [4, 4]);
-        assert_eq!(edges(PadControl::Y), [3, 3]);
-        let cross = pad_symbol(PadControl::A).unwrap();
-        assert!(cross[0].edges.iter().all(|edge| matches!(edge, Edge::Line(_))));
-        let circle = pad_symbol(PadControl::B).unwrap();
-        assert!(
-            circle
-                .iter()
-                .flat_map(|contour| &contour.edges)
-                .all(|edge| matches!(edge, Edge::Curve { .. }))
-        );
-    }
-
-    #[test]
-    fn the_playstation_redraw_keeps_the_movies_sprites_classes_and_timeline() {
-        let original = icon_movie(&known_icons());
-
-        let redrawn = draw_prompts(&original, Style::PlayStation, &square).unwrap();
-
-        let before = Movie::parse(&original).unwrap();
-        let after = Movie::parse(&redrawn).unwrap();
-        assert_eq!(after.classes(), before.classes());
-        let sprites = |movie: &Movie| {
-            movie
-                .sprites()
-                .unwrap()
-                .into_iter()
-                .map(|sprite| sprite.id)
-                .collect::<Vec<u16>>()
-        };
-        assert_eq!(sprites(&after), sprites(&before));
-        assert_eq!(after.timeline(), before.timeline());
-    }
-
-    #[test]
-    fn the_playstation_redraw_leaves_the_direction_pad_and_the_stick_directions_to_the_title() {
-        let redrawn =
-            draw_prompts(&icon_movie(&known_icons()), Style::PlayStation, &square).unwrap();
-
-        // The face buttons (30 to 33), the shoulders and triggers (34 to
-        // 37), Menu and View (38, 39) and the sticks' clicks (16, 25). The
-        // direction pad's arrows (4 to 11) and the sticks' directions (12 to
-        // 15, 17 to 24, 26 to 29) keep the title's own pictures.
-        redrawn_only(&redrawn, |id| {
-            let number = id / 100;
-            (30..=39).contains(&number) || number == 16 || number == 25
-        });
-    }
-
-    #[test]
-    fn the_four_face_icons_are_drawn_as_symbols_in_the_icon_movie() {
-        let redrawn =
-            draw_prompts(&icon_movie(&known_icons()), Style::PlayStation, &square).unwrap();
-
-        let bodies = shape_bodies(&redrawn);
-        let body = |id: u16| {
-            bodies
-                .iter()
-                .find(|&&(shape, _)| shape == id)
-                .map(|&(_, body)| body)
-                .unwrap_or_else(|| panic!("shape {id}"))
-        };
-        for (control, number) in FACE_BUTTONS.into_iter().zip([30u16, 31, 32, 33]) {
-            let symbol = body(100 * number);
-            assert_eq!(fill(symbol), WHITE_FILL, "{control:?}");
-            // The shape states the bounds of the symbol's own points: the
-            // box a label had, and never outside it.
-            let [left, right, top, bottom] = stated_bounds(symbol);
-            assert!(left >= LABEL_MARGIN_TWIPS, "{control:?} left {left}");
-            assert!(top >= LABEL_MARGIN_TWIPS, "{control:?} top {top}");
-            assert!(
-                right <= CELL_TWIPS - LABEL_MARGIN_TWIPS,
-                "{control:?} right {right}"
-            );
-            assert!(
-                bottom <= CELL_TWIPS - LABEL_MARGIN_TWIPS,
-                "{control:?} bottom {bottom}"
-            );
-            assert!(right > left && bottom > top, "{control:?}");
-            // The title's own picture of the button is not left underneath
-            // the symbol: the icon's second shape draws nothing.
-            assert_eq!(body(100 * number + 1), empty(100 * number + 1));
-        }
-    }
-
-    #[test]
-    fn a_playstation_cap_whose_word_has_no_glyph_keeps_its_picture() {
-        // A host font with no glyph at all: the face buttons are symbols and
-        // still drawn, and L1, L2, Options and the rest keep the title's own
-        // pictures.
-        let redrawn = draw_prompts(&icon_movie(&known_icons()), Style::PlayStation, &|_| None);
-
-        redrawn_only(&redrawn.unwrap(), |id| {
-            (30..=33).contains(&(id / 100)) || id / 100 == 39
-        });
     }
 
     #[test]

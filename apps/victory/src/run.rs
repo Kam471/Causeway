@@ -730,15 +730,20 @@ pub fn run(
     // generation is on (bound as before otherwise).
     let interposed = victory_hle::modules::fidelityfx::Interpose { inner: &with_dlls };
     show(&exe_name, image.bind_imports(&interposed, policy)?);
-    // Prompts follow the settings only, nothing is detected: keyboard keys
-    // when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, the title's own
-    // Xbox pictures otherwise. `VICTORY_PROMPTS` asks for one explicitly,
-    // including the DualSense's own buttons.
-    if execute {
-        match asked_prompts() {
-            Some(style) => show_prompts(&image, build, style),
-            None => println!("prompts        gamepad pictures"),
-        }
+    // Prompts follow the settings: keyboard keys when CONTROLS is KEYBOARD or
+    // MOUSE AND KEYBOARD is on, PlayStation buttons when CONTROLS is DUALSENSE
+    // or VICTORY_PROMPTS is playstation, or a PlayStation pad is connected at
+    // the start (unless VICTORY_PROMPTS is xbox), the title's own Xbox
+    // pictures otherwise. (Keys used to be drawn unless VICTORY_PROMPTS said
+    // otherwise, so players on a pad saw keys.)
+    if execute && keyboard_selected() {
+        redraw_prompts(&image, build, victory_game::prompts::Style::KeyCaps);
+    } else if execute && playstation_selected() {
+        redraw_prompts(&image, build, victory_game::prompts::Style::PlayStation);
+    } else if execute {
+        println!(
+            "prompts        gamepad pictures: CONTROLS is not KEYBOARD or DUALSENSE, MOUSE AND KEYBOARD is off, VICTORY_PROMPTS is not playstation and no PlayStation pad is connected (or VICTORY_PROMPTS is xbox)"
+        );
     }
     // The title's submission thread puts its cache-flush list in the call of
     // the lists around it (VICTORY_TITLE_SUBMIT_MERGE=1; off without it).
@@ -892,15 +897,69 @@ pub fn run(
 /// (`VICTORY_CONTROLS=keyboard`) or MOUSE AND KEYBOARD is on (`VICTORY_MNK=1`).
 fn keyboard_selected() -> bool {
     keyboard_selected_by(std::env::var("VICTORY_CONTROLS").ok().as_deref(), std::env::var("VICTORY_MNK").ok().as_deref())
+        && !xbox_asked(std::env::var("VICTORY_PROMPTS").ok().as_deref())
 }
 
 fn keyboard_selected_by(controls: Option<&str>, mnk: Option<&str>) -> bool {
     controls.is_some_and(|c| c.eq_ignore_ascii_case("keyboard")) || mnk == Some("1")
 }
 
+/// `VICTORY_PROMPTS=xbox`: the title's own Xbox pictures whatever CONTROLS and
+/// MOUSE AND KEYBOARD say (players on keyboard and mouse who know the pad's
+/// buttons better than our key caps).
+fn xbox_asked(prompts: Option<&str>) -> bool {
+    prompts.is_some_and(|p| p.eq_ignore_ascii_case("xbox"))
+}
+
+/// Whether the settings ask for PlayStation prompts, when they do not ask
+/// for keyboard ones: CONTROLS is DUALSENSE (`VICTORY_CONTROLS=dualsense`),
+/// or `VICTORY_PROMPTS=playstation` (a PlayStation pad through a remapper,
+/// say), or, unless `VICTORY_PROMPTS=xbox`, a PlayStation pad connected at the
+/// start (the title reads its icon movie once, so a pad connected later
+/// changes nothing until the next start). Finding the pad used to wait for
+/// `VICTORY_PROMPTS=auto`, so a DualSense player who had not set it saw Xbox
+/// buttons.
+fn playstation_selected() -> bool {
+    let prompts = std::env::var("VICTORY_PROMPTS").ok();
+    match playstation_selected_by(std::env::var("VICTORY_CONTROLS").ok().as_deref(), prompts.as_deref()) {
+        PadPrompts::PlayStation => true,
+        PadPrompts::Xbox => false,
+        PadPrompts::Find => {
+            let found = victory_hle::modules::gameinput::playstation_pad_present();
+            println!(
+                "prompts        {}",
+                if found { "a PlayStation pad is connected" } else { "no PlayStation pad connected" }
+            );
+            found
+        }
+    }
+}
+
+/// What the settings say of the pad prompts before any pad is looked for.
+#[derive(Debug, PartialEq, Eq)]
+enum PadPrompts {
+    PlayStation,
+    Xbox,
+    /// PlayStation buttons when a PlayStation pad is connected at the start.
+    Find,
+}
+
+fn playstation_selected_by(controls: Option<&str>, prompts: Option<&str>) -> PadPrompts {
+    let prompts = prompts.map(str::trim);
+    if controls.is_some_and(|c| c.eq_ignore_ascii_case("dualsense"))
+        || prompts.is_some_and(|p| p.eq_ignore_ascii_case("playstation"))
+    {
+        PadPrompts::PlayStation
+    } else if prompts.is_some_and(|p| p.eq_ignore_ascii_case("xbox")) {
+        PadPrompts::Xbox
+    } else {
+        PadPrompts::Find
+    }
+}
+
 #[cfg(test)]
 mod prompt_choice_tests {
-    use super::keyboard_selected_by;
+    use super::{PadPrompts, keyboard_selected_by, playstation_selected_by};
 
     /// Keys only when keyboard is selected; a pad setting or nothing set gives the Xbox pictures.
     #[test]
@@ -912,42 +971,74 @@ mod prompt_choice_tests {
         assert!(!keyboard_selected_by(Some("gamepad"), None));
         assert!(!keyboard_selected_by(Some("dualsense"), Some("0")));
     }
-}
 
-/// The pictures the title's prompts show: `VICTORY_PROMPTS` when it names a
-/// style (`keys`, `dualsense`/`playstation`/`ps`, `gamepad`), otherwise the
-/// settings' choice (keyboard keys when CONTROLS is KEYBOARD or MOUSE AND
-/// KEYBOARD is on, the title's own Xbox pictures otherwise).
-#[cfg(windows)]
-fn asked_prompts() -> Option<victory_game::prompts::Style> {
-    use victory_game::prompts::Style;
-    match std::env::var_os("VICTORY_PROMPTS") {
-        None => keyboard_selected().then_some(Style::Keys),
-        // Empty is unset. A value that is not text names nothing this build knows.
-        Some(mode) if mode.is_empty() => keyboard_selected().then_some(Style::Keys),
-        Some(mode) => Style::asked(&mode.to_str()?.trim().to_ascii_lowercase()),
+    /// `VICTORY_PROMPTS=xbox` keeps the Xbox pictures; other values do not ask for them.
+    #[test]
+    fn xbox_pictures_when_asked() {
+        assert!(super::xbox_asked(Some("xbox")));
+        assert!(super::xbox_asked(Some("Xbox")));
+        assert!(!super::xbox_asked(Some("playstation")));
+        assert!(!super::xbox_asked(None));
+        assert_eq!(playstation_selected_by(None, Some("xbox")), PadPrompts::Xbox);
+    }
+
+    /// PlayStation buttons with CONTROLS DUALSENSE or VICTORY_PROMPTS=playstation; the
+    /// keyboard modes are asked first, so they still give keys.
+    #[test]
+    fn playstation_buttons_with_dualsense_or_when_asked() {
+        assert_eq!(playstation_selected_by(Some("dualsense"), None), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(None, Some("playstation")), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(Some("gamepad"), Some("PlayStation")), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(Some("dualsense"), Some("xbox")), PadPrompts::PlayStation);
+    }
+
+    /// With nothing set (or `auto`, or a value it does not know) the connected pad
+    /// decides; VICTORY_PROMPTS=xbox keeps the title's pictures whatever is connected.
+    #[test]
+    fn the_connected_pad_decides_unless_xbox_is_asked() {
+        assert_eq!(playstation_selected_by(None, None), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(Some("gamepad"), None), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(None, Some("auto")), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(None, Some("")), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(Some("keyboard"), Some("keys")), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(None, Some("xbox")), PadPrompts::Xbox);
+        assert_eq!(playstation_selected_by(Some("gamepad"), Some(" XBox ")), PadPrompts::Xbox);
     }
 }
 
+/// Places the hook that redraws the title's Xbox button pictures in `style`:
+/// key caps or a PlayStation pad's buttons.
 #[cfg(windows)]
-fn show_prompts(
+fn redraw_prompts(
     image: &victory_loader::LoadedImage,
     build: Option<&victory_game::KnownBuild>,
     style: victory_game::prompts::Style,
 ) {
+    use victory_game::prompts::Style;
+    let what = match style {
+        Style::KeyCaps => "keyboard keys",
+        Style::PlayStation => "PlayStation symbols",
+    };
     let Some(build) = build else {
-        println!("prompts        gamepad pictures: other prompts require a known build");
+        println!("prompts        gamepad pictures: {what} require a known build");
         return;
     };
-    // Keys need a keyboard mode with the title's own keys; a pad's own buttons do not.
-    if style == victory_game::prompts::Style::Keys && !victory_hle::modules::gameinput::uses_stock_key_prompts() {
-        println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
-        return;
+    if style == Style::KeyCaps {
+        if !victory_hle::modules::gameinput::uses_stock_key_prompts() {
+            println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
+            return;
+        }
+        // The keys `bindings.ini` binds, where it is in use: the prompts drew the stand-in
+        // pad's own keys whatever was bound (codeberg #76). Read once, here: a key bound
+        // while playing shows after the next start.
+        if let Some(keys) = victory_hle::modules::gameinput::prompt_keys() {
+            victory_game::prompts::use_bound_keys(keys);
+        }
     }
     // SAFETY: the original executable's hash matched this build. The mapped
     // image is bound and no title thread is running yet.
     match unsafe { victory_game::prompts::hook::install(image, build.key_prompts, style) } {
-        Ok(()) => println!("prompts        {}: hook placed", style.name()),
+        Ok(()) => println!("prompts        {what}: hook placed"),
         Err(refused) => println!("prompts        gamepad pictures: {refused}"),
     }
 }
