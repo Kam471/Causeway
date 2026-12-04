@@ -3,7 +3,7 @@
 # launcher's remembered victory.exe are put back when the game closes, so Play-MyRig.cmd stays the normal game. -FrameGen 0
 # turns frame generation off; -Extra adds switches and wins over the ones here. -Safe (Play-Wide-Safe.cmd) is the build
 # and the switches of the last clean long drive, without what is newer. ASCII only.
-param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no', [switch]$Safe)
+param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no', [switch]$Safe, [switch]$KeepHdr)
 $g = Split-Path $PSScriptRoot -Parent; $h = "$env:LOCALAPPDATA\victory"; $utf8 = New-Object System.Text.UTF8Encoding($false)
 $set = "$h\victory-settings.txt"; $json = "$h\rig-launcher.json"
 if (Get-Process victory -ErrorAction SilentlyContinue) { 'The game is already running. Close it first.'; return }
@@ -29,6 +29,60 @@ function Show-CardMemory {
     } catch { }
 }
 Show-CardMemory
+# Windows HDR off while the game runs. With HDR on, Windows keeps a second, HDR copy of every screen buffer of a game that
+# shows normal (SDR) colours, as this one does: 1,267 MB for the swap chain against 426 MB, about 2 GB in all
+# (every session of 2026-12-03 was over the card's limit; 125 logs, two states). What the first game run with HDR off says
+# in its log decides: if the swap chain is as big as before, HDR is not the reason and is left alone from then on
+# (rig-hdr.txt: no). It is turned on again when the game closes; Win+Alt+B does the same by hand.
+$hdrFile = "$h\rig-hdr.txt"; $hdrOff = $false
+try {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class RigHdr {
+  [StructLayout(LayoutKind.Sequential)] public struct Luid { public uint Low; public int High; }
+  [StructLayout(LayoutKind.Sequential)] public struct Path { public Luid sa; public uint sid, smode, sflags; public Luid ta; public uint tid, tmode, tech, rot, scaling, rn, rd, scan; public int avail; public uint tflags, flags; }
+  [StructLayout(LayoutKind.Sequential, Size = 64)] public struct Mode { public uint type; }
+  [StructLayout(LayoutKind.Sequential)] public struct Info { public uint type, size; public Luid a; public uint id, value, enc, bpc, active; }
+  [StructLayout(LayoutKind.Sequential)] public struct State { public uint type, size; public Luid a; public uint id, value; }
+  [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint f, out uint p, out uint m);
+  [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint f, ref uint p, [Out] Path[] pa, ref uint m, [Out] Mode[] mo, IntPtr t);
+  [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref Info i);
+  [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(ref State s);
+  static Path[] Paths() { uint p, m; GetDisplayConfigBufferSizes(2, out p, out m); var a = new Path[p]; var b = new Mode[m]; if (QueryDisplayConfig(2, ref p, a, ref m, b, IntPtr.Zero) != 0) return new Path[0]; Array.Resize(ref a, (int)p); return a; }
+  static Info Ask(Path p) { var i = new Info(); i.type = 15; i.size = 36; i.a = p.ta; i.id = p.tid; if (DisplayConfigGetDeviceInfo(ref i) != 0) i.active = 0; return i; }
+  // How many screens show HDR now.
+  public static int On() { int n = 0; foreach (var p in Paths()) if (Ask(p).active == 2) n++; return n; }
+  // Turns HDR on or off on every screen that can; how many took it.
+  public static int Set(bool on) {
+    int n = 0;
+    foreach (var p in Paths()) {
+      if ((Ask(p).active == 2) == on) continue;
+      var s = new State(); s.type = 16; s.size = 24; s.a = p.ta; s.id = p.tid; s.value = on ? 1u : 0u;
+      if (DisplayConfigSetDeviceInfo(ref s) == 0) n++;
+    }
+    return n;
+  }
+}
+'@
+    $known = if (Test-Path $hdrFile) { ([IO.File]::ReadAllText($hdrFile)).Trim() } else { '' }
+    if (-not $KeepHdr -and $known -ne 'no' -and [RigHdr]::On() -gt 0 -and [RigHdr]::Set($false) -gt 0) {
+        $hdrOff = $true; Start-Sleep -Milliseconds 2500
+        Write-Host "Windows HDR is off while the game runs (about 2 GB less of the graphics card's memory); it comes back on when the game closes. Play-Wide.cmd -KeepHdr leaves it on." -ForegroundColor Cyan
+    }
+} catch { }
+# After a game that ran with HDR off: was the swap chain small? (With frame generation 426 MB small and 1,267 big, without 240 and 720.)
+function Save-HdrAnswer([datetime]$since) {
+    try {
+        $log = Get-ChildItem "$h\logs\victory-sandbar-play-*.log" | Where-Object LastWriteTime -gt $since | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $log) { return }
+        $t = Get-Content $log.FullName -TotalCount 4000 | Select-String -Pattern 'right (before|after) the swap chain is made: .*?in use (\d+) MB'
+        if (@($t).Count -lt 2) { return }
+        $mb = [int]$t[1].Matches[0].Groups[2].Value - [int]$t[0].Matches[0].Groups[2].Value
+        [IO.File]::WriteAllText($hdrFile, $(if ($mb -gt 600) { 'no' } else { 'yes' }), $utf8)
+        [IO.File]::AppendAllText("$h\rig-hdr-log.txt", ("{0:yyyy-MM-dd HH:mm} HDR off: the swap chain took {1} MB`r`n" -f (Get-Date), $mb), $utf8)
+    } catch { }
+}
+$began = Get-Date
 $dlssWas = Get-Saved 'DLSS'; $fgWas = Get-Saved 'FRAMEGEN'; if ($FrameGen -lt 0 -and $fgWas) { $FrameGen = [int]$fgWas } elseif ($FrameGen -lt 0) { $FrameGen = 2 } $jsonWas = [IO.File]::ReadAllText($json)
 try {
     Set-Saved 'DLSS' $dlssWas $Dlss; Set-Saved 'FRAMEGEN' $fgWas "$FrameGen"
@@ -53,4 +107,5 @@ try {
     if ($dlssWas) { Set-Saved 'DLSS' $Dlss $dlssWas }
     if ($fgWas) { Set-Saved 'FRAMEGEN' "$FrameGen" $fgWas }
     [IO.File]::WriteAllText($json, $jsonWas, $utf8)
+    if ($hdrOff) { try { [void][RigHdr]::Set($true) } catch { }; Save-HdrAnswer $began }
 }
