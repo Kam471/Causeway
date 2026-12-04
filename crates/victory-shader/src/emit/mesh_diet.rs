@@ -5,9 +5,10 @@
 //! output and what each of them carries. The card sets that much aside for
 //! every group, however little the group writes. A test program on this PC
 //! (RTX 5070 Ti; `victory-rig/micro`, runs em1 and em2) drew the same
-//! vertices and triangles in about 52,000 groups in 0.57 ms with small
-//! declarations, 1.12 ms with 256 vertices of 6 float4 declared, and 1.38 ms
-//! with 128 vertices of 14 float4 (about 29 KiB): about twice the cost once
+//! vertices and triangles in 56,000 groups (7,000 draws of 8) in 0.57 ms with
+//! small declarations, 1.12 ms with 256 vertices of 6 float4 and 256
+//! triangles declared, and 1.38 ms with 128 vertices of 14 float4 (28 KiB)
+//! and 256 triangles: about twice the cost once
 //! a group declares more than about 16 KiB. What this saves in the title's
 //! frame is not measured.
 //!
