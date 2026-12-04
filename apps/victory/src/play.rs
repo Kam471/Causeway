@@ -165,6 +165,13 @@ const SETTINGS: &[(&str, &str)] = &[
     // Its own share of the gain above was not measured apart from the rest.
     ("VICTORY_WAIT_SHARE", "1"),
     ("VICTORY_QUIET_WAITS", "1"),
+    // With the quiet waits the wait before an argument check counted as a
+    // full wait, so the title's next full wait was left out and a later draw
+    // could read a buffer still being written (a lost device suspect, the
+    // 0x887A0006 hang of 2026-12-03). Narrow waits count it as what it is.
+    // Its cost was not measured apart: 26.5 fps in one 150 s drive (q22, x-n4).
+    // `--set VICTORY_CLAMP_WAITS_NARROW=0` brings back the old count.
+    ("VICTORY_CLAMP_WAITS_NARROW", "1"),
     // Not VICTORY_COMPILE_MEMORY=0 (it was in v2026.11.30.01): without the
     // memory admission the warm-up's 8 processes compile at once on 16 GB PCs
     // (issue 4017 suspect); its gain here was within noise (16.2 vs 15.7 fps).
