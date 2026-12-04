@@ -398,6 +398,49 @@ fn ordered_section(p: &Program) -> HashSet<Site> {
     section
 }
 
+/// The bits of inline float constant `c` (240..=248) in a 64-bit operand,
+/// integer or float: the double. LLVM's AMDGPU disassembler decodes these
+/// codes with one table for its 64-bit integer and float operand types, and
+/// its code generator encodes a 64-bit integer with those bits as the
+/// constant. 1/(2 pi) is 0x3fc45f306dc9c882, LLVM's value (`1.0 / TAU`
+/// gives 0x3fc45f306dc9c883).
+pub(super) fn inline_f64(c: u8) -> u64 {
+    match c {
+        248 => 0x3FC4_5F30_6DC9_C882,
+        _ => [0.5f64, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0][usize::from(c - 240)].to_bits(),
+    }
+}
+
+/// `VICTORY_INLINE_F64=1` (off by default): a float inline constant (codes
+/// 240 to 248) in a 64-bit integer operand reads as the double, as LLVM's
+/// operand rules say ([`inline_f64`]); off, as before, the 64-bit vector
+/// sources zero-extend the float's 32 bits and the scalar ones sign-extend
+/// them. From jaxe pull request #91 (not merged there).
+pub(crate) fn inline_doubles() -> bool {
+    #[cfg(test)]
+    if let Some(on) = INLINE_DOUBLES_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_INLINE_F64").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: [`inline_doubles`] on this thread.
+    static INLINE_DOUBLES_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: runs `f` with [`inline_doubles`] `on` on this thread (a
+/// translation runs on the thread that asks for it).
+#[cfg(test)]
+pub(super) fn with_inline_doubles<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = INLINE_DOUBLES_TEST.replace(Some(on));
+    let r = f();
+    INLINE_DOUBLES_TEST.set(before);
+    r
+}
+
 /// The f16 bits of inline float constant `c` (240..=248: 0.5, -0.5, 1.0,
 /// -1.0, 2.0, -2.0, 4.0, -4.0, 1/(2 pi)).
 pub(super) fn inline_f16(c: u8) -> u32 {
@@ -7335,12 +7378,17 @@ impl<'a> Lower<'a> {
             l.operand(inst, op)
         };
         let sext16 = |l: &mut Self| l.s.m.i32(i32::from(imm.unwrap_or(0) as i16) as u32);
-        // Dword `h` of 64-bit source `k` (inline constants sign-extend).
+        // Dword `h` of 64-bit source `k` (integer inline constants
+        // sign-extend; float ones are doubles with `VICTORY_INLINE_F64=1`).
         let half = |l: &mut Self, k: usize, h: u8| -> Result<V, Why> {
             match src.get(k) {
                 Some(&Operand::Scalar { code, .. }) if code != NULL => {
                     let v = inst.read(Reg::S(code + h)).ok_or("an unread operand")?;
                     l.i32_of(v)
+                }
+                Some(&Operand::Const(code @ 240..=248)) if inline_doubles() => {
+                    let bits = inline_f64(code) >> (32 * u32::from(h));
+                    Ok(l.s.m.i32(bits as u32))
                 }
                 Some(op) if h == 0 => l.operand(inst, op),
                 Some(Operand::Const(k)) => {
@@ -10901,7 +10949,8 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// A 64-bit source (a register pair; inline constants sign-extend).
+    /// A 64-bit source (a register pair; integer inline constants
+    /// sign-extend, float ones are doubles with `VICTORY_INLINE_F64=1`).
     fn src64(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
@@ -10923,6 +10972,7 @@ impl<'a> Lower<'a> {
             Operand::Scalar { code, .. } if code != NULL => {
                 pair(self, Reg::S(code), Reg::S(code + 1))
             }
+            Operand::Const(k @ 240..=248) if inline_doubles() => Ok(self.s.m.int_const(i64t, inline_f64(k) as i64)),
             Operand::Const(k @ 128..=208) => {
                 let x = crate::resource::inline(k).ok_or("a special operand")?;
                 Ok(self.s.m.int_const(i64t, i64::from(x as i32)))
@@ -10974,7 +11024,9 @@ impl<'a> Lower<'a> {
                     -4.0,
                     1.0 / std::f64::consts::TAU,
                 ];
-                let bits = INLINE_F64[(c - 240) as usize].to_bits();
+                // (With `VICTORY_INLINE_F64=1` LLVM's 1/(2 pi), one bit
+                // below this table's.)
+                let bits = if inline_doubles() { inline_f64(c) } else { INLINE_F64[(c - 240) as usize].to_bits() };
                 (self.s.m.i32(bits as u32), self.s.m.i32((bits >> 32) as u32))
             }
             // GFX10 places a 32-bit literal in the high 32 bits of a 64-bit float operand.

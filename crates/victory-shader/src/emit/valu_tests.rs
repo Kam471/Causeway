@@ -827,6 +827,76 @@ fn cvt_f32_f64_reference(x: f64) -> u32 {
     }
 }
 
+/// With `VICTORY_INLINE_F64=1` a float inline constant in a 64-bit operand
+/// reads as the double, in the vector reader (`v_lshrrev_b64` by 0,
+/// `v_cmp_eq_u64`) and in the scalar one (`s_mov_b64`), as LLVM's AMDGPU
+/// disassembler decodes its 64-bit integer operand types; without it as
+/// before (the float's bits, zero-extended by the vector reader). Every case
+/// runs; the mismatches are listed before the test fails. (From jaxe pull
+/// request #91.)
+#[test]
+fn inline_float_constants_read_as_doubles_in_64_bit_operands() {
+    // Codes 240..=248: 0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0, 1/(2 pi).
+    let doubles: [(u8, u64); 9] = [
+        (240, 0x3FE0_0000_0000_0000),
+        (241, 0xBFE0_0000_0000_0000),
+        (242, 0x3FF0_0000_0000_0000),
+        (243, 0xBFF0_0000_0000_0000),
+        (244, 0x4000_0000_0000_0000),
+        (245, 0xC000_0000_0000_0000),
+        (246, 0x4010_0000_0000_0000),
+        (247, 0xC010_0000_0000_0000),
+        (248, 0x3FC4_5F30_6DC9_C882),
+    ];
+    for (code, bits) in doubles {
+        assert_eq!(lower::inline_f64(code), bits, "constant {code}");
+    }
+    let mut wrong: Vec<String> = Vec::new();
+    for (code, bits) in doubles {
+        for dword in 0..2u8 {
+            // v_lshrrev_b64 v[5:6], 0, c (VOP3 0x300), then v0 = v5 or v6.
+            let mut vector = vop3(0x300, 5, 0x80, u16::from(code), 0x80).to_vec();
+            vector.push(vop1(0x001, 0, vgpr(5 + dword)));
+            // s_mov_b64 s[20:21], c (SOP1 4), then v0 = s20 or s21.
+            let scalar = [0xBE80_0000 | 20 << 16 | 0x04 << 8 | u32::from(code), vop1(0x001, 0, sgpr(20 + dword))];
+            let want = (bits >> (32 * u32::from(dword))) as u32;
+            for (form, body) in [("v_lshrrev_b64", &vector[..]), ("s_mov_b64", &scalar[..])] {
+                let shader = lower::with_inline_doubles(true, || build_valu_cs(body));
+                run_cases(&shader, &[[0; 4]], |backend, _, _, got| {
+                    if got != want {
+                        wrong.push(format!("{backend}: {form} of constant {code}, dword {dword}: {got:#010x}, want {want:#010x}"));
+                    }
+                });
+            }
+        }
+    }
+    // Without the switch, as before: the vector reader zero-extends the
+    // float's bits (1.0: 0x3f800000, then 0).
+    let mut vector = vop3(0x300, 5, 0x80, 242, 0x80).to_vec();
+    vector.push(vop1(0x001, 0, vgpr(5)));
+    let before = lower::with_inline_doubles(false, || build_valu_cs(&vector));
+    run_cases(&before, &[[0; 4]], |backend, _, _, got| {
+        if got != 0x3F80_0000 {
+            wrong.push(format!("{backend}: without the switch, 1.0's low dword {got:#010x}, want 0x3f800000"));
+        }
+    });
+    // v_cmp_eq_u64 s20, 1.0, v[1:2], then v0 = 1 where s20 is set: true for
+    // the double 1.0 alone.
+    let mut body = vop3(0x0e2, 20, 242, vgpr(1), 0x80).to_vec();
+    body.extend_from_slice(&vop3(0x101, 0, 0x80, 0x81, sgpr(20)));
+    let shader = lower::with_inline_doubles(true, || build_valu_cs(&body));
+    let cases: [([u32; 4], u32); 3] =
+        [([0, 0x3FF0_0000, 0, 0], 1), ([0x3F80_0000, 0, 0, 0], 0), ([0x3F80_0000, 0x3FF0_0000, 0, 0], 0)];
+    let inputs: Vec<[u32; 4]> = cases.iter().map(|c| c.0).collect();
+    run_cases(&shader, &inputs, |backend, i, inp, got| {
+        let (lo, hi, want) = (inp[0], inp[1], cases[i].1);
+        if got != want {
+            wrong.push(format!("{backend}: v_cmp_eq_u64 1.0, {hi:#010x}_{lo:08x}: {got}, want {want}"));
+        }
+    });
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 #[test]
 #[ignore = "expects results below the smallest normal float flushed to zero; the IEEE lowering (v_cvt_f32_f64_matches_ieee754) is kept until the console's mode is checked"]
 fn v_cvt_f32_f64_rounds_to_nearest_even() {
