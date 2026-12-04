@@ -1656,6 +1656,7 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
 #[cfg(windows)]
 pub fn save_pipeline_cache() {
     refused::summary(true);
+    crate::mesh_census::say(true);
     library::finish();
 }
 

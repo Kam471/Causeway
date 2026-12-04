@@ -1133,6 +1133,9 @@ thread_local! {
     pub(super) static TEST_ANY_WAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A test's host wave size, for its thread only ([`set_host_max_wave`] is the process's).
     pub(super) static TEST_HOST_WAVE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The last mesh program lowered on this thread: its output writes by
+    /// the row they write (`Module::mesh_rows`).
+    pub(super) static MESH_ROWS: std::cell::Cell<Option<[usize; 3]>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
@@ -2783,6 +2786,10 @@ impl<'a> Lower<'a> {
         #[cfg(test)]
         if let Some(inspect) = tests::INSPECT_OFFSETS.take() {
             inspect(&self.s.m);
+        }
+        #[cfg(test)]
+        if self.s.mesh.is_some() {
+            MESH_ROWS.set(Some(self.s.m.mesh_rows()));
         }
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
@@ -5810,15 +5817,21 @@ impl<'a> Lower<'a> {
         // D3D12 caps the outputs of the declared maxima at 32 KiB. Lane n
         // writes only vertex n and primitive n, so maxima past the lanes are
         // never reached: they come down to the lane count when the outputs
-        // do not fit.
+        // do not fit, and always with the mesh output diet
+        // (`VICTORY_MESH_DIET=1`, `mesh_diet::host_maxima`).
         use super::container::{MESH_OUTPUT_LIMIT, mesh_output_bytes};
         let (outputs, prims) = (&self.s.outputs, &self.s.prims);
         let fits = |m: super::shader::Mesh| {
             mesh_output_bytes(outputs, prims, m.max_vertices, m.max_primitives) <= MESH_OUTPUT_LIMIT
         };
-        if !fits(mesh) {
-            mesh.max_vertices = mesh.max_vertices.min(threads);
-            mesh.max_primitives = mesh.max_primitives.min(threads);
+        let declared_fits = fits(mesh);
+        (mesh.max_vertices, mesh.max_primitives) = super::mesh_diet::host_maxima(
+            (mesh.max_vertices, mesh.max_primitives),
+            threads,
+            declared_fits,
+            super::mesh_diet::mesh_diet(),
+        );
+        if !declared_fits {
             // Outputs past the cap even at the lane count (71 of the
             // title's programs: 128 lanes, 65 to 71 scalars a vertex) keep
             // the lane count: a lower one would drop the vertices of the
@@ -5833,8 +5846,9 @@ impl<'a> Lower<'a> {
             if !fits(mesh) && std::env::var_os("VICTORY_MESH_OUTPUT_STRICT").is_some() {
                 return Err("a mesh shader whose outputs pass the host's 32 KiB");
             }
-            self.s.mesh = Some(mesh);
         }
+        // (The prologue was given `self.s.mesh`: unchanged maxima change nothing.)
+        self.s.mesh = Some(mesh);
         let e = self.s.entry;
         let void = self.s.t.void;
         let (v, p) = (

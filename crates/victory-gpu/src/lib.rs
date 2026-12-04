@@ -179,6 +179,9 @@ mod indirect;
 #[cfg(windows)]
 mod hlsl;
 mod mesh_rest;
+// The count of mesh programs by declared output size (`VICTORY_MESH_DIET`).
+#[cfg(windows)]
+mod mesh_census;
 #[cfg(windows)]
 mod inplace;
 #[cfg(windows)]

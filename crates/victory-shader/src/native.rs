@@ -1216,6 +1216,13 @@ mod tests {
     /// and 128 primitives (as the title's are) that exports its position
     /// and declares `rows` beside it.
     fn mesh_container(rows: &[SigRow]) -> Vec<u8> {
+        mesh_container_with(rows, [0x80, 0, 0x80, 0, 0x80, 0, 0, 2])
+    }
+
+    /// [`mesh_container`] with its own mesh bytes in the stage data: lanes,
+    /// vertex maximum, triangle maximum (16 bits each), then the topology
+    /// in the last byte.
+    fn mesh_container_with(rows: &[SigRow], info: [u8; 8]) -> Vec<u8> {
         use crate::dxbc::FourCC;
         let words = [
             0x7E08_02F2u32, // v_mov_b32 v4, 1.0
@@ -1230,7 +1237,7 @@ mod tests {
         let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut blob = fssm(&[(HwStage::Ms, &code)]);
         let e = stage_data_at(&blob, HwStage::Ms);
-        blob[e + MS_INFO..][..8].copy_from_slice(&[0x80, 0, 0x80, 0, 0x80, 0, 0, 2]);
+        blob[e + MS_INFO..][..8].copy_from_slice(&info);
         let native = part(&[(KIND_NATIVE, &xbch(&blob))]);
         let mut all: Vec<SigRow> = vec![("SV_Position", 0, 1, 0, 0xF, 0)];
         all.extend_from_slice(rows);
@@ -1326,6 +1333,86 @@ mod tests {
 
         // The scope of a link does not leak into the next translation.
         assert_eq!(emit::translate(&over).unwrap(), template);
+    }
+
+    /// The title's mesh program inside a test container.
+    fn mesh_program(container: &[u8]) -> NativeProgram {
+        use crate::dxbc::{Container, FourCC};
+        let c = Container::parse(container).expect("a container");
+        native_programs(c.part(FourCC::DXIL).expect("DXIL").data)
+            .expect("programs")
+            .into_iter()
+            .find(|p| p.stage == HwStage::Ms)
+            .expect("a mesh program")
+    }
+
+    /// The mesh output diet (`VICTORY_MESH_DIET=1`): a program of 128 lanes
+    /// that declares 256 vertices and 256 triangles keeps those maxima
+    /// without it and gets 128 of each with it. Its writes all go to the
+    /// lane's own vertex and triangle; without the diet the prologue also
+    /// writes triangles 128 to 255, culled. So nothing past 128 is drawn
+    /// either way.
+    #[test]
+    fn the_mesh_diet_brings_the_maxima_down_to_the_lanes() {
+        use crate::emit;
+        let c = mesh_container_with(&[("TEXCOORD", 0, 0, 1, 0xF, 0)], [0x80, 0, 0, 1, 0, 1, 0, 2]);
+        let off = emit::with_diet(false, || emit::translate(&c)).expect("diet off");
+        let rows_off = emit::take_mesh_rows().expect("a mesh program lowered");
+        let on = emit::with_diet(true, || emit::translate(&c)).expect("diet on");
+        let rows_on = emit::take_mesh_rows().expect("a mesh program lowered");
+        let (maxima_off, outputs_off) = mesh_declares(&off.dxil);
+        let (maxima_on, outputs_on) = mesh_declares(&on.dxil);
+        assert_eq!(maxima_off, (256, 256), "without the diet the title's maxima stay");
+        assert_eq!(maxima_on, (128, 128));
+        assert_eq!(outputs_off, outputs_on, "the same outputs either way");
+        // [the lane's own, culled past the lanes, any other]
+        assert!(rows_off[0] > 0);
+        assert_eq!(rows_off[1..], [1, 0], "{rows_off:?}");
+        assert_eq!(rows_on, [rows_off[0], 0, 0]);
+        // Without the diet the unset switch is what runs.
+        assert_eq!(emit::translate(&c).expect("unset"), off);
+
+        // The count: 8 scalars a vertex, at 256 and then at 128 vertices.
+        let native = mesh_program(&c);
+        let shape = |dxil: &[u8]| emit::mesh_shape(dxil, &native).unwrap().expect("a mesh program");
+        let off = shape(&off.dxil);
+        let on = shape(&on.dxil);
+        assert_eq!((off.declared, off.host, off.past_lanes), (8 * 1024, 8 * 1024, true));
+        assert_eq!((on.declared, on.host, on.past_lanes), (8 * 1024, 4 * 1024, true));
+    }
+
+    /// With the diet a mesh program is linked to its pixel program from
+    /// 16 KiB of declared outputs: here 40 scalars at 128 vertices, 20 KiB.
+    /// 32 scalars (16 KiB itself) are not. A link that keeps more than
+    /// 16 KiB is still taken: it fits D3D12's 32 KiB.
+    #[test]
+    fn the_mesh_diet_links_from_16_kib() {
+        use crate::dxbc::FourCC;
+        use crate::emit;
+        let texcoords = |n: u32| -> Vec<SigRow> { (0..n).map(|i| ("TEXCOORD", i, 0, i + 1, 0xF, 0)).collect() };
+        let c = mesh_container(&texcoords(9));
+        let template = emit::with_diet(false, || emit::translate(&c)).expect("translates");
+        // 128 lanes and 128 of each: the diet's maxima are the same.
+        assert_eq!(emit::with_diet(true, || emit::translate(&c)).expect("translates"), template);
+        assert_eq!(emit::declared_mesh_bytes(&template.dxil).unwrap(), 20 * 1024);
+        assert!(!emit::with_diet(false, || emit::mesh_requires_link(&template.dxil)).unwrap());
+        assert!(emit::with_diet(true, || emit::mesh_requires_link(&template.dxil)).unwrap());
+        let at_floor = emit::translate(&mesh_container(&texcoords(7))).expect("translates");
+        assert_eq!(emit::declared_mesh_bytes(&at_floor.dxil).unwrap(), 16 * 1024);
+        assert!(!emit::with_diet(true, || emit::mesh_requires_link(&at_floor.dxil)).unwrap());
+
+        let pixel = crate::dxbc::build(&[(FourCC::ISG1, &signature_part(&[("TEXCOORD", 3, 0, 0, 0xF, 0x3)]))]);
+        let linked = emit::with_diet(true, || emit::link_mesh(&c, Some(&pixel))).expect("linked");
+        assert_eq!(
+            mesh_declares(&linked.dxil),
+            ((128, 128), vec![("SV_Position".to_owned(), 0, 4), ("TEXCOORD".to_owned(), 3, 2)])
+        );
+        assert_eq!(emit::declared_mesh_bytes(&linked.dxil).unwrap(), 3 * 1024);
+
+        let all: Vec<SigRow> = texcoords(9).iter().map(|&(n, i, s, r, m, _)| (n, i, s, r, m, m)).collect();
+        let greedy = crate::dxbc::build(&[(FourCC::ISG1, &signature_part(&all))]);
+        let kept = emit::with_diet(true, || emit::link_mesh(&c, Some(&greedy))).expect("fits 32 KiB");
+        assert_eq!(emit::declared_mesh_bytes(&kept.dxil).unwrap(), 20 * 1024);
     }
 
     #[test]

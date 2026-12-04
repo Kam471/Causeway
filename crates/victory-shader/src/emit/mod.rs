@@ -830,6 +830,13 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     }
 }
 
+mod mesh_diet;
+pub use mesh_diet::{
+    DIET_LINK_FLOOR, MESH_BUCKETS, MeshCounts, MeshShape, declared_mesh_bytes, mesh_bucket, mesh_diet,
+    mesh_shape,
+};
+#[cfg(test)]
+pub(crate) use mesh_diet::{take_mesh_rows, with_diet};
 mod mesh_link;
 pub use mesh_link::{link_mesh, link_pixel, mesh_link_enabled, mesh_requires_link};
 mod water_tile_append;
