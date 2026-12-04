@@ -1588,11 +1588,24 @@ pub fn save_pipeline_cache() {
 /// run ([`save_pipeline_cache`]): for a process that is about to end at
 /// once, as the settings menu's save and close or its restart ends it,
 /// which would otherwise lose every pipeline made since the last save
-/// (Darner 21801e5, GPL-3.0).
+/// (Darner 21801e5, GPL-3.0). On a thread of its own, waited for
+/// [`SAVE_AT_EXIT`] at most (that fork waits for as long as it takes): the
+/// file is put in place by a rename, so a save cut short leaves the old one.
 #[cfg(windows)]
 pub(crate) fn save_library_now() {
-    library::save(true);
+    let (done, wait) = std::sync::mpsc::channel();
+    let began = std::time::Instant::now();
+    let made = std::thread::Builder::new().name("victory-pipelines-exit".into()).spawn(move || {
+        library::save(true);
+        let _ = done.send(());
+    });
+    let saved = made.is_ok() && wait.recv_timeout(SAVE_AT_EXIT).is_ok();
+    tracing::info!(saved, ms = began.elapsed().as_millis() as u64, "the host pipeline library before the process ends");
 }
+
+/// The longest the end of the process waits for [`save_library_now`].
+#[cfg(windows)]
+const SAVE_AT_EXIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 #[cfg(test)]
 mod tests {

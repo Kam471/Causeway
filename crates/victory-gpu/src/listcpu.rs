@@ -195,9 +195,10 @@ impl<T> ReadMostly<T> {
 
     /// Sole access.
     pub(crate) fn write(&self) -> WriteGuard<'_, T> {
-        let locks = std::array::from_fn(|i| self.locks[i].0.write().unwrap_or_else(|e| e.into_inner()));
+        let shards = std::array::from_fn(|i| self.locks[i].0.write().unwrap_or_else(|e| e.into_inner()));
+        let whole = self.locks[SHARDS].0.write().unwrap_or_else(|e| e.into_inner());
         // SAFETY: every lock a reader may take is held for writing.
-        WriteGuard { _locks: locks, data: unsafe { &mut *self.data.get() } }
+        WriteGuard { _whole: whole, _shards: shards, data: unsafe { &mut *self.data.get() } }
     }
 
     /// [`Self::write`] if no reader or writer holds any of the locks now.
@@ -219,9 +220,11 @@ impl<T> ReadMostly<T> {
         if blocked {
             return None;
         }
-        let locks = held.map(|guard| guard.expect("every lock was taken"));
+        let mut held = held.map(|guard| guard.expect("every lock was taken")).into_iter();
+        let shards = std::array::from_fn(|_| held.next().expect("the shards come first"));
+        let whole = held.next().expect("the whole is the last");
         // SAFETY: as in `write`.
-        Some(WriteGuard { _locks: locks, data: unsafe { &mut *self.data.get() } })
+        Some(WriteGuard { _whole: whole, _shards: shards, data: unsafe { &mut *self.data.get() } })
     }
 }
 
@@ -259,7 +262,9 @@ impl<T> std::ops::Deref for ReadGuard<'_, T> {
 
 /// [`ReadMostly::write`]'s guard.
 pub(crate) struct WriteGuard<'a, T> {
-    _locks: [std::sync::RwLockWriteGuard<'a, ()>; SHARDS + 1],
+    /// The one readers take with the switch off: let go first (fields drop in order).
+    _whole: std::sync::RwLockWriteGuard<'a, ()>,
+    _shards: [std::sync::RwLockWriteGuard<'a, ()>; SHARDS],
     data: &'a mut T,
 }
 

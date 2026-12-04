@@ -808,10 +808,11 @@ fn priority_rules(
 fn priority_max() -> Option<i32> {
     static MAX: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
     *MAX.get_or_init(|| {
-        let max = std::env::var("VICTORY_TITLE_PRIORITY_MAX")
-            .ok()
-            .and_then(|v| v.trim().parse::<i32>().ok())
-            .map(|n| n.clamp(-1, 2));
+        let asked = std::env::var("VICTORY_TITLE_PRIORITY_MAX").ok().filter(|v| !v.trim().is_empty());
+        let max = asked.as_deref().and_then(|v| v.trim().parse::<i32>().ok()).map(|n| n.clamp(-1, 2));
+        if let (Some(value), None) = (&asked, max) {
+            tracing::warn!(value, "VICTORY_TITLE_PRIORITY_MAX is no whole number: not used");
+        }
         if let Some(n) = max {
             tracing::info!(n, "the title's thread priorities are capped (VICTORY_TITLE_PRIORITY_MAX), time critical kept");
         }

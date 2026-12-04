@@ -984,13 +984,12 @@ pub(crate) fn host_written(resource: This) {
         let words = unsafe { std::ptr::from_ref(&desc).cast::<[u32; 14]>().read_unaligned() };
         let bytes = crate::resource::placed_bytes(&words).unwrap_or(0);
         if !at.is_null() && bytes > 0 {
-            HOST_WRITTEN_AT
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(at as u64, (bytes, words[4], words[6], words[7], words[8], resource as usize));
+            let mut written = HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner());
             // [`host_written_gen`]: what a thread remembered of
-            // [`crate::resource::texture_at`] is of before this copy.
+            // [`crate::resource::texture_at`] is of before this copy. (Raised before the insert
+            // and under the lock: a thread that finds its memory stale asks the table, and waits.)
             HOST_WRITTEN_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+            written.insert(at as u64, (bytes, words[4], words[6], words[7], words[8], resource as usize));
         }
     }
 }

@@ -864,7 +864,7 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     let text = text.trim_end();
     // (Every plugin in the folder that was not asked for says so.)
     let noise = text.contains("since it is was not requested by the host");
-    let repeat = if kind == abi::LOG_ERROR || kind == abi::LOG_WARN { log_repeat(text) } else { Some(1) };
+    let repeat = if kind == abi::LOG_ERROR || kind == abi::LOG_WARN { log_repeat(kind, text) } else { Some(1) };
     match kind {
         abi::LOG_ERROR => {
             if let Some(times) = repeat {
@@ -898,28 +898,32 @@ const LOG_REPEAT_EVERY: u64 = 1000;
 /// How many times this message has been said (`Some`) when it is to be
 /// logged, `None` when not. Messages are told apart without Streamline's own
 /// leading `[time][tid]...` marks, which change with every line.
-fn log_repeat(text: &str) -> Option<u64> {
-    static SEEN: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
+fn log_repeat(kind: u32, text: &str) -> Option<u64> {
+    // Errors and warnings are counted apart.
+    type Seen = std::collections::HashMap<String, u64>;
+    static SEEN: std::sync::Mutex<Option<[Seen; 2]>> = std::sync::Mutex::new(None);
     let key = message_key(text);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let seen = seen.get_or_insert_with(Default::default);
-    // A bound on distinct messages kept: past it, new ones are logged without counting.
-    if seen.len() >= 4096 && !seen.contains_key(key) {
-        return Some(1);
+    let seen = &mut seen.get_or_insert_with(Default::default)[usize::from(kind == abi::LOG_ERROR)];
+    if !seen.contains_key(key) {
+        // A bound on distinct messages kept: past it, new ones are logged without counting.
+        if seen.len() >= 4096 {
+            return Some(1);
+        }
+        seen.insert(key.to_owned(), 0);
     }
-    let times = seen.entry(key.to_owned()).or_insert(0);
+    let times = seen.get_mut(key)?;
     *times += 1;
     (*times == 1 || (*times).is_multiple_of(LOG_REPEAT_EVERY)).then_some(*times)
 }
 
-/// `text` without its leading bracketed marks, which change with every message.
+/// `text` without Streamline's own leading bracketed marks (time, its name, the level, the thread,
+/// the time since the start: five), which change with every message. A sixth is the message's own.
 fn message_key(text: &str) -> &str {
     let mut rest = text.trim_start();
-    while let Some(after) = rest.strip_prefix('[') {
-        match after.find(']') {
-            Some(end) => rest = after[end + 1..].trim_start(),
-            None => break,
-        }
+    for _ in 0..5 {
+        let Some(end) = rest.strip_prefix('[').and_then(|after| after.find(']')) else { break };
+        rest = rest[end + 2..].trim_start();
     }
     rest
 }
@@ -3689,8 +3693,12 @@ mod tests {
         assert_eq!(message_key(&line(714)), "rsync.cpp:660[test-only] RSYNC: failed with status 1");
         assert_eq!(message_key("no marks here"), "no marks here");
         assert_eq!(message_key("[unclosed mark"), "[unclosed mark");
-        let logged: Vec<u64> = (0..2500).filter_map(|i| log_repeat(&line(i))).collect();
+        let marks = "[14-16-19][streamline][error][tid:1460][2s:1ms:799us]";
+        assert_ne!(message_key(&format!("{marks}[DLSS] failed")), message_key(&format!("{marks}[DLSS-G] failed")));
+        let logged: Vec<u64> = (0..2500).filter_map(|i| log_repeat(abi::LOG_ERROR, &line(i))).collect();
         assert_eq!(logged, [1, 1000, 2000]);
+        // (The same text as a warning is a message of its own.)
+        assert_eq!(log_repeat(abi::LOG_WARN, &line(0)), Some(1));
     }
 
     #[test]
