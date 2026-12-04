@@ -75,7 +75,7 @@ else a draw reads from the title's allocator. Their side is chosen by `window_ad
 (device-local) or by the CPU-mapped-VRAM experiment `window_mapped_for`, otherwise a shared
 buffer; a window's card side can be deliberately late (`card_late`). A window the policy refuses a
 device-local side is placed directly over the title's backing where openable. Their budget is
-`docs/memory-separation-window-budget.md`.
+the window budget section of `docs/memory-separation.md`.
 
 ### 4.3 View-byte copies (`shadow::exact`)
 

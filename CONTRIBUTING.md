@@ -30,23 +30,17 @@ go up.
 3. Otherwise, open one issue per problem, with both logs (see the top of the
    [README](README.md)), your GPU, Windows version and release.
 
-Issues, pull requests and questions all go to VIctory-SandBar's own repository,
-`https://github.com/SandBar-developer/VIctory-SandBar`; ask questions in its Discussions.
+Issues and pull requests go to this fork, `https://github.com/Kam471/Causeway`. A problem that
+is SandBar's, Darner's or jaxe's own belongs on their repository, but nothing is posted there
+from this fork unless its owner asks (see [AGENTS.md](AGENTS.md)).
 
 ## Sending a pull request
 
-1. Search the open pull requests for the same problem and the same files. If one
-   already covers it, **test that one and post your results there**.
-2. Comment `/claim` on the issue, if there is one, or open a draft pull request
-   early. A claim only tells others you're working on it; it doesn't reserve the issue.
-3. Make one change per pull request, on a branch from the latest `main`.
-4. Fill in the template. If it fixes an issue, write `Fixes #123`. Start the title
-   with tags such as `[pr-fix][memory]`, which a bot turns into
-   labels (the list is at `https://github.com/SandBar-developer/VIctory-SandBar/labels`).
-5. Say what you tested and what you didn't. For speed claims, give before and
+1. Make one change per pull request, on a branch from the latest `main`.
+2. Follow the porting rules in [AGENTS.md](AGENTS.md): a switch that puts the old behaviour back,
+   a unit test where the logic is pure, and a row in [docs/rig-launcher.md](docs/rig-launcher.md).
+   Credit the source commit.
+3. Say what you tested and what you didn't. For speed claims, give before and
    after numbers from the same scene, settings and hardware.
-6. Before opening another, update or close any of yours that conflict with `main`,
-   and close any that are no longer needed.
 
-**A green tick may come only from the label bot.** The build and tests passed only
-if the `check` job of the `CI` workflow did.
+The build and tests passed only if the `check` job of the `CI` workflow did.

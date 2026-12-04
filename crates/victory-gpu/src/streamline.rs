@@ -423,7 +423,7 @@ mod out_of_vram_tests {
 
     #[test]
     fn thirty_in_a_row_still_step_it_down_once() {
-        assert_eq!(steps(std::iter::repeat(true).take(DLSS_OUT_OF_VRAM_STEP as usize)), vec![DLSS_OUT_OF_VRAM_STEP as usize - 1]);
+        assert_eq!(steps(std::iter::repeat_n(true, DLSS_OUT_OF_VRAM_STEP as usize)), vec![DLSS_OUT_OF_VRAM_STEP as usize - 1]);
     }
 
     #[test]

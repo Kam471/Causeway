@@ -102,3 +102,9 @@ the lanes take, from structurisation), and accessed with a non-uniform heap
 index in one pass. `victory translate`
 runs every shader it finds (containers, SGD5 files) through these and
 lists what they cannot handle yet.
+
+## More detail
+
+- [wave64-folded.md](wave64-folded.md): running 64-lane programs on 32-lane hosts by folding.
+- [loose-pipelines.md](loose-pipelines.md): the two loose-pipeline device methods.
+- [upscaler-validation.md](upscaler-validation.md): the deterministic DLSS checks.

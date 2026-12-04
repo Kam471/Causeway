@@ -1,5 +1,6 @@
 //! Buffers a list uses for one recording, taken again instead of made anew
-//! (`VICTORY_BUFFER_POOL=1`; off by default).
+//! (`VICTORY_BUFFER_RECYCLE=1`; off by default; it was `VICTORY_BUFFER_POOL=1`,
+//! which [`crate::pool`] also reads, as on unless `0`).
 //!
 //! While a place streams in, a list's own buffers are made by the thousand:
 //! its upload buffers (one per copy, [`super::HostList::upload`]) and the
@@ -22,10 +23,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
-/// Whether the recycler is on (`VICTORY_BUFFER_POOL=1`).
+/// Whether the recycler is on (`VICTORY_BUFFER_RECYCLE=1`).
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_POOL").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_RECYCLE").is_some_and(|v| v == "1"))
 }
 
 /// Milliseconds a buffer stays unheld before it is handed out again.

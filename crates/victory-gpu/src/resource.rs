@@ -5691,7 +5691,7 @@ fn copy_guard() -> bool {
 /// Whether `at` can be a runtime object at all: a user-mode address
 /// (canonical, below the 47-bit line) on an 8-byte boundary.
 fn plausible_object(at: usize) -> bool {
-    at >> 47 == 0 && at % align_of::<usize>() == 0
+    at >> 47 == 0 && at.is_multiple_of(align_of::<usize>())
 }
 
 #[cfg(test)]

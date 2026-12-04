@@ -568,7 +568,7 @@ impl SameEntries {
             ResourceType::Uav => 3,
             ResourceType::Other(n) => 4 + u64::from(n),
         };
-        let mixed = (key.0 >> 2) ^ (key.0 >> 11) ^ (key.0 >> 20) ^ kind * 131 ^ (key.4 as u64 >> 6);
+        let mixed = (key.0 >> 2) ^ (key.0 >> 11) ^ (key.0 >> 20) ^ (kind * 131) ^ (key.4 as u64 >> 6);
         mixed as usize % Self::SLOTS
     }
 

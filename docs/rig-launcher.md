@@ -170,7 +170,7 @@ Runs on this PC, 2026-12-02:
   (4,000 to 6,000: 28.3 against 27.7; 6,000 to 8,000: 24.9 against 24.8), so nothing got faster or slower that shows.
   10 freezes over 1 s, the longest 4.7 s; 9 of the 10 stand beside a logged wait for a pipeline being made (screen passes
   0.9 to 1.9 s, compute 3.8 and 4.0 s). Under memory pressure (3.0 GB of RAM free) from 17:36:49 to the end.
-- 18:01 to 18:15, unattended (`bench.ps1`, not in the repo: load the save, stand still, 75 s measured), with #28's preload
+- 18:01 to 18:15, unattended (`scripts\bench.ps1`: load the save, stand still, 75 s measured), with #28's preload
   done (14,320 of 14,329 pipelines in the library, 58 s): `VICTORY_LISTED_TWINS` and `VICTORY_SAME_DIRECT` as before
   the change, then as changed, twice each. Median fps 24.3 and 25.7 before, 24.2 and 25.4 changed: no difference that
   shows. The idle camera moved, so draws a frame were 7,900 to 12,500 in the mean of a run; only seconds with like draws
@@ -242,6 +242,16 @@ named. Translator rows change the shader cache's key: the first run after one tr
 | `VICTORY_RAYMISS_CLEAR=1` (off): where the reflections' miss program for opaque surfaces is left out, its rays' image is cleared to zero instead of keeping earlier frames' bytes (coloured blocks, glitter and white frost on glass) | Darner 81d9f69 (GPL-3.0), `draw.rs`, `list.rs` | not measured here | off (`=1` on) |
 | `VICTORY_AMBIENT_SPECULAR_FILL=1` (with `VICTORY_AMBIENT_SPECULAR` on): every dispatch of the miss program for opaque and transparent surfaces is followed by the depth-less pass, giving every texel of the rays' image the light around; and the opaque layer's program, left out otherwise, runs | Darner 8d049e2 (GPL-3.0), `ambient.rs`, `draw.rs` | not measured here | off (`=1` on) |
 | `VICTORY_AMBIENT_AIR_ROOM=1` (off): the air pass (after the title's local-light inscattering volume) holds the air near the camera to the lesser of the room's light and the light of the surface seen in that direction, instead of the room's light alone (which a menu or lamp can raise into a milky veil over dark interiors with RT off). A define of our air pass, chosen when the passes are made; the title's shaders and the shader cache key are unchanged | Darner e27eaa6 (GPL-3.0), `ambient.rs` | not measured here | off (`=1` on) |
+## Switch fixes from the cleanup audit (2026-12-04)
+
+Three switches read differently in different places. None of these changes what `Play-Wide.cmd` or `Play-MyRig.cmd`
+start: the launchers set none of them. Not measured here; there is nothing to measure.
+
+| Change | Why | Old behaviour with |
+|---|---|---|
+| The list buffer recycler (`host/recycle.rs`) is now `VICTORY_BUFFER_RECYCLE=1` (off by default) | It shared `VICTORY_BUFFER_POOL` with the buffer pool (`pool.rs`), which reads it as on unless `0`: `=1` turned the recycler on as a side effect | `VICTORY_BUFFER_RECYCLE=1` where `VICTORY_BUFFER_POOL=1` was set for it |
+| `victory replay` translates for an AMD RDNA card only with `VICTORY_HOST_RDNA=1`, as `victory translate` and the game do | It was on unless `0`, so replay could translate shaders differently from the game on an NVIDIA card | `VICTORY_HOST_RDNA=1` |
+| `VICTORY_D3D12_DEBUG=0` (the translator's test device) and `VICTORY_GPU_TIMING=0` (the late-stage choice in `host.rs`) now mean off | Those two sites took any value, `0` too, as on; every other reader already used `0` as off | `=1` |
 
 ## Full screen on a wider monitor (21:9, 32:9)
 
@@ -356,7 +366,7 @@ build) and the pairs compared.
 | A line and a warning when the swap chain is made: its size, by how much the card's use rose, and which overlay files are in the process. The warning comes if it took about 3 times what it needs | this fork, `host.rs` `say_swap_chain` | a log line. 130 kept runs have two kinds and nothing between: 240 MB (426 with frame generation) or 720 MB (1,267 with it). The graphics driver's own log has the number of connected monitors: the small kind is the monitor off, the large one the monitor on, at all five changes. So a run at night with the monitor off does not show what the card holds when the player plays (about 2 GB less in the world). Why is not known; to try: Windows' HDR off | always |
 | `VICTORY_CARD_COUNT=1`: every block of card memory made through D3D12 is counted until it goes, by kind (targets, textures, buffers, heaps, acceleration structures, descriptor heaps) and by the program file that asked: `victory.exe`, `nvngx_dlssg.dll`, `nvngx_dlss.dll`, `sl.dlss_g.dll` and so on. A line every 15 s says them, and how much of the card's use nobody asked for there (swap chain, pipelines, the driver, overlays). It also asks frame generation once, each time it is switched on, how much it takes. Does nothing with `VICTORY_RECORD` | this fork, `cardcount.rs` | not measured; for one run that looks for the missing GB, not for play | off |
 | `card memory by kind` also names the swap chain's pictures; a second line says the render targets by when the layer last asked for them, the twins of depth textures, the largest ones not asked for in 30 s, how many it did not look at, and the targets of 4 MB and more made since the last line (which menu or scene brings which). **"Not asked for" is not "not used"**: a shader that picks a texture by index reads it without asking, so a target in that list may be read every frame | this fork, `cardbudget.rs`, `targetidle.rs` | a log line | on, `VICTORY_CARD_LINE=0` |
-| `VICTORY_IDLE_TARGETS_LOW=1`: with 90 % of the card's budget or more in use, render targets that nothing uses get a low priority, so that Windows moves those out of the card first. "Nothing uses" means: the layer did not ask for it for 30 s, no list holds it, and every descriptor slot that shows it is one shaders only read and that no draw's table showed and no shader marked for 30 s. What is not known counts as used: a slot shaders write through, or no marks (`VICTORY_SAMPLED_MARKS=1` is needed; `play-nvidia.ps1` sets it). A target used again gets its usual priority back within 2 to 3 s (the marks come every 30 frames, the look every second), also if a newer target took its address. The look runs on a thread of its own; every 5 s it looks at all slots and lowers 64 textures at most, in one call. Switched off during a run (A/B builds), all get their usual priority back. Nothing is let go: their content is only on the card, and nothing proves that the title will not read it again (the reasons are at the top of the file) | this fork, `targetidle.rs` | not measured. Look for `idle targets` in the log: how many were lowered and how many were kept because they may be read | off |
+| `VICTORY_IDLE_TARGETS_LOW=1`: with 90 % of the card's budget or more in use, render targets that nothing uses get a low priority, so that Windows moves those out of the card first. "Nothing uses" means: the layer did not ask for it for 30 s, no list holds it, and every descriptor slot that shows it is one shaders only read and that no draw's table showed and no shader marked for 30 s. What is not known counts as used: a slot shaders write through, or no marks (`VICTORY_SAMPLED_MARKS=1` is needed; `victory play` sets it to `0`, so add `-Set VICTORY_SAMPLED_MARKS=1` with this row). A target used again gets its usual priority back within 2 to 3 s (the marks come every 30 frames, the look every second), also if a newer target took its address. The look runs on a thread of its own; every 5 s it looks at all slots and lowers 64 textures at most, in one call. Switched off during a run (A/B builds), all get their usual priority back. Nothing is let go: their content is only on the card, and nothing proves that the title will not read it again (the reasons are at the top of the file) | this fork, `targetidle.rs` | not measured. Look for `idle targets` in the log: how many were lowered and how many were kept because they may be read | off |
 | `VICTORY_TEXTURE_BLOCK_MB` (16, 32 or 64): the size of the blocks textures are cut from. A block goes back to Windows only when all of it is free, so smaller ones go back sooner. Textures over half a block lie in blocks of 64 MB of their own, so no pool has two sizes. The memory kept ready for the other textures is the same as before (128 MB near the budget). The large ones have their own ready blocks, up to 128 MB more near the budget; for the very small textures 64 MB less (32) or 96 MB less (16) stays ready. So the ready memory can grow by up to 64 MB at 32 and 32 MB at 16, and the free room in blocks must fall by more than that to be worth it | this fork, `pool.rs` | not measured. Try 32 first. The player's session held 365 to 590 MB of free room in blocks. soak3 and soak4 (x-n3, mode 4 with `WIDE=1`, a 4 GB ballast, with `VICTORY_SPARE_TIGHT=1`): the card stayed flat at 14.0-14.2 of 14.7 GB with 200-400 MB free. soak3 ended after 21 of 22 minutes in the 0x887A0006 hang (before the narrow waits were forced in mode 4); soak4 ran 40 minutes with no hang. soak2, the same drive, build and ballast without these two switches, went to 101-102 % of the budget and paged. One run each: a pointer, not a proof | 64 (32 in `scripts/play-wide.ps1`, not in Safe, since 2026-12-04) |
 | `VICTORY_SPARE_TIGHT=1`: from 92 % of the card's budget on, one empty texture block of each kind stays, not two (64 to 128 MB). Two again once the use was under 88 % for 5 s (with one line for both, blocks were let go and made again every second). `VICTORY_BUDGET_GUARD=1` does this too, later and with more | this fork, `pool.rs` | not measured. Measured together with `VICTORY_TEXTURE_BLOCK_MB=32`, see that row | off (on in `scripts/play-wide.ps1`, not in Safe, since 2026-12-04) |
 | `VICTORY_FRAMEGEN_FREE_S=N` (2 to 600): when frame generation has been switched off in the F1 menu for N seconds, its memory is freed (`slFreeResources`). Not in pause menus, movies or loading, where it is off for a moment only: Streamline's guide, 6.4, says that leaving the menu stutters then. Without this switch it keeps its memory while off; with it, the first frames after it is switched on again may hitch | Streamline's DLSS-G guide, 6.4; `streamline.rs` `free_when_off` | not measured (the line says the use before and after) | unset: never |
@@ -468,6 +478,41 @@ own, `VICTORY_INDIRECT_BATCH=3`, and the swap chain on a queue of its own with f
 stand behind it on the card (paired: +0.11 +- 0.86 ms), and the present's copy sent by the sending thread (paired, 2x: the submit
 thread 24.3 to 22.9 ms, the frame -0.13 +- 0.35: the card is the limit with frame generation on). All geometry left out (`VICTORY_MESH_TEST=skip`, a broken picture) takes the card from 25.6 to
 17.8 ms and the frame from 33.2 to 29.1: translating mesh shaders with tighter counts could win a part of that at most.
+
+## Open work (from the 2026-12-02 handoff)
+
+Carried over from the handoff brief written when this fork was a cloud-only build; check each against the tables above before acting, some may be done.
+
+### Known problems on this hardware
+
+- "Device hung" `0x887A0006` 15 to 40 minutes in, reported on 14700KF + 5070 Ti in Darner and SandBar issues. Not
+  fixed by anything here. Try one NVIDIA driver version up or down; keep the log.
+- 32 GB of RAM: the game commits about 48 GB. Shared GPU memory (about half of RAM) runs out first, then
+  `0x8007000E`. Page file system-managed or 48 to 64 GB; close browsers and launchers.
+- `-Wide` (5120x1440): upstream saw a seam at 74 % of the width and a ghosted half-head past 2560 columns
+  ("the title's upscaler and window stay 2560 wide", `apps/victory/src/native_1440p.rs`).
+
+### Backlog, best first (not ported; read the source diff before touching anything)
+
+1. Measure everything above. Revert (switch off in the launcher) anything that loses.
+2. Darner page buffers, mode 3: about 3,200 lines, saved 2.7 to 2.9 GB of commit in Darner's runs. On 32 GB that
+   matters most. Big and invasive; check it does not fight SandBar's card pools (`VICTORY_CARD_POOLS`).
+3. mandy PR #2670: `let_go_apart` plus `VICTORY_SWEEP_AHEAD` (the trim done asynchronously, the sweep ahead of the
+   submit thread). Judged plausible, medium risk; unmeasured on SandBar.
+4. ReVIctory 59143e23: merges the title's cache-flush submission (a title patch). Measured on AMD only, 27.8 to 29.0
+   fps. Try it behind a switch and A/B it here.
+5. Title physical pages in sections (ReVIctory PR #3, mandy `LEONIDA_SECTION_MB`). Conflict to check: SandBar's
+   in-place landing needs ranges inside one section, and `VICTORY_SOFT_VIEWS=copies` changes the picture.
+6. Real 32:9 rendering: with `-Wide`, find why columns past 2560 break. Start from mandy's `docs/ultrawide.md`
+   (the render-size function, the Settings viewport, the 16/9 constant loads) and foxhound's 3440x1440 output
+   (in foxhound's tree; scene at 0.7 without an upscaler).
+7. Left out on purpose, with reasons in `docs/rig-launcher.md`: Darner's graphics-heap twin (fights the card
+   pools), mandy's 4 KiB refresh blocks, Darner's present on the sender with FG, foxhound's card steps recorded
+   aside. Only revisit with a measurement that says otherwise.
+
+Upstream moves fast. Before porting, check what changed: `git fetch upstream` (SandBar), and Darner
+(`https://codeberg.org/TrustNo1-Coder/Darner`), mandy (`ProjectLeonida/mandy`), foxhound
+(`readmet3xt-lab/foxhound`), ReVIctory (`ReTerryDavis/ReVIctory`), VIctory-xmem (`lobomfz/VIctory-xmem`).
 
 ## Live watch (`scripts\watch-rig.ps1`, or `-Watch`)
 

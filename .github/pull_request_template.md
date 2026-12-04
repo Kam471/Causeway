@@ -1,6 +1,4 @@
-<!-- Thanks for the pull request. Please label it (pr-fix, pr-feature, pr-performance,
-pr-diagnostics, pr-refactor, pr-docs or pr-tests, plus the area labels), or put the label
-in the title, like [pr-fix]. -->
+<!-- Credit the source commit if this is a port, and add its row to docs/rig-launcher.md. -->
 
 Fixes #
 

@@ -17,8 +17,7 @@ script launcher. Moved here from the README. Back to the [README](../README.md).
   SDK, `D3D12Core.dll`, about 22 MB from nuget.org). It goes into a `D3D12`
   folder beside `victory.exe`. `victory.exe get-d3d12` does the same by hand,
   `Get-D3D12.cmd` does it for a build of your own (into `target\release\D3D12`),
-  and `scripts\play-nvidia.ps1` (and `PLAY_FRAMEGEN.cmd`)
-  runs it when that folder is missing and no device runs shader model 6.6.
+  and `victory play` (so `Play-MyRig.cmd` and `Play-Wide.cmd` too) runs it when that folder is missing and no device runs shader model 6.6.
   The file is checked against Microsoft's signature and the tested SHA-256.
   Windows 11 keeps using its own runtime. A `D3D12` folder that is already
   there, for example from a repack or another guide (1.618, 1.620), is used
@@ -57,8 +56,8 @@ with "Desktop development with C++", then in PowerShell (put this
 repository's address in the first line):
 
 ```powershell
-git clone <this repository's URL> VIctory-SandBar
-cd VIctory-SandBar
+git clone https://github.com/Kam471/Causeway
+cd Causeway
 cargo build --release --locked -p victory
 .\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
@@ -70,11 +69,9 @@ NVIDIA's files. The diagnostics build, slower but with more in the log and the
 F3 panel, is `cargo build --locked --profile diag -p victory --features diagnostics`
 (`target\diag\victory.exe`).
 
-The script launcher still works
-(`powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe '...'`,
-after `.\Get-NVIDIA-DLSS.cmd`), but it runs the layer's general settings,
-without the memory model; [docs/memory.md](memory.md#defaults-and-turning-one-off)
-shows how to add it with `-More`.
+The older script launchers (`scripts\play-nvidia.ps1`, `PLAY_FRAMEGEN.cmd`) were
+removed on 2026-12-04: `Play-MyRig.cmd` and `Play-Wide.cmd` start the same build
+through `victory play`, with the memory model on.
 
 ## Starting it through Steam (controller support)
 
@@ -148,15 +145,16 @@ and later have this feature. GeForce GTX 10 series cards lack it even with the
 Agility SDK installed.
 
 ```powershell
-git clone <this repository's URL> VIctory-SandBar
-cd VIctory-SandBar
+git clone https://github.com/Kam471/Causeway
+cd Causeway
 copy victory.example.toml victory.toml      # then set game_dir to your dump's folder, outside this one
 .\Get-NVIDIA-DLSS.cmd                        # once: NVIDIA's DLSS and frame generation files, about 70 MB
 .\Get-D3D12.cmd                              # once, Windows 10 only: Microsoft's newer Direct3D 12 runtime, about 22 MB
-scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
+cargo build --release --locked -p victory   # a few minutes
+.\Play-MyRig.cmd                             # asks once for game_scarlett_master.exe
 ```
 
-The first start builds the layer (a few minutes). `Get-NVIDIA-DLSS.cmd` gets
+`Get-NVIDIA-DLSS.cmd` gets
 NVIDIA's files from
 [NVIDIA-RTX/Streamline](https://github.com/NVIDIA-RTX/Streamline) into
 `nvidia-sdk\` (git-ignored). They are NVIDIA's, under NVIDIA's licences, which
@@ -164,29 +162,7 @@ are saved beside them; this repository does not carry them and may not. Nothing
 is downloaded unless you run that file; `VICTORY_STREAMLINE_DIR` names another
 folder if you have the Streamline SDK already.
 
-`scripts\play-nvidia.ps1` is the launcher for a build of your own. It runs
-the layer's general settings without the memory model (add it with
-`-More`, as [docs/memory.md](memory.md#defaults-and-turning-one-off)
-shows; `victory.exe play` has it on). Its options:
-
-| Option | What |
-|---|---|
-| *(none)* | Series X profile, 2560x1440, DLSS Quality, no frame rate cap, frame generation ready but off |
-| `-FrameGen`, `-FrameGenX 4` | frame generation on from the start, 2 to 6 frames shown for each one rendered |
-| `-Dlss off` / `dlaa` / `balanced` / `performance` | the title's own upscaling, or another DLSS mode |
-| `-Fps 60` | a frame rate cap (30 is the title's own) |
-| `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
-| `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the title / the stock 3840x2160 output |
-| `-FrameGenReady` | frame generation made ready but off, so the F1 menu can switch it while playing (costs frame rate: ready, frames go through Streamline's swap chain; without it, a change in F1 takes effect at the next start) |
-| `-FgType auto` / `dlss` / `fsr` | which frame generation (see [dlss.md](dlss.md#frame-generation-what-your-card-supports)); FSR 3's DLLs from `VICTORY_FIDELITYFX_DIR`, else `amd-sdk\FidelityFX\bin` here |
-| `-Preload` | every shader and the pipelines of earlier runs made before the game starts (once per build or driver; what is done is kept), with a progress window over the title's own splash screen: the step, how far it is, about how long is left, and Skip (or Esc) to start the game at once |
-| `-Splash <file or URL>` / `-NoPreloadWindow` | another picture behind the preload's window (a URL is fetched once into `%LOCALAPPDATA%\victory\splash`) / the preload's progress in the console only |
-| `-Build diag` | the diagnostics build (slower; captures, timelines, recording time in the F3 panel) |
-| `-More @{VICTORY_X='1'}`, `-More VICTORY_X=1` | add or override any switch (the second form where a hashtable cannot be written: PLAY_FRAMEGEN.cmd) |
-
-The script reads F1 settings from `victory-settings.txt` in `VICTORY_HOME`
-when set, or in the repository folder by default. Rename that file to restore
-the script defaults. To switch to full screen, start the game and run
+To switch to full screen, start the game and run
 `.\scripts\fullscreen.ps1` in another window. Alt+Enter toggles borderless
 full screen; exclusive full screen isn't used. The launcher prints its
 log path at startup. Run `victory.exe config` to see the active save directory.
