@@ -381,6 +381,8 @@ mod tests {
     }
 
     #[test]
+    // The checks are on constants on purpose: they hold the table to its own window.
+    #[allow(clippy::assertions_on_constants)]
     fn the_title_pieces_are_hashes() {
         for piece in [&TITLE.window, &TITLE.solo] {
             assert!(piece.hash.len() == 64 && piece.hash.bytes().all(|b| b.is_ascii_hexdigit()));

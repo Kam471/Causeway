@@ -443,6 +443,8 @@ fn float_to_integer_conversions_saturate() {
 /// are false with a NaN, unordered ones true, `o` and `u` say whether there
 /// is one (RDNA2 ISA). (From jaxe's main.)
 #[test]
+// The negated compares are the point: each is the ISA's unordered form, true when either side is NaN.
+#[allow(clippy::double_comparisons, clippy::neg_cmp_op_on_partial_ord)]
 fn float_compares_with_nan_on_the_device() {
     let f = f32::to_bits;
     let (qnan, snan, nnan) = (0x7FC0_0000u32, 0x7F80_0001u32, 0xFFC0_0000u32);

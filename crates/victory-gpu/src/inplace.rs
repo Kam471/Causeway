@@ -2246,7 +2246,7 @@ pub(crate) mod tests {
         assert_eq!((others.len(), is_many), (crate::watch::MANY_VIEWS - 1, false));
         super::title_memory_view(many, K64, section, 0);
         assert_eq!(shown(100, 12), (Vec::new(), true), "not looked through, but told");
-        assert_eq!(shown(K64 + 100, 12).1, false);
+        assert!(!shown(K64 + 100, 12).1);
         assert!(super::shown_elsewhere(at, at + K64).is_empty(), "as before for who does not ask");
         super::views_gone(at, 9 * K64);
         super::views_gone(many, crate::watch::MANY_VIEWS * K64);

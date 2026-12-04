@@ -1156,8 +1156,8 @@ impl Lane<Job> {
                     Peek::Shows => Kind::Shows,
                 }
             };
-            let next = match next_of(&line[..near], &kind) {
-                Next::Unknown => next_of(&line, &kind),
+            let next = match next_of(&line[..near], kind) {
+                Next::Unknown => next_of(&line, kind),
                 next => next,
             };
             let at = match next {
