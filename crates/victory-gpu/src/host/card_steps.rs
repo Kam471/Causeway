@@ -3011,6 +3011,7 @@ void main() {
     /// `VICTORY_SCRATCH_SHARED=0` (upload `scratch`, forcing a flight settle)
     /// under `VICTORY_RELAY=2 VICTORY_CARD_STEPS=2`.
     #[test]
+    #[ignore = "benchmark, needs a real card"]
     fn shared_scratch_eliminates_flight_settle_end_to_end() {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         const ENV_MODE: &str = "VICTORY_SCRATCH_E2E_CHILD";
