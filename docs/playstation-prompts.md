@@ -42,7 +42,10 @@ remapper that hides it: `victory play --set VICTORY_PROMPTS=playstation`, or
 `VICTORY_PROMPTS=xbox` keeps the title's Xbox pictures whatever is connected,
 and with CONTROLS KEYBOARD or MOUSE AND KEYBOARD on too, where the keys still
 work (CONTROLS DUALSENSE still gives PlayStation buttons). `VICTORY_PROMPTS=auto`
-is the default: it used to be needed to look for a pad at all.
+is the default: it used to be needed to look for a pad at all. This fork's
+earlier values `dualsense` and `ps` are read as `playstation`, so a saved
+setting keeps working. Like `playstation`, they give way to the keyboard
+settings.
 
 ## How it works
 

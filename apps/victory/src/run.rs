@@ -918,7 +918,8 @@ fn xbox_asked(prompts: Option<&str>) -> bool {
 /// start (the title reads its icon movie once, so a pad connected later
 /// changes nothing until the next start). Finding the pad used to wait for
 /// `VICTORY_PROMPTS=auto`, so a DualSense player who had not set it saw Xbox
-/// buttons.
+/// buttons. Our earlier values `dualsense` and `ps` are read as
+/// `playstation`, so a saved setting keeps asking for PlayStation buttons.
 fn playstation_selected() -> bool {
     let prompts = std::env::var("VICTORY_PROMPTS").ok();
     match playstation_selected_by(std::env::var("VICTORY_CONTROLS").ok().as_deref(), prompts.as_deref()) {
@@ -944,10 +945,14 @@ enum PadPrompts {
     Find,
 }
 
+/// The `VICTORY_PROMPTS` values that ask for PlayStation buttons:
+/// `playstation`, and `dualsense` and `ps` from before Darner's prompts.
+const PLAYSTATION_PROMPTS: [&str; 3] = ["playstation", "dualsense", "ps"];
+
 fn playstation_selected_by(controls: Option<&str>, prompts: Option<&str>) -> PadPrompts {
     let prompts = prompts.map(str::trim);
     if controls.is_some_and(|c| c.eq_ignore_ascii_case("dualsense"))
-        || prompts.is_some_and(|p| p.eq_ignore_ascii_case("playstation"))
+        || prompts.is_some_and(|p| PLAYSTATION_PROMPTS.iter().any(|name| p.eq_ignore_ascii_case(name)))
     {
         PadPrompts::PlayStation
     } else if prompts.is_some_and(|p| p.eq_ignore_ascii_case("xbox")) {
@@ -990,6 +995,17 @@ mod prompt_choice_tests {
         assert_eq!(playstation_selected_by(None, Some("playstation")), PadPrompts::PlayStation);
         assert_eq!(playstation_selected_by(Some("gamepad"), Some("PlayStation")), PadPrompts::PlayStation);
         assert_eq!(playstation_selected_by(Some("dualsense"), Some("xbox")), PadPrompts::PlayStation);
+    }
+
+    /// Our earlier values `dualsense` and `ps` (a saved settings line, say)
+    /// still ask for PlayStation buttons, with or without a pad found.
+    #[test]
+    fn the_earlier_playstation_values_still_ask_for_playstation_buttons() {
+        assert_eq!(playstation_selected_by(None, Some("dualsense")), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(Some("gamepad"), Some(" DualSense ")), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(None, Some("ps")), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(None, Some("PS")), PadPrompts::PlayStation);
+        assert!(!super::xbox_asked(Some("dualsense")));
     }
 
     /// With nothing set (or `auto`, or a value it does not know) the connected pad
