@@ -2011,6 +2011,9 @@ impl Menu {
             "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
             command.replace('"', "\\\"")
         );
+        // The pipelines made since the last save would go with the process. (Before the new start,
+        // which reads the file.)
+        crate::pipeline::save_library_now();
         match new_console(&shell, cwd.as_deref()) {
             Ok(()) => {
                 tracing::info!(command, ?then, "settings menu: restarting");
@@ -2273,6 +2276,8 @@ impl Menu {
             SAVE_QUIT => {
                 if self.save() {
                     tracing::info!("settings menu: saved, closing the game");
+                    // The pipelines made since the last save would go with the process.
+                    crate::pipeline::save_library_now();
                     // Ended at once, as a restart ends it (`restart_as` says why).
                     // SAFETY: this process, with nothing of its own left to save.
                     #[cfg(windows)]

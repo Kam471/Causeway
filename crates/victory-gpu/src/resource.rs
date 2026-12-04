@@ -6311,25 +6311,77 @@ pub(crate) fn placed_twins(this: This) -> Vec<(This, u32)> {
 }
 
 /// The resource for a texture placed at `address` with the resource
-/// description `desc` (as words), made on first use.
+/// description `desc` (as words), made on first use. With
+/// `VICTORY_LIST_CPU=1` (`crate::listcpu::placed_seen`) a thread takes what
+/// it was given before for the same place, description and host-copy
+/// generation without locking the table of placed textures or the host's
+/// copies of title memory.
 #[cfg(windows)]
 pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
-    // Words 1 and 13 of the description are the filler of its layout
-    // (after the dimension, and at the end): the title leaves there what
-    // its stack held, and two views of one texture that differed only in
-    // them each got a resource and a host copy of their own, on a card
-    // that fills at world entry. They are not part of what a texture is.
-    // `VICTORY_PLACED_FILLER=1`: kept in the key, as before.
+    if crate::listcpu::placed_seen() { texture_at_seen(address, desc) } else { texture_at_table(address, desc) }
+}
+
+/// [`texture_at`] with `VICTORY_LIST_CPU=1`: remembered by the table's key
+/// (no filler words, [`placed_key`]) tagged with
+/// [`crate::texture::host_written_gen`] so a newly baked host-written
+/// texture (`VICTORY_PLACED_COPIED`) invalidates the remembered answer at
+/// once, and steady-state hits take no lock.
+#[cfg(windows)]
+fn texture_at_seen(address: u64, desc: &[u32; 14]) -> Option<This> {
+    let key = (address, placed_key(desc));
+    let written_gen = crate::texture::host_written_gen();
+    let hash = crate::listcpu::hash_words(address, &key.1);
+    if let Some((cached_gen, r)) = PLACED_SEEN.with(|seen| seen.borrow().get(hash, &key))
+        && cached_gen == written_gen
+    {
+        return Some(r as This);
+    }
+    let r = texture_at_table(address, desc)?;
+    // The generation is read again after the lookup: a copy baked while this
+    // thread looked is not kept as an answer.
+    if crate::texture::host_written_gen() == written_gen {
+        PLACED_SEEN.with(|seen| seen.borrow_mut().put(hash, key, (written_gen, r as usize)));
+    }
+    Some(r)
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// What [`texture_at`] gave this thread lately, by place and description
+    /// as asked (`VICTORY_LIST_CPU=1`), tagged with
+    /// [`crate::texture::host_written_gen`].
+    static PLACED_SEEN: std::cell::RefCell<crate::listcpu::Remembered<(u64, [u32; 14]), (u64, usize), 1024>> =
+        const { std::cell::RefCell::new(crate::listcpu::Remembered::new()) };
+}
+
+/// The description `desc` as [`PLACED_TEXTURES`] keys it: without its filler
+/// words, 1 and 13 ([`texture_at_table`] says why), unless
+/// `VICTORY_PLACED_FILLER=1`.
+#[cfg(windows)]
+fn placed_key(desc: &[u32; 14]) -> [u32; 14] {
     static KEPT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // Only the diagnostics-only filler-twins tracking below reads `raw`;
-    // the functional cache key is `key` alone.
-    #[cfg(feature = "diagnostics")]
-    let raw = *desc;
     let mut key = *desc;
     if !*KEPT.get_or_init(|| std::env::var_os("VICTORY_PLACED_FILLER").is_some_and(|v| v == "1")) {
         key[1] = 0;
         key[13] = 0;
     }
+    key
+}
+
+/// [`texture_at`] by the table of placed textures ([`PLACED_TEXTURES`]).
+#[cfg(windows)]
+fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
+    // Words 1 and 13 of the description are the filler of its layout
+    // (after the dimension, and at the end): the title leaves there what
+    // its stack held, and two views of one texture that differed only in
+    // them each got a resource and a host copy of their own, on a card
+    // that fills at world entry. They are not part of what a texture is.
+    // `VICTORY_PLACED_FILLER=1`: kept in the key, as before ([`placed_key`]).
+    // Only the diagnostics-only filler-twins tracking below reads `raw`;
+    // the functional cache key is `key` alone.
+    #[cfg(feature = "diagnostics")]
+    let raw = *desc;
+    let key = placed_key(desc);
     let desc = &key;
     // A title texture at that address that the host copied into, laid out
     // alike, is what the view reads: on the console the copy wrote this very

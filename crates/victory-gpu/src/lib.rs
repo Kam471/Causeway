@@ -195,6 +195,9 @@ mod port_cbv;
 #[cfg(windows)]
 mod land;
 pub mod list;
+// The list threads' read-mostly tables (`VICTORY_LIST_CPU=1`).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod listcpu;
 pub mod object;
 pub mod pipeline;
 #[cfg(windows)]

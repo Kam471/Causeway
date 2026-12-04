@@ -985,10 +985,12 @@ pub(crate) fn host_written(resource: This) {
         let words = unsafe { std::ptr::from_ref(&desc).cast::<[u32; 14]>().read_unaligned() };
         let bytes = crate::resource::placed_bytes(&words).unwrap_or(0);
         if !at.is_null() && bytes > 0 {
-            HOST_WRITTEN_AT
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(at as u64, (bytes, words[4], words[6], words[7], words[8], resource as usize));
+            let mut written = HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner());
+            // [`host_written_gen`]: what a thread remembered of
+            // [`crate::resource::texture_at`] is of before this copy. (Raised before the insert
+            // and under the lock: a thread that finds its memory stale asks the table, and waits.)
+            HOST_WRITTEN_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+            written.insert(at as u64, (bytes, words[4], words[6], words[7], words[8], resource as usize));
         }
     }
 }
@@ -998,6 +1000,19 @@ pub(crate) fn host_written(resource: This) {
 /// format).
 static HOST_WRITTEN_AT: Mutex<std::collections::BTreeMap<u64, (u64, u32, u32, u32, u32, usize)>> =
     Mutex::new(std::collections::BTreeMap::new());
+
+/// Bumped whenever [`HOST_WRITTEN_AT`] changes. `crate::resource`'s
+/// thread-local `PLACED_SEEN` (`VICTORY_LIST_CPU=1`) tags what it remembers
+/// with it, so a remembered placed-texture lookup stays lock-free on the
+/// hot path yet never masks a newly baked host-written texture
+/// (`VICTORY_PLACED_COPIED`).
+static HOST_WRITTEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// [`HOST_WRITTEN_GEN`].
+#[inline]
+pub(crate) fn host_written_gen() -> u64 {
+    HOST_WRITTEN_GEN.load(std::sync::atomic::Ordering::Acquire)
+}
 
 /// The title texture the host copied into whose memory starts at `address`
 /// and that is laid out as description words `desc` say (width, height,
@@ -1226,7 +1241,16 @@ pub(crate) fn forget(resource: usize) {
     }
     // Its memory may be given to other textures now (run 177: most of the
     // "HERO LEAD" lines were views in memory a released texture had held).
-    HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, d| d.5 != resource);
+    {
+        let mut map = HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner());
+        let before = map.len();
+        map.retain(|_, d| d.5 != resource);
+        if map.len() != before {
+            // What a thread remembered of a placed view here is stale
+            // ([`HOST_WRITTEN_GEN`], `crate::resource`'s `PLACED_SEEN`).
+            HOST_WRITTEN_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+    }
     if let Some(set) = WRITE_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         set.remove(&resource);
     }
