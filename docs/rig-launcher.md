@@ -265,6 +265,7 @@ hardware.
 | Change | Source | Measured | Off with |
 |---|---|---|---|
 | `VICTORY_MIRROR_ROOM_GB` (4): a new file-backed CPU mirror file must leave this many GiB free on its drive, or that mirror stays in private memory (the fallback that was already there for a failed file). The mirrors grow all session; on a full system drive the host pipeline library's saves failed with os error 112 | Darner PR 339 (3e6e6c2, GPL-3.0), `crates/victory-gpu/src/fileback.rs`; unit tests for the room count and the switch | not measured here (C: has far more free than 4 GiB, so it should not act on this PC) | `0` (no check, as before) |
+| `VICTORY_OCCLUSION_FAR` (on): a slot of the title's CPU occlusion image (128x72 R32_FLOAT, the depth pyramid's seed for the batch cull passes) whose texture is not made yet gets a far-plane stand-in (every texel 1e6) instead of the gray one. Gray reads as 0.5, nearer than anything, so every batch was culled for that frame and trees, props and buildings blinked out. Log line `occlusion: the far-plane stand-in took ...` counts it | Darner PR 335 (4f54eb1, GPL-3.0; from ReVIctory and VIda 471c423), `crates/victory-gpu/src/descriptor/host.rs`; unit test for which views qualify | not measured here | `0` (the gray stand-in, as before) |
 
 ## Switch fixes from the cleanup audit (2026-12-04)
 
