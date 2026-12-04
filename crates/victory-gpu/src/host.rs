@@ -18702,6 +18702,7 @@ impl Presenter {
         self.advisor.frame();
         self.menu.frame();
         self.meter.frame(self.hwnd, code, retry);
+        crate::stall::presented();
     }
 }
 

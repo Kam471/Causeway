@@ -35,6 +35,7 @@ mod targetidle;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 mod spin;
+mod stall;
 #[cfg(windows)]
 mod cardmeter;
 #[cfg(windows)]
