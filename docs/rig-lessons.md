@@ -178,8 +178,7 @@ Tried or ruled out:
 - Stopping a background task's shell does not always stop the msys bash under it: check for leftover processes
   before starting another drive, or two games start at once and overwrite the saved settings.
 - Keep C: above 40 GB free. Debug build folders grow to 8-18 GB each; release folders are what is worth keeping.
-- One test in `victory-gpu` (`watch::ask_holds::what_was_asked_ahead_is_asked_again_where_we_wrote`) fails now and
-  then when run beside the others and passes alone: it is flaky, not a regression. `watch::tests::a_late_fault_leaves_the_guard_taken_since` does the same. The first also fails in a one-thread run of the `watch::` module (it depends on test order), and it fails Causeway's CI on main as of 2026-12-04.
+- Two `victory-gpu` watch tests (`what_was_asked_ahead_is_asked_again_where_we_wrote`, `a_late_fault_leaves_the_guard_taken_since`) depended on test order and failed now and then beside the others; a592de45 (2026-12-04) makes them start from a clean state. If one fails again, run it alone before calling it a regression.
 
 ## Working with helper models
 
