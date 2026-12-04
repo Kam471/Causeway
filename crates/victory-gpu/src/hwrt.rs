@@ -609,9 +609,69 @@ fn format_bytes(fmt: DXGI_FORMAT) -> u64 {
     crate::resource::element(fmt.0 as u32).map_or(12, |(b, _)| b)
 }
 
-/// Returns how many contiguous committed, CPU-readable bytes exist starting at
-/// `addr` (capped at `max_bytes`).
+/// `VICTORY_HWRT_READ_PROBE` (on unless `0`): [`readable_len`] reads one byte
+/// of each 4 KiB page to find where the readable bytes end, instead of asking
+/// `VirtualQuery`. `VirtualQuery` walks the page tables to the end of the
+/// region under the process's address-space lock, which in the title's big
+/// pools takes milliseconds a call: structure rehydrates (on title threads)
+/// kept two threads in it for whole seconds, and the submitting thread's
+/// write-watch asking waited for that lock behind them, up to 1.3 s a frame
+/// (an xperf trace on an RTX 4080 with hardware RT, Darner 6dbe5dd, merged as
+/// a1eac5e; GPL-3.0). `=0`: `VirtualQuery`, as before.
+fn read_probe() -> bool {
+    crate::toggled!("VICTORY_HWRT_READ_PROBE")
+}
+
+/// Returns how many contiguous CPU-readable bytes exist starting at `addr`
+/// (capped at `max_bytes`), to the start of the first page that cannot be
+/// read ([`read_probe`]), or with the switch at `0` to the end of the
+/// committed, readable regions `VirtualQuery` names.
 fn readable_len(addr: u64, max_bytes: u64) -> u64 {
+    if !read_probe() {
+        return readable_len_queried(addr, max_bytes);
+    }
+    /// Whether the page holding `at` can be read: one byte of it is copied
+    /// with a copy that fails instead of faulting ([`crate::safecopy`]; the
+    /// kernel's read with `VICTORY_SAFE_COPY=0`).
+    fn page_readable(at: u64) -> bool {
+        let mut byte = 0u8;
+        if crate::safecopy::on() {
+            // SAFETY: the destination is our byte; an unreadable source page
+            // fails the copy.
+            return unsafe { crate::safecopy::copy(&mut byte, at as *const u8, 1) };
+        }
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: the kernel checks the source and writes only our byte.
+        unsafe {
+            ReadProcessMemory(GetCurrentProcess(), at as _, (&raw mut byte).cast(), 1, std::ptr::null_mut()) != 0
+        }
+    }
+
+    if addr == 0 || max_bytes == 0 {
+        return 0;
+    }
+    // A range past the end of all addresses (the title's garbage, such as all
+    // ones) is not there.
+    let Some(end) = addr.checked_add(max_bytes) else { return 0 };
+    // As in `readable_len_queried`: views in the runtime's books alone made
+    // mappings, and pages the arena's no-access probe shut opened, first.
+    crate::watch::materialize(addr as usize, max_bytes as usize);
+    crate::arena::probe::open(addr as usize, max_bytes as usize);
+    let mut page = addr;
+    while page < end {
+        if !page_readable(page) {
+            return page - addr;
+        }
+        page = (page | 0xFFF).saturating_add(1);
+    }
+    max_bytes
+}
+
+/// [`readable_len`] by `VirtualQuery` (`VICTORY_HWRT_READ_PROBE=0`): how many
+/// contiguous committed, CPU-readable bytes exist starting at `addr` (capped
+/// at `max_bytes`).
+fn readable_len_queried(addr: u64, max_bytes: u64) -> u64 {
     #[repr(C)]
     #[derive(Default)]
     struct MemBasicInfo {
@@ -6071,6 +6131,33 @@ mod tests {
 
     fn keys_of(live: &[LiveBlas], picked: Vec<usize>) -> Vec<u64> {
         picked.into_iter().map(|i| live[i].keys[0]).collect()
+    }
+
+    /// `VICTORY_HWRT_READ_PROBE`: the readable bytes end at the first page
+    /// that cannot be read, and the old `VirtualQuery` way gives the same
+    /// answers on committed memory followed by reserved memory.
+    #[test]
+    fn readable_bytes_end_at_the_first_page_that_cannot_be_read() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        // Three pages reserved, the first two committed.
+        // SAFETY: plain allocation, freed below.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 3 << 12, MEM_RESERVE, PAGE_READWRITE) } as u64;
+        assert_ne!(base, 0);
+        // SAFETY: inside the reservation.
+        assert!(!unsafe { VirtualAlloc(base as _, 2 << 12, MEM_COMMIT, PAGE_READWRITE) }.is_null());
+        for len in [super::readable_len, super::readable_len_queried] {
+            assert_eq!(len(base + 100, 3 << 12), (2 << 12) - 100);
+            assert_eq!(len(base + 100, 50), 50);
+            assert_eq!(len(base + (2 << 12), 16), 0);
+            assert_eq!(len(0, 16), 0);
+        }
+        assert!(super::title_readable(base + 4000, 200), "across the first two pages");
+        assert!(!super::title_readable(base + (2 << 12) - 8, 16), "into the third");
+        assert_eq!(super::readable_len(u64::MAX, 48), 0, "all ones");
+        assert_eq!(super::readable_len(0xFFFF_8000_0000_0000, 48), 0, "the kernel's half");
+        assert_eq!(super::readable_len(0x8000_0000_0000_0000, 48), 0, "not canonical");
+        // SAFETY: our reservation.
+        unsafe { VirtualFree(base as _, 0, MEM_RELEASE) };
     }
 
     #[test]
