@@ -667,8 +667,16 @@ pub(crate) fn list_number(name: &str) -> Option<u32> {
 
 // The marks a frame.
 
-/// The most marks a frame, past those at the start and end of lists.
-const MARKS_MOST: u32 = 2_000;
+/// The most marks a frame, past those at the start and end of lists
+/// (`VICTORY_D3D12_DRED_MARKS`, 0 to 20,000).
+fn marks_most() -> u32 {
+    static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| marks_most_of(std::env::var("VICTORY_D3D12_DRED_MARKS").ok().as_deref()))
+}
+
+fn marks_most_of(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse::<u32>().ok()).map_or(2_000, |n| n.min(20_000))
+}
 
 /// Keeps the marks of a frame under a number: when a frame asked for more,
 /// the next one gets every second, third and so on, spread over all of it.
@@ -709,7 +717,7 @@ impl Pace {
 static PACE: Mutex<Pace> = Mutex::new(Pace::new());
 
 fn granted() -> bool {
-    lock(&PACE).ask(crate::frame::current(), MARKS_MOST)
+    marks_most() > 0 && lock(&PACE).ask(crate::frame::current(), marks_most())
 }
 
 // The buffer the card writes.
@@ -1608,6 +1616,15 @@ pub(crate) fn light(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_marks_a_frame_are_as_asked() {
+        assert_eq!(marks_most_of(None), 2_000);
+        assert_eq!(marks_most_of(Some("300")), 300);
+        assert_eq!(marks_most_of(Some("0")), 0);
+        assert_eq!(marks_most_of(Some("99999")), 20_000);
+        assert_eq!(marks_most_of(Some("x")), 2_000);
+    }
 
     #[test]
     fn the_modes_by_the_switch() {
