@@ -1253,7 +1253,8 @@ static STALLS: AtomicU64 = AtomicU64::new(0);
 /// seconds it still stands, at most 12 times): what each queue stands at,
 /// who waits for it, what the relay holds. The title's own watchdog ends
 /// the game after about 30 seconds of that. Only a report: it changes
-/// nothing.
+/// nothing. It runs only while the stall limit is on
+/// (`VICTORY_STALL_FORCE_MS=0` leaves the thread out, as before).
 fn watch() {
     let mut told = 0;
     let mut last = 0;
@@ -1347,7 +1348,9 @@ fn started() -> bool {
         };
         match std::thread::Builder::new().name("victory-submit".into()).spawn(worker) {
             Ok(_) => {
-                if let Err(e) = std::thread::Builder::new().name("victory-submit-watch".into()).spawn(watch) {
+                if super::stall_force().is_some()
+                    && let Err(e) = std::thread::Builder::new().name("victory-submit-watch".into()).spawn(watch)
+                {
                     tracing::warn!(error = %e, "no thread to report the submission line standing still");
                 }
                 tracing::info!(
