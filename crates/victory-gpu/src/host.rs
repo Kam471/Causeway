@@ -2388,7 +2388,7 @@ fn create() -> anyhow::Result<Host> {
         crate::hang::start(&device);
         crate::upload::reserve_early();
         say_separation_switches();
-        Ok(Host {
+        let host = Host {
             device,
             queue,
             fence,
@@ -2408,7 +2408,11 @@ fn create() -> anyhow::Result<Host> {
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
             relay_copying: OnceLock::new(),
-        })
+        };
+        // `VICTORY_POOL_SMALL=auto` follows the card: noted before any texture
+        // is placed (Darner 47ce3bf by CyberCroissant, PR #151, GPL-3.0).
+        crate::pool::note_card(host.discrete_nvidia());
+        Ok(host)
     }
 }
 

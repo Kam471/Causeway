@@ -104,7 +104,10 @@ const SETTINGS: &[(&str, &str)] = &[
     // reverted in the same second (a1fe8350) and fixed the next morning (1b4b6cd4). On again
     // (2026-12-02): spin bench, RTX 3080, Series S: 21.3 fps mean either way, 7.54 against
     // 8.65 GB of video memory, 20.2 against 21.8 GB private.
-    ("VICTORY_POOL_SMALL", "1"),
+    // "auto" (Darner 47ce3bf by CyberCroissant, PR #151, GPL-3.0): on with a discrete NVIDIA
+    // card, as "1" was; other cards keep 64 KiB steps until tested ("1": on with any card).
+    // Darner, RTX 5070 Ti at its memory limit: 1.5 GB less, same fps, p99 frame 371 -> 280 ms.
+    ("VICTORY_POOL_SMALL", "auto"),
     ("VICTORY_TABLED_REREAD", "1"),
     ("VICTORY_QUEUE_HOST_TEXTURES", "0"),
     // Descriptor heaps' records

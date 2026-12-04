@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
@@ -1240,9 +1240,39 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
     }
 }
 
-/// Whether textures of 64 KiB and less are placed at multiples of 4 KiB in
-/// their block, where the host allows it (as before; `VICTORY_POOL_SMALL=0`:
-/// at multiples of 64 KiB, as every other texture).
+/// Whether the host's card is a discrete NVIDIA one ([`note_card`]): what
+/// `VICTORY_POOL_SMALL=auto` follows.
+static NVIDIA_CARD: AtomicBool = AtomicBool::new(false);
+
+/// Notes the host's card for [`small_placement`] when the host is made, before
+/// any texture is placed. (Darner 47ce3bf by CyberCroissant, PR #151, GPL-3.0.)
+pub(crate) fn note_card(discrete_nvidia: bool) {
+    NVIDIA_CARD.store(discrete_nvidia, Ordering::Relaxed);
+}
+
+/// What a value of `VICTORY_POOL_SMALL` asks for, in the environment and in
+/// the `VICTORY_HOT_AB` file alike: `0` off, `auto` (or nothing) by the card,
+/// anything else on. (Darner aab9c4f, by CyberCroissant, GPL-3.0: the hot
+/// file read `auto` as on with any card before.)
+fn small_wanted(set: &str, discrete_nvidia: bool) -> bool {
+    match set.trim() {
+        "0" => false,
+        "" | "auto" => discrete_nvidia,
+        _ => true,
+    }
+}
+
+/// Whether small textures are placed at multiples of 4 KiB in their block,
+/// where the host allows it: those whose most detailed level is 64 KiB or
+/// less (with its other levels a texture can be larger).
+/// `VICTORY_POOL_SMALL=auto` (the default, and `victory play`'s): on with a
+/// discrete NVIDIA card; other cards keep multiples of 64 KiB until tested.
+/// `1`: on with any card (the default and `victory play`'s before this
+/// port); `0`: at multiples of 64 KiB, as every other texture. Ported from
+/// Darner 47ce3bf by CyberCroissant (Darner PR #151, merged as 5fcd4e6;
+/// GPL-3.0), where an RTX 5070 Ti at its memory limit used 1.5 GB less card
+/// memory with it, the same frame rate, the 99th percentile frame 371 ->
+/// 280 ms; there it had been off on every card.
 ///
 /// Ported from Belobug/VIctory-Belobug-AMD c278f0d, where 64 KiB multiples
 /// are the default: the two device losses of the night of 2026-11-25 with
@@ -1265,14 +1295,23 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
 fn small_placement() -> bool {
     // `VICTORY_HOT_AB` file: new placements only (each piece keeps the alignment it was made with).
     if let Some(v) = crate::hot::over("VICTORY_POOL_SMALL") {
-        return v != "0";
+        return small_wanted(&v, NVIDIA_CARD.load(Ordering::Relaxed));
     }
     #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("VICTORY_POOL_SMALL") {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_SMALL").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| {
+        let set = std::env::var("VICTORY_POOL_SMALL").unwrap_or_default();
+        let set = match set.trim() {
+            "" => "auto",
+            v => v,
+        };
+        let on = small_wanted(set, NVIDIA_CARD.load(Ordering::Relaxed));
+        tracing::info!("small textures at 4 KiB steps: {} (VICTORY_POOL_SMALL={set})", if on { "on" } else { "off" });
+        on
+    })
 }
 
 /// Diagnostics: whether the card reads a pooled texture inside the piece it
@@ -1714,6 +1753,26 @@ mod tests {
     use super::*;
 
     /// What size of buffer is cut from a block, and the piece it takes.
+    /// `VICTORY_POOL_SMALL` as the environment and the `VICTORY_HOT_AB` file
+    /// both read it: only `auto` (or nothing) follows the card. (Darner
+    /// aab9c4f, GPL-3.0.)
+    #[test]
+    fn pool_small_auto_follows_the_card_and_other_values_do_not() {
+        // The value, what it gives with a discrete NVIDIA card, and with another card.
+        let cases = [
+            ("0", false, false),
+            ("auto", true, false),
+            ("", true, false),
+            (" auto ", true, false),
+            ("1", true, true),
+            ("on", true, true),
+        ];
+        for (set, nvidia, other) in cases {
+            assert_eq!(small_wanted(set, true), nvidia, "{set:?} with a discrete NVIDIA card");
+            assert_eq!(small_wanted(set, false), other, "{set:?} with another card");
+        }
+    }
+
     #[test]
     fn buffers_up_to_four_mib_are_cut_at_multiples_of_64_kib() {
         assert_eq!(buffer_piece(0), Some(64 << 10));
