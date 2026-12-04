@@ -196,6 +196,30 @@ test, so watch for wrong constants: flicker, skin) and `-Try land` (the second c
 `-Compare` now gives a verdict for `-Try submit`, `fills`, `land` and `strides` as well (it knew only `cores` and
 `room`). `-Try strides` takes `wc` (this branch) or `wb` (`VICTORY_STRIDES_WB=1`, as SandBar had it).
 
+## Taken from jaxe (branch `rig/jx1`, 2026-12-04)
+
+jaxe (github.com/eikkapine/jaxe, GPL-3.0) comes from the same origin as this layer; its switches are named
+`JAXE_*` there. Each change below is behind a switch that puts the old behaviour back. None is measured on this
+PC; the numbers are jaxe's, on the hardware named. A change of the translator (the rows marked "translator")
+changes the shader cache's key: the first run after it translates every shader again.
+
+| Change | Source | Their measurement | Off with |
+|---|---|---|---|
+| The submission line (on with `VICTORY_THIN=1`, as here) forces its oldest wait once it has stood 2 s at waits nothing meets with no present behind them. Before, only a present forced it, so a title thread that blocks before its present froze the game until the title's own 30 s watchdog. The line's wait for landings also gives up after 250 ms so it can look again, and a thread logs what the line stands at after 5 s of standing still | jaxe pull request #132 (realKarasu), not merged there | theirs: a crash with the relay on, no numbers. Here: tests only, not measured | `VICTORY_STALL_FORCE_MS=0` (or another number of ms); also off with `VICTORY_WAIT_FORCE=0`. Either one also leaves out the report thread |
+| `VICTORY_APU_ASYNC=1`: the console audio decoder's Opus commands are decoded on a thread per connection, not inside the title's call; results stay in order and the title is told "pending" until each is ready | jaxe pull request #104 (rcioletti), not merged there | theirs: RX 9060 XT + i5-14600KF in the city, Opus decoding was 45 % of the title's busiest thread. Not measured here | off by default; unset it |
+| Translator: float compares and the 16-bit conversions tell a NaN by its bits, not by an unordered compare that the NVIDIA driver's fast math may fold away. The title's NaN guards then work, and NaNs stop spreading as black blocks that grow in the temporal filters | jaxe main (eikkapine; after voidopcode/vilocity 598050b) | jaxe has it on by default on NVIDIA; no numbers. Here: GPU tests only | `VICTORY_NAN_EXACT=0` |
+| Translator: `v_cvt_i32/u32/flr_i32/rpi_i32_f32` clamp their operand first (NaN to 0, past the range its top), instead of leaving it to the host's conversion, which DXIL leaves undefined out of range (culling programs read the level of a depth pyramid this way) | jaxe main (eikkapine; after voidopcode/vilocity eaa934e) | none given. Here: GPU tests only | `VICTORY_CVT_SATURATE=0` |
+| A texture-to-texture copy whose box does not fit the destination level is cut to what fits (the title copies a 32x32 scratch into every level of its baked BC textures; the small levels kept stale bytes, a skin colour that changed from run to run). That the console cuts it is jaxe's reading, not a measurement | jaxe main (eikkapine; after upstream 7377418 by edsuuu) | theirs: the prison guard's tattoo no longer changes colour. Here: unit test only | `VICTORY_COPY_CLIP=0` |
+| Translator: `s_lshl1/2/3/4_add_u32` set SCC to the carry of the 64-bit sum, as the RDNA 2 ISA says (before, SCC kept what the instruction before set) | jaxe main (eikkapine; after voidopcode/vilocity eaa934e) | none given. Here: GPU tests only | `VICTORY_LSHL_ADD_SCC=0` |
+| Translator, `VICTORY_INLINE_F64=1`: the float inline constants (0.5, 1.0, 2.0, 4.0, their negatives, 1/(2 pi)) in 64-bit integer operands read as doubles, as LLVM's operand rules say; before they were the float's 32 bits, zero- or sign-extended | jaxe pull request #91 (murillojndem), not merged there | theirs: 38 of 39 test cases gave the old reading without it (RX 7900 XT, WARP); no game numbers. Not counted over the shaders here | off by default; unset it |
+| Translator, `VICTORY_CNDMASK_UNIFORM=1`: `v_cndmask_b32` also takes a lane mask that is the same in every lane (an SCC select such as `s_cselect_b32 vcc_lo, -1, 0`) and the constants 0 and -1. Without it such pixel and vertex programs are refused and compute programs read the mask as a cross-lane number. Unlike in jaxe, a compute program that selects by such a mask held in a scalar register still asks for 32-lane waves here, as before | jaxe pull request #98 (murillojndem), not merged there | none in game. The refused programs were not counted over the shaders here | off by default; unset it |
+| `VICTORY_AMBIENT_GREEN_FLOOR=1`: the ambient stand-in also drops any probe whose green is under a quarter of the greater of its red and blue (purple, red and blue blotches on plants and paving). It also drops deep red dusk light (red 0.8, green 0.15), so look at sunsets with it on | jaxe pull request #131 (frutiger-aero-yams), not merged there | theirs: RX 9070 XT, the purple plants gone in play. Here: GPU test only; the purple glow was seen here on an RTX 5080 too | off by default; unset it |
+
+Looked at and left out for now: `JAXE_SHADER_FRESH` (this cache is keyed by the translator's own source, so there
+are no older entries to refresh), the mesh loop exits (here already, without a switch), and the speed switches that
+need a profile of this PC first (AVX2 BCPack, window pool, upload spares by size, the page-mapping thread, the
+write-watch and lock switches).
+
 ## Full screen on a wider monitor (21:9, 32:9)
 
 Before this branch the launcher made the window borderless over the whole monitor 15 s into play. The swap chain

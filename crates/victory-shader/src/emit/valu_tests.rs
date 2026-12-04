@@ -382,6 +382,127 @@ fn signed_scalar_arithmetic_preserves_scc() {
     });
 }
 
+/// s_lshl{1..4}_add_u32 set SCC to the carry out of `(a << n) + b`: bits
+/// shifted out of `a`, or the add wrapping (`VICTORY_LSHL_ADD_SCC`, on; from
+/// jaxe's main).
+#[test]
+fn scalar_shift_adds_set_scc_to_their_carry() {
+    // Expected flags for n = 1, 2, 3, 4.
+    let cases = [
+        ([0x8000_0000, 0, 0, 0], [1, 1, 1, 1]),
+        ([1, 0, 0, 0], [0, 0, 0, 0]),
+        ([0x7FFF_FFFF, 2, 0, 0], [1, 1, 1, 1]),
+        ([0x0FFF_FFFF, 0x10, 0, 0], [0, 0, 0, 1]),
+        ([0, u32::MAX, 0, 0], [0, 0, 0, 0]),
+        ([0x4000_0000, 0, 0, 0], [0, 1, 1, 1]),
+    ];
+    let inputs = cases.map(|(input, _)| input);
+    for (column, opcode) in (0x2e..=0x31).enumerate() {
+        let shader = build_valu_cs(&[
+            sop2(opcode, 2, 0, 1),   // s_lshlN_add_u32 s2, s0, s1
+            sop2(0x0a, 3, 129, 128), // s_cselect_b32 s3, 1, 0
+            vop1(1, 0, sgpr(3)),     // v_mov_b32 v0, s3
+        ]);
+        run_cases(&shader, &inputs, |backend, i, _, got| {
+            assert_eq!(got, cases[i].1[column], "{backend}, opcode {opcode:#x}, case {i}");
+        });
+    }
+}
+
+/// Float-to-integer conversions as RDNA 2 makes them, NaN to 0 and past the
+/// range its end: with `VICTORY_CVT_SATURATE` (on) the operand is clamped
+/// before the DXIL conversion, which is undefined out of range. (From
+/// jaxe's main.)
+#[test]
+fn float_to_integer_conversions_saturate() {
+    const INF: u32 = 0x7F80_0000;
+    const NEG_INF: u32 = 0xFF80_0000;
+    const NAN: u32 = 0x7FC0_0000;
+    const TWO_31: u32 = 0x4F00_0000; // 2^31
+    const THREE_E9: u32 = 0x4F32_D05E; // 3,000,000,000 exactly
+    const FIVE_E9: u32 = 0x4F95_02F9; // 5,000,000,000 exactly
+    const MINUS_1_5: u32 = 0xBFC0_0000;
+    let inputs = [INF, NEG_INF, NAN, TWO_31, THREE_E9, FIVE_E9, MINUS_1_5].map(|f| [f, 0, 0, 0]);
+    // v_cvt_u32_f32, v_cvt_i32_f32, v_cvt_rpi_i32_f32, v_cvt_flr_i32_f32, by input.
+    let want: [[u32; 7]; 4] = [
+        [u32::MAX, 0, 0, 0x8000_0000, 3_000_000_000, u32::MAX, 0],
+        [0x7FFF_FFFF, 0x8000_0000, 0, 0x7FFF_FFFF, 0x7FFF_FFFF, 0x7FFF_FFFF, (-1i32) as u32],
+        [0x7FFF_FFFF, 0x8000_0000, 0, 0x7FFF_FFFF, 0x7FFF_FFFF, 0x7FFF_FFFF, (-1i32) as u32],
+        [0x7FFF_FFFF, 0x8000_0000, 0, 0x7FFF_FFFF, 0x7FFF_FFFF, 0x7FFF_FFFF, (-2i32) as u32],
+    ];
+    for (row, opcode) in [0x07u16, 0x08, 0x0c, 0x0d].into_iter().enumerate() {
+        let shader = lower::with_cvt_saturate(true, || build_valu_cs(&[vop1(opcode, 0, vgpr(1))]));
+        run_cases(&shader, &inputs, |backend, i, input, got| {
+            assert_eq!(got, want[row][i], "{backend}, opcode {opcode:#x}, input {:#x}", input[0]);
+        });
+    }
+}
+
+/// Every f32 compare tells a NaN by its bits (`VICTORY_NAN_EXACT`, on), so
+/// the driver's fast math cannot fold its NaN case away: ordered compares
+/// are false with a NaN, unordered ones true, `o` and `u` say whether there
+/// is one (RDNA2 ISA). (From jaxe's main.)
+#[test]
+fn float_compares_with_nan_on_the_device() {
+    let f = f32::to_bits;
+    let (qnan, snan, nnan) = (0x7FC0_0000u32, 0x7F80_0001u32, 0xFFC0_0000u32);
+    let (inf, ninf) = (f32::INFINITY.to_bits(), f32::NEG_INFINITY.to_bits());
+    let pairs: Vec<[u32; 4]> = [
+        (f(1.0), f(2.0)),
+        (f(2.0), f(1.0)),
+        (f(1.0), f(1.0)),
+        (f(0.0), f(-0.0)),
+        (inf, ninf),
+        (inf, inf),
+        (qnan, f(1.0)),
+        (f(1.0), qnan),
+        (qnan, qnan),
+        (snan, f(0.0)),
+        (f(-3.5), nnan),
+        (nnan, ninf),
+    ]
+    .into_iter()
+    .map(|(a, b)| [a, b, 0, 0])
+    .collect();
+    // RDNA2's sixteen f32 compares by VOPC opcode, as Rust's IEEE compares
+    // give them (a NaN compares false; the `n..` forms are the negations,
+    // so true with a NaN).
+    let want = |op: u16, a: f32, b: f32| -> bool {
+        let nan = a.is_nan() || b.is_nan();
+        match op {
+            0x0 => false,
+            0x1 => a < b,
+            0x2 => a == b,
+            0x3 => a <= b,
+            0x4 => a > b,
+            0x5 => a < b || a > b,
+            0x6 => a >= b,
+            0x7 => !nan,
+            0x8 => nan,
+            0x9 => !(a >= b),
+            0xa => !(a < b || a > b),
+            0xb => !(a > b),
+            0xc => !(a <= b),
+            0xd => !(a == b),
+            0xe => !(a < b),
+            _ => true,
+        }
+    };
+    // (Not `f` and `tru`, 0x0 and 0xf: constants either way, and WARP's
+    // device is removed at a dispatch of an fcmp false.)
+    for op in 0x001u16..=0x00e {
+        // v_cmp_*_f32_e64 s20, v1, v2; v_cndmask_b32_e64 v0, 0, 1, s20
+        let mut body = vop3(op, 20, vgpr(1), vgpr(2), 0x80).to_vec();
+        body.extend_from_slice(&vop3(0x101, 0, 0x80, 0x81, sgpr(20)));
+        let shader = lower::with_nan_exact(true, || build_valu_cs(&body));
+        run_cases(&shader, &pairs, |backend, _, inp, got| {
+            let (a, b) = (f32::from_bits(inp[0]), f32::from_bits(inp[1]));
+            let w = u32::from(want(op, a, b));
+            assert_eq!(got, w, "{backend}: compare {op:#05x}({:#010x}, {:#010x}) = {got}, want {w}", inp[0], inp[1]);
+        });
+    }
+}
+
 #[test]
 fn scalar_quad_masks_pack_nibbles_and_set_scc() {
     let pack_words = |opcode: u32| {
@@ -706,6 +827,76 @@ fn cvt_f32_f64_reference(x: f64) -> u32 {
     }
 }
 
+/// With `VICTORY_INLINE_F64=1` a float inline constant in a 64-bit operand
+/// reads as the double, in the vector reader (`v_lshrrev_b64` by 0,
+/// `v_cmp_eq_u64`) and in the scalar one (`s_mov_b64`), as LLVM's AMDGPU
+/// disassembler decodes its 64-bit integer operand types; without it as
+/// before (the float's bits, zero-extended by the vector reader). Every case
+/// runs; the mismatches are listed before the test fails. (From jaxe pull
+/// request #91.)
+#[test]
+fn inline_float_constants_read_as_doubles_in_64_bit_operands() {
+    // Codes 240..=248: 0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0, 1/(2 pi).
+    let doubles: [(u8, u64); 9] = [
+        (240, 0x3FE0_0000_0000_0000),
+        (241, 0xBFE0_0000_0000_0000),
+        (242, 0x3FF0_0000_0000_0000),
+        (243, 0xBFF0_0000_0000_0000),
+        (244, 0x4000_0000_0000_0000),
+        (245, 0xC000_0000_0000_0000),
+        (246, 0x4010_0000_0000_0000),
+        (247, 0xC010_0000_0000_0000),
+        (248, 0x3FC4_5F30_6DC9_C882),
+    ];
+    for (code, bits) in doubles {
+        assert_eq!(lower::inline_f64(code), bits, "constant {code}");
+    }
+    let mut wrong: Vec<String> = Vec::new();
+    for (code, bits) in doubles {
+        for dword in 0..2u8 {
+            // v_lshrrev_b64 v[5:6], 0, c (VOP3 0x300), then v0 = v5 or v6.
+            let mut vector = vop3(0x300, 5, 0x80, u16::from(code), 0x80).to_vec();
+            vector.push(vop1(0x001, 0, vgpr(5 + dword)));
+            // s_mov_b64 s[20:21], c (SOP1 4), then v0 = s20 or s21.
+            let scalar = [0xBE80_0000 | 20 << 16 | 0x04 << 8 | u32::from(code), vop1(0x001, 0, sgpr(20 + dword))];
+            let want = (bits >> (32 * u32::from(dword))) as u32;
+            for (form, body) in [("v_lshrrev_b64", &vector[..]), ("s_mov_b64", &scalar[..])] {
+                let shader = lower::with_inline_doubles(true, || build_valu_cs(body));
+                run_cases(&shader, &[[0; 4]], |backend, _, _, got| {
+                    if got != want {
+                        wrong.push(format!("{backend}: {form} of constant {code}, dword {dword}: {got:#010x}, want {want:#010x}"));
+                    }
+                });
+            }
+        }
+    }
+    // Without the switch, as before: the vector reader zero-extends the
+    // float's bits (1.0: 0x3f800000, then 0).
+    let mut vector = vop3(0x300, 5, 0x80, 242, 0x80).to_vec();
+    vector.push(vop1(0x001, 0, vgpr(5)));
+    let before = lower::with_inline_doubles(false, || build_valu_cs(&vector));
+    run_cases(&before, &[[0; 4]], |backend, _, _, got| {
+        if got != 0x3F80_0000 {
+            wrong.push(format!("{backend}: without the switch, 1.0's low dword {got:#010x}, want 0x3f800000"));
+        }
+    });
+    // v_cmp_eq_u64 s20, 1.0, v[1:2], then v0 = 1 where s20 is set: true for
+    // the double 1.0 alone.
+    let mut body = vop3(0x0e2, 20, 242, vgpr(1), 0x80).to_vec();
+    body.extend_from_slice(&vop3(0x101, 0, 0x80, 0x81, sgpr(20)));
+    let shader = lower::with_inline_doubles(true, || build_valu_cs(&body));
+    let cases: [([u32; 4], u32); 3] =
+        [([0, 0x3FF0_0000, 0, 0], 1), ([0x3F80_0000, 0, 0, 0], 0), ([0x3F80_0000, 0x3FF0_0000, 0, 0], 0)];
+    let inputs: Vec<[u32; 4]> = cases.iter().map(|c| c.0).collect();
+    run_cases(&shader, &inputs, |backend, i, inp, got| {
+        let (lo, hi, want) = (inp[0], inp[1], cases[i].1);
+        if got != want {
+            wrong.push(format!("{backend}: v_cmp_eq_u64 1.0, {hi:#010x}_{lo:08x}: {got}, want {want}"));
+        }
+    });
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 #[test]
 #[ignore = "expects results below the smallest normal float flushed to zero; the IEEE lowering (v_cvt_f32_f64_matches_ieee754) is kept until the console's mode is checked"]
 fn v_cvt_f32_f64_rounds_to_nearest_even() {
@@ -795,6 +986,61 @@ fn v_permlane16_and_x16_read_the_lanes_their_selectors_pick() {
                 );
             });
         }
+    }
+}
+
+/// With `VICTORY_CNDMASK_UNIFORM=1`, v_cndmask_b32 by a mask the same in
+/// every lane: an SCC select (`s_cselect_b32 s6, -1, 0` after
+/// `s_cmp_eq_u32 s0, 0`), or the constant -1 or 0. Each lane takes src1
+/// (v3) where the mask is set, src0 (v2) where it is not. (From jaxe pull
+/// request #98.)
+///
+/// The SCC select runs on the hardware GPU only. Unlike jaxe, this tree
+/// marks every select by a scalar register that is not a tracked lane mask
+/// as reading a lane mask as a number ([`lower::selects_on_mask_data`]),
+/// so the program asks for 32-lane waves, which WARP refuses. The
+/// constant masks ask for no wave size and run on WARP too.
+#[test]
+fn v_cndmask_selects_by_uniform_and_constant_masks() {
+    let mut body = vec![0xBF06_8000, sop2(0x0A, 6, 0xC1, 0x80)];
+    body.extend(vop3(0x101, 0, vgpr(2), vgpr(3), sgpr(6))); // v_cndmask_b32 v0, v2, v3, s6
+    let shader = lower::with_cndmask_uniform(true, || build_valu_cs(&body));
+    let cases = [[0, 7, 9, 0], [1, 7, 9, 0]];
+    run_cases_on(&shader, &cases, &[("hardware", false)], |backend, i, _, got| {
+        let want = [9, 7][i];
+        assert_eq!(got, want, "{backend}: s0 = {i}: {got}, want {want}");
+    });
+    for (mask, want) in [(0xC1, 9), (0x80, 7)] {
+        // v_cndmask_b32 v0, v2, v3, -1 (or 0)
+        let shader = lower::with_cndmask_uniform(true, || build_valu_cs(&vop3(0x101, 0, vgpr(2), vgpr(3), mask)));
+        run_cases(&shader, &[[0, 7, 9, 0]], |backend, _, _, got| {
+            assert_eq!(got, want, "{backend}: mask {mask:#x}: {got}, want {want}");
+        });
+    }
+}
+
+/// With the switch on, an SCC select after a scalar operation on a lane
+/// mask (`s_and_b32 s6, vcc_lo, exec_lo`, whose SCC the lowering has no
+/// value for) still selects through the mask as a number in a program with
+/// console lanes (`v_mbcnt_lo_u32_b32`), as before: 32 threads, the lanes
+/// below s0 in VCC, so the select is -1 where s0 > 0 and 0 where s0 is 0.
+/// Console lanes ask for 32-lane waves, which WARP refuses: hardware only.
+#[test]
+fn v_cndmask_by_a_select_on_a_lane_mask_operation_still_translates() {
+    let mut body = vec![
+        0x7D88_0000,               // v_cmp_gt_u32 vcc_lo, s0, v0
+        sop2(0x0E, 6, 0x6A, 0x7E), // s_and_b32 s6, vcc_lo, exec_lo
+        sop2(0x0A, 7, 0xC1, 0x80), // s_cselect_b32 s7, -1, 0
+    ];
+    body.extend(vop3(0x365, 5, 0xC1, 0x80, 0x80)); // v_mbcnt_lo_u32_b32 v5, -1, 0
+    body.extend(vop3(0x101, 0, vgpr(2), vgpr(3), sgpr(7))); // v_cndmask_b32 v0, v2, v3, s7
+    for on in [false, true] {
+        let shader = lower::with_cndmask_uniform(on, || build_cs(&body, 32, 0));
+        let cases = [[4, 7, 9, 0], [0, 7, 9, 0]];
+        run_cases_on(&shader, &cases, &[("hardware", false)], |backend, i, _, got| {
+            let want = [9, 7][i];
+            assert_eq!(got, want, "{backend}: switch {on}, case {i}: {got}, want {want}");
+        });
     }
 }
 

@@ -159,6 +159,38 @@ pub(crate) fn nan_scrub() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_NAN_SCRUB").is_some_and(|v| v == "1"))
 }
 
+/// Whether float compares and the 16-bit conversions' NaN test tell a NaN by
+/// its bits (`|x|` past the bits of infinity, [`Lower::is_nan_f32`]) instead
+/// of an unordered `fcmp` (on; `VICTORY_NAN_EXACT=0`: as before). The NVIDIA
+/// driver compiles DXIL under fast math and may fold a compare's NaN case
+/// away; the title's NaN guards are such compares (`v_cmp_u_f32 x, x`,
+/// `v_cmp_neq_f32 x, x`), and a NaN that gets past one reaches the temporal
+/// filters, where it spreads as black blocks that grow frame by frame. From
+/// jaxe's main (there after voidopcode/vilocity 598050b).
+pub(crate) fn nan_exact() -> bool {
+    #[cfg(test)]
+    if let Some(on) = NAN_EXACT_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NAN_EXACT").is_none_or(|v| v != "0"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: [`nan_exact`] on this thread.
+    static NAN_EXACT_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: runs `f` with [`nan_exact`] `on` on this thread.
+#[cfg(test)]
+pub(super) fn with_nan_exact<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = NAN_EXACT_TEST.replace(Some(on));
+    let r = f();
+    NAN_EXACT_TEST.set(before);
+    r
+}
+
 /// Whether dword-or-wider `buffer_load_*`/`buffer_store_*` clear the two low
 /// bits of their byte address, as the console does in DWORD alignment mode
 /// (RDNA2 ISA 8.1.7). `VICTORY_VMEM_ALIGN4=0`: off. A console that runs
@@ -168,6 +200,15 @@ pub(crate) fn nan_scrub() -> bool {
 pub(crate) fn vmem_align4() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_VMEM_ALIGN4").is_none_or(|v| v != "0"))
+}
+
+/// Whether `s_lshl{1..4}_add_u32` set SCC to the carry out of the 64-bit sum
+/// `(a << n) + b`, as the RDNA 2 ISA has it (on; `VICTORY_LSHL_ADD_SCC=0`:
+/// as before, the flag left as the instruction before set it). From jaxe's
+/// main (there after voidopcode/vilocity eaa934e).
+pub(crate) fn lshl_add_scc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LSHL_ADD_SCC").is_none_or(|v| v != "0"))
 }
 
 /// Whether the title dispatches the program by a count of threads whose last
@@ -183,6 +224,38 @@ fn counted_in_threads(parts: &Parts) -> bool {
     cs.threads[0] > 1
         && cs.threads[1..] == [1, 1]
         && crate::spill::is_spilled(parts.native)
+}
+
+/// Whether `v_cvt_{i32,u32,flr_i32,rpi_i32}_f32` clamp their operand before
+/// the conversion (NaN to 0; past the range its top: +inf and 2^31 give
+/// 0x7fffffff, as RDNA 2 does) instead of leaving it to the host's
+/// conversion (on; `VICTORY_CVT_SATURATE=0`: as before). In DXIL's own terms
+/// a conversion out of range is undefined and a driver may fold it with what
+/// follows: culling programs turn `ceil(log2(x))` back into a float for the
+/// level of a depth pyramid they read. From jaxe's main (there after
+/// voidopcode/vilocity eaa934e).
+pub(crate) fn cvt_saturate() -> bool {
+    #[cfg(test)]
+    if let Some(on) = CVT_SATURATE_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CVT_SATURATE").is_none_or(|v| v != "0"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: [`cvt_saturate`] on this thread.
+    static CVT_SATURATE_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: runs `f` with [`cvt_saturate`] `on` on this thread.
+#[cfg(test)]
+pub(super) fn with_cvt_saturate<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = CVT_SATURATE_TEST.replace(Some(on));
+    let r = f();
+    CVT_SATURATE_TEST.set(before);
+    r
 }
 
 /// [`lower`]; `counted`: enforce `shader.rs` `USER_DISPATCH_THREADS_X` for lanes
@@ -323,6 +396,79 @@ fn ordered_section(p: &Program) -> HashSet<Site> {
         }
     }
     section
+}
+
+/// The bits of inline float constant `c` (240..=248) in a 64-bit operand,
+/// integer or float: the double. LLVM's AMDGPU disassembler decodes these
+/// codes with one table for its 64-bit integer and float operand types, and
+/// its code generator encodes a 64-bit integer with those bits as the
+/// constant. 1/(2 pi) is 0x3fc45f306dc9c882, LLVM's value (`1.0 / TAU`
+/// gives 0x3fc45f306dc9c883).
+pub(super) fn inline_f64(c: u8) -> u64 {
+    match c {
+        248 => 0x3FC4_5F30_6DC9_C882,
+        _ => [0.5f64, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0][usize::from(c - 240)].to_bits(),
+    }
+}
+
+/// `VICTORY_INLINE_F64=1` (off by default): a float inline constant (codes
+/// 240 to 248) in a 64-bit integer operand reads as the double, as LLVM's
+/// operand rules say ([`inline_f64`]); off, as before, the 64-bit vector
+/// sources zero-extend the float's 32 bits and the scalar ones sign-extend
+/// them. From jaxe pull request #91 (not merged there).
+pub(crate) fn inline_doubles() -> bool {
+    #[cfg(test)]
+    if let Some(on) = INLINE_DOUBLES_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_INLINE_F64").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: [`inline_doubles`] on this thread.
+    static INLINE_DOUBLES_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: runs `f` with [`inline_doubles`] `on` on this thread (a
+/// translation runs on the thread that asks for it).
+#[cfg(test)]
+pub(super) fn with_inline_doubles<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = INLINE_DOUBLES_TEST.replace(Some(on));
+    let r = f();
+    INLINE_DOUBLES_TEST.set(before);
+    r
+}
+
+/// `VICTORY_CNDMASK_UNIFORM=1` (off by default): `v_cndmask_b32` also takes
+/// a lane mask that is the same in every lane (one only SCC values decide,
+/// such as `s_cselect_b32 vcc_lo, -1, 0`) and the inline constants 0 and -1.
+/// Off, as before: pixel and vertex programs with such a select are refused
+/// ("a select on an untracked mask") and compute programs read the mask as a
+/// number, a cross-lane read. From jaxe pull request #98 (not merged there).
+pub(crate) fn cndmask_uniform() -> bool {
+    #[cfg(test)]
+    if let Some(on) = CNDMASK_UNIFORM_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CNDMASK_UNIFORM").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: [`cndmask_uniform`] on this thread.
+    static CNDMASK_UNIFORM_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: runs `f` with [`cndmask_uniform`] `on` on this thread.
+#[cfg(test)]
+pub(super) fn with_cndmask_uniform<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = CNDMASK_UNIFORM_TEST.replace(Some(on));
+    let r = f();
+    CNDMASK_UNIFORM_TEST.set(before);
+    r
 }
 
 /// The f16 bits of inline float constant `c` (240..=248: 0.5, -0.5, 1.0,
@@ -7276,12 +7422,17 @@ impl<'a> Lower<'a> {
             l.operand(inst, op)
         };
         let sext16 = |l: &mut Self| l.s.m.i32(i32::from(imm.unwrap_or(0) as i16) as u32);
-        // Dword `h` of 64-bit source `k` (inline constants sign-extend).
+        // Dword `h` of 64-bit source `k` (integer inline constants
+        // sign-extend; float ones are doubles with `VICTORY_INLINE_F64=1`).
         let half = |l: &mut Self, k: usize, h: u8| -> Result<V, Why> {
             match src.get(k) {
                 Some(&Operand::Scalar { code, .. }) if code != NULL => {
                     let v = inst.read(Reg::S(code + h)).ok_or("an unread operand")?;
                     l.i32_of(v)
+                }
+                Some(&Operand::Const(code @ 240..=248)) if inline_doubles() => {
+                    let bits = inline_f64(code) >> (32 * u32::from(h));
+                    Ok(l.s.m.i32(bits as u32))
                 }
                 Some(op) if h == 0 => l.operand(inst, op),
                 Some(Operand::Const(k)) => {
@@ -7706,9 +7857,21 @@ impl<'a> Lower<'a> {
             }
             "s_lshl1_add_u32" | "s_lshl2_add_u32" | "s_lshl3_add_u32" | "s_lshl4_add_u32" => {
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
-                let k = self.s.m.i32(u32::from(name.as_bytes()[6] - b'0'));
+                let n = u32::from(name.as_bytes()[6] - b'0');
+                let k = self.s.m.i32(n);
                 let t = self.s.m.bin(c, Bin::Shl, a, k);
-                (self.s.m.bin(c, Bin::Add, t, b), None)
+                let r = self.s.m.bin(c, Bin::Add, t, b);
+                // SCC: whether `(a << n) + b` needs a 33rd bit
+                // ([`lshl_add_scc`]): bits shifted out of `a`, or the add
+                // wrapping.
+                let scc = lshl_add_scc().then(|| {
+                    let (back, z) = (self.s.m.i32(32 - n), self.s.m.i32(0));
+                    let out = self.s.m.bin(c, Bin::LShr, a, back);
+                    let shifted_out = self.s.m.cmp(c, pred::NE, out, z);
+                    let wrapped = self.s.m.cmp(c, pred::IULT, r, t);
+                    self.s.m.bin(c, Bin::Or, shifted_out, wrapped)
+                });
+                (r, scc)
             }
             "s_min_u32" | "s_max_u32" | "s_min_i32" | "s_max_i32" => {
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
@@ -10273,12 +10436,46 @@ impl<'a> Lower<'a> {
                     a = self.unary(27, a);
                 }
                 // Retain the D3D conversion's saturation and NaN handling.
+                // With [`cvt_saturate`] the operand is also clamped here
+                // first: in DXIL's own terms a conversion out of range is
+                // undefined, and a driver may fold it with what follows.
                 let op = if name == "v_cvt_u32_f32" {
                     Cast::FpToUi
                 } else {
                     Cast::FpToSi
                 };
+                let over = if cvt_saturate() {
+                    // The bounds are the largest floats inside the range;
+                    // past the top the result is the range's top after the
+                    // conversion.
+                    let (low, high, top) = if name == "v_cvt_u32_f32" {
+                        (0.0f32, 4_294_967_040.0f32, u32::MAX)
+                    } else {
+                        (-2_147_483_648.0f32, 2_147_483_520.0f32, i32::MAX as u32)
+                    };
+                    let nan = self.is_nan_f32(a);
+                    let (low, high) = (self.s.m.f32(low.to_bits()), self.s.m.f32(high.to_bits()));
+                    // (Not a NaN, told by its bits: a driver under fast
+                    // math may take an ordered compare of a NaN as true.)
+                    let above = self.s.m.cmp(c, pred::OGT, a, high);
+                    let no = self.s.m.bool(false);
+                    let over = self.s.m.select(c, nan, no, above);
+                    let t = self.binary(35, a, low);
+                    let t = self.binary(36, t, high);
+                    let zero = self.s.m.f32(0);
+                    a = self.s.m.select(c, nan, zero, t);
+                    Some((over, top))
+                } else {
+                    None
+                };
                 let r = self.s.m.cast(c, op, a, self.s.t.i32);
+                let r = match over {
+                    Some((over, top)) => {
+                        let top = self.s.m.i32(top);
+                        self.s.m.select(c, over, top, r)
+                    }
+                    None => r,
+                };
                 int(self, r)
             }
             "v_cvt_f32_f64" => {
@@ -10462,16 +10659,45 @@ impl<'a> Lower<'a> {
                     _ => None,
                 };
                 const UNTRACKED: Why = "a select on an untracked mask";
-                let cond = match mask.and_then(|v| self.x.st.masks.get(&v).copied().map(|m| (v, m))) {
-                    Some((v, m)) => {
+                let tracked = mask.and_then(|v| self.x.st.masks.get(&v).copied().map(|m| (v, m)));
+                // With `VICTORY_CNDMASK_UNIFORM=1`: a mask that only SCC
+                // values decide (an SCC select such as `s_cselect_b32
+                // vcc_lo, -1, 0`, and scalar operations on such), or the
+                // constant 0 or -1. Each lane takes its bit from its own
+                // SCC, as a uniform branch does, with no lane numbers. An
+                // SCC with no value here (one a scalar operation on a lane
+                // mask set, which the lowering refuses) leaves the mask to
+                // the number path below, as before.
+                let same_everywhere = if tracked.is_none() && cndmask_uniform() {
+                    let st = self.x.st;
+                    let uniform = mask.and_then(|m| st.other.get(&m).copied()).filter(|&m| {
+                        st.bools.support(m).iter().all(|a| matches!(a, Atom::Uniform(_)))
+                    });
+                    match uniform {
+                        Some(m) => self.boolean(m, c).ok(),
+                        // Only 0 and -1: an inline constant sign-extends, so
+                        // in wave64 too they are no lane and every lane.
+                        None => match v.src.get(2) {
+                            Some(&Operand::Const(k)) => crate::resource::inline(k)
+                                .filter(|&x| x == 0 || x == u32::MAX)
+                                .map(|x| self.s.m.bool(x != 0)),
+                            _ => None,
+                        },
+                    }
+                } else {
+                    None
+                };
+                let cond = match (tracked, same_everywhere) {
+                    (Some((v, m)), _) => {
                         let on = self.boolean(m, c)?;
                         self.launched_mask(c, on, v)
                     }
+                    (None, Some(x)) => x,
                     // A mask the code holds as a number (a constant bit
                     // pattern: every other lane, every other pair...):
                     // this lane's bit of it. Exact where host lanes are
                     // the console's.
-                    None if self.mask_data == MaskData::Console => {
+                    (None, None) if self.mask_data == MaskData::Console => {
                         // Each host wave taken as a wave of its own has no
                         // console lane numbers to pick the bits by.
                         if self.local {
@@ -10493,7 +10719,7 @@ impl<'a> Lower<'a> {
                         self.cross_lane(false)?;
                         self.lane_bit(c, lo, hi)
                     }
-                    None => return Err(UNTRACKED),
+                    (None, None) => return Err(UNTRACKED),
                 };
                 // Sign-bit moves on the bits a select passes through
                 // (a host `fabs`/`fneg` may flush a denormal or quiet an sNaN).
@@ -10796,7 +11022,8 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// A 64-bit source (a register pair; inline constants sign-extend).
+    /// A 64-bit source (a register pair; integer inline constants
+    /// sign-extend, float ones are doubles with `VICTORY_INLINE_F64=1`).
     fn src64(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
@@ -10818,6 +11045,7 @@ impl<'a> Lower<'a> {
             Operand::Scalar { code, .. } if code != NULL => {
                 pair(self, Reg::S(code), Reg::S(code + 1))
             }
+            Operand::Const(k @ 240..=248) if inline_doubles() => Ok(self.s.m.int_const(i64t, inline_f64(k) as i64)),
             Operand::Const(k @ 128..=208) => {
                 let x = crate::resource::inline(k).ok_or("a special operand")?;
                 Ok(self.s.m.int_const(i64t, i64::from(x as i32)))
@@ -10869,7 +11097,9 @@ impl<'a> Lower<'a> {
                     -4.0,
                     1.0 / std::f64::consts::TAU,
                 ];
-                let bits = INLINE_F64[(c - 240) as usize].to_bits();
+                // (With `VICTORY_INLINE_F64=1` LLVM's 1/(2 pi), one bit
+                // below this table's.)
+                let bits = if inline_doubles() { inline_f64(c) } else { INLINE_F64[(c - 240) as usize].to_bits() };
                 (self.s.m.i32(bits as u32), self.s.m.i32((bits >> 32) as u32))
             }
             // GFX10 places a 32-bit literal in the high 32 bits of a 64-bit float operand.
@@ -11391,7 +11621,8 @@ impl<'a> Lower<'a> {
             let t = self.binary(35, a, lo);
             let t = self.binary(36, t, hi);
             let r = self.s.m.cast(c, Cast::FpToSi, t, i32t);
-            let nan = self.s.m.cmp(c, pred::UNO, a, a);
+            // (By its bits with [`nan_exact`]: an unordered fcmp may be folded away.)
+            let nan = if nan_exact() { self.is_nan_f32(a) } else { self.s.m.cmp(c, pred::UNO, a, a) };
             let z = self.s.m.i32(0);
             let r = self.s.m.select(c, nan, z, r);
             return self.write_half(inst, r, guard);
@@ -12215,7 +12446,56 @@ impl<'a> Lower<'a> {
                 } else {
                     (self.fsrc(inst, 0)?, self.fsrc(inst, 1)?)
                 };
-                if op == "lg" {
+                if nan_exact() && !matches!(op, "f" | "tru") {
+                    // A NaN told by its bits ([`nan_exact`]): ordered compares
+                    // are the ordered compare and no NaN, unordered ones the
+                    // ordered compare of their sense or a NaN, so that no
+                    // fcmp is left whose NaN case fast math may fold away.
+                    // The halves came in as f32 (`legacyF16ToF32` keeps a
+                    // NaN one).
+                    let nan_a = self.is_nan_f32(a);
+                    let nan_b = self.is_nan_f32(b);
+                    let nan = self.s.m.bin(c, Bin::Or, nan_a, nan_b);
+                    let ordered = |l: &mut Self, p| l.s.m.cmp(c, p, a, b);
+                    let lg = |l: &mut Self| {
+                        // `olt | ogt`, as below for `lg` (`fcmp one` is
+                        // unordered on AMD).
+                        let lt = l.s.m.cmp(c, pred::OLT, a, b);
+                        let gt = l.s.m.cmp(c, pred::OGT, a, b);
+                        l.s.m.bin(c, Bin::Or, lt, gt)
+                    };
+                    let yes = self.s.m.bool(true);
+                    let no_nan = self.s.m.bin(c, Bin::Xor, nan, yes);
+                    match op {
+                        "o" => no_nan,
+                        "u" => nan,
+                        "lt" | "eq" | "le" | "gt" | "ge" | "lg" => {
+                            let r = match op {
+                                "lt" => ordered(self, pred::OLT),
+                                "eq" => ordered(self, pred::OEQ),
+                                "le" => ordered(self, pred::OLE),
+                                "gt" => ordered(self, pred::OGT),
+                                "ge" => ordered(self, pred::OGE),
+                                _ => lg(self),
+                            };
+                            self.s.m.bin(c, Bin::And, r, no_nan)
+                        }
+                        "nge" | "nlg" | "ngt" | "nle" | "neq" | "nlt" => {
+                            // Not >= is < or unordered, not <> is == or
+                            // unordered, and so on.
+                            let r = match op {
+                                "nge" => ordered(self, pred::OLT),
+                                "nlg" => ordered(self, pred::OEQ),
+                                "ngt" => ordered(self, pred::OLE),
+                                "nle" => ordered(self, pred::OGT),
+                                "neq" => lg(self),
+                                _ => ordered(self, pred::OGE),
+                            };
+                            self.s.m.bin(c, Bin::Or, r, nan)
+                        }
+                        _ => return Err(inst.name()),
+                    }
+                } else if op == "lg" {
                     // Ordered and not equal, false for a NaN, as `olt | ogt`.
                     // `fcmp one` means the same, but the AMD D3D12 driver
                     // runs it as unordered (true for a NaN) where NVIDIA

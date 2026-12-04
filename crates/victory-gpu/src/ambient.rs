@@ -332,6 +332,20 @@ fn chroma_scrub_for(env: Option<&std::ffi::OsStr>) -> bool {
     env.is_some_and(|v| v == "1")
 }
 
+/// Opt-in green floor (`VICTORY_AMBIENT_GREEN_FLOOR=1`; off by default): a
+/// probe value whose green is under a quarter of the greater of its red and
+/// blue counts as no light and is dropped whole. The two older rules let
+/// through blue without red, red without blue and anything dim; on an RX
+/// 9070 XT purple, red and blue blotches stayed on plants, grass and paving
+/// (jaxe pull request #131, not merged there; the rule of MTrv0's AMD-UM
+/// fork). Real light seldom looks like that (a clear sky keeps about half
+/// its blue in green, a lamp two fifths of its red), but deep red dusk light
+/// can (red 0.8, green 0.15): it goes too, so look at sunsets with it on.
+fn green_floor() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| chroma_scrub_for(std::env::var_os("VICTORY_AMBIENT_GREEN_FLOOR").as_deref()))
+}
+
 /// Strength and radius of the creases' shade.
 fn shade() -> [f32; 2] {
     static SET: OnceLock<[f32; 2]> = OnceLock::new();
@@ -358,7 +372,7 @@ cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float once;
-    uint chroma_scrub;
+    uint scrubs; // bit 0: the chroma scrub, bit 1: the green floor
     float least;
     float cell_follow;
 };
@@ -652,7 +666,11 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // a faint violet by the line above. The sky's light keeps green above
     // 0.4x blue, sunsets keep blue low, so neither is touched.
     if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
-    if (chroma_scrub != 0) {
+    // Opt-in green floor (`VICTORY_AMBIENT_GREEN_FLOOR=1`): green under a
+    // quarter of the greater of red and blue is no light at any brightness,
+    // and goes whole (taking off only part of it leaves pure blue).
+    if ((scrubs & 2) != 0 && was.g < 0.25 * max(was.r, was.b)) was = 0.0;
+    if ((scrubs & 1) != 0) {
         // Opt-in chromatic probe-garbage scrub (`VICTORY_AMBIENT_CHROMA_SCRUB=1`):
         // acid-green (> 2.5x max(r, b)) and electric-cyan (r < 0.35 * min(g, b))
         // spikes left by unbuilt/stale screen probes on thin foliage edges.
@@ -1174,7 +1192,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[MOST] = most.to_bits();
     words[10] = air().to_bits();
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
-    words[12] = u32::from(chroma_scrub());
+    words[12] = u32::from(chroma_scrub()) | u32::from(green_floor()) << 1;
     words[LEAST] = least.to_bits();
     words[CELL_FOLLOW] = cell_follow().to_bits();
     list.own_pass(crate::hang::Own::Ambient);
@@ -1592,21 +1610,27 @@ mod tests {
         // Spatial estimate `found` is uniform (0.2, 0.2, 0.2), `most = 4.0`,
         // so `top = 0.8`. Every input below has luminance < 0.75 so the
         // luminance cap alone would NOT reject any of them.
-        // Columns: (name, input rgb, scrubbed_when_off, scrubbed_when_on).
-        let inputs: [(&str, [f32; 3], bool, bool); 12] = [
-            ("magenta_garbage", [0.70, 0.05, 0.70], true, true),
-            ("violet_garbage", [0.10, 0.10, 0.80], true, true),
-            ("acid_green_garbage", [0.05, 0.70, 0.05], false, true),
-            ("electric_cyan_garbage", [0.02, 0.60, 0.70], false, true),
-            ("neutral_daylight", [0.55, 0.54, 0.52], false, false),
-            ("blue_sky", [0.25, 0.42, 0.75], false, false),
-            ("coastal_water", [0.22, 0.48, 0.56], false, false),
-            ("deep_water", [0.16, 0.36, 0.58], false, false),
-            ("warm_sunset", [0.75, 0.45, 0.22], false, false),
-            ("warm_lamp", [0.78, 0.52, 0.28], false, false),
-            ("natural_foliage_bounce", [0.28, 0.52, 0.24], false, false),
-            ("deep_foliage_bounce", [0.24, 0.56, 0.22], false, false),
+        // Columns: (name, input rgb, scrubbed_when_off, scrubbed_when_on,
+        // scrubbed with the green floor alone, `VICTORY_AMBIENT_GREEN_FLOOR`).
+        let inputs: [(&str, [f32; 3], bool, bool, bool); 14] = [
+            ("magenta_garbage", [0.70, 0.05, 0.70], true, true, true),
+            ("violet_garbage", [0.10, 0.10, 0.80], true, true, true),
+            ("acid_green_garbage", [0.05, 0.70, 0.05], false, true, false),
+            ("electric_cyan_garbage", [0.02, 0.60, 0.70], false, true, false),
+            ("neutral_daylight", [0.55, 0.54, 0.52], false, false, false),
+            ("blue_sky", [0.25, 0.42, 0.75], false, false, false),
+            ("coastal_water", [0.22, 0.48, 0.56], false, false, false),
+            ("deep_water", [0.16, 0.36, 0.58], false, false, false),
+            ("warm_sunset", [0.75, 0.45, 0.22], false, false, false),
+            ("warm_lamp", [0.78, 0.52, 0.28], false, false, false),
+            ("natural_foliage_bounce", [0.28, 0.52, 0.24], false, false, false),
+            ("deep_foliage_bounce", [0.24, 0.56, 0.22], false, false, false),
+            // Red without blue, which the older rules let through.
+            ("dim_red_garbage", [0.50, 0.05, 0.00], false, false, true),
+            // The green floor's cost: deep red dusk light goes too.
+            ("deep_red_dusk", [0.80, 0.15, 0.05], false, false, true),
         ];
+        let n = inputs.len();
 
         let mut ran = 0;
         for (label, software) in [("hardware", false), ("warp", true)] {
@@ -1664,7 +1688,7 @@ mod tests {
                             D3D12_HEAP_FLAG_NONE,
                             &D3D12_RESOURCE_DESC {
                                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                                Width: 12,
+                                Width: n as u64,
                                 Height: 1,
                                 DepthOrArraySize: 1,
                                 MipLevels: 1,
@@ -1717,13 +1741,13 @@ mod tests {
 
                 let mut ptr = std::ptr::null_mut();
                 up_light.Map(0, None, Some(&mut ptr)).unwrap();
-                for (i, &(_, rgb, _, _)) in inputs.iter().enumerate() {
+                for (i, &(_, rgb, ..)) in inputs.iter().enumerate() {
                     ptr.cast::<u32>().add(i).write(pack_rgb9e5(rgb));
                 }
                 up_light.Unmap(0, None);
 
                 up_depth.Map(0, None, Some(&mut ptr)).unwrap();
-                for i in 0..12usize {
+                for i in 0..n {
                     ptr.cast::<f32>().add(i).write(0.1);
                 }
                 up_depth.Unmap(0, None);
@@ -1783,7 +1807,7 @@ mod tests {
                             Offset: 0,
                             Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                                 Format: format,
-                                Width: 12,
+                                Width: n as u32,
                                 Height: 1,
                                 Depth: 1,
                                 RowPitch: 256,
@@ -1829,7 +1853,7 @@ mod tests {
                 ]);
                 harness.submit_and_wait();
 
-                for scrub_on in [false, true] {
+                for (scrub_on, floor_on) in [(false, false), (true, false), (false, true)] {
                     let list = &harness.list;
                     list.CopyTextureRegion(
                         &sub(&light),
@@ -1853,13 +1877,13 @@ mod tests {
                     words[3] = 0.6f32.to_bits(); // radius
                     words[4] = 0.1f32.to_bits(); // near
                     words[5] = 0.45f32.to_bits(); // tan_y
-                    words[6] = 12; // width
+                    words[6] = n as u32; // width
                     words[7] = 1; // height
                     words[8] = 0.04f32.to_bits(); // follow
                     words[9] = 4.0f32.to_bits(); // most
                     words[10] = 0.0f32.to_bits(); // air
                     words[11] = 0.0f32.to_bits(); // once
-                    words[12] = u32::from(scrub_on); // chroma_scrub
+                    words[12] = u32::from(scrub_on) | u32::from(floor_on) << 1; // scrubs
                     words[LEAST] = 1.0f32.to_bits(); // least (without rays)
 
                     list.SetDescriptorHeaps(&[Some(heap.clone())]);
@@ -1893,12 +1917,18 @@ mod tests {
                     harness.submit_and_wait();
 
                     readback.Map(0, None, Some(&mut ptr)).unwrap();
-                    let got = std::slice::from_raw_parts(ptr.cast::<u32>(), 12);
-                    for (i, &(name, input_rgb, scrub_off, scrub_when_on)) in
+                    let got = std::slice::from_raw_parts(ptr.cast::<u32>(), n);
+                    for (i, &(name, input_rgb, scrub_off, scrub_when_on, scrub_floor)) in
                         inputs.iter().enumerate()
                     {
                         let out_rgb = unpack_rgb9e5(got[i]);
-                        let should_scrub = if scrub_on { scrub_when_on } else { scrub_off };
+                        let should_scrub = if floor_on {
+                            scrub_floor
+                        } else if scrub_on {
+                            scrub_when_on
+                        } else {
+                            scrub_off
+                        };
                         let want = if should_scrub {
                             [0.2, 0.2, 0.2]
                         } else {
@@ -1907,7 +1937,7 @@ mod tests {
                         for ch in 0..3 {
                             assert!(
                                 (out_rgb[ch] - want[ch]).abs() < 0.015,
-                                "{label} scrub={scrub_on} pixel {i} ({name}) ch {ch}: got {out_rgb:?}, want {want:?}"
+                                "{label} scrub={scrub_on} floor={floor_on} pixel {i} ({name}) ch {ch}: got {out_rgb:?}, want {want:?}"
                             );
                         }
                     }
