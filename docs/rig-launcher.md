@@ -260,6 +260,12 @@ hardware.
 |---|---|---|---|
 | `VICTORY_ARENA_MIRROR_READ=1`: an arena mirror texture takes only the levels read (from the first level read on), not the texture's whole size. A streamed texture's memory holds its small levels alone, and its whole size reached over the pages past them (a Bink plane, which then went back to the copy). The Bink plane census (`VICTORY_BINK_READS`) uses the same length. Aimed at the 3.5 GB arena mirror of long sessions | SandBar arena c6fe5a38 (found by ruubie, GPL-3.0), `crates/victory-gpu/src/texture.rs`; `mirror_len` has a unit test | not measured here. SandBar: 1024x1024 BC1 read from level 3 takes 12 KB, was 0xab000; 0 MB copied for Bink in the world | off (unset or `0`: the whole size, as before) |
 
+## Taken from Darner's open pull requests (2026-12-04 night)
+
+| Change | Source | Measured | Off with |
+|---|---|---|---|
+| `VICTORY_MIRROR_ROOM_GB` (4): a new file-backed CPU mirror file must leave this many GiB free on its drive, or that mirror stays in private memory (the fallback that was already there for a failed file). The mirrors grow all session; on a full system drive the host pipeline library's saves failed with os error 112 | Darner PR 339 (3e6e6c2, GPL-3.0), `crates/victory-gpu/src/fileback.rs`; unit tests for the room count and the switch | not measured here (C: has far more free than 4 GiB, so it should not act on this PC) | `0` (no check, as before) |
+
 ## Switch fixes from the cleanup audit (2026-12-04)
 
 Three switches read differently in different places. None of these changes what `Play-Wide.cmd` or `Play-MyRig.cmd`

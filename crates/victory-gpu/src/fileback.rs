@@ -3,6 +3,11 @@
 //! These mappings are never imported into D3D12;
 //! submission snapshots still carry the bytes the GPU consumes. The caller
 //! validates the destination with the asset-policy guard before using it.
+//!
+//! A new file leaves [`ROOM_LEFT`] free on its drive, or it is not made and
+//! the caller keeps that mirror in private memory: the mirrors grow all
+//! through a session and would otherwise take a full drive's last bytes from
+//! everything else that writes there.
 
 use std::fs::File;
 use std::io;
@@ -21,11 +26,74 @@ pub(crate) struct MappedStorage {
     _file: File,
 }
 
+/// Free space a new mirror file leaves on its drive, or it is not made
+/// ([`room_for`]). The mirrors grow all through a session: 994 MiB of files as
+/// the world began, 3,385 MiB ten minutes later (RTX 5080 Laptop, Series X,
+/// v2026.12.03.01). On a system drive that filled up meanwhile no mirror file
+/// failed; the host pipeline library's saves did, seven of eight in twelve
+/// minutes, with os error 112 (a save writes a whole new copy, 1.18 GB there,
+/// before renaming it over the old one), and 3.3 of the session's 13.7 minutes
+/// left no log lines. 4 GiB holds such a save with room to spare for the log.
+const ROOM_LEFT: u64 = 4 << 30;
+
+/// [`ROOM_LEFT`], or `VICTORY_MIRROR_ROOM_GB=<n>` GiB (`0`: no check, as
+/// before), or none in this crate's unit tests: they make their files in the
+/// temp folder of whatever PC runs them, and the suite has to pass on a bare
+/// runner. Darner PR 339 (3e6e6c2, GPL-3.0).
+fn room_left() -> u64 {
+    static ROOM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if cfg!(test) {
+        return 0;
+    }
+    *ROOM.get_or_init(|| room_from(std::env::var("VICTORY_MIRROR_ROOM_GB").ok().as_deref()))
+}
+
+/// The room [`room_left`] keeps, from the switch's value: unset or not a
+/// number keeps [`ROOM_LEFT`].
+fn room_from(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).map_or(ROOM_LEFT, |gb| gb.saturating_mul(1 << 30))
+}
+
+/// `Err` ([`io::ErrorKind::StorageFull`]) when a file of `len` bytes in
+/// `folder` would leave less than `room` free on its drive. A drive whose
+/// free space cannot be read is not refused.
+fn room_for(folder: &Path, len: u64, room: u64) -> io::Result<()> {
+    let Some(free) = free_bytes(folder) else {
+        return Ok(());
+    };
+    if leaves_room(free, len, room) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::StorageFull,
+        format!("{} MiB free on the drive: a {} MiB mirror file would leave less than {} MiB", free >> 20, len >> 20, room >> 20),
+    ))
+}
+
+fn leaves_room(free: u64, len: u64, room: u64) -> bool {
+    free.checked_sub(len).is_some_and(|left| left >= room)
+}
+
+/// The bytes free to this process on `folder`'s drive (after any quota).
+fn free_bytes(folder: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // SAFETY: a NUL-terminated path and one out value of ours; the others may be null.
+    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
+}
+
 impl MappedStorage {
     pub(crate) fn new(folder: &Path, len: usize) -> io::Result<Self> {
+        Self::leaving(folder, len, room_left())
+    }
+
+    fn leaving(folder: &Path, len: usize, room: u64) -> io::Result<Self> {
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty file-backed CPU storage"));
         }
+        room_for(folder, len as u64, room)?;
         let file = tempfile::tempfile_in(folder)?;
         file.set_len(len as u64)?;
         // SAFETY: our open, writable file has len zero-initialised bytes.
@@ -93,6 +161,38 @@ mod tests {
         }
         drop(stored);
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_room_switch_reads_gib_and_falls_back_to_four() {
+        assert_eq!(room_from(None), ROOM_LEFT);
+        assert_eq!(room_from(Some("x")), ROOM_LEFT);
+        assert_eq!(room_from(Some("0")), 0);
+        assert_eq!(room_from(Some("8")), 8 << 30);
+    }
+
+    #[test]
+    fn the_room_a_file_leaves_is_counted_without_overflow() {
+        const GIB: u64 = 1 << 30;
+        assert!(leaves_room(5 * GIB, GIB, 4 * GIB));
+        assert!(!leaves_room(5 * GIB - 1, GIB, 4 * GIB));
+        assert!(!leaves_room(GIB, 2 * GIB, 0));
+        assert!(leaves_room(u64::MAX, u64::MAX, 0));
+        assert!(!leaves_room(0, 1, u64::MAX));
+    }
+
+    #[test]
+    fn a_file_that_would_leave_too_little_room_is_refused_before_it_is_made() {
+        let folder = tempfile::tempdir().unwrap();
+        let free = free_bytes(folder.path()).expect("free space of the temp folder's drive");
+        // More room than the drive has, so refused whatever else writes or deletes meanwhile.
+        let error = MappedStorage::leaving(folder.path(), 4096, free.saturating_add(1 << 30)).err().expect("refused");
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert!(error.raw_os_error().is_none(), "refused by the room check, not by the drive: {error}");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+        let made = MappedStorage::leaving(folder.path(), 4096, 0).unwrap();
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        drop(made);
     }
 
     #[test]
