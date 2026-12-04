@@ -21,7 +21,12 @@ The new switches are on PR 3 (this branch). All off by default; Play-Wide starts
 | 5 | Barrier coalescing, `VICTORY_JOIN_BARRIERS` (MiniVI, ReVIctory) | M, 830 lines | no numbers published | a dropped barrier means a hang. MiniVI already fixed one wrong fold | CPU side; low for us |
 | 6 | MiniVI translator passes (SimplifyCFG, LICM, InstCombine) | L, 4,700 lines | no numbers | high | ideas only for now |
 
-Checked and dropped: xmem's upload buffer reuse (d7ee411). Our `host/send.rs` already keeps spares by class and trims them.
+Checked and dropped:
+- xmem's upload buffer reuse (d7ee411): our `host/send.rs` already keeps spares by class and trims them.
+- SandBar 9f7261d4 (21:05, readability cached by range; their Series S 12.3 to 14.2 fps): our `readable_len` already reads a byte per page instead of asking VirtualQuery (Darner 6dbe5dd), which is the same wait it removes.
+- MiniVI `VICTORY_VIEW_EVICT`: it bounds the layer's own view tables in PC RAM, not card memory. Worth it only for the PC's commit charge.
+
+Picture lead, not fps: ReVIctory PR 41 (`VICTORY_ROOT_REACH_KB`, from Zelbrad/VIda 471c423, about 100 lines in `shadow.rs`) fixes vehicles' black bodywork and missing panels. Port it if the owner sees that.
 
 ## Long-session memory leads, ranked
 
@@ -57,6 +62,10 @@ What the audit found in the code:
   - whether RR coexists with frame generation
   - RR's card cost
 - Blocker: the reflections are traced at half the render size, and RR wants everything at render size. Stage 1 (`VICTORY_PASS_PROBE=1`, one drive) decides whether to go on.
+
+## Build
+
+A release exe of this branch (raptorlake) was built on GitHub Actions: https://github.com/Kam471/Causeway/actions/runs/47419032160 (artifact victory-97488873). The PC session's own build after measuring is the one to install. The Build workflow now runs by hand only.
 
 ## Test order for the PC (each A, B, A, B; preload first)
 
