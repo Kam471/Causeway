@@ -197,6 +197,7 @@ pub(crate) fn cpu_mirror_files(folder: std::path::PathBuf) -> std::io::Result<()
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "CPU mirror folder must be absolute"));
     }
     std::fs::create_dir_all(&folder)?;
+    crate::fileback::remove_leftovers(&folder);
     CPU_MIRROR_FILES.set(folder).map_err(|_| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "CPU mirror folder already configured"))
 }
 

@@ -60,6 +60,19 @@ impl Drop for MappedStorage {
     }
 }
 
+/// The files in `folder` that no process holds are removed. A run that ended with the PC (a
+/// reset, a power cut) closed none of its files, so nothing deleted them: 4,428 files, 7.1 GB,
+/// after one such run on Windows. A file a running process maps is opened without sharing, so
+/// its removal is refused and it stays (from Darner 3751c06).
+pub(crate) fn remove_leftovers(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +99,19 @@ mod tests {
     fn empty_snapshots_are_rejected_without_creating_a_file() {
         let folder = tempfile::tempdir().unwrap();
         assert!(MappedStorage::new(folder.path(), 0).is_err());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn leftovers_go_and_a_mapped_file_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join(".tmpleft"), [1u8; 16]).unwrap();
+        let mut live = MappedStorage::new(folder.path(), 4096).unwrap();
+        remove_leftovers(folder.path());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        // SAFETY: the view owns 4096 writable bytes until live drops.
+        unsafe { live.as_mut_ptr().write(7) };
+        drop(live);
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 }
