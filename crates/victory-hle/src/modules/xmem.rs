@@ -3657,6 +3657,18 @@ const SOFT_POOL: u8 = 1;
 /// The GPU's page-mapping copies do.
 const SOFT_COPIES: u8 = 2;
 
+/// What a `VICTORY_SOFT_VIEWS` value asks for: `1` both, `pool` or `copies` one, anything else neither. One
+/// reading for [`soft_views`] and for [`module`]'s `VirtualQuery` (which used to take any value but `0` as on, so
+/// a value `soft_views` did not know put the hook in with no soft views behind it).
+fn soft_views_asked(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1") => SOFT_POOL | SOFT_COPIES,
+        Some("pool") => SOFT_POOL,
+        Some("copies") => SOFT_COPIES,
+        _ => 0,
+    }
+}
+
 /// Which of the title's views are kept in our books alone, with no view of
 /// the host's until the title's CPU touches them (`VICTORY_SOFT_VIEWS`; off
 /// unless asked for). `1`: those of the title's own mapping calls
@@ -3713,12 +3725,7 @@ const SOFT_COPIES: u8 = 2;
 /// side by side maps views of the host's.
 fn soft_views() -> u8 {
     static ON: LazyLock<u8> = LazyLock::new(|| {
-        let which = match std::env::var("VICTORY_SOFT_VIEWS").as_deref().map(str::trim) {
-            Ok("1") => SOFT_POOL | SOFT_COPIES,
-            Ok("pool") => SOFT_POOL,
-            Ok("copies") => SOFT_COPIES,
-            _ => 0,
-        };
+        let which = soft_views_asked(std::env::var("VICTORY_SOFT_VIEWS").ok().as_deref());
         if which != 0 {
             use_soft_views();
             let said = std::thread::Builder::new().name("victory-soft-views".into()).spawn(|| {
@@ -4626,7 +4633,7 @@ pub extern "system" fn XMemResetWriteWatch(base: *mut c_void, size: usize) -> u3
 pub(crate) fn module() -> HleModule {
     // (Asked of the environment here, not of [`soft_views`], which says what
     // it does to a log that is not open yet.)
-    let soft = std::env::var_os("VICTORY_SOFT_VIEWS").is_some_and(|v| v != "0");
+    let soft = soft_views_asked(std::env::var("VICTORY_SOFT_VIEWS").ok().as_deref()) != 0;
     // `VirtualQuery` only while views are kept in the books alone; `VirtualProtect` always: a heap
     // opened on title pages must let go before the title protects them
     // (VICTORY_INPLACE / VICTORY_INPLACE_VIEW runs).
@@ -4680,6 +4687,18 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn soft_views_values_read_one_way() {
+        use super::{SOFT_COPIES, SOFT_POOL, soft_views_asked};
+        assert_eq!(soft_views_asked(Some("1")), SOFT_POOL | SOFT_COPIES);
+        assert_eq!(soft_views_asked(Some(" pool ")), SOFT_POOL);
+        assert_eq!(soft_views_asked(Some("copies")), SOFT_COPIES);
+        // Neither, so `module` leaves `VirtualQuery` alone too.
+        for value in [None, Some("0"), Some(""), Some("2"), Some("yes")] {
+            assert_eq!(soft_views_asked(value), 0, "{value:?}");
+        }
+    }
+
     /// A write from partway into its first page across two more: each page
     /// gets its own bytes, from the right place among the written ones
     /// (`pages_written_from` copying a scattered write into the homes).
