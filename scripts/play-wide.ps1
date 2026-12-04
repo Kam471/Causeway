@@ -108,6 +108,10 @@ try {
         $sets += ",VICTORY_INDIRECT_BATCH=4,VICTORY_INDIRECT_BATCH_WIDE=2,VICTORY_INDIRECT_BATCH_FRONT=1,VICTORY_BATCH_CALLS_KNOWN=1"
         # Texture blocks of 32 MB with tighter spares: less free room held in half-used blocks when the card is full.
         $sets += ",VICTORY_TEXTURE_BLOCK_MB=32,VICTORY_SPARE_TIGHT=1"
+        # The streamed 3D data's copy on the card packed together, so emptied heaps go back to the card. soak5 (40 min, 94 % of
+        # the budget): 38 heaps given back, its free tiles 244 MB at the end, no hang, no more long frames than soak4 without
+        # it. -Extra VICTORY_ARENA_MIRROR_COMPACT=0 turns it off.
+        $sets += ",VICTORY_ARENA_MIRROR_COMPACT=1"
     }
     [string[]]$quiet = @(); if ($Extra) { $sets += ",$Extra"; $quiet += '-Yes' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play-rig.ps1" -Exe "$g\game_scarlett_master.exe" -Victory $exe -Res 1440 -Dlss $Dlss -FrameGen 2 -Preload $Preload @quiet -Set $sets
