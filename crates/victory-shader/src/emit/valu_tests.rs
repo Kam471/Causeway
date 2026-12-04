@@ -994,13 +994,19 @@ fn v_permlane16_and_x16_read_the_lanes_their_selectors_pick() {
 /// `s_cmp_eq_u32 s0, 0`), or the constant -1 or 0. Each lane takes src1
 /// (v3) where the mask is set, src0 (v2) where it is not. (From jaxe pull
 /// request #98.)
+///
+/// The SCC select runs on the hardware GPU only. Unlike jaxe, this tree
+/// marks every select by a scalar register that is not a tracked lane mask
+/// as reading a lane mask as a number ([`lower::selects_on_mask_data`]),
+/// so the program asks for 32-lane waves, which WARP refuses. The
+/// constant masks ask for no wave size and run on WARP too.
 #[test]
 fn v_cndmask_selects_by_uniform_and_constant_masks() {
     let mut body = vec![0xBF06_8000, sop2(0x0A, 6, 0xC1, 0x80)];
     body.extend(vop3(0x101, 0, vgpr(2), vgpr(3), sgpr(6))); // v_cndmask_b32 v0, v2, v3, s6
     let shader = lower::with_cndmask_uniform(true, || build_valu_cs(&body));
     let cases = [[0, 7, 9, 0], [1, 7, 9, 0]];
-    run_cases(&shader, &cases, |backend, i, _, got| {
+    run_cases_on(&shader, &cases, &[("hardware", false)], |backend, i, _, got| {
         let want = [9, 7][i];
         assert_eq!(got, want, "{backend}: s0 = {i}: {got}, want {want}");
     });
@@ -1018,6 +1024,7 @@ fn v_cndmask_selects_by_uniform_and_constant_masks() {
 /// value for) still selects through the mask as a number in a program with
 /// console lanes (`v_mbcnt_lo_u32_b32`), as before: 32 threads, the lanes
 /// below s0 in VCC, so the select is -1 where s0 > 0 and 0 where s0 is 0.
+/// Console lanes ask for 32-lane waves, which WARP refuses: hardware only.
 #[test]
 fn v_cndmask_by_a_select_on_a_lane_mask_operation_still_translates() {
     let mut body = vec![
@@ -1030,7 +1037,7 @@ fn v_cndmask_by_a_select_on_a_lane_mask_operation_still_translates() {
     for on in [false, true] {
         let shader = lower::with_cndmask_uniform(on, || build_cs(&body, 32, 0));
         let cases = [[4, 7, 9, 0], [0, 7, 9, 0]];
-        run_cases(&shader, &cases, |backend, i, _, got| {
+        run_cases_on(&shader, &cases, &[("hardware", false)], |backend, i, _, got| {
             let want = [9, 7][i];
             assert_eq!(got, want, "{backend}: switch {on}, case {i}: {got}, want {want}");
         });
