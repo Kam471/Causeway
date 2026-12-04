@@ -9089,7 +9089,7 @@ mod many_askers_tests {
 mod ask_holds {
     use super::{
         Askings, NEXT_TOUCHED, PAGE, ask_ahead, ask_ahead_done, ask_next, ask_once, ask_once_after, ask_once_end, asked, both,
-        is_kept, journal, keep_touched, merged, next_asking, one_view_test, overlaps, wrote,
+        is_kept, journal, journal_mut, keep_touched, merged, next_asking, one_view_test, overlaps, wrote,
     };
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::Duration;
@@ -9159,6 +9159,8 @@ mod ask_holds {
         } as usize;
         assert_ne!(p, 0);
         let first = p / PAGE;
+        // (These pages may be an earlier test's, freed: forget what the journal knew of them.)
+        journal_mut().written.retain(|&page, _| !(first..first + 8).contains(&page));
         // SAFETY: a committed page of ours.
         let write = |page: usize| unsafe { ((p + page * PAGE) as *mut u8).write_volatile(1) };
         let noted = |page: usize| journal().written.contains_key(&(first + page));

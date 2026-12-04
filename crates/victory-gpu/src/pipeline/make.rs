@@ -3417,6 +3417,9 @@ mod tests {
         let p = of_shaders(&["bbbbbbbbbbbbbbb1", "bbbbbbbbbbbbbbb2"], false, 3);
         // A worker has it (and never ends it here): only the wait runs.
         p.queue_state.store(MAKING, Ordering::Relaxed);
+        // (No present yet, as far as this test knows: one that another test told of more than
+        // VICTORY_HELD_FRAME_MS ago would leave the frame no room to wait at all.)
+        PRESENTED_US.store(0, Ordering::Relaxed);
         let frame = u64::MAX - 101;
         let budget = if p.waits_as_screen() { screen_budget() } else { wait_budget() };
         let began = Instant::now();
