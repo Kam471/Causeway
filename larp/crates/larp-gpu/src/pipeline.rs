@@ -945,6 +945,17 @@ pub fn holding_input() -> bool {
     make::holding_input()
 }
 
+/// Asks for (or against) the hold at start, from the settings menu's
+/// PRELOAD SHADERS row (`make::ask_preload`).
+pub fn ask_preload(on: bool) {
+    make::ask_preload(on);
+}
+
+/// The menu's line for the hold (`make::preload_status`).
+pub fn preload_status() -> String {
+    make::preload_status()
+}
+
 /// Holds the calling title thread until every queued pipeline is made
 /// (`make::wait_until_all_made`).
 pub fn wait_until_all_made() {

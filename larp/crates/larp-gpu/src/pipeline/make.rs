@@ -917,6 +917,38 @@ static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
 /// Whether the title is kept at its menu ([`holding_input`]).
 static HOLD: AtomicBool = AtomicBool::new(false);
 
+/// Whether the hold is asked for: on unless the settings menu's PRELOAD
+/// SHADERS row (`larp_hle::settings`; `LARP_MENU_PRELOAD=0`) says no. Read
+/// at every test of [`holding_input`], so that turning it off while the
+/// title waits lets it start at once.
+static PRELOAD: AtomicBool = AtomicBool::new(true);
+
+/// The hold, as the switch and the menu's row have it: `hold` once the list
+/// is being queued, and `preload` the row. Pure.
+fn held(hold: bool, preload: bool) -> bool {
+    hold && preload
+}
+
+/// Asks for the hold at start (the menu's PRELOAD SHADERS row): off lets
+/// the title start at once, its listed pipelines made beside it.
+pub fn ask_preload(on: bool) {
+    if PRELOAD.swap(on, Ordering::Relaxed) != on {
+        tracing::info!(
+            "host pipelines: preloading shaders at start {}",
+            if on { "on" } else { "off: the title starts at once, its pipelines made while it runs" }
+        );
+    }
+}
+
+/// The menu's line for the hold: empty while it is asked for.
+pub fn preload_status() -> String {
+    if PRELOAD.load(Ordering::Relaxed) {
+        String::new()
+    } else {
+        "Off: the title is not held at its menu; its listed pipelines are made while you play.".to_owned()
+    }
+}
+
 /// Whether the title gets no input yet: from its first creation of a
 /// pipeline until the workers' queue has been empty for [`HOLD_EMPTY`]
 /// with the listed pipelines queued. The title's menu shows and its world
@@ -927,7 +959,7 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 /// later (the second batch of a first run, with no list; tens in play)
 /// are made beside the title.
 pub fn holding_input() -> bool {
-    HOLD.load(Ordering::Relaxed)
+    held(HOLD.load(Ordering::Relaxed), PRELOAD.load(Ordering::Relaxed))
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
@@ -1287,5 +1319,14 @@ mod panic_guard_tests {
     fn a_panicking_making_is_not_made() {
         assert!(super::unless_panicked("test", || panic!("a making that panics")).is_none());
         assert!(super::unless_panicked("test", || None).is_none());
+    }
+
+    /// The hold waits only while both the list and the row ask for it.
+    #[test]
+    fn the_hold_is_asked_for_twice() {
+        assert!(super::held(true, true));
+        assert!(!super::held(true, false));
+        assert!(!super::held(false, true));
+        assert!(!super::held(false, false));
     }
 }

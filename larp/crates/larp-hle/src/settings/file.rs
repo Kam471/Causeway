@@ -2,7 +2,7 @@
 //! headers, with `;` or `#` comments. Kept as its lines, so that a value
 //! changed from the menu replaces its one line and every comment stays.
 
-use larp_game::settings::{Page, SETTINGS, Setting, When};
+use larp_game::settings::{Choice, Page, SETTINGS, When};
 
 pub(super) struct File {
     lines: Vec<String>,
@@ -106,9 +106,8 @@ impl File {
 }
 
 /// The values an option takes, for its comment and for a warning.
-pub(super) fn values(setting: &Setting) -> String {
-    let numbers: Vec<Option<i64>> = setting
-        .choices
+pub(super) fn values(choices: &[Choice]) -> String {
+    let numbers: Vec<Option<i64>> = choices
         .iter()
         .map(|c| c.text.parse::<i64>().ok().filter(|&n| n as f64 == c.value))
         .collect();
@@ -120,12 +119,12 @@ pub(super) fn values(setting: &Setting) -> String {
     if consecutive {
         return format!(
             "default, {} to {}",
-            setting.choices[0].text,
-            setting.choices[setting.choices.len() - 1].text
+            choices[0].text,
+            choices[choices.len() - 1].text
         );
     }
     let mut out = String::from("default");
-    for c in setting.choices {
+    for c in choices {
         out.push_str(", ");
         out.push_str(c.text);
     }
@@ -165,15 +164,26 @@ pub(super) fn default_text() -> String {
             ),
         }
         out.push_str(&format!("[{}]\n", section(page)));
-        for s in SETTINGS.iter().filter(|s| s.page == page) {
+        let mut rows: Vec<(&str, &str, &str, &'static [Choice], When, Option<&str>)> = SETTINGS
+            .iter()
+            .filter(|s| s.page == page)
+            .map(|s| (s.key, s.label, s.about, s.choices, s.when, s.env))
+            .collect();
+        rows.extend(
+            super::layer::rows()
+                .into_iter()
+                .filter(|s| s.page == page)
+                .map(|s| (s.key, s.label, s.about, s.choices, s.when, None)),
+        );
+        for (key, label, about, choices, effect, env) in rows {
             out.push('\n');
-            out.push_str(&format!("; {}. {}\n", s.label, s.about));
-            let mut tail = format!("Values: {}. {}", values(s), when(s.when));
-            if let Some(var) = s.env {
+            out.push_str(&format!("; {label}. {about}\n"));
+            let mut tail = format!("Values: {}. {}", values(choices), when(effect));
+            if let Some(var) = env {
                 tail.push_str(&format!(" {var} wins over it."));
             }
             out.push_str(&format!("; {tail}\n"));
-            out.push_str(&format!("{} = default\n", s.key));
+            out.push_str(&format!("{key} = default\n"));
         }
     }
     out

@@ -146,3 +146,9 @@ the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/ga
 ## Settings menu controls (from Darner, GPL-3.0)
 
 The F10 menu follows Darner's F1 menu controls (`darner-gpu/src/host/menu.rs`): F1 or F10 toggles, L3+R3 together toggle on a pad, Up/Down pick, Left/Right change the picked value, Enter/A opens the choice list, Tab/Page keys/shoulders turn the page, Esc/B close. `LARP_MENU_DARNER_KEYS=0` restores larp's own controls (Left/Right turn the page, no F1, no L3+R3). Not tried in the game yet.
+
+## Settings menu extras (from Darner, GPL-3.0)
+
+Rows Darner's F1 menu has and larp's F10 menu did not. Each is behind a switch that leaves the row out of the menu and the file, so the layer is as it was, and each row's value is kept in `settings.ini` (section in brackets). Ported from `darner-gpu/src/host/menu.rs` and the module named on the row.
+
+- `LARP_MENU_PRELOAD` (on; `0`: no row): **Preload shaders** (`preload_shaders`, `[picture]`). On: the title is held at its menu until the pipelines listed from earlier runs are made, which is what larp always did. Off: the world starts at once and those pipelines are made while you play. Live either way. Code: `larp-gpu` `pipeline/make.rs` (`ask_preload`), `larp-hle` `settings/layer.rs`.
