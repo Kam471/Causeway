@@ -52,10 +52,26 @@ Each has a switch that puts larp's old behaviour back. None is measured on this 
   made is caught and the pipeline counts as not made, so its waiters wake and
   the worker thread lives. Causeway `pipeline/make.rs`. Code: `larp-gpu`
   `pipeline/make.rs`.
-- `LARP_LOW_COMMIT_MB` (2048; `0`: off): logging only. Every 5 s the PC's free
-  commit is read; under the floor one warning is logged. Causeway
-  `host/low_commit.rs` (from Darner), without the on-screen notice. Code:
-  `larp-gpu` `lowcommit.rs`.
+- `LARP_LOW_COMMIT_MB` (2048; `0`: off): every 5 s the PC's free commit is
+  read; under the floor one warning is logged and a notice is shown over the
+  game for 30 s. What is counted is the limit of the moment plus what the page
+  files may still grow by (Darner's `residency::commit_growth`). Causeway
+  `host/low_commit.rs` (from Darner). Code: `larp-gpu` `lowcommit.rs`.
+- `LARP_COMMIT_GROWTH` (on; `0`: off): count only the commit limit of the
+  moment, as before, without what a system-managed or fixed page file may
+  still grow by. `LARP_LOW_COMMIT_MB`'s figure. Code: `larp-gpu`
+  `lowcommit.rs`.
+- `LARP_PROMPTS` (`xbox` by default): `playstation` or `keyboard` redraws the
+  title's button-picture movie, `auto` picks PlayStation when a Sony pad is
+  connected at the start. Causeway's prompts (from Darner, ditugapt and
+  The-DarkMatter), on larp's own hook install. The hook's two title offsets
+  live only in the local `crates/larp-game/src/hooks.rs`. Code:
+  `larp-game` `prompts`, `larp-hle` `gameinput/sony_pad.rs`, the app's
+  `run.rs`.
+- `LARP_BUG_REPORT` (on; `0`: off): F6 zips the run's play log, the settings
+  and the crash logs into the logs folder (`larp zip-logs` does the same from
+  the command line). Darner's `log_zip.rs` and `zip.rs`. `LARP_LOGS_DIR` names
+  the folder. Code: `larp-gpu` `log_zip.rs`.
 - `LARP_REMOVAL_WAIT_MS` (3000, at most 10000; `0`: off): threads that find the
   device removed after the first wait for its report before failing, so the
   report reaches the log. Darner 6520fb2 via Causeway. Code: `larp-gpu` `host.rs`.
