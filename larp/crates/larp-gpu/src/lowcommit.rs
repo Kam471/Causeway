@@ -268,8 +268,12 @@ pub(crate) fn start() {
                         "Windows is almost out of commit: allocations may fail and the run end; make the page file larger (48-64 GB) or lower texture quality (LARP_LOW_COMMIT_MB; 0 off)"
                     );
                     // On the screen too, as Darner does, for half a minute:
-                    // the log is not where a player looks.
-                    announce();
+                    // the log is not where a player looks. With
+                    // `LARP_COMMIT_GROWTH=0` the run is as it was before
+                    // this port: the log line alone.
+                    if !growth_off() {
+                        announce();
+                    }
                     return;
                 }
                 std::thread::sleep(EVERY);
