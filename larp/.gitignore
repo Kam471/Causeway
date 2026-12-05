@@ -1,4 +1,6 @@
 target/
+# Local build folders (CARGO_TARGET_DIR variations); never part of the tree.
+target-*/
 shaders/replace/
 
 # The BCPack format's constant tables (the parent .gitignore ignores *.bin;
