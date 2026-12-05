@@ -133,6 +133,36 @@ fn blas_refit_enabled() -> bool {
     crate::asked_for!("VICTORY_HW_RT_REFIT")
 }
 
+/// Whether a BLAS is built without `ALLOW_UPDATE` while refits are off
+/// (`VICTORY_HW_RT_PLAIN_BLAS=1`; off by default: the title's update
+/// requests are built updatable, as before). With refits off
+/// ([`blas_refit_enabled`]) nothing ever updates such a structure, so the
+/// flag only costs: an updatable structure is larger, its update scratch is
+/// kept beside it, and drivers may trace it slower. Found comparing larp
+/// (cnf, 1c2a608), which passes the title's flags through; the change is
+/// ours.
+fn plain_blas_on() -> bool {
+    crate::asked_for!("VICTORY_HW_RT_PLAIN_BLAS")
+}
+
+/// The host build flags of a BLAS the title asked for with `title` flags
+/// (an update request: `was_update_req`), `PERFORM_UPDATE` left out: an
+/// update request is built updatable so a later one can refit it, unless
+/// refits are off and `plain` asks for structures nothing updates, which
+/// are built without `ALLOW_UPDATE` (the title's own included).
+fn blas_base_flags(title: i32, was_update_req: bool, refit_on: bool, plain: bool) -> i32 {
+    const ALLOW_UPDATE: i32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0;
+    const PERFORM_UPDATE: i32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0;
+    let base = title & !PERFORM_UPDATE;
+    if plain && !refit_on {
+        base & !ALLOW_UPDATE
+    } else if was_update_req {
+        base | ALLOW_UPDATE
+    } else {
+        base
+    }
+}
+
 /// Queries the host D3D12 device's DXR raytracing tier.
 pub(crate) fn raytracing_tier(device: &ID3D12Device) -> D3D12_RAYTRACING_TIER {
     let mut opts5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
@@ -4304,11 +4334,10 @@ impl HwRtManager {
             }
             let geom_keys = geom_keys_from_descs(&host_geoms, &pb.topology);
             // If the title requested PERFORM_UPDATE, ensure ALLOW_UPDATE is set
-            // so even a first-time fallback rebuild is refittable on subsequent frames.
-            let mut cur_base_flags = pb.flags.0 & !PERFORM_UPDATE;
-            if pb.was_update_req {
-                cur_base_flags |= ALLOW_UPDATE;
-            }
+            // so even a first-time fallback rebuild is refittable on subsequent frames
+            // (with `VICTORY_HW_RT_PLAIN_BLAS=1` and refits off: never, see
+            // [`blas_base_flags`]).
+            let cur_base_flags = blas_base_flags(pb.flags.0, pb.was_update_req, refit_on, plain_blas_on());
 
             // Attempt a spec-compliant DXR 1.1 BLAS PERFORM_UPDATE refit when
             // source exists with ALLOW_UPDATE, identical base flags, and exact
@@ -6202,6 +6231,31 @@ mod tests {
     use victory_shader::emit::RayQueries;
 
     const SMALL: Caps = Caps { builds: 2, bytes: 100, refits: 3 };
+
+    /// `VICTORY_HW_RT_PLAIN_BLAS`: off, an update request is built
+    /// updatable as before; on with refits off, no BLAS is, the title's own
+    /// `ALLOW_UPDATE` included; on with refits on, as off. `PERFORM_UPDATE`
+    /// never reaches a build, and other flags pass through.
+    #[test]
+    fn plain_blas_leaves_allow_update_out_only_while_nothing_refits() {
+        use super::blas_base_flags;
+        const ALLOW_UPDATE: i32 = 0x1;
+        const COMPACT: i32 = 0x2;
+        const FAST_TRACE: i32 = 0x4;
+        const PERFORM_UPDATE: i32 = 0x20;
+        let asked = FAST_TRACE | COMPACT | PERFORM_UPDATE;
+        // Off: as before.
+        assert_eq!(blas_base_flags(asked, true, false, false), FAST_TRACE | COMPACT | ALLOW_UPDATE);
+        assert_eq!(blas_base_flags(FAST_TRACE, false, false, false), FAST_TRACE);
+        assert_eq!(blas_base_flags(FAST_TRACE | ALLOW_UPDATE, false, false, false), FAST_TRACE | ALLOW_UPDATE);
+        // On, refits off: never updatable.
+        assert_eq!(blas_base_flags(asked, true, false, true), FAST_TRACE | COMPACT);
+        assert_eq!(blas_base_flags(FAST_TRACE | ALLOW_UPDATE, false, false, true), FAST_TRACE);
+        // On, refits on: as off.
+        for (title, update) in [(asked, true), (FAST_TRACE, false), (FAST_TRACE | ALLOW_UPDATE, false)] {
+            assert_eq!(blas_base_flags(title, update, true, true), blas_base_flags(title, update, true, false));
+        }
+    }
 
     /// #3706: every size the title is told, at prebuild and after a build,
     /// is a multiple of 256, so what the title places after a structure

@@ -7320,6 +7320,75 @@ fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordere
     true
 }
 
+/// Whether unordered texture views in a format the host has no typed
+/// stores for are made null instead (`VICTORY_UAV_FORMAT_GUARD=1`; off by
+/// default: made, as before). Such a view removes the device (larp's
+/// finding: NVIDIA with B5G5R5A1_UNORM, `DXGI_ERROR_INVALID_CALL`); null,
+/// the shader's writes through it are dropped. From larp (cnf, 1c2a608,
+/// GPL-3.0-or-later), `descriptor/host.rs` `typed_store`, `stores`.
+fn uav_format_guard_on() -> bool {
+    crate::asked_for!("VICTORY_UAV_FORMAT_GUARD")
+}
+
+/// The format an unordered view is made in: the view's own (`view`, after
+/// [`fits`] settled it), or with none (0) the texture's.
+fn uav_format(view: u32, own: impl FnOnce() -> u32) -> u32 {
+    if view != 0 { view } else { own() }
+}
+
+/// Whether an unordered texture view is made: always without the guard,
+/// with it only where the host stores typed to its format (`supported`).
+fn keeps_uav(guard: bool, supported: bool) -> bool {
+    !guard || supported
+}
+
+/// Whether the host supports typed unordered access views in `format`
+/// (`D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW`), asked once a
+/// format. Without a host: no.
+fn typed_store(format: u32) -> bool {
+    static KNOWN: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, ok)) = known.iter().find(|(f, _)| *f == format) {
+        return ok;
+    }
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: DXGI_FORMAT(format as i32),
+        ..Default::default()
+    };
+    let ok = host().is_some_and(|h| {
+        // SAFETY: a plain query into a struct of its size.
+        unsafe {
+            h.device.CheckFeatureSupport(
+                D3D12_FEATURE_FORMAT_SUPPORT,
+                (&raw mut support).cast(),
+                size_of_val(&support) as u32,
+            )
+        }
+        .is_ok()
+            && support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0
+    });
+    known.push((format, ok));
+    ok
+}
+
+#[cfg(test)]
+mod uav_format_tests {
+    use super::{keeps_uav, uav_format};
+
+    /// `VICTORY_UAV_FORMAT_GUARD`: off, every view that fits is made; on,
+    /// only one in a format the host stores typed to. The format asked
+    /// about is the view's, or the texture's when the view names none.
+    #[test]
+    fn the_guard_drops_only_views_the_host_cannot_store_to() {
+        assert!(keeps_uav(false, false));
+        assert!(keeps_uav(false, true));
+        assert!(keeps_uav(true, true));
+        assert!(!keeps_uav(true, false));
+        assert_eq!(uav_format(86, || unreachable!("a view format needs no texture")), 86);
+        assert_eq!(uav_format(0, || 28), 28);
+    }
+}
+
 /// The title's unordered access view of a depth texture, as a view of the
 /// texture's colour twin `twin` ([`crate::resource::Twin`]): the same mip
 /// and slices, in the colour format of the twin's family for a depth or
@@ -7730,6 +7799,15 @@ fn make_twinned(
             };
             if !fits(texture, desc.as_mut().map(|d| &mut d.Format), true) {
                 return None;
+            }
+            if uav_format_guard_on() {
+                let view = desc.as_ref().map_or(0, |d| d.Format.0 as u32);
+                // SAFETY: a live resource.
+                let format = uav_format(view, || unsafe { texture.GetDesc() }.Format.0 as u32);
+                if !keeps_uav(true, typed_store(format)) {
+                    once!(format, "unordered texture view in a format the host cannot store to: made null, its writes dropped");
+                    return None;
+                }
             }
             // SAFETY: a live texture and a slot of our heap.
             unsafe {

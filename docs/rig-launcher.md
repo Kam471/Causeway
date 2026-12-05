@@ -255,6 +255,20 @@ hardware.
 | `VICTORY_HW_RT_BLAS_GUARD=1` (with `VICTORY_BUDGET_GUARD=1`): over the guard's line the BLAS budget drops to two thirds, far over it to a half, so BLASes no TLAS named lately go before Windows pages the title's textures out. The guard alone never touches ray-tracing memory | ours (the long-session memory audit, 2026-12-04) | not measured here. Cost: BLASes named again are built again | unset |
 | `VICTORY_PASS_PROBE=1` (or a comma list of name words): once a second per named compute pass, the format, size and table place of every view it reads or writes. Logs no pixels and no hashes. `1` picks reflection, denoise and G-buffer words. This is stage 1 of [rr-plan.md](rr-plan.md): one drive says whether Ray Reconstruction has inputs to work with | ours; `passprobe.rs`, `draw.rs` | a diagnostic, nothing to measure | unset |
 
+## From the larp deep dive (cloud, 2026-12-05)
+
+Ported in the cloud from larp's source (cnf, commit 1c2a608, GPL-3.0-or-later, a slim VIctory fork), or found
+comparing it with ours. Nothing here was built into a game run or measured on this PC, and larp publishes no numbers
+for any of it. Each is off by default, so `Play-Wide.cmd` starts exactly as before.
+
+| Change | Source | Measured | Off with |
+|---|---|---|---|
+| Translator, `VICTORY_LDS_NEG_ADD=1` (off): an LDS atomic add of a negated value (`0 - x`, `x * -1`, `~x + 1`, through bitcasts and lane-guard selects) becomes a compare-exchange loop, as `ds_sub` already is. NVIDIA's driver refuses the whole compute pipeline over such an add (E_OUTOFMEMORY), so the pass it belongs to never runs. larp found one such program, the first step of the particle update | larp 1c2a608, `lower.rs` `lds_exchanged_add` (larp keys it by a hash list; here the operand is looked at), `crates/victory-shader/src/emit/lower.rs`, `lower/memory.rs`, `bitcode.rs` | not measured anywhere. Keyed by the shader cache | unset or `0` |
+| `VICTORY_UAV_FORMAT_GUARD=1` (off): an unordered texture view in a format the card has no typed stores for is made null (its writes dropped) instead of removing the device. larp's case: NVIDIA and B5G5R5A1_UNORM, `DXGI_ERROR_INVALID_CALL`. The answer is asked of the device once a format | larp 1c2a608, `descriptor/host.rs` `typed_store`, `crates/victory-gpu/src/descriptor/host.rs` | not measured. A crash guard; costs nothing when the format is supported | unset |
+| `VICTORY_HW_RT_PLAIN_BLAS=1` (off; only does anything while `VICTORY_HW_RT_REFIT` is off, the default): BLASes are built without `ALLOW_UPDATE`. Today every update request is built whole yet still marked updatable, which makes the structure bigger, keeps update scratch, and can trace slower, for an update that never comes | ours, found comparing larp's `rt.rs` (which passes the title's flags through), `crates/victory-gpu/src/hwrt.rs` | not measured. Compare "BLAS live" bytes with `VICTORY_HWRT_EVENTS=1`, A, B, A, B | unset |
+| `VICTORY_MASKED_SKIP=1` (off): a draw or mesh dispatch under a console sample mask that keeps no sample of any pixel, by a pipeline none of whose stages writes memory, is not recorded at all, instead of drawn with the discarding pixel shader | larp 1c2a608, `draw.rs` `masked_out`, `crates/victory-gpu/src/draw.rs` | not measured. Card time only if the title draws under an empty mask, which nobody has counted | unset |
+| `VICTORY_CARD_WAIT_WATCH=1` (off): the layer's waits for the card (relay, late helper, host submission) wait in slices; past 10 s one warning, then the device is asked every second and the run fails with its removal reason if it is gone, and a wait that ends late says how long it took. For the long-session stop: tells a card that never finishes from a lost device from a deadlock of ours | larp 1c2a608, `host.rs` `wait_card`/`wait_long` (diagnostics builds there), `crates/victory-gpu/src/host/card_wait.rs` | a diagnostic, nothing to measure | unset |
+
 ## Switch fixes from the cleanup audit (2026-12-04)
 
 Three switches read differently in different places. None of these changes what `Play-Wide.cmd` or `Play-MyRig.cmd`

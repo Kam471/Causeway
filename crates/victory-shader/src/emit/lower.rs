@@ -1163,6 +1163,19 @@ fn loop_atomics_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_LDS_LOOP_ATOMICS").is_none_or(|v| v != "0"))
 }
 
+/// Whether an LDS atomic addition of a negated value (`0 - x` and its other
+/// spellings, [`super::bitcode::Module::negates`]) is a compare-exchange loop
+/// (`VICTORY_LDS_NEG_ADD=1`; off by default: an `atomicrmw add`, as
+/// before). NVIDIA's D3D12 driver refuses a compute pipeline with such an
+/// add on LDS (E_OUTOFMEMORY), as it does an LDS subtraction, which is a
+/// loop already ([`Lower::lds_sub`]). From larp (cnf, 1c2a608,
+/// GPL-3.0-or-later), whose loop is kept to programs it lists by hash; here
+/// the operand is looked at instead.
+fn lds_neg_add_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LDS_NEG_ADD").is_some_and(|v| v == "1"))
+}
+
 /// `VICTORY_WAVE_OWN_BITS=0`: a wave OR where not every lane runs is refused as before
 /// ([`super::own_bits`]).
 fn own_bits_on() -> bool {
@@ -7009,6 +7022,7 @@ impl<'a> Lower<'a> {
         let at = self.begin_guarded(guard);
         let r = match rmw {
             None if op == "sub_u32" => self.lds_sub(p, v0),
+            Some(Rmw::Add) if lds_neg_add_on() && self.s.m.negates(v0) => self.lds_exchanged_add(p, v0),
             Some(op) => self.s.m.atomic(self.cur, op, p, v0),
             // Compare with data0, store data1.
             None => self

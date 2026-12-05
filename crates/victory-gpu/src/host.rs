@@ -7705,7 +7705,12 @@ unsafe fn wait_host_fence(fence: &ID3D12Fence, target: u64, event: HANDLE, conte
             "{context}: SetEventOnCompletion({target}) failed: {e}"
         ));
     }
-    let status = unsafe { WaitForSingleObject(event, INFINITE) };
+    // (`VICTORY_CARD_WAIT_WATCH=1`: in slices, said when long, failed when the device is gone.)
+    let status = if card_wait::on() {
+        card_wait::wait(event, context, target)
+    } else {
+        unsafe { WaitForSingleObject(event, INFINITE) }
+    };
     if status != WAIT_OBJECT_0 {
         fail(format_args!("{context}: fence wait failed: {status:?}"));
     }
@@ -8604,6 +8609,7 @@ mod membench;
 pub(crate) mod gaps;
 mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
+mod card_wait;
 mod pace;
 mod panel;
 mod low_commit;

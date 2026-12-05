@@ -1513,6 +1513,28 @@ pub(crate) fn sample_mask_on() -> bool {
     crate::toggled!("VICTORY_SAMPLE_MASK")
 }
 
+/// Whether draws [`draws_nothing`] finds are skipped (`VICTORY_MASKED_SKIP=1`;
+/// off by default: drawn, as before, with the discarding pixel shader where
+/// `VICTORY_SAMPLE_MASK` has it). From larp (cnf, 1c2a608,
+/// GPL-3.0-or-later), `draw.rs` `masked_out`.
+fn masked_skip_on() -> bool {
+    crate::asked_for!("VICTORY_MASKED_SKIP")
+}
+
+/// Draws and mesh dispatches [`draws_nothing`] skipped.
+pub(crate) static MASKED_SKIPS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a draw under the console's sample mask `mask` (`None`: every
+/// sample) has nothing to show for it: the mask keeps no sample of any
+/// pixel, so no pixel is shaded, and no stage of its pipeline writes
+/// memory (`any_writes`), so its vertex work leaves nothing either.
+/// larp's test keeps to the samples a target has; this one asks of all 64
+/// bits, which misses masks with only bits past the samples set but needs
+/// no target.
+fn draws_nothing(mask: Option<u64>, any_writes: bool) -> bool {
+    mask == Some(0) && !any_writes
+}
+
 /// The draws dropped since [`take_dropped`].
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn dropped_now() -> u64 {
@@ -3349,6 +3371,13 @@ impl State {
         let Some(p) = masked.or_else(|| crate::pipeline::host_pipeline(self.pipeline as This)) else {
             return false;
         };
+        // (`VICTORY_MASKED_SKIP=1`: under a mask that keeps no sample, a
+        // pipeline that writes nothing is not drawn at all.)
+        if masked_skip_on() && draws_nothing(self.sample_mask, p.stages.iter().any(|s| s.translated().writes)) {
+            MASKED_SKIPS.fetch_add(1, Ordering::Relaxed);
+            once!("a draw under a sample mask that keeps no sample, by a pipeline that writes nothing, is skipped");
+            return false;
+        }
         // The tracking of what the host list already has (`host_roots` and the
         // rest) is valid for one recording of one host list: another list, or
         // the same list after a reset began a new recording, has none of it
@@ -9505,6 +9534,18 @@ fn sky_miss_out(asked: Option<bool>, rays_found: impl FnOnce() -> bool, estimate
 #[cfg(test)]
 mod tests {
     use super::{SharedTables, asked_wait, clamp_asks, clamp_waited, narrow_waits, sky_miss_out, staging_budget_per_frame};
+
+    /// `VICTORY_MASKED_SKIP`: only a mask that keeps no sample of any pixel,
+    /// with a pipeline that writes nothing, skips the draw.
+    #[test]
+    fn only_a_mask_of_nothing_without_writes_skips_a_draw() {
+        use super::draws_nothing;
+        assert!(draws_nothing(Some(0), false));
+        assert!(!draws_nothing(Some(0), true), "its vertex work writes");
+        assert!(!draws_nothing(None, false), "every sample");
+        assert!(!draws_nothing(Some(1), false), "one sample of one pixel");
+        assert!(!draws_nothing(Some(1 << 48), false), "one sample of the last pixel");
+    }
 
     /// `VICTORY_RAYMISS_KEEP`: unset follows ray tracing, `1` always runs the
     /// sky's miss program, `0` always leaves it out (the old unset). With

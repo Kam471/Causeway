@@ -426,6 +426,36 @@ impl Module {
         }
     }
 
+    /// Whether `v` is a negation of a value: `0 - x`, `x * -1` (either side)
+    /// or `(x ^ -1) + 1` (either side), seen through bitcasts and either arm
+    /// of a select (a lane guard). An LDS atomic addition of such a value is
+    /// refused by NVIDIA's compiler (`Lower::lds_exchanged_add`).
+    pub(crate) fn negates(&self, v: V) -> bool {
+        self.negates_within(v, 4)
+    }
+
+    fn negates_within(&self, v: V, depth: u32) -> bool {
+        let V::Inst(i) = v else { return false };
+        if depth == 0 {
+            return false;
+        }
+        let minus_one = |x: V| self.int_value(x) == Some(-1);
+        let not = |x: V| match x {
+            V::Inst(j) => matches!(self.insts[j as usize].op, Op::Bin(Bin::Xor, p, q) if minus_one(p) || minus_one(q)),
+            _ => false,
+        };
+        match self.insts[i as usize].op {
+            Op::Bin(Bin::Sub, a, _) => self.int_value(a) == Some(0),
+            Op::Bin(Bin::Mul, a, b) => minus_one(a) || minus_one(b),
+            Op::Bin(Bin::Add, a, b) => {
+                not(a) && self.int_value(b) == Some(1) || not(b) && self.int_value(a) == Some(1)
+            }
+            Op::Cast(Cast::Bitcast, x) => self.negates_within(x, depth - 1),
+            Op::Select(_, t, f) => self.negates_within(t, depth - 1) || self.negates_within(f, depth - 1),
+            _ => false,
+        }
+    }
+
     /// Gives constant `old` the content of `new` (both stay valid).
     pub fn replace_const(&mut self, old: V, new: V) {
         if let (V::Const(o), V::Const(n)) = (old, new) {
@@ -1744,6 +1774,60 @@ mod tests {
                 bytes.len(),
                 fnv(&bytes)
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod negates_tests {
+    use super::{Bin, Cast, Module};
+
+    /// `Module::negates` (`VICTORY_LDS_NEG_ADD`): each spelling of a
+    /// negation larp found NVIDIA refusing as an LDS add's operand (`0 - x`,
+    /// `x * -1`, `~x + 1`), through a bitcast and a lane guard's select, and
+    /// none of the operands it found the driver taking (`x`, `x + 5`,
+    /// `7 - x`, a constant).
+    #[test]
+    fn negations_are_told_from_other_operands() {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let f32t = m.float();
+        let b = m.new_block();
+        let x = m.phi(b, i32t);
+        let c = m.phi(b, i32t);
+        let (zero, one, five, seven, minus_one) = (m.i32(0), m.i32(1), m.i32(5), m.i32(7), m.i32(u32::MAX));
+        let sub = m.bin(b, Bin::Sub, zero, x);
+        let mul_r = m.bin(b, Bin::Mul, x, minus_one);
+        let mul_l = m.bin(b, Bin::Mul, minus_one, x);
+        let flipped = m.bin(b, Bin::Xor, x, minus_one);
+        let not_plus = m.bin(b, Bin::Add, flipped, one);
+        let plus_not = m.bin(b, Bin::Add, one, flipped);
+        let as_float = m.cast(b, Cast::Bitcast, sub, f32t);
+        let back = m.cast(b, Cast::Bitcast, as_float, i32t);
+        let guarded = m.select(b, c, sub, x);
+        for (what, v) in [
+            ("0 - x", sub),
+            ("x * -1", mul_r),
+            ("-1 * x", mul_l),
+            ("~x + 1", not_plus),
+            ("1 + ~x", plus_not),
+            ("bitcast twice", back),
+            ("guarded", guarded),
+        ] {
+            assert!(m.negates(v), "{what} is a negation");
+        }
+        let plus_five = m.bin(b, Bin::Add, x, five);
+        let seven_minus = m.bin(b, Bin::Sub, seven, x);
+        let not_plus_two = m.bin(b, Bin::Add, flipped, five);
+        for (what, v) in [
+            ("x", x),
+            ("x + 5", plus_five),
+            ("7 - x", seven_minus),
+            ("~x + 5", not_plus_two),
+            ("~x", flipped),
+            ("a constant", five),
+        ] {
+            assert!(!m.negates(v), "{what} is not a negation");
         }
     }
 }
