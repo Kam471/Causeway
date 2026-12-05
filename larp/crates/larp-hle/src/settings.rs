@@ -19,6 +19,7 @@
 //! (`larp_game::settings::When::Reset`).
 
 mod file;
+mod layer;
 mod menu;
 
 use std::path::{Path, PathBuf};
@@ -26,7 +27,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+use larp_game::settings::{
+    BLOCK_SIZE, Choice, Kind, Page, SETTINGS, Setting as TitleSetting, Target, When, size, size_of,
+};
 
 pub use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, darner_keys, input, key_action, sticks_menu, sticks_toggle};
 
@@ -34,8 +37,80 @@ pub use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, U
 /// layer's, for one of the layer's options).
 type Pick = Option<usize>;
 
+/// What an option sets: a field of the title's settings block (its table,
+/// kept local), or one of the layer's own settings ([`layer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Where {
+    Title(Target),
+    Layer(layer::Target),
+}
+
+/// One option as the state and the menu see it: a row of the title's table
+/// or of the layer's.
+#[derive(Debug, Clone, Copy)]
+struct Desc {
+    key: &'static str,
+    page: Page,
+    label: &'static str,
+    about: &'static str,
+    target: Where,
+    choices: &'static [Choice],
+    when: When,
+    env: Option<&'static str>,
+}
+
+impl Desc {
+    /// Whether it sets fields of the title's settings block (else it is one
+    /// of the layer's own options).
+    fn in_block(&self) -> bool {
+        match self.target {
+            Where::Title(target) => target.in_block(),
+            Where::Layer(_) => false,
+        }
+    }
+
+    /// The text of what the layer does with one of its own options left at
+    /// default; `None` for a field of the title's.
+    fn layer_default(&self) -> Option<&'static str> {
+        match self.target {
+            Where::Title(target) => target.layer_default(),
+            Where::Layer(target) => target.layer_default(),
+        }
+    }
+}
+
+impl From<&'static TitleSetting> for Desc {
+    fn from(def: &'static TitleSetting) -> Desc {
+        Desc {
+            key: def.key,
+            page: def.page,
+            label: def.label,
+            about: def.about,
+            target: Where::Title(def.target),
+            choices: def.choices,
+            when: def.when,
+            env: def.env,
+        }
+    }
+}
+
+impl From<&'static layer::Setting> for Desc {
+    fn from(def: &'static layer::Setting) -> Desc {
+        Desc {
+            key: def.key,
+            page: def.page,
+            label: def.label,
+            about: def.about,
+            target: Where::Layer(def.target),
+            choices: def.choices,
+            when: def.when,
+            env: None,
+        }
+    }
+}
+
 struct Opt {
-    def: &'static Setting,
+    def: Desc,
     /// The file's value.
     wanted: Pick,
     /// What this run puts into the title: the file's value at the start for
@@ -66,10 +141,10 @@ impl Opt {
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
         match self.def.when {
-            When::Now | When::Reset if !live && self.def.target.in_block() => {
+            When::Now | When::Reset if !live && self.def.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
+            When::Reset if matches!(self.def.target, Where::Title(Target::Upscaler | Target::UpscalerScale)) && !larp_gpu::dlss::live() => {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
             w => w,
@@ -79,7 +154,7 @@ impl Opt {
     fn text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
-            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            None if let Some(ours) = self.def.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -92,7 +167,7 @@ impl Opt {
         if let Some(c) = self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
             return c.text.to_owned();
         }
-        if let Target::OutputSize { .. } = self.def.target {
+        if let Where::Title(Target::OutputSize { .. }) = self.def.target {
             let (w, h) = size_of(v);
             return format!("{w}x{h}");
         }
@@ -125,7 +200,7 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
 
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
-fn parse(s: &Setting, value: &str) -> Option<Pick> {
+fn parse(s: &Desc, value: &str) -> Option<Pick> {
     if value.eq_ignore_ascii_case("default") {
         return Some(None);
     }
@@ -144,10 +219,16 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
 }
 
 /// The environment's value for `s`, if a variable fixes it.
-fn env(s: &Setting) -> Option<(String, f64)> {
+fn env(s: &Desc) -> Option<(String, f64)> {
     let var = s.env?;
     let text = std::env::var(var).ok()?;
-    let value = match s.target {
+    let target = match s.target {
+        Where::Title(target) => target,
+        // The layer's own options have no environment of their own: their
+        // switch turns the row on, and the file holds the value.
+        Where::Layer(_) => return None,
+    };
+    let value = match target {
         Target::UpscalerScale => text
             .trim()
             .parse::<f64>()
@@ -163,7 +244,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
         Target::Upscaler | Target::FrameGenerator => match text.trim() {
-            "0" if s.target == Target::Upscaler => Some(0.0),
+            "0" if target == Target::Upscaler => Some(0.0),
             "1" => Some(1.0),
             "2" => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
@@ -205,8 +286,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
 
 /// Gives the layer the value of one of its own options that takes effect
 /// while the title runs (`None`: its default); nothing for the others.
-fn ours(target: Target, value: Option<f64>) {
+fn ours(target: Where, value: Option<f64>) {
     use larp_gpu::reflex::{self, Mode};
+    let target = match target {
+        Where::Title(target) => target,
+        Where::Layer(target) => return layer::ours(target, value),
+    };
     match target {
         Target::Reflex => reflex::set(match value {
             Some(0.0) => Mode::Off,
@@ -227,7 +312,11 @@ fn ours(target: Target, value: Option<f64>) {
 
 /// How one of the layer's own options stands, where it can say: a line
 /// for the menu, empty with nothing to say.
-fn ours_status(target: Target) -> String {
+fn ours_status(target: Where) -> String {
+    let target = match target {
+        Where::Title(target) => target,
+        Where::Layer(target) => return layer::status(target),
+    };
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
@@ -275,17 +364,16 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
-    let mut opts: Vec<Opt> = SETTINGS
-        .iter()
-        .map(|def| Opt {
-            def,
-            wanted: None,
-            running: None,
-            queued: None,
-            title: None,
-            env: env(def),
-        })
-        .collect();
+    let opt = |def: Desc| Opt {
+        def,
+        wanted: None,
+        running: None,
+        queued: None,
+        title: None,
+        env: env(&def),
+    };
+    let mut opts: Vec<Opt> = SETTINGS.iter().map(|def| opt(Desc::from(def))).collect();
+    opts.extend(layer::rows().into_iter().map(|def| opt(Desc::from(def))));
     for line in file.strays() {
         tracing::warn!(
             "settings: {} line {line}: not a `key = value` line, ignored",
@@ -302,7 +390,7 @@ pub fn load(path: PathBuf) {
             );
             continue;
         };
-        match parse(o.def, e.value) {
+        match parse(&o.def, e.value) {
             Some(pick) => o.wanted = pick,
             None => tracing::warn!(
                 "settings: {} line {}: `{}` is not a value of {} ({}), ignored",
@@ -310,7 +398,7 @@ pub fn load(path: PathBuf) {
                 e.line,
                 e.value,
                 e.key,
-                file::values(o.def)
+                file::values(o.def.choices)
             ),
         }
     }
@@ -350,7 +438,7 @@ pub fn load(path: PathBuf) {
             format!("; fixed by the environment: {}", fixed.join(", "))
         }
     );
-    for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
+    for o in opts.iter().filter(|o| matches!(o.def.target, Where::Title(Target::OutputSize { .. }))) {
         let given = match (&o.env, o.running) {
             (Some((_, v)), _) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
             (None, Some(i)) => format!("{} from {}", o.def.choices[i].text, path.display()),
@@ -505,7 +593,11 @@ unsafe fn write(block: *mut u8, at: usize, kind: Kind, v: f64) {
 ///
 /// # Safety
 /// As [`read`].
-unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
+unsafe fn get(block: *const u8, target: Where) -> Option<f64> {
+    let target = match target {
+        Where::Title(target) => target,
+        Where::Layer(_) => return None,
+    };
     // SAFETY: the caller's block; the offsets lie inside it (the table).
     unsafe {
         match target {
@@ -530,7 +622,11 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
 ///
 /// # Safety
 /// As [`write`].
-unsafe fn put(block: *mut u8, target: Target, v: f64) {
+unsafe fn put(block: *mut u8, target: Where, v: f64) {
+    let target = match target {
+        Where::Title(target) => target,
+        Where::Layer(_) => return,
+    };
     // SAFETY: the caller's block; the offsets lie inside it (the table).
     unsafe {
         match target {
@@ -670,7 +766,7 @@ pub unsafe fn asking(manager: usize) {
             continue;
         };
         o.running = pick;
-        if o.def.target.in_block()
+        if o.def.in_block()
             && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.

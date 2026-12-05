@@ -266,7 +266,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
     };
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
-        w @ (When::Now | When::Reset) if !def.target.in_block() => {
+        w @ (When::Now | When::Reset) if !def.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
             if w == When::Now { "at once, by the layer" } else { "at the title's frame reset, which the layer asks for" }
@@ -437,7 +437,7 @@ fn show(s: &State) {
     }
     let line = s.menu.note.clone().unwrap_or(state_line);
     rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
-    if s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
+    if s.manager.is_none() && selected.is_some_and(|o| o.def.in_block()) {
         let last = rows.len() - 1;
         rows[last] = row(
             Band::Plain,
