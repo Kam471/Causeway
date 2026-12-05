@@ -86,6 +86,12 @@ Each has a switch that puts larp's old behaviour back. None is measured on this 
 - `LARP_DSP_GAIN` (2): what computed convolutions are scaled by. The
   hardware's own scaling is not known; Causeway picked 2 by ear. Causeway
   eca45ac2. Code: `larp-hle` `modules/dsp.rs`.
+- `LARP_XMA_REFILL` (on; `0`: off): a voice whose input ran out decoded again
+  once the title published a valid buffer while the context stayed enabled,
+  instead of staying latched as ended for the rest of its life. Long phone
+  calls and streamed radio chatter are the voices that cross an input
+  boundary. Causeway `audio.rs` (the rule at its 735-745). Code: `larp-hle`
+  `modules/audio.rs`. Not measured on this PC.
 
 ## Build
 
