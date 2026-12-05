@@ -712,6 +712,12 @@ pub(crate) fn making_now() -> u64 {
     BUSY.load(Ordering::Relaxed) + HERE_NOW.load(Ordering::Relaxed)
 }
 
+/// Host pipelines made by the title's own threads, since the start: the
+/// compiles a frame cannot see in `making()`, which counts waiters.
+pub(crate) fn title_made() -> u64 {
+    MADE_HERE.load(Ordering::Relaxed)
+}
+
 /// What all of a frame's waits past its budget may take ([`wait_lasting`]).
 const LASTING_FRAME: Duration = Duration::from_secs(4);
 

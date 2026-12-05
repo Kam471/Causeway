@@ -594,6 +594,13 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
+/// Host pipelines made by the title's own threads, since the start: for the
+/// long-frame line, where such a compile is the one thing a wait count cannot
+/// show.
+pub(crate) fn title_made() -> u64 {
+    make::title_made()
+}
+
 /// Host pipelines, for the performance panel: made (compiled by the
 /// driver) and loaded from the library since the start; being made now (our
 /// translation and the driver's compile), and queued and not made yet.

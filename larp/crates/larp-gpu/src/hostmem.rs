@@ -341,6 +341,28 @@ pub(crate) fn now() -> Account {
     Account { pools, free, streamed_free }
 }
 
+/// The card's pools as one short text for another module's line (the
+/// long-frame line): what the layer holds there, largest first, the free
+/// space of its heaps and the kept mip textures. Reads the account, so it is
+/// for a line, not a frame.
+pub(crate) fn card_pools_text() -> String {
+    let a = now();
+    let mb = |b: u64| b >> 20;
+    let list = a
+        .largest(Place::Card)
+        .iter()
+        .map(|&(p, b)| format!("{} {}", p.name(), mb(b)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let kept = crate::mips::kept_bytes();
+    format!(
+        "{} MB in the layer's pools on the card: {list}; free in its heaps there {} MB; kept mip textures {} MB",
+        mb(a.total(Place::Card) - a.free[Place::Card as usize]),
+        mb(a.free[Place::Card as usize]),
+        mb(kept),
+    )
+}
+
 /// The title's write-combined heap's allocator object, 0 until named
 /// ([`title_wc_heap`]).
 static TITLE_WC_HEAP: AtomicU64 = AtomicU64::new(0);
@@ -371,30 +393,43 @@ fn title_wc_heap_use() -> Option<[u64; 3]> {
 const EVERY: Duration = Duration::from_secs(30);
 
 /// When the line was last written, in milliseconds from [`START`]; whether
-/// the card's use was above its budget at the last look.
+/// the card's use was above its budget, and above the layer's target, at the
+/// last look.
 static START: OnceLock<Instant> = OnceLock::new();
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 static OVER: AtomicBool = AtomicBool::new(false);
+static OVER_TARGET: AtomicBool = AtomicBool::new(false);
+
+/// `LARP_MEM_ACCOUNT=1`: the account's line at `info` while the card's use
+/// is over the layer's target (0 or unset: `debug`, as before).
+fn account_at_info() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_MEM_ACCOUNT").as_deref() == Ok("1"))
+}
 
 /// Once a second (the frame line's): writes the account's line every
-/// [`EVERY`], and at once when the card's use first passes its budget.
+/// [`EVERY`], and at once when the card's use first passes its budget or the
+/// layer's target.
 pub(crate) fn second() {
     let start = *START.get_or_init(Instant::now);
     let now = start.elapsed().as_millis() as u64;
     let groups = crate::host::host().and_then(|h| h.video_memory_groups());
     let over = groups.is_some_and(|[own, _]| own[1] > own[0]);
     let passed = over && !OVER.swap(true, Ordering::Relaxed);
-    if !passed && now < WRITTEN.load(Ordering::Relaxed) + EVERY.as_millis() as u64 {
+    let over_target = crate::cardmem::figures().is_some_and(|f| f.used > f.target());
+    let passed_target = over_target && !OVER_TARGET.swap(true, Ordering::Relaxed);
+    if !passed && !passed_target && now < WRITTEN.load(Ordering::Relaxed) + EVERY.as_millis() as u64 {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
-    line(groups, passed);
+    line(groups, passed, passed_target, account_at_info() && over_target);
 }
 
 /// The account's line. The kept mip textures' bytes in it are read under
 /// the mip handles' lock (`crate::mips::kept_bytes`): once a line, not by
-/// the panel.
-fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
+/// the panel. `info` writes it at `info` (over the target with
+/// `LARP_MEM_ACCOUNT=1`); otherwise it is `debug`, as before.
+fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, passed_target: bool, info: bool) {
     let mb = |b: u64| b >> 20;
     let a = now();
     let kept = crate::mips::kept_bytes();
@@ -427,10 +462,40 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             )
         },
     );
-    tracing::debug!(
-        "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
-         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}",
-        if passed { ", as the card's use passes its budget" } else { "" },
+    let note = if passed {
+        ", as the card's use passes its budget"
+    } else if passed_target {
+        ", as the card's use passes its target"
+    } else {
+        ""
+    };
+    let write_combined = match title_wc_heap_use() {
+        Some([used, size, largest]) if size > 0 => format!(
+            "; the title's write-combined heap: {} of {} handed out, its largest allocation {}{}",
+            mb(used),
+            mb(size),
+            mb(largest),
+            match crate::wcdemand::figures() {
+                Some(([now, most, outside, refused], [commits, commit_ms, decommits, decommit_ms])) => format!(
+                    ", committed for it {} (at most {}), {outside} pages committed for an access outside an \
+                     allocation, {refused} commits refused, {commits:.1} commits ({commit_ms:.3} ms) and \
+                     {decommits:.1} decommits ({decommit_ms:.3} ms) a frame",
+                    mb(now),
+                    mb(most)
+                ),
+                None => ", committed whole".to_owned(),
+            }
+        ),
+        _ => String::new(),
+    };
+    let untagged = match UNTAGGED.load(Ordering::Relaxed) {
+        0 => String::new(),
+        n => format!("; {n} objects not counted (they took no private data)"),
+    };
+    let text = format!(
+        "the layer's memory on the host device, MB{note}: on the card {}: {}; free in the layer's heaps there {} (of it in \
+         the streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {system}\
+         {write_combined}{untagged}{}",
         mb(card),
         list(Place::Card),
         mb(a.free[0]),
@@ -438,30 +503,11 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
         mb(a.total(Place::Pc)),
         list(Place::Pc),
         mb(a.free[1]),
-        system,
-        match title_wc_heap_use() {
-            Some([used, size, largest]) if size > 0 => format!(
-                "; the title's write-combined heap: {} of {} handed out, its largest allocation {}{}",
-                mb(used),
-                mb(size),
-                mb(largest),
-                match crate::wcdemand::figures() {
-                    Some(([now, most, outside, refused], [commits, commit_ms, decommits, decommit_ms])) => format!(
-                        ", committed for it {} (at most {}), {outside} pages committed for an access outside an \
-                         allocation, {refused} commits refused, {commits:.1} commits ({commit_ms:.3} ms) and \
-                         {decommits:.1} decommits ({decommit_ms:.3} ms) a frame",
-                        mb(now),
-                        mb(most)
-                    ),
-                    None => ", committed whole".to_owned(),
-                }
-            ),
-            _ => String::new(),
-        },
-        match UNTAGGED.load(Ordering::Relaxed) {
-            0 => String::new(),
-            n => format!("; {n} objects not counted (they took no private data)"),
-        },
         crate::cardmem::line(&a, kept)
     );
+    if info {
+        tracing::info!("{text}");
+    } else {
+        tracing::debug!("{text}");
+    }
 }

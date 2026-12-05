@@ -414,9 +414,10 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
     LAST[2].store(held, Relaxed);
-    tracing::debug!(
+    let text = format!(
         "alias pool: {:#x}+{:#x} laid out on the host: {} members of {} with pages under them, {} MB with memory of its \
-         own each, {} MB in {} heap(s), members overlapping only where the title has them share a page",
+         own each, {} MB in {} heap(s), {} MB saved by sharing, members overlapping only where the title has them share \
+         a page",
         range.0,
         range.1 - range.0,
         ones.len(),
@@ -424,7 +425,17 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         own >> 20,
         held >> 20,
         heaps.len(),
+        own.saturating_sub(held) >> 20,
     );
+    // The saving is the reason the layout is made; one line a layout at
+    // `info`, so a run's log says whether it happened. `LARP_ALIAS_LOG=0`
+    // keeps the old debug-only line.
+    static INFO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *INFO.get_or_init(|| std::env::var("LARP_ALIAS_LOG").as_deref() != Ok("0")) {
+        tracing::info!("{text}");
+    } else {
+        tracing::debug!("{text}");
+    }
     let places = ones
         .iter()
         .enumerate()

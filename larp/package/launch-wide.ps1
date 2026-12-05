@@ -42,6 +42,8 @@ $env:LARP_NATIVE_SIZE = "5120x1440"  # rig: the 32:9 port (LARP_NATIVE_SIZE)
 $env:LARP_CARD_WAIT_WATCH = "1"  # rig: log long card waits (logging only)
 $env:LARP_CARD_RESERVE_MB = "0"  # rig: a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
 $env:LARP_ALIAS_SHARE = "1"  # rig: pack the title's alias-pool copies (0 = off if surfaces look wrong)
+$env:LARP_LONG_FRAME_MS = "250"  # rig: a line for each frame over 250 ms (0 = off)
+$env:LARP_MEM_ACCOUNT = "1"  # rig: the card account at info while over the target
 $env:LARP_PROMPTS = "auto"  # rig: PlayStation prompts when a DualSense is connected (xbox = the title's own)
 $env:LARP_LOG = "info,larp_hle::modules::gameinput=debug"  # rig: why the DualSense is not seen
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'

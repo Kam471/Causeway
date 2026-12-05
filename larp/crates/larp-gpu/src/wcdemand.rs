@@ -163,6 +163,23 @@ pub(crate) fn figures() -> Option<([u64; 4], [f64; 4])> {
     Some((std::array::from_fn(|i| COUNTS[i].load(Relaxed)), per_frame))
 }
 
+/// The heap's counters without taking the per-frame ones: bytes committed
+/// now and at most, commits the host refused, and the commits and decommits
+/// since the start. For the long-frame line, which diffs two samples; `figures`
+/// takes the per-frame figures and is left for the memory line.
+pub(crate) fn totals() -> Option<[u64; 5]> {
+    if RANGE[0].load(Relaxed) == 0 {
+        return None;
+    }
+    Some([
+        COUNTS[0].load(Relaxed),
+        COUNTS[1].load(Relaxed),
+        COUNTS[3].load(Relaxed),
+        COUNTS[4].load(Relaxed),
+        COUNTS[6].load(Relaxed),
+    ])
+}
+
 /// Installs the handler for an access of the heap outside a live
 /// allocation, once.
 fn install() {

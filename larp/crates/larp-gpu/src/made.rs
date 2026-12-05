@@ -15,20 +15,32 @@
 use std::collections::HashMap;
 use std::panic::Location;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 type Site = (&'static str, &'static Location<'static>);
 
 static MADE: Mutex<Option<HashMap<Site, (u64, u64)>>> = Mutex::new(None);
 
+/// Every host object made since the start and its bytes, for the long-frame
+/// line: a sample that costs two atomic adds beside the map.
+static TOTAL: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// One host object of kind `what`, `bytes` long, was made for the caller of
 /// the function this is called in (which is `#[track_caller]`).
 #[track_caller]
 pub(crate) fn at(what: &'static str, bytes: u64) {
+    TOTAL[0].fetch_add(1, Ordering::Relaxed);
+    TOTAL[1].fetch_add(bytes, Ordering::Relaxed);
     let site = (what, Location::caller());
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     let entry = made.get_or_insert_with(HashMap::new).entry(site).or_default();
     entry.0 += 1;
     entry.1 += bytes;
+}
+
+/// Host objects made since the start, and their bytes.
+pub(crate) fn totals() -> [u64; 2] {
+    [TOTAL[0].load(Ordering::Relaxed), TOTAL[1].load(Ordering::Relaxed)]
 }
 
 /// Says what was made since the last line, per frame, most made first.

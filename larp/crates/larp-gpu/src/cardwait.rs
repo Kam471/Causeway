@@ -16,6 +16,7 @@
 //! diagnostics-only `wait_card` and `wait_long` (cnf, 1c2a608,
 //! GPL-3.0-or-later); the run is not failed here.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
@@ -25,6 +26,22 @@ use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 pub(crate) const FIRST: Duration = Duration::from_secs(10);
 /// How often a long wait asks whether the device is gone.
 pub(crate) const SLICE: Duration = Duration::from_secs(1);
+
+/// The longest wait that ended since the last take, in microseconds.
+static LONGEST_US: AtomicU64 = AtomicU64::new(0);
+
+/// The longest wait for the card that ended since the last call, and 0 for
+/// none: for the long-frame line, whose frames a blocking wait is one cause
+/// of. Every wait records its length, watched or not.
+pub(crate) fn take_longest() -> Duration {
+    Duration::from_micros(LONGEST_US.swap(0, Ordering::Relaxed))
+}
+
+/// Records a wait that ended at `since`.
+fn ended(since: Instant) {
+    let us = since.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+    LONGEST_US.fetch_max(us, Ordering::Relaxed);
+}
 
 /// Whether the watch is on (`LARP_CARD_WAIT_WATCH=1`).
 pub(crate) fn on() -> bool {
@@ -59,12 +76,13 @@ pub(crate) fn next(waited: Duration, warned: bool, removed: bool, told: bool) ->
 /// Waits for `event` as `WaitForSingleObject(event, INFINITE)` does; with
 /// the watch on, in slices that log as [`next`] says. `what`: the waiter.
 pub(crate) fn wait(event: HANDLE, what: &str) {
+    let start = Instant::now();
     if !on() {
         // SAFETY: the caller's event, alive for the whole wait.
         unsafe { WaitForSingleObject(event, INFINITE) };
+        ended(start);
         return;
     }
-    let start = Instant::now();
     let (mut warned, mut told) = (false, false);
     let mut slice = FIRST;
     loop {
@@ -73,6 +91,7 @@ pub(crate) fn wait(event: HANDLE, what: &str) {
             if warned {
                 tracing::warn!(what, ms = start.elapsed().as_millis() as u64, "card wait: ended after all");
             }
+            ended(start);
             return;
         }
         // SAFETY: a plain query of a live device.

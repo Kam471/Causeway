@@ -975,6 +975,21 @@ static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
 
+/// The title's streamed-memory count in use and its budget, and the bytes
+/// of the arena committed now; `None` before the title's pager is installed
+/// and served by this allocator. A plain read of the two title counters,
+/// without the title's lock, for a line that only reports: a figure may be
+/// one hand-out old.
+pub(crate) fn streamed_now() -> Option<[u64; 3]> {
+    let t = TITLE.get()?;
+    // SAFETY: the title's counters, eight bytes each in its mapped image,
+    // written by the title's pager under its lock and read here for a log
+    // line (as [`line`] reads them).
+    let (used, budget) =
+        unsafe { ((t.used as *const u64).read_volatile(), (t.budget as *const u64).read_volatile()) };
+    Some([used, budget, COMMITTED.load(Relaxed)])
+}
+
 fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
 }

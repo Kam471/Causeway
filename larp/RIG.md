@@ -22,6 +22,27 @@ none of its code is copied. See `README.md` and `LICENSE`.
   copy of each run's `logs\play.log` kept as `play-<time>.log`.
 - **DualSense**: `SDL3.dll` must sit in the package's `bin\` beside `larp.exe`.
 
+## Rig diagnostics
+
+- **A line for each long frame** (`LARP_LONG_FRAME_MS`, 250; `0`: no line, as
+  before; a number sets the threshold, an hour at most). When the gap between
+  two presents passes it, one `info` line says the draws in the frame, how
+  long the present itself took, the pipelines made (by workers and by the
+  title's own threads), those being made now and queued, the host objects
+  made, the title's write-combined commits, its streamed memory, the longest
+  blocking wait for the card, the card's use against the layer's target and
+  the pools that hold it. The review of the 15:56 session had 13 in-world
+  frames of 0.5 s or more and no line that named their cause. Code:
+  `larp-gpu` `longframe.rs`, with counters read from `made.rs`, `pager.rs`,
+  `wcdemand.rs`, `cardwait.rs`, `pipeline/make.rs` and `hostmem.rs`.
+  Not measured here yet; the next run's log is the measurement.
+- `LARP_MEM_ACCOUNT=1`: the layer's memory account (`hostmem::line`) at
+  `info` while the card's use is over the target, and at the first pass of
+  it (unset or `0`: `debug`, as before). It names each pool's MB, what the
+  budget gives up and the title's write-combined heap.
+- `LARP_ALIAS_LOG=0`: the alias pool's laid-out line stays at `debug`, as
+  before; otherwise it is `info` and says how many MB sharing saved.
+
 ## Fixes taken from Causeway / Darner (GPL-3.0)
 
 Each has a switch that puts larp's old behaviour back. None is measured on this PC.
