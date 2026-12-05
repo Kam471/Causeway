@@ -38,8 +38,23 @@ Paste this to the next AI session that works on the owner's GTA VI rig. Paths us
 - Memory: `LARP_ALIAS_SHARE=1` and `--card-budget 13824` are on in the launcher; `LARP_CARD_RESERVE_MB` is 0
   (a 4 GB reserve made the freezes worse).
 
-None of the 12-05 afternoon ports has been confirmed in play yet (audio, prompts, DualSense extras, menu rows).
-Ask the owner how they went before building on them.
+The owner confirmed the afternoon ports work in play (calls, radio, prompts, triggers, menu).
+
+## Log review of the 15:56 session (all ports confirmed working by the owner)
+
+20 min, no crash, 29-30 rendered fps (~60 with frame gen), card memory peak 14.0 GB total, 13 in-world frames
+of 0.5 s or more (2 over 3 s) with no cause in the log. Full report: `victory-rig\ds\log-review-report.md`.
+`texture_lod_bias = auto-soft` was set in the owner's settings.ini afterwards. Next work, best first:
+
+1. Log each frame over 250 ms with its state (draws, pipelines being made, card use vs target, streaming), and
+   put the card account (`hostmem::line`) and the alias pool's saving at info level. Low risk; do it first.
+2. The swap chain is 7680x2160 for a 5120x1440 display (`crates/larp-gpu/src/host.rs` present): size it to the
+   display. Medium risk, needs a screenshot check.
+3. Frame time tracks draw count (r 0.61, 23 ms at <4k draws vs 41 ms at 16-20k): one run with
+   `LARP_CARD_TIMES=1`, then look at per-draw cost in `list.rs`/`draw.rs`.
+4. `LARP_RT_POSITIONS_MB` below 512 may free ~400 MB (visual check).
+5. Two buffer views left null (`descriptor/host.rs`), view heap cut at 606,782 of 1,245,184 slots.
+Not worth it: lower resolution, more memory reserve, more pipeline preloading.
 
 ## Open items
 
