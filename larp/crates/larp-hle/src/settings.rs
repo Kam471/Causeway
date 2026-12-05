@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
-pub use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input};
+pub use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, darner_keys, input, key_action, sticks_toggle};
 
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).

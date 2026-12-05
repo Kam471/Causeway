@@ -4,6 +4,11 @@
 //! gives the buttons held at each of its polls). While it is open, and
 //! until everything is let go after it closes, the title is given no pad
 //! or keyboard input. Drawn by `larp_gpu::overlay`.
+//!
+//! Controls follow Darner's menu (GPL-3.0) unless `LARP_MENU_DARNER_KEYS=0`:
+//! F1 as well as F10 toggles, a pad's L3 and R3 together toggle, Left/Right
+//! change the picked value, and the page moves on the shoulders, Tab and the
+//! page keys.
 
 use std::time::{Duration, Instant};
 
@@ -22,6 +27,46 @@ pub const BACK: u32 = 0x20;
 pub const PREV_PAGE: u32 = 0x40;
 pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
+
+/// Darner's controls (`LARP_MENU_DARNER_KEYS`, on; `0`: larp's own).
+pub fn darner_keys() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_MENU_DARNER_KEYS").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The menu action of keyboard virtual key `vk` (0 for none): F10, the
+/// arrows, Enter, Escape, Tab, Page Up and Page Down, and with Darner's
+/// controls F1 too.
+pub fn key_action(vk: u8, darner: bool) -> u32 {
+    match vk {
+        0x79 => TOGGLE,
+        0x70 if darner => TOGGLE,
+        0x26 => UP,
+        0x28 => DOWN,
+        0x25 => LEFT,
+        0x27 => RIGHT,
+        0x0D => CONFIRM,
+        0x1B => BACK,
+        0x09 | 0x22 => NEXT_PAGE,
+        0x21 => PREV_PAGE,
+        _ => 0,
+    }
+}
+
+/// Both stick buttons held toggle the menu, with Darner's controls.
+pub fn sticks_toggle(left: bool, right: bool, darner: bool) -> u32 {
+    if darner && left && right { TOGGLE } else { 0 }
+}
+
+/// What Left/Right do with no value being chosen: with Darner's controls
+/// the step (-1, 1) of the picked value, else none (they turn the page).
+fn value_step(act: u32, darner: bool) -> Option<isize> {
+    match (darner, act & (LEFT | RIGHT)) {
+        (true, LEFT) => Some(-1),
+        (true, RIGHT) => Some(1),
+        _ => None,
+    }
+}
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
@@ -160,6 +205,15 @@ fn act_on(s: &mut State, act: u32) {
         s.menu.cursor[page] = (at + list.len() - 1) % list.len();
     } else if act & DOWN != 0 {
         s.menu.cursor[page] = (at + 1) % list.len();
+    } else if let Some(d) = value_step(act, darner_keys()) {
+        match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
+            Some(var) => s.menu.note = Some(format!("Fixed by {var} in the environment: not changed here.")),
+            None => {
+                let n = (s.opts[o].def.choices.len() + 1) as isize;
+                let to = (index(s.opts[o].wanted) as isize + d).rem_euclid(n) as usize;
+                change(s, o, pick(to));
+            }
+        }
     } else if act & (LEFT | PREV_PAGE) != 0 {
         s.menu.page = (page + PAGES.len() - 1) % PAGES.len();
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
@@ -390,6 +444,8 @@ fn show(s: &State) {
     rows.push(rule());
     let hints = if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
+    } else if darner_keys() {
+        "Up/Down pick   Left/Right change   Enter list   Tab/LB/RB page   Esc close   F1/F10 hide"
     } else {
         "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
     };
@@ -398,4 +454,51 @@ fn show(s: &State) {
         columns: COLUMNS,
         rows,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f1_toggles_only_with_darner_keys() {
+        assert_eq!(key_action(0x70, true), TOGGLE);
+        assert_eq!(key_action(0x70, false), 0);
+        assert_eq!(key_action(0x79, true), TOGGLE);
+        assert_eq!(key_action(0x79, false), TOGGLE);
+        assert_eq!(key_action(0x78, true), 0, "F9 stays the perf panel");
+    }
+
+    #[test]
+    fn keys_map_as_before() {
+        for darner in [true, false] {
+            assert_eq!(key_action(0x26, darner), UP);
+            assert_eq!(key_action(0x28, darner), DOWN);
+            assert_eq!(key_action(0x25, darner), LEFT);
+            assert_eq!(key_action(0x27, darner), RIGHT);
+            assert_eq!(key_action(0x0D, darner), CONFIRM);
+            assert_eq!(key_action(0x1B, darner), BACK);
+            assert_eq!(key_action(0x09, darner), NEXT_PAGE);
+            assert_eq!(key_action(0x22, darner), NEXT_PAGE);
+            assert_eq!(key_action(0x21, darner), PREV_PAGE);
+        }
+    }
+
+    #[test]
+    fn both_sticks_toggle() {
+        assert_eq!(sticks_toggle(true, true, true), TOGGLE);
+        assert_eq!(sticks_toggle(true, false, true), 0);
+        assert_eq!(sticks_toggle(false, true, true), 0);
+        assert_eq!(sticks_toggle(true, true, false), 0);
+    }
+
+    #[test]
+    fn left_right_change_value_or_page() {
+        assert_eq!(value_step(LEFT, true), Some(-1));
+        assert_eq!(value_step(RIGHT, true), Some(1));
+        assert_eq!(value_step(LEFT | RIGHT, true), None);
+        assert_eq!(value_step(UP, true), None);
+        assert_eq!(value_step(LEFT, false), None);
+        assert_eq!(value_step(RIGHT, false), None);
+    }
 }

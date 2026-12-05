@@ -126,3 +126,7 @@ the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/ga
 - `LARP_DS_TRIGGER_RUMBLE=wall`: trigger rumble as a firm wall, not a vibration (unset: vibration).
 - `LARP_DS_LIGHTBAR` (`#RRGGBB`, `red`, `amber`, `magenta`, `white`): the DualSense light bar colour (unset: SDL's).
 - `LARP_DS_TOUCHPAD` (on; `0`: off): the touchpad click is View, as on Causeway.
+
+## Settings menu controls (from Darner, GPL-3.0)
+
+The F10 menu follows Darner's F1 menu controls (`darner-gpu/src/host/menu.rs`): F1 or F10 toggles, L3+R3 together toggle on a pad, Up/Down pick, Left/Right change the picked value, Enter/A opens the choice list, Tab/Page keys/shoulders turn the page, Esc/B close. `LARP_MENU_DARNER_KEYS=0` restores larp's own controls (Left/Right turn the page, no F1, no L3+R3). Not tried in the game yet.

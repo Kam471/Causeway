@@ -278,19 +278,6 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// the title gets pads at rest and no keys.
 fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
     use crate::settings as menu;
-    // Virtual keys: F10, the arrows, Enter, Escape, Tab, Page Up, Page Down.
-    const KEYS: [(u8, u32); 10] = [
-        (0x79, menu::TOGGLE),
-        (0x26, menu::UP),
-        (0x28, menu::DOWN),
-        (0x25, menu::LEFT),
-        (0x27, menu::RIGHT),
-        (0x0D, menu::CONFIRM),
-        (0x1B, menu::BACK),
-        (0x09, menu::NEXT_PAGE),
-        (0x21, menu::PREV_PAGE),
-        (0x22, menu::NEXT_PAGE),
-    ];
     const BUTTONS: [(u32, u32); 8] = [
         (UP, menu::UP),
         (DOWN, menu::DOWN),
@@ -301,12 +288,11 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
         (LEFT_SHOULDER, menu::PREV_PAGE),
         (RIGHT_SHOULDER, menu::NEXT_PAGE),
     ];
-    let mut held = KEYS
-        .iter()
-        .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
-        .fold(0, |all, (_, action)| all | action);
+    let darner = menu::darner_keys();
+    let mut held = keys.iter().fold(0, |all, k| all | menu::key_action(k.virtual_key, darner));
     for pad in pads.iter().flatten() {
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
+        held |= menu::sticks_toggle(pad.buttons & LEFT_STICK != 0, pad.buttons & RIGHT_STICK != 0, darner);
         // The left stick as a d-pad.
         for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
             if on {
