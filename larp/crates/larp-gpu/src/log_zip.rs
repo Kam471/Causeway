@@ -311,7 +311,8 @@ pub fn enabled() -> bool {
     })
 }
 
-/// F6 was pressed: writes the zip now (in game, with [`MOST_IN_GAME`]).
+/// F6 was pressed: zips the logs on a thread of its own (level-9 deflate of a
+/// long log takes a while, and the title keeps drawing meanwhile).
 pub fn at_key() {
     let Some((logs, titles, settings)) = ({
         let sources = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
@@ -320,15 +321,20 @@ pub fn at_key() {
         tracing::warn!("bug report: no logs folder was registered at the start");
         return;
     };
-    match make_capped(&logs, &titles, settings.as_deref(), current_log().as_deref(), MOST_IN_GAME, TAIL) {
-        Ok((zip, names)) => {
-            tracing::info!(zip = %zip.display(), files = names.len(), "bug report: the logs are zipped");
-            if names.is_empty() {
-                tracing::warn!("bug report: no log file was found");
+    let zipping = move || {
+        match make_capped(&logs, &titles, settings.as_deref(), current_log().as_deref(), MOST_IN_GAME, TAIL) {
+            Ok((zip, names)) => {
+                tracing::info!(zip = %zip.display(), files = names.len(), "bug report: the logs are zipped");
+                if names.is_empty() {
+                    tracing::warn!("bug report: no log file was found");
+                }
+                show(&zip);
             }
-            show(&zip);
+            Err(e) => tracing::warn!(error = %e, "bug report: the logs were not zipped"),
         }
-        Err(e) => tracing::warn!(error = %e, "bug report: the logs were not zipped"),
+    };
+    if let Err(e) = std::thread::Builder::new().name("larp-log-zip".into()).spawn(zipping) {
+        tracing::warn!(error = %e, "bug report: no thread to zip the logs");
     }
 }
 
