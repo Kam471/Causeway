@@ -23,6 +23,12 @@ pub(super) enum Target {
     /// layer as it was; off starts the world at once and makes them beside
     /// it.
     PreloadShaders,
+    /// The DLSS render preset (model) the feature is made with
+    /// (`larp_gpu::dlss::ask_preset`).
+    DlssPreset,
+    /// DLSS at the output size, in place of the upscaler's render size
+    /// (`larp_gpu::dlss::ask_dlaa`).
+    Dlaa,
 }
 
 impl Target {
@@ -30,6 +36,8 @@ impl Target {
     pub(super) fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::PreloadShaders => Some("on"),
+            Target::DlssPreset => Some("M"),
+            Target::Dlaa => Some("off"),
         }
     }
 }
@@ -55,17 +63,49 @@ const fn c(text: &'static str, value: f64) -> Choice {
 
 const SWITCH: &[Choice] = &[c("on", 1.0), c("off", 0.0)];
 
+/// The values the DLSS model row stores: 0 asks for the model the mode
+/// calls for, a letter's number is that preset (`A` = 1, so `K` = 11).
+const DLSS_MODELS: &[Choice] = &[
+    c("auto", 0.0),
+    c("k", 11.0),
+    c("j", 10.0),
+    c("m", 13.0),
+    c("l", 12.0),
+];
+
 /// Every row, in the order of the menu after the title's own rows.
-pub(super) const ROWS: &[Setting] = &[Setting {
-    key: "preload_shaders",
-    page: Page::Picture,
-    label: "Preload shaders",
-    about: "Hold the title at its menu until the pipelines the earlier runs' list names are made, so the world starts without waiting for them. Off starts at once and makes them while you play.",
-    target: Target::PreloadShaders,
-    choices: SWITCH,
-    when: When::Now,
-    switch: "LARP_MENU_PRELOAD",
-}];
+pub(super) const ROWS: &[Setting] = &[
+    Setting {
+        key: "preload_shaders",
+        page: Page::Picture,
+        label: "Preload shaders",
+        about: "Hold the title at its menu until the pipelines the earlier runs' list names are made, so the world starts without waiting for them. Off starts at once and makes them while you play.",
+        target: Target::PreloadShaders,
+        choices: SWITCH,
+        when: When::Now,
+        switch: "LARP_MENU_PRELOAD",
+    },
+    Setting {
+        key: "dlss_model",
+        page: Page::Picture,
+        label: "DLSS model",
+        about: "The DLSS render preset (the model the feature is made with): M is the layer's default; auto takes L at ultra performance, M at performance and K elsewhere (balanced, quality, DLAA), as NVIDIA's own override does.",
+        target: Target::DlssPreset,
+        choices: DLSS_MODELS,
+        when: When::Start("the model is fixed when DLSS makes its feature; the title makes it again at its next frame reset or start"),
+        switch: "LARP_MENU_DLSS",
+    },
+    Setting {
+        key: "dlaa",
+        page: Page::Picture,
+        label: "DLAA",
+        about: "DLSS at the output size, with no upscaling: the finest DLSS picture, and the slowest. Beats the upscaler and upscaler mode rows while it is on.",
+        target: Target::Dlaa,
+        choices: SWITCH,
+        when: When::Reset,
+        switch: "LARP_MENU_DLSS",
+    },
+];
 
 /// Whether a switch's value leaves its row in: on unless it is exactly `0`
 /// (or `off`, either case); unread is on. Pure.
@@ -88,6 +128,8 @@ pub(super) fn rows() -> Vec<&'static Setting> {
 pub(super) fn ours(target: Target, value: Option<f64>) {
     match target {
         Target::PreloadShaders => larp_gpu::pipeline::ask_preload(value.unwrap_or(1.0) != 0.0),
+        Target::DlssPreset => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
+        Target::Dlaa => larp_gpu::dlss::ask_dlaa(value.unwrap_or(0.0) != 0.0),
     }
 }
 
@@ -96,6 +138,8 @@ pub(super) fn ours(target: Target, value: Option<f64>) {
 pub(super) fn status(target: Target) -> String {
     match target {
         Target::PreloadShaders => larp_gpu::pipeline::preload_status(),
+        Target::DlssPreset => larp_gpu::dlss::preset_status(),
+        Target::Dlaa => larp_gpu::dlss::dlaa_status(),
     }
 }
 

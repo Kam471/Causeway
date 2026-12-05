@@ -71,6 +71,14 @@ const DEFAULT: u32 = u32::MAX;
 static ASKED_UPSCALER: AtomicU32 = AtomicU32::new(DEFAULT);
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
 
+/// Whether DLAA is asked for: DLSS at the output size, in place of the
+/// render size the upscaler's mode asks (`larp_hle::settings` DLAA row).
+static ASKED_DLAA: AtomicBool = AtomicBool::new(false);
+
+/// The DLSS preset asked for (`larp_hle::settings` DLSS MODEL row):
+/// [`PRESET_UNASKED`] leaves the environment's choice (else M).
+static ASKED_PRESET: AtomicU32 = AtomicU32::new(PRESET_UNASKED);
+
 /// What the title is answered with: the scale's bits, the upscaler above
 /// them ([`UPSCALER_SHIFT`]); nothing until the title first asks.
 static TAKEN: AtomicU64 = AtomicU64::new(NOT_TAKEN);
@@ -131,7 +139,40 @@ fn asked_upscaler() -> u32 {
 }
 
 fn asked_for() -> u64 {
+    // DLAA is DLSS at the output size: it beats the upscaler rows while it
+    // is on, and leaves them if DLSS cannot answer in this run.
+    if ASKED_DLAA.load(Relaxed) && ready(DLSS) {
+        return u64::from(1.0f32.to_bits()) | u64::from(DLSS) << UPSCALER_SHIFT;
+    }
     u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+}
+
+/// Asks for DLAA (`true`) or for the upscaler rows again (`false`), from
+/// any thread: taken at the title's frame reset, as [`ask_scale`] is.
+pub fn ask_dlaa(on: bool) {
+    if ASKED_DLAA.swap(on, Relaxed) != on {
+        tracing::info!(
+            "upscaler: DLAA asked {}",
+            if on { "for: DLSS at the output size" } else { "off: the upscaler and its mode apply again" }
+        );
+    }
+}
+
+/// The DLAA row's line for the menu: when it is on and DLSS cannot answer,
+/// or when it waits to be taken; empty otherwise.
+pub fn dlaa_status() -> String {
+    if !ASKED_DLAA.load(Relaxed) {
+        return String::new();
+    }
+    if !ready(DLSS) {
+        let why = MISSING[0].get().map_or("not readied", String::as_str);
+        return format!("DLAA not there: {why}.");
+    }
+    match TAKEN.load(Relaxed) {
+        taken if taken != NOT_TAKEN && upscaler_of(taken) == DLSS && f32::from_bits(taken as u32) >= 1.0 => String::new(),
+        _ if live() => "DLAA asked: waits for the title's frame reset.".to_owned(),
+        _ => "DLAA asked: taken at the next start.".to_owned(),
+    }
 }
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
@@ -514,7 +555,6 @@ pub(crate) struct Ngx {
     pub(crate) evaluate: EvaluateFeature,
     pub(crate) release: ReleaseFeature,
     pub(crate) layout: Layout,
-    preset: u32,
     negate_jitter: bool,
 }
 
@@ -643,21 +683,82 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else M.
-fn preset() -> u32 {
-    match std::env::var("LARP_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_M,
-                },
+/// The preset the menu asks for: [`PRESET_UNASKED`] leaves the environment
+/// (else M), [`PRESET_AUTO`] the model the mode calls for.
+const PRESET_UNASKED: u32 = u32::MAX;
+const PRESET_AUTO: u32 = 0;
+/// The presets [`auto_preset`] picks between: K, L and M, the letters'
+/// numbers (`A` = 1). M is the layer's own default.
+const PRESET_K: u32 = 11;
+const PRESET_L: u32 = 12;
+
+/// Asks for a DLSS preset (`Some`: a letter's number, [`PRESET_AUTO`] for
+/// the model the mode calls for; `None`: the environment's choice, else
+/// M), from any thread. Taken when the DLSS feature is next made: at the
+/// title's frame reset, or at the next start.
+pub fn ask_preset(preset: Option<u32>) {
+    let asked = preset.unwrap_or(PRESET_UNASKED);
+    if ASKED_PRESET.swap(asked, Relaxed) != asked {
+        tracing::info!(
+            "DLSS: preset {} asked (taken when the feature is next made)",
+            if asked == PRESET_UNASKED {
+                "of the environment".to_owned()
+            } else if asked == PRESET_AUTO {
+                "auto".to_owned()
+            } else {
+                preset_name(asked)
             }
-        }
-        Err(_) => PRESET_M,
+        );
     }
+}
+
+/// The model the render size calls for, as NVIDIA's own override chooses
+/// it (Darner's rule): L at ultra performance, M at performance, K
+/// elsewhere (balanced, quality, DLAA). Pure.
+fn auto_preset(scale: f32) -> u32 {
+    if scale <= 0.4 {
+        PRESET_L
+    } else if scale <= 0.55 {
+        PRESET_M
+    } else {
+        PRESET_K
+    }
+}
+
+/// The preset asked, with the menu's choice first, then
+/// `LARP_DLSS_PRESET` (a letter or the number), else M.
+fn preset() -> u32 {
+    match ASKED_PRESET.load(Relaxed) {
+        PRESET_AUTO => auto_preset(f32::from_bits(ASKED_SCALE.load(Relaxed))),
+        PRESET_UNASKED => match std::env::var("LARP_DLSS_PRESET") {
+            Ok(v) => {
+                let v = v.trim();
+                match v.parse::<u32>() {
+                    Ok(n) => n,
+                    Err(_) => match v.to_ascii_uppercase().as_bytes() {
+                        [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
+                        _ => PRESET_M,
+                    },
+                }
+            }
+            Err(_) => PRESET_M,
+        },
+        asked => asked,
+    }
+}
+
+/// The preset row's line for the menu: which model the feature is made
+/// with, and when a change is taken; empty with nothing to say.
+pub fn preset_status() -> String {
+    if !ready(DLSS) {
+        return String::new();
+    }
+    let asked = preset();
+    let name = match ASKED_PRESET.load(Relaxed) {
+        PRESET_AUTO => format!("{} (auto)", preset_name(asked)),
+        _ => preset_name(asked),
+    };
+    format!("The feature is made with preset {name}; a change is taken when it is made again.")
 }
 
 fn preset_name(preset: u32) -> String {
@@ -760,7 +861,6 @@ pub fn prepare() -> Result<String, String> {
             model.as_deref().unwrap_or("none: LARP_DLSS_PATH unset")
         ));
     }
-    let preset = preset();
     let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
         capability: get_capability,
@@ -770,13 +870,12 @@ pub fn prepare() -> Result<String, String> {
         evaluate,
         release,
         layout,
-        preset,
         negate_jitter,
     });
     Ok(format!(
         "NGX core {core}, model folder {}, preset {}, parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),
-        preset_name(preset),
+        preset_name(preset()),
         layout.name,
         if negate_jitter { ", jitter negated (LARP_DLSS_JITTER=negate)" } else { "" }
     ))
@@ -1163,6 +1262,7 @@ fn make_feature(
     map.set_i32(c"DLSS.Feature.Create.Flags", flags);
     map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
     map.set_i32(c"FreeMemOnReleaseFeature", 1);
+    let preset = preset();
     for hint in [
         c"DLSS.Hint.Render.Preset.DLAA",
         c"DLSS.Hint.Render.Preset.Quality",
@@ -1171,7 +1271,7 @@ fn make_feature(
         c"DLSS.Hint.Render.Preset.UltraPerformance",
         c"DLSS.Hint.Render.Preset.UltraQuality",
     ] {
-        map.set_u32(hint, ngx.preset);
+        map.set_u32(hint, preset);
     }
     let mut handle = std::ptr::null_mut();
     // (What the feature takes of the card is in no pool of the account:
@@ -1196,7 +1296,7 @@ fn make_feature(
         render = format_args!("{}x{}", render[0], render[1]),
         output = format_args!("{}x{}", output[0], output[1]),
         perf_quality = quality,
-        preset = preset_name(ngx.preset),
+        preset = preset_name(preset),
         flags = format_args!("{flags:#x}"),
         "DLSS: feature made"
     );
@@ -1511,6 +1611,7 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod render_size_tests {
     use super::capped_render_size;
+    use super::{auto_preset, PRESET_K, PRESET_L, PRESET_M};
 
     #[test]
     fn the_render_size_is_held_under_the_cap() {
@@ -1523,5 +1624,15 @@ mod render_size_tests {
         let (w, h) = capped_render_size(5120, 1440, 1.0, 2560 * 1440);
         assert!(u64::from(w as u32) * u64::from(h as u32) <= 2560 * 1440, "{w}x{h}");
         assert!(w > 2560 && h > 720, "{w}x{h}");
+    }
+
+    #[test]
+    fn auto_takes_the_model_of_the_mode() {
+        // Ultra performance: L; performance: M; balanced, quality and DLAA: K.
+        assert_eq!(auto_preset(1.0 / 3.0), PRESET_L);
+        assert_eq!(auto_preset(0.5), PRESET_M);
+        assert_eq!(auto_preset(0.58), PRESET_K);
+        assert_eq!(auto_preset(2.0 / 3.0), PRESET_K);
+        assert_eq!(auto_preset(1.0), PRESET_K);
     }
 }

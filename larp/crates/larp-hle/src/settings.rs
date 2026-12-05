@@ -144,7 +144,11 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Where::Title(Target::Upscaler | Target::UpscalerScale)) && !larp_gpu::dlss::live() => {
+            When::Reset if matches!(
+                self.def.target,
+                Where::Title(Target::Upscaler | Target::UpscalerScale) | Where::Layer(layer::Target::Dlaa)
+            ) && !larp_gpu::dlss::live() =>
+            {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
             w => w,
