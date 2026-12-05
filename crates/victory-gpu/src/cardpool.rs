@@ -216,7 +216,7 @@ pub fn report_if_unmade(size: u64) {
     use std::sync::atomic::AtomicBool;
     static SHOWN: AtomicBool = AtomicBool::new(false);
     let made = POOL.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-    let popup = std::env::var_os("VICTORY_CARD_POOLS_POPUP").is_none_or(|v| v != "0");
+    let popup = crate::toggled!("VICTORY_CARD_POOLS_POPUP");
     if !should_report(asked().map(|a| a.0), size, made, popup, SHOWN.load(Relaxed)) || SHOWN.swap(true, Relaxed) {
         return;
     }

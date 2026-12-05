@@ -77,8 +77,7 @@ static MADE: Mutex<Option<Made>> = Mutex::new(None);
 static PRIMED: OnceLock<std::collections::HashMap<Words, u32>> = OnceLock::new();
 
 fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SAMPLER_ORDER").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SAMPLER_ORDER")
 }
 
 /// The list is kept in `dir` (the pipelines' folder of the cache) from now on.

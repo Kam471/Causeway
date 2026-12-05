@@ -315,8 +315,7 @@ fn partial_due(at: Option<u64>, frame: u64, written: bool) -> bool {
 /// the next frame (`VICTORY_PARTIAL_WRITTEN=1`; off by default: every 30th
 /// frame only, as before).
 fn partial_written() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PARTIAL_WRITTEN").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PARTIAL_WRITTEN")
 }
 
 /// Whether a guarded texture whose memory the hash found changed although
@@ -332,8 +331,7 @@ fn partial_written() -> bool {
 /// never caught changing). `VICTORY_TEXTURE_HOT=0`: every eighth frame
 /// only, as before.
 fn hot_textures() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_HOT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_TEXTURE_HOT")
 }
 
 /// Where in the turn's frames a texture's turn falls. By its 64 KB block
@@ -342,8 +340,7 @@ fn hot_textures() -> bool {
 /// `VICTORY_TEXTURE_TURN_SPREAD=1` mixes the page number instead, so the
 /// same bytes spread over all the frames.
 fn turn_phase(start: usize) -> u64 {
-    static SPREAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *SPREAD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_TURN_SPREAD").is_some_and(|v| v == "1")) {
+    if crate::asked_for!("VICTORY_TEXTURE_TURN_SPREAD") {
         (start as u64 >> 12).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40
     } else {
         (start >> 16) as u64
@@ -509,8 +506,7 @@ fn direct(
     read: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
 ) -> bool {
     use windows::Win32::Graphics::Dxgi::Common::*;
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| std::env::var_os("VICTORY_ALIAS_DIRECT").is_some_and(|v| v == "1"));
+    let on = crate::asked_for!("VICTORY_ALIAS_DIRECT");
     let word = |f| f == DXGI_FORMAT_R32_UINT || f == DXGI_FORMAT_R32_SINT;
     let shared = |f| f == DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
     on && (word(written) && shared(read) || shared(written) && word(read))
@@ -796,8 +792,7 @@ mod mirror_len_tests {
 }
 
 fn no_wait() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_NO_WAIT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_TEXTURE_NO_WAIT")
 }
 
 /// Whether a refresh that does not wait ([`no_wait`]) and finds a page
@@ -814,8 +809,7 @@ fn no_wait() -> bool {
 /// uploads put zeros over a filled level (run pic1-1; 68,700 refreshes left
 /// in the 150 s of world of run play1).
 fn fill_unlocked() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_FILL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_TEXTURE_FILL")
 }
 
 /// Since the last frame-rate line, with [`no_wait`]: refreshes that read
@@ -842,8 +836,7 @@ pub(crate) static EXACT_UNLOCKED: [std::sync::atomic::AtomicU64; 2] = [const { s
 /// waiting for title memory to hold still (diag run of 2026-11-26 15:58,
 /// with `VICTORY_TEXTURE_NO_WAIT=1`, where only exact refreshes wait).
 fn exact_unlocked() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_EXACT_NO_WAIT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_EXACT_NO_WAIT")
 }
 
 /// Since the last frame-rate line, of texture refreshes on every thread, in
@@ -899,8 +892,7 @@ fn with_read<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
 /// another reason (`crate::watch::title_memory_reading`); this switch is
 /// left to tell whether the copy was what lost the device.
 fn through_copy() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_COPY").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_TEXTURE_COPY")
 }
 
 /// Calls `f` with the `size` bytes of title memory at `memory`, read
@@ -1330,8 +1322,7 @@ thread_local! {
 /// the texture's blocks (a change of protection, under the lock every other
 /// refresh wants), and the title's next write there faults to open them.
 fn once() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_ONCE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_TEXTURE_ONCE")
 }
 
 /// Whether the first filling of a staging buffer that the pass over textures
@@ -1495,7 +1486,7 @@ pub(crate) fn digest(bytes: &[u8]) -> Digest {
 fn digest_aes_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::arch::is_x86_feature_detected!("aes") && std::env::var_os("VICTORY_DIGEST_AES").is_none_or(|v| v != "0")
+        std::arch::is_x86_feature_detected!("aes") && crate::toggled!("VICTORY_DIGEST_AES")
     })
 }
 
@@ -1896,8 +1887,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
 /// check found, in the submission that samples it. A candidate of the
 /// flicker at scene loads (analysis 6.12).
 pub(crate) fn prelude_uploads() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_UPLOADS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PRELUDE_UPLOADS")
 }
 
 /// Whether the prelude of the list being submitted records the upload into
@@ -1938,8 +1928,7 @@ fn is_host_written(resource: usize) -> bool {
 /// `VICTORY_PRELUDE_RECHECK=0`: a prelude upload is not checked again at
 /// submission for a host write made after its list was recorded (as before).
 fn prelude_recheck() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_RECHECK").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PRELUDE_RECHECK")
 }
 
 impl PreludeUpload {
@@ -2205,8 +2194,7 @@ fn over_write(resource: usize, skipped: bool) {
 /// the launches (ScarlettPort, 2026-11-27: 15-37 found per run, no noise
 /// face in 4 of 4 runs with the guard).
 fn upload_guard() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UPLOAD_GUARD").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_UPLOAD_GUARD")
 }
 
 /// The guard's predicates: an upload buffer of 64-bit values, used in turn.
@@ -2441,8 +2429,7 @@ pub(crate) fn zeros(list: &HostList, host: &crate::host::Host, texture: &ID3D12R
 /// again. The buffer grows by powers of two; one outgrown stays, as a list
 /// recorded with it may not have run.
 fn shared_zeros(host: &crate::host::Host, size: u64) -> Option<ID3D12Resource> {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_SHARED_ZEROS").is_none_or(|v| v != "0")) || size > 256 << 20 {
+    if !crate::toggled!("VICTORY_SHARED_ZEROS") || size > 256 << 20 {
         return None;
     }
     static ZEROS: Mutex<(Option<(ID3D12Resource, u64)>, Vec<ID3D12Resource>)> = Mutex::new((None, Vec::new()));
@@ -2853,13 +2840,12 @@ impl Staging {
         // the hash, which is taken every eighth frame only, by the
         // texture's address, so the textures take turns.
         // `VICTORY_TEXTURE_GUARD=0` hashes at every check, as before.
-        static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
         // The guard saw a write since the last check.
         let mut seen = false;
         if !alone
-            && *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"))
+            && crate::toggled!("VICTORY_TEXTURE_GUARD")
             && let Some((now, changed)) = waited(1, || crate::watch::writes_since(start, start + size, true, last.asked))
         {
             const HASH_EVERY: u64 = 8;
@@ -2896,7 +2882,7 @@ impl Staging {
         // it a page went between the asking and the read in runs 71 and
         // 74).
         static LOCKLESS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-            std::env::var_os("VICTORY_REFRESH_LOCKLESS").is_some_and(|v| v == "1")
+            crate::asked_for!("VICTORY_REFRESH_LOCKLESS")
         });
         if *LOCKLESS {
             let epoch = crate::watch::changes();
@@ -3290,8 +3276,7 @@ pub(crate) fn staged_memory(resource: This) -> Option<(u64, u64)> {
 /// up. The largest level is about three quarters of a 2D texture's bytes,
 /// so it is hashed whole only with all the rest.
 fn full_fingerprint() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FULL_FINGERPRINT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_FULL_FINGERPRINT")
 }
 
 /// A fingerprint of the title memory `[at, at + len)`, never 0: of all of
@@ -3365,8 +3350,7 @@ fn staged_from(resource: This) -> u32 {
 /// byte, and a texture uploaded again costs a staging buffer, a detiling and
 /// a copy more than this look.) `VICTORY_TEXTURE_SAME=0`: not asked.
 pub(crate) fn unchanged(resource: This, first: u32) -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SAME").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_TEXTURE_SAME") {
         return false;
     }
     let Some(copy) = crate::resource::made_copy(resource) else {
@@ -3425,13 +3409,12 @@ pub(crate) fn is_staged(resource: This) -> bool {
 /// ([`mapped_bytes`]). `VICTORY_STAGED_ASK_ALL=1`: Windows is asked of every
 /// texture, as before.
 pub(crate) fn staged(resource: This, ask: bool) -> Option<(u64, bool)> {
-    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let s = {
         let map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
         map.as_ref()?.get(&(resource as usize))?.clone()
     };
     let whole = !ask
-        || if *ALL.get_or_init(|| std::env::var_os("VICTORY_STAGED_ASK_ALL").is_some_and(|v| v == "1")) {
+        || if crate::asked_for!("VICTORY_STAGED_ASK_ALL") {
             committed(s.memory, s.read)
         } else {
             !crate::resource::at_title_address(resource) || all_there(s.memory, s.read)
@@ -3449,8 +3432,7 @@ fn all_there(at: *const u8, len: usize) -> bool {
 /// Whether how much of title memory is mapped is asked of the runtime's
 /// views of physical pages first (`VICTORY_MAPPED_BY_VIEWS=0`: of Windows).
 fn by_views() -> bool {
-    static BY_VIEWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *BY_VIEWS.get_or_init(|| std::env::var_os("VICTORY_MAPPED_BY_VIEWS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_MAPPED_BY_VIEWS")
 }
 
 /// Whether `[at, at + len)` is committed memory (streamed textures may be
@@ -3508,8 +3490,7 @@ fn committed_there(at: *const u8, len: usize) -> bool {
 /// while it ran the submitting thread's write-watch askings waited behind
 /// the walks (run 76: 8-22 askings a frame of 6-21 ms each, 46-172 ms).
 fn by_query() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMMITTED_QUERY").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_COMMITTED_QUERY")
 }
 
 const KERNEL_PAGE: usize = 4096;
@@ -3691,8 +3672,7 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
         return 0;
     }
     if !by_query() {
-        static BY_PAGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *BY_PAGE.get_or_init(|| std::env::var_os("VICTORY_MAPPED_BY_PAGE").is_some_and(|v| v == "1")) {
+        if crate::asked_for!("VICTORY_MAPPED_BY_PAGE") {
             // By page, without the walk: whole pages, cut to the range.
             let (there, _) = readable(start, len, false);
             return (there as u64 * 4096).min(len as u64);

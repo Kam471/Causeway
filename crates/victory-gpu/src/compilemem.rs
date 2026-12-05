@@ -70,7 +70,7 @@ const WAIT_OTHER: Duration = Duration::from_millis(1000);
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_COMPILE_MEMORY").is_none_or(|v| v != "0");
+        let on = crate::toggled!("VICTORY_COMPILE_MEMORY");
         tracing::info!(
             on,
             "compile memory: a driver compile starts only while the PC's commit, less what the compiles running are expected to take (first guess {} MB each, then learned), stays over the commit floor; under the soft floor of free memory they go one at a time (VICTORY_COMPILE_MEMORY=0 turns it off)",

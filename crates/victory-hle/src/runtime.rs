@@ -340,7 +340,7 @@ pub fn use_console_timers() {
     // when its window is not the one in front, as while its owner works in
     // another window or streams. The console has eight cores alike and no
     // such mode. `VICTORY_EFFICIENCY_MODE=1` leaves the system its choice.
-    let execution = if std::env::var_os("VICTORY_EFFICIENCY_MODE").is_some_and(|v| v == "1") {
+    let execution = if victory_core::asked_for!("VICTORY_EFFICIENCY_MODE") {
         0
     } else {
         PROCESS_POWER_THROTTLING_EXECUTION_SPEED

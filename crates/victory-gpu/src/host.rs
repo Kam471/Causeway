@@ -148,8 +148,7 @@ impl<T> RetirementQueue<T> {
 /// the exception, with hundreds of thousands of entries waiting: the scan would walk them all at
 /// every burial).
 fn retire_scan() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RETIRE_SCAN").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_RETIRE_SCAN")
 }
 
 static RETIRED: [Mutex<RetirementQueue<Retired>>; RETIRED_SHARDS] =
@@ -284,8 +283,7 @@ pub(crate) fn vram_keep_below(budget: u64, used: u64, line: u64) -> (u64, u64) {
 /// (12 GB) had to be made and uploaded again.
 /// `VICTORY_TEXTURE_KEEP=0`: 5 s there too, as before.
 pub(crate) fn vram_idle_ms(video_memory: Option<[u64; 4]>) -> u64 {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    let keep = *KEEP.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_KEEP").is_none_or(|v| v != "0"));
+    let keep = crate::toggled!("VICTORY_TEXTURE_KEEP");
     vram_idle_for(video_memory, keep)
 }
 
@@ -325,8 +323,7 @@ fn vram_idle_for(video_memory: Option<[u64; 4]>, keep: bool) -> u64 {
 /// device losses of the night of 2026-11-25 were that (run n08: the fault
 /// lay in a texture made in the same tenth of a second, in a new block).
 fn wait_resident() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_RESIDENT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_WAIT_RESIDENT")
 }
 
 /// Whether plain buffers are waited for as well ([`wait_resident`]).
@@ -760,8 +757,7 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
 /// 167-240 s and stay there, the card busy at low power, as if something it
 /// reads every frame went to the PC's memory.
 fn residency_high() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RESIDENCY_HIGH").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_RESIDENCY_HIGH")
 }
 
 /// Gives new card memory shaders use every frame the highest residency
@@ -798,8 +794,7 @@ static HOT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Atom
 /// queue before lists are sent to it ([`before_send`]: on the card). Memory the
 /// CPU maps where it is made is still waited for there.
 fn resident_later() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RESIDENT_LATER").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_RESIDENT_LATER")
 }
 
 /// The fence [`resident_soon`] asks with, and the device that asks.
@@ -950,8 +945,7 @@ static RESIDENT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic:
 /// for five minutes with 12 GiB of the PC's memory free, and 1 GiB of
 /// scratch chunks.
 pub(crate) fn keep_freed() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_FREED").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_KEEP_FREED")
 }
 
 /// Effective idle timeout (in milliseconds) for system-RAM caches (staging
@@ -1007,8 +1001,7 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
 /// Pressure-only retirement of idle host lists and oversized fetch buffers.
 /// A process-wide opt-out for matched measurements and compatibility diagnosis.
 fn idle_reclaim() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_IDLE_RECLAIM").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_IDLE_RECLAIM")
 }
 
 /// Once a second, before a submission starts: lets go of what nothing
@@ -1018,8 +1011,7 @@ fn idle_reclaim() -> bool {
 fn sweep() {
     // The in-place probe and census, if asked for (`VICTORY_INPLACE_PROBE`).
     crate::inplace::tick();
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_SWEEP") {
         return;
     }
     let mut reclaimed_request = false;
@@ -1165,8 +1157,7 @@ fn what_is_released_aside_is_released_all_of_it() {
 /// asked for was already done at the next look. A look still going when
 /// the next is due is not doubled. `VICTORY_SWEEP_THREAD=0`: as before.
 fn textures_let_go() {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_THREAD").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_SWEEP_THREAD") {
         crate::resource::let_go_idle();
         return;
     }
@@ -1598,8 +1589,7 @@ static TRAIL: Mutex<std::collections::VecDeque<(u64, u32, String)>> = Mutex::new
 const TRAIL_MOST: usize = 96;
 
 fn trail_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TRAIL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_TRAIL")
 }
 
 /// Microseconds since the first call.
@@ -1974,8 +1964,7 @@ const DLSS_SHED_MOST: u64 = 2048 << 20;
 /// Whether DLSS's "out of VRAM" answers lower the budget
 /// (`VICTORY_DLSS_VRAM_STEP=1`; off: only logged, as before).
 fn dlss_vram_step() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_DLSS_VRAM_STEP").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_DLSS_VRAM_STEP")
 }
 
 /// DLSS answered "out of VRAM" for a run of upscalings (`crate::streamline`
@@ -2105,9 +2094,8 @@ pub(crate) fn made_aside<T: Send + Sync>(
     name: &'static str,
     make: fn() -> Option<T>,
 ) -> Option<&'static T> {
-    static ON: OnceLock<bool> = OnceLock::new();
     // Tests check what is made, at once.
-    if cfg!(test) || !*ON.get_or_init(|| std::env::var_os("VICTORY_MADE_ASIDE").is_some_and(|v| v == "1")) {
+    if cfg!(test) || !crate::asked_for!("VICTORY_MADE_ASIDE") {
         return cell.get_or_init(make).as_ref();
     }
     asked.call_once(|| {
@@ -2361,7 +2349,7 @@ fn create() -> anyhow::Result<Host> {
             // `VICTORY_HOST_RDNA=1` takes any card for one, to time `VICTORY_RDNA_FLOAT`'s
             // host-neutral bits (2, the legacy products) elsewhere.
             let amd = crate::indirect::amd(&device);
-            let forced = std::env::var_os("VICTORY_HOST_RDNA").is_some_and(|v| v == "1");
+            let forced = crate::asked_for!("VICTORY_HOST_RDNA");
             victory_shader::emit::set_host_rdna(forced || amd && o1.WaveLaneCountMin == 32 && o1.WaveLaneCountMax == 64);
             // NVIDIA's own float forms only where `VICTORY_HOST_FLOAT` asks
             // (`victory_shader::emit::host_float`, off by default; never with the RDNA forms,
@@ -2781,8 +2769,7 @@ pub(crate) fn preludes_idle() -> usize {
 }
 
 fn prelude_pool() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_POOL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PRELUDE_POOL")
 }
 
 /// Preludes alive (held by a list or kept), for the memory line.
@@ -2793,8 +2780,7 @@ pub(crate) static PRELUDES_ALIVE: std::sync::atomic::AtomicU64 = std::sync::atom
 /// `VICTORY_FRESH_OPEN=0`: closed at once and reset again, as before). What
 /// runs on the card is the same: those lists are empty either way.
 fn fresh_open() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FRESH_OPEN").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_FRESH_OPEN")
 }
 
 /// Since the last frame line: host lists left open ([`fresh_open`]), the
@@ -2820,8 +2806,7 @@ fn fresh_open_line(frames: f64) {
 /// title's 630 lists and for every list made anew.
 /// `VICTORY_LAZY_PRELUDE=0`: made with the list, as before.
 fn lazy_prelude() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LAZY_PRELUDE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LAZY_PRELUDE")
 }
 
 // Allocator trim: memory stack by skornuta (skornuta/victory-memory-stack 57fb136, GPL-3.0),
@@ -2845,7 +2830,7 @@ fn lazy_prelude() -> bool {
 pub(crate) fn allocator_trim() -> Option<u64> {
     static S: OnceLock<Option<u64>> = OnceLock::new();
     *S.get_or_init(|| {
-        std::env::var_os("VICTORY_ALLOCATOR_TRIM").is_some_and(|v| v == "1").then(|| {
+        crate::asked_for!("VICTORY_ALLOCATOR_TRIM").then(|| {
             std::env::var("VICTORY_ALLOCATOR_TRIM_S")
                 .ok()
                 .and_then(|v| v.trim().parse().ok())
@@ -3466,8 +3451,7 @@ fn composer_aside(format: DXGI_FORMAT) -> Option<Result<crate::compose::Composer
 }
 
 fn composer_aside_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPOSER_ASIDE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_COMPOSER_ASIDE")
 }
 
 impl PlanePass {
@@ -3481,7 +3465,7 @@ impl PlanePass {
         if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (steps, format.0)) {
             return pipeline.clone();
         }
-        if !cfg!(test) && std::env::var_os("VICTORY_PLANE_ASIDE").is_some_and(|v| v == "1") {
+        if !cfg!(test) && crate::asked_for!("VICTORY_PLANE_ASIDE") {
             made.push((steps, format.0, None));
             drop(made);
             let _ = std::thread::Builder::new().name("victory-plane-pipeline".into()).spawn(move || {
@@ -3813,8 +3797,7 @@ static BUDGET_NOTES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::ato
 /// every clamp; in mapped memory on a card of its own each of them
 /// crosses the bus.
 fn card_budget() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_CARD_BUDGET").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_INDIRECT_CARD_BUDGET")
 }
 
 // Indirect budgets packed: memory stack by skornuta (skornuta/victory-memory-stack 57fb136,
@@ -3836,8 +3819,7 @@ fn card_budget() -> bool {
 /// copy is moved between states by the list's own barriers, so it stays a
 /// buffer of its own: other lists sharing it would see those barriers.
 fn budget_pack() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BUDGET_PACK").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_BUDGET_PACK")
 }
 
 /// The bytes of one budget, and of one buffer of [`BUDGET_SLABS`].
@@ -4100,15 +4082,13 @@ const SPARE_KEPT: u64 = 1 << 30;
 /// freed per frame of gameplay (run 60).
 /// `VICTORY_SCRATCH_POOL=0`: chunks of 4 MiB kept by their list, as before.
 fn scratch_pool() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SCRATCH_POOL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SCRATCH_POOL")
 }
 
 /// Whether a list gives its scratch chunks back when its submission lands
 /// ([`HostList::release_scratch`]; on by default, `VICTORY_SCRATCH_AT_LANDING=0`: at its reset).
 fn scratch_at_landing() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SCRATCH_AT_LANDING").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SCRATCH_AT_LANDING")
 }
 
 /// Things of some sizes that nothing holds now, kept for whoever next asks
@@ -4309,8 +4289,7 @@ fn take_kept<T>(spare: &mut Spare<T>, size: u64, any: bool, fits: impl Fn(&T) ->
 /// Whether a list's small first chunk may be a kept 4 MiB one
 /// (`VICTORY_SCRATCH_ANY_SIZE`, on; `=0`: only one of its own size).
 fn scratch_any_size() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SCRATCH_ANY_SIZE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SCRATCH_ANY_SIZE")
 }
 
 /// A list is done with `chunks` (it was reset after its submissions ran,
@@ -4546,8 +4525,7 @@ pub(crate) fn drop_spare_chunks() {
 fn optimize_heaps(now: u64) {
     use std::sync::atomic::AtomicU64;
     static LAST: AtomicU64 = AtomicU64::new(0);
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_OPTIMIZE").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_HEAP_OPTIMIZE") {
         return;
     }
     let last = LAST.load(Ordering::Relaxed);
@@ -4761,7 +4739,7 @@ struct CardWork {
 /// and pieces of plans that got none, are fetched as before.
 fn land_capture() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LAND_CAPTURE").is_some_and(|v| v == "1") && relay())
+    *ON.get_or_init(|| crate::asked_for!("VICTORY_LAND_CAPTURE") && relay())
 }
 
 fn land_capture_bytes() -> u64 {
@@ -5135,8 +5113,7 @@ void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
 /// through [`CARD_COMPARE_BATCH`] (`VICTORY_CARD_BATCH=0`: off, per-span
 /// `card_pass` as before).
 fn card_batch() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_BATCH").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_CARD_BATCH")
 }
 
 /// Dispatches `count` pre-written `[piece, out_at_bytes]` entries starting at
@@ -5183,8 +5160,7 @@ unsafe fn card_batch_pass(
 /// a piece hashed when it need not be, or not hashed when it should, costs
 /// a fetch that finds nothing and loses no shader write.
 fn rehash_runs() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_REHASH_RUNS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_CARD_REHASH_RUNS")
 }
 
 /// Since the last frame-rate line, of our own passes over copies in the
@@ -5202,8 +5178,7 @@ static CARD_PASSES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atom
 /// so eight threads take an eighth of them each. (Not with [`relay`], whose
 /// landings do not come here: `crate::land` has threads of its own.)
 fn wide_merge() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_MERGE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_WIDE_MERGE")
 }
 
 /// One declared range of a copy in the card's memory, in a submission.
@@ -5715,8 +5690,7 @@ pub(crate) fn late_free_present() -> bool {
 /// With `VICTORY_UPCOPY_CHECK=1` the settle stays: its look needs the card
 /// at rest.
 fn sweep_ahead() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_AHEAD").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_SWEEP_AHEAD")
 }
 
 /// The relay's first stage (`VICTORY_RELAY=1`; the relay is on by default, at its second stage, [`relay_exact`]; it turns
@@ -5787,8 +5761,7 @@ fn relay_exact() -> bool {
 /// the title's, newer than what the flights wrote. A later flight's bytes
 /// may be in what is fetched, as before.
 fn relay_copy() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RELAY_COPY").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_RELAY_COPY")
 }
 
 /// Told when something joins [`LINE`], for the thread that lands flights
@@ -6058,8 +6031,7 @@ fn late_most() -> usize {
 /// the title is told at once, as before; for telling a title that polls
 /// such a value from one that does not).
 fn late_writes() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LATE_WAIT_WRITES").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LATE_WAIT_WRITES")
 }
 
 /// Per host copy, the ranges a submission's shaders may write, as declared
@@ -6951,8 +6923,7 @@ fn late_blocked(runs: &[&HostList]) -> Option<usize> {
 /// for the first time, is read as it was before that flight.
 fn fill_is_titles(src: usize, len: usize) -> bool {
     const SMALL: usize = 64 << 10;
-    static ON: OnceLock<bool> = OnceLock::new();
-    let on = *ON.get_or_init(|| std::env::var_os("VICTORY_FILL_TITLE").is_some_and(|v| v == "1"));
+    let on = crate::asked_for!("VICTORY_FILL_TITLE");
     on && len <= SMALL && (crate::watch::written_since_taken(src, len) || !crate::watch::landed_lately(src, len, 600))
 }
 
@@ -7612,8 +7583,7 @@ pub(crate) fn settle_now(why: usize) {
 /// count on those being done anyway, as nothing orders them before the
 /// present or fence wait that settles.
 fn settle_unlocked() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SETTLE_UNLOCKED").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_SETTLE_UNLOCKED")
 }
 
 /// Whether flights that may write pages land before the pages are remapped
@@ -7622,8 +7592,7 @@ fn settle_unlocked() -> bool {
 /// behind it). On by default, as in the fork it comes from; not run in the
 /// game here, so the switch is there to tell what it changes.
 fn lands_before_remap() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LAND_BEFORE_REMAP").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LAND_BEFORE_REMAP")
 }
 
 /// Title memory `[address, address + len)` is about to show other physical
@@ -8072,7 +8041,7 @@ mod beside {
 
     fn on() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| relay_exact() && relay_copy() && std::env::var_os("VICTORY_TEAM_FAST").is_some_and(|v| v == "1"))
+        *ON.get_or_init(|| relay_exact() && relay_copy() && crate::asked_for!("VICTORY_TEAM_FAST"))
     }
 
     fn get(device: &ID3D12Device) -> Option<&'static Beside> {
@@ -8240,7 +8209,7 @@ struct RelayFetch {
 
 fn relay_timing() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var_os("VICTORY_RELAY_TIMING").is_some_and(|v| v == "1")
+        crate::asked_for!("VICTORY_RELAY_TIMING")
     });
     *ON
 }
@@ -8815,8 +8784,7 @@ mod late_tests {
 /// by page, zeros for what cannot be read, as a single copy does), where
 /// before only the copy that held it did.
 fn join_copies() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_JOIN_COPIES").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_JOIN_COPIES")
 }
 
 /// Since the last frame-rate line: title buffer copies recorded, and those
@@ -15416,8 +15384,7 @@ static HEAP_SYNC_FIRST: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::
 static ASKED_FIRST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 pub(crate) fn submission_timing() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SUBMISSION_TIMING").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_SUBMISSION_TIMING")
 }
 
 /// Wall times in microseconds for the existing submission phases. Keep
@@ -15664,8 +15631,7 @@ fn split_line(frames: f64) {
 /// submission instead of its close (`VICTORY_COMING_AT_SUBMIT=1`; off by
 /// default).
 fn coming_at_submit() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMING_AT_SUBMIT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_COMING_AT_SUBMIT")
 }
 
 /// Whether a submission's refreshes of host copies run on several threads,
@@ -15814,7 +15780,7 @@ mod batch_copy_tests {
 /// 6.5 ms (session play-1125-0203).
 fn ahead_of_writes() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_REFRESH_AHEAD").is_none_or(|v| v != "0") && wide_refresh() && crate::watch::light())
+    *ON.get_or_init(|| crate::toggled!("VICTORY_REFRESH_AHEAD") && wide_refresh() && crate::watch::light())
 }
 
 /// Whether everything a submission refreshes is brought up to date in one go,
@@ -16122,7 +16088,7 @@ mod written_spans_tests {
 /// submission goes on from its steps.
 fn wide_fills() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_FILLS").is_none_or(|v| v != "0") && wide_refresh())
+    *ON.get_or_init(|| crate::toggled!("VICTORY_WIDE_FILLS") && wide_refresh())
 }
 
 /// Whether a submission's textures are brought up to date on several
@@ -16140,7 +16106,7 @@ fn wide_fills() -> bool {
 /// is then uploaded by a later list too, once more than needed.
 fn wide_textures() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_TEXTURES").is_none_or(|v| v != "0") && wide_refresh())
+    *ON.get_or_init(|| crate::toggled!("VICTORY_WIDE_TEXTURES") && wide_refresh())
 }
 
 impl Batch {
@@ -16944,9 +16910,8 @@ fn copy_mapped_now(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) {
     // time in gameplay (run 60: 71 of 500 looks). The kernel's copy below
     // says the same when it fails, so the question is only asked then.
     // `VICTORY_COPY_ASK=1` asks first, as before.
-    static ASK: OnceLock<bool> = OnceLock::new();
     let ask_first = title_dst
-        && *ASK.get_or_init(|| std::env::var_os("VICTORY_COPY_ASK").is_some_and(|v| v == "1"));
+        && crate::asked_for!("VICTORY_COPY_ASK");
     if ask_first && !crate::texture::committed(dst, len) {
         return;
     }
@@ -17198,8 +17163,7 @@ unsafe extern "system" {
 /// cost 1.2-1.9 s a frame for 430-800 pieces, 2 ms each whatever their size
 /// (run 24). On by default; `VICTORY_DIRECT_WRITES=0` writes as before.
 fn direct_writes() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_DIRECT_WRITES").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_DIRECT_WRITES")
 }
 
 /// Copies host memory into title memory after a submission (what shaders
@@ -17302,7 +17266,6 @@ impl Host {
         const KEPT: usize = 48;
         const KEPT_BYTES: u64 = 1 << 30;
         static POOL: Mutex<Vec<(u64, ID3D12Resource)>> = Mutex::new(Vec::new());
-        static ON: OnceLock<bool> = OnceLock::new();
         // SAFETY: a live buffer of the pool's; the count before the
         // reference taken here tells whether anyone else holds it, and only
         // the pool hands it out, under its lock.
@@ -17312,7 +17275,7 @@ impl Host {
             (vtable.base__.base__.base__.base__.Release)(buffer.as_raw());
             count == 2
         };
-        let pooled = size <= LARGEST && *ON.get_or_init(|| std::env::var_os("VICTORY_READ_BACK_POOL").is_some_and(|v| v == "1"));
+        let pooled = size <= LARGEST && crate::asked_for!("VICTORY_READ_BACK_POOL");
         let size = match size {
             _ if !pooled => size,
             0..=0x100_0000 => size.max(64 << 10).next_power_of_two(),
@@ -18220,7 +18183,7 @@ impl Meter {
 
         self.report_budget();
         static TRACE_MEMORY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-            std::env::var_os("VICTORY_MEMORY_TRACE").is_some_and(|v| v == "1")
+            crate::asked_for!("VICTORY_MEMORY_TRACE")
         });
         if *TRACE_MEMORY {
             let (resident, committed) = panel::process_memory();
@@ -20056,8 +20019,7 @@ impl Host {
             // thousands of slots a second held, served up to 32 s after
             // their write, sweeps every 15 s meanwhile).
             // `VICTORY_SWEEP_PRESS_BY_ROOM=0`: by the use alone, as before.
-            static BY_ROOM: OnceLock<bool> = OnceLock::new();
-            let by_room = *BY_ROOM.get_or_init(|| std::env::var_os("VICTORY_SWEEP_PRESS_BY_ROOM").is_none_or(|v| v != "0"));
+            let by_room = crate::toggled!("VICTORY_SWEEP_PRESS_BY_ROOM");
             let memory = self.video_memory();
             let card = if by_room {
                 !crate::resource::room(memory)
@@ -20863,7 +20825,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         // `VICTORY_WINDOW_OFFSCREEN=1` (background test runs): off every
         // screen, no taskbar button, never activated, as the title's window
         // (`victory_hle`'s lifecycle module).
-        let off = std::env::var_os("VICTORY_WINDOW_OFFSCREEN").is_some_and(|v| v == "1");
+        let off = crate::asked_for!("VICTORY_WINDOW_OFFSCREEN");
         let (ex, at) = if off {
             (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, -32000)
         } else {

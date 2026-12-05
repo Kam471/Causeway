@@ -47,14 +47,12 @@ static STATE: (Mutex<Option<State>>, Condvar) = (Mutex::new(None), Condvar::new(
 
 /// `VICTORY_PRESENT_ASIDE=1`, or a queue of the swap chain's own ([`own_queue`]).
 pub(super) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRESENT_ASIDE").is_some_and(|v| v == "1")) || own_queue()
+    crate::asked_for!("VICTORY_PRESENT_ASIDE") || own_queue()
 }
 
 /// `VICTORY_PRESENT_QUEUE=1`.
 pub(super) fn own_queue() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRESENT_QUEUE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PRESENT_QUEUE")
 }
 
 /// `VICTORY_PRESENT_TRACE=<file>`: a line a present for frame pacing, in microseconds since

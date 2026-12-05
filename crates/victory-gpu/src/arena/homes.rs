@@ -47,8 +47,7 @@ pub(crate) const HEAP_PAGES: u32 = (HEAP / PAGE as u64) as u32;
 
 /// Whether the pages are at home on the card (`VICTORY_PAGES_ON_CARD=1`).
 pub(crate) fn asked() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGES_ON_CARD").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PAGES_ON_CARD")
 }
 
 /// A heap of homes: mapped for the CPU at `cpu`.
@@ -253,7 +252,7 @@ static DS: [[AtomicU64; 3]; 3] = [const { [const { AtomicU64::new(0) }; 3] }; 3]
 pub(crate) fn direct_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = asked() && std::env::var_os("VICTORY_ARENA_DIRECT_WRITES").is_some_and(|v| v == "1");
+        let on = asked() && crate::asked_for!("VICTORY_ARENA_DIRECT_WRITES");
         if on {
             tracing::info!(
                 check = direct_check(),

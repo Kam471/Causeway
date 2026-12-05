@@ -961,8 +961,7 @@ fn placing() -> bool {
     if let Some(on) = crate::ab::pick("VICTORY_PLACE_OURS") {
         return on && !placed;
     }
-    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !placed && *ASKED.get_or_init(|| std::env::var_os("VICTORY_PLACE_OURS").is_some_and(|v| v == "1"))
+    !placed && crate::asked_for!("VICTORY_PLACE_OURS")
 }
 
 /// A thread of the title's was given the logical processors `mask` of group
@@ -1183,14 +1182,13 @@ impl Priority {
 /// it on the fast cores. Off by default.
 pub(crate) mod log {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, LazyLock, Mutex};
+    use std::sync::{Arc, Mutex};
 
     pub(crate) const COPIES: usize = 0;
     pub(crate) const HEAP: usize = 1;
     const WHAT: [&str; 2] = ["copies", "heap pass"];
     const CPUS: usize = 64;
 
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_CPU_LOG").is_some_and(|v| v == "1"));
 
     struct Thread {
         name: String,
@@ -1212,7 +1210,7 @@ pub(crate) mod log {
 
     /// `us` spent at `what` by the calling thread.
     pub(crate) fn note(what: usize, us: u64) {
-        if !*ON {
+        if !crate::asked_for!("VICTORY_CPU_LOG") {
             return;
         }
         static WATCHER: std::sync::Once = std::sync::Once::new();

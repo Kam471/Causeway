@@ -168,8 +168,7 @@ fn refused_with(mode_4: bool, hardware_rt: bool, rt_kept: bool, two_queues: bool
 /// `VICTORY_INDIRECT_BATCH_FRONT_RT=1` (off by default). Read once, and not
 /// by `VICTORY_AB`: the switch is let on or not once, at its first use.
 fn rt_asked() -> bool {
-    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ASKED.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_BATCH_FRONT_RT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_INDIRECT_BATCH_FRONT_RT")
 }
 
 /// Whether the passes put the buffers they read back to common (the module's

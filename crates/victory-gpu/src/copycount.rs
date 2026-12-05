@@ -19,8 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// with the rest): what of the frame line's copies reads or writes the card
 /// part, the PC parts before and behind it, by the place that copied.
 pub fn copies_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_COPIES").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_CARD_COPIES")
 }
 
 /// Which part of a reservation in the card's memory (`crate::cardpool`)

@@ -92,8 +92,7 @@ fn bakes(pipeline: This) -> bool {
 
 /// Whether it is asked for.
 pub(crate) fn wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_THIN").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_THIN")
 }
 
 /// What a title list keeps: the recording being written and the words of it
@@ -614,8 +613,7 @@ impl Word for f32 {
 /// Whether a state call written again right after itself is left out of the
 /// stream (`VICTORY_THIN_COALESCE=1`, off by default).
 fn coalesce() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_THIN_COALESCE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_THIN_COALESCE")
 }
 
 /// Calls left out as repeats since the last line of the log.
@@ -1267,8 +1265,7 @@ mod repeat {
     use std::sync::LazyLock;
 
     pub(super) fn on() -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("VICTORY_THIN_REPEAT").is_some_and(|v| v == "1"))
+        crate::asked_for!("VICTORY_THIN_REPEAT")
     }
 
     /// Lists, again, their us; same calls again; calls, again; indirect, again;

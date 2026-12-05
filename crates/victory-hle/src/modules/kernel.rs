@@ -1097,8 +1097,7 @@ fn title_slow_spread() -> bool {
     if let Some(on) = victory_gpu::ab_pick("VICTORY_TITLE_SLOW_SPREAD") {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TITLE_SLOW_SPREAD").is_some_and(|v| v == "1"))
+    victory_core::asked_for!("VICTORY_TITLE_SLOW_SPREAD")
 }
 
 /// A/B builds: the title's threads and the processors each asked for (its

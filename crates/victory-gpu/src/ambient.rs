@@ -310,8 +310,7 @@ fn cell_follow() -> f32 {
 }
 
 fn once() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_ONCE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_AMBIENT_ONCE")
 }
 
 /// The most the air scatters, as a multiple of the light around
@@ -807,8 +806,7 @@ fn build() -> Option<Pass> {
 /// head of the line, and the present behind it with the title's thread in it
 /// past the title's 30 s watchdog.
 fn aside() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_ASIDE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_AMBIENT_ASIDE")
 }
 
 fn pass() -> Option<&'static Pass> {
@@ -978,8 +976,7 @@ static GATHERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// seconds left with the sky's light, in a room a hundred times darker. Skin,
 /// glasses and eyes mirrored the sky.
 fn bound_asked() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_SPECULAR_BOUND").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_AMBIENT_SPECULAR_BOUND")
 }
 
 /// `VICTORY_AMBIENT_SPECULAR_FILL=1` (off by default; with the reflection stand-in on): every

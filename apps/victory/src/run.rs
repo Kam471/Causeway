@@ -356,7 +356,7 @@ pub fn run(
     if let Some(dir) = cfg.prepare_page_files()? {
         victory_hle::modules::xmem::use_page_files(dir);
     }
-    if std::env::var("VICTORY_CARD_CPU_FILE").as_deref() == Ok("1") {
+    if victory_core::asked_for!("VICTORY_CARD_CPU_FILE") {
         // cache_subdir enforces the asset policy; the absolute path survives
         // a title changing its process working directory after startup.
         let folder = cfg.cache_subdir("cpu-mirrors")?.canonicalize()?;
@@ -389,14 +389,14 @@ pub fn run(
     let available = victory_hle::streamline::init(&asked);
     let pc_fsr = execute
         && !available.dlss
-        && std::env::var("VICTORY_PC_FSR").as_deref() == Ok("1")
+        && victory_core::asked_for!("VICTORY_PC_FSR")
         && victory_hle::modules::fidelityfx::init_pc(&asked.fidelityfx_dir);
     let pc_fg4 = pc_fsr && asked.fsr_framegen
         && victory_hle::streamline::enable_host_fsr4(&asked.fidelityfx_dir);
     // `VICTORY_FSR_PATH=1`: the title's FidelityFX path at VICTORY_DLSS_MODE's
     // scale with its own FidelityFX upscaling (no Streamline): DLSS's
     // comparison (Series S only: see `upscaler_mode`).
-    let fsr_path = std::env::var_os("VICTORY_FSR_PATH").is_some_and(|v| v == "1");
+    let fsr_path = victory_core::asked_for!("VICTORY_FSR_PATH");
     // (FSR 3 frame generation reads the upscaling's inputs as DLSS Frame
     // Generation does: the title renders through its FidelityFX path too.)
     // Series S keeps its established title dimensions. Series X uses the
@@ -477,7 +477,7 @@ pub fn run(
 
     // A 1440p output instead of the Series X's 4K one (`native_1440p`): the
     // patched image goes to a folder of its own, beside the stock one.
-    let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
+    let render_1080p = victory_core::asked_for!("VICTORY_RENDER_1080P");
     let native_1440p = render_1080p || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
     let images = if native_1440p {
         anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
@@ -554,7 +554,7 @@ pub fn run(
                 cfg.cache_subdir("images")?
             }
         }
-    } else if std::env::var("VICTORY_RENDERER_TEMPORAL").as_deref() == Ok("1") {
+    } else if victory_core::asked_for!("VICTORY_RENDERER_TEMPORAL") {
         match native_1440p::prepare_temporal(&mut prepared) {
             Ok(()) => {
                 println!("display        the title's own temporal pass (renderer 6), not its FidelityFX path (VICTORY_RENDERER_TEMPORAL=1)");
@@ -565,7 +565,7 @@ pub fn run(
                 cfg.cache_subdir("images")?
             }
         }
-    } else if std::env::var("VICTORY_NATIVE_4K").as_deref() == Ok("1") && matches!(console, Console::SeriesX) {
+    } else if victory_core::asked_for!("VICTORY_NATIVE_4K") && matches!(console, Console::SeriesX) {
         // The scene at the output's size with no upscaler at all: the stock
         // path, its temporal pass at scale 1 (`prepare_native_scene`). With
         // DLSS on, `VICTORY_DLSS_MODE=dlaa` above is the full-size scene.
@@ -1230,7 +1230,7 @@ fn quiet_title_watchdog(base: usize, size: usize) {
     const TRAP: usize = 0x23cf683;
     const TRAP_BYTES: [u8; 11] = [0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x21, 0xd4, 0x8b, 0x4d];
     const QUIT: usize = 0x71b6340;
-    if std::env::var_os("VICTORY_TITLE_WATCHDOG").is_some_and(|v| v == "1") {
+    if victory_core::asked_for!("VICTORY_TITLE_WATCHDOG") {
         return;
     }
     if TRAP + TRAP_BYTES.len() > size || QUIT >= size {

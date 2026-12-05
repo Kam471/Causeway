@@ -2219,8 +2219,7 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
 /// data went into whatever those pages belonged to by then, and the pages it
 /// was for stayed as they were.
 fn half_submits() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_DSTORAGE_HALF").is_some_and(|v| v == "1"))
+    victory_core::asked_for!("VICTORY_DSTORAGE_HALF")
 }
 
 /// Adds a command to the queue; blocks while the queue is full. A queue
@@ -2686,8 +2685,7 @@ thread_local! {
 }
 
 fn buffers_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_DSTORAGE_BUFFERS").is_none_or(|v| v != "0"))
+    victory_core::toggled!("VICTORY_DSTORAGE_BUFFERS")
 }
 
 impl Scratch {

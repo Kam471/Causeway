@@ -189,7 +189,7 @@ fn run(output: [u32; 2], iterations: u32) -> Result<Vec<String>, String> {
         reset: true,
         flags: plan::FFX_HIGH_DYNAMIC_RANGE | plan::FFX_DEPTH_INVERTED,
     };
-    let skip = std::env::var("VICTORY_CHECK_SKIP_EVALUATE").is_ok_and(|v| v == "1");
+    let skip = crate::asked_for!("VICTORY_CHECK_SKIP_EVALUATE");
     let mut times = Vec::new();
     let mut warm = Vec::new();
     for round in 0..iterations {

@@ -51,7 +51,7 @@ static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_FACE_WATCH").is_some_and(|v| v == "1");
+        let on = crate::asked_for!("VICTORY_FACE_WATCH");
         if on {
             tracing::info!("the face programs' buffers are watched, a line a frame (VICTORY_FACE_WATCH=1)");
         }

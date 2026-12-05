@@ -53,8 +53,7 @@ pub(crate) fn readback_pool() -> bool {
         2 => return true,
         _ => {}
     }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_READBACK_POOL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_READBACK_POOL")
 }
 
 struct RawReadBack {

@@ -41,8 +41,7 @@ static QUEUED: Hoist<Pass> = Hoist::new();
 /// Whether `VICTORY_THIN_HEAP_ORDER` is on (`=1`; off by default here,
 /// thin lists or not).
 fn wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_THIN_HEAP_ORDER").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_THIN_HEAP_ORDER")
 }
 
 /// Whether the heap buffer pass's refreshes are claimed by the next

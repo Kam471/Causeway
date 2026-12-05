@@ -121,8 +121,7 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// and every submission runs when it is made (as before).
 #[cfg(windows)]
 fn waits() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_WAIT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_QUEUE_WAIT")
 }
 
 /// Whether a submission is held list by list: the lists before the first
@@ -140,8 +139,7 @@ fn waits() -> bool {
 /// before.
 #[cfg(windows)]
 fn split() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SPLIT_WAITS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SPLIT_WAITS")
 }
 
 /// Whether a list is cut into host lists at its waits for memory values
@@ -159,8 +157,7 @@ fn split() -> bool {
 /// `VICTORY_CUT_WAITS=0` holds whole lists, as before.
 #[cfg(windows)]
 pub(crate) fn cuts() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    waits() && split() && *ON.get_or_init(|| std::env::var_os("VICTORY_CUT_WAITS").is_none_or(|v| v != "0"))
+    waits() && split() && crate::toggled!("VICTORY_CUT_WAITS")
 }
 
 /// Whether a present runs what queues still hold (on by default: a wait
@@ -169,8 +166,7 @@ pub(crate) fn cuts() -> bool {
 /// wait nothing ever meets then stops the title for good.
 #[cfg(windows)]
 fn forces() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_FORCE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_WAIT_FORCE")
 }
 
 /// How long the submission line ([`behind`]) may stand still at waits
@@ -447,8 +443,7 @@ fn stuck_since(
 
 /// `VICTORY_RELEASE_LOCKED` (on; `0` off): see where [`release_where`] uses it.
 fn release_locked() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RELEASE_LOCKED").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_RELEASE_LOCKED")
 }
 
 /// [`release_held`], running all that queue `q` holds where `force(q)`.
@@ -647,8 +642,7 @@ pub(crate) fn behind_line(frames: f64) {
 /// (`VICTORY_QUEUE_CENSUS=1`): how much of its work the title gives its
 /// compute and copy queues, which all run on our one direct queue.
 fn census() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_CENSUS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_QUEUE_CENSUS")
 }
 
 /// The queues the title submitted to, in the order it first did: address,
@@ -1650,7 +1644,7 @@ fn held(frame: u64) -> bool {
     use std::time::{Duration, Instant};
     static MOST: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
-        std::env::var_os("VICTORY_HOLD_DROPPED").is_some_and(|v| v == "1").then(|| {
+        crate::asked_for!("VICTORY_HOLD_DROPPED").then(|| {
             let millis = std::env::var("VICTORY_HOLD_DROPPED_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(2_000);
             tracing::info!(millis, "frames with dropped draws are held after a whole one");
             Duration::from_millis(millis)
@@ -1795,8 +1789,7 @@ fn remapped_spans(destination: u64, ranges: &[PageRange]) -> Vec<(u64, u64)> {
 /// here; what the switch does here is not measured.
 #[cfg(windows)]
 fn remap_sync() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_REMAP_SYNC").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_REMAP_SYNC")
 }
 
 /// `CopyPageMappingsBatchX(count, batches, pool, pool pages, flags)`: maps
@@ -1828,7 +1821,7 @@ extern "system" fn copy_page_mappings(
     let _called = crate::timeline::span("the title's CopyPageMappings");
     // Keep the trace useful in a release build without logging fast calls.
     static TRACE_REMAP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var_os("VICTORY_REMAP_TIMING").is_some_and(|v| v == "1")
+        crate::asked_for!("VICTORY_REMAP_TIMING")
     });
     let started = TRACE_REMAP.then(std::time::Instant::now);
     // With the switch: what the title sent before runs first (see above).

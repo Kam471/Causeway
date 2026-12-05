@@ -112,7 +112,7 @@ pub(crate) fn card() -> Option<ID3D12Resource> {
 
 // Opt-in: only idle, never-issued buffers are affected. The original path is unchanged.
 fn adaptive() -> bool {
-    std::env::var_os("VICTORY_LOWSPEC_ADAPTIVE").is_some_and(|v| v == "1")
+    crate::asked_for!("VICTORY_LOWSPEC_ADAPTIVE")
 }
 
 const GIB: u64 = 1 << 30;

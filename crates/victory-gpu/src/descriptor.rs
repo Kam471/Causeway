@@ -416,8 +416,7 @@ fn mirror_range(dst: u64, count: u32, step: u64) {
 /// Whether [`sync_heaps`] is done (`VICTORY_HEAP_SYNC=0`: not).
 #[cfg(windows)]
 fn sync_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_SYNC").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_HEAP_SYNC")
 }
 
 /// Whether a submission's [`sync_heaps`] is done by a thread of its own
@@ -432,7 +431,7 @@ fn sync_on() -> bool {
 #[cfg(windows)]
 fn sync_aside() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| sync_on() && std::env::var_os("VICTORY_HEAP_SYNC_ASIDE").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| sync_on() && crate::toggled!("VICTORY_HEAP_SYNC_ASIDE"))
 }
 
 /// How long that thread waits for a submission before it makes a round of its
@@ -1139,8 +1138,7 @@ fn changed_slots(
 /// dropped, as before.
 #[cfg(windows)]
 pub(crate) fn lent_heap() -> Option<usize> {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_LENT_HEAP").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_LENT_HEAP") {
         return None;
     }
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
@@ -1648,8 +1646,7 @@ type Shape = (bool, [u32; 14], [u32; 14]);
 /// in their records ([`Views`]). On by default; `VICTORY_VIEW_INLINE=0`
 /// makes every view a table entry, as before.
 fn inline() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_INLINE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_VIEW_INLINE")
 }
 
 /// Views named whole in their records since the start: constant buffer
@@ -2925,13 +2922,11 @@ pub(crate) extern "system" fn create_placed_uav(
 /// `VICTORY_PLACED_FOLD=1`: [`normal_placed`] also folds a buffer view's
 /// first element into its address.
 fn placed_fold() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_FOLD").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PLACED_FOLD")
 }
 
 fn normal_placed(unordered: bool, mut resource: [u32; 14], mut desc: [u32; 16]) -> ([u32; 14], [u32; 16]) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_NORMAL").is_none_or(|v| v != "0")) {
+    if !crate::toggled!("VICTORY_PLACED_NORMAL") {
         return (resource, desc);
     }
     resource[1] = 0;

@@ -348,7 +348,7 @@ mod title_io {
     fn buffered() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
-            let on = std::env::var_os("VICTORY_FILE_BUFFERED").is_none_or(|v| v != "0");
+            let on = victory_core::toggled!("VICTORY_FILE_BUFFERED");
             tracing::info!(on, "title files: read-only opens go through the host's file cache (VICTORY_FILE_BUFFERED)");
             on
         })
@@ -1329,9 +1329,8 @@ pub extern "system" fn ReadFile(
     overlapped: *mut c_void,
 ) -> i32 {
     let writing = victory_gpu::kernel_writing(buffer as usize, len as usize);
-    static BOUNCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let bounce =
-        *BOUNCE.get_or_init(|| std::env::var_os("VICTORY_READ_BOUNCE").is_some_and(|v| v == "1"));
+        victory_core::asked_for!("VICTORY_READ_BOUNCE");
     let began = std::time::Instant::now();
     let done = if bounce && len >= 0x10000 {
         bounced_read(file, buffer, len, read, overlapped)

@@ -702,7 +702,6 @@ pub(crate) extern "system" fn unknown_pipeline<const SLOT: usize>(
 ) -> HRESULT {
     use std::sync::atomic::{AtomicU32, Ordering};
     static CALLS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-    static MAKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let compute = SLOT == 0x218;
     let calls = CALLS[usize::from(compute)].fetch_add(1, Ordering::Relaxed) + 1;
     #[cfg(windows)]
@@ -720,7 +719,7 @@ pub(crate) extern "system" fn unknown_pipeline<const SLOT: usize>(
         );
     }
     let make = SLOT == 0x218
-        && *MAKE.get_or_init(|| std::env::var("VICTORY_LOOSE_PIPELINES").as_deref() == Ok("1"));
+        && crate::asked_for!("VICTORY_LOOSE_PIPELINES");
     // The opt-in trace (`pipeline::loose_trace`) takes the place of the
     // lines below.
     #[cfg(windows)]

@@ -145,7 +145,7 @@ pub(crate) const PIECE: usize = 4 << 20;
 /// the rest of the run.
 pub(crate) fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR").is_some_and(|v| v == "1") || super::homes::asked())
+    *ON.get_or_init(|| crate::asked_for!("VICTORY_ARENA_MIRROR") || super::homes::asked())
 }
 
 /// Whether the mirror is in use: asked for, and the arena taken
@@ -179,19 +179,16 @@ pub(crate) fn textures_at(at: u64) -> bool {
 /// detiled from its mirror. Off, they are read from title memory as before:
 /// with them on they flickered (2026-12-01), render targets kept off or not.
 fn pool_textures() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_MIRROR_TEXTURES").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_POOL_MIRROR_TEXTURES")
 }
 
 pub(crate) fn textures() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    on() && *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR_TEXTURES").is_some_and(|v| v == "1"))
+    on() && crate::asked_for!("VICTORY_ARENA_MIRROR_TEXTURES")
 }
 
 /// `VICTORY_ARENA_COVER_STATS=1`: the due blocks' line ([`due`]).
 fn stats_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_COVER_STATS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_ARENA_COVER_STATS")
 }
 
 /// `VICTORY_ARENA_MIRROR_MAX_MB=<MiB>` (unset: no limit): an arena range
@@ -219,7 +216,7 @@ fn most_tiles() -> u64 {
 /// home on the card, whose tiles show homes). Asked once, when the arena's
 /// mirror is made ([`Made::gives_back`] from then on).
 fn give_back_on() -> bool {
-    !super::homes::asked() && std::env::var_os("VICTORY_ARENA_MIRROR_GIVE_BACK").is_none_or(|v| v != "0")
+    !super::homes::asked() && crate::toggled!("VICTORY_ARENA_MIRROR_GIVE_BACK")
 }
 
 /// Whether a placement over the arena has only the tiles it newly gave
@@ -229,7 +226,7 @@ fn give_back_on() -> bool {
 /// due blocks).
 fn fresh_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| !super::homes::asked() && std::env::var_os("VICTORY_ARENA_MIRROR_FRESH").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| !super::homes::asked() && crate::toggled!("VICTORY_ARENA_MIRROR_FRESH"))
 }
 
 /// `VICTORY_ARENA_MIRROR_KEEP_S` in milliseconds (20 s; 1 s at least): how
@@ -259,7 +256,7 @@ fn floor_tiles() -> usize {
 /// never the pool's, whose tiles are not released).
 fn heaps_back_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| give_back_on() && std::env::var_os("VICTORY_ARENA_MIRROR_HEAPS_BACK").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| give_back_on() && crate::toggled!("VICTORY_ARENA_MIRROR_HEAPS_BACK"))
 }
 
 /// Whether tiles move to make heaps empty ([`moves_due`];
@@ -267,7 +264,7 @@ fn heaps_back_on() -> bool {
 /// [`heaps_back_on`], as it would give nothing back). Read once.
 pub(crate) fn compact_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR_COMPACT").is_some_and(|v| v == "1") && heaps_back_on())
+    *ON.get_or_init(|| crate::asked_for!("VICTORY_ARENA_MIRROR_COMPACT") && heaps_back_on())
 }
 
 /// The size of the heaps the tiles are taken from
@@ -613,8 +610,7 @@ pub(crate) fn texture_read(at: usize, len: usize) {
 /// mirror, whose bytes `send` keeps. Counted. Some textures went gray with
 /// it on (2026-12-01): not yet to be relied on.
 pub(crate) fn skips_refresh(at: usize, len: usize) -> bool {
-    static SKIP: OnceLock<bool> = OnceLock::new();
-    if !pool_on() || !*SKIP.get_or_init(|| std::env::var_os("VICTORY_POOL_REFRESH_SKIP").is_some_and(|v| v == "1")) {
+    if !pool_on() || !crate::asked_for!("VICTORY_POOL_REFRESH_SKIP") {
         return false;
     }
     let Some(made) = POOL.get().and_then(Option::as_ref) else {
@@ -2044,8 +2040,7 @@ pub(crate) fn detiled() {
 /// shaders write, which only the card has (`POOL_BACK=0`): the rest could be
 /// detiled from title memory instead, with no tiles.
 fn kinds_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TILE_KINDS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_TILE_KINDS")
 }
 
 /// The pool's tiles ever taken for textures and for buffers or views (tile
@@ -2429,8 +2424,7 @@ pub(crate) fn wrote_cpu(at: usize, len: usize) {
 /// `VICTORY_PAGES_DUE_COPY=0`: what the title writes through other views of
 /// a page is not copied into the page's home ([`due`]). On by default.
 fn due_copy_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGES_DUE_COPY").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PAGES_DUE_COPY")
 }
 
 /// The arena's 64 KiB `blocks` were noted written by `crate::watch` (due:
@@ -2543,8 +2537,7 @@ pub(crate) fn sweep_beside_on() -> bool {
 /// Whether the pool's part goes in the first part too (on with
 /// [`sweep_beside_on`]; `VICTORY_SWEEP_BESIDE_POOL=0` leaves it to the second).
 fn sweep_beside_pool() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_BESIDE_POOL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SWEEP_BESIDE_POOL")
 }
 
 /// Whether a submission's sweep may begin beside its steps: something to
@@ -3064,8 +3057,7 @@ fn tell_landed(pages: std::collections::BTreeSet<usize>) {
 /// What the CPU reads but never writes is not found (no read is watched):
 /// that would take the copy-back, or page guards.
 pub(crate) fn coherent_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    pool_on() && !back_on() && *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_COHERENT").is_some_and(|v| v == "1"))
+    pool_on() && !back_on() && crate::asked_for!("VICTORY_POOL_COHERENT")
 }
 
 /// The most bytes the coherent set holds (`VICTORY_POOL_COHERENT_MAX_MB`,
@@ -3133,8 +3125,7 @@ pub(crate) fn coherent_copies_back() -> bool {
 /// write keeps a copy of it (a candidate, in the PC's memory, as many bytes
 /// as the set's cap); a later one compares ([`diff_runs`]).
 fn narrow_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_COHERENT_NARROW").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_POOL_COHERENT_NARROW")
 }
 
 /// `VICTORY_POOL_COHERENT_QUIET_S` (seconds; 0, never, by default): a block
@@ -3408,8 +3399,7 @@ fn coalesce(runs: &[(usize, usize)], gap: usize, gpu: &BTreeMap<usize, usize>) -
 /// to the mirrors took 8.3 ms of the submitting thread (RTX 5070 Ti,
 /// i7-14700KF, 2026-12-02).
 fn words_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_WORDS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_POOL_WORDS")
 }
 
 /// A run of changed dwords of at most this many goes as words.
@@ -3623,8 +3613,7 @@ const COH_WORDS: usize = 18;
 /// shaders' earlier bytes are kept, and the CPU's writes there in the
 /// submissions until the pull lands are left out once.
 fn pull_mode() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_COHERENT_PULL").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_POOL_COHERENT_PULL")
 }
 
 /// `VICTORY_POOL_COHERENT_JOIN_WAIT=1` (off by default): a sweep whose
@@ -3633,8 +3622,7 @@ fn pull_mode() -> bool {
 /// and sends. It does not land their writes there (they were planned
 /// without the copy-back): it only orders the join after them.
 fn join_wait_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_COHERENT_JOIN_WAIT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_POOL_COHERENT_JOIN_WAIT")
 }
 
 /// Whether a submission's send may be made beside its steps
@@ -4196,8 +4184,7 @@ fn coherent_line(frames: f64) {
 /// them, and which side moved since the last look at the page (the title's
 /// bytes, the mirror's, or both), logged.
 pub(crate) fn verify_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    pool_on() && *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_VERIFY").is_some_and(|v| v == "1"))
+    pool_on() && crate::asked_for!("VICTORY_POOL_VERIFY")
 }
 
 /// The bytes a look copies.

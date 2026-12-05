@@ -39,8 +39,7 @@ const STAGES: [&str; 8] =
 
 /// `VICTORY_PIPELINE_BOOK=1`: the pipelines the title creates are kept.
 fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_BOOK").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_PIPELINE_BOOK")
 }
 
 /// The bytes a pipeline still owes to the shader and pipeline files.

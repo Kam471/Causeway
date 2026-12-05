@@ -20,8 +20,7 @@
 /// passed on whole, as before).
 #[cfg(windows)]
 pub(super) fn copy_clip() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_CLIP").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_COPY_CLIP")
 }
 
 /// Copies cut to their destination level and copies left out because

@@ -64,8 +64,7 @@ mod strides_wb_tests {
 /// fxceless/victory-fork pull request 1266 by lichenlang89 (dd5e8c9e), as
 /// carried in CuteBooty/victory-8gb.
 fn raw_view_clamp() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RAW_VIEW_CLAMP").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_RAW_VIEW_CLAMP")
 }
 
 /// A set of a heap's slots, a bit for each: no lock (a pass that went through
@@ -351,8 +350,7 @@ fn spans_quick() -> bool {
     if let Some(on) = crate::ab::pick("VICTORY_SPANS_QUICK") {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SPANS_QUICK").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SPANS_QUICK")
 }
 
 /// The spans of every view heap made ([`HostHeap::placed`]), for the
@@ -453,8 +451,7 @@ pub(crate) fn show_new_later() -> bool {
     if let Some(on) = crate::ab::pick("VICTORY_SHOW_NEW_LATER") {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SHOW_NEW_LATER").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_SHOW_NEW_LATER")
 }
 
 /// Slots [`show_new_later`] holds back now: heap, slot, record. (A slot
@@ -523,8 +520,7 @@ enum Neutral {
 /// gray. Defensive: which in-game black blotches (if any) this accounts
 /// for is not yet attributed; [`NEUTRAL_KINDS`] counts the slots it covers.
 pub(crate) fn neutral_all_kinds() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NEUTRAL_ALL_KINDS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_NEUTRAL_ALL_KINDS")
 }
 
 /// Whether a view in a whole-number format ([`whole_numbers`]) gets a null
@@ -537,8 +533,7 @@ pub(crate) fn neutral_all_kinds() -> bool {
 /// would run until the translator's cap (4096 turns) stops it. Zero is an
 /// entry with no more than one word there.
 fn neutral_int_zero() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NEUTRAL_INT_ZERO").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_NEUTRAL_INT_ZERO")
 }
 
 /// Whether a texel of a view in the title's `format` holds whole numbers: the
@@ -1552,8 +1547,7 @@ pub(crate) static GONE_NEUTRAL: [std::sync::atomic::AtomicU64; 2] =
 /// black until the pass got to their slots again (runs f-a3 and f-b1, 539 and
 /// 952 such slots).
 fn gone_neutral_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_GONE_NEUTRAL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_GONE_NEUTRAL")
 }
 
 /// When a view the title writes makes older views of other memory stale
@@ -1746,8 +1740,7 @@ fn tabled_out() -> bool {
 /// the pass's 8 frames later (a candidate of the flicker at scene loads,
 /// analysis 6.12).
 pub(crate) fn tabled_reread() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TABLED_REREAD").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_TABLED_REREAD")
 }
 
 type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<crate::host::AddressHash>>;
@@ -1892,8 +1885,7 @@ impl Drop for QueueMarks {
 /// Whether the queue's marks ([`QueueMarks`]) spare its lock
 /// (`VICTORY_QUEUE_MARKS=0`: not).
 fn queue_marks() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_MARKS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_QUEUE_MARKS")
 }
 
 /// The queue's lock was not taken at place `site` (`super::queue_site`), as
@@ -1935,8 +1927,7 @@ fn not_taken(site: usize) {
 /// (`VICTORY_TEXTURE_CATCHUP`, by the count due) starts less often, and a
 /// bake's pass is asked less often (the queue's write count).
 pub(crate) fn queue_host_textures() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_HOST_TEXTURES").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_QUEUE_HOST_TEXTURES")
 }
 
 /// Records of textures the host writes left out of the queue
@@ -3292,8 +3283,7 @@ fn twinned(view: &View) -> bool {
 /// Whether views off their copy's elements get a copy of their own bytes. On by
 /// default; `VICTORY_VIEW_BYTES=0` leaves them null, as before.
 fn view_bytes() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_BYTES").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_VIEW_BYTES")
 }
 
 /// The copy the buffer view of `[start, start + len)` is made on: `shadow`, the one
@@ -3456,8 +3446,7 @@ const RAW_TWINS: u32 = 1 << 21;
 /// read the title's slots themselves, as before). Needs a host that takes
 /// heaps of 2^22 views.
 fn raw_twins() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RAW_VIEWS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_RAW_VIEWS")
 }
 
 /// Maximum shader-visible CBV/SRV/UAV descriptor heap size reported by `device`
@@ -6151,8 +6140,7 @@ impl HostHeap {
         gpu: u64,
         size: u32,
     ) {
-        static HOLDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let holds = *HOLDS.get_or_init(|| std::env::var_os("VICTORY_SLOT_HOLDS").is_none_or(|v| v != "0"));
+        let holds = crate::toggled!("VICTORY_SLOT_HOLDS");
         let Some(host) = host() else { return };
         let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
             BufferLocation: gpu,
@@ -6960,8 +6948,7 @@ pub(crate) fn buffer_extent(view: &View) -> Option<(u64, u64)> {
 /// shows ([`buffer_copy`]). On by default; `VICTORY_VIEW_EXTENT=0` looks the
 /// copy up by the view's range alone, as before.
 fn view_extent() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_EXTENT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_VIEW_EXTENT")
 }
 
 /// The host copy buffer view `view` reads, and the title range (address,
@@ -8025,8 +8012,7 @@ pub(crate) static KEPT_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::
 /// shows keeps showing the old one until the new is made;
 /// `VICTORY_KEEP_VIEWS=0` makes it null at once, as before.
 fn keep_views() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_VIEWS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_KEEP_VIEWS")
 }
 
 /// What the texture view a slot is written with has to do with the one it
@@ -8448,8 +8434,7 @@ pub(crate) fn pop_causes() -> [u64; 4] {
 /// Whether a slot already made from its record is told so without the lock
 /// (`VICTORY_QUICK_MIRROR=0`: with it, as before).
 fn quick_mirror() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUICK_MIRROR").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_QUICK_MIRROR")
 }
 
 /// The records last seen of a heap, held ([`HostHeap::copied_begin`]).

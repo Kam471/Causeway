@@ -407,8 +407,7 @@ pub(crate) fn save_read_back(
 /// waits for the card and writes the PNG, a drain every saved frame). A
 /// thread of ours writes the picture once the present's submission finished.
 pub(crate) fn ahead() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CAPTURE_AHEAD").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_CAPTURE_AHEAD")
 }
 
 /// Saves frame `frame`, read back into `buffer`, once submission `flown` has
@@ -562,7 +561,7 @@ fn dump_one(
         // `VICTORY_DUMP_RAW=1`: the rows as read back too (`<name>-pitch<p>.raw`), for the values the
         // PNG's normalization hides; targets up to 1500 texels wide.
         if f.Width <= 1500
-            && std::env::var_os("VICTORY_DUMP_RAW").is_some_and(|v| v == "1")
+            && crate::asked_for!("VICTORY_DUMP_RAW")
             && let Some(folder) = folder()
         {
             let _ = std::fs::write(folder.join(format!("{name}-pitch{pitch}.raw")), rows);

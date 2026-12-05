@@ -1517,7 +1517,7 @@ impl Menu {
         // Start the key thread now: F1 must be seen while the menu is closed.
         watch_keys();
         // `VICTORY_MENU_OPEN=1`: shown from the start (to look at it in a run nobody presses keys in).
-        if std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
+        if crate::asked_for!("VICTORY_MENU_OPEN") {
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
         }
         let values: Vec<String> = ITEMS

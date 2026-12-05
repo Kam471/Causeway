@@ -262,7 +262,7 @@ pub(crate) fn owned(spans: &[u32], number: u64) {
 /// more queries and a resolve at every change of pipeline).
 pub(crate) fn pipelines() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var_os("VICTORY_CARD_METER_PIPELINES").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| on() && crate::asked_for!("VICTORY_CARD_METER_PIPELINES"))
 }
 
 /// The pipeline `name` is bound on `list` here: the first timestamp of a

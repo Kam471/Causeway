@@ -815,7 +815,7 @@ extern "C" fn finish_at_exit() {
 /// `VICTORY_PROFILE=1`: starts the sampler, its files going to the directory
 /// `dir` gives (asked only then; the log's).
 pub fn sample_on_request(dir: impl FnOnce() -> Option<PathBuf>) {
-    if !std::env::var_os("VICTORY_PROFILE").is_some_and(|v| v == "1") {
+    if !victory_core::asked_for!("VICTORY_PROFILE") {
         return;
     }
     let Some(dir) = dir() else {

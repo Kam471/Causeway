@@ -19,14 +19,12 @@
 //! `VICTORY_FETCH_STEPDOWN=0` goes back to the one 16 MiB try and the end of
 //! the run when it fails.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Whether a fetch buffer steps down and a fetch may be skipped
 /// (`VICTORY_FETCH_STEPDOWN`, on).
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FETCH_STEPDOWN").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_FETCH_STEPDOWN")
 }
 
 /// The sizes to try for a fetch buffer of `total` bytes, in order: the usual

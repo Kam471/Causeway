@@ -50,8 +50,7 @@ const WHOLE: u16 = u16::MAX;
 /// much sent up and hashed again on the card (session play-1125-0203, run
 /// cpu-2). What is checked is as before, a page.
 fn parts_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGE_PARTS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_PAGE_PARTS")
 }
 
 impl Journal {
@@ -149,8 +148,7 @@ static OWNED: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
 /// owner tells its writes (`VICTORY_MEMORY_OWNED=0`: asked of the kernel, as
 /// before).
 fn owned_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MEMORY_OWNED").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_MEMORY_OWNED")
 }
 
 /// `[start, start + len)` (whole pages) is written by its owner alone from
@@ -812,8 +810,7 @@ fn near_bits(at: usize, end: usize, mut f: impl FnMut(usize, u64) -> bool) {
 /// Whether a range the kernel refused is left unasked for a while
 /// (`VICTORY_REFUSED_KEEP=0`: every asking goes to the kernel, as before).
 fn keep_refusals() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_REFUSED_KEEP").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_REFUSED_KEEP")
 }
 
 /// What a refusal stands under: the 64 frames it was made in. Inside that
@@ -1214,11 +1211,10 @@ pub(crate) fn ask_ahead_done() {
 /// writes into title memory while preparing are told to the journal
 /// ([`wrote`]) or end the asking ([`ask_once_end`]).
 pub(crate) fn once() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // On by default since run 81 (with card buffers: 375-450 ms a frame
     // against 573-647, the picture unchanged over four minutes);
     // `VICTORY_ASK_ONCE=0` asks per range, as before.
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ASK_ONCE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_ASK_ONCE")
 }
 
 /// With [`once`]: asks about `ranges` (everything a submission's lists
@@ -1298,7 +1294,7 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
 /// asked there.
 pub(crate) fn first() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| once() && std::env::var_os("VICTORY_ASK_FIRST").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| once() && crate::asked_for!("VICTORY_ASK_FIRST"))
 }
 
 /// `VICTORY_ASK_SPIN=1` (off by default; needs [`first`], `VICTORY_ASK_FIRST=1`):
@@ -2305,8 +2301,7 @@ const BLOCK: usize = PAGE;
 /// asking under the guards' one lock and behind [`ASKING`]'s: 94 ms a frame
 /// of all threads' time (run record-1), most of it waiting.
 pub(crate) fn light() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LIGHT_REFRESH").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LIGHT_REFRESH")
 }
 
 /// A bit per block of the address space, in pieces made when first needed
@@ -3689,7 +3684,7 @@ fn clean_or_held(g: &Guards, first: usize, last: usize) -> bool {
 /// 111 ms a frame of all threads' time went into waiting for that lock.
 fn known_holes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_KNOWN_HOLES").is_none_or(|v| v != "0") && light())
+    *ON.get_or_init(|| crate::toggled!("VICTORY_KNOWN_HOLES") && light())
 }
 
 /// Whether `block` lies in a placeholder: a reservation in which pages come
@@ -4515,9 +4510,8 @@ fn guard_parts(start: usize, end: usize) -> Option<Vec<(usize, u16)>> {
     // pages: 0.6 ms for the title's 174 MB heap, 16 times a frame, and most
     // of the 68 ms a frame of "guards" (run 58).
     // `VICTORY_GUARD_ASK=1` asks every time, as before.
-    static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let (first, last) = (start / BLOCK, end.div_ceil(BLOCK));
-    let known = !*ASK.get_or_init(|| std::env::var_os("VICTORY_GUARD_ASK").is_some_and(|v| v == "1"))
+    let known = !crate::asked_for!("VICTORY_GUARD_ASK")
         && (PROTECTED.any(first, first + 1) || {
             let g = guards_timed();
             g.protected.contains(first) || g.absent.contains(first)
@@ -4710,8 +4704,7 @@ fn is_view(start: usize, end: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
-    static HOLES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let holes = *HOLES.get_or_init(|| std::env::var_os("VICTORY_GUARD_HOLES").is_none_or(|v| v != "0"));
+    let holes = crate::toggled!("VICTORY_GUARD_HOLES");
     let mut at = start;
     loop {
         // SAFETY: plain data filled in by the query.
@@ -4756,8 +4749,7 @@ fn protect(g: &mut Guards, from: usize, to: usize, soft: &[(usize, usize)]) {
 /// `VICTORY_NO_GUARDS=1` (off by default): view memory is never guarded
 /// ([`guard_parts`]); its writes are known only from those who tell them.
 pub(crate) fn no_guards() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NO_GUARDS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_NO_GUARDS")
 }
 
 /// Whether `[start, end)` touches the card pools' reservation (its lead and
@@ -4800,8 +4792,7 @@ pub(crate) const MANY_VIEWS: usize = 64;
 /// Whether all the views of a guarded page are guarded together
 /// (`VICTORY_VIEW_GUARD`).
 fn view_guard() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_GUARD").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_VIEW_GUARD")
 }
 
 /// Diagnostics: blocks guarded together with their other views, blocks
@@ -5379,8 +5370,7 @@ fn written_by(_channel: &'static str, at: usize, len: usize, pages: bool) {
 /// author: the lock's wait 1.80 -> 0.90 ms, worst frame 155.9 -> 73.1 ms on a
 /// Ryzen 7 5700X + RTX 5080, another base).
 fn lock_trim() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LOCK_TRIM").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_LOCK_TRIM")
 }
 
 /// The runtime mapped a view of the physical bytes `[offset, offset + len)`
@@ -5503,7 +5493,7 @@ pub(crate) fn range_lock() -> bool {
     // 0 not asked yet, 1 off, 2 on.
     match RANGE_LOCK.load(Relaxed) {
         0 => {
-            let on = std::env::var_os("VICTORY_RANGE_LOCK").is_some_and(|v| v == "1");
+            let on = crate::asked_for!("VICTORY_RANGE_LOCK");
             // Only the first answer stands: a `set_range_lock` that came in
             // while the variable was read is not put back (#2420).
             match RANGE_LOCK.compare_exchange(0, if on { 2 } else { 1 }, Relaxed, Relaxed) {

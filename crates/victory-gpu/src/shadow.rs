@@ -377,8 +377,7 @@ enum Arena {
 /// shaders, as before, and goes back to the title the next time a declared
 /// range holds its piece (before: never).
 pub(crate) fn cards() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_BUFFERS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_CARD_BUFFERS")
 }
 
 /// Default `(min_mb, max_mb)` for [`card_limits`] chosen from the adapter's
@@ -524,8 +523,7 @@ static CARD_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// a copy is made up to 97 hundredths of the budget (its room was kept),
 /// and the room of a copy turned down is given up ([`CARD_REFUSED`]).
 fn card_room_kept_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_ROOM_FOR_BUFFERS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_CARD_ROOM_FOR_BUFFERS")
 }
 
 /// Title buffers big enough for a copy in the card's memory that were
@@ -692,8 +690,7 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
 /// (`crate::host::send` has the order of those right for copies with two
 /// sides), and so are the bytes put in beside shaders' writes.
 fn card_all() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_ALL").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_CARD_ALL")
 }
 
 fn card_copy_size_allowed(size: u64, least: u64) -> bool {
@@ -1100,8 +1097,7 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// replay2, and what changes in them under submissions in the air is what the
 /// title's CPU writes, which it does not while they read it).
 fn windows_own() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOWS_OWN").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_WINDOWS_OWN")
 }
 
 /// [`window_card_for`] in the card's own memory.
@@ -2623,9 +2619,8 @@ unsafe fn copy_wide(src: *const u8, dst: *mut u8, len: usize) {
 /// own copies write title memory and not the copy, and the card runs the
 /// lists only afterwards).
 pub(crate) fn wide_back() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // On by default; `VICTORY_WIDE_BACK=0` turns it off.
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_BACK").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_WIDE_BACK")
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -3081,8 +3076,7 @@ pub(crate) fn wide_run(jobs: Vec<Box<dyn FnOnce() + Send>>) {
 /// threads as there are). Each copy is in a flush once, so its own locks are
 /// still taken once each, but the journal is not read once a copy.
 pub(crate) fn new_batch() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NEW_BATCH").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_NEW_BATCH")
 }
 
 /// [`Shadow::nothing_new`] of each `(copy, from, to)`, the journal read once
@@ -4223,8 +4217,7 @@ pub(crate) fn class_pieces(address: u64, len: u64) -> Vec<(u64, u64, usize)> {
 /// Whether the per-class counters run (`VICTORY_UNIFIED_STATS=1`): each
 /// looks the class up under a lock shared by every refreshing thread.
 fn unified_stats() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UNIFIED_STATS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_UNIFIED_STATS")
 }
 
 /// Shader-written bytes per memory class since the last frame-rate line:
@@ -4312,8 +4305,7 @@ fn unified_pieces(address: u64, len: u64, left: bool, wc_left: bool, owner: Opti
 /// Whether [`unified_pieces`] copies back what another copy holds
 /// (`VICTORY_UNIFIED_ALIAS`, on unless `0`).
 fn unified_alias() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UNIFIED_ALIAS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_UNIFIED_ALIAS")
 }
 
 /// The copies [`unified_pieces`] looks for other holders of
@@ -4467,7 +4459,7 @@ fn update_gpu_ro_bounds(all: &[(u64, u64)]) {
 pub(crate) fn gpu_ro_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        !gpu_ro_check() && std::env::var_os("VICTORY_GPU_RO_SKIP").is_none_or(|v| v != "0")
+        !gpu_ro_check() && crate::toggled!("VICTORY_GPU_RO_SKIP")
     })
 }
 
@@ -4475,8 +4467,7 @@ pub(crate) fn gpu_ro_skip() -> bool {
 /// UAV ranges declared and warns if any GPU compare pass ever sees a changed
 /// 64 KiB piece inside a GPU-read-only region.
 pub(crate) fn gpu_ro_check() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_GPU_RO_CHECK").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_GPU_RO_CHECK")
 }
 
 /// Bytes of shader UAV write declarations clipped away as GPU-read-only since
@@ -4656,8 +4647,7 @@ fn writable_subranges(start: u64, len: u64) -> Option<Vec<(u64, u64)>> {
 /// - Another host copy of the same bytes (a texture placed there) does not
 ///   see what shaders wrote through title memory.
 fn wc_no_back() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_NO_BACK").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_WC_NO_BACK")
 }
 
 /// With `VICTORY_UNIFIED_BACK`: whether the write-combined size rule takes
@@ -4682,8 +4672,7 @@ fn wc_pieces_any() -> bool {
 /// before). What shaders write there stays in the copy as it does on the
 /// card; the title's CPU does not see it.
 fn wc_no_back_pc() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_NO_BACK_PC").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_WC_NO_BACK_PC")
 }
 
 /// The smallest copy whose shader writes [`wc_no_back`] leaves on the card,
@@ -4828,8 +4817,7 @@ pub(crate) fn send_stats() -> [u64; 4] {
 /// ([`put_changed`]; on by default, `VICTORY_EXACT_BACK=0` writes the whole
 /// stretch from the first changed byte to the last, as before).
 pub(crate) fn exact_back() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_EXACT_BACK").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_EXACT_BACK")
 }
 
 /// Since the last frame-rate line: pieces put back by [`put_changed`], the
@@ -5414,8 +5402,7 @@ impl Drop for Shadow {
 /// write of a later submission and put back then, over whatever the title
 /// wrote there since.
 fn keeps() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_SNAPSHOTS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_KEEP_SNAPSHOTS")
 }
 
 /// Bytes of the snapshots kept, and the most that may be.
@@ -6209,8 +6196,7 @@ fn idle_copies<T>(
 /// On a 256 KiB grid the windows held 2.8-3.9 GB over 1.3-1.6 GB of title memory: the same
 /// bytes copied for every range asked (RTX 4070 Laptop, Series S, 2026-12-02).
 fn alias_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_ALIAS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_WINDOW_ALIAS")
 }
 
 /// Asks that took a window there was under their own key instead of making one
@@ -8173,8 +8159,7 @@ impl Shadow {
     /// the copy and the address. One that differs once is a write of the
     /// title's that arrived between the refresh and the look.
     fn refresh_check(&self, from: usize, to: usize) {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var_os("VICTORY_REFRESH_CHECK").is_some_and(|v| v == "1")) {
+        if !crate::asked_for!("VICTORY_REFRESH_CHECK") {
             return;
         }
         const SAMPLE: usize = 256;
@@ -8982,9 +8967,8 @@ impl Shadow {
     /// give nothing back but those (after fxceless c36971b2).
     /// `VICTORY_CARD_HASH_LEN=0`: the whole buffer.
     pub(crate) fn card_hash_size(&self) -> u64 {
-        static OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let size = self.card.as_ref().map_or(self.len, |c| c.size);
-        if *OWN.get_or_init(|| std::env::var_os("VICTORY_CARD_HASH_LEN").is_none_or(|v| v != "0")) {
+        if crate::toggled!("VICTORY_CARD_HASH_LEN") {
             self.len.next_multiple_of(16).min(size)
         } else {
             size
@@ -10053,8 +10037,7 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
 /// (`VICTORY_WINDOW_KB`): on the 4 MiB grid a sized ask in a cell names its
 /// long window all the same.
 fn stream_bound() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_STREAM_BOUND").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_STREAM_BOUND")
 }
 
 /// [`find`] for a root shader resource view at `address`, which gives no
@@ -10109,8 +10092,7 @@ pub(crate) fn find_any(address: u64, len: u64) -> Option<Arc<Shadow>> {
 /// `VICTORY_WINDOW_TAKE=1`: on whole windows, a draw takes a longer window
 /// of its cell that is there already over making the cell's own (off).
 fn take_longer() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_TAKE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_WINDOW_TAKE")
 }
 
 /// The copy [`find`] gives for a range inside a title buffer, if it was made.
@@ -10644,8 +10626,7 @@ fn window_of(address: u64, end: u64, grid: u64) -> (u64, u64) {
 /// with a length in the same cell makes the whole cell's window, and the
 /// tail is that.
 fn tails() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_TAILS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_WINDOW_TAILS")
 }
 
 /// Tails begin on multiples of this. A longer tail is a new host buffer,
@@ -10705,8 +10686,7 @@ fn fine() -> bool {
 /// same bytes: what shaders write through one reaches the other a frame
 /// late (copy back, then refresh).
 pub(crate) fn grow() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_GROW").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_WINDOW_GROW")
 }
 
 /// The steps a growing window's ends lie on: each step it grows by is a new
@@ -10928,8 +10908,7 @@ static MAKING: Mutex<()> = Mutex::new(());
 /// often the mesh shaders read them (issue 4036: 266 windows, 1,140 MB, all
 /// left in the PC's memory). `VICTORY_HEAP_WINDOWS_USED=0` leaves it out.
 pub(crate) fn heap_used(shadow: &Shadow) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_WINDOWS_USED").is_none_or(|v| v != "0")) || !shadow.window {
+    if !crate::toggled!("VICTORY_HEAP_WINDOWS_USED") || !shadow.window {
         return;
     }
     let now = crate::host::moment();

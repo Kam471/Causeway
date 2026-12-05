@@ -130,8 +130,7 @@ static FROZEN: AtomicU64 = AtomicU64::new(0);
 /// yet) inactive through every update of it, and an update keeps the
 /// build's tree, so a mesh first built in another pose stays wrong.
 fn blas_refit_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_REFIT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_HW_RT_REFIT")
 }
 
 /// Queries the host D3D12 device's DXR raytracing tier.
@@ -307,7 +306,7 @@ fn tx_copy_on() -> bool {
 fn blas_builds_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_HW_RT_BLAS").is_none_or(|v| v != "0");
+        let on = crate::toggled!("VICTORY_HW_RT_BLAS");
         if !on {
             tracing::warn!("hardware RT: no BLAS is built on the card (VICTORY_HW_RT_BLAS=0); every instance is masked, RT shows nothing");
         }
@@ -328,7 +327,7 @@ fn size_requests(postbuild: &[(u64, u32)]) -> Vec<(u64, u32)> {
 fn tlas_instances_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_HW_RT_TLAS_INSTANCES").is_none_or(|v| v != "0");
+        let on = crate::toggled!("VICTORY_HW_RT_TLAS_INSTANCES");
         if !on {
             tracing::warn!("hardware RT: every TLAS is built with no instances (VICTORY_HW_RT_TLAS_INSTANCES=0); RT shows nothing");
         }
@@ -354,7 +353,7 @@ fn tlas_instances_on() -> bool {
 fn tlas_fresh() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_HW_RT_TLAS_FRESH").is_some_and(|v| v == "1");
+        let on = crate::asked_for!("VICTORY_HW_RT_TLAS_FRESH");
         if on {
             tracing::info!("hardware RT: every TLAS build gets a buffer of its own (VICTORY_HW_RT_TLAS_FRESH=1)");
         }
@@ -372,7 +371,7 @@ fn tlas_fresh() -> bool {
 fn rehydrate_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_HW_RT_REHYDRATE").is_none_or(|v| v != "0");
+        let on = crate::toggled!("VICTORY_HW_RT_REHYDRATE");
         if !on {
             tracing::warn!("hardware RT: the title's rehydrated BLASes are left out (VICTORY_HW_RT_REHYDRATE=0); static geometry is missing from RT");
         }

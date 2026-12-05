@@ -17,8 +17,7 @@ use std::time::Instant;
 const PAGE: usize = 64 << 10;
 
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_REMAP_STATS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_ARENA_REMAP_STATS")
 }
 
 /// The arena as these stats see it, `(at, end)`: the first big placeholder

@@ -114,7 +114,7 @@ const ROUNDS: usize = 5;
 /// game while the driver compiles it, 12.5 s for one 30 KB program in a run of 2026-12-02
 /// (RTX 4070 Laptop). 2,734 of the 88,732 known pipelines are compute ones.
 fn compute_too() -> bool {
-    std::env::var_os("VICTORY_PRELOAD_COMPUTE").is_some_and(|v| v == "1")
+    victory_core::asked_for!("VICTORY_PRELOAD_COMPUTE")
 }
 
 /// `VICTORY_PRELOAD_FAMILIES=1` (off by default): `preload` and `warm` also make every known
@@ -122,7 +122,7 @@ fn compute_too() -> bool {
 /// cache, not for the host pipeline library). All the waits of over half a second in a session
 /// of 2026-12-02 (RTX 5070 Ti) were for such ones: 16,588 of the 233,016 known.
 fn families_too() -> bool {
-    std::env::var_os("VICTORY_PRELOAD_FAMILIES").is_some_and(|v| v == "1")
+    victory_core::asked_for!("VICTORY_PRELOAD_FAMILIES")
 }
 
 /// The known pipelines made beside those earlier runs met (`early`): [`compute_too`]'s and
@@ -353,7 +353,7 @@ fn library_folder(pipelines: &Path, shared_dir: Option<std::ffi::OsString>) -> P
 /// `VICTORY_WARM_SHARED=1`: `warm --used` stores what it makes in the host pipeline library
 /// (`host-pipelines.bin`) and marks it done without the program's path (default: off).
 fn shared_on() -> bool {
-    std::env::var_os("VICTORY_WARM_SHARED").is_some_and(|v| v == "1")
+    victory_core::asked_for!("VICTORY_WARM_SHARED")
 }
 
 /// What a warm's done marks are made under. `shared`: the translator, driver and samplers

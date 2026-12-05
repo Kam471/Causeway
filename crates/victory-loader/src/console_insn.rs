@@ -59,8 +59,7 @@ static ZEROED: AtomicU64 = AtomicU64::new(0);
 /// `pause` either, and the loop looks at its value again after it. On by default;
 /// `VICTORY_PATCH_WAITS=0` emulates each time, as before.
 fn patches_waits() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PATCH_WAITS").is_none_or(|v| v != "0"))
+    victory_core::toggled!("VICTORY_PATCH_WAITS")
 }
 
 /// What replaces the 3 bytes of a wait instruction.
@@ -78,8 +77,7 @@ fn wait_patch(what: ConsoleOnly) -> Option<[u8; 3]> {
 /// some kilobytes each; ten times what the wait instructions raised. On by default;
 /// `VICTORY_PATCH_CLZERO=0` emulates each time, as before.
 fn patches_clzero() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PATCH_CLZERO").is_none_or(|v| v != "0"))
+    victory_core::toggled!("VICTORY_PATCH_CLZERO")
 }
 
 /// `jmp rel32` at `at` to `to`, if it reaches.
@@ -124,8 +122,7 @@ fn clzero_stub(at: usize, stub: usize, cmp: [u8; 3]) -> Option<Vec<u8>> {
 /// `0xc000001d` (#2393, #3775). The late-fault fix (#2585) makes that much rarer but not
 /// impossible; emulating each time never crashes this way.
 fn patches_sse4a() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PATCH_SSE4A").is_some_and(|v| v == "1"))
+    victory_core::asked_for!("VICTORY_PATCH_SSE4A")
 }
 
 /// `op xmm(reg), xmm(rm)` with `prefix`.

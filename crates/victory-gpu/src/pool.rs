@@ -160,8 +160,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
 
 /// Caps empty texture blocks by the DXGI budget only with VICTORY_SPARE_SCALE=1.
 fn spare_scale() -> bool {
-    static SCALE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SCALE.get_or_init(|| std::env::var_os("VICTORY_SPARE_SCALE").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_SPARE_SCALE")
 }
 
 fn texture_spares(memory: Option<[u64; 4]>, limit: usize, ripe_ahead: Option<usize>) -> usize {
@@ -249,8 +248,7 @@ fn now() -> u64 {
 }
 
 pub(crate) fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_POOL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_TEXTURE_POOL")
 }
 
 const DEFAULT_RIPE_BLOCKS: usize = 12;
@@ -335,8 +333,7 @@ static UNRIPE: AtomicU64 = AtomicU64::new(0);
 /// (from VIctory-xmem ce61ce3a, by k-qno1: 1.1 to 1.9 GB free in blocks
 /// while new textures went without).
 fn tightest() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_TIGHTEST").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_POOL_TIGHTEST")
 }
 
 /// The free ranges of a block: start and length, never two that touch.
@@ -741,8 +738,7 @@ impl<B: Clone> Pool<B> {
 /// sparse ones empty as their textures go and are let go
 /// ([`Pool::reclaim`]).
 fn fullest_first() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_FULLEST").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_POOL_FULLEST")
 }
 
 /// A pool's blocks at one moment: how many there are, their bytes, and how many
@@ -806,8 +802,7 @@ static SMALL: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
 /// block as a texture of 64 KiB multiples (the card maps a block's memory
 /// in pages of one size or the other); apart, none is.
 fn small_apart() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_SMALL_APART").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_POOL_SMALL_APART")
 }
 
 /// The pool a texture of `alignment` is cut from, and whether it is the
@@ -992,8 +987,7 @@ pub(crate) fn buffer_blocks() -> [[u64; 2]; 2] {
 /// textures in pieces of 64 KiB, and 13,748 that would hold 222 MB at
 /// multiples of 4 KiB where they held 907 MB.
 fn stats_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_STATS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_POOL_STATS")
 }
 
 /// The live textures by their piece's bytes (64 KiB and less, to 256 KiB, to

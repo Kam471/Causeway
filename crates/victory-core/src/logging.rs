@@ -164,7 +164,7 @@ pub fn init(default_level: &str) {
         }
     };
     let file = std::env::var_os("VICTORY_LOG_FILE").filter(|path| !path.is_empty()).and_then(|path| open(&path));
-    let sync = std::env::var_os("VICTORY_LOG_SYNC").is_some_and(|v| v == "1");
+    let sync = crate::asked_for!("VICTORY_LOG_SYNC");
     if !sync {
         let (queue, lines) = std::sync::mpsc::sync_channel::<(To, Vec<u8>)>(QUEUE);
         let has_file = file.is_some();

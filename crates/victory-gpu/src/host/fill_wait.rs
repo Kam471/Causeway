@@ -5,13 +5,12 @@
 //! the same. A fill that never changes across its wait waited for nothing.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use super::{HostList, Step, touches};
 
 pub(super) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FILL_WAIT_CHECK").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_FILL_WAIT_CHECK")
 }
 
 /// Longer fills are not read (bytes).

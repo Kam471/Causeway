@@ -40,8 +40,7 @@ pub(crate) fn defrag_counts() -> (u64, u64, u64) {
 /// triggers a process-local `DXGI_ERROR_DEVICE_REMOVED` (`0x887A0005`, no page
 /// fault, empty DRED breadcrumbs) even when `ExecuteIndirect` itself is skipped.
 pub(crate) fn rt_resolve_cull_on() -> bool {
-    static REQ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let requested = *REQ.get_or_init(|| std::env::var_os("VICTORY_RT_RESOLVE_CULL").is_some_and(|v| v == "1"));
+    let requested = crate::asked_for!("VICTORY_RT_RESOLVE_CULL");
     requested && crate::host::host().is_none_or(|h| h.is_nvidia())
 }
 
@@ -653,8 +652,7 @@ mod same_entries_tests {
 /// Whether [`State::bring_bake_sources`] synchronously uploads the exact
 /// textures referenced by a decoration bake draw (`VICTORY_BAKE_SOURCES=0`: off).
 fn bake_sources_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_SOURCES").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_BAKE_SOURCES")
 }
 
 /// Resolves the synchronous full-heap texture pass budget before decoration
@@ -700,8 +698,7 @@ fn early_budgets() -> (u64, u64) {
 ///
 /// 2026-11-28: skin with colour noise like TV static at night.
 fn bake_settle() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_SETTLE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_BAKE_SETTLE")
 }
 
 /// Whether a draw of the title's bake finds the textures it picks by index
@@ -715,16 +712,14 @@ fn bake_settle() -> bool {
 /// runs. So the pass ahead of a bake takes those slots too, and its uploads
 /// wait for title memory that is being remapped (`crate::texture` `BAKING`).
 fn bake_exact() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_EXACT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_BAKE_EXACT")
 }
 
 /// Whether a texture found changed with nothing to tell of it is looked at
 /// again in the next frame (`VICTORY_RECHECK_SOON=0`: after four, as
 /// before).
 fn recheck_soon() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RECHECK_SOON").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_RECHECK_SOON")
 }
 
 /// Frames ahead the pass before a bake takes slots from that are due only
@@ -890,8 +885,7 @@ pub(crate) static EARLY_TEXTURE_PASSES: [AtomicU64; 2] = [AtomicU64::new(0), Ato
 /// comparing (run 28). On by default; `VICTORY_WRITE_SKIP=0` declares
 /// every such range, as before.
 fn write_skip() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WRITE_SKIP").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_WRITE_SKIP")
 }
 
 /// A run of indirect records clamped in one pass ([`windows`]): the host
@@ -957,8 +951,7 @@ const WINDOW_MOST: u64 = 64;
 /// charged what it asks, a few thousand of 2^27. And arguments the title's CPU side changes are seen as
 /// before, at the next submission.
 fn windows() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_WINDOW").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_INDIRECT_WINDOW")
 }
 
 /// Whether indirect executions of one record are clamped in batches
@@ -1144,8 +1137,7 @@ fn stores_undeclared(p: &HostPipeline, builder: bool) -> Option<&'static str> {
 /// read them, and the budget, by atomics; the ambient light brings its own
 /// waits. The first wait in each host list is always kept.
 pub(crate) fn quiet_waits() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUIET_WAITS").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_QUIET_WAITS")
 }
 
 /// Whether the wait before a clamp's pass is taken for what it is
@@ -1382,8 +1374,7 @@ fn walked_window((step, asked): (u32, u32), fit: u32, plain: (u32, u32), guard: 
 }
 
 fn indirect_fit() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_FIT").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_INDIRECT_FIT")
 }
 
 #[cfg(test)]
@@ -1519,8 +1510,7 @@ pub(crate) fn take_frame() -> Vec<String> {
 /// Whether draws under the console's sample mask use the pixel shader that discards the
 /// pixels it leaves out (#1407; `VICTORY_SAMPLE_MASK=0`: not).
 pub(crate) fn sample_mask_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SAMPLE_MASK").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_SAMPLE_MASK")
 }
 
 /// The draws dropped since [`take_dropped`].
@@ -1595,8 +1585,7 @@ const HEAP_ROUND: u64 = 16;
 /// without such a pass, 22 in those of ten frames with one). A slot is
 /// looked at as often as before.
 fn heap_spread() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_SPREAD").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_HEAP_SPREAD")
 }
 
 /// The host copy and range the buffer view of each of a heap's slots reads
@@ -2066,23 +2055,20 @@ pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
 /// their host copies go is what makes room). What is uploaded while the
 /// card has room is the same either way.
 fn full_card_pass() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FULL_CARD_PASS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_FULL_CARD_PASS")
 }
 
 /// Whether a texture that has its host copy is still brought up to date
 /// while the card has no room for new ones (`VICTORY_REUPLOAD_WHEN_FULL=0`:
 /// no).
 fn reupload_when_full() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_REUPLOAD_WHEN_FULL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_REUPLOAD_WHEN_FULL")
 }
 
 /// Whether textures picked by index are looked at again after their upload
 /// (`VICTORY_HEAP_RECHECK=0`: no).
 fn heap_recheck() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_RECHECK").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_HEAP_RECHECK")
 }
 /// Times a placed texture's slot was passed over because its memory is not
 /// mapped.
@@ -2181,8 +2167,7 @@ fn outcome(which: usize) {
 /// (`HostHeap::texture_slots_due_known`; `VICTORY_QUEUE_BATCH=0`: each told
 /// and asked at its turn, a take of the queue's lock each, as before).
 fn queue_batch() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_BATCH").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_QUEUE_BATCH")
 }
 
 /// What the pass over textures picked by index found of its slots, told to
@@ -4845,8 +4830,7 @@ impl State {
         frame: u64,
         room: bool,
     ) {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var_os("VICTORY_CARD_ACCOUNTING").is_some_and(|v| v == "1")) {
+        if !crate::asked_for!("VICTORY_CARD_ACCOUNTING") {
             return;
         }
         // When the next line is due (0: none yet, the card has had room).
@@ -4927,8 +4911,7 @@ impl State {
         host: &crate::descriptor::host::HostHeap,
         mut sync: Option<&mut BakeSync>,
     ) -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_TEXTURES").is_none_or(|v| v != "0")) {
+        if !crate::toggled!("VICTORY_HEAP_TEXTURES") {
             return true;
         }
         /// Marks this thread as the pass's while it runs
@@ -4997,8 +4980,7 @@ impl State {
         let mut hoisting = (!baking && crate::texture::hoist::on()).then(crate::texture::hoist::open);
         let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         let frame_pass = !required && !baking && sync.is_none();
-        static CATCHUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let catchup = *CATCHUP.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_CATCHUP").is_none_or(|v| v != "0"));
+        let catchup = crate::toggled!("VICTORY_TEXTURE_CATCHUP");
         let pressured = crate::residency::pressured();
         let vram_budget = memory.map(|[budget, ..]| budget);
         // With `VICTORY_DUE_INDEX=1` and `VICTORY_TEXSPK_PASS_MS` set, skip the
@@ -8371,8 +8353,7 @@ const THREAD_DIMENSIONS: u32 = 0x20;
 
 /// `VICTORY_THREAD_DIMENSIONS=0`: such counts are taken for groups, as before.
 fn thread_dimensions() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_THREAD_DIMENSIONS").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_THREAD_DIMENSIONS")
 }
 
 /// The groups of `size` threads that hold `threads`.

@@ -81,7 +81,7 @@ pub(super) fn size() -> (u32, u32) {
             // window: 74.4%, issues 4015 4044 4058) is fixed by [`wide`] when
             // the monitor can show the size; the switch stays opt-in because
             // only 3440x1440 among these shapes was run.
-            _ if std::env::var("VICTORY_NATIVE_WIDE").as_deref() == Ok("1") => {
+            _ if victory_core::asked_for!("VICTORY_NATIVE_WIDE") => {
                 monitor_size().map_or(DEFAULT, for_monitor)
             }
             _ => DEFAULT,

@@ -46,8 +46,7 @@ const PAGE: usize = 4096;
 const MOST: usize = 32 << 10;
 
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LAND_ON_FAULT").is_some_and(|v| v == "1"))
+    crate::asked_for!("VICTORY_LAND_ON_FAULT")
 }
 
 /// A page's bytes waiting: the protection it had, which bytes the card

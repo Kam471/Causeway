@@ -746,8 +746,7 @@ fn layout(size: usize, attributes: u64) -> Option<Layout> {
 
 /// `VICTORY_WATCH_LARGE_XMEM=0`: keep large blocks on the host heap.
 fn watch_large() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WATCH_LARGE_XMEM").is_none_or(|v| v != "0"))
+    victory_core::toggled!("VICTORY_WATCH_LARGE_XMEM")
 }
 
 /// Reserves a large block so the kernel can report which pages were written.
@@ -1024,7 +1023,7 @@ fn page_file(dir: &Path) -> io::Result<File> {
 /// Trace backing-section lifetimes without logging individual page mappings.
 fn trace_sections() -> bool {
     static ON: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("VICTORY_XMEM_SECTIONS").is_some_and(|v| v == "1"));
+        LazyLock::new(|| victory_core::asked_for!("VICTORY_XMEM_SECTIONS"));
     *ON
 }
 
@@ -1134,7 +1133,7 @@ impl Section {
         use std::sync::atomic::Ordering;
         use windows_sys::Win32::System::Memory::{FILE_MAP_WRITE, MapViewOfFile};
         static ON: LazyLock<bool> =
-            LazyLock::new(|| std::env::var_os("VICTORY_SECTION_WINDOW").is_none_or(|v| v != "0"));
+            LazyLock::new(|| victory_core::toggled!("VICTORY_SECTION_WINDOW"));
         if !*ON || index + n > self.pages {
             return None;
         }
@@ -1395,7 +1394,7 @@ impl Shown {
 /// See [`pages_written`].
 pub(crate) fn stream_notice() -> bool {
     static ON: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("VICTORY_STREAM_NOTICE").is_none_or(|v| v != "0"));
+        LazyLock::new(|| victory_core::toggled!("VICTORY_STREAM_NOTICE"));
     *ON
 }
 
@@ -2095,8 +2094,7 @@ impl Drop for Costed {
 /// commit), twice: the title maps a page into its pool and then has the GPU
 /// map it into its tiled heap.
 fn lean() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_MAP_LEAN").is_none_or(|v| v != "0"));
-    *ON
+    victory_core::toggled!("VICTORY_MAP_LEAN")
 }
 
 /// The title's streaming thread runs below normal priority, as do sixteen
@@ -2109,7 +2107,7 @@ pub(crate) fn lift_thread() {
         GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
     };
     static ON: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("VICTORY_STREAM_PRIORITY").is_none_or(|v| v != "0"));
+        LazyLock::new(|| victory_core::toggled!("VICTORY_STREAM_PRIORITY"));
     if !*ON {
         return;
     }
@@ -2279,8 +2277,7 @@ fn arrange(base: usize, pages: &[usize]) {
 /// stay as they are, and their guards too (a guard says the title wrote the
 /// pages, and the pages are the same).
 fn remap_same() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_REMAP_SAME").is_none_or(|v| v != "0"));
-    *ON
+    victory_core::toggled!("VICTORY_REMAP_SAME")
 }
 
 /// Page mappings left alone ([`remap_same`]): calls and pages, since the start.
@@ -2695,8 +2692,7 @@ fn runs_of(slices: &[Slice]) -> Vec<usize> {
 /// single page inside such a view unmaps all of it and maps the rest again
 /// (`unmap`), three calls where one page alone took one.
 fn alias_runs() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_MAP_RUNS").is_some_and(|v| v == "1"));
-    *ON
+    victory_core::asked_for!("VICTORY_MAP_RUNS")
 }
 
 /// [`map_alias`] of many ranges, in order. Every source page is looked at
@@ -2767,16 +2763,14 @@ fn one_after_another(ranges: &[(u64, u64, u64)]) -> bool {
 /// keeps anyway. With several mapping threads (`VICTORY_MAP_THREADS` over
 /// 1) only the notes are gathered; the groups take their locks as before.
 fn map_once() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_MAP_ONCE").is_some_and(|v| v == "1"));
-    *ON
+    victory_core::asked_for!("VICTORY_MAP_ONCE")
 }
 
 /// Whether slow page-mapping copies say how long they waited for the locks
 /// and how long they mapped (`VICTORY_REMAP_TIMING=1`, the switch that
 /// times the copy as a whole in `victory_gpu`'s queue).
 fn remap_timing() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_REMAP_TIMING").is_some_and(|v| v == "1"));
-    *ON
+    victory_core::asked_for!("VICTORY_REMAP_TIMING")
 }
 
 /// A range of a page-mapping copy for [`alias_all`]: `len` bytes at `to`
@@ -3647,7 +3641,7 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
 /// maps as before too, and lets lazy views go as views of their own.
 fn lazy_views() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
-        let on = std::env::var_os("VICTORY_LAZY_VIEWS").is_some_and(|v| v == "1");
+        let on = victory_core::asked_for!("VICTORY_LAZY_VIEWS");
         if on {
             victory_gpu::use_lazy_views(materialize);
             tracing::info!("title pages are mapped on the host when first touched (VICTORY_LAZY_VIEWS=1)");
@@ -3662,6 +3656,18 @@ fn lazy_views() -> bool {
 const SOFT_POOL: u8 = 1;
 /// The GPU's page-mapping copies do.
 const SOFT_COPIES: u8 = 2;
+
+/// What a `VICTORY_SOFT_VIEWS` value asks for: `1` both, `pool` or `copies` one, anything else neither. One
+/// reading for [`soft_views`] and for [`module`]'s `VirtualQuery` (which used to take any value but `0` as on, so
+/// a value `soft_views` did not know put the hook in with no soft views behind it).
+fn soft_views_asked(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1") => SOFT_POOL | SOFT_COPIES,
+        Some("pool") => SOFT_POOL,
+        Some("copies") => SOFT_COPIES,
+        _ => 0,
+    }
+}
 
 /// Which of the title's views are kept in our books alone, with no view of
 /// the host's until the title's CPU touches them (`VICTORY_SOFT_VIEWS`; off
@@ -3719,12 +3725,7 @@ const SOFT_COPIES: u8 = 2;
 /// side by side maps views of the host's.
 fn soft_views() -> u8 {
     static ON: LazyLock<u8> = LazyLock::new(|| {
-        let which = match std::env::var("VICTORY_SOFT_VIEWS").as_deref().map(str::trim) {
-            Ok("1") => SOFT_POOL | SOFT_COPIES,
-            Ok("pool") => SOFT_POOL,
-            Ok("copies") => SOFT_COPIES,
-            _ => 0,
-        };
+        let which = soft_views_asked(std::env::var("VICTORY_SOFT_VIEWS").ok().as_deref());
         if which != 0 {
             use_soft_views();
             let said = std::thread::Builder::new().name("victory-soft-views".into()).spawn(|| {
@@ -4632,7 +4633,7 @@ pub extern "system" fn XMemResetWriteWatch(base: *mut c_void, size: usize) -> u3
 pub(crate) fn module() -> HleModule {
     // (Asked of the environment here, not of [`soft_views`], which says what
     // it does to a log that is not open yet.)
-    let soft = std::env::var_os("VICTORY_SOFT_VIEWS").is_some_and(|v| v != "0");
+    let soft = soft_views_asked(std::env::var("VICTORY_SOFT_VIEWS").ok().as_deref()) != 0;
     // `VirtualQuery` only while views are kept in the books alone; `VirtualProtect` always: a heap
     // opened on title pages must let go before the title protects them
     // (VICTORY_INPLACE / VICTORY_INPLACE_VIEW runs).
@@ -4686,6 +4687,18 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn soft_views_values_read_one_way() {
+        use super::{SOFT_COPIES, SOFT_POOL, soft_views_asked};
+        assert_eq!(soft_views_asked(Some("1")), SOFT_POOL | SOFT_COPIES);
+        assert_eq!(soft_views_asked(Some(" pool ")), SOFT_POOL);
+        assert_eq!(soft_views_asked(Some("copies")), SOFT_COPIES);
+        // Neither, so `module` leaves `VirtualQuery` alone too.
+        for value in [None, Some("0"), Some(""), Some("2"), Some("yes")] {
+            assert_eq!(soft_views_asked(value), 0, "{value:?}");
+        }
+    }
+
     /// A write from partway into its first page across two more: each page
     /// gets its own bytes, from the right place among the written ones
     /// (`pages_written_from` copying a scattered write into the homes).

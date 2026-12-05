@@ -308,8 +308,7 @@ fn unnamed(used: u64, kinds: &[u64]) -> (u64, u64) {
 
 /// Whether the memory line is said (`VICTORY_CARD_LINE=0`: not).
 fn line_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_LINE").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_CARD_LINE")
 }
 
 /// `VICTORY_BALLAST_MB=N`, for tests only: that much of the card's memory is

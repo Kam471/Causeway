@@ -15,7 +15,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use super::*;
 
@@ -60,8 +60,7 @@ pub(super) fn uav_pool() -> bool {
         2 => return true,
         _ => {}
     }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UAV_POOL").is_none_or(|v| v != "0"))
+    crate::toggled!("VICTORY_UAV_POOL")
 }
 
 pub(super) fn uav_spare_limit() -> u64 {
