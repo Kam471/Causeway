@@ -40,7 +40,9 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:LARP_NATIVE_SIZE = "5120x1440"  # rig: the 32:9 port (LARP_NATIVE_SIZE)
 $env:LARP_CARD_WAIT_WATCH = "1"  # rig: log long card waits (logging only)
-$env:LARP_CARD_RESERVE_MB = "4096"  # rig: make 4 GB of texture heaps at start, not mid play (0 = old behaviour)
+$env:LARP_CARD_RESERVE_MB = "0"  # rig: a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
+$env:LARP_ALIAS_SHARE = "1"  # rig: pack the title's alias-pool copies (0 = off if surfaces look wrong)
+$env:LARP_PROMPTS = "auto"  # rig: PlayStation prompts when a DualSense is connected (xbox = the title's own)
 $env:LARP_LOG = "info,larp_hle::modules::gameinput=debug"  # rig: why the DualSense is not seen
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'
 $env:LARP_DATA_DIR = Join-Path $here 'data'
@@ -56,6 +58,7 @@ Set-Location $here
 $args_ = @('run', "`"$title`"", '--execute')
 if ($SeriesS) { $args_ += @('--console', 'series-s') }
 if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['stream_budget']) }
+$args_ += @('--card-budget', '13824')  # rig: aim for 13.5 GB, not 15.2, so heaps stop growing earlier
 $args_ += '--'
 if (-not $Intro) { $args_ += '-skipToIIS' }
 Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
