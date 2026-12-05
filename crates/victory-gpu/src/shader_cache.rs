@@ -1266,6 +1266,8 @@ mod tests {
             "VICTORY_GROUP_SYNC",
             "VICTORY_EARLY_DEPTH",
             "VICTORY_SHADER_OPT",
+            // (folded into `shader_opt`'s value, bit 512)
+            "VICTORY_SHADER_FIXED_READS",
             "VICTORY_BVH_NO_HIT",
             "VICTORY_BVH_BUILDER",
             "VICTORY_RDNA_FLOAT",
