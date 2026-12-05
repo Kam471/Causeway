@@ -172,7 +172,7 @@ pub(super) fn default_text() -> String {
         rows.extend(
             super::layer::rows()
                 .into_iter()
-                .filter(|s| s.page == page)
+                .filter(|s| s.page == page && !s.is_action())
                 .map(|s| (s.key, s.label, s.about, s.choices, s.when, None)),
         );
         for (key, label, about, choices, effect, env) in rows {

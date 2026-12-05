@@ -109,6 +109,8 @@ pub(super) struct Menu {
     swallow: bool,
     /// A line for the next panel (a refused change).
     note: Option<String>,
+    /// The action row whose first Confirm was seen: the second runs it.
+    confirm: Option<usize>,
 }
 
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
@@ -184,6 +186,7 @@ fn close(s: &mut State) {
     s.menu.edit = None;
     s.menu.repeat = None;
     s.menu.note = None;
+    s.menu.confirm = None;
     s.menu.swallow = true;
     overlay::hide();
 }
@@ -194,6 +197,11 @@ fn act_on(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
+    // An action holds no value: Confirm asks once, then runs it.
+    let action = s.opts[o].def.action();
+    if !action {
+        s.menu.confirm = None;
+    }
     if let Some(e) = s.menu.edit {
         let n = s.opts[o].def.choices.len() + 1;
         if act & (UP | LEFT) != 0 {
@@ -212,6 +220,23 @@ fn act_on(s: &mut State, act: u32) {
         s.menu.cursor[page] = (at + list.len() - 1) % list.len();
     } else if act & DOWN != 0 {
         s.menu.cursor[page] = (at + 1) % list.len();
+    } else if action {
+        if act & (LEFT | PREV_PAGE) != 0 {
+            s.menu.page = (page + PAGES.len() - 1) % PAGES.len();
+        } else if act & (RIGHT | NEXT_PAGE) != 0 {
+            s.menu.page = (page + 1) % PAGES.len();
+        } else if act & CONFIRM != 0 {
+            if s.menu.confirm == Some(o) {
+                s.menu.confirm = None;
+                reset_all(s);
+            } else {
+                s.menu.confirm = Some(o);
+                s.menu.note = Some("Press Enter again to set every option back to its default.".to_owned());
+            }
+        } else if act & BACK != 0 {
+            close(s);
+            return;
+        }
     } else if let Some(d) = value_step(act, darner_keys()) {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => s.menu.note = Some(format!("Fixed by {var} in the environment: not changed here.")),
@@ -285,6 +310,58 @@ fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
+}
+
+/// Sets every option of the file back to default, as the menu's RESET ALL
+/// row does: each one written and given to the title the way a change made
+/// by hand is. An option the environment fixes stays as it is, and the
+/// note says how many.
+fn reset_all(s: &mut State) {
+    let (indices, fixed) = to_reset(&s.opts);
+    let changed = indices.len();
+    for o in indices {
+        change(s, o, None);
+    }
+    s.menu.note = Some(format!(
+        "{changed} option{} set back to default in {}{}.",
+        if changed == 1 { "" } else { "s" },
+        s.path.display(),
+        if fixed == 0 {
+            String::new()
+        } else {
+            format!("; {fixed} left as the environment fixes them")
+        }
+    ));
+    println!(
+        "settings       menu: reset all to defaults: {changed} options written to {}{}",
+        s.path.display(),
+        if fixed == 0 {
+            String::new()
+        } else {
+            format!(", {fixed} fixed by the environment")
+        }
+    );
+}
+
+/// The options a reset writes, and how many the environment fixes: every
+/// option a value is held for, but an action and one the environment
+/// fixes. Pure.
+fn to_reset(opts: &[super::Opt]) -> (Vec<usize>, usize) {
+    let mut indices = Vec::new();
+    let mut fixed = 0;
+    for (i, opt) in opts.iter().enumerate() {
+        if opt.def.action() {
+            continue;
+        }
+        if opt.env.is_some() {
+            fixed += 1;
+            continue;
+        }
+        if opt.wanted.is_some() {
+            indices.push(i);
+        }
+    }
+    (indices, fixed)
 }
 
 /// Words of `text` in lines of at most `width` characters.
@@ -374,6 +451,10 @@ fn show(s: &State) {
             (Some((text, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
                 spans.push(span(WHEN_AT, "environment", Tone::Fixed));
+            }
+            (None, _) if opt.def.action() => {
+                spans.push(span(VALUE_AT, "Enter", Tone::Value));
+                spans.push(span(WHEN_AT, "action", Tone::Now));
             }
             (None, Some(e)) => {
                 spans.push(span(
@@ -507,5 +588,27 @@ mod tests {
         assert_eq!(value_step(UP, true), None);
         assert_eq!(value_step(LEFT, false), None);
         assert_eq!(value_step(RIGHT, false), None);
+    }
+
+    #[test]
+    fn the_reset_writes_values_and_leaves_actions_and_the_environment() {
+        let rows = super::super::layer::ROWS;
+        let preload = rows.iter().find(|r| !r.is_action()).expect("a value row");
+        let action = rows.iter().find(|r| r.is_action()).expect("the reset row");
+        let opt = |def, wanted, env| super::super::Opt {
+            def: super::super::Desc::from(def),
+            wanted,
+            running: wanted,
+            queued: None,
+            title: None,
+            env,
+        };
+        let opts = vec![
+            opt(preload, Some(0), None),
+            opt(action, None, None),
+            opt(preload, None, None),
+            opt(preload, Some(1), Some(("LARP_X".to_owned(), 1.0))),
+        ];
+        assert_eq!(to_reset(&opts), (vec![0], 1));
     }
 }

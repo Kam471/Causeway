@@ -69,6 +69,11 @@ impl Desc {
         }
     }
 
+    /// The row runs something on Confirm, in place of holding a value.
+    fn action(&self) -> bool {
+        matches!(self.target, Where::Layer(layer::Target::ResetAll))
+    }
+
     /// The text of what the layer does with one of its own options left at
     /// default; `None` for a field of the title's.
     fn layer_default(&self) -> Option<&'static str> {
@@ -156,6 +161,9 @@ impl Opt {
     }
 
     fn text(&self, pick: Pick) -> String {
+        if self.def.action() {
+            return String::new();
+        }
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(ours) = self.def.layer_default() => format!("default ({ours})"),

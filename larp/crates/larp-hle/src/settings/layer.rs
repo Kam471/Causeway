@@ -32,17 +32,27 @@ pub(super) enum Target {
     /// A LOD bias added to every sampler the title makes
     /// (`larp_gpu::miplod`).
     MipBias,
+    /// Sets every option of the file back to its default: an action, not a
+    /// value.
+    ResetAll,
 }
 
 impl Target {
-    /// The text of what the layer does with this option left at default.
+    /// The text of what the layer does with this option left at default;
+    /// `None` for an action, which has no value.
     pub(super) fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::PreloadShaders => Some("on"),
             Target::DlssPreset => Some("M"),
             Target::Dlaa => Some("off"),
             Target::MipBias => Some("off"),
+            Target::ResetAll => None,
         }
+    }
+
+    /// Whether the row runs something on Confirm instead of holding a value.
+    pub(super) fn is_action(self) -> bool {
+        self == Target::ResetAll
     }
 }
 
@@ -59,6 +69,13 @@ pub(super) struct Setting {
     pub(super) when: When,
     /// `LARP_*`: `0` leaves the row out, so that the layer is as it was.
     pub(super) switch: &'static str,
+}
+
+impl Setting {
+    /// The row runs something on Confirm, in place of holding a value.
+    pub(super) fn is_action(&self) -> bool {
+        self.target.is_action()
+    }
 }
 
 const fn c(text: &'static str, value: f64) -> Choice {
@@ -147,6 +164,16 @@ pub(super) const ROWS: &[Setting] = &[
         when: When::Now,
         switch: "LARP_MENU_LOD_BIAS",
     },
+    Setting {
+        key: "reset_all",
+        page: Page::Picture,
+        label: "Reset all to defaults",
+        about: "Sets every option in the file back to default, which leaves the title's own values (the layer's, for its own options). Enter asks again, then does it.",
+        target: Target::ResetAll,
+        choices: &[],
+        when: When::Now,
+        switch: "LARP_MENU_RESET",
+    },
 ];
 
 /// Whether a switch's value leaves its row in: on unless it is exactly `0`
@@ -173,6 +200,7 @@ pub(super) fn ours(target: Target, value: Option<f64>) {
         Target::DlssPreset => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
         Target::Dlaa => larp_gpu::dlss::ask_dlaa(value.unwrap_or(0.0) != 0.0),
         Target::MipBias => larp_gpu::miplod::ask(mode_of(value.unwrap_or(0.0))),
+        Target::ResetAll => {}
     }
 }
 
@@ -195,6 +223,7 @@ pub(super) fn status(target: Target) -> String {
         Target::DlssPreset => larp_gpu::dlss::preset_status(),
         Target::Dlaa => larp_gpu::dlss::dlaa_status(),
         Target::MipBias => larp_gpu::miplod::status(),
+        Target::ResetAll => String::new(),
     }
 }
 
@@ -213,9 +242,10 @@ mod tests {
     }
 
     #[test]
-    fn every_row_holds_a_value_and_names_its_switch() {
+    fn every_row_holds_a_value_unless_it_runs_something() {
         for row in ROWS {
-            assert!(!row.choices.is_empty());
+            assert_eq!(row.choices.is_empty(), row.is_action());
+            assert_eq!(row.target.layer_default().is_none(), row.is_action());
             assert!(row.switch.starts_with("LARP_"));
         }
     }
