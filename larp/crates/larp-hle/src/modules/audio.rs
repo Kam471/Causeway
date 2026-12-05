@@ -341,6 +341,18 @@ const SAMPLES_PER_BLOCK: usize = BLOCK_BYTES / 2;
 /// Error status: the input ran out.
 const INPUT_INVALID: u32 = 4;
 
+/// Whether a context the title refills while it stays enabled resumes
+/// (`LARP_XMA_REFILL=0`: the first end latches, as before).
+fn refill_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_XMA_REFILL").map_or(true, |v| v.trim() != "0"))
+}
+
+/// An ended voice decodes again only once a valid input buffer is published.
+fn may_resume(ended: bool, valid: u32, refill: bool) -> bool {
+    !ended || (refill && valid != 0)
+}
+
 struct Voice {
     decoder: Option<xma::Decoder>,
     pcm: VecDeque<i16>,
@@ -618,12 +630,19 @@ fn pump(index: u32, context: Context, voice: &mut Voice) {
 /// Decodes the next frame of the current input into `voice.pcm`; false
 /// when there is nothing left to decode.
 fn decode(context: Context, voice: &mut Voice) -> bool {
-    if voice.ended {
+    let valid = context.field(0, 20, 2);
+    if !may_resume(voice.ended, valid, refill_on()) {
         return false;
+    }
+    if voice.ended {
+        // The title can refill either input while the context stays enabled.
+        voice.ended = false;
+        if context.field(2, 26, 5) == INPUT_INVALID {
+            context.set_field(2, 26, 6, 0);
+        }
     }
     let channels = context.channels();
     let mut current = context.field(4, 31, 1);
-    let valid = context.field(0, 20, 2);
     if valid & (1 << current) == 0 {
         if valid & (1 << (1 - current)) == 0 {
             // Out of input: the overlap tail, then nothing.
@@ -971,5 +990,24 @@ pub(crate) fn module() -> HleModule {
             hle_export!(ApuMapApuAddress),
             hle_export!(ApuMapVirtualAddress),
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refilled_context_resumes_only_with_the_switch() {
+        // Enabled with no input left: the latch, unless a buffer is there.
+        assert!(!may_resume(true, 0, true));
+        assert!(!may_resume(true, 0, false));
+        assert!(!may_resume(true, 1, false));
+        // A valid input buffer published while the context stayed enabled.
+        assert!(may_resume(true, 1, true));
+        assert!(may_resume(true, 3, true));
+        // A voice that has not ended always decodes.
+        assert!(may_resume(false, 0, true));
+        assert!(may_resume(false, 0, false));
     }
 }
