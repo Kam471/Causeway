@@ -33,6 +33,10 @@
 //! - [`LICM`]: pure, non-trapping loop-invariant instructions are hoisted out
 //!   of natural loops to their dominating preheader (splitting a conditional
 //!   entry edge lazily when needed).
+//! - [`FIXED`] (off unless asked): in a program that writes no buffer, no
+//!   texture and does no atomic, a buffer read gives the result of the same
+//!   read in a block above it, as [`REUSE`] does for values without an
+//!   effect.
 //! - [`BARRIERS`]: redundant `dx.op.barrier(mode)` calls within a block are
 //!   dropped when an earlier barrier covers all of their mode bits — either
 //!   immediately across pure ALU, or between consecutive non-escaping LDS
@@ -78,13 +82,25 @@ pub const WIDE: u32 = 64;
 pub const LICM: u32 = 128;
 /// Redundant adjacent and read-after-read `dx.op.barrier(mode)` elimination within a block.
 pub const BARRIERS: u32 = 256;
+/// In a program that writes no buffer, no texture and does no atomic, a
+/// buffer read gives the result of the same read in a block above it (one
+/// every path to it has run), as a value without an effect does. Nothing
+/// the program does can change what the read sees between the two; a read
+/// whose first place is inside a branch or a loop stays there. Off unless
+/// asked (`VICTORY_SHADER_FIXED_READS=1`, or this bit in
+/// `VICTORY_SHADER_OPT`). From the larp build (cnf, 1c2a608), whose
+/// `FIXED` pass also takes the host's own tables in any program; that half
+/// is not ported, because our slot numbers for those tables are shared with
+/// other bindings.
+pub const FIXED: u32 = 512;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | LICM | BARRIERS;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | LICM | BARRIERS | FIXED;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST | WIDE;
-/// The passes that run when nothing says which: every one, [`WIDE`] too
-/// (2026-12-02: -0.25 ms of an RTX 2080 Ti's replayed frame; `447` leaves it out).
-pub const DEFAULT: u32 = ALL;
+/// The passes that run when nothing says which: every one but [`FIXED`],
+/// [`WIDE`] too (2026-12-02: -0.25 ms of an RTX 2080 Ti's replayed frame;
+/// `447` leaves it out).
+pub const DEFAULT: u32 = ALL & !FIXED;
 
 /// `VICTORY_LICM_CBUF`: which loop-invariant reads leave loops from blocks that run
 /// conditionally ([`Module::can_hoist`]): 1 (the default) constant buffer rows at constant
@@ -465,14 +481,14 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
-        if passes & (FOLD | REUSE | FACTS | LOADS | LICM | BARRIERS) != 0 {
+        if passes & (FOLD | REUSE | FACTS | LOADS | LICM | BARRIERS | FIXED) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), a branch
             // that goes one way leaves blocks with one way in, and LICM
             // exposes hoisted pure values to REUSE/FOLD outside the loop.
             for _ in 0..4 {
                 let mut changed = false;
-                if passes & (FOLD | REUSE | FACTS | LOADS | BARRIERS) != 0 {
+                if passes & (FOLD | REUSE | FACTS | LOADS | BARRIERS | FIXED) != 0 {
                     changed |= self.merge(passes);
                 }
                 if passes & FOLD != 0 {
@@ -1602,6 +1618,33 @@ impl Module {
         }
     }
 
+    /// [`FIXED`]: whether the program writes a buffer or a texture, or does
+    /// an atomic. A texture write counts: a texture and a buffer view can lie
+    /// in the same console memory.
+    fn writes_resources(&self) -> bool {
+        self.blocks.iter().flat_map(|blk| &blk.body).any(|&i| {
+            let Op::Call(f, _) = &self.insts[i as usize].op else {
+                return false;
+            };
+            let name = self.funcs[*f as usize].name.as_str();
+            let name = name.strip_prefix("dx.op.").unwrap_or(name);
+            name.starts_with("bufferStore")
+                || name.starts_with("rawBufferStore")
+                || name.starts_with("textureStore")
+                || name.starts_with("atomic")
+        })
+    }
+
+    /// [`FIXED`]: whether `i` is a buffer read (`bufferLoad`, `rawBufferLoad`).
+    fn buffer_read(&self, i: u32) -> bool {
+        let Op::Call(f, _) = &self.insts[i as usize].op else {
+            return false;
+        };
+        let name = self.funcs[*f as usize].name.as_str();
+        let name = name.strip_prefix("dx.op.").unwrap_or(name);
+        name.starts_with("rawBufferLoad") || name.starts_with("bufferLoad")
+    }
+
     fn key(&self, i: u32) -> Option<Key> {
         let inst = &self.insts[i as usize];
         Some(match &inst.op {
@@ -1632,8 +1675,8 @@ impl Module {
         })
     }
 
-    /// [`FOLD`], [`REUSE`], [`FACTS`], [`LOADS`] and [`BARRIERS`]: one walk
-    /// over the dominator tree. Returns whether anything changed.
+    /// [`FOLD`], [`REUSE`], [`FACTS`], [`LOADS`], [`BARRIERS`] and [`FIXED`]:
+    /// one walk over the dominator tree. Returns whether anything changed.
     fn merge(&mut self, passes: u32) -> bool {
         if self.blocks.is_empty() {
             return false;
@@ -1641,6 +1684,7 @@ impl Module {
         let effects = self.effects();
         let tree = self.dominator_tree();
         let escaped = self.escaped_globals(&tree.order);
+        let fixed = passes & FIXED != 0 && !self.writes_resources();
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut changed = false;
         // Joins of one value: until none is left (one gone can leave
@@ -1858,8 +1902,9 @@ impl Module {
                     continue;
                 }
                 let class = self.class(&effects, i);
-                if passes & REUSE != 0
-                    && class == Effect::Pure
+                let unchanging = (passes & REUSE != 0 && class == Effect::Pure)
+                    || (fixed && class == Effect::Reads && self.buffer_read(i));
+                if unchanging
                     && let Some(key) = self.key(i)
                 {
                     if let Some(&first) = known.get(&key) {
@@ -4058,6 +4103,64 @@ mod tests {
         assert_eq!(body(&m, other), 2);
         assert_eq!(body(&m, join), 2);
         m.write();
+    }
+
+    /// [`FIXED`] (from the larp build, cnf 1c2a608): a buffer read again
+    /// below its block gives the first read's result when the program writes
+    /// no buffer or texture; not beside it, not with the pass off, and not
+    /// once the program stores to a buffer.
+    #[test]
+    fn fixed_reads_are_reused_below_their_block_only_in_programs_that_write_no_resource() {
+        let build = |store: bool| {
+            let mut d = diamond();
+            let one = d.k.m.i32(1);
+            let out_ty = {
+                let (i32t, void) = (d.k.m.int(32), d.k.m.void());
+                let f = d.k.m.func_ty(void, vec![i32t, i32t]);
+                d.k.m.ptr(f);
+                f
+            };
+            let output = d.k.m.function("dx.op.storeOutput.i32", out_ty, Some(Attr::NoUnwind), false);
+            let again = d.k.m.call(d.then, d.k.reads, vec![one, one]);
+            d.k.m.call(d.then, output, vec![again, again]);
+            let side = d.k.m.call(d.other, d.k.reads, vec![one, d.y]);
+            d.k.m.call(d.other, output, vec![side, side]);
+            let after = d.k.m.call(d.join, d.k.reads, vec![one, d.y]);
+            d.k.m.call(d.join, output, vec![after, after]);
+            if store {
+                d.k.m.call(d.join, d.k.writes, vec![one, one]);
+            }
+            d
+        };
+        let outputs = |m: &Module, b: usize| -> Vec<V> {
+            m.blocks[b]
+                .body
+                .iter()
+                .filter_map(|&i| match &m.insts[i as usize].op {
+                    Op::Call(f, args) if m.funcs[*f as usize].name == "dx.op.storeOutput.i32" => Some(args[0]),
+                    _ => None,
+                })
+                .collect()
+        };
+        // On: the entry's read is the one in `then`; the read in `other` is
+        // not on every path to the join, so the join keeps its own.
+        let mut d = build(false);
+        d.k.m.optimise(REUSE | FIXED);
+        assert_eq!(outputs(&d.k.m, d.then), [d.x]);
+        assert_eq!(body(&d.k.m, d.then), 1);
+        assert_eq!(body(&d.k.m, d.other), 2);
+        assert_eq!(body(&d.k.m, d.join), 2);
+        d.k.m.write();
+        // Off (the default): every read stays.
+        let mut d = build(false);
+        d.k.m.optimise(DEFAULT);
+        assert_eq!(body(&d.k.m, d.then), 2);
+        assert_ne!(outputs(&d.k.m, d.then), [d.x]);
+        // On, but the program stores to a buffer: every read stays.
+        let mut d = build(true);
+        d.k.m.optimise(REUSE | FIXED);
+        assert_eq!(body(&d.k.m, d.then), 2);
+        assert_ne!(outputs(&d.k.m, d.then), [d.x]);
     }
 
     #[test]

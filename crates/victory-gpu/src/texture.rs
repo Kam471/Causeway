@@ -755,6 +755,42 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
 /// is remapping may show a frame later. A staging buffer that holds nothing
 /// yet is filled with what is there all the same ([`fill_unlocked`]): a list
 /// has recorded the upload from it by then.
+/// Whether an arena mirror texture takes only the levels read, from the first
+/// level read on, not the texture's whole size (`VICTORY_ARENA_MIRROR_READ=1`;
+/// unset or `0` keeps the whole size). A streamed texture's memory holds its
+/// small levels alone, and its whole size reaches over what lies past them (a
+/// Bink plane's pages, which then went back to the copy). SandBar arena
+/// c6fe5a38 (found by ruubie, GPL-3.0).
+fn mirror_read_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR_READ").is_some_and(|v| v == "1"))
+}
+
+/// The bytes an arena mirror texture takes: `read` (from the first level read
+/// on) with [`mirror_read_only`], else the texture's whole `size`.
+fn mirror_len(read: usize, size: u64, read_only: bool) -> u64 {
+    if read_only { (read as u64).min(size) } else { size }
+}
+
+#[cfg(test)]
+mod mirror_len_tests {
+    use super::mirror_len;
+
+    #[test]
+    fn whole_size_when_off() {
+        assert_eq!(mirror_len(12 * 1024, 0xab000, false), 0xab000);
+    }
+
+    #[test]
+    fn levels_read_when_on() {
+        // 1024x1024 BC1 read from level 3: 12 KB read of 0xab000.
+        assert_eq!(mirror_len(12 * 1024, 0xab000, true), 12 * 1024);
+        // Read from level 0: the whole texture, never more.
+        assert_eq!(mirror_len(0xab000, 0xab000, true), 0xab000);
+        assert_eq!(mirror_len(0xac000, 0xab000, true), 0xab000);
+    }
+}
+
 fn no_wait() -> bool {
     crate::asked_for!("VICTORY_TEXTURE_NO_WAIT")
 }
@@ -3763,7 +3799,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
                     | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0))
                 == 0
             && crate::gpudetile::detiler().is_some() => {
-            let gpu = crate::arena::mirror::texture(memory as u64, layout.size);
+            let gpu = crate::arena::mirror::texture(memory as u64, mirror_len(read, layout.size, mirror_read_only()));
             (gpu, gpu.is_some())
         }
         card => (card, false),
@@ -3838,7 +3874,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     let ram_why: u8 = 0;
     // `VICTORY_BINK_READS=1`: a texture over a Bink plane, and how it is read.
     #[cfg(windows)]
-    crate::bink_planes::texture_made(memory as usize, layout.size as usize, || {
+    crate::bink_planes::texture_made(memory as usize, mirror_len(read, layout.size, mirror_read_only()) as usize, || {
         format!(
             "{}x{} f{} levels {} flags {:#x}, title pitch {} bytes, host pitch {}, {}",
             d.Width,

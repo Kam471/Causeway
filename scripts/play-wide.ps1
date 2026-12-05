@@ -3,7 +3,7 @@
 # launcher's remembered victory.exe are put back when the game closes, so Play-MyRig.cmd stays the normal game. -FrameGen 0
 # turns frame generation off; -Extra adds switches and wins over the ones here. -Safe (Play-Wide-Safe.cmd) is the build
 # and the switches of the last clean long drive, plus VICTORY_QUIET_WAITS=0 (not driven), without what is newer. ASCII only.
-param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no', [switch]$Safe, [switch]$KeepHdr, [switch]$NoSaveBackup)
+param([string]$Size = '5120x1440', [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss = 'performance', [ValidateSet(-1, 0, 2, 3, 4)][int]$FrameGen = -1, [string]$Extra = '', [ValidateSet('auto', 'yes', 'no')][string]$Preload = 'no', [switch]$Safe, [switch]$Experimental, [switch]$KeepHdr, [switch]$NoSaveBackup)
 $g = Split-Path $PSScriptRoot -Parent; $h = "$env:LOCALAPPDATA\victory"; $utf8 = New-Object System.Text.UTF8Encoding($false)
 $set = "$h\victory-settings.txt"; $json = "$h\rig-launcher.json"
 if (Get-Process victory -ErrorAction SilentlyContinue) { 'The game is already running. Close it first.'; return }
@@ -134,6 +134,15 @@ try {
         # budget (nothing below 97 %), and residency priority keeps the title's textures above our copies. On at the
         # owner's request on 2026-12-04 for the owner's own test; not measured here. -Extra VICTORY_BUDGET_GUARD=0,VICTORY_RESIDENCY_PRIORITY=0 turns them off.
         $sets += ",VICTORY_BUDGET_GUARD=1,VICTORY_RESIDENCY_PRIORITY=1"
+        # NVIDIA's own float forms for max, min, med3 and the legacy products in the translated shaders (VIctory-RTX 9bc4ee5,
+        # see rig-launcher.md). On at the owner's request on 2026-12-05; not measured on this card. It changes the shader
+        # cache's key: the first start translates every shader again. -Extra VICTORY_HOST_FLOAT=0 turns it off.
+        $sets += ",VICTORY_HOST_FLOAT=1"
+        # -Experimental (Play-Experimental.cmd): the build in experimental\ with every fix not yet measured on this PC on, at the
+        # owner's request on 2026-12-05 (instability accepted): the arena mirror takes only the levels read (SandBar c6fe5a38),
+        # the BLAS budget shrinks over the card budget guard's line, and that build's own defaults: the CPU occlusion image's
+        # far-plane stand-in (Darner PR 335) and 4 GiB left free beside the CPU mirror files (Darner PR 339). See rig-launcher.md.
+        if ($Experimental) { $exe = "$g\experimental\victory.exe"; $sets += ",VICTORY_ARENA_MIRROR_READ=1,VICTORY_HW_RT_BLAS_GUARD=1,VICTORY_SHADER_FIXED_READS=1" }
     }
     # SandBar's automatic RAM keeping off (VICTORY_KEEP_RAM_GB=0, the behaviour before it). With it on, x-n9 lost the card while
     # loading in 3 of 4 starts (0x887A0007 about a minute in, the PC down to 0.4-0.7 GB free); with it off (q31, 2026-12-04) 3 of

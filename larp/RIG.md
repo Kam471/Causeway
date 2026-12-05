@@ -1,0 +1,93 @@
+# larp on this rig
+
+## What larp is
+
+larp is cnf's fork of [VIctory](https://github.com/Marvisak/VIctory), licensed
+GPL-3.0-or-later. This folder is larp at commit `1c2a608` as received, plus our
+32:9 port. Credits: VIctory by Marvisak and its contributors is the base.
+[XCL](https://github.com/ivall/xcl) (GPL-2.0-only) was used only as a reference;
+none of its code is copied. See `README.md` and `LICENSE`.
+
+## What we changed
+
+- **32:9 wide output**, ported from the wide part of Causeway's
+  `apps/victory/src/native_1440p.rs`. `LARP_NATIVE_SIZE=WxH` (for example
+  `5120x1440`) or `LARP_NATIVE_WIDE=1` (the main monitor's shape) patches the
+  retail 1.0.2.1 image for a wide SDR output. Each patched field is checked
+  against its stock bytes first; any other build is refused and runs unpatched.
+  Code: `apps/larp/src/native_wide.rs` (local only, see below), `apps/larp/src/run.rs`,
+  `crates/larp-gpu/src/{dlss,dxgi,host}.rs`.
+- **`package/launch-wide.ps1`**: the package launcher with
+  `LARP_NATIVE_SIZE=5120x1440`, `LARP_LOG` set to debug for `gameinput`, and a
+  copy of each run's `logs\play.log` kept as `play-<time>.log`.
+- **DualSense**: `SDL3.dll` must sit in the package's `bin\` beside `larp.exe`.
+
+## Build
+
+```powershell
+# dxc from the Vulkan SDK on PATH
+cargo build --release -p larp
+```
+
+## Local-only files
+
+These hold title shader or pipeline hashes, the title build hash, title
+function addresses or image offsets, or byte patterns of the title's code, so
+they are kept out of git (`larp/.gitignore`) and stay only on the rig's disk.
+**A fresh clone cannot build larp without them**; copy them from the rig's
+working copy or from larp `1c2a608`.
+
+- `shaders/replace/` (whole folder)
+- `crates/larp-shader/src/emit/by_hash/` (whole folder)
+- `crates/larp-game/src/early_pipelines/` (whole folder)
+- `apps/larp/src/copyback.rs`
+- `apps/larp/src/heap_events.rs`
+- `apps/larp/src/hooks.rs`
+- `apps/larp/src/mips.rs`
+- `apps/larp/src/native_wide.rs`
+- `crates/larp-game/src/hooks.rs`
+- `crates/larp-game/src/mips.rs`
+- `crates/larp-game/src/settings.rs`
+- `crates/larp-game/src/subrender.rs`
+- `crates/larp-game/src/subrender_table.rs`
+- `crates/larp-gpu/src/barriers.rs`
+- `crates/larp-gpu/src/bufobj.rs`
+- `crates/larp-gpu/src/bufobj/rings.rs`
+- `crates/larp-gpu/src/bvh.rs`
+- `crates/larp-gpu/src/copyback.rs`
+- `crates/larp-gpu/src/copyback/readbacks.rs`
+- `crates/larp-gpu/src/device.rs`
+- `crates/larp-gpu/src/draw.rs`
+- `crates/larp-gpu/src/indirect.rs`
+- `crates/larp-gpu/src/list.rs`
+- `crates/larp-gpu/src/mips.rs`
+- `crates/larp-gpu/src/pickwatch.rs`
+- `crates/larp-gpu/src/queue.rs`
+- `crates/larp-gpu/src/regions.rs`
+- `crates/larp-gpu/src/resource.rs`
+- `crates/larp-gpu/src/shadow.rs`
+- `crates/larp-gpu/src/streamed.rs`
+- `crates/larp-gpu/src/tableslots.rs`
+- `crates/larp-gpu/src/texevents.rs`
+- `crates/larp-gpu/src/wcheap.rs`
+- `crates/larp-hle/src/modules/dstorage.rs`
+- `crates/larp-hle/src/modules/files.rs`
+- `crates/larp-hle/src/modules/kernel.rs`
+- `crates/larp-hle/src/modules/xg.rs`
+- `crates/larp-hle/src/modules/xpackage.rs`
+- `crates/larp-loader/src/hooks.rs`
+- `crates/larp-shader/src/emit/by_hash.rs`
+- `crates/larp-shader/src/emit/lower.rs`
+- `crates/larp-shader/src/emit/sites/table.rs`
+
+## Measured
+
+2026-12-05, owner session, one run of about 10 minutes each at 5120x1440 with
+ray tracing on:
+
+| Build | fps | Upscaler | Frame gen | Card memory |
+|---|---|---|---|---|
+| larp | 24-27.5 | DLSS, default mode | off | ~11.8 GB |
+| Causeway experimental | 21-26 | DLSS Performance | 2x | ~14.3 GB |
+
+One run each, with different settings: not A/B evidence.
