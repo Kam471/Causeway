@@ -219,12 +219,12 @@ pub(super) const ROWS: &[Setting] = &[
 ];
 
 /// Whether a switch's value leaves its row in: on unless it is exactly `0`
-/// (or `off`, either case); unread is on. Pure.
+/// or `off` (either case); unread is on. Pure.
 pub(super) fn on(value: Option<&str>) -> bool {
-    !matches!(
-        value.map(str::trim),
-        Some("0") | Some("off") | Some("OFF") | Some("Off")
-    )
+    match value.map(str::trim) {
+        None => true,
+        Some(v) => v != "0" && !v.eq_ignore_ascii_case("off"),
+    }
 }
 
 /// The rows this run offers.
