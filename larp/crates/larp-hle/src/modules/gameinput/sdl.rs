@@ -156,6 +156,7 @@ struct Extras {
     send_gamepad_effect: Option<unsafe extern "C" fn(Gamepad, *const c_void, c_int) -> bool>,
     set_gamepad_led: Option<unsafe extern "C" fn(Gamepad, u8, u8, u8) -> bool>,
     set_gamepad_player_index: Option<unsafe extern "C" fn(Gamepad, c_int) -> bool>,
+    get_gamepad_power_info: Option<unsafe extern "C" fn(Gamepad, *mut c_int) -> c_int>,
     get_hint: Option<unsafe extern "C" fn(*const c_char) -> *const c_char>,
 }
 
@@ -169,6 +170,8 @@ impl Extras {
                 send_gamepad_effect: find(c"SDL_SendGamepadEffect").map(|f| std::mem::transmute(f)),
                 set_gamepad_led: find(c"SDL_SetGamepadLED").map(|f| std::mem::transmute(f)),
                 set_gamepad_player_index: find(c"SDL_SetGamepadPlayerIndex")
+                    .map(|f| std::mem::transmute(f)),
+                get_gamepad_power_info: find(c"SDL_GetGamepadPowerInfo")
                     .map(|f| std::mem::transmute(f)),
                 get_hint: find(c"SDL_GetHint").map(|f| std::mem::transmute(f)),
             }
@@ -282,6 +285,19 @@ struct Shared {
 pub(super) struct Sdl {
     shared: Arc<Shared>,
     packets: Packets,
+}
+
+/// Per slot, the battery of the pad there: SDL's percentage and
+/// `SDL_PowerState` (`SDL_GetGamepadPowerInfo`), for `LARP_INPUT_BATTERY`.
+/// `None` where no pad is open, or SDL does not say.
+static POWER: Mutex<[Option<(i32, i32)>; PADS]> = Mutex::new([None; PADS]);
+
+/// The battery of the pad in `slot`: SDL's percentage and power state.
+pub(super) fn power(slot: usize) -> Option<(i32, i32)> {
+    if slot >= PADS {
+        return None;
+    }
+    lock(&POWER)[slot]
 }
 
 impl Source for Sdl {
@@ -547,6 +563,7 @@ impl Thread<'_> {
             unsafe { (self.api.close_gamepad)(pad.gamepad) };
             self.pads[slot] = None;
             lock(&self.shared.pads)[slot] = None;
+            lock(&POWER)[slot] = None;
         }
         self.refused.retain(|id| listed.contains(id));
         for id in listed {
@@ -622,10 +639,19 @@ impl Thread<'_> {
     /// The open pads' states into the snapshot.
     fn read(&mut self) {
         let mut changed = [None; PADS];
+        let mut power = [None; PADS];
         for (slot, pad) in self.pads.iter_mut().enumerate() {
             let Some(pad) = pad else {
                 continue;
             };
+            if super::battery_switch()
+                && let Some(get_power) = self.extras.get_gamepad_power_info
+            {
+                let mut percent = 0;
+                // SAFETY: an open gamepad, and room for the percentage.
+                let state = unsafe { get_power(pad.gamepad, &mut percent) };
+                power[slot] = Some((percent, state));
+            }
             let raw = Raw::read(&self.api, pad.gamepad);
             if raw != pad.raw {
                 pad.raw = raw;
@@ -644,6 +670,9 @@ impl Thread<'_> {
                     snapshot[slot] = pad;
                 }
             }
+        }
+        if super::battery_switch() && self.extras.get_gamepad_power_info.is_some() {
+            *lock(&POWER) = power;
         }
     }
 

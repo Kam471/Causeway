@@ -382,6 +382,18 @@ fn vtable_pad_value(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some("0" | "off"))
 }
 
+/// `LARP_INPUT_BATTERY`: a device's battery state from the SDL pad's power
+/// info (on unless `0`); `0` answers `E_NOTIMPL` as before.
+fn battery_switch() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        !matches!(
+            std::env::var("LARP_INPUT_BATTERY").as_deref().map(str::trim),
+            Ok("0" | "off")
+        )
+    });
+    *ON
+}
+
 /// The input object; one per hub.
 #[repr(C)]
 pub struct Object {
@@ -1304,6 +1316,77 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     stats::rumble(asked.elapsed());
 }
 
+/// `GameInputBatteryState`: four rates and capacities, then the status.
+#[repr(C)]
+#[derive(Debug, PartialEq)]
+struct BatteryState {
+    charge_rate: f32,
+    max_charge_rate: f32,
+    remaining_capacity: f32,
+    full_charge_capacity: f32,
+    status: i32,
+}
+
+/// `GameInputBatteryStatus`, from `GameInput.h`.
+const BATTERY_UNKNOWN: i32 = -1;
+const BATTERY_NOT_PRESENT: i32 = 0;
+const BATTERY_DISCHARGING: i32 = 1;
+const BATTERY_IDLE: i32 = 2;
+const BATTERY_CHARGING: i32 = 3;
+
+/// What SDL says about the pad in `slot`, as GameInput's state. The
+/// capacities are percentages (SDL gives a percentage, not mA); no rate is
+/// known. `SDL_PowerState`: 0 unknown, 1 on battery, 2 no battery, 3
+/// charging, 4 charged.
+fn battery_state_of(power: Option<(i32, i32)>) -> BatteryState {
+    let empty = |status| BatteryState {
+        charge_rate: 0.0,
+        max_charge_rate: 0.0,
+        remaining_capacity: 0.0,
+        full_charge_capacity: 0.0,
+        status,
+    };
+    let Some((percent, state)) = power else {
+        return empty(BATTERY_UNKNOWN);
+    };
+    // A pad with no battery has no figures; nor has one SDL knows nothing
+    // about. A charged pad is idle, plugged in and not charging.
+    let (status, figures) = match state {
+        1 => (BATTERY_DISCHARGING, true),
+        2 => (BATTERY_NOT_PRESENT, false),
+        3 => (BATTERY_CHARGING, true),
+        4 => (BATTERY_IDLE, true),
+        _ => (BATTERY_UNKNOWN, false),
+    };
+    BatteryState {
+        remaining_capacity: if figures {
+            percent.clamp(0, 100) as f32
+        } else {
+            0.0
+        },
+        full_charge_capacity: if figures { 100.0 } else { 0.0 },
+        ..empty(status)
+    }
+}
+
+/// `GetBatteryState`, which returns nothing: SDL's power info for a pad
+/// (`LARP_INPUT_BATTERY`); unknown where no pad is there or SDL does not
+/// say. With the switch off, the same log line and no write, as before.
+extern "system" fn battery_state(this: *const Device, out: *mut BatteryState) {
+    if !battery_switch() {
+        tracing::warn!(slot = "0x28", "input device: method not implemented");
+        return;
+    }
+    if out.is_null() {
+        return;
+    }
+    // SAFETY: one of our devices.
+    let device = unsafe { &*this };
+    let power = sdl::power(device.index);
+    // SAFETY: checked non-null; the title passes room for the structure.
+    unsafe { out.write(battery_state_of(power)) };
+}
+
 const RUMBLE_SET: u64 = 1 << 32;
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     tracing::warn!(
@@ -1350,7 +1433,7 @@ const DEVICE_METHODS: [*const (); 21] = [
     add_ref as *const (),             // 0x10 Release
     device_info as *const (),         // 0x18
     device_status as *const (),       // 0x20
-    unsupported::<0x28> as *const (), // battery
+    battery_state as *const (),       // 0x28 battery
     unsupported::<0x30> as *const (), // force feedback
     unsupported::<0x38> as *const (), //
     unsupported::<0x40> as *const (), //
@@ -1725,6 +1808,24 @@ mod tests {
         assert!(vtable_pad_value(Some("1")));
         assert!(!vtable_pad_value(Some("0")));
         assert!(!vtable_pad_value(Some(" off ")));
+    }
+
+    #[test]
+    fn the_battery_takes_sdls_percentage_and_state() {
+        let charging = battery_state_of(Some((80, 3)));
+        assert_eq!(charging.status, BATTERY_CHARGING);
+        assert_eq!(charging.remaining_capacity, 80.0);
+        assert_eq!(charging.full_charge_capacity, 100.0);
+        assert_eq!(charging.charge_rate, 0.0);
+        assert_eq!(battery_state_of(Some((30, 1))).status, BATTERY_DISCHARGING);
+        assert_eq!(battery_state_of(Some((100, 4))).status, BATTERY_IDLE);
+        // A wired pad has no battery; SDL's unknowns say nothing.
+        let wired = battery_state_of(Some((0, 2)));
+        assert_eq!(wired.status, BATTERY_NOT_PRESENT);
+        assert_eq!(wired.full_charge_capacity, 0.0);
+        assert_eq!(battery_state_of(None).status, BATTERY_UNKNOWN);
+        assert_eq!(battery_state_of(Some((50, 0))).status, BATTERY_UNKNOWN);
+        assert_eq!(battery_state_of(Some((200, 1))).remaining_capacity, 100.0);
     }
 
     #[test]
