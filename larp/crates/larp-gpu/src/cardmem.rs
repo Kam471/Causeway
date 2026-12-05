@@ -180,6 +180,16 @@ pub(crate) fn figures() -> Option<Figures> {
     look().0
 }
 
+/// The budget as [`Figures::budget`], without a look kept: the system's,
+/// or the launch's where that is lower. For a reader before the first
+/// frame (the reserve of texture heaps, `crate::texheap`), which must not
+/// ask the allocator there is none of yet.
+pub(crate) fn budget() -> Option<u64> {
+    let asked = ASKED.load(Relaxed);
+    let system = crate::host::host()?.video_memory()?[0];
+    Some(if asked == 0 { system } else { system.min(asked) })
+}
+
 /// The texture detail the player asked for (`larp_game` `settings.rs`
 /// `Target::TextureDetail`): how many levels below the title's choice every
 /// streamed texture is asked for, 0 to 2. The title's own band choice is
@@ -324,10 +334,12 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let named: u64 = by.iter().sum();
     by[Class::Required as usize] += f.used.saturating_sub(named);
     let classes = CLASSES.iter().map(|&(class, name)| format!("{name} {}", mb(by[class as usize]))).collect::<Vec<_>>().join(", ");
+    let reserved = crate::texheap::reserved();
     let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
         format!(
-            "; the streamed textures' heaps: {blocks} of {} MB, {} MB in heaps of one texture",
+            "; the streamed textures' heaps: {blocks} of {} MB{}, {} MB in heaps of one texture",
             mb(crate::texheap::BLOCK),
+            if reserved == 0 { String::new() } else { format!(" ({reserved} reserved)") },
             mb(all.saturating_sub(pooled))
         )
     });

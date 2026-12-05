@@ -31,6 +31,17 @@
 //! larger textures' heaps whole spaces.
 //! Counted with the budget's line (`crate::cardmem`).
 //!
+//! **The reserve.** A heap made while the title streams is a driver call
+//! that the frame which needs it waits for: a run of the drive made a new
+//! heap of 64 MB every few seconds as the world loaded, and the frames it
+//! fell in took 0.5 to 0.8 s. `LARP_CARD_RESERVE_MB` (MB; 0, the default,
+//! is no reserve and the pools as they were) makes that many MB of the
+//! pools' heaps at the device's making, on a thread of its own, from the
+//! budget the layer goes by (`crate::cardmem::budget`) less a GB
+//! ([`reserve_heaps`]). They are the pools' blocks from then on: a texture
+//! takes one of them as it would any other, and a heap is made only where
+//! none of the blocks there are has room for it.
+//!
 //! The layer lets a texture go only once the submissions that name
 //! it have finished, so a piece is not taken again while the card may use
 //! it. A piece holds what the texture before it held: the levels a
@@ -39,13 +50,21 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Instant;
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
-    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
+    fn larp_d3d12ma_create(
+        device: *mut c_void,
+        adapter: *mut c_void,
+        block: u64,
+        reserve: u32,
+        heaps: *mut *mut c_void,
+    ) -> HRESULT;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
         device: *mut c_void,
@@ -75,22 +94,102 @@ unsafe impl Sync for Allocator {}
 
 static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
 
+/// The heaps of [`BLOCK`] the pools were given up front (the reserve,
+/// module comment); 0 when none was asked for or the card refused it.
+static RESERVED: AtomicU64 = AtomicU64::new(0);
+
+/// The budget's bytes a reserve leaves: what everything else on the card
+/// has to live with.
+const RESERVE_HEADROOM: u64 = 1024 << 20;
+
+/// The reserve `LARP_CARD_RESERVE_MB` asks for, in MB; 0, the default, is
+/// none and today's behaviour.
+fn reserve_asked() -> u64 {
+    static ASKED: OnceLock<u64> = OnceLock::new();
+    *ASKED.get_or_init(|| match std::env::var("LARP_CARD_RESERVE_MB") {
+        Ok(v) => v.trim().parse().unwrap_or(0),
+        Err(_) => 0,
+    })
+}
+
+/// The heaps of [`BLOCK`] `asked_mb` may reserve against `budget`: whole
+/// heaps, and no more than the budget less [`RESERVE_HEADROOM`].
+fn reserve_heaps(asked_mb: u64, budget: u64) -> u64 {
+    asked_mb.saturating_mul(1 << 20).min(budget.saturating_sub(RESERVE_HEADROOM)) / BLOCK
+}
+
+/// Starts the reserve of texture heaps at the device's making: a thread of
+/// the layer's makes the allocator, and its pools' blocks with it, since
+/// D3D12 Memory Allocator, the device and its heaps are free-threaded. The
+/// first texture waits for the allocator meanwhile. Nothing is started
+/// with `LARP_CARD_RESERVE_MB` unset or 0.
+pub(crate) fn reserve_at_start(host: &'static crate::host::Host) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if reserve_asked() == 0 {
+        return;
+    }
+    ONCE.call_once(|| {
+        let start = move || {
+            let _ = allocator(host);
+        };
+        if let Err(e) = std::thread::Builder::new().name("larp-card-reserve".into()).spawn(start) {
+            tracing::warn!(error = %e, "card memory: no thread for the reserve of texture heaps; the first texture makes it");
+        }
+    });
+}
+
+/// The heaps of [`BLOCK`] the reserve made up front; they are the pools'
+/// blocks like any other since.
+pub(crate) fn reserved() -> u64 {
+    RESERVED.load(Relaxed)
+}
+
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     ALLOCATOR
         .get_or_init(|| {
+            // The budget's, less its headroom: with no figures, none, and
+            // none asked for asks it nothing.
+            let asked = reserve_asked();
+            let reserve =
+                if asked == 0 { 0 } else { crate::cardmem::budget().map_or(0, |budget| reserve_heaps(asked, budget)) };
             // SAFETY: plain queries and object creation; the allocator
             // holds the device and the adapter it is given.
-            let made = unsafe {
+            let make = |reserve: u32| unsafe {
                 (|| -> windows::core::Result<Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, &mut allocator).ok()?;
+                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, reserve, &mut allocator).ok()?;
                     Ok(Allocator(allocator))
                 })()
             };
+            let started = Instant::now();
+            // A reserve the card refuses is no reserve: the pools are made
+            // again with none, as they were without the switch.
+            let (made, reserved) = match make(u32::try_from(reserve).unwrap_or(u32::MAX)) {
+                Err(e) if reserve > 0 => {
+                    tracing::warn!(
+                        error = %e,
+                        heaps = reserve,
+                        "card memory: no room for the reserve of texture heaps; the pools are made with none"
+                    );
+                    (make(0), 0)
+                }
+                made => (made, reserve),
+            };
             match made {
                 Ok(allocator) => {
+                    RESERVED.store(reserved, Relaxed);
+                    if asked > 0 {
+                        tracing::info!(
+                            "card memory: {} heaps of {} MB reserved for textures at the device's making (of {} MB \
+                             asked), in {} ms",
+                            reserved,
+                            BLOCK >> 20,
+                            asked,
+                            started.elapsed().as_millis()
+                        );
+                    }
                     tracing::info!(
                         "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
                          layer's pools, a heap made while the card's budget allows",
@@ -188,4 +287,22 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
         larp_d3d12ma_bytes(allocator.0, &mut all, &mut taken);
     }
     Some([count, pooled, all])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BLOCK, RESERVE_HEADROOM, reserve_heaps};
+
+    #[test]
+    fn a_reserve_is_whole_heaps_and_leaves_a_gb_of_the_budget() {
+        let budget = 15 << 30;
+        assert_eq!(reserve_heaps(0, budget), 0);
+        assert_eq!(reserve_heaps(2048, budget), (2048 << 20) / BLOCK);
+        // The headroom: the budget less a GB, whatever is asked.
+        assert_eq!(reserve_heaps(u64::MAX, budget), (budget - RESERVE_HEADROOM) / BLOCK);
+        assert_eq!(reserve_heaps(100_000, budget), (budget - RESERVE_HEADROOM) / BLOCK);
+        // A budget that no reserve fits under.
+        assert_eq!(reserve_heaps(4096, RESERVE_HEADROOM), 0);
+        assert_eq!(reserve_heaps(4096, 0), 0);
+    }
 }
