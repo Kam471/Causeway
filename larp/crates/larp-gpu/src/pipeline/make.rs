@@ -66,6 +66,32 @@ unsafe impl Send for Pending {}
 // SAFETY: as above.
 unsafe impl Sync for Pending {}
 
+/// `LARP_PIPELINE_PANIC_GUARD` (on unless `0`): a panic while a host
+/// pipeline is made (a shader's translation, the driver's compile) is caught
+/// and the pipeline counts as one that cannot be made ([`Pending::make`]
+/// keeps that answer and wakes its waiters). Without it the panic ends the
+/// worker thread with `made` never set, and whatever waits for the pipeline
+/// waits out its budget each time it asks. `0`: not caught, as before. From
+/// Causeway `pipeline/make.rs` `make_with` (GPL-3.0).
+fn panic_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_PIPELINE_PANIC_GUARD").is_none_or(|v| v != "0"))
+}
+
+/// `make()`, or `None` if it panicked and [`panic_guard`] is on (said).
+fn unless_panicked<T: std::fmt::Debug + ?Sized>(shaders: &T, make: impl FnOnce() -> Option<HostPipeline>) -> Option<HostPipeline> {
+    if !panic_guard() {
+        return make();
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)) {
+        Ok(made) => made,
+        Err(_) => {
+            tracing::warn!(?shaders, "host pipeline: its making panicked; not made (LARP_PIPELINE_PANIC_GUARD=0: not caught)");
+            None
+        }
+    }
+}
+
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Box<GraphicsState>>) -> Pending {
         let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
@@ -117,7 +143,9 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
-        let host = || match &self.base {
+        // (`LARP_PIPELINE_PANIC_GUARD`: a panic in the making is a pipeline
+        // that cannot be made, [`unless_panicked`].)
+        let host = || unless_panicked(&self.shaders, || match &self.base {
             None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
             Some(base) => {
                 let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
@@ -128,7 +156,7 @@ impl Pending {
                 }
                 made
             }
-        };
+        });
         // A graphics pipeline nothing has asked for is made only for its
         // blob (released below), so not at all when its blob is there
         // already (`super::blobs::unless_on_disk`): at a start after the
@@ -1249,5 +1277,15 @@ fn say_drained() {
                 super::TRANSLATION_NS[1].load(Ordering::Relaxed) / 1_000_000_000,
             "host pipelines: all made"
         );
+    }
+}
+
+#[cfg(test)]
+mod panic_guard_tests {
+    /// A making that panics is a pipeline not made; one that ends is its answer.
+    #[test]
+    fn a_panicking_making_is_not_made() {
+        assert!(super::unless_panicked("test", || panic!("a making that panics")).is_none());
+        assert!(super::unless_panicked("test", || None).is_none());
     }
 }

@@ -43,6 +43,22 @@ Each has a switch that puts larp's old behaviour back. None is measured on this 
   once with its reason, and a late end with its length. Tells a busy card from
   a lost device from a deadlock of ours. Causeway pull request 5
   (`VICTORY_CARD_WAIT_WATCH`). Code: `larp-gpu` `cardwait.rs`, `host.rs`.
+- `LARP_RT_SANE_INPUTS` (on; `0`: off): larp's ray-tracing decode passes write
+  a triangle with a corner at or past its geometry's vertex count as 0 0 0, and
+  a quantised position not finite or past 1e10 as NaN (both inactive, kept in
+  place). Inputs built from in place are not touched. Rules of Causeway's
+  `hwrt.rs` `SANITIZE_HLSL` (idea from VIctory-NativeRT). Code: `larp-gpu` `rt.rs`.
+- `LARP_PIPELINE_PANIC_GUARD` (on; `0`: off): a panic while a host pipeline is
+  made is caught and the pipeline counts as not made, so its waiters wake and
+  the worker thread lives. Causeway `pipeline/make.rs`. Code: `larp-gpu`
+  `pipeline/make.rs`.
+- `LARP_LOW_COMMIT_MB` (2048; `0`: off): logging only. Every 5 s the PC's free
+  commit is read; under the floor one warning is logged. Causeway
+  `host/low_commit.rs` (from Darner), without the on-screen notice. Code:
+  `larp-gpu` `lowcommit.rs`.
+- `LARP_REMOVAL_WAIT_MS` (3000, at most 10000; `0`: off): threads that find the
+  device removed after the first wait for its report before failing, so the
+  report reaches the log. Darner 6520fb2 via Causeway. Code: `larp-gpu` `host.rs`.
 
 ## Build
 

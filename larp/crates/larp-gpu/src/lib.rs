@@ -22,6 +22,7 @@ mod aftermath;
 mod allocators;
 mod askwhy;
 mod cardwait;
+mod lowcommit;
 mod texheap;
 mod barriers;
 mod byteviews;

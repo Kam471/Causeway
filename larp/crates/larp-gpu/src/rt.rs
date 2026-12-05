@@ -2908,7 +2908,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             for &(g, (source, bias), triangles, swap) in &job.decodes {
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
-                    let constants = [triangles, u32::from(swap), bias as u32, 0];
+                    // [`sane_inputs`]: corners past the vertex count make the triangle 0 0 0.
+                    let limit = if sane_inputs() { job.geometries[g].Anonymous.Triangles.VertexCount } else { 0 };
+                    let constants = [triangles, u32::from(swap), bias as u32, limit];
                     l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
                     l.list.SetComputeRootShaderResourceView(1, source);
                     l.list.SetComputeRootUnorderedAccessView(2, base + at);
@@ -2926,7 +2928,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             for &(g, (source, bias), vertices, stride) in &job.positions {
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
-                    let constants = [vertices, stride, bias as u32, 0];
+                    let constants = [vertices, stride, bias as u32, u32::from(sane_inputs())];
                     l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
                     l.list.SetComputeRootShaderResourceView(1, source);
                     l.list.SetComputeRootUnorderedAccessView(2, base + at);
@@ -3693,9 +3695,10 @@ fn decoded_indices(triangles: u32) -> u64 {
 /// triangle (corners in bits 6:0, 13:7, 20:14, block in 31:21), then the 16-bit indices; a
 /// block's base in indices is its record's dword 0 bit 14 << 16 | dword 1 bits 15:0. A triangle
 /// past the triangle dwords is 0 0 0. `swap`: corners 0 and 2 change places (the geometry's
-/// stride bit 15).
+/// stride bit 15). `limit` (not 0, [`sane_inputs`]): the geometry's vertex count; a triangle
+/// with a corner at or past it is 0 0 0, as [`sane_triangle`].
 const DECODE: &str = r"
-cbuffer C : register(b0) { uint triangles; uint swap; uint bias; uint unused; };
+cbuffer C : register(b0) { uint triangles; uint swap; uint bias; uint limit; };
 ByteAddressBuffer ib : register(t0);
 RWByteAddressBuffer outb : register(u0);
 uint u16at(uint o) {
@@ -3724,9 +3727,41 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint first = 12u + 16u * blocks;
     uint3 a = corners(2u * p, first, words);
     uint3 b = corners(2u * p + 1u, first, words);
+    if (limit != 0u) {
+        if (a.x >= limit || a.y >= limit || a.z >= limit) a = uint3(0u, 0u, 0u);
+        if (b.x >= limit || b.y >= limit || b.z >= limit) b = uint3(0u, 0u, 0u);
+    }
     outb.Store3(12u * p, uint3(a.x | (a.y << 16), a.z | (b.x << 16), b.y | (b.z << 16)));
 }
 ";
+
+/// `LARP_RT_SANE_INPUTS` (on unless `0`): the decode passes ([`DECODE`], [`POSITIONS`]) write
+/// a triangle naming a vertex at or past its geometry's count as 0 0 0 ([`sane_triangle`]) and
+/// a quantised position not finite or past 1e10 as NaN ([`sane_position`]): D3D12 leaves an
+/// index past the vertex count undefined (a read past the buffer, a possible device removal);
+/// a triangle of 0 0 0 or with a NaN vertex is inactive and keeps its place, so primitive
+/// indices do not move. `0`: written as decoded, as before. The rules of Causeway's
+/// `clamp_ib` and `copy_vb` (`hwrt.rs` `SANITIZE_HLSL`, idea from mrvdkpro/VIctory-NativeRT;
+/// GPL-3.0), here in larp's own decode passes only (inputs larp builds from in place are not
+/// copied).
+fn sane_inputs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_RT_SANE_INPUTS").is_none_or(|v| v != "0"))
+}
+
+/// [`DECODE`]'s rule on the CPU (the pass's tests): a triangle with a corner at or past
+/// `vertices` is 0 0 0. Pure.
+#[cfg_attr(not(test), allow(dead_code))]
+fn sane_triangle(t: [u32; 3], vertices: u32) -> [u32; 3] {
+    if t.iter().any(|&i| i >= vertices) { [0; 3] } else { t }
+}
+
+/// [`POSITIONS`]' rule on the CPU (the pass's tests), on the bits: a position with a component
+/// not finite or of size past 1e10 (`0x501502F9`) is a quiet NaN in all three. Pure.
+#[cfg_attr(not(test), allow(dead_code))]
+fn sane_position(p: [u32; 3]) -> [u32; 3] {
+    if p.iter().any(|&b| b & 0x7FFF_FFFF > 0x5015_02F9) { [0x7FC0_0000; 3] } else { p }
+}
 
 /// Bytes of vertex format 16's header before the vertex buffer ([`POSITIONS`]).
 const HEADER: u64 = 32;
@@ -3752,9 +3787,11 @@ fn quantised(header: &[u32; 8], d0: u32, d1: u32) -> [f64; 3] {
 /// floats) at -16. A vertex is two dwords d0, d1 at the stride's step: a = d0 bits 31:8, b = d1
 /// bits 15:0 << 8 | d0 bits 7:0, c = d1 bits 31:16, as unsigned integers;
 /// p = (a, b, c) * scale + offset per component. The mode orders p's components as x, y, z:
-/// 0 (p2, p1, p0), 1 (p1, p2, p0), any other (p0, p1, p2).
+/// 0 (p2, p1, p0), 1 (p1, p2, p0), any other (p0, p1, p2). `sane` (not 0, [`sane_inputs`]):
+/// a position with a component not finite or past 1e10 in size is NaN in all three, as
+/// [`sane_position`] (integer work on the bits, so no compiler folds the test away).
 const POSITIONS: &str = r"
-cbuffer C : register(b0) { uint vertices; uint stride; uint bias; uint unused; };
+cbuffer C : register(b0) { uint vertices; uint stride; uint bias; uint sane; };
 ByteAddressBuffer vb : register(t0);
 RWByteAddressBuffer outb : register(u0);
 [numthreads(64, 1, 1)]
@@ -3768,7 +3805,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 q = float3(float(d.x >> 8), float(((d.y & 0xFFFFu) << 8) | (d.x & 0xFFu)), float(d.y >> 16));
     float3 p = q * scale + offset;
     float3 o = head.w == 0u ? p.zyx : (head.w == 1u ? p.yzx : p);
-    outb.Store3(12u * v, asuint(o));
+    uint3 bits = asuint(o);
+    if (sane != 0u) {
+        uint3 m = bits & 0x7FFFFFFFu;
+        if (m.x > 0x501502F9u || m.y > 0x501502F9u || m.z > 0x501502F9u) bits = uint3(0x7FC00000u, 0x7FC00000u, 0x7FC00000u);
+    }
+    outb.Store3(12u * v, bits);
 }
 ";
 
@@ -4941,5 +4983,66 @@ pub(crate) fn report(frames: f64) {
     );
     if !examples.is_empty() {
         tracing::debug!("  host ray tracing, committed hits' samples (lanes since the last report):\n{}", examples.join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod sane_input_tests {
+    use super::{sane_position, sane_triangle};
+
+    /// The two decode passes with the rules still compile (`cs_5_1`, as [`super::pass`]).
+    #[test]
+    fn the_sane_decode_passes_compile() {
+        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        use windows::Win32::Graphics::Direct3D::ID3DBlob;
+        use windows::core::{PCSTR, s};
+        for (what, source) in [("packed indices", super::DECODE), ("quantised positions", super::POSITIONS)] {
+            let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
+            // SAFETY: the source lives through the call; out pointers ours.
+            let compiled = unsafe {
+                D3DCompile(
+                    source.as_ptr().cast(),
+                    source.len(),
+                    PCSTR::null(),
+                    None,
+                    None,
+                    s!("main"),
+                    s!("cs_5_1"),
+                    0,
+                    0,
+                    &mut code,
+                    Some(&mut errors),
+                )
+            };
+            let text = errors.map(|e| {
+                // SAFETY: the blob's own bytes.
+                let b = unsafe { std::slice::from_raw_parts(e.GetBufferPointer().cast::<u8>(), e.GetBufferSize()) };
+                String::from_utf8_lossy(b).into_owned()
+            });
+            assert!(compiled.is_ok() && code.is_some(), "{what}: {}", text.unwrap_or_default());
+        }
+    }
+
+    #[test]
+    fn a_triangle_past_the_vertex_count_is_degenerate() {
+        assert_eq!(sane_triangle([0, 1, 2], 3), [0, 1, 2]);
+        assert_eq!(sane_triangle([0, 1, 3], 3), [0; 3]);
+        assert_eq!(sane_triangle([u32::from(u16::MAX), 0, 0], 100), [0; 3]);
+        assert_eq!(sane_triangle([0, 0, 0], 0), [0; 3]);
+    }
+
+    #[test]
+    fn positions_not_finite_or_past_1e10_are_nan() {
+        let b = |x: f32| x.to_bits();
+        let nan = [0x7FC0_0000; 3];
+        let fine = [b(1.0), b(-2.5e9), b(1e10)];
+        assert_eq!(sane_position(fine), fine);
+        assert_eq!(sane_position([b(-0.0), b(0.0), b(-1e10)]), [b(-0.0), b(0.0), b(-1e10)]);
+        assert_eq!(sane_position([b(1.0), b(1.1e10), b(0.0)]), nan);
+        assert_eq!(sane_position([b(-1.1e10), b(0.0), b(0.0)]), nan);
+        assert_eq!(sane_position([b(f32::INFINITY), 0, 0]), nan);
+        assert_eq!(sane_position([0, 0, b(f32::NEG_INFINITY)]), nan);
+        assert_eq!(sane_position([0, b(f32::NAN), 0]), nan);
+        assert_eq!(f32::from_bits(0x5015_02F9), 1e10);
     }
 }

@@ -878,11 +878,39 @@ pub(crate) fn removal_context() -> String {
 /// lists' pipelines (those the relay took out of it to land are said
 /// where it finds the removal, [`Host::relay_land`]); not waited for if
 /// another thread holds the line.
+///
+/// Several threads find the device removed at once, and each ends the
+/// process next: one behind the first waits until the first has said all
+/// (`LARP_REMOVAL_WAIT_MS`, 3000 at most by default; `0`: not at all, as
+/// before), so its failure does not end the process before the report is in
+/// the log. Darner 6520fb2 (PerchShorthair's patch; 5 of 13 RTX 3090 losses
+/// had no report), by way of Causeway's `VICTORY_REMOVAL_WAIT_MS` (GPL-3.0).
 pub(crate) fn log_removal_context() {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SAID.swap(true, Ordering::Relaxed) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SAID.swap(true, Ordering::AcqRel) {
+        // A while at most: the first may wait for a lock held here.
+        let wait = removal_wait_of(std::env::var("LARP_REMOVAL_WAIT_MS").ok().as_deref());
+        let since = std::time::Instant::now();
+        while !DONE.load(Ordering::Acquire) && since.elapsed() < wait {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         return;
     }
+    say_removal_context();
+    DONE.store(true, Ordering::Release);
+}
+
+/// How long a thread behind the first waits for its removal report
+/// (`LARP_REMOVAL_WAIT_MS`): 3 s unless a number of milliseconds is given,
+/// 10 s at most. Pure.
+fn removal_wait_of(value: Option<&str>) -> std::time::Duration {
+    let ms = value.and_then(|v| v.trim().parse().ok()).unwrap_or(3_000u64);
+    std::time::Duration::from_millis(ms.min(10_000))
+}
+
+/// [`log_removal_context`]'s report, by the first thread to find the removal.
+fn say_removal_context() {
     tracing::error!("device removal: {}", removal_context());
     let line = match LINE.try_lock() {
         Ok(line) => line,
@@ -5119,6 +5147,8 @@ fn late_threads() {
         if let Err(e) = std::thread::Builder::new().name("larp-relay".into()).spawn(relay_worker) {
             fail(format_args!("no thread to land submissions sent ahead: {e}"));
         }
+        // A log line when Windows is almost out of commit (`LARP_LOW_COMMIT_MB`).
+        crate::lowcommit::start();
     });
 }
 
@@ -13360,5 +13390,20 @@ fn pump() {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+    }
+}
+
+#[cfg(test)]
+mod removal_wait_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn the_removal_wait_is_the_switch_or_3_s_and_at_most_10_s() {
+        let of = super::removal_wait_of;
+        assert_eq!(of(None), Duration::from_secs(3));
+        assert_eq!(of(Some("x")), Duration::from_secs(3));
+        assert_eq!(of(Some("0")), Duration::ZERO);
+        assert_eq!(of(Some(" 500 ")), Duration::from_millis(500));
+        assert_eq!(of(Some("60000")), Duration::from_secs(10));
     }
 }
