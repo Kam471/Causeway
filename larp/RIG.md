@@ -204,6 +204,13 @@ the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/ga
   motors stop at the end even with the trigger feature off (before, SDL's own
   2 s hold ended them); and an outside `SDL_JOYSTICK_ENHANCED_REPORTS=0` is
   logged once instead of the feature dying silently. Not measured here.
+- `LARP_DS_WEAPON_ZONE` (on; `0`: the ten-zone payload): a weapon or
+  trigger-stop effect (the title's types 6 and 59) goes out as mode `0x25`
+  carries it — the two zone bits as a mask and one force byte — instead of the
+  ten-zone `0x21`-shaped payload, which masked five zones for a two-zone
+  effect and applied a force unrelated to the one asked for. Layout from
+  Darner `ps5_trigger.rs` (GPL-3.0), tested on a pad; the zones are sent as the
+  title gives them (Darner also clamps them to 2-8). Not measured here.
 
 ## Settings menu controls (from Darner, GPL-3.0)
 

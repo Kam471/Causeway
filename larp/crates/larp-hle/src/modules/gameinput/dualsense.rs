@@ -33,6 +33,9 @@
 //!   held effect; a packet SDL refused is tried again; the motors stop at
 //!   the end even with the trigger feature off; and a hint that turns SDL's
 //!   enhanced mode off is logged.
+//! - `LARP_DS_WEAPON_ZONE` (`0` restores the ten-zone payload): a weapon or
+//!   trigger-stop effect (the title's types 6 and 59) is sent the way mode
+//!   `0x25` carries it, as a two-zone mask and one force.
 //! - `LARP_DS_LIGHTBAR` (`#RRGGBB`, `red`, `amber`, `magenta`, `white`): the
 //!   DualSense light bar colour. Unset: SDL's.
 //! - `LARP_DS_TOUCHPAD` (`1` default, `0` off): the touchpad click is View, as
@@ -180,6 +183,19 @@ fn wall_rumble() -> bool {
     *WALL
 }
 
+/// `LARP_DS_WEAPON_ZONE`: a weapon effect as mode `0x25` carries it (a
+/// two-zone mask and one force), not the ten-zone payload. On unless `0`.
+fn weapon_zone() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        weapon_zone_value(std::env::var("LARP_DS_WEAPON_ZONE").ok().as_deref())
+    });
+    *ON
+}
+
+fn weapon_zone_value(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off"))
+}
+
 /// `LARP_DS_EFFECTS_LOG`: logs the title's effect kinds and targets once each.
 pub(super) fn effects_log() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
@@ -302,6 +318,28 @@ fn range_effect(mode: u8, start_pos: f32, end_pos: f32, strength: f32, frequency
     encode_multi_position(mode, strengths, frequency)
 }
 
+/// A weapon effect as mode `0x25` carries it: the two zone bits as a mask in
+/// bytes 1-2 and one force in byte 3 (`0..=7`), not the ten-zone payload the
+/// other multi-position modes take. Darner's encoder (`ps5_trigger.rs`,
+/// GPL-3.0), whose bytes were tested on a pad: start 2, end 6 and full
+/// strength are `[0x25, 0x44, 0x00, 0x07, ..]`. The zones are sent as the
+/// title gives them (Darner also clamps them to 2..=8, which would move the
+/// pull position asked for).
+fn weapon_effect(start_pos: f32, end_pos: f32, strength: f32) -> Trigger {
+    let start = param_to_zone(start_pos);
+    let end = param_to_zone(end_pos).max(start);
+    let force = param_to_strength(strength);
+    if force == 0 {
+        return effect_off();
+    }
+    let mask = (1u16 << start) | (1u16 << end);
+    let mut effect = [0u8; 11];
+    effect[0] = 0x25;
+    effect[1..3].copy_from_slice(&mask.to_le_bytes());
+    effect[3] = force - 1;
+    effect
+}
+
 /// A rising slope over `start..=end`, as feedback (`0x21`).
 fn slope_effect(start_pos: f32, end_pos: f32, strength: f32) -> Trigger {
     let start = param_to_zone(start_pos);
@@ -376,7 +414,13 @@ fn effect(ty: i32, params: [f32; 3]) -> Trigger {
             };
             range_effect(0x26, start, 1.0, strength, freq)
         }
-        0x06 | 0x25 => range_effect(0x25, start, end, strength, 0),
+        0x06 | 0x25 => {
+            if weapon_zone() {
+                weapon_effect(start, end, strength)
+            } else {
+                range_effect(0x25, start, end, strength, 0)
+            }
+        }
         _ => range_effect(0x21, start, end, strength, 0),
     }
 }
@@ -845,6 +889,34 @@ mod tests {
         assert_eq!(parse_triggers_switch(Some("3")), Some(3));
         assert_eq!(parse_triggers_switch(Some("0")), None);
         assert_eq!(parse_triggers_switch(Some("off")), None);
+    }
+
+    #[test]
+    fn a_weapon_effect_is_a_two_zone_mask_and_one_force() {
+        // Darner's pad-tested bytes: start 2, end 6, full strength.
+        let weapon = weapon_effect(2.0 / 9.0, 6.0 / 9.0, 1.0);
+        assert_eq!(weapon, [0x25, 0x44, 0x00, 0x07, 0, 0, 0, 0, 0, 0, 0]);
+        // One zone: both bits on it; half strength is force 5, so byte 3 = 4.
+        assert_eq!(
+            weapon_effect(4.0 / 9.0, 4.0 / 9.0, 0.5)[..4],
+            [0x25, 0x10, 0x00, 0x04]
+        );
+        // No strength releases the trigger.
+        assert_eq!(weapon_effect(2.0 / 9.0, 6.0 / 9.0, 0.0), effect_off());
+        // No ten-zone packing: byte 3 is the force, not part of a packed array.
+        assert_eq!(
+            weapon_effect(9.0 / 9.0, 9.0 / 9.0, 1.0)[1..4],
+            [0x00, 0x02, 0x07]
+        );
+    }
+
+    #[test]
+    fn the_weapon_zone_switch_is_on_unless_turned_off() {
+        assert!(weapon_zone_value(None));
+        assert!(weapon_zone_value(Some("")));
+        assert!(weapon_zone_value(Some("1")));
+        assert!(!weapon_zone_value(Some("0")));
+        assert!(!weapon_zone_value(Some(" off ")));
     }
 
     #[test]
