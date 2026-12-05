@@ -155,6 +155,7 @@ struct Extras {
     get_gamepad_product: Option<unsafe extern "C" fn(Gamepad) -> u16>,
     send_gamepad_effect: Option<unsafe extern "C" fn(Gamepad, *const c_void, c_int) -> bool>,
     set_gamepad_led: Option<unsafe extern "C" fn(Gamepad, u8, u8, u8) -> bool>,
+    set_gamepad_player_index: Option<unsafe extern "C" fn(Gamepad, c_int) -> bool>,
     get_hint: Option<unsafe extern "C" fn(*const c_char) -> *const c_char>,
 }
 
@@ -167,6 +168,8 @@ impl Extras {
                 get_gamepad_product: find(c"SDL_GetGamepadProduct").map(|f| std::mem::transmute(f)),
                 send_gamepad_effect: find(c"SDL_SendGamepadEffect").map(|f| std::mem::transmute(f)),
                 set_gamepad_led: find(c"SDL_SetGamepadLED").map(|f| std::mem::transmute(f)),
+                set_gamepad_player_index: find(c"SDL_SetGamepadPlayerIndex")
+                    .map(|f| std::mem::transmute(f)),
                 get_hint: find(c"SDL_GetHint").map(|f| std::mem::transmute(f)),
             }
         }
@@ -476,6 +479,8 @@ struct Thread<'a> {
     effect_refused: bool,
     /// SDL refused a light bar colour (said once).
     light_refused: bool,
+    /// SDL refused a player index (said once).
+    player_index_refused: bool,
 }
 
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
@@ -498,6 +503,7 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         rumble_refused: false,
         effect_refused: false,
         light_refused: false,
+        player_index_refused: false,
     };
     // The first poll sees the pads there are.
     thread.tick();
@@ -565,6 +571,23 @@ impl Thread<'_> {
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
             tracing::info!(slot, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
+            // The slot is the pad's player index: SDL derives a DualSense's
+            // five player LEDs (and the colour it starts with) from it, and
+            // with none it writes them all dark (`LARP_DS_PLAYER_INDEX`).
+            if dualsense::player_index()
+                && let Some(set_index) = self.extras.set_gamepad_player_index
+            {
+                // SAFETY: an open gamepad.
+                let set = unsafe { set_index(gamepad, slot as c_int) };
+                if !set && !self.player_index_refused {
+                    self.player_index_refused = true;
+                    tracing::warn!(
+                        slot,
+                        "host pads: SDL refused the player index: {}",
+                        self.api.error()
+                    );
+                }
+            }
             let is_dualsense = self.extras.dualsense(gamepad);
             if is_dualsense {
                 dualsense::note_dualsense();

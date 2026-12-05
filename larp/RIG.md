@@ -179,6 +179,12 @@ the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/ga
   settle; if larp's 0/1 reading were right, no object ever has a 4 and the
   light bar simply stays as it is. Darner `playstation.rs` 340-352, 1201-1217
   (GPL-3.0). Not measured here.
+- `LARP_DS_PLAYER_INDEX` (on; `0`: no index is set): each pad that opens is
+  given its slot as SDL's player index, from which SDL derives a DualSense's
+  five player LEDs and its default light bar colour (none set = all dark).
+  Makes a second pad distinguishable; `LARP_DS_LIGHTBAR` and the title's colour
+  still win the light bar. Whether SDL already assigns an index by itself is
+  not known: one look at the pad decides. Not measured here.
 
 ## Settings menu controls (from Darner, GPL-3.0)
 
