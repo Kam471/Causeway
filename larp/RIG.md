@@ -99,6 +99,13 @@ Each has a switch that puts larp's old behaviour back. None is measured on this 
   keeps its lock and fills forever. Causeway `audio.rs:704-731` (upstream
   adb608af, 2247f3dd, ported there in 3bcc96f9). Code: `larp-hle`
   `modules/audio.rs`. Not measured on this PC.
+- `LARP_INPUT_VTABLE_PAD` (on; `0`: off): the input, device and reading
+  objects' vtables carry logging `E_NOTIMPL` stubs past the methods larp knows
+  (22, 21 and 25 entries; padded to Darner's 30, 29 and 33), so a method a
+  newer title calls lands in a warning instead of whatever function address
+  happens to follow the table in memory. Stubs only: no known method changes.
+  Darner `gameinput.rs` `beyond_input`/`beyond_device`/`beyond_reading`
+  (GPL-3.0). Code: `larp-hle` `gameinput.rs`. Not measured here.
 
 ## Build
 
