@@ -26,6 +26,13 @@
 //!   target the title builds is logged with the 16 bytes it carries; tells
 //!   whether `+8` is a trigger selector (as larp reads it) or a target (as
 //!   Darner does). Off by default.
+//! - `LARP_DS_LIFECYCLE` (`0` restores larp as it was): what happens at the
+//!   edges of an effect's life. A pad that comes or goes, or a game that
+//!   ends, releases whatever a trigger still holds, whether or not
+//!   `LARP_DS_TRIGGERS` is on; an empty effect list no longer releases a
+//!   held effect; a packet SDL refused is tried again; the motors stop at
+//!   the end even with the trigger feature off; and a hint that turns SDL's
+//!   enhanced mode off is logged.
 //! - `LARP_DS_LIGHTBAR` (`#RRGGBB`, `red`, `amber`, `magenta`, `white`): the
 //!   DualSense light bar colour. Unset: SDL's.
 //! - `LARP_DS_TOUCHPAD` (`1` default, `0` off): the touchpad click is View, as
@@ -99,6 +106,27 @@ pub(super) fn note_dualsense() {
     DUALSENSE_SEEN.store(true, Ordering::Release);
 }
 
+/// Whether a DualSense was open at any point in this run.
+fn dualsense_seen() -> bool {
+    DUALSENSE_SEEN.load(Ordering::Acquire)
+}
+
+/// `LARP_DS_LIFECYCLE`: the effect's life at its edges — releases whatever a
+/// trigger still holds whether or not the trigger feature is on, keeps a
+/// held effect when the title's list is empty, retries a refused packet,
+/// stops the motors at the end and logs a disabled enhanced mode. On unless
+/// `0`; `0` is larp as it was.
+pub(super) fn lifecycle() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        lifecycle_value(std::env::var("LARP_DS_LIFECYCLE").ok().as_deref())
+    });
+    *ON
+}
+
+fn lifecycle_value(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off"))
+}
+
 /// Whether the pads report the trigger motors, the title's trigger levels
 /// are kept and the hook is placed: `LARP_DS_TRIGGERS` is not `0` and a
 /// DualSense was open when the input started. Read once, when the title's
@@ -107,7 +135,7 @@ pub(super) fn note_dualsense() {
 /// Causeway). Otherwise Xbox pads and the keyboard keep their two motors.
 pub(super) fn triggers_on() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        let on = triggers_switch().is_some() && DUALSENSE_SEEN.load(Ordering::Acquire);
+        let on = triggers_switch().is_some() && dualsense_seen();
         if triggers_switch().is_some() && !on {
             tracing::info!(
                 "adaptive triggers: off, no DualSense at the start; pads report two motors"
@@ -447,9 +475,11 @@ pub(super) static RELEASE_SENT: AtomicBool = AtomicBool::new(false);
 /// Before the process ends: releases a DualSense's triggers and stops its
 /// motors, waiting a little for SDL's thread to send it (a trigger left with
 /// an effect keeps it until the pad is switched off). Nothing without
-/// [`triggers_on`], as larp was.
+/// [`triggers_on`], as larp was; with `LARP_DS_LIFECYCLE` anything a
+/// DualSense holds is released even with the trigger feature off, which is
+/// the pad a run that ended with an effect on leaves stiff.
 pub(super) fn end() {
-    if !triggers_on() {
+    if !triggers_on() && !(lifecycle() && dualsense_seen()) {
         return;
     }
     release();
@@ -715,8 +745,18 @@ fn note_target(kind: i32, target: u32, values: [u8; 16]) {
 /// `list` is null or the title's effect list.
 unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
     let empty = Triggers::default();
+    // The title sends an effect when it changes, not every frame: a trigger
+    // keeps its effect until the title sends another or releases it
+    // (Darner, `playstation.rs`). An empty list is a frame that had nothing
+    // to say, not a release; `LARP_DS_LIFECYCLE=0` writes the empty set as
+    // larp did.
+    let empty_list = |slot: &Mutex<Triggers>| {
+        if !lifecycle() {
+            write(slot, empty);
+        }
+    };
     if list.is_null() {
-        return write(&HOOKED, empty);
+        return empty_list(&HOOKED);
     }
     // SAFETY: the title passes this layout.
     let objects =
@@ -724,13 +764,16 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
     // SAFETY: as above.
     let count = unsafe { std::ptr::read_unaligned((list as *const u8).add(8).cast::<u32>()) };
     if objects.is_null() || count == 0 || count > 64 {
-        return write(&HOOKED, empty);
+        return empty_list(&HOOKED);
     }
     let image_max = IMAGE_MAX.load(Ordering::Acquire);
     let in_image = |address: usize, size: usize| {
         address >= base && address.saturating_add(size) <= base.saturating_add(image_max)
     };
-    let mut found = empty;
+    // A list that names one trigger does not release the other: the trigger
+    // keeps its effect until the title sends another or releases it (with
+    // `LARP_DS_LIFECYCLE=0`, every capture starts from nothing, as before).
+    let mut found = if lifecycle() { read(&HOOKED) } else { empty };
     for index in 0..count as usize {
         // SAFETY: the title's pointer array of `count`.
         let object = unsafe { std::ptr::read_unaligned(objects.add(index)) };
@@ -802,6 +845,15 @@ mod tests {
         assert_eq!(parse_triggers_switch(Some("3")), Some(3));
         assert_eq!(parse_triggers_switch(Some("0")), None);
         assert_eq!(parse_triggers_switch(Some("off")), None);
+    }
+
+    #[test]
+    fn the_lifecycle_switch_is_on_unless_turned_off() {
+        assert!(lifecycle_value(None));
+        assert!(lifecycle_value(Some("")));
+        assert!(lifecycle_value(Some("1")));
+        assert!(!lifecycle_value(Some("0")));
+        assert!(!lifecycle_value(Some(" off ")));
     }
 
     #[test]
