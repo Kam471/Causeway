@@ -25,6 +25,9 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 mod dualsense;
+/// Whether a Sony pad is connected, for `LARP_PROMPTS=auto`.
+#[cfg(windows)]
+mod sony_pad;
 mod script;
 mod sdl;
 mod stats;
@@ -231,6 +234,21 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
         left_y: or(pad.left_y, keys.left_y),
         right_x: or(pad.right_x, keys.right_x),
         right_y: or(pad.right_y, keys.right_y),
+    }
+}
+
+/// Whether a PlayStation pad (DualSense, DualSense Edge or DualShock 4) is
+/// connected now, read from Windows' HID device paths without opening a
+/// device: the runner's choice of button prompts at the start, when
+/// `LARP_PROMPTS=auto`.
+pub fn playstation_pad_present() -> bool {
+    #[cfg(windows)]
+    {
+        sony_pad::present()
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
