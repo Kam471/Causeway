@@ -186,7 +186,7 @@ pub(super) const ROWS: &[Setting] = &[
         choices: SWITCH,
         when: When::Reset,
         env: None,
-        after: Some("upscaler_mode"),
+        after: Some("dlss_model"),
         switch: "LARP_MENU_DLSS",
     },
     Setting {
@@ -318,5 +318,24 @@ mod tests {
         assert_eq!(fps.env, Some("LARP_FRAME_RATE"));
         assert_eq!(fps.choices.first().expect("a first choice").text, "none");
         assert_eq!(fps.choices.first().expect("a first choice").value, 0.0);
+    }
+
+    /// The menu inserts a row after the one it names, so that row must be
+    /// offered before it: a title row the layer does not take over, or a
+    /// layer row earlier in this table.
+    #[test]
+    fn each_row_follows_a_row_the_menu_offers_before_it() {
+        let taken: Vec<&str> = ROWS.iter().filter_map(|row| row.takes_over()).collect();
+        let mut seen: Vec<&str> = larp_game::settings::SETTINGS
+            .iter()
+            .map(|s| s.key)
+            .filter(|key| !taken.contains(key))
+            .collect();
+        for row in ROWS {
+            if let Some(after) = row.after {
+                assert!(seen.contains(&after), "{} follows {after}, which is not offered first", row.key);
+            }
+            seen.push(row.key);
+        }
     }
 }
