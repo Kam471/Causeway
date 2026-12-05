@@ -408,7 +408,12 @@ pub fn load(path: PathBuf) {
                 None => continue,
             },
         };
-        opts.push(opt(def));
+        // Beside the title row it belongs with, else after them all.
+        let at = row
+            .after
+            .and_then(|key| opts.iter().position(|opt| opt.def.key == key))
+            .map_or(opts.len(), |i| i + 1);
+        opts.insert(at, opt(def));
     }
     for line in file.strays() {
         tracing::warn!(

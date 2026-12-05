@@ -76,6 +76,9 @@ pub(super) struct Setting {
     /// An environment variable that sets the same thing and wins over the
     /// file, for a row that takes over a title field (else `None`).
     pub(super) env: Option<&'static str>,
+    /// The key of the row this one is shown after, so that a layer row sits
+    /// beside its kin (`None`: after the title's rows).
+    pub(super) after: Option<&'static str>,
     /// `LARP_*`: `0` leaves the row out, so that the layer is as it was.
     pub(super) switch: &'static str,
 }
@@ -159,6 +162,7 @@ pub(super) const ROWS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: None,
+        after: None,
         switch: "LARP_MENU_PRELOAD",
     },
     Setting {
@@ -170,6 +174,7 @@ pub(super) const ROWS: &[Setting] = &[
         choices: DLSS_MODELS,
         when: When::Start("the model is fixed when DLSS makes its feature; the title makes it again at its next frame reset or start"),
         env: None,
+        after: Some("upscaler_mode"),
         switch: "LARP_MENU_DLSS",
     },
     Setting {
@@ -181,6 +186,7 @@ pub(super) const ROWS: &[Setting] = &[
         choices: SWITCH,
         when: When::Reset,
         env: None,
+        after: Some("upscaler_mode"),
         switch: "LARP_MENU_DLSS",
     },
     Setting {
@@ -192,6 +198,7 @@ pub(super) const ROWS: &[Setting] = &[
         choices: MIP_BIAS,
         when: When::Now,
         env: None,
+        after: Some("texture_detail"),
         switch: "LARP_MENU_LOD_BIAS",
     },
     Setting {
@@ -203,6 +210,7 @@ pub(super) const ROWS: &[Setting] = &[
         choices: FRAME_RATES,
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
+        after: Some("resolution"),
         switch: "LARP_MENU_FPS",
     },
     Setting {
@@ -214,6 +222,7 @@ pub(super) const ROWS: &[Setting] = &[
         choices: &[],
         when: When::Now,
         env: None,
+        after: None,
         switch: "LARP_MENU_RESET",
     },
 ];
