@@ -24,6 +24,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+mod dualsense;
 mod script;
 mod sdl;
 mod stats;
@@ -387,6 +388,20 @@ fn kind(index: usize) -> u32 {
     }
 }
 
+/// `GameInputRumbleMotor`: low and high frequency, and the left and right
+/// trigger with a DualSense's adaptive triggers on (`dualsense::triggers_on`,
+/// `LARP_DS_TRIGGERS`): the title only builds and sends trigger effects to a
+/// device that claims the trigger motors (Causeway, GPL-3.0).
+fn rumble_motors(index: usize) -> u32 {
+    if index >= PADS {
+        0
+    } else if dualsense::triggers_on() {
+        0xF
+    } else {
+        0x3
+    }
+}
+
 impl Device {
     fn new(index: usize) -> Device {
         let mut id = [0; 32];
@@ -397,8 +412,7 @@ impl Device {
             id,
             root_id: id,
             supported_input: kind(index),
-            // Low and high frequency.
-            rumble_motors: if index < PADS { 0x3 } else { 0 },
+            rumble_motors: rumble_motors(index),
             ..Default::default()
         };
         Device {
@@ -770,7 +784,19 @@ fn host() -> Box<dyn Source> {
     }
 }
 
-static HUB: LazyLock<&'static Hub> = LazyLock::new(|| Hub::start(script::wrap(host())));
+static HUB: LazyLock<&'static Hub> = LazyLock::new(|| {
+    let hub = Hub::start(script::wrap(host()));
+    // After the pads are open (`dualsense::triggers_on` looks for a
+    // DualSense) and before the title applies any pad effect.
+    dualsense::install_hook();
+    hub
+});
+
+/// Before the process ends: releases a DualSense's adaptive triggers and
+/// stops its motors (only with `LARP_DS_TRIGGERS` on and a DualSense).
+pub(crate) fn end() {
+    dualsense::end();
+}
 
 type This = *const Object;
 type Out = *mut *const c_void;
@@ -1176,21 +1202,25 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// shortcut: trigger motors are dropped. XInput has none; SDL drives them
-// (`SDL_RumbleGamepadTriggers`) on pads that have them, and is not asked to.
-// The title sends trigger levels in slot 0x50.
+// The title sends the two motor levels and the two trigger levels in slot
+// 0x50. The trigger levels go to a DualSense as an adaptive-trigger
+// vibration (`dualsense`, `LARP_DS_TRIGGERS`, only with a DualSense at the
+// start); otherwise they are dropped as before.
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
     if device.index >= PADS {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let [low, high, left_trigger, right_trigger] = if params.is_null() {
         [0.0; 4]
     } else {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
+    if dualsense::triggers_on() {
+        dualsense::set_levels(left_trigger, right_trigger);
+    }
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The call returns at once, as the API's does: the levels are left for
     // the rumble thread, which sets the newest on the host. The title calls

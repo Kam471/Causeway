@@ -50,3 +50,7 @@ shaders/replace/
 /crates/larp-shader/src/emit/by_hash.rs
 /crates/larp-shader/src/emit/lower.rs
 /crates/larp-shader/src/emit/sites/table.rs
+
+# Local only: the DualSense trigger hook numbers (title image offsets), if
+# one is put beside larp (see RIG.md, LARP_DS_TRIGGER_HOOK).
+ds-trigger-hook.txt

@@ -34,6 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
 
+use super::dualsense::{self, Triggers};
 use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
     RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
@@ -75,6 +76,12 @@ const BUTTONS: [(c_int, u32); 14] = [
     (13, LEFT),
     (14, RIGHT),
 ];
+/// `SDL_GAMEPAD_BUTTON_TOUCHPAD`: the touchpad click, View with
+/// `LARP_DS_TOUCHPAD` (on by default, as on Causeway).
+const TOUCHPAD: c_int = 20;
+/// The least time between two trigger effect packets to one pad: the title
+/// changes them at most once a frame, the thread ticks every millisecond.
+const EFFECT_GAP: Duration = Duration::from_millis(4);
 /// `SDL_GamepadAxis`: left x and y, right x and y, left and right trigger.
 const AXES: usize = 6;
 
@@ -137,10 +144,47 @@ api! {
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
 }
 
+/// SDL functions for the DualSense extras (`super::dualsense`). Looked up
+/// apart from [`Api`]: an `SDL3.dll` without them still gives the pads,
+/// only without the extras.
+struct Extras {
+    get_gamepad_vendor: Option<unsafe extern "C" fn(Gamepad) -> u16>,
+    get_gamepad_product: Option<unsafe extern "C" fn(Gamepad) -> u16>,
+    send_gamepad_effect: Option<unsafe extern "C" fn(Gamepad, *const c_void, c_int) -> bool>,
+    set_gamepad_led: Option<unsafe extern "C" fn(Gamepad, u8, u8, u8) -> bool>,
+}
+
+impl Extras {
+    fn bind(find: impl Fn(&CStr) -> Option<Export>) -> Extras {
+        // SAFETY: SDL's exports of these names, of these signatures (SDL 3.2+).
+        unsafe {
+            Extras {
+                get_gamepad_vendor: find(c"SDL_GetGamepadVendor").map(|f| std::mem::transmute(f)),
+                get_gamepad_product: find(c"SDL_GetGamepadProduct").map(|f| std::mem::transmute(f)),
+                send_gamepad_effect: find(c"SDL_SendGamepadEffect").map(|f| std::mem::transmute(f)),
+                set_gamepad_led: find(c"SDL_SetGamepadLED").map(|f| std::mem::transmute(f)),
+            }
+        }
+    }
+
+    /// Whether `gamepad` is a DualSense that effects can be sent to.
+    fn dualsense(&self, gamepad: Gamepad) -> bool {
+        let (Some(vendor), Some(product), Some(_)) = (
+            self.get_gamepad_vendor,
+            self.get_gamepad_product,
+            self.send_gamepad_effect,
+        ) else {
+            return false;
+        };
+        // SAFETY: an open gamepad.
+        unsafe { dualsense::is_dualsense(vendor(gamepad), product(gamepad)) }
+    }
+}
+
 impl Api {
     /// `SDL3.dll` from `LARP_SDL_PATH`'s folder or the executable's, and its
     /// path.
-    fn load() -> Result<(Api, PathBuf), String> {
+    fn load() -> Result<(Api, Extras, PathBuf), String> {
         let folder = match std::env::var_os("LARP_SDL_PATH").filter(|p| !p.is_empty()) {
             Some(folder) => PathBuf::from(folder),
             None => std::env::current_exe()
@@ -165,7 +209,11 @@ impl Api {
             unsafe { GetProcAddress(module, name.as_ptr().cast()) }
                 .ok_or_else(|| format!("{} has no {}", path.display(), name.to_string_lossy()))
         })?;
-        Ok((api, path))
+        let extras = Extras::bind(|name| {
+            // SAFETY: a loaded module and a terminated name.
+            unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+        });
+        Ok((api, extras, path))
     }
 
     /// SDL's message for the last error on this thread.
@@ -282,8 +330,8 @@ pub(super) fn start() -> Result<Box<dyn Source>, String> {
 }
 
 /// SDL loaded, its hints set and its gamepads started.
-fn sdl() -> Result<(Api, String), String> {
-    let (api, path) = Api::load()?;
+fn sdl() -> Result<(Api, Extras, String), String> {
+    let (api, extras, path) = Api::load()?;
     // SAFETY: SDL's functions, called on the one thread that calls SDL, with
     // terminated strings.
     unsafe {
@@ -310,7 +358,7 @@ fn sdl() -> Result<(Api, String), String> {
         version % 1000,
         path.display()
     );
-    Ok((api, what))
+    Ok((api, extras, what))
 }
 
 /// A pad SDL opened, in a slot.
@@ -321,6 +369,9 @@ struct Pad {
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<((u16, u16), Instant)>,
+    /// A DualSense with trigger effects on (`dualsense::triggers_on`): the
+    /// effects it was sent last, and when.
+    triggers: Option<(Triggers, Instant)>,
 }
 
 /// A pad's state as SDL gives it: our button bits, the axes.
@@ -334,11 +385,19 @@ impl Raw {
     fn read(api: &Api, gamepad: Gamepad) -> Raw {
         // SAFETY: an open gamepad and SDL's button and axis numbers.
         unsafe {
+            // The touchpad click is View (Causeway's mapping); off with
+            // `LARP_DS_TOUCHPAD=0`. Pads without a touchpad never report it.
+            let touchpad =
+                if dualsense::touchpad_view() && (api.get_gamepad_button)(gamepad, TOUCHPAD) {
+                    VIEW
+                } else {
+                    0
+                };
             Raw {
                 buttons: BUTTONS
                     .iter()
                     .filter(|&&(button, _)| (api.get_gamepad_button)(gamepad, button))
-                    .fold(0, |all, (_, bit)| all | bit),
+                    .fold(touchpad, |all, (_, bit)| all | bit),
                 axes: std::array::from_fn(|axis| (api.get_gamepad_axis)(gamepad, axis as c_int)),
             }
         }
@@ -380,6 +439,7 @@ impl Raw {
 /// What the thread keeps across ticks.
 struct Thread<'a> {
     api: Api,
+    extras: Extras,
     shared: &'a Shared,
     pads: [Option<Pad>; PADS],
     /// Per slot, the changes of its state seen, a pad coming counting as
@@ -389,12 +449,14 @@ struct Thread<'a> {
     refused: Vec<u32>,
     /// SDL refused a rumble (said once).
     rumble_refused: bool,
+    /// SDL refused a trigger effect (said once).
+    effect_refused: bool,
 }
 
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
 /// ticks for as long as the process runs.
 fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
-    let (api, what) = match sdl() {
+    let (api, extras, what) = match sdl() {
         Ok(started) => started,
         Err(why) => {
             let _ = ready.send(Err(why));
@@ -403,11 +465,13 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
     };
     let mut thread = Thread {
         api,
+        extras,
         shared,
         pads: [const { None }; PADS],
         changes: [0; PADS],
         refused: Vec::new(),
         rumble_refused: false,
+        effect_refused: false,
     };
     // The first poll sees the pads there are.
     thread.tick();
@@ -429,6 +493,7 @@ impl Thread<'_> {
         self.plug();
         self.read();
         self.rumble();
+        self.effects();
     }
 
     /// Closes the pads that went, opens those that came.
@@ -473,12 +538,20 @@ impl Thread<'_> {
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
             tracing::info!(slot, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
+            let is_dualsense = self.extras.dualsense(gamepad);
+            if is_dualsense {
+                dualsense::note_dualsense();
+                self.light(gamepad, slot);
+            }
             self.pads[slot] = Some(Pad {
                 id,
                 gamepad,
                 name,
                 raw,
                 rumble: None,
+                // A DualSense may hold an effect an earlier run left on: its
+                // first packet releases both triggers.
+                triggers: is_dualsense.then(|| (dualsense::UNKNOWN_TRIGGERS, Instant::now())),
             });
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
@@ -521,6 +594,10 @@ impl Thread<'_> {
     /// for an empty slot is dropped, as XInput's fails); 0, 0 stops.
     fn rumble(&mut self) {
         let asked = std::mem::take(&mut *lock(&self.shared.rumble));
+        // The game is ending: `effects` stops the motors, nothing starts them.
+        if dualsense::released() {
+            return;
+        }
         for (slot, pad) in self.pads.iter_mut().enumerate() {
             let Some(pad) = pad else {
                 continue;
@@ -551,6 +628,74 @@ impl Thread<'_> {
                 );
             }
             pad.rumble = (!stop).then(|| (speeds, Instant::now()));
+        }
+    }
+
+    /// `LARP_DS_LIGHTBAR`'s colour on a DualSense just opened.
+    fn light(&self, gamepad: Gamepad, slot: usize) {
+        let (Some(set_led), Some([red, green, blue])) =
+            (self.extras.set_gamepad_led, dualsense::lightbar())
+        else {
+            return;
+        };
+        // SAFETY: an open gamepad.
+        if !unsafe { set_led(gamepad, red, green, blue) } {
+            tracing::warn!(
+                slot,
+                "host pads: SDL refused the light bar colour: {}",
+                self.api.error()
+            );
+        }
+    }
+
+    /// Sends each DualSense the trigger effects wanted now when they differ
+    /// from those it was sent last (Causeway's release rules: an effect that
+    /// ends is released once). Without `dualsense::triggers_on` nothing is
+    /// sent. Once the game ends, the motors stop too.
+    fn effects(&mut self) {
+        let Some(send) = self.extras.send_gamepad_effect else {
+            return;
+        };
+        // Settled at the first call: this thread's first tick opens the pads
+        // there are before it gets here.
+        if !dualsense::triggers_on() {
+            return;
+        }
+        let released = dualsense::released();
+        let wanted = dualsense::triggers();
+        for (slot, pad) in self.pads.iter_mut().enumerate() {
+            let Some(pad) = pad else {
+                continue;
+            };
+            if released && pad.rumble.take().is_some() {
+                // SAFETY: an open gamepad.
+                unsafe { (self.api.rumble_gamepad)(pad.gamepad, 0, 0, 0) };
+            }
+            let Some((sent, at)) = pad.triggers else {
+                continue;
+            };
+            if wanted == sent || (!released && at.elapsed() < EFFECT_GAP) {
+                continue;
+            }
+            pad.triggers = Some((wanted, Instant::now()));
+            let Some(packet) =
+                dualsense::effects_packet(dualsense::resolve_trigger_transition(sent, wanted))
+            else {
+                continue;
+            };
+            // SAFETY: an open gamepad and the packet's bytes.
+            let ok = unsafe { send(pad.gamepad, packet.as_ptr().cast(), packet.len() as c_int) };
+            if !ok && !self.effect_refused {
+                self.effect_refused = true;
+                tracing::warn!(
+                    slot,
+                    "adaptive triggers: SDL refused a trigger effect, the triggers stay as they are: {}",
+                    self.api.error()
+                );
+            }
+        }
+        if released {
+            dualsense::RELEASE_SENT.store(true, std::sync::atomic::Ordering::Release);
         }
     }
 

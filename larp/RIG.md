@@ -113,3 +113,16 @@ ray tracing on:
 | Causeway experimental | 21-26 | DLSS Performance | 2x | ~14.3 GB |
 
 One run each, with different settings: not A/B evidence.
+
+## DualSense extras (from Causeway, GPL-3.0)
+
+Ported from Causeway's `gameinput/playstation.rs` (itself from Darner cf3065b,
+6da0e23) onto the pads SDL owns: effects go out through `SDL_SendGamepadEffect`,
+the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/gameinput/dualsense.rs`,
+`gameinput/sdl.rs`, `gameinput.rs`. Not measured on this PC yet.
+
+- `LARP_DS_TRIGGERS` (on, `1`; `0`: off, larp as before; `2`: fixed strong test effect; `3`: the title's brake/rifle presets): adaptive triggers on a DualSense open at the start. The pads then claim the two trigger motors, the title's trigger rumble becomes a trigger vibration, the title's own effects are forwarded when the hook numbers are found (next row), and both triggers (and the motors) are released when the game ends. Without a DualSense at the start nothing changes. Causeway's Play-Wide sets `VICTORY_DS_TRIGGERS=1`.
+- `LARP_DS_TRIGGER_HOOK=<apply>,<slot>,<image_max>` (three hex numbers): where the hook for the title's own trigger effects goes. Unset: the first line of `ds-trigger-hook.txt` in `LARP_DATA_DIR`, else `%LOCALAPPDATA%\victory\ds-trigger-hook.txt` (Causeway's file). The numbers are never in git; missing or wrong numbers leave the title's code alone, one log line says why.
+- `LARP_DS_TRIGGER_RUMBLE=wall`: trigger rumble as a firm wall, not a vibration (unset: vibration).
+- `LARP_DS_LIGHTBAR` (`#RRGGBB`, `red`, `amber`, `magenta`, `white`): the DualSense light bar colour (unset: SDL's).
+- `LARP_DS_TOUCHPAD` (on; `0`: off): the touchpad click is View, as on Causeway.
