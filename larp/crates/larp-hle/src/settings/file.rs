@@ -164,16 +164,20 @@ pub(super) fn default_text() -> String {
             ),
         }
         out.push_str(&format!("[{}]\n", section(page)));
+        let taken: Vec<&'static str> = super::layer::rows()
+            .iter()
+            .filter_map(|s| s.takes_over())
+            .collect();
         let mut rows: Vec<(&str, &str, &str, &'static [Choice], When, Option<&str>)> = SETTINGS
             .iter()
-            .filter(|s| s.page == page)
+            .filter(|s| s.page == page && !taken.contains(&s.key))
             .map(|s| (s.key, s.label, s.about, s.choices, s.when, s.env))
             .collect();
         rows.extend(
             super::layer::rows()
                 .into_iter()
                 .filter(|s| s.page == page && !s.is_action())
-                .map(|s| (s.key, s.label, s.about, s.choices, s.when, None)),
+                .map(|s| (s.key, s.label, s.about, s.choices, s.when, s.env)),
         );
         for (key, label, about, choices, effect, env) in rows {
             out.push('\n');
