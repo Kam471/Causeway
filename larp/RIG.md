@@ -182,6 +182,11 @@ the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/ga
 - `LARP_DS_TRIGGER_RUMBLE=wall`: trigger rumble as a firm wall, not a vibration (unset: vibration).
 - `LARP_DS_LIGHTBAR` (`#RRGGBB`, `red`, `amber`, `magenta`, `white`): the DualSense light bar colour (unset: SDL's).
 - `LARP_DS_TOUCHPAD` (on; `0`: off): the touchpad click is View, as on Causeway.
+- `LARP_DS_EFFECTS_LOG` (off; `1`: on): logging only, nothing sent changes. The
+  first effect of each kind the title builds for each target is logged once with
+  the 16 bytes it carries, to settle whether the object's `+8` is a trigger
+  selector (larp's reading) or a target 0/1 motors, 2 L2, 3 R2, 4 light bar
+  (Darner's). Darner `note_target`, `playstation.rs` (GPL-3.0).
 
 ## Settings menu controls (from Darner, GPL-3.0)
 
