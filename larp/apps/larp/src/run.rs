@@ -119,6 +119,28 @@ pub fn run(
     }
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
+    // Button prompts (`LARP_PROMPTS`): the title's own Xbox pictures unless
+    // a style is asked for, read once, before the title runs, as the title
+    // reads its icon movie once.
+    if execute {
+        match prompts_choice(std::env::var("LARP_PROMPTS").ok().as_deref()) {
+            PromptChoice::Xbox => println!("prompts        the title's Xbox pictures (LARP_PROMPTS)"),
+            PromptChoice::Keyboard => redraw_prompts(&image, &hash, larp_game::prompts::Style::KeyCaps),
+            PromptChoice::PlayStation => {
+                redraw_prompts(&image, &hash, larp_game::prompts::Style::PlayStation)
+            }
+            PromptChoice::Auto => {
+                let found = larp_hle::modules::gameinput::playstation_pad_present();
+                println!(
+                    "prompts        {}",
+                    if found { "a PlayStation pad is connected" } else { "no PlayStation pad connected" }
+                );
+                if found {
+                    redraw_prompts(&image, &hash, larp_game::prompts::Style::PlayStation);
+                }
+            }
+        }
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());
@@ -447,6 +469,61 @@ struct LoaderLock {
     free: std::sync::Condvar,
 }
 
+/// What `LARP_PROMPTS` asks the title's button pictures to become.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromptChoice {
+    /// The title's own Xbox pictures: unset, `xbox`, or a value not known.
+    Xbox,
+    PlayStation,
+    Keyboard,
+    /// PlayStation pictures when a PlayStation pad is connected at the start.
+    Auto,
+}
+
+/// `LARP_PROMPTS`'s value. The default is the title's own pictures, so a run
+/// without the switch behaves as before. `dualsense` and `ps` are read as
+/// `playstation` (Causeway's earlier names). Pure.
+fn prompts_choice(value: Option<&str>) -> PromptChoice {
+    let Some(value) = value.map(str::trim) else {
+        return PromptChoice::Xbox;
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "playstation" | "ps" | "dualsense" => PromptChoice::PlayStation,
+        "keyboard" | "keys" => PromptChoice::Keyboard,
+        "auto" => PromptChoice::Auto,
+        _ => PromptChoice::Xbox,
+    }
+}
+
+/// Places the hook that redraws the title's Xbox button pictures in `style`:
+/// key caps or a PlayStation pad's buttons.
+#[cfg(windows)]
+fn redraw_prompts(
+    image: &larp_loader::LoadedImage,
+    build: &str,
+    style: larp_game::prompts::Style,
+) {
+    use larp_game::prompts::Style;
+    let what = match style {
+        Style::KeyCaps => "keyboard keys",
+        Style::PlayStation => "PlayStation symbols",
+    };
+    // The hook's numbers come from the build's table; the wrapper checks the
+    // image and installs before any title thread runs.
+    match crate::hooks::prompts(build, image, style) {
+        Ok(()) => println!("prompts        {what}: hook placed"),
+        Err(refused) => println!("prompts        gamepad pictures: {refused}"),
+    }
+}
+
+#[cfg(not(windows))]
+fn redraw_prompts(
+    _image: &larp_loader::LoadedImage,
+    _build: &str,
+    _style: larp_game::prompts::Style,
+) {
+}
+
 impl LoaderLock {
     fn hold<T>(&self, f: impl FnOnce() -> T) -> T {
         let me = std::thread::current().id();
@@ -466,5 +543,34 @@ impl LoaderLock {
             self.free.notify_one();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod prompt_choice_tests {
+    use super::{PromptChoice, prompts_choice};
+
+    #[test]
+    fn the_default_is_the_titles_own_pictures() {
+        assert_eq!(prompts_choice(None), PromptChoice::Xbox);
+        assert_eq!(prompts_choice(Some("")), PromptChoice::Xbox);
+        assert_eq!(prompts_choice(Some("xbox")), PromptChoice::Xbox);
+        assert_eq!(prompts_choice(Some(" Xbox ")), PromptChoice::Xbox);
+        assert_eq!(prompts_choice(Some("something else")), PromptChoice::Xbox);
+    }
+
+    #[test]
+    fn the_four_values_are_read_in_any_case() {
+        assert_eq!(prompts_choice(Some("playstation")), PromptChoice::PlayStation);
+        assert_eq!(prompts_choice(Some("PlayStation")), PromptChoice::PlayStation);
+        assert_eq!(prompts_choice(Some("keyboard")), PromptChoice::Keyboard);
+        assert_eq!(prompts_choice(Some("AUTO")), PromptChoice::Auto);
+    }
+
+    /// A saved Causeway setting still asks for PlayStation pictures.
+    #[test]
+    fn the_earlier_names_still_mean_playstation() {
+        assert_eq!(prompts_choice(Some("ps")), PromptChoice::PlayStation);
+        assert_eq!(prompts_choice(Some("dualsense")), PromptChoice::PlayStation);
     }
 }
