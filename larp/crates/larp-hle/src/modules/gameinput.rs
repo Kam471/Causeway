@@ -292,7 +292,7 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
     let mut held = keys.iter().fold(0, |all, k| all | menu::key_action(k.virtual_key, darner));
     for pad in pads.iter().flatten() {
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
-        held |= menu::sticks_toggle(pad.buttons & LEFT_STICK != 0, pad.buttons & RIGHT_STICK != 0, darner);
+        held |= menu::sticks_toggle(pad.buttons & LEFT_STICK != 0, pad.buttons & RIGHT_STICK != 0, darner && menu::sticks_menu());
         // The left stick as a d-pad.
         for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
             if on {

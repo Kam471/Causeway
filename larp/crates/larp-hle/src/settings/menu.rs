@@ -28,6 +28,13 @@ pub const PREV_PAGE: u32 = 0x40;
 pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
 
+/// Whether L3+R3 together toggle the menu: off unless
+/// `LARP_MENU_STICKS=1`, since the title uses both sticks clicked itself.
+pub fn sticks_menu() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_MENU_STICKS").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// Darner's controls (`LARP_MENU_DARNER_KEYS`, on; `0`: larp's own).
 pub fn darner_keys() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
