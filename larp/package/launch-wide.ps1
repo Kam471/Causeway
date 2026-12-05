@@ -39,6 +39,7 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 # Only these switches: none taken over from the shell this is started in.
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:LARP_NATIVE_SIZE = "5120x1440"  # rig: the 32:9 port (LARP_NATIVE_SIZE)
+$env:LARP_CARD_WAIT_WATCH = "1"  # rig: log long card waits (logging only)
 $env:LARP_LOG = "info,larp_hle::modules::gameinput=debug"  # rig: why the DualSense is not seen
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'
 $env:LARP_DATA_DIR = Join-Path $here 'data'

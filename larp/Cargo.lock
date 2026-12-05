@@ -213,6 +213,7 @@ dependencies = [
  "blake3",
  "clap",
  "larp-core",
+ "larp-formats",
  "larp-game",
  "larp-hle",
  "larp-loader",
@@ -222,6 +223,7 @@ dependencies = [
  "memchr",
  "tracing",
  "walkdir",
+ "windows-sys",
 ]
 
 [[package]]
