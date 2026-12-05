@@ -76,12 +76,30 @@ fn leaves_room(free: u64, len: u64, room: u64) -> bool {
 
 /// The bytes free to this process on `folder`'s drive (after any quota).
 fn free_bytes(folder: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let wide = disk_space_path(folder);
     let mut free = 0u64;
     // SAFETY: a NUL-terminated path and one out value of ours; the others may be null.
     (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
+}
+
+
+/// Win32 requires a separator at the end of a UNC directory for the space query.
+fn disk_space_path(folder: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+
+    let mut wide: Vec<u16> = folder.as_os_str().encode_wide().collect();
+    let unc = matches!(
+        folder.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    );
+    let separator = u16::from(b'\\');
+    if unc && wide.last() != Some(&separator) {
+        wide.push(separator);
+    }
+    wide.push(0);
+    wide
 }
 
 impl MappedStorage {
@@ -161,6 +179,19 @@ mod tests {
         }
         drop(stored);
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn free_space_query_terminates_unc_directories() {
+        for (folder, expected) in [
+            (r"\\server\share\cache", r"\\server\share\cache\"),
+            (r"\\server\share\cache\", r"\\server\share\cache\"),
+            (r"\\?\UNC\server\share\cache", r"\\?\UNC\server\share\cache\"),
+            (r"\\?\C:\cache", r"\\?\C:\cache"),
+        ] {
+            let expected: Vec<u16> = expected.encode_utf16().chain([0]).collect();
+            assert_eq!(disk_space_path(Path::new(folder)), expected);
+        }
     }
 
     #[test]
