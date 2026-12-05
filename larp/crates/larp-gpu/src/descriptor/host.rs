@@ -1321,7 +1321,7 @@ impl HostHeap {
             crate::nullviews::clear();
             crate::nullviews::path(crate::nullviews::PATH_LIST);
         }
-        let kept = make(view, self.cpu(index));
+        let kept = make_in(view, self.cpu(index), self.sampler);
         if kept.is_none() {
             null_for(view, self.cpu(index));
         }
@@ -1804,7 +1804,7 @@ impl HostHeap {
                 }
                 event.map(|(kept, _)| (kept, 0))
             } else {
-                make(&view, self.cpu(index))
+                make_in(&view, self.cpu(index), self.sampler)
             };
             if kept.is_none() && !self.sampler {
                 null_for(&view, self.cpu(index));
@@ -3015,6 +3015,48 @@ fn constant_bytes(size: u32) -> u32 {
     size.min(LARGEST).next_multiple_of(256)
 }
 
+/// `LARP_NO_SAMPLER_IN_VIEWS` (on unless `0`): a sampler's record found in a
+/// slot of a heap of views is not made there ([`make_in`]). `0` calls
+/// `CreateSampler` there as before.
+fn no_sampler_in_views() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_NO_SAMPLER_IN_VIEWS").is_none_or(|v| v != "0"))
+}
+
+/// Whether `view` is a sampler's record: never made in a heap of views. Pure.
+fn is_sampler_record(view: &View) -> bool {
+    matches!(view, View::Sampler(_) | View::ConsoleSampler(_))
+}
+
+/// [`make`] into a slot of a sampler heap (`sampler_heap`) or a heap of
+/// views, where no sampler is made: `None` for a sampler's record in a heap
+/// of views, as for any view the host cannot make (the caller then writes a
+/// null view; said the first 16 times, then at each doubling).
+///
+/// The title's heap of views lies in its frame allocator's memory, so a slot
+/// of it can hold a sampler's record (left from an earlier use of the memory,
+/// or put there), and [`make`] calls `CreateSampler` at whatever slot it is
+/// given. D3D12 allows `CreateSampler` only in a sampler heap; on the AMD
+/// driver it wrote sampler state over the slot's driver entry and the
+/// `CopyDescriptorsSimple` that later copied the slot faulted inside the
+/// driver (ReVIctory's report: 17 of 48 crashes in one log). A sampler is
+/// never read through a heap of views, so nothing drawn changes. Ported from
+/// Causeway af455ee6 (SandBar, from the ReVIctory fork c8e29fa7; GPL-3.0).
+pub(super) fn make_in(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, sampler_heap: bool) -> Option<(Kept, u32)> {
+    if !sampler_heap && is_sampler_record(view) && no_sampler_in_views() {
+        static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seen = SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if seen <= 16 || seen.is_power_of_two() {
+            tracing::warn!(
+                seen,
+                "a sampler's record in a heap of views: not made there (D3D12 makes samplers only in sampler heaps; LARP_NO_SAMPLER_IN_VIEWS=0: made as before)"
+            );
+        }
+        return None;
+    }
+    make(view, at)
+}
+
 /// Makes the host descriptor for `view` at `at`: the host resource it
 /// views, and for a raw buffer view the bytes by which it begins before
 /// the title's view (`raw_window`; 0 for any other view), which the slot's
@@ -3633,4 +3675,21 @@ pub(super) fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
             .CreateShaderResourceView(None::<&ID3D12Resource>, Some(&desc), at)
     };
     crate::shows::wrote(at, None, "null");
+}
+
+#[cfg(test)]
+mod sampler_in_views_tests {
+    use super::{View, is_sampler_record};
+
+    /// Only a sampler's records (the host's and the console's) are kept out
+    /// of a heap of views ([`super::make_in`]).
+    #[test]
+    fn only_sampler_records_are_kept_out_of_view_heaps() {
+        assert!(is_sampler_record(&View::Sampler([0; 13])));
+        assert!(is_sampler_record(&View::ConsoleSampler([0; 27])));
+        assert!(!is_sampler_record(&View::Constant(0x1000, 256)));
+        assert!(!is_sampler_record(&View::Shader(1, None)));
+        assert!(!is_sampler_record(&View::Unordered(1, 0, None)));
+        assert!(!is_sampler_record(&View::Placed(false, [0; 14], [0; 16])));
+    }
 }

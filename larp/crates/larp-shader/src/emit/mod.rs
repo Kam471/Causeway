@@ -842,6 +842,34 @@ fn widen(
     }
 }
 
+/// Whether a constant-buffer byte offset lies inside D3D12's 64 KiB view limit (its row,
+/// `byte >> 4`, is below 4096).
+pub(crate) fn cbv_row_in_bounds(byte: u32) -> bool {
+    (byte >> 4) < 4096
+}
+
+/// `LARP_CBUF_ROW_CLAMP` (on unless `0`): a `cbufferLoadLegacy` row past 4095, past D3D12's
+/// 64 KiB constant-buffer limit, reads 0 instead of indexing past it. On NVIDIA such a
+/// dynamic row raises an instant device removal (`Invalid Constant Address LDC`,
+/// 0x887A0005) rather than returning zero. `0` emits the row as it is, as before.
+/// Ported from Darner 0f5138d (hingeowl, GPL-3.0) by way of Causeway's
+/// `VICTORY_CBUF_ROW_CLAMP`.
+pub(crate) fn cbuf_row_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_CBUF_ROW_CLAMP").is_none_or(|v| v != "0"))
+}
+
+#[cfg(test)]
+mod cbuf_row_tests {
+    #[test]
+    fn cbv_row_bounds_hold_at_64_kib() {
+        assert!(super::cbv_row_in_bounds(0));
+        assert!(super::cbv_row_in_bounds(0xFFFF)); // row 4095, the last in bounds
+        assert!(!super::cbv_row_in_bounds(0x1_0000)); // row 4096
+        assert!(!super::cbv_row_in_bounds(u32::MAX));
+    }
+}
+
 /// The bits of a corner's vertex index in a mesh primitive export. The hardware's export
 /// gives each corner ten bits: a 9-bit index and above it the corner's edge flag (bits 9,
 /// 19 and 29), which is no part of the index. `LARP_MESH_EDGE_FLAGS=1` reads it so;

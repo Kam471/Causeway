@@ -22,6 +22,28 @@ none of its code is copied. See `README.md` and `LICENSE`.
   copy of each run's `logs\play.log` kept as `play-<time>.log`.
 - **DualSense**: `SDL3.dll` must sit in the package's `bin\` beside `larp.exe`.
 
+## Fixes taken from Causeway / Darner (GPL-3.0)
+
+Each has a switch that puts larp's old behaviour back. None is measured on this PC.
+
+- `LARP_CBUF_ROW_CLAMP` (on; `0`: off): a `cbufferLoadLegacy` row past 4095
+  (past D3D12's 64 KiB) reads 0 instead of indexing past the view, which
+  removes the device on NVIDIA (0x887A0005). Darner 0f5138d via Causeway.
+  Translator change: it is in `larp_shader::SWITCHES`, and the first start
+  after this build translates every shader again. Code: `larp-shader`
+  `emit/mod.rs` and `emit/lower.rs` (local only).
+- `LARP_NO_SAMPLER_IN_VIEWS` (on; `0`: off): a sampler's record found in a slot
+  of a heap of views is made a null view, not passed to `CreateSampler`
+  (D3D12 allows that only in sampler heaps; on AMD it crashed the driver's
+  descriptor copy). Causeway af455ee6 (from ReVIctory c8e29fa7).
+  Code: `larp-gpu` `descriptor/host.rs`, `descriptor/stage.rs`.
+- `LARP_CARD_WAIT_WATCH` (off; `1`: on): logging only. In normal builds a wait
+  on the card (the relay, a submission waited for at once, a host submission)
+  past 10 s is logged once, a removed device found while it waits is logged
+  once with its reason, and a late end with its length. Tells a busy card from
+  a lost device from a deadlock of ours. Causeway pull request 5
+  (`VICTORY_CARD_WAIT_WATCH`). Code: `larp-gpu` `cardwait.rs`, `host.rs`.
+
 ## Build
 
 ```powershell

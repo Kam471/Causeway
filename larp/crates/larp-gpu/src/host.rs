@@ -8943,7 +8943,8 @@ impl Host {
                         #[cfg(not(feature = "diagnostics"))]
                         {
                             let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
-                            WaitForSingleObject(self.event, INFINITE);
+                            // (`LARP_CARD_WAIT_WATCH=1`: `crate::cardwait`.)
+                            crate::cardwait::wait(self.event, "a host submission");
                         }
                         stood(started);
                         working(true);
@@ -11425,9 +11426,9 @@ fn wait_card(event: HANDLE, what: &'static str) {
     }
     #[cfg(not(feature = "diagnostics"))]
     {
-        let _ = what;
-        // SAFETY: an event of ours.
-        unsafe { WaitForSingleObject(event, INFINITE) };
+        // (`LARP_CARD_WAIT_WATCH=1`: in slices, said when long or when the
+        // device is gone; `crate::cardwait`.)
+        crate::cardwait::wait(event, what);
     }
 }
 
