@@ -392,6 +392,9 @@ struct Pad {
     /// A DualSense: the effects it was sent last, and the earliest time the
     /// next packet may go (the effects gap, or the retry gap after a refusal).
     triggers: Option<(Triggers, Instant)>,
+    dualsense: bool,
+    /// The light bar colour it was sent last (`LARP_DS_LIGHTBAR_TITLE`).
+    lightbar: Option<[u8; 3]>,
 }
 
 /// A pad's state as SDL gives it: our button bits, the axes.
@@ -471,6 +474,8 @@ struct Thread<'a> {
     rumble_refused: bool,
     /// SDL refused a trigger effect (said once).
     effect_refused: bool,
+    /// SDL refused a light bar colour (said once).
+    light_refused: bool,
 }
 
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
@@ -492,6 +497,7 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         refused: Vec::new(),
         rumble_refused: false,
         effect_refused: false,
+        light_refused: false,
     };
     // The first poll sees the pads there are.
     thread.tick();
@@ -512,6 +518,7 @@ impl Thread<'_> {
         unsafe { (self.api.update_gamepads)() };
         self.plug();
         self.read();
+        self.lights();
         self.rumble();
         self.effects();
     }
@@ -561,7 +568,11 @@ impl Thread<'_> {
             let is_dualsense = self.extras.dualsense(gamepad);
             if is_dualsense {
                 dualsense::note_dualsense();
-                self.light(gamepad, slot);
+                // With the title's own colour the tick sends the light bar as
+                // it changes; without the switch, the one colour at connect.
+                if !dualsense::lightbar_title() {
+                    self.light(gamepad, slot);
+                }
             }
             self.pads[slot] = Some(Pad {
                 id,
@@ -573,6 +584,8 @@ impl Thread<'_> {
                 // first packet releases both triggers.
                 triggers: is_dualsense
                     .then(|| (dualsense::UNKNOWN_TRIGGERS, Instant::now() + EFFECT_GAP)),
+                dualsense: is_dualsense,
+                lightbar: None,
             });
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
@@ -676,6 +689,41 @@ impl Thread<'_> {
                 "host pads: SDL refused the light bar colour: {}",
                 self.api.error()
             );
+        }
+    }
+
+    /// Sends each DualSense the light bar colour that changed: `LARP_DS_LIGHTBAR`'s,
+    /// else the title's own (`LARP_DS_LIGHTBAR_TITLE`). Without the switch the
+    /// colour is set once, at connect, by [`Self::light`].
+    fn lights(&mut self) {
+        if !dualsense::lightbar_title() {
+            return;
+        }
+        let Some(set_led) = self.extras.set_gamepad_led else {
+            return;
+        };
+        let colour = dualsense::lightbar();
+        for (slot, pad) in self.pads.iter_mut().enumerate() {
+            let Some(pad) = pad else {
+                continue;
+            };
+            if !pad.dualsense || pad.lightbar == colour {
+                continue;
+            }
+            let Some([red, green, blue]) = colour else {
+                continue;
+            };
+            // SAFETY: an open gamepad.
+            if unsafe { set_led(pad.gamepad, red, green, blue) } {
+                pad.lightbar = colour;
+            } else if !self.light_refused {
+                self.light_refused = true;
+                tracing::warn!(
+                    slot,
+                    "host pads: SDL refused the light bar colour: {}",
+                    self.api.error()
+                );
+            }
         }
     }
 
