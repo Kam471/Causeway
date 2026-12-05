@@ -43,6 +43,8 @@
 //!   DualSense light bar colour. Unset: SDL's.
 //! - `LARP_DS_TOUCHPAD` (`1` default, `0` off): the touchpad click is View, as
 //!   on Causeway.
+//! - `LARP_DS_PLAYER_INDEX` (`1` default, `0` off): each pad that opens gets
+//!   its slot as SDL's player index, which lights the DualSense's player LEDs.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -219,6 +221,20 @@ pub(super) fn touchpad_view() -> bool {
         )
     });
     *ON
+}
+
+/// `LARP_DS_PLAYER_INDEX`: a pad that opens is given its slot as SDL's player
+/// index (on unless `0`), which is what the DualSense's five player LEDs and
+/// SDL's default light bar colour come from.
+pub(super) fn player_index() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        player_index_value(std::env::var("LARP_DS_PLAYER_INDEX").ok().as_deref())
+    });
+    *ON
+}
+
+fn player_index_value(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off"))
 }
 
 fn wall_rumble() -> bool {
@@ -1000,6 +1016,15 @@ mod tests {
         assert!(lightbar_title_value(Some("1")));
         assert!(!lightbar_title_value(Some("0")));
         assert!(!lightbar_title_value(Some(" off ")));
+    }
+
+    #[test]
+    fn the_player_index_switch_is_on_unless_turned_off() {
+        assert!(player_index_value(None));
+        assert!(player_index_value(Some("")));
+        assert!(player_index_value(Some("1")));
+        assert!(!player_index_value(Some("0")));
+        assert!(!player_index_value(Some(" off ")));
     }
 
     #[test]
