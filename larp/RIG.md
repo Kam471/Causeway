@@ -185,6 +185,14 @@ the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/ga
   Makes a second pad distinguishable; `LARP_DS_LIGHTBAR` and the title's colour
   still win the light bar. Whether SDL already assigns an index by itself is
   not known: one look at the pad decides. Not measured here.
+- `LARP_INPUT_BATTERY` (on; `0`: the old `E_NOTIMPL` warning and no write): the
+  device's battery state answers SDL's power info for the pad — the percentage
+  as the remaining capacity out of a full 100, and SDL's on-battery / no-battery
+  / charging / charged as GameInput's discharging / not present / charging /
+  idle. Unknown where no pad is there or SDL does not say; no rate is filled
+  in. Darner's `battery_state` shape (`gameinput.rs`, GPL-3.0), with SDL's
+  numbers instead of "unknown". Code: `larp-hle` `gameinput.rs`,
+  `gameinput/sdl.rs`. Not measured here.
 
 ## Settings menu controls (from Darner, GPL-3.0)
 
