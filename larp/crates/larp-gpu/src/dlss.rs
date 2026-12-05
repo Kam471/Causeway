@@ -741,6 +741,9 @@ fn auto_preset(scale: f32) -> u32 {
 /// `LARP_DLSS_PRESET` (a letter or the number), else M.
 fn preset() -> u32 {
     match ASKED_PRESET.load(Relaxed) {
+        // Auto follows the mode the picture is made with: DLAA is native, so
+        // K; otherwise the render size's mode (Darner's rule).
+        PRESET_AUTO if ASKED_DLAA.load(Relaxed) && ready(DLSS) => PRESET_K,
         PRESET_AUTO => auto_preset(f32::from_bits(ASKED_SCALE.load(Relaxed))),
         PRESET_UNASKED => match std::env::var("LARP_DLSS_PRESET") {
             Ok(v) => {
