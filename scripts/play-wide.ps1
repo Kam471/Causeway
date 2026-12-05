@@ -134,6 +134,10 @@ try {
         # budget (nothing below 97 %), and residency priority keeps the title's textures above our copies. On at the
         # owner's request on 2026-12-04 for the owner's own test; not measured here. -Extra VICTORY_BUDGET_GUARD=0,VICTORY_RESIDENCY_PRIORITY=0 turns them off.
         $sets += ",VICTORY_BUDGET_GUARD=1,VICTORY_RESIDENCY_PRIORITY=1"
+        # NVIDIA's own float forms for max, min, med3 and the legacy products in the translated shaders (VIctory-RTX 9bc4ee5,
+        # see rig-launcher.md). On at the owner's request on 2026-12-05; not measured on this card. It changes the shader
+        # cache's key: the first start translates every shader again. -Extra VICTORY_HOST_FLOAT=0 turns it off.
+        $sets += ",VICTORY_HOST_FLOAT=1"
     }
     # SandBar's automatic RAM keeping off (VICTORY_KEEP_RAM_GB=0, the behaviour before it). With it on, x-n9 lost the card while
     # loading in 3 of 4 starts (0x887A0007 about a minute in, the PC down to 0.4-0.7 GB free); with it off (q31, 2026-12-04) 3 of
