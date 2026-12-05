@@ -3,7 +3,7 @@ shaders/replace/
 
 # The BCPack format's constant tables (the parent .gitignore ignores *.bin;
 # the same file is already committed as crates/victory-formats/src/bcpack-tables.bin).
-!crates/larp-formats/src/bcpack-tables.bin
+# (was un-ignored here; now local-only)
 
 # Local only: these files hold title shader/pipeline hashes, the title build
 # hash, title function addresses or image offsets, or byte patterns of the
@@ -54,3 +54,10 @@ shaders/replace/
 # Local only: the DualSense trigger hook numbers (title image offsets), if
 # one is put beside larp (see RIG.md, LARP_DS_TRIGGER_HOOK).
 ds-trigger-hook.txt
+
+# Off the repo policy allowlist (xtask policy): kept on this PC only; larp needs them to build.
+crates/larp-formats/src/bcpack-tables.bin
+crates/larp-gpu/d3d12ma/*.cpp
+crates/larp-gpu/d3d12ma/*.h
+crates/larp-gpu/src/nis/NIS_Scaler.h
+.larp-root
