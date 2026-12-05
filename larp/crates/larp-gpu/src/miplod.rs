@@ -2,12 +2,12 @@
 //! menu's TEXTURE LOD BIAS row, `LARP_MENU_LOD_BIAS=0` leaves the row out).
 //!
 //! Off: the title's own bias, the descriptors untouched. `auto`: NVIDIA's
-//! advice for DLSS (Programming Guide 3.5, `DlssMipLevelBias = NativeBias
-//! + log2(render width / display width) - 1.0`), only while DLSS answers.
+//! advice for DLSS (Programming Guide 3.5, `DlssMipLevelBias = NativeBias +
+//! log2(render width / display width) - 1.0`), only while DLSS answers.
 //! `auto-soft`: `log2(render / display)` only (the guide's bound when
-//! `auto` flickers; Intel's XeSS formula). A number (`-1.5`, `0.5`): that
-//! offset. The offset is added to the title's own bias and the sum kept
-//! inside D3D12's range.
+//! `auto` flickers; Intel's XeSS formula). A number such as `-1.5` or
+//! `0.5`: that offset, added to the title's own bias and kept inside
+//! D3D12's range.
 //!
 //! Samplers kept as the title made them: comparison samplers, minimum and
 //! maximum reduction samplers, point samplers, and samplers whose LOD range
