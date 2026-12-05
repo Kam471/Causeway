@@ -29,6 +29,9 @@ pub(super) enum Target {
     /// DLSS at the output size, in place of the upscaler's render size
     /// (`larp_gpu::dlss::ask_dlaa`).
     Dlaa,
+    /// A LOD bias added to every sampler the title makes
+    /// (`larp_gpu::miplod`).
+    MipBias,
 }
 
 impl Target {
@@ -38,6 +41,7 @@ impl Target {
             Target::PreloadShaders => Some("on"),
             Target::DlssPreset => Some("M"),
             Target::Dlaa => Some("off"),
+            Target::MipBias => Some("off"),
         }
     }
 }
@@ -73,6 +77,34 @@ const DLSS_MODELS: &[Choice] = &[
     c("l", 12.0),
 ];
 
+/// The values of the LOD bias row that are not offsets: `f64` choices
+/// cannot be an enum, so two numbers above any offset's range name the two
+/// automatic modes.
+const MIP_AUTO: f64 = 1000.0;
+const MIP_AUTO_SOFT: f64 = 1001.0;
+
+const MIP_BIAS: &[Choice] = &[
+    c("auto", MIP_AUTO),
+    c("auto-soft", MIP_AUTO_SOFT),
+    c("-3", -3.0),
+    c("-2.75", -2.75),
+    c("-2.5", -2.5),
+    c("-2.25", -2.25),
+    c("-2", -2.0),
+    c("-1.75", -1.75),
+    c("-1.5", -1.5),
+    c("-1.25", -1.25),
+    c("-1", -1.0),
+    c("-0.75", -0.75),
+    c("-0.5", -0.5),
+    c("-0.25", -0.25),
+    c("0", 0.0),
+    c("0.25", 0.25),
+    c("0.5", 0.5),
+    c("0.75", 0.75),
+    c("1", 1.0),
+];
+
 /// Every row, in the order of the menu after the title's own rows.
 pub(super) const ROWS: &[Setting] = &[
     Setting {
@@ -105,6 +137,16 @@ pub(super) const ROWS: &[Setting] = &[
         when: When::Reset,
         switch: "LARP_MENU_DLSS",
     },
+    Setting {
+        key: "texture_lod_bias",
+        page: Page::Picture,
+        label: "Texture LOD bias",
+        about: "A texture level bias added to every sampler the title makes (below 0 sharper, above 0 blurrier). auto is NVIDIA's DLSS advice, log2(render/output) - 1; auto-soft is log2(render/output). Samplers made from now on.",
+        target: Target::MipBias,
+        choices: MIP_BIAS,
+        when: When::Now,
+        switch: "LARP_MENU_LOD_BIAS",
+    },
 ];
 
 /// Whether a switch's value leaves its row in: on unless it is exactly `0`
@@ -130,6 +172,18 @@ pub(super) fn ours(target: Target, value: Option<f64>) {
         Target::PreloadShaders => larp_gpu::pipeline::ask_preload(value.unwrap_or(1.0) != 0.0),
         Target::DlssPreset => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
         Target::Dlaa => larp_gpu::dlss::ask_dlaa(value.unwrap_or(0.0) != 0.0),
+        Target::MipBias => larp_gpu::miplod::ask(mode_of(value.unwrap_or(0.0))),
+    }
+}
+
+/// A LOD bias row's value as its mode.
+fn mode_of(value: f64) -> larp_gpu::miplod::Mode {
+    if (value - MIP_AUTO).abs() < 1e-9 {
+        larp_gpu::miplod::Mode::Auto
+    } else if (value - MIP_AUTO_SOFT).abs() < 1e-9 {
+        larp_gpu::miplod::Mode::AutoSoft
+    } else {
+        larp_gpu::miplod::Mode::Offset(value as f32)
     }
 }
 
@@ -140,6 +194,7 @@ pub(super) fn status(target: Target) -> String {
         Target::PreloadShaders => larp_gpu::pipeline::preload_status(),
         Target::DlssPreset => larp_gpu::dlss::preset_status(),
         Target::Dlaa => larp_gpu::dlss::dlaa_status(),
+        Target::MipBias => larp_gpu::miplod::status(),
     }
 }
 
@@ -163,5 +218,13 @@ mod tests {
             assert!(!row.choices.is_empty());
             assert!(row.switch.starts_with("LARP_"));
         }
+    }
+
+    #[test]
+    fn the_lod_bias_values_name_their_modes() {
+        assert_eq!(mode_of(MIP_AUTO), larp_gpu::miplod::Mode::Auto);
+        assert_eq!(mode_of(MIP_AUTO_SOFT), larp_gpu::miplod::Mode::AutoSoft);
+        assert_eq!(mode_of(-1.5), larp_gpu::miplod::Mode::Offset(-1.5));
+        assert_eq!(mode_of(0.0), larp_gpu::miplod::Mode::Offset(0.0));
     }
 }

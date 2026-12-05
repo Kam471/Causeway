@@ -282,6 +282,18 @@ pub(crate) fn upscaler() -> u32 {
     })
 }
 
+/// The render size as a part of the output size DLSS is answered with,
+/// for the texture LOD bias's automatic modes; `None` unless DLSS answers
+/// (as NVIDIA's advice applies it, Darner does the same). Read without
+/// taking what is asked: the title's first question takes it.
+pub(crate) fn render_fraction() -> Option<f32> {
+    let taken = match TAKEN.load(Relaxed) {
+        NOT_TAKEN => asked_for(),
+        taken => taken,
+    };
+    (upscaler_of(taken) == DLSS).then(|| f32::from_bits(taken as u32))
+}
+
 /// DLSS or FSR answers as the title was last told, or as asked before it
 /// was told anything (for the settings menu).
 pub(crate) fn on() -> bool {
