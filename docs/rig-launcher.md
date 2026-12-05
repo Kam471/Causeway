@@ -242,6 +242,19 @@ named. Translator rows change the shader cache's key: the first run after one tr
 | `VICTORY_RAYMISS_CLEAR=1` (off): where the reflections' miss program for opaque surfaces is left out, its rays' image is cleared to zero instead of keeping earlier frames' bytes (coloured blocks, glitter and white frost on glass) | Darner 81d9f69 (GPL-3.0), `draw.rs`, `list.rs` | not measured here | off (`=1` on) |
 | `VICTORY_AMBIENT_SPECULAR_FILL=1` (with `VICTORY_AMBIENT_SPECULAR` on): every dispatch of the miss program for opaque and transparent surfaces is followed by the depth-less pass, giving every texel of the rays' image the light around; and the opaque layer's program, left out otherwise, runs | Darner 8d049e2 (GPL-3.0), `ambient.rs`, `draw.rs` | not measured here | off (`=1` on) |
 | `VICTORY_AMBIENT_AIR_ROOM=1` (off): the air pass (after the title's local-light inscattering volume) holds the air near the camera to the lesser of the room's light and the light of the surface seen in that direction, instead of the room's light alone (which a menu or lamp can raise into a milky veil over dark interiors with RT off). A define of our air pass, chosen when the passes are made; the title's shaders and the shader cache key are unchanged | Darner e27eaa6 (GPL-3.0), `ambient.rs` | not measured here | off (`=1` on) |
+## From the overnight fork survey (cloud, 2026-12-04 to 05)
+
+Written in the cloud from other forks' code; nothing here was built into a game run or measured on this PC. Each is
+off by default, so `Play-Wide.cmd` starts exactly as before. The numbers given are the other forks', on their
+hardware.
+
+| Change | Source | Measured | Off with |
+|---|---|---|---|
+| Translator, `VICTORY_HOST_FLOAT=1` (NVIDIA cards only): the console's max, min, med3 and legacy products written as NVIDIA's own float operations, each checked bit-exact on the card, the legacy product keeping the hardware's zero (`ZERO_SIGN`, bit 16). A number picks bits (1 max/min, 2 legacy, 4 med3, 16 zero sign). Never with `VICTORY_HOST_RDNA=1`, which wins. Keyed by the shader cache: the first start with it translates every shader again. Check first with the ignored test `host_forms_give_what_the_spelled_out_ones_give` on the card | HUAXIANs/VIctory-RTX 9bc4ee5 (a Darner fork, GPL-3.0), crediting foxhound 9b11fac5, VIctory-Neo e23accf, victory-corgi f9cf4cb3; `emit/mod.rs`, `emit/lower.rs`, `host.rs` | not measured here. Theirs: RTX 3090 Ti 33.2 to 33.9 fps; RTX 4070 SUPER night drive, 2 of 4 replays, the title's pipelines 50.7 to 40.3 and 44.4 to 36.5 ms (a local-lights gather pass 5.0 to 1.2 ms, a tiled lighting pass 4.1 to 0.2 ms) | unset or `0` |
+| `VICTORY_HW_RT_BLAS_BUDGET_MB=<n>`: the BLAS budget fixed at n MB instead of 10 % of the card's budget (1.45 GB here). The name is MiniVI's, so a value from there means the same | idea from MiniVI 48379ce (GPL-3.0); `hwrt.rs` | not measured here | unset or `0` |
+| `VICTORY_HW_RT_BLAS_GUARD=1` (with `VICTORY_BUDGET_GUARD=1`): over the guard's line the BLAS budget drops to two thirds, far over it to a half, so BLASes no TLAS named lately go before Windows pages the title's textures out. The guard alone never touches ray-tracing memory | ours (the long-session memory audit, 2026-12-04) | not measured here. Cost: BLASes named again are built again | unset |
+| `VICTORY_PASS_PROBE=1` (or a comma list of name words): once a second per named compute pass, the format, size and table place of every view it reads or writes. Logs no pixels and no hashes. `1` picks reflection, denoise and G-buffer words. This is stage 1 of [rr-plan.md](rr-plan.md): one drive says whether Ray Reconstruction has inputs to work with | ours; `passprobe.rs`, `draw.rs` | a diagnostic, nothing to measure | unset |
+
 ## Switch fixes from the cleanup audit (2026-12-04)
 
 Three switches read differently in different places. None of these changes what `Play-Wide.cmd` or `Play-MyRig.cmd`

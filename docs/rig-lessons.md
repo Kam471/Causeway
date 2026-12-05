@@ -126,6 +126,9 @@ show why:
 
 ## Leads not done yet (ranked, 2026-12-04 evening)
 
+The overnight cloud survey (2026-12-05) reranks these: see [overnight-leads.md](overnight-leads.md). Its top fps lead,
+`VICTORY_HOST_FLOAT=1`, supersedes lead 1 below.
+
 Every gain named here is the other fork's number or an estimate, not measured on this PC.
 
 1. **`VICTORY_HOST_RDNA=1` with `VICTORY_RDNA_FLOAT=2`**: Darner 6f070e3, built from switches we already have. It
