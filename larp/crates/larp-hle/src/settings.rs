@@ -109,7 +109,7 @@ impl From<&'static layer::Setting> for Desc {
             target: Where::Layer(def.target),
             choices: def.choices,
             when: def.when,
-            env: None,
+            env: def.env,
         }
     }
 }
@@ -250,7 +250,8 @@ fn env(s: &Desc) -> Option<(String, f64)> {
             .trim()
             .parse::<u32>()
             .ok()
-            .filter(|r| (1..=1000).contains(r))
+            // 0 is a field's own "off": the frame-rate cap's none.
+            .filter(|r| *r <= 1000)
             .map(f64::from),
         // One of the option's own values, by its text, or its number; off
         // also leaves the title's upscaler unhooked
@@ -384,8 +385,31 @@ pub fn load(path: PathBuf) {
         title: None,
         env: env(&def),
     };
-    let mut opts: Vec<Opt> = SETTINGS.iter().map(|def| opt(Desc::from(def))).collect();
-    opts.extend(layer::rows().into_iter().map(|def| opt(Desc::from(def))));
+    let rows = layer::rows();
+    // A layer row that takes over a title row's field (the frame-rate cap)
+    // takes its target: the field's offset stays in the title's table, and
+    // the menu and the file hold one row for it.
+    let taken: Vec<&'static str> = rows.iter().filter_map(|row| row.takes_over()).collect();
+    let mut opts: Vec<Opt> = SETTINGS
+        .iter()
+        .filter(|def| !taken.contains(&def.key))
+        .map(|def| opt(Desc::from(def)))
+        .collect();
+    for row in rows {
+        let def = match row.takes_over() {
+            None => Desc::from(row),
+            Some(key) => match SETTINGS.iter().find(|def| def.key == key) {
+                Some(title) => Desc {
+                    target: Where::Title(title.target),
+                    ..Desc::from(row)
+                },
+                // A title table without the field: the row would have
+                // nothing to write, so it is not offered.
+                None => continue,
+            },
+        };
+        opts.push(opt(def));
+    }
     for line in file.strays() {
         tracing::warn!(
             "settings: {} line {line}: not a `key = value` line, ignored",

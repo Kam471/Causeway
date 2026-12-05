@@ -32,6 +32,10 @@ pub(super) enum Target {
     /// A LOD bias added to every sampler the title makes
     /// (`larp_gpu::miplod`).
     MipBias,
+    /// The frame-rate cap, written to the title row keyed `frame_rate` (its
+    /// field is taken over at load, so no offset is kept here): this row
+    /// offers `none` and rates above 60, which the title's own row does not.
+    FrameRate,
     /// Sets every option of the file back to its default: an action, not a
     /// value.
     ResetAll,
@@ -46,6 +50,8 @@ impl Target {
             Target::DlssPreset => Some("M"),
             Target::Dlaa => Some("off"),
             Target::MipBias => Some("off"),
+            // The title's own saved cap.
+            Target::FrameRate => None,
             Target::ResetAll => None,
         }
     }
@@ -67,6 +73,9 @@ pub(super) struct Setting {
     pub(super) target: Target,
     pub(super) choices: &'static [Choice],
     pub(super) when: When,
+    /// An environment variable that sets the same thing and wins over the
+    /// file, for a row that takes over a title field (else `None`).
+    pub(super) env: Option<&'static str>,
     /// `LARP_*`: `0` leaves the row out, so that the layer is as it was.
     pub(super) switch: &'static str,
 }
@@ -75,6 +84,12 @@ impl Setting {
     /// The row runs something on Confirm, in place of holding a value.
     pub(super) fn is_action(&self) -> bool {
         self.target.is_action()
+    }
+
+    /// The title row whose field this row takes the place of, if any: one
+    /// field, one row in the menu and the file.
+    pub(super) fn takes_over(&self) -> Option<&'static str> {
+        matches!(self.target, Target::FrameRate).then_some("frame_rate")
     }
 }
 
@@ -122,6 +137,17 @@ const MIP_BIAS: &[Choice] = &[
     c("1", 1.0),
 ];
 
+/// The frame-rate cap: the title's three, `none` (its own sync interval
+/// then sets the rate), and the two rates a fast monitor wants.
+const FRAME_RATES: &[Choice] = &[
+    c("none", 0.0),
+    c("30", 30.0),
+    c("40", 40.0),
+    c("60", 60.0),
+    c("120", 120.0),
+    c("144", 144.0),
+];
+
 /// Every row, in the order of the menu after the title's own rows.
 pub(super) const ROWS: &[Setting] = &[
     Setting {
@@ -132,6 +158,7 @@ pub(super) const ROWS: &[Setting] = &[
         target: Target::PreloadShaders,
         choices: SWITCH,
         when: When::Now,
+        env: None,
         switch: "LARP_MENU_PRELOAD",
     },
     Setting {
@@ -142,6 +169,7 @@ pub(super) const ROWS: &[Setting] = &[
         target: Target::DlssPreset,
         choices: DLSS_MODELS,
         when: When::Start("the model is fixed when DLSS makes its feature; the title makes it again at its next frame reset or start"),
+        env: None,
         switch: "LARP_MENU_DLSS",
     },
     Setting {
@@ -152,6 +180,7 @@ pub(super) const ROWS: &[Setting] = &[
         target: Target::Dlaa,
         choices: SWITCH,
         when: When::Reset,
+        env: None,
         switch: "LARP_MENU_DLSS",
     },
     Setting {
@@ -162,7 +191,19 @@ pub(super) const ROWS: &[Setting] = &[
         target: Target::MipBias,
         choices: MIP_BIAS,
         when: When::Now,
+        env: None,
         switch: "LARP_MENU_LOD_BIAS",
+    },
+    Setting {
+        key: "frame_rate",
+        page: Page::Picture,
+        label: "Frame-rate cap",
+        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock. `none` leaves it to the display's sync interval.",
+        target: Target::FrameRate,
+        choices: FRAME_RATES,
+        when: When::Now,
+        env: Some("LARP_FRAME_RATE"),
+        switch: "LARP_MENU_FPS",
     },
     Setting {
         key: "reset_all",
@@ -172,6 +213,7 @@ pub(super) const ROWS: &[Setting] = &[
         target: Target::ResetAll,
         choices: &[],
         when: When::Now,
+        env: None,
         switch: "LARP_MENU_RESET",
     },
 ];
@@ -200,6 +242,8 @@ pub(super) fn ours(target: Target, value: Option<f64>) {
         Target::DlssPreset => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
         Target::Dlaa => larp_gpu::dlss::ask_dlaa(value.unwrap_or(0.0) != 0.0),
         Target::MipBias => larp_gpu::miplod::ask(mode_of(value.unwrap_or(0.0))),
+        // Written to the title's field; its target was resolved at load.
+        Target::FrameRate => {}
         Target::ResetAll => {}
     }
 }
@@ -223,6 +267,7 @@ pub(super) fn status(target: Target) -> String {
         Target::DlssPreset => larp_gpu::dlss::preset_status(),
         Target::Dlaa => larp_gpu::dlss::dlaa_status(),
         Target::MipBias => larp_gpu::miplod::status(),
+        Target::FrameRate => String::new(),
         Target::ResetAll => String::new(),
     }
 }
@@ -245,7 +290,6 @@ mod tests {
     fn every_row_holds_a_value_unless_it_runs_something() {
         for row in ROWS {
             assert_eq!(row.choices.is_empty(), row.is_action());
-            assert_eq!(row.target.layer_default().is_none(), row.is_action());
             assert!(row.switch.starts_with("LARP_"));
         }
     }
@@ -256,5 +300,14 @@ mod tests {
         assert_eq!(mode_of(MIP_AUTO_SOFT), larp_gpu::miplod::Mode::AutoSoft);
         assert_eq!(mode_of(-1.5), larp_gpu::miplod::Mode::Offset(-1.5));
         assert_eq!(mode_of(0.0), larp_gpu::miplod::Mode::Offset(0.0));
+    }
+
+    #[test]
+    fn the_frame_rate_row_takes_over_the_title_row_of_its_key() {
+        let fps = ROWS.iter().find(|row| row.key == "frame_rate").expect("the cap row");
+        assert_eq!(fps.takes_over(), Some("frame_rate"));
+        assert_eq!(fps.env, Some("LARP_FRAME_RATE"));
+        assert_eq!(fps.choices.first().expect("a first choice").text, "none");
+        assert_eq!(fps.choices.first().expect("a first choice").value, 0.0);
     }
 }
