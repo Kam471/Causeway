@@ -55,6 +55,9 @@ const RUMBLE_RESEND: Duration = Duration::from_secs(1);
 /// A trigger at least this far down (of 32767) counts as down in the edge
 /// lines: half way, as XInput's 128 of 255.
 const TRIGGER_DOWN: i16 = 16384;
+/// How long a trigger packet SDL refused waits before it is tried again
+/// (`LARP_DS_LIFECYCLE`; without it a refused packet is never retried).
+const EFFECT_RETRY: Duration = Duration::from_millis(250);
 
 const SDL_INIT_GAMEPAD: u32 = 0x2000;
 
@@ -152,6 +155,7 @@ struct Extras {
     get_gamepad_product: Option<unsafe extern "C" fn(Gamepad) -> u16>,
     send_gamepad_effect: Option<unsafe extern "C" fn(Gamepad, *const c_void, c_int) -> bool>,
     set_gamepad_led: Option<unsafe extern "C" fn(Gamepad, u8, u8, u8) -> bool>,
+    get_hint: Option<unsafe extern "C" fn(*const c_char) -> *const c_char>,
 }
 
 impl Extras {
@@ -163,6 +167,7 @@ impl Extras {
                 get_gamepad_product: find(c"SDL_GetGamepadProduct").map(|f| std::mem::transmute(f)),
                 send_gamepad_effect: find(c"SDL_SendGamepadEffect").map(|f| std::mem::transmute(f)),
                 set_gamepad_led: find(c"SDL_SetGamepadLED").map(|f| std::mem::transmute(f)),
+                get_hint: find(c"SDL_GetHint").map(|f| std::mem::transmute(f)),
             }
         }
     }
@@ -332,6 +337,21 @@ pub(super) fn start() -> Result<Box<dyn Source>, String> {
 /// SDL loaded, its hints set and its gamepads started.
 fn sdl() -> Result<(Api, Extras, String), String> {
     let (api, extras, path) = Api::load()?;
+    // A hint another program set to 0 keeps SDL out of enhanced mode, and
+    // then every effect packet is refused with no other symptom. Warn once
+    // (`LARP_DS_LIFECYCLE`); do not force the hint, which would change the
+    // Bluetooth report mode.
+    if dualsense::lifecycle()
+        && let Some(get_hint) = extras.get_hint
+    {
+        // SAFETY: a terminated hint name; SDL's own string or null.
+        let value = unsafe { text(get_hint(c"SDL_JOYSTICK_ENHANCED_REPORTS".as_ptr())) };
+        if value.trim() == "0" {
+            tracing::warn!(
+                "host pads: SDL_JOYSTICK_ENHANCED_REPORTS is 0, so SDL refuses every trigger effect this run"
+            );
+        }
+    }
     // SAFETY: SDL's functions, called on the one thread that calls SDL, with
     // terminated strings.
     unsafe {
@@ -369,8 +389,8 @@ struct Pad {
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<((u16, u16), Instant)>,
-    /// A DualSense with trigger effects on (`dualsense::triggers_on`): the
-    /// effects it was sent last, and when.
+    /// A DualSense: the effects it was sent last, and the earliest time the
+    /// next packet may go (the effects gap, or the retry gap after a refusal).
     triggers: Option<(Triggers, Instant)>,
 }
 
@@ -551,7 +571,8 @@ impl Thread<'_> {
                 rumble: None,
                 // A DualSense may hold an effect an earlier run left on: its
                 // first packet releases both triggers.
-                triggers: is_dualsense.then(|| (dualsense::UNKNOWN_TRIGGERS, Instant::now())),
+                triggers: is_dualsense
+                    .then(|| (dualsense::UNKNOWN_TRIGGERS, Instant::now() + EFFECT_GAP)),
             });
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
@@ -594,8 +615,18 @@ impl Thread<'_> {
     /// for an empty slot is dropped, as XInput's fails); 0, 0 stops.
     fn rumble(&mut self) {
         let asked = std::mem::take(&mut *lock(&self.shared.rumble));
-        // The game is ending: `effects` stops the motors, nothing starts them.
+        // The game is ending: nothing starts them. With the lifecycle fix the
+        // motors stop here, whatever the trigger feature says; without it
+        // `effects` stops them, as before.
         if dualsense::released() {
+            if dualsense::lifecycle() {
+                for pad in self.pads.iter_mut().flatten() {
+                    if pad.rumble.take().is_some() {
+                        // SAFETY: an open gamepad.
+                        unsafe { (self.api.rumble_gamepad)(pad.gamepad, 0, 0, 0) };
+                    }
+                }
+            }
             return;
         }
         for (slot, pad) in self.pads.iter_mut().enumerate() {
@@ -650,19 +681,29 @@ impl Thread<'_> {
 
     /// Sends each DualSense the trigger effects wanted now when they differ
     /// from those it was sent last (Causeway's release rules: an effect that
-    /// ends is released once). Without `dualsense::triggers_on` nothing is
-    /// sent. Once the game ends, the motors stop too.
+    /// ends is released once). Without `dualsense::triggers_on` no effect is
+    /// sent, but a pad that may hold one still gets its release — a DualSense
+    /// that comes after an earlier run ended with an effect on
+    /// (`LARP_DS_LIFECYCLE`). Once the game ends, the motors stop too.
     fn effects(&mut self) {
         let Some(send) = self.extras.send_gamepad_effect else {
             return;
         };
         // Settled at the first call: this thread's first tick opens the pads
         // there are before it gets here.
-        if !dualsense::triggers_on() {
+        let active = dualsense::triggers_on();
+        if !active && !dualsense::lifecycle() {
             return;
         }
         let released = dualsense::released();
-        let wanted = dualsense::triggers();
+        // With the trigger feature off nothing of ours is on the pad; the
+        // wanted effects are empty, and `resolve_trigger_transition` turns
+        // the first one into a release.
+        let wanted = if active {
+            dualsense::triggers()
+        } else {
+            Triggers::default()
+        };
         for (slot, pad) in self.pads.iter_mut().enumerate() {
             let Some(pad) = pad else {
                 continue;
@@ -674,15 +715,21 @@ impl Thread<'_> {
             let Some((sent, at)) = pad.triggers else {
                 continue;
             };
-            if wanted == sent || (!released && at.elapsed() < EFFECT_GAP) {
+            // `at` is when the next packet may go: the effects gap after a
+            // send, or the retry gap after SDL refused one.
+            if wanted == sent || (!released && at > Instant::now()) {
                 continue;
             }
-            pad.triggers = Some((wanted, Instant::now()));
-            let Some(packet) =
-                dualsense::effects_packet(dualsense::resolve_trigger_transition(sent, wanted))
-            else {
+            let next = dualsense::resolve_trigger_transition(sent, wanted);
+            let Some(packet) = dualsense::effects_packet(next) else {
+                pad.triggers = Some((wanted, Instant::now() + EFFECT_GAP));
                 continue;
             };
+            if !dualsense::lifecycle() {
+                // As larp was: the pad is recorded as holding the effects
+                // before they go, and a refusal is not retried.
+                pad.triggers = Some((wanted, Instant::now() + EFFECT_GAP));
+            }
             // SAFETY: an open gamepad and the packet's bytes.
             let ok = unsafe { send(pad.gamepad, packet.as_ptr().cast(), packet.len() as c_int) };
             if !ok && !self.effect_refused {
@@ -692,6 +739,15 @@ impl Thread<'_> {
                     "adaptive triggers: SDL refused a trigger effect, the triggers stay as they are: {}",
                     self.api.error()
                 );
+            }
+            if dualsense::lifecycle() {
+                // Only what SDL took counts as sent; a refused packet is tried
+                // again after `EFFECT_RETRY`.
+                pad.triggers = Some(if ok {
+                    (wanted, Instant::now() + EFFECT_GAP)
+                } else {
+                    (sent, Instant::now() + EFFECT_RETRY)
+                });
             }
         }
         if released {

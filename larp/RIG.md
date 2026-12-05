@@ -187,6 +187,16 @@ the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/ga
   the 16 bytes it carries, to settle whether the object's `+8` is a trigger
   selector (larp's reading) or a target 0/1 motors, 2 L2, 3 R2, 4 light bar
   (Darner's). Darner `note_target`, `playstation.rs` (GPL-3.0).
+- `LARP_DS_LIFECYCLE` (on; `0`: larp as it was): the edges of an effect's life,
+  so a pad is not left stiff. An empty effect list, and a list that names one
+  trigger, keep the effect the other trigger holds instead of releasing it
+  (Darner `playstation.rs` 463-472, GPL-3.0); a DualSense that opens, and the
+  end of the game, release whatever a trigger still holds even with
+  `LARP_DS_TRIGGERS=0` (Causeway's release is not gated on its switch); a
+  packet SDL refused counts as not sent and is tried again after 250 ms; the
+  motors stop at the end even with the trigger feature off (before, SDL's own
+  2 s hold ended them); and an outside `SDL_JOYSTICK_ENHANCED_REPORTS=0` is
+  logged once instead of the feature dying silently. Not measured here.
 
 ## Settings menu controls (from Darner, GPL-3.0)
 
