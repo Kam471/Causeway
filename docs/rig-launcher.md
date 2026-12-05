@@ -631,3 +631,4 @@ is on: the F1 RAY TRACING row set to hardware, or to software on a DXR 1.1 card,
 | `-Watch` | a second window with `scripts\watch-rig.ps1` (below) |
 | `-Set VICTORY_X=1` | add or override any switch (`-Set "VICTORY_A=1,VICTORY_B=2"` from cmd) |
 | `-Yes` | take the default answer to every question |
+- `LARP_CARD_RESERVE_MB` (larp, Play-CNF sets 4096): makes that many MB of 64 MB texture heaps at device start, capped at the budget less 1 GB, so streaming does not create heaps mid play. 0 restores the old path. Untested in play yet.
