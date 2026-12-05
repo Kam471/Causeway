@@ -259,7 +259,7 @@ hardware.
 
 `Play-Experimental.cmd` (`play-wide.ps1 -Experimental -Preload auto`) is Play-Wide with the build in `experimentalictory.exe`
 and every fix not yet measured on this PC turned on, at the owner's request (instability accepted): `VICTORY_ARENA_MIRROR_READ=1`,
-`VICTORY_HW_RT_BLAS_GUARD=1`, and that build's own defaults `VICTORY_OCCLUSION_FAR` and `VICTORY_MIRROR_ROOM_GB=4` (rows below).
+`VICTORY_HW_RT_BLAS_GUARD=1`, `VICTORY_SHADER_FIXED_READS=1` (larp, a translator change: its first start translates every shader again), and that build's own defaults `VICTORY_OCCLUSION_FAR` and `VICTORY_MIRROR_ROOM_GB=4` (rows below).
 Host float is on in Play-Wide itself. Plain `Play-Wide.cmd` keeps the main build and is the fallback. Nothing here is measured.
 
 ## Taken from SandBar's arena branch (2026-12-04)

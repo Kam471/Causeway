@@ -142,7 +142,7 @@ try {
         # owner's request on 2026-12-05 (instability accepted): the arena mirror takes only the levels read (SandBar c6fe5a38),
         # the BLAS budget shrinks over the card budget guard's line, and that build's own defaults: the CPU occlusion image's
         # far-plane stand-in (Darner PR 335) and 4 GiB left free beside the CPU mirror files (Darner PR 339). See rig-launcher.md.
-        if ($Experimental) { $exe = "$g\experimental\victory.exe"; $sets += ",VICTORY_ARENA_MIRROR_READ=1,VICTORY_HW_RT_BLAS_GUARD=1" }
+        if ($Experimental) { $exe = "$g\experimental\victory.exe"; $sets += ",VICTORY_ARENA_MIRROR_READ=1,VICTORY_HW_RT_BLAS_GUARD=1,VICTORY_SHADER_FIXED_READS=1" }
     }
     # SandBar's automatic RAM keeping off (VICTORY_KEEP_RAM_GB=0, the behaviour before it). With it on, x-n9 lost the card while
     # loading in 3 of 4 starts (0x887A0007 about a minute in, the PC down to 0.4-0.7 GB free); with it off (q31, 2026-12-04) 3 of
