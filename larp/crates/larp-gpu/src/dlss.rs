@@ -227,6 +227,22 @@ pub fn status() -> String {
     if let Some(why) = NOT_USED.get() {
         return format!("Not there: {why}.");
     }
+    if ASKED_DLAA.load(Relaxed) {
+        if !ready(DLSS) {
+            let why = MISSING[0].get().map_or("not readied", String::as_str);
+            return format!("DLAA is on but DLSS is not there: {why}.");
+        }
+        let taken = TAKEN.load(Relaxed);
+        return if taken != NOT_TAKEN && taken != asked_for() {
+            if live() {
+                "DLAA is on; waits for the title's frame reset.".to_owned()
+            } else {
+                "DLAA is on; taken at the next start.".to_owned()
+            }
+        } else {
+            "DLAA is on: DLSS at the output size, so the upscaler and upscaler mode rows do not apply.".to_owned()
+        };
+    }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
     if matches!(asked, DLSS | FSR) && !ready(asked) {
