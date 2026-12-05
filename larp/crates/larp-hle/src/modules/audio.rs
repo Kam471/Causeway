@@ -353,6 +353,23 @@ fn may_resume(ended: bool, valid: u32, refill: bool) -> bool {
     !ended || (refill && valid != 0)
 }
 
+/// Whether ring pointers are taken modulo the ring size
+/// (`LARP_XMA_RING_WRAP=0`: as the title's word holds them, as before).
+fn wrap_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_XMA_RING_WRAP").map_or(true, |v| v.trim() != "0"))
+}
+
+/// A ring pointer taken modulo `size` blocks; without `wrap`, as the title
+/// left it.
+fn wrapped(block: u32, size: u32, wrap: bool) -> u32 {
+    if wrap && size != 0 {
+        block % size
+    } else {
+        block
+    }
+}
+
 struct Voice {
     decoder: Option<xma::Decoder>,
     pcm: VecDeque<i16>,
@@ -607,7 +624,9 @@ fn pump(index: u32, context: Context, voice: &mut Voice) {
                 empty_steps = 0;
             }
         }
-        let write = context.field(0, 27, 5);
+        // The write block is the title's too: taken modulo the ring before
+        // the first write, which would otherwise land past the ring's end.
+        let write = wrapped(context.field(0, 27, 5), size, wrap_on());
         let address = context.get(7) as usize + write as usize * BLOCK_BYTES;
         let Some(out) = heap_bytes(address as u32, BLOCK_BYTES) else {
             return;
@@ -620,7 +639,11 @@ fn pump(index: u32, context: Context, voice: &mut Voice) {
         voice.trace.produced += SAMPLES_PER_BLOCK / context.channels();
         let write = (write + 1) % size;
         context.set_field(0, 27, 5, write);
-        if write == context.field(9, 0, 5) {
+        // The read block is the title's: taken modulo the ring like the
+        // write block. Compared as it is, one at or past the end would
+        // never be met, and a looping stream would keep this voice (and its
+        // lock) filling forever.
+        if write == wrapped(context.field(9, 0, 5), size, wrap_on()) {
             // Full: nothing more until the title advances its read block.
             context.set_field(1, 31, 1, 0);
         }
@@ -1009,5 +1032,16 @@ mod tests {
         // A voice that has not ended always decodes.
         assert!(may_resume(false, 0, true));
         assert!(may_resume(false, 0, false));
+    }
+
+    #[test]
+    fn ring_pointers_are_taken_modulo_the_ring() {
+        assert_eq!(wrapped(0, 32, true), 0);
+        assert_eq!(wrapped(33, 32, true), 1);
+        assert_eq!(wrapped(32, 32, true), 0);
+        // Off: the title's word as it is, even past the ring.
+        assert_eq!(wrapped(33, 32, false), 33);
+        // A zero-size ring has nothing to wrap against.
+        assert_eq!(wrapped(33, 0, true), 33);
     }
 }

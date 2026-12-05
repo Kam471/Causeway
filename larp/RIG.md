@@ -76,6 +76,13 @@ Each has a switch that puts larp's old behaviour back. None is measured on this 
   calls and streamed radio chatter are the voices that cross an input
   boundary. Causeway `audio.rs` (the rule at its 735-745). Code: `larp-hle`
   `modules/audio.rs`. Not measured on this PC.
+- `LARP_XMA_RING_WRAP` (on; `0`: off): the XMA ring's write and read block
+  pointers are taken modulo the ring size, like `advance_read` already did.
+  A pointer at or past the end otherwise makes the write land outside the
+  ring (no output) or the full-ring test never match, so a looping voice
+  keeps its lock and fills forever. Causeway `audio.rs:704-731` (upstream
+  adb608af, 2247f3dd, ported there in 3bcc96f9). Code: `larp-hle`
+  `modules/audio.rs`. Not measured on this PC.
 
 ## Build
 
