@@ -75,6 +75,17 @@ Each has a switch that puts larp's old behaviour back. None is measured on this 
 - `LARP_REMOVAL_WAIT_MS` (3000, at most 10000; `0`: off): threads that find the
   device removed after the first wait for its report before failing, so the
   report reaches the log. Darner 6520fb2 via Causeway. Code: `larp-gpu` `host.rs`.
+- `LARP_DSP_CONVOLVE` (on; `0`: off): the audio DSP computes mono 1024-frame
+  convolutions instead of writing zeros. The title's impulse responses are
+  already in the coprocessor's layout (2048-float windows of a 2048-point
+  FFT), and every stream seen in a session with TVs, a phone call and reverb
+  was one of those, so in-world speakers, phone calls and reverb returns are
+  heard. Stereo and 512-frame convolutions and the other transforms still
+  give zeros. Causeway eca45ac2. Code: `larp-hle` `modules/dsp.rs`,
+  `modules/dsp/convolve.rs`. Not measured on this PC.
+- `LARP_DSP_GAIN` (2): what computed convolutions are scaled by. The
+  hardware's own scaling is not known; Causeway picked 2 by ear. Causeway
+  eca45ac2. Code: `larp-hle` `modules/dsp.rs`.
 
 ## Build
 
