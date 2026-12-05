@@ -171,6 +171,14 @@ the light bar through `SDL_SetGamepadLED`. Code: `crates/larp-hle/src/modules/ga
   effect and applied a force unrelated to the one asked for. Layout from
   Darner `ps5_trigger.rs` (GPL-3.0), tested on a pad; the zones are sent as the
   title gives them (Darner also clamps them to 2-8). Not measured here.
+- `LARP_DS_LIGHTBAR_TITLE` (on; `0`: the colour set once at connect): the light
+  bar follows the title's own colour and changes with it (police lights, wanted
+  levels), re-sent when it changes; `LARP_DS_LIGHTBAR`'s colour still wins. The
+  title's colour is target 4 of its effect objects as Darner reads them, so the
+  same reading of `+8` the effects log (`LARP_DS_EFFECTS_LOG`) is meant to
+  settle; if larp's 0/1 reading were right, no object ever has a 4 and the
+  light bar simply stays as it is. Darner `playstation.rs` 340-352, 1201-1217
+  (GPL-3.0). Not measured here.
 
 ## Settings menu controls (from Darner, GPL-3.0)
 

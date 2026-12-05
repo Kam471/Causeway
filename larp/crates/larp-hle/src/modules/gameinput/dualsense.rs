@@ -36,6 +36,9 @@
 //! - `LARP_DS_WEAPON_ZONE` (`0` restores the ten-zone payload): a weapon or
 //!   trigger-stop effect (the title's types 6 and 59) is sent the way mode
 //!   `0x25` carries it, as a two-zone mask and one force.
+//! - `LARP_DS_LIGHTBAR_TITLE` (`0` keeps the colour set at connect): the
+//!   light bar shows `LARP_DS_LIGHTBAR`'s colour, else the title's own, and
+//!   changes with it (police lights and the like).
 //! - `LARP_DS_LIGHTBAR` (`#RRGGBB`, `red`, `amber`, `magenta`, `white`): the
 //!   DualSense light bar colour. Unset: SDL's.
 //! - `LARP_DS_TOUCHPAD` (`1` default, `0` off): the touchpad click is View, as
@@ -159,7 +162,52 @@ pub(super) fn lightbar() -> Option<[u8; 3]> {
         }
         colour
     });
-    *LIGHTBAR
+    // `LARP_DS_LIGHTBAR` still wins over the title's own colour (Darner).
+    shown_lightbar(*LIGHTBAR, title_lightbar())
+}
+
+/// The colour to show: the configured one, else the title's.
+fn shown_lightbar(configured: Option<[u8; 3]>, title: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    configured.or(title)
+}
+
+/// The colour the PS5 build puts back with a type 2 effect on the light bar.
+const LIGHTBAR_DEFAULT: [u8; 3] = [0, 0, 0x40];
+
+/// The light bar colour the title's own effects asked for last (target 4 of
+/// its effect objects: type 1 sets the colour from the bytes at `+0x10`,
+/// type 2 puts the default back), as the PS5 build shows it. From Darner
+/// (`playstation.rs`, lobomfz/VIctory-xmem#273, GPL-3.0). `None`: the pad's
+/// own colour, or `LARP_DS_LIGHTBAR`'s.
+static TITLE_LIGHTBAR: Mutex<Option<[u8; 3]>> = Mutex::new(None);
+
+fn title_lightbar() -> Option<[u8; 3]> {
+    *TITLE_LIGHTBAR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A light bar effect's colour: type 1 carries it in the first bytes at
+/// `+0x10`, type 2 the default; another type for that target says nothing.
+fn lightbar_effect(kind: i32, values: [u8; 16]) -> Option<[u8; 3]> {
+    match kind {
+        1 => Some([values[0], values[1], values[2]]),
+        2 => Some(LIGHTBAR_DEFAULT),
+        _ => None,
+    }
+}
+
+/// `LARP_DS_LIGHTBAR_TITLE`: the light bar follows the title's colour, and
+/// changes with it, instead of the one colour at connect. On unless `0`.
+pub(super) fn lightbar_title() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        lightbar_title_value(std::env::var("LARP_DS_LIGHTBAR_TITLE").ok().as_deref())
+    });
+    *ON
+}
+
+fn lightbar_title_value(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off"))
 }
 
 /// `LARP_DS_TOUCHPAD`: the touchpad click is View (on unless `0`).
@@ -856,6 +904,18 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         if effects_log() {
             note_target(ty, subtype, values);
         }
+        // Target 4 is the light bar as Darner reads the object's +8 (type 1
+        // sets the colour, type 2 the pad's default). larp reads +8 as a
+        // trigger selector, so only with `LARP_DS_LIGHTBAR_TITLE` is a 4
+        // taken that way; such an object carries no trigger effect.
+        if lightbar_title() && subtype == 4 {
+            if let Some(colour) = lightbar_effect(ty, values) {
+                *TITLE_LIGHTBAR
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(colour);
+            }
+            continue;
+        }
         // Types 0 and 10 are the two trigger strengths (10 as a byte); 2
         // resets a trigger; the others are the adaptive effects.
         let built = match ty {
@@ -917,6 +977,29 @@ mod tests {
         assert!(weapon_zone_value(Some("1")));
         assert!(!weapon_zone_value(Some("0")));
         assert!(!weapon_zone_value(Some(" off ")));
+    }
+
+    #[test]
+    fn the_light_bar_shows_the_configured_colour_first() {
+        let title = Some([1, 2, 3]);
+        assert_eq!(shown_lightbar(Some([4, 5, 6]), title), Some([4, 5, 6]));
+        assert_eq!(shown_lightbar(None, title), title);
+        assert_eq!(shown_lightbar(None, None), None);
+        // Type 1 carries the colour, type 2 the PS5 build's default.
+        let mut values = [0u8; 16];
+        values[..3].copy_from_slice(&[0x10, 0x20, 0x30]);
+        assert_eq!(lightbar_effect(1, values), Some([0x10, 0x20, 0x30]));
+        assert_eq!(lightbar_effect(2, values), Some([0, 0, 0x40]));
+        assert_eq!(lightbar_effect(3, values), None);
+    }
+
+    #[test]
+    fn the_lightbar_title_switch_is_on_unless_turned_off() {
+        assert!(lightbar_title_value(None));
+        assert!(lightbar_title_value(Some("")));
+        assert!(lightbar_title_value(Some("1")));
+        assert!(!lightbar_title_value(Some("0")));
+        assert!(!lightbar_title_value(Some(" off ")));
     }
 
     #[test]
