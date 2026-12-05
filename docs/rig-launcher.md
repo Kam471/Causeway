@@ -254,6 +254,13 @@ hardware.
 | `VICTORY_HW_RT_BLAS_BUDGET_MB=<n>`: the BLAS budget fixed at n MB instead of 10 % of the card's budget (1.45 GB here). The name is MiniVI's, so a value from there means the same | idea from MiniVI 48379ce (GPL-3.0); `hwrt.rs` | not measured here | unset or `0` |
 | `VICTORY_HW_RT_BLAS_GUARD=1` (with `VICTORY_BUDGET_GUARD=1`): over the guard's line the BLAS budget drops to two thirds, far over it to a half, so BLASes no TLAS named lately go before Windows pages the title's textures out. The guard alone never touches ray-tracing memory | ours (the long-session memory audit, 2026-12-04) | not measured here. Cost: BLASes named again are built again | unset |
 | `VICTORY_PASS_PROBE=1` (or a comma list of name words): once a second per named compute pass, the format, size and table place of every view it reads or writes. Logs no pixels and no hashes. `1` picks reflection, denoise and G-buffer words. This is stage 1 of [rr-plan.md](rr-plan.md): one drive says whether Ray Reconstruction has inputs to work with | ours; `passprobe.rs`, `draw.rs` | a diagnostic, nothing to measure | unset |
+## Play-Experimental (2026-12-05)
+
+`Play-Experimental.cmd` (`play-wide.ps1 -Experimental -Preload auto`) is Play-Wide with the build in `experimentalictory.exe`
+and every fix not yet measured on this PC turned on, at the owner's request (instability accepted): `VICTORY_ARENA_MIRROR_READ=1`,
+`VICTORY_HW_RT_BLAS_GUARD=1`, and that build's own defaults `VICTORY_OCCLUSION_FAR` and `VICTORY_MIRROR_ROOM_GB=4` (rows below).
+Host float is on in Play-Wide itself. Plain `Play-Wide.cmd` keeps the main build and is the fallback. Nothing here is measured.
+
 ## Taken from SandBar's arena branch (2026-12-04)
 
 | Change | Source | Measured | Off with |
