@@ -22,6 +22,10 @@
 //!   (three hex numbers). Unset: the first line of `ds-trigger-hook.txt` in
 //!   `LARP_DATA_DIR`, else in `%LOCALAPPDATA%\victory\` (Causeway's). These
 //!   numbers are never kept in the source.
+//! - `LARP_DS_EFFECTS_LOG=1`: logging only. The first effect of each kind and
+//!   target the title builds is logged with the 16 bytes it carries; tells
+//!   whether `+8` is a trigger selector (as larp reads it) or a target (as
+//!   Darner does). Off by default.
 //! - `LARP_DS_LIGHTBAR` (`#RRGGBB`, `red`, `amber`, `magenta`, `white`): the
 //!   DualSense light bar colour. Unset: SDL's.
 //! - `LARP_DS_TOUCHPAD` (`1` default, `0` off): the touchpad click is View, as
@@ -146,6 +150,18 @@ fn wall_rumble() -> bool {
             == Ok("wall")
     });
     *WALL
+}
+
+/// `LARP_DS_EFFECTS_LOG`: logs the title's effect kinds and targets once each.
+pub(super) fn effects_log() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        effects_log_value(std::env::var("LARP_DS_EFFECTS_LOG").ok().as_deref())
+    });
+    *ON
+}
+
+fn effects_log_value(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1" | "on"))
 }
 
 pub(super) fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
@@ -671,6 +687,27 @@ unsafe extern "system" fn apply_hook(
     result
 }
 
+/// Logs the first effect of each kind for each target the title builds, with
+/// the 16 bytes it carries, once each (from Darner's `note_target`,
+/// `playstation.rs`, GPL-3.0). `LARP_DS_EFFECTS_LOG=1` only: the object's
+/// `+8` is a trigger selector as larp reads it and a target as Darner reads
+/// it, and the bytes at `+0x10` say which: floats in 0..1 or small integers.
+fn note_target(kind: i32, target: u32, values: [u8; 16]) {
+    static SEEN: Mutex<Vec<(i32, u32)>> = Mutex::new(Vec::new());
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.len() < 64 && !seen.contains(&(kind, target)) {
+        seen.push((kind, target));
+        tracing::info!(
+            kind,
+            target,
+            values = ?values,
+            "adaptive triggers: first effect of this kind for this target (0/1 motors, 2 L2, 3 R2, 4 light bar as Darner reads them)"
+        );
+    }
+}
+
 /// Keeps the last effect the title built for each trigger. The list is
 /// `{ pointer, count }` at `list` (Causeway's reading of it).
 ///
@@ -716,7 +753,7 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         // SAFETY: as above.
         let ty = unsafe { getter(object) };
         // SAFETY: the object's subtype at 8 and parameters at 0x10.
-        let (subtype, params, level) = unsafe {
+        let (subtype, params, level, values) = unsafe {
             let p = (object as *const u8).add(0x10);
             (
                 std::ptr::read_unaligned((object as *const u8).add(8).cast::<u32>()),
@@ -726,8 +763,12 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
                     f32::from_bits(std::ptr::read_unaligned(p.add(8).cast::<u32>())),
                 ],
                 *p,
+                std::ptr::read_unaligned(p.cast::<[u8; 16]>()),
             )
         };
+        if effects_log() {
+            note_target(ty, subtype, values);
+        }
         // Types 0 and 10 are the two trigger strengths (10 as a byte); 2
         // resets a trigger; the others are the adaptive effects.
         let built = match ty {
@@ -761,6 +802,15 @@ mod tests {
         assert_eq!(parse_triggers_switch(Some("3")), Some(3));
         assert_eq!(parse_triggers_switch(Some("0")), None);
         assert_eq!(parse_triggers_switch(Some("off")), None);
+    }
+
+    #[test]
+    fn the_effects_log_is_off_unless_asked_for() {
+        assert!(!effects_log_value(None));
+        assert!(!effects_log_value(Some("")));
+        assert!(!effects_log_value(Some("0")));
+        assert!(effects_log_value(Some("1")));
+        assert!(effects_log_value(Some(" on ")));
     }
 
     #[test]
