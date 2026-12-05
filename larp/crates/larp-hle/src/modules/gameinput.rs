@@ -265,6 +265,23 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// The bug report's key, F6 (`LARP_BUG_REPORT`, on unless `0`): each press
+/// zips the run's logs into the logs folder (`larp_gpu::log_zip`). The key
+/// is taken from the title only when the report is on.
+fn report_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    if !larp_gpu::log_zip::enabled() {
+        return keys;
+    }
+    const F6: u8 = 0x75;
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let held = keys.iter().any(|k| k.virtual_key == F6);
+    if HELD.swap(held, Ordering::Relaxed) != held && held {
+        larp_gpu::log_zip::at_key();
+    }
+    keys.retain(|k| k.virtual_key != F6);
+    keys
+}
+
 /// Diagnostics: F7 captures the next frame with its targets
 /// (`larp_gpu::capture::key`); F8, while the pass recorder is on
 /// (`larp_gpu::passrec`), starts or stops its continuous recording. The
@@ -658,7 +675,7 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let (pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
+        let (pads, keys) = held_at_menu(menu_input(pads, report_key(perf_key(keys))));
         let events = self.state().poll(&self.devices, pads, keys);
         stats::polled();
         self.deliver(events);

@@ -149,6 +149,26 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    // Where the in-game bug report zips from (`LARP_BUG_REPORT`, F6): the
+    // launcher's logs folder beside the program run from, else the data
+    // folder; the title folders hold the crash logs.
+    {
+        let logs = std::env::var_os("LARP_LOGS_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .map(|dir| dir.join("logs"))
+                    .filter(|dir| dir.is_dir())
+            })
+            .map_or_else(|| cfg.data_subdir("logs"), Ok)?;
+        larp_gpu::log_zip::configure(
+            logs,
+            larp_gpu::log_zip::titles_in(&cfg.data_dir),
+            Some(larp_hle::runtime::title().settings_file()),
+        );
+    }
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();

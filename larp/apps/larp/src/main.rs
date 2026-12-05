@@ -124,6 +124,10 @@ enum Command {
         #[arg(last = true)]
         title_args: Vec<String>,
     },
+    /// Zip the logs a bug report needs (the newest play log, the settings
+    /// and the crash logs) into the logs folder and show the zip in File
+    /// Explorer. No saves, shaders or game files go in.
+    ZipLogs,
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
@@ -187,8 +191,42 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args),
+        Command::ZipLogs => zip_logs(),
         Command::Config => show_config(),
     }
+}
+
+/// `larp zip-logs`: the logs for a report in one zip
+/// (`larp_gpu::log_zip`).
+fn zip_logs() -> Result<()> {
+    let cfg = larp_core::Config::load()?;
+    let logs = std::env::var_os("LARP_LOGS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|dir| dir.join("logs"))
+                .filter(|dir| dir.is_dir())
+        })
+        .map_or_else(|| cfg.data_subdir("logs"), Ok)?;
+    let titles = larp_gpu::log_zip::titles_in(&cfg.data_dir);
+    let settings = titles
+        .first()
+        .map(|title| title.join("settings.ini"))
+        .filter(|path| path.is_file());
+    let (zip, names) = larp_gpu::log_zip::make(&logs, &titles, settings.as_deref(), None)?;
+    for name in &names {
+        println!("in the zip: {name}");
+    }
+    if names.is_empty() {
+        println!("No log file is in the zip.");
+    }
+    let size = std::fs::metadata(&zip).map_or(0, |m| m.len());
+    println!("Logs zipped ({} KB): {}", size.div_ceil(1024), zip.display());
+    println!("Attach this zip to your issue.");
+    larp_gpu::log_zip::show(&zip);
+    Ok(())
 }
 
 fn show_config() -> Result<()> {
