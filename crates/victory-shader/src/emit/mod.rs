@@ -596,7 +596,8 @@ pub(crate) fn bvh_no_hit_for(
 /// is exact, so the switch is for telling a translator fault from a
 /// clean-up fault, and for measuring what the clean-up is worth.
 /// `VICTORY_SHADER_OPT`:
-/// - unset: every pass (`511`).
+/// - unset: every pass but 512 (`511`), and 512 too with
+///   `VICTORY_SHADER_FIXED_READS=1`.
 /// - `0`: none (the module as the lowering made it).
 /// - a number (decimal or `0x` hex): those passes; 1 dead code, 2 constants
 ///   and identities, 4 one instruction for one value, 8 what a branch taken
@@ -606,7 +607,9 @@ pub(crate) fn bvh_no_hit_for(
 ///   has one), 64 the dwords of one console load read by one call for every
 ///   four (not on unless asked: `511` is every pass with it), 128 pure
 ///   loop-invariant code motion, 256 adjacent and read-after-read redundant
-///   barrier elimination.
+///   barrier elimination, 512 a buffer read reused below its block in a
+///   program that writes no buffer or texture (from the larp build; off
+///   unless asked).
 ///
 /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
 /// does).
@@ -616,7 +619,20 @@ pub fn shader_opt() -> u32 {
         return passes & bitcode::opt::ALL;
     }
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("VICTORY_SHADER_OPT").ok().as_deref()))
+    *PASSES.get_or_init(|| {
+        let passes = parse_shader_opt(std::env::var("VICTORY_SHADER_OPT").ok().as_deref());
+        with_fixed_reads(passes, std::env::var("VICTORY_SHADER_FIXED_READS").ok().as_deref())
+    })
+}
+
+/// `VICTORY_SHADER_FIXED_READS=1` adds [`bitcode::opt::FIXED`] to the
+/// passes; anything else leaves them as they are. Pure, for testing.
+fn with_fixed_reads(passes: u32, value: Option<&str>) -> u32 {
+    if value.is_some_and(|v| v.trim() == "1") {
+        passes | bitcode::opt::FIXED
+    } else {
+        passes
+    }
 }
 
 #[cfg(test)]
@@ -2778,16 +2794,30 @@ mod tests {
     #[test]
     fn the_clean_up_switch_parses_or_runs_every_pass() {
         let (all, usual) = (super::bitcode::opt::ALL, super::bitcode::opt::DEFAULT);
-        assert_eq!(all, 511, "every pass including WIDE");
-        assert_eq!(usual, all, "every pass, WIDE too");
+        let fixed = super::bitcode::opt::FIXED;
+        assert_eq!(all, 1023, "every pass including WIDE and FIXED");
+        assert_eq!(usual, 511, "every pass, WIDE too, not FIXED");
+        assert_eq!(usual, all & !fixed);
         assert_eq!(parse_shader_opt(None), usual);
         assert_eq!(parse_shader_opt(Some("0")), 0);
         assert_eq!(parse_shader_opt(Some(" 1 ")), 1);
         assert_eq!(parse_shader_opt(Some("0x1")), 1);
-        assert_eq!(parse_shader_opt(Some("447")), all & !super::bitcode::opt::WIDE);
-        assert_eq!(parse_shader_opt(Some("511")), all);
+        assert_eq!(parse_shader_opt(Some("447")), usual & !super::bitcode::opt::WIDE);
+        assert_eq!(parse_shader_opt(Some("511")), usual);
+        assert_eq!(parse_shader_opt(Some("1023")), all);
         assert_eq!(parse_shader_opt(Some("0xffffffff")), all);
         assert_eq!(parse_shader_opt(Some("on")), usual);
+    }
+
+    #[test]
+    fn the_fixed_reads_switch_adds_its_pass_only_when_asked() {
+        use super::{bitcode::opt::FIXED, with_fixed_reads};
+        let usual = super::bitcode::opt::DEFAULT;
+        assert_eq!(with_fixed_reads(usual, None), usual);
+        assert_eq!(with_fixed_reads(usual, Some("0")), usual);
+        assert_eq!(with_fixed_reads(usual, Some("on")), usual);
+        assert_eq!(with_fixed_reads(usual, Some(" 1 ")), usual | FIXED);
+        assert_eq!(with_fixed_reads(0, Some("1")), FIXED);
     }
 
     #[test]
