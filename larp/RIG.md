@@ -59,6 +59,13 @@ Each has a switch that puts larp's old behaviour back. None is measured on this 
 - `LARP_REMOVAL_WAIT_MS` (3000, at most 10000; `0`: off): threads that find the
   device removed after the first wait for its report before failing, so the
   report reaches the log. Darner 6520fb2 via Causeway. Code: `larp-gpu` `host.rs`.
+- `LARP_INPUT_VTABLE_PAD` (on; `0`: off): the input, device and reading
+  objects' vtables carry logging `E_NOTIMPL` stubs past the methods larp knows
+  (22, 21 and 25 entries; padded to Darner's 30, 29 and 33), so a method a
+  newer title calls lands in a warning instead of whatever function address
+  happens to follow the table in memory. Stubs only: no known method changes.
+  Darner `gameinput.rs` `beyond_input`/`beyond_device`/`beyond_reading`
+  (GPL-3.0). Code: `larp-hle` `gameinput.rs`. Not measured here.
 
 ## Build
 

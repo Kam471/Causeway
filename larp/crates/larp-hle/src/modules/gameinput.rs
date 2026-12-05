@@ -360,16 +360,38 @@ struct Table<const N: usize>([*const (); N]);
 // SAFETY: function addresses only.
 unsafe impl<const N: usize> Sync for Table<N> {}
 
+impl<const N: usize> Table<N> {
+    /// The table's address: what the title reads as an object's vtable.
+    const fn address(&'static self) -> *const *const () {
+        self.0.as_ptr()
+    }
+}
+
+/// `LARP_INPUT_VTABLE_PAD`: the input, device and reading tables carry
+/// logging stubs past the methods we know, so a method a newer title adds
+/// lands in a `warn!` instead of whatever follows the table in memory. On
+/// unless `0`; `0` leaves the tables at their length, as before.
+fn vtable_pad() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        vtable_pad_value(std::env::var("LARP_INPUT_VTABLE_PAD").ok().as_deref())
+    });
+    *ON
+}
+
+fn vtable_pad_value(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off"))
+}
+
 /// The input object; one per hub.
 #[repr(C)]
 pub struct Object {
-    vtable: &'static Table<22>,
+    vtable: *const *const (),
     hub: *const Hub,
 }
 
 #[repr(C)]
 pub struct Device {
-    vtable: &'static Table<21>,
+    vtable: *const *const (),
     hub: *const Hub,
     index: usize,
     info: DeviceInfo,
@@ -437,7 +459,7 @@ impl Device {
             ..Default::default()
         };
         Device {
-            vtable: &DEVICE,
+            vtable: device_vtable(),
             hub: std::ptr::null(),
             index,
             info,
@@ -458,7 +480,7 @@ enum Value {
 
 #[repr(C)]
 pub struct Reading {
-    vtable: &'static Table<25>,
+    vtable: *const *const (),
     refs: AtomicU32,
     device: *const Device,
     sequence: u64,
@@ -596,7 +618,7 @@ impl Hub {
     fn new(source: Box<dyn Source>) -> &'static Hub {
         let hub = Box::into_raw(Box::new(Hub {
             object: Object {
-                vtable: &INPUT,
+                vtable: input_vtable(),
                 hub: std::ptr::null(),
             },
             devices: std::array::from_fn(Device::new),
@@ -768,7 +790,7 @@ impl State {
                 slot.history.pop_front();
             }
             slot.history.push_back(Ref::new(Reading {
-                vtable: &READING,
+                vtable: reading_vtable(),
                 refs: AtomicU32::new(1),
                 device: &devices[index],
                 sequence: slot.sequence,
@@ -1185,7 +1207,8 @@ extern "system" fn enable_oem_device(
 }
 extern "system" fn set_focus_policy(_: This, _policy: u32) {}
 
-static INPUT: Table<22> = Table([
+/// The input object's methods, in vtable order.
+const INPUT_METHODS: [*const (); 22] = [
     no_interface as *const (),        // 0x00
     add_ref as *const (),             // 0x08 AddRef
     add_ref as *const (),             // 0x10 Release
@@ -1208,7 +1231,35 @@ static INPUT: Table<22> = Table([
     find_device as *const (),         // 0x98 by platform string
     enable_oem_device as *const (),   // 0xa0
     set_focus_policy as *const (),    // 0xa8
-]);
+];
+static INPUT: Table<22> = Table(INPUT_METHODS);
+/// The same, then logging stubs (`LARP_INPUT_VTABLE_PAD`).
+static INPUT_PADDED: Table<30> = Table({
+    let mut table = [nothing as *const (); 30];
+    let mut at = 0;
+    while at < INPUT_METHODS.len() {
+        table[at] = INPUT_METHODS[at];
+        at += 1;
+    }
+    table[22] = beyond_input::<0xb0> as *const ();
+    table[23] = beyond_input::<0xb8> as *const ();
+    table[24] = beyond_input::<0xc0> as *const ();
+    table[25] = beyond_input::<0xc8> as *const ();
+    table[26] = beyond_input::<0xd0> as *const ();
+    table[27] = beyond_input::<0xd8> as *const ();
+    table[28] = beyond_input::<0xe0> as *const ();
+    table[29] = beyond_input::<0xe8> as *const ();
+    table
+});
+
+/// The input object's vtable: the padded one with `LARP_INPUT_VTABLE_PAD`.
+fn input_vtable() -> *const *const () {
+    if vtable_pad() {
+        INPUT_PADDED.address()
+    } else {
+        INPUT.address()
+    }
+}
 
 extern "system" fn device_info(this: *const Device) -> *const DeviceInfo {
     // SAFETY: one of our devices.
@@ -1262,7 +1313,38 @@ extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     E_NOTIMPL
 }
 
-static DEVICE: Table<21> = Table([
+/// Past the methods we know, so that a method a newer title adds logs instead
+/// of jumping into whatever follows the table in memory. The three tables'
+/// (from Darner's `beyond_input`/`beyond_device`/`beyond_reading`,
+/// `gameinput.rs`, GPL-3.0; `LARP_INPUT_VTABLE_PAD`).
+extern "system" fn beyond_input<const SLOT: usize>(_: *const c_void) -> HRESULT {
+    tracing::warn!(
+        slot = format_args!("{SLOT:#x}"),
+        "input object: method not implemented"
+    );
+    E_NOTIMPL
+}
+
+extern "system" fn beyond_device<const SLOT: usize>(_: *const c_void) -> HRESULT {
+    tracing::warn!(
+        slot = format_args!("{SLOT:#x}"),
+        "input device: method not implemented (past the known ones)"
+    );
+    E_NOTIMPL
+}
+
+/// A reading's methods return a bool, a count or a value, never a result
+/// code, so this answers 0 as its unwritten ones do.
+extern "system" fn beyond_reading<const SLOT: usize>(_: *const c_void) -> usize {
+    tracing::warn!(
+        slot = format_args!("{SLOT:#x}"),
+        "input reading: method not implemented (past the known ones)"
+    );
+    0
+}
+
+/// The device object's methods, in vtable order.
+const DEVICE_METHODS: [*const (); 21] = [
     no_interface as *const (),        // 0x00
     add_ref as *const (),             // 0x08 AddRef
     add_ref as *const (),             // 0x10 Release
@@ -1284,7 +1366,35 @@ static DEVICE: Table<21> = Table([
     unsupported::<0x90> as *const (), //
     unsupported::<0x98> as *const (), //
     unsupported::<0xa0> as *const (), //
-]);
+];
+static DEVICE: Table<21> = Table(DEVICE_METHODS);
+/// The same, then logging stubs (`LARP_INPUT_VTABLE_PAD`).
+static DEVICE_PADDED: Table<29> = Table({
+    let mut table = [nothing as *const (); 29];
+    let mut at = 0;
+    while at < DEVICE_METHODS.len() {
+        table[at] = DEVICE_METHODS[at];
+        at += 1;
+    }
+    table[21] = beyond_device::<0xa8> as *const ();
+    table[22] = beyond_device::<0xb0> as *const ();
+    table[23] = beyond_device::<0xb8> as *const ();
+    table[24] = beyond_device::<0xc0> as *const ();
+    table[25] = beyond_device::<0xc8> as *const ();
+    table[26] = beyond_device::<0xd0> as *const ();
+    table[27] = beyond_device::<0xd8> as *const ();
+    table[28] = beyond_device::<0xe0> as *const ();
+    table
+});
+
+/// A device's vtable: the padded one with `LARP_INPUT_VTABLE_PAD`.
+fn device_vtable() -> *const *const () {
+    if vtable_pad() {
+        DEVICE_PADDED.address()
+    } else {
+        DEVICE.address()
+    }
+}
 
 fn reading<'a>(this: *const Reading) -> &'a Reading {
     // SAFETY: a reading we handed out and the title still holds.
@@ -1354,7 +1464,8 @@ extern "system" fn nothing(_: *const c_void) -> usize {
     0
 }
 
-static READING: Table<25> = Table([
+/// The reading object's methods, in vtable order.
+const READING_METHODS: [*const (); 25] = [
     no_interface as *const (),      // 0x00
     reading_add_ref as *const (),   // 0x08
     reading_release as *const (),   // 0x10
@@ -1380,7 +1491,35 @@ static READING: Table<25> = Table([
     gamepad_state as *const (),     // 0xb0
     nothing as *const (),           // 0xb8 racing wheel
     nothing as *const (),           // 0xc0 UI navigation
-]);
+];
+static READING: Table<25> = Table(READING_METHODS);
+/// The same, then logging stubs (`LARP_INPUT_VTABLE_PAD`).
+static READING_PADDED: Table<33> = Table({
+    let mut table = [nothing as *const (); 33];
+    let mut at = 0;
+    while at < READING_METHODS.len() {
+        table[at] = READING_METHODS[at];
+        at += 1;
+    }
+    table[25] = beyond_reading::<0xc8> as *const ();
+    table[26] = beyond_reading::<0xd0> as *const ();
+    table[27] = beyond_reading::<0xd8> as *const ();
+    table[28] = beyond_reading::<0xe0> as *const ();
+    table[29] = beyond_reading::<0xe8> as *const ();
+    table[30] = beyond_reading::<0xf0> as *const ();
+    table[31] = beyond_reading::<0xf8> as *const ();
+    table[32] = beyond_reading::<0x100> as *const ();
+    table
+});
+
+/// A reading's vtable: the padded one with `LARP_INPUT_VTABLE_PAD`.
+fn reading_vtable() -> *const *const () {
+    if vtable_pad() {
+        READING_PADDED.address()
+    } else {
+        READING.address()
+    }
+}
 
 pub(crate) fn module() -> HleModule {
     HleModule {
@@ -1573,4 +1712,39 @@ mod host {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_vtable_pad_switch_is_on_unless_turned_off() {
+        assert!(vtable_pad_value(None));
+        assert!(vtable_pad_value(Some("")));
+        assert!(vtable_pad_value(Some("1")));
+        assert!(!vtable_pad_value(Some("0")));
+        assert!(!vtable_pad_value(Some(" off ")));
+    }
+
+    #[test]
+    fn the_padded_tables_keep_the_known_methods_and_add_stubs() {
+        // Darner's sizes: 22/21/25 known, eight stubs each.
+        assert_eq!(INPUT_PADDED.0.len(), 30);
+        assert_eq!(DEVICE_PADDED.0.len(), 29);
+        assert_eq!(READING_PADDED.0.len(), 33);
+        assert_eq!(&INPUT_PADDED.0[..INPUT_METHODS.len()], &INPUT_METHODS[..]);
+        assert_eq!(&DEVICE_PADDED.0[..DEVICE_METHODS.len()], &DEVICE_METHODS[..]);
+        assert_eq!(&READING_PADDED.0[..READING_METHODS.len()], &READING_METHODS[..]);
+        for table in [
+            &INPUT_PADDED.0[..],
+            &DEVICE_PADDED.0[..],
+            &READING_PADDED.0[..],
+        ] {
+            assert!(table.iter().all(|slot| !slot.is_null()));
+        }
+        assert_eq!(&INPUT.0[..], &INPUT_METHODS[..]);
+        assert_eq!(&DEVICE.0[..], &DEVICE_METHODS[..]);
+        assert_eq!(&READING.0[..], &READING_METHODS[..]);
+    }
 }
