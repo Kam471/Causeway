@@ -63,6 +63,29 @@ What the audit found in the code:
   - RR's card cost
 - Blocker: the reflections are traced at half the render size, and RR wants everything at render size. Stage 1 (`VICTORY_PASS_PROBE=1`, one drive) decides whether to go on.
 
+## 01:30 check (2026-12-05)
+
+- SandBar arena was rebased, with 3 new commits: trims released on their own thread, slot eviction backing off, and readable-cache remaps. All three are CPU-side card idle time, measured on a Series S profile with a 3080. Low value while our card is 96 % busy.
+- SandBar main dropped `Play-MyRig.cmd`, `play-rig.ps1` and `docs/rig-launcher.md`, and moved to x86-64-v3 and Play-VIctory.cmd. Keep ours when merging main.
+- ReVIctory, new tonight:
+  - `VICTORY_LDS_BOUNDS` (34dcb01): we already have it, since 2026-11-27.
+  - Page budgets scaled by card size (6261a70): unchanged above 9 GB.
+  - `VICTORY_TEXTURE_MIP_DROP` (17d8931): drops top mip levels from placed texture copies. It cuts texture memory but costs sharpness, so it needs the owner's yes.
+- VIctory-RTX, MiniVI and xmem: nothing new since 21:00.
+
+## 06:30 check
+
+- SandBar main, 03:58 to 05:05:
+  - `VICTORY_CARD_WC_POOL=1795` and `VICTORY_POOL_LEAD_IN_PLACE=1`, set by default for its Series S profile.
+  - `VICTORY_PLACED_NO_REFRESH=1`.
+  - All of it is submitting-thread CPU time on a 3080. The pool move adds 0.7 GB of card memory, and SandBar keeps it off for Series X because that profile already fills the card. Wrong direction for us. `PLACED_NO_REFRESH` is cheap, but it only applies with card pools, which are off here.
+  - SandBar also took the game's addresses out of its comments and docs. Merging main brings that in.
+- ReVIctory 627da77 (2,100 lines, "VRAM/RAM leak fixes"):
+  - Mostly bounds on the layer's own maps in PC RAM: partly-mapped texture views, warning maps.
+  - A residency-priority helper for render targets and BVH heaps.
+  - Worth a read on the PC for the commit charge. The card memory problem is not obviously in it.
+- Nothing new in VIctory-RTX, MiniVI or xmem.
+
 ## Build
 
 A release exe of this branch (raptorlake) was built on GitHub Actions: https://github.com/Kam471/Causeway/actions/runs/47419032160 (artifact victory-97488873). The PC session's own build after measuring is the one to install. The Build workflow now runs by hand only.
