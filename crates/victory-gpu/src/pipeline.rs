@@ -64,6 +64,9 @@ pub(crate) struct Shader {
     /// Its part in the stand-in for the indirect light.
     #[cfg(windows)]
     pub(crate) ambient: Option<crate::ambient::Role>,
+    /// Its name, where `VICTORY_PASS_PROBE` asked for its kind of pass ([`crate::passprobe`]).
+    #[cfg(windows)]
+    pub(crate) probe: Option<&'static str>,
     /// A pixel program's part in a mirror's view ([`crate::mirror`]).
     #[cfg(windows)]
     pub(crate) mirror: Option<crate::mirror::Part>,
@@ -125,6 +128,8 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 container: bytes.to_vec(),
                 #[cfg(windows)]
                 ambient: (stage == "compute").then(|| crate::ambient::role(bytes)).flatten(),
+                #[cfg(windows)]
+                probe: (stage == "compute").then(|| crate::passprobe::pass_name(bytes)).flatten(),
                 #[cfg(windows)]
                 mirror: (stage == "pixel").then(|| crate::mirror::part(bytes)).flatten(),
                 #[cfg(windows)]
@@ -241,6 +246,7 @@ impl Shader {
                     hash: format!("{}-mask", self.hash),
                     container: self.container.clone(),
                     ambient: None,
+                    probe: None,
                     mirror: self.mirror,
                     translated: OnceLock::new(),
                     masked: true,

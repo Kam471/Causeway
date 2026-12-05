@@ -375,6 +375,7 @@ mod tests {
             hash: hash.to_owned(),
             container: hash.as_bytes().to_vec(),
             ambient: None,
+            probe: None,
             mirror: None,
             translated: OnceLock::new(),
             masked: false,

@@ -2823,6 +2823,7 @@ mod tests {
                 container: Vec::new(),
                 #[cfg(windows)]
                 ambient: None,
+                probe: None,
                 #[cfg(windows)]
                 mirror: None,
                 #[cfg(windows)]
@@ -3212,6 +3213,7 @@ mod tests {
                 hash: "1122334455667788".to_owned(),
                 container: name.to_vec(),
                 ambient: None,
+                probe: None,
                 mirror: None,
                 translated: OnceLock::from(None),
                 masked: false,
@@ -3335,6 +3337,7 @@ mod tests {
                 hash: hash.to_owned(),
                 container: Vec::new(),
                 ambient: None,
+                probe: None,
                 mirror: None,
                 // (Taken as not translatable: a worker that takes one here
                 // refuses it at once, translating nothing.)

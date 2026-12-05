@@ -277,6 +277,8 @@ pub fn run(
     }
     // `VICTORY_HOST_RDNA=1`: as for an AMD RDNA card (`VICTORY_RDNA_FLOAT`).
     victory_shader::emit::set_host_rdna(victory_core::asked_for!("VICTORY_HOST_RDNA"));
+    // `VICTORY_HOST_NVIDIA=1`: as for an NVIDIA card (its forms only with `VICTORY_HOST_FLOAT`).
+    victory_shader::emit::set_host_nvidia(victory_core::asked_for!("VICTORY_HOST_NVIDIA"));
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;

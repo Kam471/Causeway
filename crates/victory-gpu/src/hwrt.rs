@@ -1633,6 +1633,44 @@ fn blas_budget(local: u64) -> u64 {
     (local / 100 * BLAS_BUDGET_SHARE).clamp(BLAS_BUDGET_LEAST, BLAS_BUDGET_MOST)
 }
 
+/// `VICTORY_HW_RT_BLAS_BUDGET_MB=<n>`: the BLAS budget fixed at `n` MB in place
+/// of [`blas_budget`]'s share (unset, empty or `0`: the share, as before). The
+/// name is MiniVI's (48379ce), so a value from there means the same here; at
+/// least [`BLAS_BUDGET_LEAST`].
+fn blas_budget_fixed() -> Option<u64> {
+    static MB: OnceLock<Option<u64>> = OnceLock::new();
+    *MB.get_or_init(|| parse_blas_budget_mb(std::env::var("VICTORY_HW_RT_BLAS_BUDGET_MB").ok().as_deref()))
+}
+
+/// [`blas_budget_fixed`]'s value in bytes. Pure.
+fn parse_blas_budget_mb(value: Option<&str>) -> Option<u64> {
+    let mb: u64 = value?.trim().parse().ok().filter(|&n| n > 0)?;
+    Some((mb << 20).max(BLAS_BUDGET_LEAST))
+}
+
+/// `VICTORY_HW_RT_BLAS_GUARD=1` (off by default; off: as before): with the
+/// card budget guard on (`VICTORY_BUDGET_GUARD=1`) and over its line, the BLAS
+/// budget shrinks to two thirds, far over it to a half, so BLASes no TLAS named
+/// lately go before Windows pages the title's textures out. The guard alone
+/// never touches ray-tracing memory (`cardbudget.rs`). Cost: BLASes named
+/// again are built again. Not measured here.
+fn blas_guard() -> bool {
+    crate::asked_for!("VICTORY_HW_RT_BLAS_GUARD")
+}
+
+/// The BLAS budget for a card's local budget of `local` bytes, a fixed budget
+/// if one was asked, and the guard's level (0 under its line, 1 over, 2 far
+/// over; always 0 without [`blas_guard`]). Pure.
+fn blas_budget_with(local: u64, fixed: Option<u64>, level: u8) -> u64 {
+    let budget = fixed.unwrap_or_else(|| blas_budget(local));
+    let budget = match level {
+        0 => budget,
+        1 => budget / 3 * 2,
+        _ => budget / 2,
+    };
+    budget.max(BLAS_BUDGET_LEAST)
+}
+
 /// BLAS memory since the start: made, and let go after the last fence that
 /// could see it (all, and of those evicted).
 #[derive(Default)]
@@ -3358,8 +3396,16 @@ impl HwRtManager {
     fn blas_budget_now(&self, frame: u64) -> u64 {
         let mut b = self.blas_budget.lock().unwrap_or_else(|e| e.into_inner());
         if b.1 == u64::MAX || frame.saturating_sub(b.1) >= BUDGET_LOOK_FRAMES {
-            if let Some([local, ..]) = host().and_then(|h| h.video_memory()) {
-                b.0 = blas_budget(local);
+            let level = match (blas_guard(), crate::cardbudget::far_over(), crate::cardbudget::over()) {
+                (false, ..) => 0,
+                (true, true, _) => 2,
+                (true, false, true) => 1,
+                _ => 0,
+            };
+            match (host().and_then(|h| h.video_memory()), blas_budget_fixed()) {
+                (Some([local, ..]), fixed) => b.0 = blas_budget_with(local, fixed, level),
+                (None, Some(fixed)) => b.0 = blas_budget_with(0, Some(fixed), level),
+                (None, None) => {}
             }
             b.1 = frame;
             LRU[4].store(b.0, Ordering::Relaxed);
@@ -6504,7 +6550,7 @@ mod tests {
 
     // --- BLAS budget, least recently used out (#3706) ---
 
-    use super::{BlasLru, BlasMemory, Ledger, LiveBlas, OwnedBuild, OwnedGeometry, blas_budget, marked};
+    use super::{BlasLru, BlasMemory, Ledger, LiveBlas, OwnedBuild, OwnedGeometry, BLAS_BUDGET_LEAST, blas_budget, blas_budget_with, marked, parse_blas_budget_mb};
 
     fn blas(dest: u64, flags: u32) -> OwnedBuild {
         OwnedBuild {
@@ -6639,6 +6685,22 @@ mod tests {
         assert_eq!(blas_budget(0), 256 << 20, "unknown: the least");
         assert_eq!(blas_budget(10_000 << 20), 1000 << 20);
         assert_eq!(blas_budget(22_000 << 20), 1536 << 20, "RTX 4090: capped");
+    }
+
+    #[test]
+    fn a_fixed_blas_budget_and_the_guard_shrink_it() {
+        assert_eq!(parse_blas_budget_mb(None), None);
+        assert_eq!(parse_blas_budget_mb(Some("")), None);
+        assert_eq!(parse_blas_budget_mb(Some("0")), None, "0: the share, as before");
+        assert_eq!(parse_blas_budget_mb(Some("x")), None);
+        assert_eq!(parse_blas_budget_mb(Some(" 1024 ")), Some(1024 << 20));
+        assert_eq!(parse_blas_budget_mb(Some("16")), Some(BLAS_BUDGET_LEAST), "at least the least");
+        let local = 14_500 << 20;
+        assert_eq!(blas_budget_with(local, None, 0), blas_budget(local), "off: as before");
+        assert_eq!(blas_budget_with(local, Some(900 << 20), 0), 900 << 20);
+        assert_eq!(blas_budget_with(local, Some(900 << 20), 1), 600 << 20, "over: two thirds");
+        assert_eq!(blas_budget_with(local, Some(900 << 20), 2), 450 << 20, "far over: a half");
+        assert_eq!(blas_budget_with(0, None, 2), BLAS_BUDGET_LEAST, "never below the least");
     }
 
     /// Nothing is judged on a frame whose TLASes have not come back: a BLAS

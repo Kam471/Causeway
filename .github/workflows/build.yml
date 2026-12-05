@@ -1,0 +1,51 @@
+name: Build
+
+# A release victory.exe for the owner's PC, as a downloadable artifact. Runs by hand
+# only (Actions, "Build", Run workflow), so pushes spend no minutes on it. Not part of CI's
+# definition of green.
+#
+# Built with .cargo/config.toml's target-cpu=raptorlake for the owner's i7-14700KF: the
+# exe stops with an illegal instruction on processors without those instructions.
+# --target is given so that build scripts, which run on the hosted runner (often an
+# AMD EPYC), are built without those flags.
+#
+# Cost: fat LTO with one codegen unit takes a while on a hosted runner, and Windows
+# minutes count double against a private repository's Actions minutes.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-raptorlake
+      - name: Build
+        run: cargo build --release --locked -p victory --target x86_64-pc-windows-msvc
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "victory-${{ github.sha }}".Substring(0, 16)
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item target\x86_64-pc-windows-msvc\release\victory.exe $out\
+          Copy-Item target\x86_64-pc-windows-msvc\release\victory.pdb $out\ -ErrorAction SilentlyContinue
+          git log -1 --format='%H %s' > $out\COMMIT.txt
+          (Get-FileHash $out\victory.exe -Algorithm SHA256).Hash | Out-File $out\victory.exe.sha256
+          "OUT=$out" | Out-File -Append $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.OUT }}
+          path: ${{ env.OUT }}
+          retention-days: 14
