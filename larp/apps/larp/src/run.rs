@@ -124,7 +124,9 @@ pub fn run(
     // reads its icon movie once.
     if execute {
         match prompts_choice(std::env::var("LARP_PROMPTS").ok().as_deref()) {
-            PromptChoice::Xbox => println!("prompts        the title's Xbox pictures (LARP_PROMPTS)"),
+            // Unset, `xbox` or an unknown value: the title's own pictures,
+            // and nothing said, as before the switch existed.
+            PromptChoice::Xbox => {}
             PromptChoice::Keyboard => redraw_prompts(&image, &hash, larp_game::prompts::Style::KeyCaps),
             PromptChoice::PlayStation => {
                 redraw_prompts(&image, &hash, larp_game::prompts::Style::PlayStation)
