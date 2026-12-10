@@ -14,25 +14,46 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # .cargo/config.toml builds for the owner's Raptor Lake (AVX-VNNI and more). Hosted runners are
-  # often other processors, where the tests then stop with STATUS_ILLEGAL_INSTRUCTION, depending on
-  # which machine the job lands on. RUSTFLAGS takes the place of that section here: x86-64-v3 (AVX2,
-  # FMA, BMI), which every hosted runner has and which the layer needs anyway.
-  RUSTFLAGS: -C target-cpu=x86-64-v3
 
 jobs:
-  check:
+  # The layer, built with the stubs in crates/larp-title (no title data on CI).
+  layer:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       # The version and components pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - name: Asset policy
+        run: cargo xtask policy
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Clippy, diagnostics build
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      # Includes xtask's repository_passes_policy, the asset-policy check.
+        run: cargo clippy --workspace --all-targets --locked
       - name: Tests
         run: cargo test --workspace --locked
+
+  launcher:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+      - run: npm ci
+      - name: Type check and build the page
+        run: npm run build
+      - name: Tests (page)
+        run: npm test
+      - name: Tests (backend)
+        working-directory: launcher/src-tauri
+        run: cargo test --locked

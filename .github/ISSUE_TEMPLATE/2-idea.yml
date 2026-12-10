@@ -1,0 +1,11 @@
+name: Idea
+description: A feature or a port from another fork.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What and why
+      description: For a port, link the fork and the commit, and its licence.
+    validations:
+      required: true

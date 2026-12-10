@@ -1,4 +1,4 @@
-<!-- Credit the source commit if this is a port, and add its row to docs/rig-launcher.md. -->
+<!-- Credit the source commit if this is a port, and add its rows to launcher/src/features.ts and docs/switches.md. -->
 
 Fixes #
 

@@ -1,0 +1,179 @@
+# Starts the game with the program in this folder, in its window, and waits for it to end. Started by
+# series-x.cmd (the game sees an Xbox Series X) and series-s.cmd (which passes -SeriesS); both hand on
+# -Intro, which keeps the game's intro video.
+#
+# The game's folder is read from game-dir.txt (configure.cmd writes it), the frame-rate cap and the
+# stream budget from options.ini, both in the package's folder, at each launch. The shader cache, the
+# game's saves and settings, and the log stay there too: cache\, data\, logs\play.log (written anew at
+# each launch).
+param([switch]$Intro, [switch]$SeriesS)
+$ErrorActionPreference = 'Stop'
+$bin = $PSScriptRoot
+$here = Split-Path -Parent $bin
+
+$gameFile = Join-Path $here 'game-dir.txt'
+if (-not (Test-Path $gameFile)) { throw 'no game-dir.txt: run configure.cmd first' }
+$gameDir = (Get-Content $gameFile -TotalCount 1).Trim()
+$title = Join-Path $gameDir 'game_scarlett_master.exe'
+if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd again" }
+
+# options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
+$ini = Join-Path $here 'options.ini'
+$opt = @{ frame_rate = '60'; stream_budget = 'default' }
+if (Test-Path $ini) {
+    foreach ($line in Get-Content $ini) {
+        $t = ($line -replace '[;#].*$', '').Trim()
+        if (-not $t) { continue }
+        $k, $v = $t -split '=', 2 | ForEach-Object { $_.Trim().ToLowerInvariant() }
+        if ($null -eq $v -or -not $opt.ContainsKey($k)) { throw "${ini}: not an option: $line" }
+        $opt[$k] = $v
+    }
+}
+if ($opt['frame_rate'] -notin '30', '40', '60') {
+    throw "${ini}: frame_rate is 30, 40 or 60, not $($opt['frame_rate'])"
+}
+if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
+    throw "${ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
+}
+
+# Only these switches: none taken over from the shell this is started in.
+Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
+# $env:LARP_RESOLUTION = "5120x1440"  # the display mode the game asks for; unset = your monitor's own mode
+$env:LARP_CARD_WAIT_WATCH = "1"  # log long card waits (logging only)
+$env:LARP_CARD_RESERVE_MB = "0"  # a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
+$env:LARP_ALIAS_SHARE = "1"  # pack the title's alias-pool copies (0 = off if surfaces look wrong)
+$env:LARP_KEPT_MIPS_MB = "2048"  # cap the kept mip cache at 2 GiB (sized for a 16 GB card); 0 = no cap
+$env:LARP_STALL_S = "5"  # stall reports at 5 s and every thread's stack at 15 s
+$env:LARP_LONG_FRAME_MS = "250"  # a line for each frame over 250 ms (0 = off)
+$env:LARP_AUDIO_BUFFER_MS = "100"  # 60 ms of XMA decoded ahead crackled at ~26 fps; 100 rides the heavy sections
+$env:LARP_AUDIO_LOCK = "1"  # keep the APU heap in the working set (long-session crackle)
+$env:LARP_MEM_ACCOUNT = "1"  # the card account at info while over the target
+$env:LARP_FULLSCREEN = "on"  # borderless over the monitor
+# $env:LARP_HDR = "1"  # quality: HDR10 output when Windows HDR is on
+$env:LARP_HDR_PAPER_WHITE = "150"  # quality: SDR UI brightness on the HDR10 output, nits (80..500)
+$env:LARP_RAY_TRACING = "reduced"  # perf: ray-traced dynamic shadows off, RT lighting on (remove to restore medium shadows)
+$env:LARP_RT_FAST_TRACE = "1"  # perf: structures built to be walked, not to be built (same geometry and hits; 0 = the title flags, 2 = every build)
+$env:LARP_F16_NATIVE = "1"  # perf: the 16-bit narrowing by a shorter sequence, bit-identical to the emulation (GIMZZY 3.0 port; first start rebuilds the shader cache)
+$env:LARP_MESH_EXACT = "1"
+$env:LARP_WEATHER_FIX = "1"  # 12-09: weather and seasons move again (sov87/DILIH #209); the season catch-up is saved: data backed up first
+$env:LARP_RAIN_FIX = "1"  # 12-09 (ab-1212: no more 2 s hitch): rainy weather types given a preset that rains (KetcappDev, MIT); memory only, nothing saved  # perf: mesh programs pass their own vertex/primitive counts, not the declared maxima (GIMZZY 3.0 port; no plan = today's path)
+# --- Extras (12-09): performance items from the Extras package and the Delusion view-finish guard; folded into the daily launcher 12-09 17:25 ---
+$env:LARP_BUFFER_AHEAD = "1"
+$env:LARP_HEAP_AHEAD = "1"
+$env:LARP_COPY_SLABS = "verify"        # author's proven value, with ONE_MAKER
+$env:LARP_ONE_MAKER = "1"
+$env:LARP_VIEW_SHAPES = "1"
+$env:LARP_RECORD_SIDE = "1"
+$env:LARP_RECORD_SIDE_PARTS = "priority"
+$env:LARP_VIEW_FINISH_GUARD = "1"      # acts: leaves an absent entry out instead of crashing (report mode saw none)
+# $env:LARP_FG_ONE_LIST = "1"  # perf: FG eval and first shown picture in one list/present (A/B: neutral on this GPU-bound scene; uncomment to try)  # perf: frame generation's evaluation and first shown picture in one list and one present
+$env:LARP_HEAPFEED_PRUNE = "1"  # perf: drop heap-feed copies a later copy of the same send covers whole
+$env:LARP_UPSCALER_SCALE = "0.5"  # quality: DLSS Performance, the mode preset M is tuned for (0.45 was tagged UltraPerformance)
+$env:LARP_WIDE_FILLS = "1"  # cpu: batch upload-memory fills at their dependency points (0 = one at a time)
+$env:LARP_TEXTURE_AT_CACHE = "1"  # cpu: per-thread placed-texture lookup cache (0 = global map each time)
+# $env:LARP_KEEP_DRAWN_PIPELINES = "0"  # if the seeded 4,969-PSO menu warmup feels too slow
+# $env:LARP_QUAD_VARIANT_WAIT = "1"  # restore waiting for quad-mask variants (default: draw with the base pipeline)
+# $env:LARP_KEYBOARD = "1"  # GIMZZY: mouse and keyboard play (WASD, mouse look; F2 frees the pointer)
+# $env:LARP_OWNED = "STORE_ID1,STORE_ID2"  # add-ons you own: the log's "durable licence asked" names them
+$env:LARP_PROMPTS = "live"  # ab-1215 (VODKA): prompts follow the device used last (keyboard/mouse, DualSense, Xbox pad), no relaunch; "auto" = picked once at start
+$env:LARP_DS_TRIGGERS = "1"  # 2.0.0: the title's DualSense trigger effects
+$env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuators (Darner path)
+# $env:LARP_DS_TOUCHPAD = "0"  # 2.0.0: touchpad click as View (map); 0 turns it off
+# $env:LARP_DS_PLAYER_INDEX = "0"  # 2.0.0: player LEDs from the slot; 0 turns them off
+if (Test-Path (Join-Path $bin 'shader-replace-200')) { $env:LARP_SHADER_REPLACE = Join-Path $bin 'shader-replace-200' }  # 2.0.0: the build's compiled shader replacements, when the package has them
+if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'streamline' }  # 12-09: Streamline 2.14.16 (DLSS-G with hardware flip metering); 'no-streamline' = the layer's NGX path
+if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = "streamline" }  # 12-09: frame generation through Streamline when the package has it, else the NGX path
+$env:LARP_LOG = "info"  # log level; "info,larp_hle::modules::gameinput=debug" adds pad diagnostics
+$env:LARP_CACHE_DIR = Join-Path $here 'cache'  # this package's shader and pipeline cache
+$env:LARP_DATA_DIR = Join-Path $here 'data'  # this package's saves and settings
+$env:LARP_FRAME_RATE = $opt['frame_rate']
+$env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
+$env:LARP_FSR_PATH = Join-Path $bin 'fsr'
+
+# --- ab-1214 (12-09 evening): fork ports. Lines that are ON cannot change the picture; picture-changing ones stay commented to try ---
+$env:LARP_HOLD_CLOCKS = "1"  # ab-1214 fps (VODKA): Windows keeps full CPU clocks for the game and its shader compilers when the window is not in front
+$env:LARP_SUBMIT_EARLY_UNLOCK = "1"  # ab-1214 fps (OceanDrive): other threads can submit while one waits for in-flight lists (only acts with 256+ lists in flight)
+$env:LARP_MESH_WARM = "1"  # ab-1209 fps (Bandaid): mesh pipelines warmed on their worker, fewer first-use stalls
+$env:LARP_MIPS_PRECREATE = "1"  # ab-1209 fps (LarpCeption): mip textures made on the DirectStorage worker, fewer streaming stalls
+$env:LARP_FRAME_SPIN = "1500"  # ab-1214 pacing (VODKA): spin the last 1.5 ms of a frame wait for steadier timing; costs a little CPU
+$env:LARP_TWIN_SKIP = "1"  # ab-1214 gpu (OceanDrive): skip depth copies nothing reads; PICTURE RISK if wrong (depth flicker): try and compare
+$env:LARP_HDR_METADATA = "1"  # ab-1214 picture (VODKA): send HDR10 mastering metadata; the monitor may tone map differently: compare
+$env:LARP_DEPTH_PSO_WAIT = "1"  # ab-1214 picture (VODKA): shadows wait for their shaders, no missing shadows early on, but can STUTTER on a cold cache
+# $env:LARP_RT_BATCH = "0"  # ab-1214 (OceanDrive): 0 = old ray-tracing instance upload (the new batched one is on by default)
+# $env:LARP_DRAW_SCRATCH = "1"  # OFF 12-10 A/B (3 runs each): no fps gain, 3 long frames on vs 0 off. ab-1216 (thanos-larp): reuse each list's draw staging buffers instead of new ones per draw (CPU side; remove the line to turn off)
+# $env:LARP_CONST_WORDS = "1"  # OFF 12-10 A/B (3 runs each): no fps gain, 3 long frames on vs 0 off. ab-1216 (thanos-larp): root constants up to 16 words kept inline, no heap vector (CPU side; remove the line to turn off)
+# $env:LARP_BARRIER_BATCH = "1"  # OFF 12-10 A/B (3 runs each): no fps gain, 3 long frames on vs 0 off. ab-1216 (thanos-larp): barrier bookkeeping batched, two back-to-back barriers sent as one call (CPU side; remove the line to turn off)
+# $env:LARP_BUFOBJ_DIFF = "1"  # ab-1216 (thanos-larp): only the changed 256-byte chunks of written buffers go to the GPU; off until an A/B shows a gain with no frozen or wrong geometry
+# $env:LARP_CLAMP_SCOPED = "1"  # OFF 12-10 A/B (3 runs each): no fps gain, 3 long frames on vs 0 off. ab-1217 (OceanDrive): the indirect-draw clamp orders only its own buffer instead of a full GPU barrier (remove the line to turn off)
+# $env:LARP_ROOTSIG_CACHE = "1"  # OFF 12-10 A/B (3 runs each): no fps gain, 3 long frames on vs 0 off. ab-1217 (OceanDrive): pipelines with the same root layout share one root signature; faster pipeline creation (remove the line to turn off)
+# $env:LARP_MAINT_BATCH = "1"  # OFF 12-10 A/B (3 runs each): no fps gain, 3 long frames on vs 0 off. ab-1217 (OceanDrive): the two per-submission upkeep lists go to the GPU in one call (remove the line to turn off)
+$env:LARP_PAGER_BACKOFF = "1"  # ab-1218 (VODKA/larpcity): a refused memory hand-out waits 1 ms instead of spinning a title thread at 100% (stutter while streaming; remove the line to turn off)
+$env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back pages committed, fewer VirtualAlloc stalls while streaming (remove the line to turn off)
+# $env:LARP_ALIAS_DIRECT = "1"  # ab-1218 (VODKA): copy aliased textures in one GPU copy instead of two; off until a visual A/B
+# --- ab-1219 in-game QoL (12-10). ON by default; the commented ones are off on purpose, see their notes. ---
+# $env:LARP_FRAME_GENERATION = "4"  # 4x frame generation (RTX 50 only; "3" = 3x, "2" = 2x). Unset = the F10 row. Measured on an RTX 5070 Ti: base fps 34.5 at 4x vs 35.9 at 2x
+# $env:LARP_UPSCALER = "dlss-rr"  # DLSS Ray Reconstruction (picture: NVIDIA's AI denoiser for RT reflections/shadows, cleaner but costs a little GPU). Off; uncomment to try. LARP_DLSS_RR_PRESET picks its model
+$env:LARP_RT_PRESET = "fast"  # 12-10 (DILIH RT defaults: soft shadows + RT structures Low, sun shadows Medium floor). A/B 2+2 runs: 34.3 vs 29.7 base fps (+16%), picture checked. Remove the line for the title's High
+$env:LARP_DLSS_PRESET = "K"  # 12-10: DLSS upscaler model K instead of M (cheaper on RTX 50, NVIDIA guide). A/B 2+2 runs: 34.2 vs 29.7 base fps. Remove the line for M (a touch sharper)
+$env:LARP_WATER_TAA_SKIP = "1"  # removes the bright blue streaks along shore lines (skips the water reflection resolve); remove to turn off
+$env:LARP_KEEP_AWAKE = "1"  # the PC and screen never sleep while the game runs
+$env:LARP_NATIVE_ACTIONS = "1"  # game's own PC actions: wheel = weapons, H headlights, G throw, X shoulder swap, Ctrl dive, RMB aim from cars (mouse+keyboard play)
+$env:LARP_KEYBOARD_DRIVING = "1"  # WASD pedals/steer, Space handbrake, Shift/Ctrl lean, G/Q/H horn/radio/lights at the wheel
+$env:LARP_FLIGHT_KEYS = "1"  # keyboard flight controls in the pilot seat
+$env:LARP_FLIGHT_MOUSE = "1"  # the mouse pitches and rolls planes/helis
+$env:LARP_WALK_KEY = "L"  # hold to walk (also Mouse4 etc.); LARP_WALK_SCALE 0.1-0.95 sets how slow
+# $env:LARP_ADS_SENS = "0.7"  # mouse look multiplier while aiming on foot (0.1-2.0)
+$env:LARP_LMB_MELEE = "1"  # left click melees when unarmed
+$env:LARP_STICK_DRAG = "1"  # puzzles: hold R/Mouse5 (right stick) or Mouse4 (left stick) and move the mouse
+$env:LARP_MAP_MOUSE = "wheel"  # map: wheel zooms, mouse stays captured; LARP_MAP_DRAG_SENS / LARP_MAP_DRAG_INVERT=1 tune drag
+# $env:LARP_MOUSE_SENS_VEHICLE = "1.0"  # mouse look multiplier in cars (0.05-10); LARP_MOUSE_SENS_AIRCRAFT for aircraft
+$env:LARP_MOUSE_SWIPE = "1"  # fast mouse swipes are no longer dropped; LARP_RAWINPUT_THREAD=1 reads the mouse on its own thread
+$env:LARP_PAD_DEADZONE = "1"  # pad stick/trigger dead zone (1 = XInput default, or 0-0.9)
+$env:LARP_KBM_RETURN = "1"  # ab-1220: keyboard/mouse take control back 1.5 s after the pad goes idle
+$env:LARP_PAD_WAKE = "1"  # a resting pad no longer steals control from keyboard+mouse
+# $env:LARP_IGNORE_PADS = "1"  # hide physical pads from the game
+$env:LARP_DS_TOUCHPAD = "map"  # DualSense touchpad: map = pan/pinch on the map, on = also swipes as D-pad, split = also right-half click = Menu
+# $env:LARP_DS_TRIGGER_RUMBLE = "wall"  # firm trigger wall instead of vibration (also an F10 row)
+# $env:LARP_RUMBLE = "off"  # pad motors off (also an F10 row)
+# $env:LARP_FIRST_PERSON_KEY = "F8"  # first-person toggle key (default F8; off to disable). FOV: F10 row or LARP_FIRST_PERSON_FOV 70-120
+$env:LARP_WEATHER_ROWS = "1"  # adds weather set/cycle rows to F10 (the season catch-up is saved: back up your save first)
+# $env:LARP_NO_TEARING = "1"  # no tearing (vsync-style presents)
+$env:LARP_BORDERLESS_EXACT = "1"  # borderless window always covers the whole monitor
+$env:LARP_FF_DEDUP = "1"  # CPU: skip re-sending unchanged viewport/scissor/blend state
+# $env:LARP_FEED_UNLOCKED_COPY = "1"  # CPU: copy fed-heap bytes with the lock released (experimental)
+# $env:LARP_NO_BG_SHADER_WORK = "1"  # CPU: stop the D3D12 runtime re-optimising shaders in the background (may need Developer Mode)
+# $env:LARP_VIEWPASS_AHEAD = "1"  # experimental: heap view pass at present on its own thread; may show stale geometry
+# --- ab-1215 (12-09 night): QoL from VODKA, DILIH, VI-Ultrawide idea, larp-xmem ---
+# $env:LARP_ULTRAWIDE_HUD = "1"  # 32:9 screens: the HUD sits in the corners. Leave off on 16:9 and 21:9
+$env:LARP_EXIT_GAME = "1"  # ab-1215 (DILIH): Exit Game in the pause menu
+$env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides while you play with a pad; moving the mouse shows it
+# $env:LARP_PHOTO = "0"  # ab-1215 (DILIH): photo mode saves PNGs to Pictures\larp photos (on by default; 0 = off)
+# $env:LARP_DS_TRIGGER_STRENGTH = "75"  # ab-1215 (DILIH): DualSense adaptive trigger strength in percent (100 = as the game asks)
+# $env:LARP_MONITOR = "2"  # ab-1215 (DILIH): which monitor the game window opens on (primary by default)
+# $env:LARP_FIRST_PERSON = "1"  # ab-1215 (DILIH): first-person view (also in the F10 menu, Display > camera)
+# $env:LARP_AUDIO_GAIN = "1.2"  # ab-1215 (DILIH): game audio volume multiplier
+# $env:LARP_AUDIO_REVERB = "0"  # ab-1215 (DILIH): 0 turns the game's reverb off
+# $env:LARP_PIPELINE_BUDGET_NEWEST = "1"  # ab-1215 (larp-xmem): the per-frame shader wait budget belongs to the newest frame
+
+$logs = Join-Path $here 'logs'
+New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
+$log = Join-Path $logs 'play.log'
+if (Test-Path $log) { Copy-Item $log (Join-Path $logs ("play-" + (Get-Item $log).LastWriteTime.ToString("yyyyMMdd-HHmmss") + ".log")) }  # keep each run's log
+Set-Location $here
+$args_ = @('run', "`"$title`"", '--execute')
+if ($SeriesS) { $args_ += @('--console', 'series-s') }
+if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['stream_budget']) }
+# $args_ += @('--card-budget', '13824')  # aim the card's memory below its size (MB), e.g. 13824 on a 16 GB card
+$args_ += '--'
+if (-not $Intro) { $args_ += '-skipToIIS' }
+Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
+Write-Host "options.ini: $($opt['frame_rate']) frames a second, stream budget $($opt['stream_budget'])"
+Write-Host "log:  $log"
+$p = Start-Process -FilePath (Join-Path $bin 'larp.exe') -ArgumentList $args_ -NoNewWindow -PassThru `
+    -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+$null = $p.Handle
+$p.WaitForExit()
+Get-Content "$log.err" | Add-Content $log
+Remove-Item -LiteralPath "$log.err"
+Write-Host "exit $($p.ExitCode)"
+exit $p.ExitCode
