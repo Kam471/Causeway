@@ -605,6 +605,8 @@ mod tests {
 
     /// Each [`NO_VIGNETTE`] entry turns one `s_cmp_eq_u32 s11, 0` into `s_cmp_eq_u32 0, 0`, a
     /// compare that always sets SCC, in a program no [`CODE`] entry touches.
+    // Counts the real entries: the stubs have none.
+    #[cfg(larp_title_data)]
     #[test]
     fn no_vignette_only_makes_the_strength_test_pass() {
         // (An `s_endpgm` after it, as a program ends.)

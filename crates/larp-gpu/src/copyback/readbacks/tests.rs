@@ -526,6 +526,13 @@ fn seqlock_concurrent_land_and_upload_never_produce_false_different() {
         }
     }
 
+    // The last step left the readback settled (20,000 is a multiple of 16). Give the readers
+    // time to see it before they stop: on a busy machine the loop above can end before any
+    // reader has compared once outside a landing.
+    let settled = std::time::Instant::now();
+    while equal_count.load(Relaxed) == 0 && settled.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::yield_now();
+    }
     done.store(true, Ordering::Release);
     for r in readers {
         r.join().unwrap();

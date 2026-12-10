@@ -766,6 +766,8 @@ mod tests {
         assert_eq!(cycle_auto_center(), AutoCenterMode::On);
     }
 
+    // The director offsets are title data: the stubs give every one 0.
+    #[cfg(larp_title_data)]
     #[test]
     fn cinematic_camera_active_matches_dominant_director_pointer() {
         let mut arena = vec![0u8; CAM_GAMEPLAY_DIRECTOR + 16];
