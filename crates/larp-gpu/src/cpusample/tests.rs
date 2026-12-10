@@ -415,7 +415,11 @@ fn busy_threads_are_found_while_others_allocate() {
             }),
         ),
     ];
-    for i in 0..4 {
+    // Four allocating threads where the cores allow (the rig has 28 logical); on a 4-core CI
+    // runner, four of them beside the busy, loading and sampling threads left the sampler 26
+    // looks in 3 s. One per core beyond those three, at least one, at most four.
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    for i in 0..cores.saturating_sub(3).clamp(1, 4) {
         threads.push(start(
             &format!("allocates-{i}"),
             Box::new(|stop, _| {
