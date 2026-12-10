@@ -1,0 +1,41 @@
+name: Problem
+description: A crash, a freeze, a picture fault, slow frames, or the launcher misbehaving.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search the open issues first; if yours is there, add your log to it instead.
+        Never attach game files, gameplay videos, or links to where to get the game.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Where you were, what you did, whether it happens every time.
+    validations:
+      required: true
+  - type: input
+    id: release
+    attributes:
+      label: Release
+      placeholder: v1.0.0, or the commit you built
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: GPU, driver, CPU, RAM, Windows
+      placeholder: RTX 4070 12 GB, driver 581.57, Ryzen 7 5800X, 32 GB, Windows 11 24H2
+    validations:
+      required: true
+  - type: textarea
+    id: switches
+    attributes:
+      label: Switches you changed
+      description: From the launcher, or the lines you edited in play\bin\launch.ps1. "none" is fine.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: play\logs\play.log (the launcher's console page shows it). Check it for your Windows user name first.
+      render: text

@@ -1,11 +1,13 @@
+[env]
+# Tracy's client (`larp-tracy`, feature `tracy`) without call stacks: the
+# layer asks for none, and on Windows their set-up loads every module's
+# symbols through DbgHelp and changes `_NT_SYMBOL_PATH`.
+TRACY_CLIENT_SYS_CXXFLAGS = "-DTRACY_NO_CALLSTACK"
+
 [alias]
 xtask = "run --quiet --package xtask --"
 
-# This branch is built for one PC: an Intel Core i7-14700KF (Raptor Lake). Code generation for its own instruction
-# set and scheduling model (AVX2, FMA, BMI1/2, MOVBE and the rest of x86-64-v3, plus AVX-VNNI, GFNI and VAES) in place
-# of baseline x86-64. foxhound measured x86-64-v3 with fat LTO at 22.65 -> 23.70 fps on an i7-12700KF (its
-# Cargo.toml, profile.dist). The shader cache is keyed on the translator's source and Cargo.lock, not on these
-# flags, so it is kept. A victory.exe built this way stops with an illegal instruction on a processor without these
-# instructions: build without this section for any other PC.
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-cpu=raptorlake"]
+[build]
+# x86-64-v3 (AVX2, BMI2, FMA; Haswell and Zen and later), portable. The rig's
+# own build, for its Raptor Lake core, is `cargo build --config .cargo/rig.toml`.
+rustflags = ["-C", "target-cpu=x86-64-v3"]

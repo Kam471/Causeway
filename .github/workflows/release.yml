@@ -1,0 +1,123 @@
+name: Release
+
+# Builds the downloadable package: the launcher, the layer and the play scripts in one zip.
+# A tag v* publishes it as a GitHub release; "Run workflow" by hand only uploads it as an
+# artifact (kept 14 days), for trying a build before tagging.
+#
+# The layer is built with the stubs in crates/larp-title unless the repository has a
+# LARP_TITLE_DATA_ZIP secret (the title data folder, zipped and base64 encoded). Without it,
+# the hooks and shader fixes that need the title data stay off in this build; docs/asset-policy.md.
+#
+# Cost: two Windows jobs, about 30 to 60 minutes together with a cold cache. Windows minutes
+# count double on a private repository.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  layer:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Title data (only if the secret is set)
+        shell: pwsh
+        env:
+          DATA: ${{ secrets.LARP_TITLE_DATA_ZIP }}
+        run: |
+          if ($env:DATA) {
+            $zip = Join-Path $env:RUNNER_TEMP 'title-data.zip'
+            [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String($env:DATA))
+            $dir = Join-Path $env:RUNNER_TEMP 'title-data'
+            Expand-Archive $zip $dir
+            "LARP_TITLE_DATA=$dir" | Out-File -Append $env:GITHUB_ENV
+            'title data: built in' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          } else {
+            'title data: stubs (hooks and shader fixes that need it are off)' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          }
+      - name: Build
+        run: cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: layer
+          path: target/x86_64-pc-windows-msvc/release/larp.exe
+          retention-days: 3
+
+  launcher:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+      - run: npm ci
+      - run: npm run tauri build -- --no-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher
+          path: launcher/src-tauri/target/release/causeway.exe
+          retention-days: 3
+
+  package:
+    needs: [layer, launcher]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = if ($env:GITHUB_REF_TYPE -eq 'tag') { "Causeway-$env:GITHUB_REF_NAME" } else { "Causeway-$($env:GITHUB_SHA.Substring(0, 8))" }
+          $out = Join-Path 'dist' $name
+          New-Item -ItemType Directory -Force (Join-Path $out 'launcher'), (Join-Path $out 'play\bin'), (Join-Path $out 'game') | Out-Null
+          Copy-Item -Recurse package\* $out
+          Copy-Item built\launcher\causeway.exe (Join-Path $out 'launcher')
+          Copy-Item built\layer\larp.exe (Join-Path $out 'play\bin')
+          Copy-Item LICENSE, CREDITS.md, THIRD-PARTY-NOTICES.txt, COPYRIGHT-GIMZZY.txt, CREDITS-HOMIE.txt $out
+          Copy-Item docs\install.md (Join-Path $out 'README.md')
+          "Put your own copy of the game here, or name its folder with play\configure.cmd." | Set-Content (Join-Path $out 'game\put-the-game-here.txt')
+          "Source: https://github.com/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA" | Set-Content (Join-Path $out 'SOURCE.txt')
+          Compress-Archive -Path $out -DestinationPath "dist\$name.zip"
+          $hash = (Get-FileHash "dist\$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content "dist\$name.zip.sha256"
+          "ZIP=dist/$name.zip" | Out-File -Append $env:GITHUB_ENV
+          "NAME=$name" | Out-File -Append $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/*.zip*
+          retention-days: 14
+      - name: Publish the release (tags only)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/*.zip dist/*.zip.sha256 --title "Causeway ${{ github.ref_name }}" --notes-file docs/release-notes.md --verify-tag

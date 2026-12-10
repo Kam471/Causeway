@@ -1,0 +1,147 @@
+export type Values = Record<string, string>
+export type Tab = 'play' | 'switches' | 'profiles' | 'setup' | 'settings' | 'console'
+export type Mode = 'easy' | 'advanced'
+export type LogFilter = 'all' | 'info' | 'warn' | 'error'
+export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
+export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+
+export interface Theme {
+  preset: string
+  colors: Values
+}
+
+export interface SwitchValue {
+  on: boolean
+  val: string
+}
+
+export interface SwitchLine {
+  index: number
+  off: boolean
+  val: string
+  note: string
+}
+
+export interface SwitchView {
+  name: string
+  note: string
+  /** the `# --- ... ---` header of the script the switch sits under ("" if none) */
+  section: string
+  lines: SwitchLine[]
+  def: SwitchValue
+  eff: SwitchValue
+  overridden: boolean
+}
+
+/** a folder under play\shader-packs offered without a line of its own in the script */
+export interface ShaderPack {
+  dir: string
+  val: string
+  about: string
+}
+
+export interface Rollback {
+  name: string
+  path: string
+  tip: string
+}
+
+export interface Paths {
+  root: string
+  play: string
+  bin: string
+  src: string
+  run: string
+  options: string
+  state: string
+  exe: string
+  log: string
+  logs: string
+  configured: boolean
+}
+
+export interface Snapshot {
+  paths: Paths
+  needsSetup: boolean
+  error: string | null
+  switches: SwitchView[]
+  seriesS: boolean
+  intro: boolean
+  profiles: ProfileView[]
+  frameRate: string
+  rollbacks: Rollback[]
+  shaderPacks: ShaderPack[]
+  srcStamp: string
+  running: boolean
+  build: string
+  version: string
+}
+
+export interface Status {
+  running: boolean
+  build: string
+  srcStamp: string
+}
+
+export interface LogChunk {
+  reset: boolean
+  offset: number
+  stamp: string
+  exists: boolean
+  lines: string[]
+}
+
+export interface LogLine {
+  time: string
+  level: 'info' | 'warn' | 'error' | 'debug' | 'out'
+  target: string
+  text: string
+}
+
+export interface ProfileView {
+  name: string
+  count: number
+  missing: number
+  seriesS: boolean
+  intro: boolean
+  active: boolean
+  names: string[]
+}
+
+export interface DiffLine {
+  line: number
+  name: string
+  before: string
+  after: string
+}
+
+export interface RunSummary {
+  started: string
+  ended: string
+  seconds: number
+  fps: number | null
+  fpsLow: number | null
+  freezes: number
+  longestMs: number
+  warns: number
+  errors: number
+  cleanEnd: boolean
+  firstError: string
+  lines: number
+  gpu: string
+  cause: string
+}
+
+export interface Run {
+  name: string
+  label: string
+  latest: boolean
+  bytes: number
+  summary: RunSummary
+}
+
+export interface Startup {
+  mode: string | null
+  tab: string | null
+  run: string | null
+}

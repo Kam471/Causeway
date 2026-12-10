@@ -1,0 +1,1862 @@
+/* ============================================================================
+ * Causeway: the few rules on top of vodka's style.css and shell.css.
+ * Everything takes its colour from vodka's 14 theme tokens, so every preset works.
+ * ============================================================================ */
+
+/* causeway writes everything lowercase: vodka's uppercase captions follow */
+.wordmark-name,
+.wordmark-by,
+.section-title,
+.live-stat-label,
+.log-src,
+.adv-section-title,
+.adv-group-title,
+.drawer-section-label {
+  text-transform: none;
+}
+
+.wordmark-name {
+  font-size: 29px;
+  letter-spacing: -0.035em;
+}
+
+.wordmark-by {
+  letter-spacing: 0.02em;
+  font-size: 11px;
+}
+
+.section-title,
+.adv-section-title {
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+}
+
+.cw-mono {
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.cw-accent {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.cw-ro {
+  color: var(--fg-subtle);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.quick-item.is-dimmed {
+  opacity: 0.45;
+}
+
+.quick-item.is-dimmed .quick-pair {
+  pointer-events: none;
+}
+
+.quick-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cw-mod {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity 0.15s, transform 0.15s;
+}
+
+.quick-item.is-mod .cw-mod {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.quick-item.is-mod .quick-label {
+  color: var(--accent);
+}
+
+/* ---------------------------------------------------------------------------
+ * all switches
+ * ------------------------------------------------------------------------ */
+
+.cw-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cw-tools .filter-pill[aria-pressed="true"] {
+  color: var(--fg);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.setting-row.cw-sw {
+  min-height: 56px;
+  padding: 8px 10px;
+  margin: 0 -10px;
+  border-radius: var(--r-in);
+}
+
+.setting-row.cw-sw.is-modified {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.setting-row.cw-sw .setting-label {
+  font-size: 13.5px;
+}
+
+.setting-row.cw-sw.is-modified .setting-label {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.setting-row.cw-sw.is-off .setting-label {
+  color: var(--fg-muted);
+}
+
+.setting-row.cw-sw .setting-desc {
+  overflow-wrap: anywhere;
+}
+
+.cw-was {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--well);
+  color: var(--fg-subtle);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.setting-control-cell .cw-val {
+  width: 190px;
+  flex: none;
+}
+
+.setting-control-cell input.cw-val {
+  font-size: 12.5px;
+}
+
+.setting-control-cell .cw-ro {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+/* ---------------------------------------------------------------------------
+ * settings
+ * ------------------------------------------------------------------------ */
+
+.cw-first .adv-section-title {
+  padding-top: 4px;
+}
+
+.setting-row.cw-rollback {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.cw-rollbacks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cw-rollbacks .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.setting-row.cw-row-wrap {
+  grid-template-columns: minmax(0, 0.7fr) auto;
+}
+
+.setting-desc code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 6px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------------------
+ * console: levels from the tracing lines of play.log
+ * ------------------------------------------------------------------------ */
+
+.log-row[data-level="warn"] .log-src,
+.log-row[data-level="warn"] .log-msg {
+  color: var(--warn);
+}
+
+.log-row[data-level="error"] .log-src,
+.log-row[data-level="error"] .log-msg {
+  color: var(--danger);
+}
+
+.log-row[data-level="info"] .log-src {
+  color: var(--ok);
+}
+
+.log-row[data-level="debug"] .log-src,
+.log-row[data-level="out"] .log-src {
+  color: var(--fg-subtle);
+}
+
+.log-row[data-level="out"] .log-msg {
+  color: var(--fg-muted);
+}
+
+.log-target {
+  color: var(--fg-subtle);
+}
+
+/* ============================================================================
+ * second pass: easy and advanced modes, profiles, diff, run history
+ * ============================================================================ */
+
+/* pages come in once, when the page or the mode changes (not on every toggle) */
+@keyframes cw-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+#pane.is-entering > * {
+  animation: cw-rise 0.34s var(--ease) both;
+}
+
+/* the facts of a run: "53 min · about 34 fps · 2 freezes · closed normally" */
+.cw-last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 22px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+.cw-last-label {
+  color: var(--fg-subtle);
+  font-weight: 700;
+  margin-right: 2px;
+}
+
+.cw-fact.is-ok { color: var(--ok); }
+.cw-fact.is-warn { color: var(--warn); }
+.cw-fact.is-danger { color: var(--danger); }
+
+.cw-fact[title] {
+  text-decoration: underline dotted color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+}
+
+.cw-fact-sep {
+  color: var(--fg-subtle);
+}
+
+/* ---------------------------------------------------------------------------
+ * all switches: groups
+ * ------------------------------------------------------------------------ */
+
+.cw-group {
+  margin-bottom: 6px;
+}
+
+#switch-list {
+  margin-top: 6px;
+}
+
+.cw-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 38px;
+  padding: 0 10px 0 4px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+  color: var(--fg);
+  text-align: left;
+}
+
+.cw-group-head:disabled {
+  opacity: 1;
+}
+
+.cw-group-head:hover:not(:disabled) .cw-group-title {
+  color: var(--accent);
+}
+
+.cw-group-chevron {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  color: var(--fg-subtle);
+  transform: rotate(-90deg);
+  transition: transform 0.22s var(--ease);
+}
+
+.cw-group.is-open .cw-group-chevron {
+  transform: none;
+}
+
+.cw-group-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cw-group-title {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 800;
+  transition: color 0.15s;
+}
+
+.cw-group-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--fg-subtle);
+}
+
+.cw-group-count {
+  min-width: 22px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--fg-subtle);
+}
+
+/* ---------------------------------------------------------------------------
+ * profiles and diff
+ * ------------------------------------------------------------------------ */
+
+.cw-profile-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 12px;
+}
+
+.cw-profile-new .input {
+  flex: 1 1 220px;
+  max-width: 320px;
+}
+
+.cw-profile-new .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.setting-row.cw-profile {
+  padding: 10px 10px;
+  margin: 0 -10px;
+  border-radius: var(--r-in);
+}
+
+.setting-row.cw-profile.is-active {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.cw-tag {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.btn.cw-del svg {
+  width: 15px;
+  height: 15px;
+}
+
+.btn.cw-del.is-armed {
+  background: color-mix(in srgb, var(--danger) 20%, var(--raise));
+  color: var(--danger);
+  font-weight: 750;
+}
+
+.empty-state.cw-empty-left {
+  padding: 18px 0;
+  text-align: left;
+}
+
+.empty-state.cw-same {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 26px 20px;
+  border-radius: var(--radius-md);
+  background: var(--well);
+  color: var(--fg-muted);
+}
+
+.empty-state.cw-same svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ok);
+}
+
+.cw-section-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.cw-section-row .adv-section-title {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.cw-section-row .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cw-diff {
+  border-radius: var(--radius-md);
+  background: var(--well);
+  padding: 6px 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cw-diff-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  padding: 3px 0;
+}
+
+.cw-diff-row + .cw-diff-row {
+  border-top: 1px solid var(--line);
+}
+
+.cw-diff-no {
+  padding: 0 10px 0 0;
+  text-align: right;
+  color: var(--fg-subtle);
+  user-select: none;
+}
+
+.cw-diff-del,
+.cw-diff-add {
+  padding: 0 12px 0 22px;
+  position: relative;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+
+.cw-diff-del::before,
+.cw-diff-add::before {
+  position: absolute;
+  left: 8px;
+  font-weight: 700;
+}
+
+.cw-diff-del {
+  color: color-mix(in srgb, var(--danger) 78%, var(--fg));
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+}
+
+.cw-diff-del::before {
+  content: "-";
+}
+
+.cw-diff-add {
+  color: color-mix(in srgb, var(--ok) 78%, var(--fg));
+  background: color-mix(in srgb, var(--ok) 9%, transparent);
+}
+
+.cw-diff-add::before {
+  content: "+";
+}
+
+.cw-diff-why {
+  margin-left: 14px;
+  color: var(--fg-subtle);
+  font-family: var(--font-sans);
+}
+
+.cw-note {
+  max-width: 78ch;
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+/* ---------------------------------------------------------------------------
+ * console: run picker, search, jump to errors
+ * ------------------------------------------------------------------------ */
+
+.console-toolbar.cw-console-top {
+  flex-wrap: nowrap;
+}
+
+.cw-run-pick {
+  flex: 0 1 300px;
+  min-width: 180px;
+}
+
+.cw-log-search {
+  flex: 1 1 200px;
+  min-width: 140px;
+}
+
+.cw-run-strip {
+  flex: none;
+  padding: 0 2px;
+}
+
+.console-output {
+  position: relative;
+}
+
+.console-actions .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.log-row mark {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--fg);
+}
+
+@keyframes cw-flash {
+  from {
+    background: color-mix(in srgb, var(--accent) 38%, transparent);
+  }
+  to {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+}
+
+.log-row.is-jumped {
+  animation: cw-flash 0.9s ease-out both;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* ---------------------------------------------------------------------------
+ * settings: keys
+ * ------------------------------------------------------------------------ */
+
+.cw-keys {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 28px;
+  padding: 4px 0 6px;
+}
+
+.cw-key {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+.cw-key kbd {
+  flex: none;
+  min-width: 118px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--raise);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.setting-control-cell .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------------------------------------------------------------------------
+ * all switches: rows that read as features
+ * ------------------------------------------------------------------------ */
+
+.cw-line {
+  margin: 3px 0 0;
+  color: var(--fg-subtle);
+  font-size: 11px;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.cw-chip {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--well);
+  color: var(--fg-subtle);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cw-chip.is-new {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cw-unit {
+  color: var(--fg-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cw-num,
+.cw-slider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.setting-control-cell .cw-num .cw-val {
+  width: 92px;
+  text-align: right;
+}
+
+.setting-control-cell .cw-wide {
+  width: 240px;
+}
+
+.cw-slider input[type="range"] {
+  width: 150px;
+  accent-color: var(--accent);
+}
+
+.cw-num-out {
+  min-width: 68px;
+  color: var(--fg);
+  font-size: 12.5px;
+  text-align: right;
+}
+
+.setting-control-cell .cw-pick {
+  flex: none;
+}
+
+/* a pick with a known problem */
+.seg-btn.is-warn:not([aria-pressed="true"]) {
+  color: var(--warn);
+}
+
+.seg-btn.is-warn[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--warn);
+}
+
+.select-wrap.is-warn .select-native {
+  box-shadow: inset 0 0 0 1.5px var(--warn);
+}
+
+.quick-hint.cw-warn {
+  color: var(--warn);
+  font-weight: 650;
+}
+
+.quick-pair .cw-shader-select {
+  min-width: 230px;
+}
+
+
+.cw-see-run {
+  margin-left: 10px;
+  font-size: 12px;
+}
+
+.btn.is-armed {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger, #e5484d) 60%, transparent);
+}
+
+/* the small chips of a switch row ("new", its home group) */
+.cw-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+}
+
+/* ============================================================================
+ * fourth pass (2026-12-10): one chrome for easy and advanced, after vodka's layout.
+ * rail with the wordmark, the pages and the version; a "ready to play" home of quick
+ * setting rows; a status line; the footer bar with the play button. See CREDITS.md.
+ * ============================================================================ */
+
+/* ---- rail ---- */
+
+.wordmark {
+  padding: 6px 10px 28px;
+  gap: 8px;
+}
+
+.nav-item {
+  transition: background 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.nav-item > svg {
+  color: var(--fg-subtle);
+  transition: color 0.16s var(--ease);
+}
+
+.nav-item:hover:not(:disabled) > svg {
+  color: var(--fg-muted);
+}
+
+.nav-item[aria-selected="true"] > svg {
+  color: var(--accent);
+}
+
+.rail-footer {
+  gap: 10px;
+}
+
+/* the mode switch: always there, never loud */
+.cw-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.cw-mode .seg-btn {
+  height: 26px;
+  min-width: 0;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--fg-subtle);
+}
+
+.cw-mode .seg-btn[aria-pressed="true"] {
+  background: var(--raise-hi);
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.cw-about {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  background: transparent;
+}
+
+.cw-about .rail-update-ver {
+  color: var(--fg-muted);
+  font-weight: 700;
+}
+
+.cw-about .rail-update-label {
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+
+/* ---- the home ---- */
+
+.is-home .page-head {
+  margin-bottom: 14px;
+}
+
+.is-home .page-title {
+  font-size: 46px;
+  font-weight: 850;
+  font-stretch: 106%;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.is-home.is-live .page-title b {
+  color: var(--ok);
+}
+
+.is-home .page-meta {
+  margin-top: 10px;
+  font-size: 14px;
+}
+
+.play-stack.cw-home {
+  gap: 16px;
+}
+
+.cw-home-last {
+  min-height: 20px;
+  margin-top: -4px;
+}
+
+.cw-home .section-head {
+  align-items: center;
+  padding-bottom: 10px;
+}
+
+.cw-home .section-title {
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--fg-muted);
+}
+
+.link-btn svg {
+  transition: transform 0.2s var(--ease);
+}
+
+.link-btn:hover:not(:disabled) svg {
+  transform: translateX(2px);
+}
+
+.cw-home .quick-item {
+  min-height: 52px;
+  gap: 16px;
+}
+
+.cw-home .quick-label {
+  font-weight: 700;
+}
+
+.cw-home .quick-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cw-home .quick-pair {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.cw-home .quick-pair:has(.cw-pills) {
+  flex: 0 1 auto;
+  max-width: 64%;
+}
+
+.seg-btn {
+  transition: background 0.16s var(--ease), color 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+/* pills that each stand alone: more than one may be on (picture, controller), or none (profiles) */
+.segmented.cw-pills {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0;
+  background: transparent;
+}
+
+.cw-pills .seg-btn {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: var(--r);
+  background: var(--well);
+}
+
+.cw-pills .seg-btn:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: var(--raise-hi);
+}
+
+.cw-pills .seg-btn[aria-pressed="true"] {
+  background: var(--accent);
+}
+
+/* the feature card under the rows */
+.mfg-inline-bar.cw-feature {
+  flex-wrap: nowrap;
+  min-height: 60px;
+  margin-top: 14px;
+  padding: 10px 14px 10px 16px;
+}
+
+.cw-feature.is-dimmed {
+  opacity: 0.5;
+}
+
+.cw-feature .mfg-inline-info {
+  gap: 13px;
+}
+
+.cw-feature-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.cw-feature-copy strong {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.cw-feature .mfg-inline-sub {
+  font-size: 12.5px;
+  color: var(--fg-subtle);
+}
+
+.cw-feature.is-mod strong {
+  color: var(--accent);
+}
+
+.cw-feature .cw-pills .seg-btn {
+  background: var(--page);
+}
+
+.cw-feature .cw-pills .seg-btn[aria-pressed="true"] {
+  background: var(--accent);
+}
+
+/* the daily bar: what differs from the tested setup, and the way back */
+.cw-daily {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 8px 10px 8px 16px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: background 0.25s var(--ease), box-shadow 0.25s var(--ease);
+}
+
+.cw-daily.has-changes {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.cw-daily.is-broken {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.cw-daily-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  min-width: 0;
+  font-size: 13.5px;
+  color: var(--fg-muted);
+}
+
+.cw-daily-text b {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.cw-changes-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cw-changes-list code {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.cw-daily-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+}
+
+.cw-daily-actions .link-btn {
+  margin: 0;
+}
+
+.cw-daily-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cw-daily.has-changes .cw-daily-btn:not(:disabled) {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+/* the status line: gpu, build, play folder, pc checks */
+.cw-home .facts-bar {
+  /* not sticky: a pinned bar cut the row behind it in half. the home fits one screen, so the bar
+   * sits at the bottom anyway, and on a small window it scrolls with the page */
+  flex: none;
+  margin: auto 0 0;
+  padding: 4px 0 0;
+  gap: 6px 24px;
+}
+
+.cw-home .fact-item.clickable {
+  cursor: pointer;
+}
+
+/* ---- footer bar ---- */
+
+.btn-launch {
+  min-width: 168px;
+  transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease), background 0.18s var(--ease), filter 0.18s var(--ease);
+}
+
+.btn.primary.btn-launch:not(:disabled):not(.is-running) {
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.btn.primary.btn-launch:hover:not(:disabled):not(.is-running) {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+
+.btn.primary.btn-launch:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.btn.primary.btn-launch.is-running.is-armed {
+  background: color-mix(in srgb, var(--danger) 26%, var(--raise));
+}
+
+.btn-launch.is-running svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---- pc setup ---- */
+
+.cw-setup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 12px 12px 16px;
+  margin-bottom: 6px;
+  border-radius: var(--r);
+  background: var(--raise);
+}
+
+.cw-setup-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-width: 0;
+}
+
+.cw-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 28px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  background: var(--well);
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.cw-badge.is-ok {
+  color: var(--ok);
+}
+
+.cw-badge.is-warn {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, var(--well));
+}
+
+.cw-setup-sub {
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+.cw-setup-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.cw-setup-actions .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cw-pc-row .setting-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.cw-pc-row .setting-label-row {
+  gap: 10px;
+}
+
+.cw-pc-wait {
+  padding: 16px 0;
+}
+
+/* ---- motion: the home comes in row by row, once ---- */
+
+#pane.is-entering .cw-home > * {
+  animation: cw-rise 0.4s var(--ease) both;
+}
+
+#pane.is-entering .cw-home > :nth-child(2) { animation-delay: 0.04s; }
+#pane.is-entering .cw-home > :nth-child(3) { animation-delay: 0.08s; }
+#pane.is-entering .cw-home > :nth-child(4) { animation-delay: 0.12s; }
+
+@media (prefers-reduced-motion: reduce) {
+  #pane.is-entering > *,
+  #pane.is-entering .cw-home > * {
+    animation: none;
+  }
+
+  .btn-launch,
+  .link-btn svg {
+    transition: none;
+    transform: none !important;
+  }
+}
+
+/* ---- small windows ---- */
+
+@media (max-width: 980px) {
+  .is-home .page-title {
+    font-size: 40px;
+  }
+
+  .cw-home .quick-pair:has(.cw-pills) {
+    max-width: 100%;
+  }
+
+  .cw-daily,
+  .cw-setup-head {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 820px) {
+  .cw-mode,
+  .cw-about .rail-update-label {
+    display: none;
+  }
+
+  .cw-about {
+    justify-content: center;
+    padding: 0 4px;
+  }
+}
+
+@media (max-height: 600px) {
+  .is-home .page-title {
+    font-size: 36px;
+  }
+
+  .cw-home .quick-item {
+    min-height: 48px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * polish pass (12-10): endings, hero, more settings, sticky tools, pc setup, rollbacks
+ * ------------------------------------------------------------------------ */
+
+/* a page that scrolls ends in a soft fade at the footer, not in a row cut in half, and has room
+ * under its last row so that row clears the fade */
+.canvas:not(.is-console) {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent);
+}
+
+.canvas:not(.is-console) .canvas-inner {
+  padding-bottom: 40px;
+}
+
+.is-home .canvas:not(.is-console) .canvas-inner {
+  padding-bottom: 26px;
+}
+
+/* the log fades at both edges, so the first and last visible lines are never sliced */
+.console-output {
+  padding: 18px 0;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}
+
+/* ---- the hero band of the home: dark to ember, abstract, with the big play button ---- */
+
+.page-head-copy {
+  min-width: 0;
+}
+
+.cw-hero-play {
+  display: none;
+}
+
+.is-home .page-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 12px;
+  padding: 14px 22px 14px 24px;
+  border-radius: var(--radius-md, 12px);
+  overflow: hidden;
+  background:
+    radial-gradient(120% 160% at 100% 100%, color-mix(in srgb, var(--accent) 20%, transparent) 0%, transparent 58%),
+    linear-gradient(100deg, var(--frame, var(--raise)) 0%, var(--raise) 55%, color-mix(in srgb, var(--accent) 9%, var(--raise)) 100%);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* road lines, very faint: the only picture in the band */
+.is-home .page-head::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(115deg, transparent 0 46px, color-mix(in srgb, var(--fg) 3%, transparent) 46px 47px);
+  -webkit-mask-image: linear-gradient(to right, transparent 30%, #000);
+  mask-image: linear-gradient(to right, transparent 30%, #000);
+}
+
+.is-home .page-head > * {
+  position: relative;
+}
+
+.is-home .page-title {
+  font-size: 40px;
+}
+
+.is-home .page-meta {
+  margin-top: 8px;
+  font-size: 13.5px;
+}
+
+/* big, and neutral: the orange play button stays the one in the footer */
+.is-home .cw-hero-play {
+  display: inline-flex;
+  flex: none;
+  height: 56px;
+  min-width: 176px;
+  padding: 0 32px;
+  border-radius: var(--r);
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 18px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+}
+
+.is-home .cw-hero-play:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+
+.is-home .cw-hero-play:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.is-home .cw-hero-play:disabled {
+  opacity: 0.5;
+}
+
+.is-home .cw-hero-play.is-running {
+  background: var(--raise);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+.is-home .cw-hero-play.is-running.is-armed {
+  background: color-mix(in srgb, var(--danger) 26%, var(--raise));
+}
+
+.play-stack.cw-home {
+  gap: 10px;
+}
+
+/* ---- the last session, as a sentence ---- */
+
+.cw-home-last {
+  gap: 4px 10px;
+  margin-top: 0;
+}
+
+.cw-verdict {
+  color: var(--fg);
+}
+
+.cw-verdict .cw-fact:not([class*='is-']) {
+  color: inherit;
+}
+
+.cw-next {
+  color: var(--fg-muted);
+  font-weight: 550;
+}
+
+.cw-last .cw-fact[title] {
+  text-decoration: none;
+}
+
+/* ---- more settings ---- */
+
+.cw-more {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 2px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 13.5px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cw-more:hover {
+  color: var(--fg);
+}
+
+.cw-more-chevron {
+  display: inline-flex;
+  transform: rotate(-90deg);
+  transition: transform 0.2s var(--ease);
+}
+
+.cw-more[aria-expanded='true'] .cw-more-chevron {
+  transform: none;
+}
+
+.cw-more-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cw-more-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-subtle);
+  font-weight: 550;
+}
+
+.cw-more-count {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+}
+
+/* the changes of the daily bar, in words */
+.cw-changes-list code {
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 30ch;
+}
+
+/* ---- all switches: search and tools stay in reach ---- */
+
+.cw-sticky-tools {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  margin: 0 -8px;
+  padding: 8px;
+  background: var(--page);
+  box-shadow: 0 10px 12px -10px var(--page), 0 1px 0 var(--line);
+}
+
+/* ---- small neutral badges: administrator, restart, newest ---- */
+
+.cw-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cw-pc-row .cw-fact {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.cw-pc-row .cw-fact.is-info {
+  color: var(--fg-muted);
+}
+
+.cw-setup-runs {
+  flex-basis: 100%;
+  font-size: 12.5px;
+  color: var(--fg-subtle);
+}
+
+/* ---- rollbacks: one dated row per build ---- */
+
+.cw-rollbacks {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 0;
+}
+
+.cw-rb-row {
+  display: grid;
+  grid-template-columns: 96px 104px 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.cw-rb-name {
+  font-weight: 750;
+  color: var(--fg);
+}
+
+.cw-rb-date {
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cw-rb-tip {
+  color: var(--fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 980px) {
+  .is-home .page-head {
+    flex-wrap: wrap;
+  }
+
+  .cw-rb-row {
+    grid-template-columns: 96px 104px minmax(0, 1fr) auto;
+  }
+
+  .cw-rb-row > :nth-child(3) {
+    display: none;
+  }
+}
+
+@media (max-height: 600px) {
+  .is-home .page-head {
+    padding-block: 12px;
+  }
+
+  .is-home .cw-hero-play {
+    height: 46px;
+  }
+}
+
+.cw-last .cw-see-run {
+  margin-left: 0;
+}
+
+.cw-crash-input {
+  width: 180px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border, #333);
+  background: var(--well);
+  color: var(--fg);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+}
+
+/* ---------------------------------------------------------------------------
+ * fifth pass (12-10): the user's own background picture, rail shortcuts and collapse,
+ * play time in the home band, the menu next to the big play button
+ * ------------------------------------------------------------------------ */
+
+/* ---- background picture: only ever the user's own, drawn into a canvas ---- */
+
+.shell {
+  position: relative;
+}
+
+.cw-bg {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.has-bg .cw-bg {
+  display: block;
+}
+
+.rail,
+.workspace {
+  position: relative;
+  z-index: 1;
+}
+
+/* faint behind the rail, clearer behind the page, always under a scrim in the page colour */
+.has-bg .rail {
+  background: color-mix(in srgb, var(--frame) 93%, transparent);
+}
+
+.has-bg .workspace {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--page) var(--cw-scrim-top, 54%), transparent) 0%,
+    color-mix(in srgb, var(--page) var(--cw-scrim, 78%), transparent) 45%,
+    color-mix(in srgb, var(--page) var(--cw-scrim-end, 88%), transparent) 100%
+  );
+}
+
+.cw-bg-range {
+  width: 170px;
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+
+.cw-bg-range:disabled {
+  opacity: 0.4;
+}
+
+/* ---- rail shortcuts and collapse ---- */
+
+.rail-nav {
+  min-height: 0;
+}
+
+.cw-shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 10px 0 12px;
+}
+
+.cw-shortcuts-title {
+  padding: 0 10px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-subtle);
+}
+
+.cw-shortcut {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.cw-shortcut > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--fg-subtle);
+}
+
+.cw-shortcut > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cw-shortcut:hover {
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  color: var(--fg);
+}
+
+.cw-shortcut:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.cw-collapse > svg {
+  transition: transform 0.16s var(--ease);
+}
+
+.app-frame.rail-collapsed {
+  --rail-width: 64px;
+}
+
+.rail-collapsed .wordmark > * {
+  visibility: hidden;
+}
+
+.rail-collapsed .nav-label,
+.rail-collapsed .nav-meta,
+.rail-collapsed .cw-shortcuts-title,
+.rail-collapsed .cw-shortcut > span,
+.rail-collapsed .cw-mode,
+.rail-collapsed .cw-about {
+  display: none;
+}
+
+.rail-collapsed .nav-item,
+.rail-collapsed .cw-shortcut {
+  justify-content: center;
+  padding: 0;
+}
+
+.rail-collapsed .cw-collapse > svg {
+  transform: scaleX(-1);
+}
+
+@media (max-width: 820px) {
+  /* the rail is icons only here already */
+  .cw-shortcuts-title,
+  .cw-shortcut > span,
+  .cw-collapse {
+    display: none;
+  }
+
+  .cw-shortcut {
+    justify-content: center;
+    padding: 0;
+  }
+}
+
+@media (max-height: 640px) {
+  .cw-shortcuts {
+    display: none;
+  }
+}
+
+/* ---- play time in the home band: big, calm, not orange ---- */
+
+.cw-playtime {
+  display: none;
+}
+
+.is-home .cw-playtime:not([hidden]) {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  margin-left: auto;
+  text-align: right;
+}
+
+.cw-playtime-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg-subtle);
+}
+
+.cw-playtime-num {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+@media (max-width: 980px) {
+  .is-home .cw-playtime:not([hidden]) {
+    display: none;
+  }
+}
+
+/* ---- the menu next to the big play button ---- */
+
+.cw-play-group {
+  display: none;
+}
+
+.is-home .cw-play-group {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.cw-play-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--fg);
+  cursor: pointer;
+  transition: background 0.16s var(--ease);
+}
+
+.cw-play-more > svg {
+  width: 18px;
+  height: 18px;
+}
+
+.cw-play-more:hover,
+.cw-play-more[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+
+.cw-play-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-height: 600px) {
+  .cw-play-more {
+    height: 46px;
+  }
+}
+
+.cw-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 232px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--raise);
+  box-shadow: inset 0 0 0 1px var(--line), 0 18px 48px rgb(0 0 0 / 0.45);
+}
+
+.cw-menu[hidden] {
+  display: none;
+}
+
+.cw-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cw-menu-item > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--fg-muted);
+}
+
+.cw-menu-item:hover:not(:disabled),
+.cw-menu-item:focus-visible {
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  outline: none;
+}
+
+.cw-menu-item:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.cw-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.cw-save-thumb {
+  width: 96px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
+  margin-right: 10px;
+  vertical-align: middle;
+}
+
+/* first run: the play folder root */
+.cw-setup-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 4px;
+}
+.cw-setup-row .input {
+  flex: 1;
+  min-width: 0;
+}

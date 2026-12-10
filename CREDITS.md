@@ -1,0 +1,57 @@
+# Credits
+
+Causeway is other people's work put together. This page lists every project it takes code from,
+every project it took ideas from, and the tools it leans on. If something of yours is here and the
+credit is wrong or missing, open an issue.
+
+Each port in the layer names its source in the commit message and in a comment beside the code, and
+each one sits behind its own switch. The launcher's own list, file by file, is in
+[launcher/CREDITS.md](launcher/CREDITS.md).
+
+## Code in this repository
+
+| Project | By | Licence | What Causeway uses |
+|---|---|---|---|
+| [VIctory](https://github.com/Marvisak/VIctory) | Marvisak and contributors | GPL-3.0-or-later | The base of the layer: loader, runtime services, Direct3D 12 back end, shader recompiler |
+| [larp (CNF build)](https://github.com/larpcity/larp) | cnf, larpcity and contributors | GPL-3.0-or-later | The VIctory fork the layer is built on; later fixes ported from its main branch (host float forms, Reflex sleep skip, the community overlay and menu look, the 10-language catalogue) |
+| GIMZZY build of larp | GIMZZY | GPL-3.0-or-later, with a 7(b) attribution term ([COPYRIGHT-GIMZZY.txt](COPYRIGHT-GIMZZY.txt)) | The layer tree this repository starts from: audio, 1440p, water and shadow fixes, Streamline frame generation, fullscreen, keyboard layout, drive mode. No public repository; the source came with the build |
+| [Darner](https://git.gtahub.st/TrustNo1/Darner) | TrustNo1 and contributors | GPL-3.0 | Streamline frame generation, mouse look, mouse buttons and key prompts (through GIMZZY), the keyboard and mouse bindings, map and menu hooks, the PS5 haptics path |
+| [VODKA](https://github.com/skuza-oss/vodka) | skuza and contributors | GPL-3.0-or-later | The launcher's base (window shell, themes, icons, Tauri layout, PC setup checks); in the layer: live button prompts, held CPU clocks, frame-wait spin, HDR metadata, depth pipeline wait, arena keep, pager backoff, one call for helper lists |
+| [DropItLikeItsHot](https://github.com/RicerBoy/DropItLikeItsHot) (DILIH) | RicerBoy and contributors | GPL-3.0 | Ray tracing preset (`LARP_RT_PRESET=fast`), exit game in the pause menu, pad hides the cursor, photo mode, trigger strength, monitor pick, first person, audio gain and reverb |
+| [Delusion](https://github.com/DelusionalWizard/Delusion) and [DelusionFix](https://github.com/DelusionalWizard/DelusionFix) | DelusionalWizard | GPL-3.0-or-later | View-finish guard, Reflex sleep skip, range-allocator lock, `v_interp_p2_f16` fix |
+| [bandaid](https://github.com/dasidk/bandaid) | dasidk and contributors | GPL-3.0 | Mesh pipeline warm-up (`LARP_MESH_WARM`) |
+| [LarpCeption](https://github.com/larpalpatin/LarpCeption) | larpalpatin | GPL-3.0 | Mip textures made on the DirectStorage worker (`LARP_MIPS_PRECREATE`) |
+| [OceanDrive](https://oceanport.site/SpaYco/OceanDrive) | SpaYco | GPL-3.0-or-later | Early submit unlock, twin depth skip, batched ray tracing instance upload; launcher ideas (run history, presets, controller choice) |
+| [thanos-larp](https://github.com/LovelyCrybaby/thanos-larp) | LovelyCrybaby | GPL-3.0 | Draw scratch reuse, inline root constants, barrier batching, buffer diffs (all off by default); launcher ideas (shader cache readout) |
+| [SomeRandomGame](https://github.com/NoneNameDev/SomeRandomGame) | NoneNameDev | GPL-3.0 | Fed-heap copies with the lock released, time of day and weather steps in the settings menu |
+| [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp) | gamingwithhomie and contributors | GPL-3.0-or-later | Vehicle camera auto-centre, RAM speed check, `larp ziplogs`, MVFG frame generator ([CREDITS-HOMIE.txt](CREDITS-HOMIE.txt)) |
+| [larp-weather-fix](https://github.com/sov87/larp-weather-fix) | sov87 | GPL-3.0 | Weather and seasons move again (`LARP_WEATHER_FIX`, through DILIH) |
+| [Larp-Universal-Rain-Fix](https://github.com/KetcappDev/Larp-Universal-Rain-Fix) | KetcappDev | MIT | Rainy weather types given a preset that rains (`LARP_RAIN_FIX`) |
+| larp-xmem | DekompileDisDih (Linux and AMD upstream: [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)) | GPL-3.0 | Shader wait budget for the newest frame; launcher start choices |
+| [XCL](https://github.com/ivall/xcl) | ivall and contributors | GPL-2.0-only | Reference only: how the title behaves under another layer. No code copied |
+
+## Ideas only, no code copied
+
+| Project | By | Licence | What it gave |
+|---|---|---|---|
+| [Ignition](https://github.com/zro-zro-zro-zro/Ignition) | zro-zro-zro-zro | MIT | Crash help (exit codes and their meaning), play time, background picture, save details read from each slot's header (save format notes by ZeroNuxi), mission thumbnails (fetched from Ignition's repository at run time, not shipped) |
+| [VIceStation](https://github.com/Nicknrss/VIceStation) | Nicknrss | GPL-3.0 | Driving the launcher with a controller, live session timer |
+| [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) | outcome | none stated | The idea of a HUD shaped for 32:9 screens |
+| [rickestrickster/larp](https://github.com/rickestrickster/larp) | rickestrickster | GPL-3.0 | Research: join wake, record-set guard, buffer counts for frame generation |
+| [jaxe](https://git.gtahub.st/MrEikka/jaxe) | MrEikka | GPL-3.0 | Research: direct heap feed, barrier dedup |
+| [hotscarlett](https://git.disroot.org/HotDaduska/hotscarlett) | HotDaduska | GPL-3.0 | Research only |
+| [Parakeet](https://github.com/lowtidev/Parakeet) | lowtidev | GPL-3.0 | Research only |
+| [dualsense-ps5-parity](https://github.com/Chris346logo/dualsense-ps5-parity) | Chris346logo | GPL-3.0 | A checklist for DualSense features against the PS5 |
+| [SandBar](https://github.com/SandBar-developer/VIctory-SandBar), [foxhound](https://github.com/readmet3xt-lab/foxhound) | SandBar-developer, readmet3xt-lab | GPL-3.0 | The earlier Causeway (before 2026-12-09) was built on SandBar; its history is still in this repository |
+
+## Tools and runtime files
+
+These are not part of this repository. Each keeps its own licence.
+
+- NVIDIA [Streamline](https://github.com/NVIDIA-RTX/Streamline), DLSS and Reflex: loaded at run time from a folder you supply.
+- AMD FidelityFX, SDL3 (zlib), the Microsoft D3D12 Agility SDK and the Visual C++ runtime: beside the layer in a package, under their own terms ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).
+- D3D12 Memory Allocator and NVIDIA Image Scaling: in the source, with their licence files.
+- [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) by dashdogy (MIT): loaded if you add it, for frame generation on RTX 20 and 30 cards.
+- [nvidiaProfileInspector](https://github.com/Orbmu2k/nvidiaProfileInspector) (MIT) and [PresentMon](https://github.com/GameTechDev/PresentMon) (MIT): used to set driver options and to measure frames while tuning. Not shipped.
+- The Archivo font in the launcher: SIL Open Font License.
+- Much of the merging, porting and testing was done with [Claude Code](https://claude.com/claude-code).
