@@ -300,11 +300,18 @@ fn sha256(path: &Path) -> Result<Vec<u8>> {
     Ok(h.finalize().to_vec())
 }
 
-/// Which build the layer exe is: the bin\<exe name>-*.exe with the same SHA-256, else
-/// "latest (MM-dd HH:mm)".
+/// Which build the layer exe is: the name in bin\<exe name>.build if its hash is this exe's,
+/// else the bin\<exe name>-*.exe with the same SHA-256, else "latest (MM-dd HH:mm)".
 pub fn build_name(paths: &Paths) -> String {
     let Ok(meta) = fs::metadata(&paths.exe) else { return "no exe".to_owned() };
     let Ok(hash) = sha256(&paths.exe) else { return "exe not readable".to_owned() };
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    if let Some(name) = fs::read_to_string(paths.exe.with_extension("build"))
+        .ok()
+        .and_then(|t| model::build_file_name(&t, &hex))
+    {
+        return name;
+    }
     let prefix = format!("{}-", paths.exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default());
     let mut names: Vec<(String, PathBuf)> = fs::read_dir(&paths.bin)
         .map(|d| {

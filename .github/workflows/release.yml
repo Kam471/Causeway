@@ -162,8 +162,10 @@ jobs:
         run: |
           $name = if ($env:TAG) { "Causeway-$env:TAG" } else { "Causeway-$($env:GITHUB_SHA.Substring(0, 8))" }
           $out = Join-Path 'dist' $name
-          New-Item -ItemType Directory -Force (Join-Path $out 'launcher'), (Join-Path $out 'play\bin'), (Join-Path $out 'game') | Out-Null
+          # package\ first: Copy-Item -Recurse stops on a folder that already exists (play\).
+          New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item -Recurse package\* $out
+          New-Item -ItemType Directory -Force (Join-Path $out 'launcher'), (Join-Path $out 'play\bin'), (Join-Path $out 'game') | Out-Null
           Copy-Item built\launcher\causeway.exe (Join-Path $out 'launcher')
           Copy-Item built\layer\larp.exe (Join-Path $out 'play\bin')
           Copy-Item LICENSE, CREDITS.md, THIRD-PARTY-NOTICES.txt, COPYRIGHT-GIMZZY.txt, CREDITS-HOMIE.txt $out
