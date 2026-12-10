@@ -1,0 +1,15 @@
+[package]
+name = "larp-title"
+description = "The title-derived data (addresses, code signatures, shader hashes, build hashes), kept out of git: neutral stubs here, the real files from LARP_TITLE_DATA."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+# Tells the build scripts of the crates that use it (`DEP_LARP_TITLE_DATA`)
+# whether the real data is built in.
+links = "larp_title"
+build = "build.rs"
+
+[lints]
+workspace = true

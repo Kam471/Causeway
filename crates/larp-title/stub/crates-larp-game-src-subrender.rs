@@ -1,0 +1,43 @@
+// The build's subrender entry, every address and signature neutral: no
+// build's hooks name it without the title data.
+#[allow(dead_code)]
+pub(crate) const SUBRENDER: Subrender = Subrender {
+    tables: TABLES,
+    wait_semaphores: SEMAPHORE_TABLE,
+    semaphore_create: 0,
+    replay: REPLAY,
+    dirty_words: DIRTY_TABLE,
+    run_phases: 0,
+    count: Site { rva: 0, old: &[] },
+    index_store: Site { rva: 0, old: &[] },
+    tag_index: Site { rva: 0, old: &[] },
+    rank_bounds: [Site { rva: 0, old: &[] }; 3],
+    async_compute: Site { rva: 0, old: &[] },
+    context_slots: Site { rva: 0, old: &[] },
+    track_slots: [Site { rva: 0, old: &[] }; 6],
+    shadow_views: [Site { rva: 0, old: &[] }; 2],
+    track_made: CallSite { rva: 0, bytes: [0; 5] },
+    async_queue: AsyncQueue {
+        alloc: Site { rva: 0, old: &[] },
+        free: Site { rva: 0, old: &[] },
+        size: 0,
+        construct: CallSite { rva: 0, bytes: [0; 5] },
+        events_at: 0,
+        event_create: 0,
+    },
+    built: &[],
+    slot_viewports: SlotViewports { table: VIEWPORT_POINTERS_TABLE, create: 0, refresh: 0, allocate: 0, size: 0 },
+    grown: &[],
+    reset: (0, RESET_TABLE),
+    particles: Particles {
+        alloc: Site { rva: 0, old: &[] },
+        free: Site { rva: 0, old: &[] },
+        size: 0,
+        constructor: 0,
+        arrays: [(0, 0, 0); 3],
+        uses: PARTICLE_USES,
+    },
+    flag_at: 0,
+    index_at: 0,
+    added: &[],
+};

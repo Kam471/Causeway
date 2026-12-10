@@ -1,0 +1,8 @@
+# The rig's build: `cargo build --config .cargo/rig.toml` (and the same for
+# clippy, test and xtask runs on the rig). The rig is an i7-14700KF (Raptor Lake);
+# the layer is CPU/draw-submission bound, so codegen for this core rather than the
+# x86-64-v3 of `.cargo/config.toml`. A build with it runs only on CPUs with every
+# Raptor Lake feature. Cargo joins the two `rustflags` lists with this one last, and
+# rustc takes the last `target-cpu`.
+[build]
+rustflags = ["-C", "target-cpu=raptorlake"]

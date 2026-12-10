@@ -1,0 +1,21 @@
+// Neutral without the title data: no build matches `BUILD`, so nothing is hooked.
+const UI_SCREENS_LOOP: usize = 0;
+const UI_SCREENS_LOOP_PROLOGUE: [u8; 7] = [0; 7];
+const FWUI_GET_BOUNDS: usize = 0;
+const FWUI_GET_BOUNDS_PROLOGUE: [u8; 8] = [0; 8];
+const FWUI_IS_FOCUSABLE_1: usize = 0;
+const FWUI_IS_FOCUSABLE_1_PROLOGUE: [u8; 8] = [0; 8];
+const FWUI_IS_FOCUSABLE_2: usize = 0;
+const FWUI_IS_FOCUSABLE_2_PROLOGUE: [u8; 8] = [0; 8];
+const FWUI_DYN_LIST_WIDGET: usize = 0;
+const FWUI_DYN_LIST_WIDGET_PROLOGUE: [u8; 8] = [0; 8];
+const FWUI_LIST_ITEM_ID0: usize = 0;
+const FWUI_LIST_ITEM_ID0_PROLOGUE: [u8; 8] = [0; 8];
+const FWUI_CTRL_PROCESS_FOCUS: usize = 0;
+const FWUI_CTRL_PROCESS_FOCUS_PROLOGUE: [u8; 8] = [0; 8];
+const FWUI_CTRL_SET_TARGET: usize = 0;
+const FWUI_CTRL_SET_TARGET_PROLOGUE: [u8; 8] = [0; 8];
+const FWUI_MGR_PROCESS_FOCUS: usize = 0;
+const FWUI_MGR_PROCESS_FOCUS_PROLOGUE: [u8; 8] = [0; 8];
+const FWUI_MGR_SET_TARGET: usize = 0;
+const FWUI_MGR_SET_TARGET_PROLOGUE: [u8; 8] = [0; 8];

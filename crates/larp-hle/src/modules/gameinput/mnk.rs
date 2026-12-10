@@ -1,0 +1,1448 @@
+//! Mouse and keyboard as a pad, from `bindings.ini` (`LARP_MNK_BINDINGS`,
+//! the file's path; unset or a file that does not read: off). Ported from
+//! Darner's `mnk.rs` (v2026.12.04.01): keys and mouse buttons press the
+//! pad's buttons, triggers and left stick as the file binds them; the
+//! mouse's motion is the right stick (the cursor kept at the window's
+//! centre and hidden while the game window has the focus); each wheel notch
+//! is a short press of `WheelUp` or `WheelDown`.
+//!
+//! Keys are read from the keyboard state the poll already has, so the F10
+//! menu, which takes the keys while open, takes these too; the mouse's look
+//! rests while it is open.
+//!
+//! Extras, each off unless the environment asks (read once, here):
+//! `LARP_WALK_KEY` (keys; or `Walk` in the file) shortens the left stick to
+//! `LARP_WALK_SCALE` (0.4) while held on foot; `LARP_ADS_SENS` (0.1 to 2.0)
+//! scales the look while a weapon is aimed on foot (`crate::mouselook`'s
+//! multiplier, or the stick's sensitivity without its hook);
+//! `LARP_LMB_MELEE=1` makes the left mouse button melee on foot and unarmed
+//! (presses X). The weapon those two read is `crate::vehicle`'s.
+//! `LARP_STICK_DRAG=1` (or `LeftStickDrag` / `RightStickDrag` in the file)
+//! makes the mouse a puzzle's stick while that key is held: it starts at the
+//! centre, follows the mouse inside the unit circle and keeps its angle when
+//! the mouse stops; letting go re-centres it, and `LARP_STICK_DRAG_RANGE`
+//! (400 counts) is how far the mouse goes for a full stick.
+//!
+//! `LARP_KEYBOARD_DRIVING=1`: at the wheel the move keys are the pedals,
+//! Shift and Ctrl lean, Space is the handbrake, the left button fires (RB) and
+//! G / Q / H are the horn, the radio wheel and the headlights.
+//! `LARP_FLIGHT_KEYS=1`: in the pilot's seat the keys fly (W / S throttle,
+//! A / D yaw, the numpad and I / J / K / L pitch and roll, Space fire, G gear).
+//! `LARP_FLIGHT_MOUSE=1`: in the pilot's seat the mouse pitches and rolls
+//! instead of turning the camera (larpcity `mouse.rs`, `vehicle.rs`,
+//! GPL-3.0).
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+
+use super::menumouse::UiMode;
+use super::{
+    A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP,
+    VIEW, X, Y,
+};
+
+/// The settings menu (F10) takes the input: the mouse rests and the cursor
+/// is left free. Set by the poll (`menu_input`).
+pub(super) static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether `vk` names a mouse button (`Mouse1`..`Mouse5` are the virtual
+/// keys 1, 2, 4, 5 and 6).
+fn is_mouse_button(vk: u8) -> bool {
+    matches!(vk, 1..=6)
+}
+
+/// The mouse buttons the window's message loop has seen down, a bit per
+/// virtual key: a press the 8 ms poll races with is still seen, and a
+/// release is the real button-up.
+static LATCHED: AtomicU32 = AtomicU32::new(0);
+
+fn latched(vk: u8) -> bool {
+    LATCHED.load(Relaxed) & (1 << vk) != 0
+}
+
+/// Forgets every button: the focus is gone, so no button-up is coming.
+pub(crate) fn forget_buttons() {
+    LATCHED.store(0, Relaxed);
+    crate::native_actions::clear_wheel();
+}
+
+/// The settings menu (F10) has the keys and the mouse (`crate::native_actions`
+/// asks, so its actions rest with the pad's).
+pub(crate) fn menu_open() -> bool {
+    MENU_OPEN.load(Relaxed)
+}
+
+/// Whether mouse button `vk` (`Mouse1`..`Mouse5` are the virtual keys 1, 2, 4,
+/// 5 and 6) is down now: the message loop's latch or the state the host has.
+pub(crate) fn mouse_button_held(vk: u8) -> bool {
+    if !is_mouse_button(vk) {
+        return false;
+    }
+    // SAFETY: a plain Win32 query.
+    (unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }) || latched(vk)
+}
+
+/// A mouse message from the window's loop. Returns whether it was a button's.
+pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
+    let (vk, held) = match message {
+        wm::WM_LBUTTONDOWN => (1u8, true),
+        wm::WM_LBUTTONUP => (1u8, false),
+        wm::WM_RBUTTONDOWN => (2, true),
+        wm::WM_RBUTTONUP => (2, false),
+        wm::WM_MBUTTONDOWN => (4, true),
+        wm::WM_MBUTTONUP => (4, false),
+        // The high word of `wparam`: XBUTTON1 is Mouse4, XBUTTON2 Mouse5.
+        wm::WM_XBUTTONDOWN | wm::WM_XBUTTONUP => {
+            let which = ((wparam >> 16) & 0xffff) as u16;
+            (if which == 2 { 6 } else { 5 }, message == wm::WM_XBUTTONDOWN)
+        }
+        _ => return false,
+    };
+    if held {
+        LATCHED.fetch_or(1 << vk, Relaxed);
+    } else {
+        LATCHED.fetch_and(!(1 << vk), Relaxed);
+    }
+    true
+}
+
+const BUTTONS: &[(&str, u32)] = &[
+    ("A", A),
+    ("B", B),
+    ("X", X),
+    ("Y", Y),
+    ("LB", LEFT_SHOULDER),
+    ("RB", RIGHT_SHOULDER),
+    ("LS", LEFT_STICK),
+    ("RS", RIGHT_STICK),
+    ("Menu", MENU),
+    ("View", VIEW),
+    ("DpadUp", UP),
+    ("DpadDown", DOWN),
+    ("DpadLeft", LEFT),
+    ("DpadRight", RIGHT),
+];
+/// The triggers, the left stick's four ways and the right stick's (look,
+/// beside the mouse).
+const AXES: [&str; 10] =
+    ["LT", "RT", "MoveLeft", "MoveRight", "MoveDown", "MoveUp", "LookLeft", "LookRight", "LookDown", "LookUp"];
+
+/// The wheel's keys with `LARP_KEYBOARD_DRIVING` at the wheel: Space is the
+/// handbrake, G the horn, Q the radio and H the headlights (larpcity's
+/// Classic PC layout; each key then does that, not its on-foot binding).
+const KEY_HANDBRAKE: u8 = 0x20;
+const KEY_HORN: u8 = b'G';
+const KEY_RADIO: u8 = b'Q';
+const KEY_HEADLIGHTS: u8 = b'H';
+/// Generic Shift and Ctrl: lean forward and back at the wheel.
+const KEY_SHIFT: u8 = 0x10;
+const KEY_CTRL: u8 = 0x11;
+
+/// The keys that fly an aircraft in the pilot's seat (`LARP_FLIGHT_KEYS`):
+/// throttle, yaw, pitch, roll, fire and the landing gear, the Classic PC
+/// layout (WASD, the numpad, Space and G). The switch turns them all on at
+/// once; a file that binds none of them still gets these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FlightKeys {
+    throttle_up: &'static [u8],
+    throttle_down: &'static [u8],
+    yaw_left: &'static [u8],
+    yaw_right: &'static [u8],
+    pitch_down: &'static [u8],
+    pitch_up: &'static [u8],
+    roll_left: &'static [u8],
+    roll_right: &'static [u8],
+    fire: &'static [u8],
+    gear: &'static [u8],
+}
+
+const FLIGHT: FlightKeys = FlightKeys {
+    throttle_up: &[b'W', 0x6B],
+    throttle_down: &[b'S', 0x6D],
+    yaw_left: &[b'A', 0x67],
+    yaw_right: &[b'D', 0x69],
+    pitch_down: &[0x68, b'I'],
+    pitch_up: &[0x65, b'K'],
+    roll_left: &[0x64, b'J'],
+    roll_right: &[0x66, b'L'],
+    fire: &[0x20, 0x60],
+    gear: &[b'G'],
+};
+
+impl FlightKeys {
+    fn all(&self) -> impl Iterator<Item = u8> + '_ {
+        [
+            self.throttle_up,
+            self.throttle_down,
+            self.yaw_left,
+            self.yaw_right,
+            self.pitch_down,
+            self.pitch_up,
+            self.roll_left,
+            self.roll_right,
+            self.fire,
+            self.gear,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+    }
+
+    /// Any flight key is bound (the switch is on): only then does the pilot's
+    /// seat fly by the keys.
+    fn any(&self) -> bool {
+        self.all().next().is_some()
+    }
+
+    fn claims(&self, vk: u8) -> bool {
+        self.all().any(|k| k == vk)
+    }
+}
+
+/// Of a key's axis and the mouse's, the one pushed further.
+fn stronger(key: f32, mouse: f32) -> f32 {
+    if mouse.abs() > key.abs() { mouse } else { key }
+}
+
+/// The wheel as two pseudo virtual keys (0x0E and 0x0F are unassigned).
+const WHEEL_UP: u8 = 0x0E;
+const WHEEL_DOWN: u8 = 0x0F;
+/// One notch, as `WM_MOUSEWHEEL` counts.
+const WHEEL_DELTA: i32 = 120;
+/// A notch presses its key this long, then lets go this long.
+const WHEEL_PULSE_MS: u64 = 70;
+const WHEEL_GAP_MS: u64 = 40;
+/// Notches waiting, at most.
+const WHEEL_QUEUE_MAX: usize = 16;
+
+/// Wheel deltas as presses: each whole notch one short press, one after
+/// another.
+#[derive(Default)]
+struct Wheel {
+    /// Delta short of a whole notch.
+    rest: i32,
+    queue: VecDeque<u8>,
+    /// The key being pressed, and until when (ms).
+    now: Option<(u8, u64)>,
+    /// No new press before this (ms).
+    free_at: u64,
+}
+
+impl Wheel {
+    /// A delta (positive: up); a turn the other way drops what was left.
+    fn scroll(&mut self, delta: i32) {
+        if delta != 0 && self.rest != 0 && (delta < 0) != (self.rest < 0) {
+            self.rest = 0;
+        }
+        self.rest = self.rest.saturating_add(delta);
+        let key = if self.rest > 0 { WHEEL_UP } else { WHEEL_DOWN };
+        let n = (self.rest / WHEEL_DELTA).unsigned_abs() as usize;
+        self.rest %= WHEEL_DELTA;
+        for _ in 0..n {
+            if self.queue.len() < WHEEL_QUEUE_MAX {
+                self.queue.push_back(key);
+            }
+        }
+    }
+
+    /// The pseudo key pressed at `ms`, if any.
+    fn poll(&mut self, ms: u64) -> Option<u8> {
+        if let Some((key, until)) = self.now {
+            if ms < until {
+                return Some(key);
+            }
+            self.now = None;
+            self.free_at = until + WHEEL_GAP_MS;
+        }
+        if ms >= self.free_at
+            && let Some(key) = self.queue.pop_front()
+        {
+            self.now = Some((key, ms + WHEEL_PULSE_MS));
+            return Some(key);
+        }
+        None
+    }
+}
+
+fn wheel() -> MutexGuard<'static, Wheel> {
+    static WHEEL: OnceLock<Mutex<Wheel>> = OnceLock::new();
+    WHEEL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A `WM_MOUSEWHEEL` delta from the window procedure: counted while mouse
+/// and keyboard is on, the window has the focus and F10 is closed.
+pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
+    if enabled() && !MENU_OPEN.load(Relaxed) && !larp_gpu::cursor_free() && unsafe { wm::GetForegroundWindow() } == hwnd {
+        wheel().scroll(delta);
+        // On the map in `LARP_MAP_MOUSE=wheel` the notches zoom (the poll
+        // takes them as trigger presses), not the weapons.
+        if !crate::mouselook::map_wheel_now() {
+            crate::native_actions::note_wheel(delta);
+        }
+    }
+}
+
+/// The native look's settings (`crate::mouselook`): `NativeAim` (1, or 0
+/// for the right stick only), `AimSensitivity` (radians per mouse count,
+/// unset: 0.0015), `InvertY` (0 or 1), `MenuMouse` (1, or 0 for the pad's way
+/// on menus and the map), and the look times what in a vehicle
+/// (`VehicleSensitivity`) and an aircraft (`AircraftSensitivity`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AimSettings {
+    pub native: bool,
+    pub sensitivity: Option<f32>,
+    pub invert_y: bool,
+    pub menus: bool,
+    /// In a car, on a motorbike, a boat or a bicycle.
+    pub vehicle: f32,
+    /// In a plane, a helicopter or a blimp.
+    pub aircraft: f32,
+}
+
+impl Default for AimSettings {
+    fn default() -> Self {
+        Self { native: true, sensitivity: None, invert_y: false, menus: true, vehicle: 1.0, aircraft: 1.0 }
+    }
+}
+
+/// A look multiplier (`VehicleSensitivity`, `AircraftSensitivity`, and the
+/// variables that set them): 0.05 to 10, as the fork's `controls.ini` has
+/// them (larp-dilih).
+fn multiplier(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().filter(|v| v.is_finite() && (0.05..=10.0).contains(v))
+}
+
+/// The variable's multiplier (`None`: unset, or not a value), for
+/// [`AimSettings`].
+fn env_multiplier(var: &str) -> Option<f32> {
+    let text = std::env::var(var).ok()?;
+    let value = multiplier(&text);
+    if value.is_none() {
+        tracing::warn!("mouse and keyboard: {var}={text} is not 0.05 to 10, not used");
+    }
+    value
+}
+
+/// The native look's settings; `None` while mouse and keyboard is off.
+pub(crate) fn aim_settings() -> Option<AimSettings> {
+    config().map(|b| b.aim)
+}
+
+fn flag(input: &str) -> Option<bool> {
+    match input.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+struct Bindings {
+    buttons: Vec<(u8, u32)>,
+    axes: [Vec<u8>; 10],
+    sensitivity: f32,
+    /// Keys that sprint: the left stick clicked as the player starts moving with one held.
+    sprint: Vec<u8>,
+    sprint_mode: SprintMode,
+    aim: AimSettings,
+    /// Keys that walk: the left stick shortened to `walk_scale` while one is
+    /// held on foot (`Walk` in the file, else `LARP_WALK_KEY`; none by default).
+    walk: Vec<u8>,
+    /// How short the left stick is while walking (`LARP_WALK_SCALE`; 0.4).
+    walk_scale: f32,
+    /// The look sensitivity multiplier while aiming a weapon on foot
+    /// (`LARP_ADS_SENS`; 1.0, no change).
+    ads_sens: f32,
+    /// On foot and unarmed, the left mouse button also melees (presses X):
+    /// `LARP_LMB_MELEE` (off by default).
+    lmb_melee: bool,
+    /// The puzzle drag is on (`LARP_STICK_DRAG=1`, or its keys in the file).
+    drag: bool,
+    /// Held: the mouse places the left / right stick where it goes, and
+    /// releasing it re-centres that stick (`LeftStickDrag` / `RightStickDrag`;
+    /// with `LARP_STICK_DRAG`: Mouse4, and R + Mouse5).
+    left_drag: Vec<u8>,
+    right_drag: Vec<u8>,
+    /// Mouse counts from the centre to a full stick (`LARP_STICK_DRAG_RANGE`;
+    /// 400, about half an inch at 800 DPI).
+    drag_range: f32,
+    /// `LARP_KEYBOARD_DRIVING`: at the wheel, move up / down are the pedals,
+    /// Shift and Ctrl lean, Space is the handbrake, the left button fires and
+    /// G / Q / H are the horn, the radio and the headlights.
+    driving: bool,
+    /// `LARP_FLIGHT_KEYS`: in the pilot's seat the keys fly the aircraft.
+    flight: bool,
+    /// `LARP_FLIGHT_MOUSE`: in the pilot's seat the mouse pitches and rolls.
+    flight_mouse: bool,
+}
+
+fn key(name: &str) -> Option<u8> {
+    let name = name.trim().to_ascii_uppercase();
+    if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() {
+        return Some(name.as_bytes()[0]);
+    }
+    if let Some(hex) = name.strip_prefix("0X") {
+        return u8::from_str_radix(hex, 16).ok().filter(|v| *v > 0 && *v < 255);
+    }
+    Some(match name.as_str() {
+        "MOUSE1" => 1,
+        "MOUSE2" => 2,
+        "MOUSE3" => 4,
+        "MOUSE4" => 5,
+        "MOUSE5" => 6,
+        "WHEELUP" => WHEEL_UP,
+        "WHEELDOWN" => WHEEL_DOWN,
+        "BACKSPACE" => 8,
+        "TAB" => 9,
+        "ENTER" => 13,
+        "SHIFT" => 16,
+        "CTRL" => 17,
+        "ALT" => 18,
+        "ESC" => 27,
+        "SPACE" => 32,
+        "LEFT" => 37,
+        "UP" => 38,
+        "RIGHT" => 39,
+        "DOWN" => 40,
+        "NUM0" => 0x60,
+        "NUM1" => 0x61,
+        "NUM2" => 0x62,
+        "NUM3" => 0x63,
+        "NUM4" => 0x64,
+        "NUM5" => 0x65,
+        "NUM6" => 0x66,
+        "NUM7" => 0x67,
+        "NUM8" => 0x68,
+        "NUM9" => 0x69,
+        "NUMMULTIPLY" => 0x6A,
+        "NUMADD" | "NUMPLUS" => 0x6B,
+        "NUMSUBTRACT" | "NUMMINUS" => 0x6D,
+        "NUMDECIMAL" | "NUMPERIOD" => 0x6E,
+        "NUMDIVIDE" => 0x6F,
+        _ => return None,
+    })
+}
+
+fn parse(file: &str) -> Result<Bindings, String> {
+    let mut b = Bindings {
+        buttons: Vec::new(),
+        axes: Default::default(),
+        sensitivity: 0.045,
+        sprint: Vec::new(),
+        sprint_mode: SprintMode::default(),
+        aim: AimSettings::default(),
+        walk: Vec::new(),
+        walk_scale: 0.4,
+        ads_sens: 1.0,
+        lmb_melee: false,
+        drag: false,
+        left_drag: Vec::new(),
+        right_drag: Vec::new(),
+        drag_range: 400.0,
+        driving: false,
+        flight: false,
+        flight_mouse: false,
+    };
+    for (i, line) in file.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let err = || format!("line {}: {}", i + 1, line);
+        let (out, input) = line.split_once('=').ok_or_else(err)?;
+        let out = out.trim();
+        if out.eq_ignore_ascii_case("Sensitivity") {
+            b.sensitivity =
+                input.trim().parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("AimSensitivity") {
+            b.aim.sensitivity = Some(
+                input.trim().parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(err)?,
+            );
+            continue;
+        }
+        if out.eq_ignore_ascii_case("NativeAim") {
+            b.aim.native = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("MenuMouse") {
+            b.aim.menus = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("SprintMode") {
+            b.sprint_mode = SprintMode::parse(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("InvertY") {
+            b.aim.invert_y = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("WalkScale") {
+            b.walk_scale = amount(input).ok_or_else(err)?.clamp(0.1, 0.95);
+            continue;
+        }
+        if out.eq_ignore_ascii_case("AdsSens") {
+            b.ads_sens = amount(input).ok_or_else(err)?.clamp(0.1, 2.0);
+            continue;
+        }
+        if out.eq_ignore_ascii_case("LmbMelee") {
+            b.lmb_melee = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("StickDrag") {
+            b.drag = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("StickDragRange") {
+            b.drag_range = amount(input).ok_or_else(err)?.clamp(50.0, 5000.0);
+            continue;
+        }
+        if out.eq_ignore_ascii_case("KeyboardDriving") {
+            b.driving = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("FlightKeys") {
+            b.flight = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("FlightMouse") {
+            b.flight_mouse = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("VehicleSensitivity") || out.eq_ignore_ascii_case("vehicle_sensitivity") {
+            b.aim.vehicle = multiplier(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("AircraftSensitivity") || out.eq_ignore_ascii_case("aircraft_sensitivity") {
+            b.aim.aircraft = multiplier(input).ok_or_else(err)?;
+            continue;
+        }
+        let keys = input.split(',').map(|k| key(k).ok_or_else(err)).collect::<Result<Vec<_>, _>>()?;
+        if out.eq_ignore_ascii_case("Sprint") {
+            b.sprint.extend(keys);
+        } else if out.eq_ignore_ascii_case("Walk") {
+            b.walk.extend(keys);
+        } else if out.eq_ignore_ascii_case("LeftStickDrag") {
+            b.left_drag.extend(keys);
+            b.drag = true;
+        } else if out.eq_ignore_ascii_case("RightStickDrag") {
+            b.right_drag.extend(keys);
+            b.drag = true;
+        } else if let Some((_, bit)) = BUTTONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(out)) {
+            b.buttons.extend(keys.into_iter().map(|k| (k, *bit)));
+        } else {
+            let index = AXES.iter().position(|s| s.eq_ignore_ascii_case(out)).ok_or_else(err)?;
+            b.axes[index].extend(keys);
+        }
+    }
+    Ok(b)
+}
+
+/// A finite number from a setting's value.
+fn amount(input: &str) -> Option<f32> {
+    input.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// The keys `LARP_WALK_KEY` names, comma separated; none when it is unset,
+/// empty, `none` or unbound.
+fn walk_keys_from_env() -> Vec<u8> {
+    let Ok(raw) = std::env::var("LARP_WALK_KEY") else { return Vec::new() };
+    let raw = raw.trim().to_ascii_lowercase();
+    if raw.is_empty() || raw == "none" || raw == "unbound" || raw == "0" {
+        return Vec::new();
+    }
+    raw.split(',').filter_map(key).collect()
+}
+
+/// The environment's switches win over the file (each read once, here):
+/// `LARP_WALK_KEY`, `LARP_WALK_SCALE`, `LARP_ADS_SENS`, `LARP_LMB_MELEE`.
+fn apply_env(b: &mut Bindings) {
+    let walk = walk_keys_from_env();
+    if !walk.is_empty() {
+        b.walk = walk;
+    }
+    if let Some(v) = std::env::var("LARP_WALK_SCALE").ok().and_then(|v| amount(&v)) {
+        b.walk_scale = v.clamp(0.1, 0.95);
+    }
+    if let Some(v) = std::env::var("LARP_ADS_SENS").ok().and_then(|v| amount(&v)) {
+        b.ads_sens = v.clamp(0.1, 2.0);
+    }
+    if std::env::var("LARP_LMB_MELEE").is_ok_and(|v| flag(&v) == Some(true)) {
+        b.lmb_melee = true;
+    }
+    if std::env::var("LARP_STICK_DRAG").is_ok_and(|v| flag(&v) == Some(true)) {
+        b.drag = true;
+        // larpcity's Classic PC layout: Mouse4 for a left-stick puzzle, R or
+        // Mouse5 for a right-stick one.
+        if b.left_drag.is_empty() {
+            b.left_drag = vec![5];
+        }
+        if b.right_drag.is_empty() {
+            b.right_drag = vec![b'R', 6];
+        }
+    }
+    if let Some(v) = std::env::var("LARP_STICK_DRAG_RANGE").ok().and_then(|v| amount(&v)) {
+        b.drag_range = v.clamp(50.0, 5000.0);
+    }
+    if std::env::var("LARP_KEYBOARD_DRIVING").is_ok_and(|v| flag(&v) == Some(true)) {
+        b.driving = true;
+    }
+    if std::env::var("LARP_FLIGHT_KEYS").is_ok_and(|v| flag(&v) == Some(true)) {
+        b.flight = true;
+    }
+    if std::env::var("LARP_FLIGHT_MOUSE").is_ok_and(|v| flag(&v) == Some(true)) {
+        b.flight_mouse = true;
+    }
+}
+
+/// The bindings, read once (`LARP_MNK_BINDINGS`); `None`: off.
+fn config() -> Option<&'static Bindings> {
+    static CONFIG: OnceLock<Option<Bindings>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let file = std::env::var_os("LARP_MNK_BINDINGS")?;
+            match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|s| parse(&s)) {
+                Ok(mut b) => {
+                    apply_env(&mut b);
+                    // The launcher's rows over bindings.ini, as its other mouse rows are.
+                    if let Some(v) = env_multiplier("LARP_MOUSE_SENS_VEHICLE") {
+                        b.aim.vehicle = v;
+                    }
+                    if let Some(v) = env_multiplier("LARP_MOUSE_SENS_AIRCRAFT") {
+                        b.aim.aircraft = v;
+                    }
+                    tracing::info!(
+                        file = %std::path::Path::new(&file).display(),
+                        buttons = b.buttons.len(),
+                        sensitivity = b.sensitivity,
+                        sprint = ?b.sprint_mode,
+                        walk = ?b.walk,
+                        walk_scale = b.walk_scale,
+                        ads_sensitivity = b.ads_sens,
+                        lmb_melee = b.lmb_melee,
+                        vehicle = b.aim.vehicle,
+                        aircraft = b.aim.aircraft,
+                        "mouse and keyboard: on, as bindings.ini binds them"
+                    );
+                    Some(b)
+                }
+                Err(e) => {
+                    tracing::warn!("mouse and keyboard: off, bindings.ini does not read: {e}");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+pub(crate) fn enabled() -> bool {
+    config().is_some()
+}
+
+/// The cursor is hidden: mouse and keyboard on, F10 closed, the cursor held
+/// at the window's centre for the look.
+pub(crate) fn hides_cursor() -> bool {
+    enabled() && !MENU_OPEN.load(Relaxed) && (crate::mouselook::captured() || mouse().centered)
+}
+
+#[derive(Default)]
+struct Mouse {
+    window: usize,
+    velocity: [f32; 2],
+    stick: [f32; 2],
+    last: Option<Instant>,
+    last_motion: Option<Instant>,
+    centered: bool,
+    /// The mouse is a minigame's right stick in this poll (it holds its angle
+    /// when the mouse stops); `false` the poll before and after.
+    in_minigame: bool,
+    /// Where the puzzle drag has put each stick (raw, before the dead-zone
+    /// clear); `None` when that drag's key is not held.
+    drag_left: Option<[f32; 2]>,
+    drag_right: Option<[f32; 2]>,
+}
+
+fn mouse() -> MutexGuard<'static, Mouse> {
+    static STATE: OnceLock<Mutex<Mouse>> = OnceLock::new();
+    STATE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The cursor's displacement from the client area's centre, and the cursor
+/// put back there; `None` without the focus, or with the cursor outside
+/// the client area before the look has it.
+fn recenter(hwnd: HWND, centered: bool) -> Option<[i32; 2]> {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut cursor = POINT { x: 0, y: 0 };
+    // SAFETY: plain Win32 queries on a window of this process.
+    unsafe {
+        if wm::GetClientRect(hwnd, &mut rect) == 0 || rect.right <= 0 || rect.bottom <= 0 {
+            return None;
+        }
+        let mut top_left = POINT { x: 0, y: 0 };
+        let mut bottom_right = POINT { x: rect.right, y: rect.bottom };
+        if windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut top_left) == 0
+            || windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut bottom_right) == 0
+            || wm::GetCursorPos(&mut cursor) == 0
+            || wm::GetForegroundWindow() != hwnd
+        {
+            return None;
+        }
+        // Not pulled from the title bar or outside before the look has it.
+        if !centered
+            && (cursor.x < top_left.x || cursor.x >= bottom_right.x || cursor.y < top_left.y || cursor.y >= bottom_right.y)
+        {
+            return None;
+        }
+        let center = POINT {
+            x: top_left.x + (bottom_right.x - top_left.x) / 2,
+            y: top_left.y + (bottom_right.y - top_left.y) / 2,
+        };
+        let delta = [cursor.x - center.x, cursor.y - center.y];
+        if delta != [0, 0] && wm::SetCursorPos(center.x, center.y) == 0 {
+            return None;
+        }
+        Some(delta)
+    }
+}
+
+impl Mouse {
+    fn update_look(&mut self, delta: [i32; 2], now: Instant, elapsed: Duration, sensitivity: f32) {
+        if delta != [0, 0] {
+            self.last_motion = Some(now);
+            // The keyboard and mouse are playing: a resting pad sleeps
+            // (`LARP_PAD_WAKE`).
+            super::note_kbm_activity();
+        }
+        if self.last_motion.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(40)) {
+            self.velocity = [0.0; 2];
+            self.stick = [0.0; 2];
+            return;
+        }
+        let seconds = elapsed.as_secs_f32().max(0.001);
+        let weight = 1.0 - (-seconds / 0.020).exp();
+        // Velocity filtered before it is limited: clamping bursts first
+        // loses motion at low frame rates.
+        for (v, d) in self.velocity.iter_mut().zip([delta[0] as f32, -(delta[1] as f32)]) {
+            let target = d * sensitivity * 0.008 / seconds;
+            *v += weight * (target - *v);
+        }
+        let length = self.velocity[0].hypot(self.velocity[1]);
+        if length <= 0.001 {
+            self.stick = [0.0; 2];
+        } else {
+            // Small movements past the controller's dead zone, direction kept.
+            let gain = (0.24 + 0.76 * length.min(1.0)) / length;
+            self.stick = self.velocity.map(|v| v * gain);
+        }
+    }
+
+    /// A minigame's right stick: `delta` counts move it from where it was left
+    /// (`sensitivity * 0.06` a count), kept inside the unit circle, so tracing
+    /// a circle turns the stick round its rim and stopping holds the angle
+    /// (lockpick, hotwire, fishing, the rotate-the-stick minigames).
+    fn update_positional_stick(&mut self, delta: [i32; 2], sensitivity: f32) {
+        let scale = sensitivity * 0.06;
+        let mut x = self.stick[0] + delta[0] as f32 * scale;
+        let mut y = self.stick[1] - delta[1] as f32 * scale;
+        let r = x.hypot(y);
+        if r > 1.0 {
+            x /= r;
+            y /= r;
+        }
+        self.stick = [x, y];
+    }
+}
+
+/// The pad mouse and keyboard make now, `keys` the keyboard's held keys as
+/// the poll has them; `None` while off.
+pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
+    let b = config()?;
+    let mut m = mouse();
+    // SAFETY: plain Win32 queries.
+    let hwnd = unsafe { wm::GetForegroundWindow() };
+    let mut pid = 0;
+    unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
+    if MENU_OPEN.load(Relaxed) || hwnd.is_null() || pid != std::process::id() {
+        crate::mouselook::set_captured(hwnd, false);
+        *m = Mouse::default();
+        *wheel() = Wheel::default();
+        crate::native_actions::clear_wheel();
+        return Some(PadState::default());
+    }
+    if m.window != hwnd as usize {
+        *m = Mouse { window: hwnd as usize, ..Default::default() };
+    }
+    // GIMZZY: F2 freed the pointer: the mouse is not the game's at all (no look, no buttons, no wheel);
+    // the keyboard still plays.
+    let free = larp_gpu::cursor_free();
+    if free {
+        crate::mouselook::set_captured(hwnd, false);
+        *m = Mouse { window: hwnd as usize, ..Default::default() };
+        *wheel() = Wheel::default();
+        crate::native_actions::clear_wheel();
+    }
+    // Where the player sits, read only when a seat feature is on: the pedals
+    // and the flight keys (`LARP_KEYBOARD_DRIVING`, `LARP_FLIGHT_KEYS`), the
+    // walk key, the weapon's extras.
+    let need_seat = b.driving
+        || b.flight
+        || b.lmb_melee
+        || b.ads_sens != 1.0
+        || !b.walk.is_empty()
+        || b.aim.vehicle != 1.0
+        || b.aim.aircraft != 1.0;
+    let seat = if need_seat { crate::vehicle::seat() } else { crate::vehicle::Seat::None };
+    let in_vehicle = seat != crate::vehicle::Seat::None;
+    let driving = b.driving && seat == crate::vehicle::Seat::Driver;
+    let flying = b.flight && seat == crate::vehicle::Seat::AircraftPilot;
+    let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
+    // The pilot's seat with the mouse flying: it is the stick, not the camera.
+    let flight_mouse = flying && b.flight_mouse && !free && crate::mouselook::menu_or_paused().is_none();
+
+    // The title's look takes the mouse 1:1 in the world; on its menus the
+    // cursor is free, and on the weapon wheel the mouse is the stick.
+    // A right-stick minigame (the title's own mappings say so, frame 0 with
+    // `LARP_NATIVE_ACTIONS`) takes the mouse as a positional stick that keeps
+    // its angle when the mouse stops.
+    let minigame = !free && crate::native_actions::minigame_right_stick_active();
+    // Puzzle drag (`LARP_STICK_DRAG`): while its key is held the mouse places
+    // that stick, and letting go re-centres it (larpcity `mouse.rs`).
+    let drag_ok = b.drag && !free && crate::mouselook::menu_or_paused().is_none();
+    let drag_left = drag_ok && b.left_drag.iter().copied().any(|vk| binding_held(keys, vk));
+    let drag_right = drag_ok && b.right_drag.iter().copied().any(|vk| binding_held(keys, vk));
+    let dragging = drag_left || drag_right;
+    if b.drag && !dragging {
+        m.drag_left = None;
+        m.drag_right = None;
+    }
+    // The mouse is a stick now (a minigame's, a puzzle's, the aircraft's), not
+    // the camera.
+    crate::mouselook::set_stick_routed(!free && (minigame || dragging || flight_mouse));
+    if minigame != m.in_minigame {
+        m.stick = [0.0; 2];
+        m.velocity = [0.0; 2];
+        m.in_minigame = minigame;
+    }
+    let native = !free
+        && !minigame
+        && !dragging
+        && !flight_mouse
+        && crate::mouselook::installed()
+        && crate::mouselook::menu_or_paused().is_none();
+    // `LARP_MAP_MOUSE=wheel`: the map keeps the mouse captured and moving
+    // nothing; its wheel zooms as the triggers do and the buttons stay the
+    // bindings' (larpcity `mapmouse.rs`, `wheel_only`).
+    let map_wheel = !free && crate::mouselook::map_wheel_now();
+    crate::mouselook::set_captured(hwnd, native || minigame || map_wheel || dragging || flight_mouse);
+    let native = native && !crate::mouselook::radial_wheel_active();
+    let now = Instant::now();
+    let elapsed = m.last.map_or(Duration::from_millis(8), |last| now.duration_since(last));
+    if native {
+        m.velocity = [0.0; 2];
+        m.stick = [0.0; 2];
+        m.centered = false;
+        m.last = Some(now);
+    } else if free {
+        // Nothing from the mouse.
+    } else if map_wheel {
+        // The map's wheel only: the cursor stays at the centre and nothing
+        // else from the mouse reaches the map.
+        if elapsed >= Duration::from_millis(8) {
+            let _ = recenter(hwnd, m.centered);
+            m.centered = true;
+            m.last = Some(now);
+        }
+        m.stick = [0.0; 2];
+        m.velocity = [0.0; 2];
+    } else if flight_mouse {
+        // The aircraft's stick: the mouse pitches and rolls (larpcity
+        // `mouse.rs`, `flight_mouse`), through the same smoothing as the look.
+        let delta = if crate::mouselook::installed() {
+            crate::mouselook::take_stick_delta()
+        } else if elapsed >= Duration::from_millis(8) {
+            let displacement = recenter(hwnd, m.centered);
+            let d = if m.centered { displacement.unwrap_or_default() } else { [0, 0] };
+            m.centered = displacement.is_some();
+            m.last = Some(now);
+            d
+        } else {
+            [0, 0]
+        };
+        m.update_look(delta, now, elapsed, b.sensitivity);
+        m.last = Some(now);
+    } else if dragging {
+        // The puzzle's stick: the mouse places it from the centre, held inside
+        // the unit circle; released, it re-centres (above).
+        let delta = if crate::mouselook::installed() {
+            crate::mouselook::take_stick_delta()
+        } else if elapsed >= Duration::from_millis(8) {
+            let displacement = recenter(hwnd, m.centered);
+            let d = if m.centered { displacement.unwrap_or_default() } else { [0, 0] };
+            m.centered = displacement.is_some();
+            m.last = Some(now);
+            d
+        } else {
+            [0, 0]
+        };
+        let range = b.drag_range;
+        let invert = b.aim.invert_y;
+        advance_drag(&mut m.drag_left, drag_left, delta, range, invert);
+        advance_drag(&mut m.drag_right, drag_right, delta, range, invert);
+        m.stick = [0.0; 2];
+        m.velocity = [0.0; 2];
+    } else if minigame {
+        // The mouse is the minigame's stick: its raw counts, or the cursor's
+        // displacement when the look's hook is off.
+        let delta = if crate::mouselook::installed() {
+            crate::mouselook::take_stick_delta()
+        } else if elapsed >= Duration::from_millis(8) {
+            let displacement = recenter(hwnd, m.centered);
+            let d = if m.centered { displacement.unwrap_or_default() } else { [0, 0] };
+            m.centered = displacement.is_some();
+            m.last = Some(now);
+            d
+        } else {
+            [0, 0]
+        };
+        m.update_positional_stick(delta, b.sensitivity);
+    } else if crate::mouselook::installed() && !crate::mouselook::captured() {
+        // A menu: the cursor is the title's and the player's, not the look's.
+        *m = Mouse { window: hwnd as usize, ..Default::default() };
+    } else if elapsed >= Duration::from_millis(8) {
+        let displacement = recenter(hwnd, m.centered);
+        let delta = if m.centered { displacement.unwrap_or_default() } else { [0, 0] };
+        m.centered = displacement.is_some();
+        // Aiming scales the look here too (the stick path, no look hook), and
+        // so does the seat: a car's or an aircraft's multiplier
+        // (`VehicleSensitivity`, `AircraftSensitivity`). `seat` is read above
+        // only when a multiplier asks for it.
+        let ads = if ARMED_AIMING.load(Relaxed) { b.ads_sens } else { 1.0 };
+        let seat_scale = match seat {
+            crate::vehicle::Seat::AircraftPilot => b.aim.aircraft,
+            crate::vehicle::Seat::Driver | crate::vehicle::Seat::Passenger => b.aim.vehicle,
+            crate::vehicle::Seat::None => 1.0,
+        };
+        m.update_look(delta, now, elapsed, b.sensitivity * ads * seat_scale);
+        m.last = Some(now);
+    }
+    // The mouse buttons held now, a bit per virtual key.
+    // SAFETY: plain Win32 queries.
+    let physical = [1u8, 2, 4, 5, 6]
+        .into_iter()
+        .filter(|vk| !free && unsafe { GetAsyncKeyState((*vk).into()) } < 0)
+        .fold(0u32, |v, vk| v | 1 << vk);
+    // On the title's menus and map the mouse is theirs (`menumouse`): its
+    // buttons and wheel are not the bindings'. Back in the world, a button
+    // still held from a menu's click does nothing until let go.
+    let ui = crate::mouselook::ui_mode();
+    let was_ui = UI_WAS_ON.swap(ui != UiMode::None, Relaxed);
+    if ui != UiMode::None && !was_ui {
+        forget_buttons();
+        *wheel() = Wheel::default();
+    } else if ui == UiMode::None && was_ui {
+        SWALLOWED.store(physical, Relaxed);
+        forget_buttons();
+    }
+    let swallowed = SWALLOWED.fetch_and(physical, Relaxed) & physical;
+    let ui_pad = super::menumouse::pad(ui, physical);
+    static START: OnceLock<Instant> = OnceLock::new();
+    let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
+    let wheel_key = wheel().poll(ms);
+    let held = |vk: u8| match vk {
+        _ if ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
+        // On the map in `LARP_MAP_MOUSE=wheel` the wheel is the zoom, not the
+        // key bound to `WheelUp` / `WheelDown`; the buttons stay the bindings'.
+        WHEEL_UP | WHEEL_DOWN if map_wheel => false,
+        WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
+        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || physical & (1 << vk) != 0),
+        _ => key_held(keys, vk),
+    };
+    let axes = b.axes.each_ref().map(|keys| u8::from(keys.iter().copied().any(held)) as f32);
+    let moving = axes[2..6].iter().any(|a| *a != 0.0);
+    let sprint_wanted = ui == UiMode::None && !map_wheel && moving && b.sprint.iter().copied().any(held);
+    let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
+    // At the wheel and in the pilot's seat the keys that take over there do
+    // that, not what they do on foot (larpcity `mouse.rs`, `eval_buttons`).
+    let seat_claims = |vk: u8| {
+        (driving
+            && (matches!(vk, KEY_SHIFT | KEY_CTRL | 0xA0..=0xA3)
+                // In the cinematic camera Space is the title's again.
+                || (!cinematic && vk == KEY_HANDBRAKE)
+                || vk == KEY_HORN
+                || vk == KEY_RADIO
+                || vk == KEY_HEADLIGHTS))
+            || (flying && FLIGHT.claims(vk))
+    };
+    let mut buttons = b.buttons.iter()
+        .filter(|(vk, _)| !seat_claims(*vk) && held(*vk))
+        .fold(ui_pad.buttons, |v, (_, bit)| v | bit)
+        | sprint_buttons;
+    // The map's wheel as the triggers zoom: up zooms in (the right trigger),
+    // down out (the left one), one press a notch.
+    let (mut left_trigger, mut right_trigger) = if map_wheel {
+        match wheel_key {
+            Some(WHEEL_UP) => (0.0, 1.0),
+            Some(WHEEL_DOWN) => (1.0, 0.0),
+            _ => (0.0, 0.0),
+        }
+    } else {
+        (axes[0].max(ui_pad.left_trigger), axes[1].max(ui_pad.right_trigger))
+    };
+    let mut left_x = axes[3] - axes[2];
+    let mut left_y = axes[5] - axes[4];
+    let wheel_open = crate::mouselook::radial_wheel_active();
+
+    // At the wheel (`LARP_KEYBOARD_DRIVING`): move up / down are the pedals,
+    // Shift and Ctrl lean, the left button fires, and G / Q / H are the horn,
+    // the radio wheel and the headlights (larpcity `mouse.rs`,
+    // `apply_driving_overrides` and `eval_buttons`).
+    if driving {
+        let on = |vk: u8| u8::from(held(vk)) as f32;
+        left_trigger = left_trigger.max(axes[4]);
+        right_trigger = right_trigger.max(axes[5]);
+        if !cinematic && !wheel_open {
+            if held(1) {
+                buttons |= RIGHT_SHOULDER;
+            }
+            if held(KEY_HANDBRAKE) {
+                buttons |= A;
+            }
+        }
+        if held(KEY_HORN) {
+            buttons |= LEFT_STICK;
+        }
+        if held(KEY_RADIO) {
+            buttons |= LEFT;
+        }
+        if held(KEY_HEADLIGHTS) {
+            buttons |= X;
+        }
+        left_y = on(KEY_SHIFT) - on(KEY_CTRL);
+    }
+
+    // The pilot's seat (`LARP_FLIGHT_KEYS`): the keys fly (larpcity
+    // `apply_flight_overrides`): throttle on the triggers, pitch and roll on
+    // the left stick, yaw on X / B, fire on RB and the gear on LS.
+    if flying && FLIGHT.any() {
+        let on = |keys: &[u8]| u8::from(keys.iter().copied().any(|vk| held(vk))) as f32;
+        let free = |keys: &[u8]| u8::from(keys.iter().copied().any(|vk| !FLIGHT.claims(vk) && held(vk))) as f32;
+        let (mv_left, mv_right) = (b.axes[2].as_slice(), b.axes[3].as_slice());
+        let (mv_down, mv_up) = (b.axes[4].as_slice(), b.axes[5].as_slice());
+        left_x = (on(FLIGHT.roll_right) - on(FLIGHT.roll_left) + free(mv_right) - free(mv_left)).clamp(-1.0, 1.0);
+        left_y = (on(FLIGHT.pitch_down) - on(FLIGHT.pitch_up) + free(mv_up) - free(mv_down)).clamp(-1.0, 1.0);
+        right_trigger = right_trigger.max(on(FLIGHT.throttle_up));
+        left_trigger = left_trigger.max(on(FLIGHT.throttle_down));
+        if on(FLIGHT.yaw_left) > 0.0 {
+            buttons |= X;
+        }
+        if on(FLIGHT.yaw_right) > 0.0 {
+            buttons |= B;
+        }
+        if on(FLIGHT.fire) > 0.0 {
+            buttons |= RIGHT_SHOULDER;
+        }
+        if on(FLIGHT.gear) > 0.0 {
+            buttons |= LEFT_STICK;
+        }
+    }
+
+    // The weapon-aware extras (`LARP_LMB_MELEE`, `LARP_ADS_SENS`; both off by
+    // default): on foot, the left mouse button melees when the player is
+    // unarmed, and the look is scaled while aiming (larpcity `mouse.rs`).
+    let extras = b.lmb_melee || b.ads_sens != 1.0;
+    let on_foot = extras && !in_vehicle;
+    let unarmed = if on_foot { crate::vehicle::is_unarmed() } else { None };
+    if b.lmb_melee && on_foot && !wheel_open && unarmed == Some(true) && held(1) {
+        buttons |= X;
+    }
+    let aiming = on_foot && !wheel_open && unarmed == Some(false) && left_trigger > 0.5;
+    ARMED_AIMING.store(aiming, Relaxed);
+    crate::mouselook::set_look_scale(if aiming { b.ads_sens } else { 1.0 });
+    // The walk key shortens the left stick on foot, its direction kept.
+    if !in_vehicle && b.walk.iter().copied().any(held) {
+        (left_x, left_y) = walk_stick(left_x, left_y, b.walk_scale);
+    }
+    // The puzzle drag's sticks, past the dead zone; while the left one is
+    // dragged the look stick rests.
+    let (drag_left_stick, drag_right_stick) = (m.drag_left.map(drag_output), m.drag_right.map(drag_output));
+    if let Some((x, y)) = drag_left_stick {
+        (left_x, left_y) = (x, y);
+    }
+    // `LARP_FLIGHT_MOUSE`: the pilot's stick, the mouse's push kept where it is
+    // further than the keys'.
+    if flight_mouse {
+        left_x = stronger(left_x, m.stick[0]);
+        left_y = stronger(left_y, m.stick[1]);
+    }
+    let (mut right_x, mut right_y) = if flight_mouse {
+        (0.0, 0.0)
+    } else {
+        // The look keys over the mouse, each axis on its own, as before.
+        (
+            if axes[7] - axes[6] != 0.0 { axes[7] - axes[6] } else { m.stick[0] },
+            if axes[9] - axes[8] != 0.0 { axes[9] - axes[8] } else { m.stick[1] },
+        )
+    };
+    if let Some((x, y)) = drag_right_stick {
+        (right_x, right_y) = (x, y);
+    } else if dragging && drag_left {
+        (right_x, right_y) = (0.0, 0.0);
+    }
+
+    Some(PadState {
+        buttons,
+        left_trigger,
+        right_trigger,
+        left_x,
+        left_y,
+        right_x,
+        right_y,
+    })
+}
+
+/// A binding's key or mouse button held now, before the menu state is known
+/// (the puzzle drag's keys are read that early).
+fn binding_held(keys: &[KeyState], vk: u8) -> bool {
+    if is_mouse_button(vk) {
+        // SAFETY: a plain Win32 query.
+        (unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }) || latched(vk)
+    } else {
+        key_held(keys, vk)
+    }
+}
+
+/// The game's stick dead zone, cleared radially for the puzzle drag (as the
+/// mouse-look curve does) so a small drag already registers its direction.
+const DRAG_DEAD_ZONE: f32 = 0.24;
+/// Drags shorter than this (stick units) stay centred.
+const DRAG_REST: f32 = 0.02;
+
+fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
+    let len = x.hypot(y);
+    if len > 1.0 { (x / len, y / len) } else { (x, y) }
+}
+
+/// The stick's place after `delta` counts: `range` counts make a full stick,
+/// mouse up is stick up (unless `invert_y`), and it stays inside the unit
+/// circle, so circling the mouse turns the stick round its rim (larpcity
+/// `mouse.rs`, `drag_step`).
+fn drag_step(pos: [f32; 2], delta: [i32; 2], range: f32, invert_y: bool) -> [f32; 2] {
+    let y_sign = if invert_y { 1.0 } else { -1.0 };
+    let (x, y) =
+        normalize_unit_circle(pos[0] + delta[0] as f32 / range, pos[1] + delta[1] as f32 * y_sign / range);
+    [x, y]
+}
+
+/// The stick a drag place gives the game: centred while short, else its
+/// direction kept and its length lifted past the pad's dead zone.
+fn drag_output(pos: [f32; 2]) -> (f32, f32) {
+    let len = pos[0].hypot(pos[1]);
+    if len < DRAG_REST {
+        return (0.0, 0.0);
+    }
+    let out = DRAG_DEAD_ZONE + (1.0 - DRAG_DEAD_ZONE) * len.min(1.0);
+    (pos[0] / len * out, pos[1] / len * out)
+}
+
+/// Advances one stick's drag: held, it starts at the centre and follows the
+/// mouse; released, it is gone (the stick recentres).
+fn advance_drag(slot: &mut Option<[f32; 2]>, held: bool, delta: [i32; 2], range: f32, invert_y: bool) {
+    if !held {
+        *slot = None;
+        return;
+    }
+    *slot = Some(drag_step(slot.unwrap_or([0.0; 2]), delta, range, invert_y));
+}
+
+/// Whether `vk` is held in `keys`. The poll reports Shift, Ctrl and Alt by
+/// side only (`0xA0`..=`0xA5`, as devices do), so their generic keys
+/// (`0x10`..=`0x12`, the names Shift, Ctrl and Alt) are either side's.
+fn key_held(keys: &[KeyState], vk: u8) -> bool {
+    let sides = match vk {
+        0x10 => [0xA0, 0xA1],
+        0x11 => [0xA2, 0xA3],
+        0x12 => [0xA4, 0xA5],
+        _ => [vk, vk],
+    };
+    keys.iter().any(|k| sides.contains(&k.virtual_key))
+}
+
+/// A sprint click starts this long after the player starts moving (the
+/// stick already pushed when the game sees it in), and holds this long.
+const SPRINT_DELAY: Duration = Duration::from_millis(60);
+const SPRINT_CLICK: Duration = Duration::from_millis(120);
+/// `tap`: A pressed this long, then let go this long, over and over.
+const SPRINT_TAP_ON: Duration = Duration::from_millis(70);
+const SPRINT_TAP_OFF: Duration = Duration::from_millis(90);
+
+/// How the pad sprints (`SprintMode` in bindings.ini).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SprintMode {
+    /// The left stick clicked once as the player starts moving.
+    #[default]
+    Click,
+    /// The left stick held in while moving.
+    HoldLs,
+    /// A tapped over and over while moving (GTA V's way).
+    TapA,
+    /// A held while moving.
+    HoldA,
+}
+
+impl SprintMode {
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "click" => Self::Click,
+            "hold" | "holdls" => Self::HoldLs,
+            "tap" | "tapa" => Self::TapA,
+            "holda" => Self::HoldA,
+            _ => return None,
+        })
+    }
+}
+
+/// Sprint as the pad does it, while the player moves with a sprint key held
+/// (never standing still, where the stick's click is another action).
+#[derive(Default)]
+struct Sprint {
+    /// Since when sprint has been wanted.
+    since: Option<Instant>,
+}
+
+impl Sprint {
+    /// The pad buttons sprint presses now.
+    fn step(&mut self, wanted: bool, now: Instant, mode: SprintMode) -> u32 {
+        if !wanted {
+            self.since = None;
+            return 0;
+        }
+        let since = *self.since.get_or_insert(now);
+        let t = now.duration_since(since);
+        match mode {
+            SprintMode::Click => {
+                if t >= SPRINT_DELAY && t < SPRINT_DELAY + SPRINT_CLICK {
+                    LEFT_STICK
+                } else {
+                    0
+                }
+            }
+            SprintMode::HoldLs => LEFT_STICK,
+            SprintMode::HoldA => A,
+            SprintMode::TapA => {
+                let period = (SPRINT_TAP_ON + SPRINT_TAP_OFF).as_micros();
+                if t.as_micros() % period < SPRINT_TAP_ON.as_micros() { A } else { 0 }
+            }
+        }
+    }
+}
+
+fn lock_sprint() -> MutexGuard<'static, Sprint> {
+    static SPRINT: OnceLock<Mutex<Sprint>> = OnceLock::new();
+    SPRINT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Aiming a weapon on foot at the last poll: `ads_sens` scales the look.
+static ARMED_AIMING: AtomicBool = AtomicBool::new(false);
+
+/// The left stick shortened to `scale` (its direction kept) while walking.
+fn walk_stick(x: f32, y: f32, scale: f32) -> (f32, f32) {
+    let len = x.hypot(y);
+    if len <= 0.001 {
+        return (x, y);
+    }
+    (x / len * scale, y / len * scale)
+}
+
+/// Whether the weapon-aware extras are asked for (`LARP_LMB_MELEE`,
+/// `LARP_ADS_SENS`): `crate::vehicle` then reads the equipped weapon.
+pub(crate) fn weapon_extras_wanted() -> bool {
+    config().is_some_and(|b| b.lmb_melee || b.ads_sens != 1.0)
+}
+
+/// Whether anything needs where the player sits (`LARP_KEYBOARD_DRIVING`,
+/// `LARP_FLIGHT_KEYS`, the walk key, the weapon's extras): `crate::vehicle`
+/// then sets the image up even with the camera auto-centre left to the title.
+pub(crate) fn vehicle_seat_wanted() -> bool {
+    config().is_some_and(|b| {
+        b.driving || b.flight || !b.walk.is_empty() || b.lmb_melee || b.ads_sens != 1.0 || b.aim.vehicle != 1.0 || b.aim.aircraft != 1.0
+    })
+}
+
+/// Whether keyboard driving is asked for (`LARP_KEYBOARD_DRIVING`).
+pub(crate) fn keyboard_driving_wanted() -> bool {
+    config().is_some_and(|b| b.driving)
+}
+
+
+/// The mouse was the menus' at the last poll.
+static UI_WAS_ON: AtomicBool = AtomicBool::new(false);
+/// Mouse buttons held since a menu let the mouse go: ignored until let go.
+static SWALLOWED: AtomicU32 = AtomicU32::new(0);
+
+/// The windows' message handler (`larp_gpu::on_window_input`): mouse
+/// buttons and the wheel noted, the buttons forgotten with the focus, and
+/// the cursor hidden over the client area while the look holds it. Every
+/// message but a hidden cursor's goes on to the window as before.
+pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    // Our own menu (F10) open: it notes the mouse's moves, clicks and wheel
+    // for its next poll; the message goes on as before.
+    if MENU_OPEN.load(Relaxed) {
+        crate::settings::mouse_message(hwnd, message, wparam, lparam);
+    }
+    // The prompts follow the last device used: a button or a notch of the
+    // wheel is the mouse's, unless our own menu has it.
+    if !MENU_OPEN.load(Relaxed)
+        && matches!(
+            message,
+            wm::WM_LBUTTONDOWN
+                | wm::WM_RBUTTONDOWN
+                | wm::WM_MBUTTONDOWN
+                | wm::WM_XBUTTONDOWN
+                | wm::WM_MOUSEWHEEL
+        )
+    {
+        super::note_input(super::LastInput::KeyboardMouse);
+    }
+    // A pad in use and the window fullscreen: no cursor (`padcursor`, LARP_PAD_HIDES_CURSOR).
+    if let Some(answer) = super::padcursor::window_message(hwnd, message, lparam) {
+        return Some(answer);
+    }
+    // Without bindings.ini: the keyboard and mouse of `LARP_CONTROLS` (`mouse`).
+    if !enabled() {
+        return super::mouse::handle_window_message(hwnd, message, wparam, lparam).then_some(0);
+    }
+    crate::mouselook::window_message(hwnd, message, lparam);
+    // The title's menus and map: the cursor shows and is theirs.
+    let ui = crate::mouselook::ui_mode();
+    if ui != UiMode::None {
+        match message {
+            wm::WM_SETCURSOR if (lparam & 0xFFFF) as u32 == wm::HTCLIENT => {
+                // SAFETY: plain Win32 calls on the window's thread; a system cursor.
+                unsafe { wm::SetCursor(wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW)) };
+                return Some(1);
+            }
+            wm::WM_KILLFOCUS => forget_buttons(),
+            _ => {
+                super::menumouse::window_message(ui, hwnd, message, wparam, lparam);
+            }
+        }
+        return None;
+    }
+    match message {
+        wm::WM_MOUSEWHEEL => wheel_scroll(hwnd, i32::from((wparam >> 16) as u16 as i16)),
+        wm::WM_KILLFOCUS => forget_buttons(),
+        wm::WM_SETCURSOR if (lparam & 0xFFFF) as u32 == wm::HTCLIENT && hides_cursor() => {
+            // SAFETY: a plain Win32 call on the window's thread.
+            unsafe { wm::SetCursor(std::ptr::null_mut()) };
+            return Some(1);
+        }
+        _ => {
+            note_button(message, wparam);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hold the walk key: the stick keeps its direction and is shortened
+    /// (larpcity `mouse.rs`, `walk_stick`).
+    #[test]
+    fn walk_stick_keeps_direction_and_shortens() {
+        let (x, y) = walk_stick(1.0, 1.0, 0.4);
+        assert!((x.hypot(y) - 0.4).abs() < 1e-5);
+        assert!((x - y).abs() < 1e-6 && x > 0.0);
+        let (x, y) = walk_stick(0.0, -1.0, 0.4);
+        assert!(x.abs() < 1e-6 && (y + 0.4).abs() < 1e-6);
+        assert_eq!(walk_stick(0.0, 0.0, 0.4), (0.0, 0.0));
+    }
+
+    /// The extras' keys and values read from the file: the walk key and its
+    /// scale, the aiming sensitivity, the left button's melee, the puzzle
+    /// drag's keys and range. Out-of-range values are clamped; a file without
+    /// them leaves everything as it was.
+    #[test]
+    fn the_extras_read_from_the_bindings() {
+        let b = parse("Walk = L, Mouse4\nWalkScale = 0.5\nAdsSens = 0.6\nLmbMelee = 1\nKeyboardDriving = 1\nFlightKeys = 1\nFlightMouse = 1\nLeftStickDrag = Mouse4\nRightStickDrag = R, Mouse5\nStickDragRange = 300\n").unwrap();
+        assert_eq!(b.walk, vec![b'L', 5]);
+        assert_eq!(b.walk_scale, 0.5);
+        assert_eq!(b.ads_sens, 0.6);
+        assert!(b.lmb_melee);
+        assert!(b.driving && b.flight && b.flight_mouse);
+        assert!(b.drag);
+        assert_eq!(b.left_drag, vec![5]);
+        assert_eq!(b.right_drag, vec![b'R', 6]);
+        assert_eq!(b.drag_range, 300.0);
+        // Clamped, not refused.
+        let b = parse("WalkScale = 9\nAdsSens = 9\nStickDragRange = 9000\n").unwrap();
+        assert_eq!(b.walk_scale, 0.95);
+        assert_eq!(b.ads_sens, 2.0);
+        assert_eq!(b.drag_range, 5000.0);
+        // Nothing set: nothing changes.
+        let b = parse("Sensitivity = 0.045\n").unwrap();
+        assert!(b.walk.is_empty() && b.left_drag.is_empty() && b.right_drag.is_empty());
+        assert_eq!(b.walk_scale, 0.4);
+        assert_eq!(b.ads_sens, 1.0);
+        assert!(!b.lmb_melee && !b.drag && !b.driving && !b.flight && !b.flight_mouse);
+    }
+
+    /// Tracing a circle with the mouse turns the puzzle's stick round its rim;
+    /// a short drag clears the pad's dead zone; letting go recentres it
+    /// (larpcity `mouse.rs`, `drag_step` / `drag_output`).
+    #[test]
+    fn drag_step_turns_round_the_rim_and_recentres() {
+        let range = 400.0;
+        let rim = drag_step([0.0; 2], [400, 0], range, false);
+        assert!((rim[0] - 1.0).abs() < 1e-6 && rim[1] == 0.0);
+        // Past the rim the stick stays full.
+        assert!(drag_step([0.0; 2], [4000, 0], range, false)[0] <= 1.0 + 1e-6);
+        // Mouse up is stick up unless inverted.
+        assert!(drag_step([0.0; 2], [0, -400], range, false)[1] > 0.99);
+        assert!(drag_step([0.0; 2], [0, -400], range, true)[1] < -0.99);
+        // Circling turns the angle, the length kept.
+        let turned = drag_step(rim, [0, -400], range, false);
+        assert!((turned[0].hypot(turned[1]) - 1.0).abs() < 1e-6 && turned[1] > 0.0);
+        // A short place still moves the stick past the dead zone.
+        let (x, y) = drag_output([0.2, 0.0]);
+        assert!(x > DRAG_DEAD_ZONE && y == 0.0);
+        assert_eq!(drag_output([0.0; 2]), (0.0, 0.0));
+        // Released, the stick recentres.
+        let mut slot = Some([0.5, 0.5]);
+        advance_drag(&mut slot, false, [10, 10], range, false);
+        assert_eq!(slot, None);
+    }
+
+    /// The pilot's seat's keys are claimed from the on-foot ones, and of a
+    /// key's axis and the mouse's the further pushed wins.
+    #[test]
+    fn flight_keys_are_claimed_and_the_strongest_axis_wins() {
+        assert!(FLIGHT.claims(b'W') && FLIGHT.claims(0x68) && FLIGHT.claims(0x20));
+        assert!(!FLIGHT.claims(b'X'));
+        assert_eq!(stronger(0.2, -0.7), -0.7);
+        assert_eq!(stronger(0.6, -0.2), 0.6);
+    }
+
+    /// `VehicleSensitivity` and `AircraftSensitivity` (the fork's
+    /// `vehicle_sensitivity` and `aircraft_sensitivity` spellings too) are
+    /// the look's multipliers; out of 0.05 to 10 the file does not read, as
+    /// its other values; unset, both are 1 (no change).
+    #[test]
+    fn vehicle_and_aircraft_sensitivities_scale_the_look() {
+        let b = parse("LookLeft = J\nVehicleSensitivity = 0.5\nAircraftSensitivity = 1.5\n").expect("read");
+        assert_eq!((b.aim.vehicle, b.aim.aircraft), (0.5, 1.5));
+        let b = parse("vehicle_sensitivity = 2\naircraft_sensitivity = 0.75\n").expect("read");
+        assert_eq!((b.aim.vehicle, b.aim.aircraft), (2.0, 0.75));
+        let b = parse("LookLeft = J\n").expect("read");
+        assert_eq!((b.aim.vehicle, b.aim.aircraft), (1.0, 1.0));
+        assert!(parse("VehicleSensitivity = 0\n").is_err());
+        assert!(parse("AircraftSensitivity = 20\n").is_err());
+    }
+}

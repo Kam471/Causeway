@@ -1,0 +1,1078 @@
+//! Reflex (NVIDIA's low latency mode): the driver holds the title's update
+//! thread at the start of a game tick until the card can take the frame that
+//! tick makes, so the frame's input is read as late as it can be and no
+//! frame waits in the queue behind another.
+//!
+//! The driver needs two things from an application: a call in which it may
+//! sleep, just before a frame's simulation reads its input, and markers that
+//! say where a frame's simulation, its submission and its present begin and
+//! end, each with the frame's number. The title has neither (a console has
+//! no such driver), so the layer gives both from what it knows of the
+//! title's frame:
+//!
+//! - The sleep and the simulation's markers stand around the title's
+//!   in-game tick (`larp_game::hooks::Hooks::ingame_tick`), on its update
+//!   thread: the tick runs the job graph that reads the pads, updates the
+//!   game, then waits for the render thread and builds the frame's draws.
+//! - The submission begins where the title's submit thread begins a frame
+//!   (the origin event, [`crate::frame`]) and ends at its present; the
+//!   present's markers stand around the layer's present of it. With frame
+//!   generation that is where the frame is handed over: the driver puts the
+//!   number on the swap chain's next present, whichever picture that shows.
+//!
+//! A frame's number is given at its tick and has to stand on its present,
+//! which another thread makes a tick or two later. It goes there with the
+//! frame, by the three places where the title hands a frame on:
+//!
+//! - The update thread flips the frame heaps once in the tick, when the
+//!   render thread has finished the frame before and before it is let into
+//!   this one ([`frame_built`]): the tick's number waits there for the
+//!   render thread. A number still waiting from an earlier flip is of a
+//!   frame the render thread never began.
+//! - The render thread begins a frame by posting its token item to the
+//!   submit thread ([`frame_posted`], `Hooks::post_frame_token`): the
+//!   number joins a queue in the items' order, or with no number waiting
+//!   (a frame no tick built: the loading screen) a new one does.
+//! - The submit thread runs that item as the origin event and takes the
+//!   queue's oldest number; the present that follows carries it.
+//!
+//! A tick that builds no frame (a change of the game's state) marks a
+//! simulation whose number no present takes.
+//!
+//! The calls are NVAPI's (`nvapi64.dll`): the driver's own on Windows, and
+//! under Proton dxvk-nvapi's, which hands them to vkd3d-proton's low latency
+//! device (`VK_NV_low_latency2`). dxvk-nvapi numbers the frames anew in the
+//! order it first sees each; vkd3d-proton takes the number 0 as none,
+//! expects the presents' numbers to rise, and gives each submission the
+//! lowest number of a simulation start above the last present's end. Numbers
+//! from one counter, first marked at their ticks and presented in the ticks'
+//! order, meet all of it; where frames of ticks and frames of none mix (into
+//! and out of the loading screen) a present can come out of order, and
+//! vkd3d-proton then leaves it without a number.
+//!
+//! The mode is asked for ([`set`]: off, on, or on with boost, which also
+//! holds the card at its highest clock whatever the load) by the layer's
+//! settings, at the start and from its menu while the title runs. What is
+//! asked for is given to the driver by the title's thread that next comes
+//! to a tick, an origin event or a present, so these calls are first made
+//! where the host device is sure to be there. Under Proton NVAPI is not
+//! loaded at all while the mode stays off; on Windows the driver profile
+//! has loaded it before the device (`crate::nvprofile`).
+
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Instant;
+
+use windows::core::Interface;
+
+/// NVAPI's functions, by their numbers for `nvapi_QueryInterface`.
+const INITIALIZE: u32 = 0x0150_E828;
+const SET_SLEEP_MODE: u32 = 0xAC1C_A9E0;
+const SLEEP: u32 = 0x852C_D1D2;
+const SET_LATENCY_MARKER: u32 = 0xD998_4C05;
+const GET_LATENCY: u32 = 0x1A58_7F9C;
+
+/// `NV_SET_SLEEP_MODE_PARAMS_V1`.
+#[repr(C)]
+struct SleepMode {
+    version: u32,
+    low_latency: u8,
+    boost: u8,
+    /// The shortest frame the driver's sleep allows, 0 for no limit.
+    minimum_interval_us: u32,
+    use_markers: u8,
+    use_min_queue_time: u8,
+    reserved: [u8; 30],
+}
+
+/// `NV_LATENCY_MARKER_PARAMS_V1`.
+#[repr(C)]
+struct Marker {
+    version: u32,
+    frame: u64,
+    kind: u32,
+    reserved0: u64,
+    reserved: [u8; 56],
+}
+
+const _: () = assert!(size_of::<SleepMode>() == 44 && size_of::<Marker>() == 88);
+
+/// One frame of the driver's latency report, in microseconds: when its
+/// input was sampled, its simulation ran, its submission was made, it was
+/// presented and the card drew it. The fields Streamline's `sl::ReflexReport`
+/// (`sl_reflex.h`, `kStructVersion1`, behind its own `sl::BaseStructure`:
+/// `crate::streamline::ReflexReport`) and NVAPI's
+/// `NV_LATENCY_RESULT_PARAMS_V1::FrameReport` (`nvapi.h`) share, in the
+/// same order.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+#[allow(dead_code)] // The layout is the header's; the line below reads part of it.
+pub(crate) struct Report {
+    frame_id: u64,
+    input_sample_time: u64,
+    sim_start_time: u64,
+    sim_end_time: u64,
+    render_submit_start_time: u64,
+    render_submit_end_time: u64,
+    present_start_time: u64,
+    present_end_time: u64,
+    driver_start_time: u64,
+    driver_end_time: u64,
+    os_render_queue_start_time: u64,
+    os_render_queue_end_time: u64,
+    gpu_render_start_time: u64,
+    gpu_render_end_time: u64,
+    gpu_active_render_time_us: u32,
+    gpu_frame_time_us: u32,
+}
+
+/// `NV_LATENCY_RESULT_PARAMS_V1::FrameReport`: [`Report`], then what only
+/// its own header has, up to the 240 bytes of one entry.
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+struct NvReport {
+    report: Report,
+    camera_constructed_time: u64,
+    cross_adapter_copy_time_us: u32,
+    ai_frame_time_us: u32,
+    reserved: [u8; 104],
+}
+
+// By hand: `Default` is derived for arrays of up to 32 only.
+impl Default for NvReport {
+    fn default() -> Self {
+        NvReport {
+            report: Report::default(),
+            camera_constructed_time: 0,
+            cross_adapter_copy_time_us: 0,
+            ai_frame_time_us: 0,
+            reserved: [0; 104],
+        }
+    }
+}
+
+/// `NV_LATENCY_RESULT_PARAMS_V1` (`nvapi.h`): the report of the last 64
+/// frames.
+#[repr(C)]
+#[allow(dead_code)]
+struct NvLatency {
+    version: u32,
+    frame_report: [NvReport; 64],
+    reserved: [u8; 32],
+}
+
+const _: () = assert!(
+    size_of::<Report>() == 120 && size_of::<NvReport>() == 240 && size_of::<NvLatency>() == 15400
+);
+
+/// A structure's version word: its size, and version 1 above it.
+pub(crate) const fn version<T>() -> u32 {
+    size_of::<T>() as u32 | 1 << 16
+}
+
+/// `NV_LATENCY_MARKER_TYPE`.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum Kind {
+    SimulationStart = 0,
+    SimulationEnd = 1,
+    SubmitStart = 2,
+    SubmitEnd = 3,
+    PresentStart = 4,
+    PresentEnd = 5,
+}
+
+struct Api {
+    /// The host device (it lives as long as the process), as NVAPI takes it.
+    device: usize,
+    set_sleep_mode: unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32,
+    sleep: unsafe extern "C" fn(*mut c_void) -> i32,
+    marker: unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32,
+    /// `NvAPI_D3D_GetLatency`, where the driver has it: the NGX path's
+    /// frame latency report ([`latency_line`]).
+    get_latency: Option<unsafe extern "C" fn(*mut c_void, *mut NvLatency) -> i32>,
+}
+
+/// What the driver's low latency mode is asked to be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Mode {
+    Off = 0,
+    On = 1,
+    /// On, and the card held at its highest clock.
+    Boost = 2,
+}
+
+/// NVAPI's calls, or why there are none; looked for when the mode is first
+/// asked to be on.
+static API: OnceLock<Result<Api, String>> = OnceLock::new();
+/// The mode asked for, the one last given to the driver (`NONE` before the
+/// first), and whether the driver has the mode on.
+static WANTED: AtomicU8 = AtomicU8::new(Mode::On as u8);
+static GIVEN: AtomicU8 = AtomicU8::new(NONE);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+const NONE: u8 = u8::MAX;
+
+/// Asks for `mode`, from any thread at any time.
+pub fn set(mode: Mode) {
+    WANTED.store(mode as u8, Relaxed);
+}
+
+// The opt-in Reflex frame limiter (CNF's, ported from Delusion): the
+// driver's sleep keeps each frame at least an interval long, so the card
+// never has frames queued ahead of it and a frame's input is read as late
+// as it can be. `LARP_REFLEX_LIMIT=1` takes the base rate from the title's
+// frame-rate cap ([`set_frame_cap`]); `LARP_REFLEX_LIMIT_FPS=<n>` (10 to
+// 240) gives it instead, for a card that cannot reach the cap (a limit at
+// the cap does nothing there). The title's own cap is left as it is. With
+// neither, the interval is 0 (no limit), as before.
+
+/// The title's frame-rate cap as last applied (0: not yet, or the limiter
+/// is off), and the interval last given to the driver in microseconds.
+static TITLE_CAP: AtomicU32 = AtomicU32::new(0);
+static LIMIT_GIVEN: AtomicU32 = AtomicU32::new(0);
+
+/// `LARP_REFLEX_LIMIT` exactly "1", and `LARP_REFLEX_LIMIT_FPS` where it
+/// parses to 10..=240; read once.
+fn switches() -> (bool, Option<u32>) {
+    static SWITCHES: OnceLock<(bool, Option<u32>)> = OnceLock::new();
+    *SWITCHES.get_or_init(|| {
+        let limit = std::env::var("LARP_REFLEX_LIMIT").is_ok_and(|v| v == "1");
+        let fps = std::env::var("LARP_REFLEX_LIMIT_FPS").ok().and_then(|v| parse_fps(&v));
+        (limit, fps)
+    })
+}
+
+fn parse_fps(text: &str) -> Option<u32> {
+    text.trim().parse::<u32>().ok().filter(|fps| (10..=240).contains(fps))
+}
+
+/// The title's frame-rate cap, at each apply of its settings; kept only
+/// with `LARP_REFLEX_LIMIT=1`.
+pub fn set_frame_cap(fps: f64) {
+    if switches().0 {
+        TITLE_CAP.store(if fps.is_finite() && fps > 0.0 { fps.min(1000.0) as u32 } else { 0 }, Relaxed);
+    }
+}
+
+/// A limit for the driver: its interval, and what it was made of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Limit {
+    interval_us: u32,
+    base_fps: u32,
+    generated: u32,
+}
+
+const NO_LIMIT: Limit = Limit { interval_us: 0, base_fps: 0, generated: 0 };
+
+/// The shortest frame, in microseconds, for `base_fps` of the title's
+/// frames a second with `generated` frames generated to each (0: no
+/// limit). Streamline's limiter counts the generated presents too.
+fn interval_us(base_fps: u32, generated: u32) -> u32 {
+    if base_fps == 0 {
+        return 0;
+    }
+    (1_000_000.0 / (f64::from(base_fps) * (f64::from(generated) + 1.0))).round() as u32
+}
+
+/// The limit for mode `wanted` now.
+fn wanted_limit(wanted: u8) -> Limit {
+    let (limit, fps) = switches();
+    if wanted == Mode::Off as u8 || (!limit && fps.is_none()) {
+        return NO_LIMIT;
+    }
+    let base_fps = fps.unwrap_or_else(|| TITLE_CAP.load(Relaxed));
+    if base_fps == 0 {
+        return NO_LIMIT;
+    }
+    // Only Streamline counts generated presents in its limiter; NVAPI's
+    // sleep is between the title's own frames.
+    let generated = if crate::streamline::active()
+        && crate::dlssfg::running() == Some(crate::dlssfg::Generator::Streamline)
+    {
+        crate::dlssfg::generated_each()
+    } else {
+        0
+    };
+    Limit { interval_us: interval_us(base_fps, generated), base_fps, generated }
+}
+
+/// One line when a limit is given.
+fn said_limit(limit: Limit, through: &str) {
+    if limit.interval_us != 0 {
+        tracing::info!(
+            interval_us = limit.interval_us,
+            base_fps = limit.base_fps,
+            generated = limit.generated,
+            "Reflex: frame limiter through {through} (LARP_REFLEX_LIMIT / LARP_REFLEX_LIMIT_FPS)"
+        );
+    }
+}
+
+/// For the settings menu: how the mode stands now.
+pub fn status() -> String {
+    let wanted = WANTED.load(Relaxed);
+    if GIVEN.load(Relaxed) != wanted {
+        return "Given to the driver at the title's next frame.".to_owned();
+    }
+    match API.get() {
+        Some(Err(why)) if wanted != Mode::Off as u8 => format!("Not there: {why}."),
+        _ if wanted != Mode::Off as u8 && !ACTIVE.load(Relaxed) => "The driver refused the mode.".to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// Where the calls go: Streamline's where it is set up
+/// (`crate::streamline`: DLSS frame generation needs Reflex to go through
+/// it), else NVAPI's.
+#[derive(Clone, Copy)]
+enum Backend {
+    Nvapi(&'static Api),
+    Streamline,
+}
+
+/// The calls while the mode is on. A change of what is asked for is given
+/// to the driver first.
+fn api() -> Option<Backend> {
+    let wanted = WANTED.load(Relaxed);
+    if GIVEN.load(Relaxed) != wanted || LIMIT_GIVEN.load(Relaxed) != wanted_limit(wanted).interval_us {
+        give(wanted);
+    }
+    if !ACTIVE.load(Relaxed) {
+        return None;
+    }
+    if crate::streamline::active() {
+        return Some(Backend::Streamline);
+    }
+    API.get()?.as_ref().ok().map(Backend::Nvapi)
+}
+
+/// The frame the present being made carries (0: none), for its constants
+/// (`crate::dlssfg`, with Streamline).
+static PRESENTING: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn presenting_frame() -> u64 {
+    PRESENTING.load(Relaxed)
+}
+
+/// Gives the mode asked for to the driver: one thread at a time.
+#[cold]
+fn give(wanted: u8) {
+    static GIVING: Mutex<()> = Mutex::new(());
+    let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let limit = wanted_limit(wanted);
+    if GIVEN.load(Relaxed) == wanted && LIMIT_GIVEN.load(Relaxed) == limit.interval_us {
+        return;
+    }
+    let on = wanted != Mode::Off as u8;
+    if crate::streamline::active() {
+        // Through Streamline, whose markers DLSS-G needs whatever the mode:
+        // they are given with the mode off too.
+        let given = crate::streamline::reflex_mode(u32::from(wanted), limit.interval_us);
+        if given {
+            said_limit(limit, "Streamline");
+        }
+        if given {
+            tracing::info!(
+                mode = ?[Mode::Off, Mode::On, Mode::Boost][usize::from(wanted.min(2))],
+                "Reflex: through Streamline; the update thread sleeps before each game tick as it says"
+            );
+        } else {
+            tracing::warn!("Reflex: Streamline refused the mode; no sleep and no markers");
+        }
+        ACTIVE.store(given, Relaxed);
+        LIMIT_GIVEN.store(limit.interval_us, Relaxed);
+        GIVEN.store(wanted, Relaxed);
+        return;
+    }
+    // Off with NVAPI never loaded: nothing to tell the driver.
+    let api = if on { Some(API.get_or_init(load)) } else { API.get() };
+    let active = match api {
+        None => false,
+        Some(Err(why)) => {
+            if on {
+                tracing::info!("Reflex: not available: {why}");
+            }
+            false
+        }
+        Some(Ok(api)) => {
+            let boost = wanted == Mode::Boost as u8;
+            let mut mode = SleepMode {
+                version: version::<SleepMode>(),
+                low_latency: u8::from(on),
+                boost: u8::from(boost),
+                minimum_interval_us: limit.interval_us,
+                use_markers: 1,
+                use_min_queue_time: 0,
+                reserved: [0; 30],
+            };
+            // SAFETY: the host device and a structure of the version it
+            // names. The mode is the device's: a swap chain made later
+            // takes it.
+            let status = unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) };
+            if status != 0 {
+                tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
+                false
+            } else if on {
+                tracing::info!(
+                    boost,
+                    "Reflex: low latency mode on; the update thread sleeps before each game tick for as long as the driver says"
+                );
+                said_limit(limit, "NVAPI");
+                true
+            } else {
+                tracing::info!("Reflex: low latency mode off");
+                false
+            }
+        }
+    };
+    ACTIVE.store(active, Relaxed);
+    LIMIT_GIVEN.store(limit.interval_us, Relaxed);
+    GIVEN.store(wanted, Relaxed);
+}
+
+/// NVAPI's one export, which takes a function's number and returns the
+/// function or null.
+pub(crate) type Query = unsafe extern "C" fn(u32) -> *mut c_void;
+
+/// NVAPI (`nvapi64.dll`), loaded and initialised: its export, for this
+/// module's calls and the driver profile's (`crate::nvprofile`). `Err`
+/// where the library or its driver is not there.
+pub(crate) fn interface() -> Result<Query, String> {
+    static QUERY: OnceLock<Result<Query, String>> = OnceLock::new();
+    QUERY
+        .get_or_init(|| {
+            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+            let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
+            // SAFETY: a terminated name.
+            let module = unsafe { LoadLibraryW(name.as_ptr()) };
+            if module.is_null() {
+                return Err("no nvapi64.dll: the card's driver is not NVIDIA's".into());
+            }
+            // SAFETY: a loaded module and a terminated name.
+            let query = unsafe { GetProcAddress(module, c"nvapi_QueryInterface".as_ptr().cast()) }
+                .ok_or("nvapi64.dll has no nvapi_QueryInterface")?;
+            // SAFETY: the export is of that signature.
+            let query: Query = unsafe { std::mem::transmute(query) };
+            // SAFETY: as above.
+            let initialize = unsafe { query(INITIALIZE) };
+            if initialize.is_null() {
+                return Err("NVAPI has no NvAPI_Initialize".into());
+            }
+            // SAFETY: NVAPI's initialisation, which takes nothing.
+            let status = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(initialize)() };
+            if status != 0 {
+                return Err(format!("NvAPI_Initialize: status {status}"));
+            }
+            Ok(query)
+        })
+        .clone()
+}
+
+fn load() -> Result<Api, String> {
+    let host = crate::host::host().ok_or("no host device")?;
+    crate::vendor::nvidia_only()?;
+    let query = interface()?;
+    let find = |id: u32, name: &str| {
+        // SAFETY: NVAPI's export ([`Query`]).
+        let f = unsafe { query(id) };
+        if f.is_null() { Err(format!("NVAPI has no {name}")) } else { Ok(f) }
+    };
+    // SAFETY: each is NVAPI's function of that number, with its signature
+    // from NVAPI's header.
+    let (set_sleep_mode, sleep, marker) = unsafe {
+        (
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32>(find(
+                SET_SLEEP_MODE,
+                "NvAPI_D3D_SetSleepMode",
+            )?),
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(find(SLEEP, "NvAPI_D3D_Sleep")?),
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32>(find(
+                SET_LATENCY_MARKER,
+                "NvAPI_D3D_SetLatencyMarker",
+            )?),
+        )
+    };
+    // Optional: a driver without it still has the mode, and only the
+    // latency line goes without.
+    let get_latency = find(GET_LATENCY, "NvAPI_D3D_GetLatency").ok().map(|f| {
+        // SAFETY: NVAPI's function of that number, with its signature from
+        // NVAPI's header.
+        unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut NvLatency) -> i32>(f) }
+    });
+    Ok(Api { device: host.device.as_raw() as usize, set_sleep_mode, sleep, marker, get_latency })
+}
+
+/// The counter the frames' numbers come from (the first is 1).
+static LAST: AtomicU64 = AtomicU64::new(0);
+
+fn number() -> u64 {
+    LAST.fetch_add(1, Relaxed) + 1
+}
+
+/// The frames whose present has ended. With [`LAST`], what a tick's number
+/// minus this leaves are the frames in flight: ticked and not yet presented.
+/// Depth mode's trigger (`LARP_REFLEX_SLEEP=depth`).
+static PRESENTED: AtomicU64 = AtomicU64::new(0);
+
+/// The frame of the tick being run (only the update thread ticks), and the
+/// last one whose heaps flipped.
+static TICK: AtomicU64 = AtomicU64::new(0);
+static FLIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// The frame the update thread has built and the render thread has not
+/// begun, 0 for none.
+static BUILT: AtomicU64 = AtomicU64::new(0);
+
+/// A frame's number, and whether a tick gave it.
+type Frame = (u64, bool);
+
+/// Frames whose token item the render thread has posted and the submit
+/// thread has not run, oldest first, and the frame the submit thread is in.
+#[derive(Default)]
+struct Submitting {
+    posted: VecDeque<Frame>,
+    current: Option<Frame>,
+}
+
+/// The render thread ends a frame only when the submit thread has made the
+/// present before last (one present is in flight), so more posted frames
+/// than this are of items that did not come to the origin event.
+const POSTED: usize = 4;
+
+fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
+    static SUBMITTING: OnceLock<Mutex<Submitting>> = OnceLock::new();
+    SUBMITTING.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Since the last line: sleeps, the ticks the depth gate skipped, their
+/// microseconds and the longest; presents that carried a tick's number and
+/// those that carried their own; built frames the render thread did not begin
+/// and posted ones the submit thread did not; calls NVAPI refused.
+static SLEEPS: AtomicU64 = AtomicU64::new(0);
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
+static SLEPT_US: AtomicU64 = AtomicU64::new(0);
+static LONGEST_US: AtomicU64 = AtomicU64::new(0);
+static OF_A_TICK: AtomicU64 = AtomicU64::new(0);
+static OF_THEIR_OWN: AtomicU64 = AtomicU64::new(0);
+static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
+static NOT_RUN: AtomicU64 = AtomicU64::new(0);
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+
+fn mark(api: Backend, frame: u64, kind: Kind) {
+    let given = match api {
+        Backend::Streamline => crate::streamline::marker(kind as u32, frame),
+        Backend::Nvapi(api) => {
+            let mut marker = Marker { version: version::<Marker>(), frame, kind: kind as u32, reserved0: 0, reserved: [0; 56] };
+            // SAFETY: the host device and a structure of the version it names.
+            unsafe { (api.marker)(api.device as *mut c_void, &mut marker) == 0 }
+        }
+    };
+    if !given {
+        REFUSED.fetch_add(1, Relaxed);
+    }
+}
+
+/// Whether a `LARP_REFLEX_SLEEP` value leaves the pre-tick sleep on: unset,
+/// empty and every word but `0`, `off`, `false` and `no` do.
+fn parse_sleep_enabled(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// Whether a `LARP_REFLEX_SLEEP` value is `depth`: the sleep only while the
+/// pipeline already holds frames ahead of the card.
+fn parse_sleep_depth(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("depth"))
+}
+
+/// The frames already in flight at which `LARP_REFLEX_SLEEP=depth` sleeps
+/// again (`LARP_REFLEX_SLEEP_DEPTH`, 0 to 4, default 1): 0 is every tick, as
+/// without the switch, and a value it cannot read stays 1.
+fn parse_depth_k(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|k| *k <= 4).unwrap_or(1)
+}
+
+/// `LARP_REFLEX_SLEEP_TARGET_MS` in microseconds, 0 for unset: with it set,
+/// depth mode also sleeps while the PC latency the report last gave is above
+/// it, for a queue of the driver's that the ticks' and presents' count cannot
+/// see. The report is read only with `LARP_LATENCY_REPORT=1`.
+fn parse_target_us(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .and_then(|ms| ms.checked_mul(1_000))
+        .unwrap_or(0)
+}
+
+/// What `LARP_REFLEX_SLEEP` asks of the pre-tick sleep.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sleep {
+    /// Unset, empty or any value but the two below: every tick.
+    Always,
+    /// `0`, `off`, `false`, `no`: none at all.
+    Off,
+    /// `depth`: only while the pipeline already holds `k` frames ahead.
+    Depth { k: u64, target_us: u64 },
+}
+
+/// Whether a tick at `depth` frames already in flight takes the pre-tick
+/// sleep: always, never, or — in depth mode — from the `k`th frame ahead on,
+/// and there also while the PC latency the report last gave is above the
+/// target (0 for no such arm, and 0 before the first line).
+fn sleeps(mode: Sleep, depth: u64, last_pc_us: u64) -> bool {
+    match mode {
+        Sleep::Always => true,
+        Sleep::Off => false,
+        Sleep::Depth { k, target_us } => depth >= k || (target_us != 0 && last_pc_us > target_us),
+    }
+}
+
+/// What [`tick_begin`] does before a tick (`LARP_REFLEX_SLEEP`, default on).
+/// `LARP_REFLEX_SLEEP=0` skips the sleep alone; `LARP_REFLEX_SLEEP=depth`
+/// sleeps only on the ticks whose frame has one or more already in flight
+/// ahead of the card (`LARP_REFLEX_SLEEP_DEPTH`, default 1; 0 is every tick,
+/// as without the switch), so the update thread first fills an empty pipeline
+/// and the sleep then overlaps the frame before instead of running in series.
+/// Whatever is chosen, the low latency mode stays as it was asked for and
+/// every PCL marker is sent where it was, since DLSS frame generation needs
+/// Reflex seen to be active (it fails with status 0x2, Reflex not detected,
+/// when the mode is off). Read once.
+fn sleep_mode() -> Sleep {
+    static MODE: OnceLock<Sleep> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let raw = std::env::var("LARP_REFLEX_SLEEP").ok();
+        if parse_sleep_depth(raw.as_deref()) {
+            let k = parse_depth_k(std::env::var("LARP_REFLEX_SLEEP_DEPTH").ok().as_deref());
+            let target_us =
+                parse_target_us(std::env::var("LARP_REFLEX_SLEEP_TARGET_MS").ok().as_deref());
+            if target_us == 0 {
+                tracing::info!(
+                    "Reflex: pre-tick CPU sleep only when the pipeline already holds {k} frame(s) ahead (LARP_REFLEX_SLEEP=depth); the low latency mode and every PCL marker stay as they are"
+                );
+            } else {
+                tracing::info!(
+                    "Reflex: pre-tick CPU sleep only when the pipeline already holds {k} frame(s) ahead or the reported PC latency is above {target_us} us (LARP_REFLEX_SLEEP=depth, LARP_REFLEX_SLEEP_TARGET_MS); the low latency mode and every PCL marker stay as they are"
+                );
+            }
+            return Sleep::Depth { k, target_us };
+        }
+        if parse_sleep_enabled(raw.as_deref()) {
+            return Sleep::Always;
+        }
+        tracing::info!(
+            "Reflex: pre-tick CPU sleep disabled (LARP_REFLEX_SLEEP=0); the low latency mode and every PCL marker stay as they are, so frame generation still sees Reflex"
+        );
+        Sleep::Off
+    })
+}
+
+/// The title's update thread is about to run a game tick: the driver's
+/// sleep, then the simulation of a new frame begins.
+pub fn tick_begin() {
+    let Some(api) = api() else { return };
+    // Sampled before this tick's number: the frames ticked and not yet
+    // presented, i.e. those the sleep would have to overlap.
+    let depth = LAST.load(Relaxed).saturating_sub(PRESENTED.load(Relaxed));
+    let mode = sleep_mode();
+    // Numbered first: Streamline's sleep is for the frame about to begin.
+    let frame = number();
+    if sleeps(mode, depth, LAST_PC_US.load(Relaxed)) {
+        let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
+        let before = Instant::now();
+        let slept_ok = match api {
+            Backend::Streamline => crate::streamline::reflex_sleep(frame),
+            // SAFETY: the host device.
+            Backend::Nvapi(api) => unsafe { (api.sleep)(api.device as *mut c_void) == 0 },
+        };
+        if !slept_ok {
+            REFUSED.fetch_add(1, Relaxed);
+        }
+        let slept = before.elapsed().as_micros() as u64;
+        SLEEPS.fetch_add(1, Relaxed);
+        SLEPT_US.fetch_add(slept, Relaxed);
+        LONGEST_US.fetch_max(slept, Relaxed);
+    } else if matches!(mode, Sleep::Depth { .. }) {
+        SKIPPED.fetch_add(1, Relaxed);
+    }
+    TICK.store(frame, Relaxed);
+    mark(api, frame, Kind::SimulationStart);
+}
+
+/// The game tick [`tick_begin`] opened has returned.
+pub fn tick_end() {
+    let frame = TICK.swap(0, Relaxed);
+    if frame != 0
+        && let Some(api) = api()
+    {
+        mark(api, frame, Kind::SimulationEnd);
+    }
+}
+
+/// The update thread flips the frame heaps: the tick it is in has a frame
+/// for the render thread. Outside a tick (the title's start and end) and at
+/// a tick's second flip, nothing.
+pub fn frame_built() {
+    let frame = TICK.load(Relaxed);
+    if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
+        NOT_BEGUN.fetch_add(1, Relaxed);
+    }
+}
+
+/// The render thread posts a frame's token item, with the token the frame's
+/// record has: 0 for a new frame, whose item the submit thread runs as the
+/// origin event. A record that has its token is shown again with no origin
+/// event; its present takes a number of its own.
+pub fn frame_posted(token: u64) {
+    let built = BUILT.swap(0, Relaxed);
+    if token != 0 {
+        NOT_BEGUN.fetch_add(u64::from(built != 0), Relaxed);
+        return;
+    }
+    if !ACTIVE.load(Relaxed) {
+        return;
+    }
+    let frame = if built != 0 { (built, true) } else { (number(), false) };
+    let mut submitting = submitting();
+    submitting.posted.push_back(frame);
+    while submitting.posted.len() > POSTED {
+        submitting.posted.pop_front();
+        NOT_RUN.fetch_add(1, Relaxed);
+    }
+}
+
+/// The title's submit thread begins a frame at the origin event: the oldest
+/// posted one, or with none posted one of its own.
+pub(crate) fn submit_begin() {
+    let Some(api) = api() else { return };
+    let frame = {
+        let mut submitting = submitting();
+        let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
+        submitting.current = Some(frame);
+        frame.0
+    };
+    mark(api, frame, Kind::SubmitStart);
+}
+
+/// The title presents: the frame its submission ends and its present
+/// begins with, for [`present_end`]; 0 without the mode.
+pub(crate) fn present_begin() -> u64 {
+    let Some(api) = api() else { return 0 };
+    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
+    mark(api, frame, Kind::SubmitEnd);
+    mark(api, frame, Kind::PresentStart);
+    PRESENTING.store(frame, Relaxed);
+    frame
+}
+
+/// The present [`present_begin`] opened has been made.
+pub(crate) fn present_end(frame: u64) {
+    PRESENTING.store(0, Relaxed);
+    if frame != 0 {
+        PRESENTED.fetch_add(1, Relaxed);
+        if let Some(api) = api() {
+            mark(api, frame, Kind::PresentEnd);
+        }
+    }
+}
+
+/// The log's line of what was counted since the last, while the mode is on.
+pub(crate) fn line() {
+    if !ACTIVE.load(Relaxed) {
+        return;
+    }
+    let sleeps = SLEEPS.swap(0, Relaxed);
+    let skipped = SKIPPED.swap(0, Relaxed);
+    let slept = SLEPT_US.swap(0, Relaxed);
+    tracing::debug!(
+        "Reflex since the last line: {} sleeps before a game tick and {} skipped by the depth gate, {:.1} ms on average, the longest {:.1} ms; presents with a tick's frame number {} and with one of their own {}; built frames the render thread did not begin {} and posted ones the submit thread did not {}; calls refused {}",
+        sleeps,
+        skipped,
+        slept as f64 / 1e3 / sleeps.max(1) as f64,
+        LONGEST_US.swap(0, Relaxed) as f64 / 1e3,
+        OF_A_TICK.swap(0, Relaxed),
+        OF_THEIR_OWN.swap(0, Relaxed),
+        NOT_BEGUN.swap(0, Relaxed),
+        NOT_RUN.swap(0, Relaxed),
+        REFUSED.swap(0, Relaxed),
+    );
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::{interval_us, parse_fps};
+
+    #[test]
+    fn interval_is_the_base_frame_over_the_presents_of_each() {
+        assert_eq!(interval_us(0, 0), 0);
+        assert_eq!(interval_us(0, 3), 0);
+        assert_eq!(interval_us(60, 0), 16_667);
+        assert_eq!(interval_us(60, 1), 8_333);
+        assert_eq!(interval_us(32, 0), 31_250);
+        assert_eq!(interval_us(32, 1), 15_625);
+        assert_eq!(interval_us(32, 3), 7_813);
+        assert_eq!(interval_us(30, 2), 11_111);
+    }
+
+    #[test]
+    fn fps_switch_takes_10_to_240_only() {
+        assert_eq!(parse_fps("32"), Some(32));
+        assert_eq!(parse_fps(" 10 "), Some(10));
+        assert_eq!(parse_fps("240"), Some(240));
+        assert_eq!(parse_fps("9"), None);
+        assert_eq!(parse_fps("241"), None);
+        assert_eq!(parse_fps("32.5"), None);
+        assert_eq!(parse_fps(""), None);
+        assert_eq!(parse_fps("-30"), None);
+    }
+}
+
+/// Reads `LARP_LATENCY_REPORT` once: the latency line is logged only with
+/// it set to 1.
+fn report_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_LATENCY_REPORT").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The newest frame's number the latency line has taken from the report:
+/// the driver's report holds the last 64 frames, so most of them were
+/// logged in the window before.
+static REPORTED: AtomicU64 = AtomicU64::new(0);
+
+/// The median PC latency (simulation start to the card's end of the render)
+/// of the reports the latency line last read, 0 before the first: depth
+/// mode's second trigger (`LARP_REFLEX_SLEEP_TARGET_MS`).
+static LAST_PC_US: AtomicU64 = AtomicU64::new(0);
+
+/// How long from `from` to `to`, in microseconds: `None` where the driver
+/// did not mark that time (0) or marked them in that frame's order no more
+/// (a report of a frame not yet presented, or one ten seconds or more long,
+/// which is not a frame's path).
+fn span(from: u64, to: u64) -> Option<u64> {
+    (from != 0 && to > from && to - from < 10_000_000).then(|| to - from)
+}
+
+/// The median and 95th percentile of the first `count` of `values`.
+fn median_p95(mut values: [u64; 64], count: usize) -> (u64, u64) {
+    let sorted = &mut values[..count];
+    sorted.sort_unstable();
+    let median = if count % 2 == 0 {
+        (sorted[count / 2 - 1] + sorted[count / 2]) / 2
+    } else {
+        sorted[count / 2]
+    };
+    // Nearest rank: the least value 95% of the samples are at or below.
+    let p95 = sorted[(count * 95).div_ceil(100).saturating_sub(1)];
+    (median, p95)
+}
+
+/// Reflex's report of its last frames, from whichever path marks them, and
+/// whether it says the report holds data. `None` without either path (or
+/// where the driver has no report).
+fn reports() -> Option<(bool, [Report; 64])> {
+    if crate::streamline::active() {
+        return crate::streamline::reflex_state();
+    }
+    let api = API.get()?.as_ref().ok()?;
+    let get_latency = api.get_latency?;
+    let mut params = NvLatency {
+        version: version::<NvLatency>(),
+        frame_report: [NvReport::default(); 64],
+        reserved: [0; 32],
+    };
+    // SAFETY: the host device and a structure of the version it names.
+    let status = unsafe { get_latency(api.device as *mut c_void, &mut params) };
+    if status != 0 {
+        return None;
+    }
+    let mut reports = [Report::default(); 64];
+    for (report, frame) in reports.iter_mut().zip(&params.frame_report) {
+        *report = frame.report;
+    }
+    Some((true, reports))
+}
+
+/// The latency line: once every 5 s, beside the mode's own (the meter's,
+/// `crate::host`), the median and 95th percentile of what Reflex's report
+/// says of the frames it holds, while `LARP_LATENCY_REPORT=1`:
+///
+/// - simulation start to the card's end of the render: the PC's part of
+///   the frame, from the game's tick to the picture;
+/// - simulation start to the present's start;
+/// - the present's end to the card's end of the render.
+///
+/// The report is the driver's, filled by Streamline's `slReflexGetState`
+/// or NVAPI's `NvAPI_D3D_GetLatency`. Reflex's own markers must be there:
+/// with Streamline they are sent whatever the mode, the driver's alone
+/// (no Streamline) only while it is on. Nothing at all with the switch
+/// unset.
+pub(crate) fn latency_line() {
+    if !report_enabled() {
+        return;
+    }
+    // At most one line saying why there is none, so the silent switch has
+    // its reason in the log.
+    static SAID: OnceLock<()> = OnceLock::new();
+    let Some((available, reports)) = reports() else {
+        if SAID.set(()).is_ok() {
+            tracing::warn!("Reflex latency: no report: neither Streamline's Reflex nor the driver's is there");
+        }
+        return;
+    };
+    if !available {
+        if SAID.set(()).is_ok() {
+            tracing::warn!(
+                "Reflex latency: Reflex keeps no report of its frames (its markers are not there: without Streamline \
+                 the driver's mode has to be on)"
+            );
+        }
+        return;
+    }
+    let newest = reports.iter().map(|r| r.frame_id).max().unwrap_or(0);
+    let last = REPORTED.load(Relaxed);
+    // The report is a window of the last 64 frames: those from the window
+    // before are not counted twice. A newest far below the last is the
+    // driver's count begun anew (a new swap chain), not an old report.
+    let since = if newest > last { last } else if newest < last / 2 { 0 } else { last };
+    let mut game = [0; 64];
+    let mut to_present = [0; 64];
+    let mut after_present = [0; 64];
+    let (mut games, mut presents, mut afters, mut count) = (0, 0, 0, 0);
+    for report in &reports {
+        if report.frame_id == 0 || report.frame_id <= since {
+            continue;
+        }
+        count += 1;
+        if let Some(us) = span(report.sim_start_time, report.gpu_render_end_time) {
+            game[games] = us;
+            games += 1;
+        }
+        if let Some(us) = span(report.sim_start_time, report.present_start_time) {
+            to_present[presents] = us;
+            presents += 1;
+        }
+        if let Some(us) = span(report.present_end_time, report.gpu_render_end_time) {
+            after_present[afters] = us;
+            afters += 1;
+        }
+    }
+    if newest != 0 {
+        REPORTED.store(newest, Relaxed);
+    }
+    if games != 0 {
+        LAST_PC_US.store(median_p95(game, games).0, Relaxed);
+    }
+    let at = |values: [u64; 64], count: usize| {
+        if count == 0 {
+            "no samples".to_owned()
+        } else {
+            let (median, p95) = median_p95(values, count);
+            format!("median {median} us, p95 {p95} us")
+        }
+    };
+    tracing::info!(
+        "Reflex latency over {count} reports: PC latency, the game's part (sim start to GPU render end) {}; sim start to \
+         present start {}; present end to GPU render end {}",
+        at(game, games),
+        at(to_present, presents),
+        at(after_present, afters),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1, 2, .., `count` in an array of 64.
+    fn up_to(count: usize) -> [u64; 64] {
+        let mut values = [0; 64];
+        for (i, value) in values[..count].iter_mut().enumerate() {
+            *value = i as u64 + 1;
+        }
+        values
+    }
+
+    #[test]
+    fn the_middle_of_a_window() {
+        assert_eq!(median_p95(up_to(1), 1), (1, 1));
+        assert_eq!(median_p95(up_to(5), 5), (3, 5));
+        // Even: the mean of the two middle values, rounded down.
+        assert_eq!(median_p95(up_to(10), 10), (5, 10));
+        assert_eq!(median_p95(up_to(20), 20), (10, 19));
+    }
+
+    #[test]
+    fn a_span_needs_both_ends_and_the_frame_order() {
+        assert_eq!(span(10, 20), Some(10));
+        assert_eq!(span(20, 10), None);
+        assert_eq!(span(0, 10), None);
+        assert_eq!(span(10, 10), None);
+        assert_eq!(span(10, 10_000_010), None);
+    }
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::{
+        Sleep, parse_depth_k, parse_sleep_depth, parse_sleep_enabled, parse_target_us, sleeps,
+    };
+
+    #[test]
+    fn the_pre_tick_sleep_is_on_unless_asked_off() {
+        assert!(parse_sleep_enabled(None));
+        assert!(parse_sleep_enabled(Some("")));
+        assert!(parse_sleep_enabled(Some("1")));
+        assert!(parse_sleep_enabled(Some("true")));
+        assert!(!parse_sleep_enabled(Some("0")));
+        assert!(!parse_sleep_enabled(Some("off")));
+        assert!(!parse_sleep_enabled(Some("FALSE")));
+        assert!(!parse_sleep_enabled(Some(" no ")));
+    }
+
+    #[test]
+    fn depth_is_its_own_value_one_to_four_frames_ahead() {
+        assert!(parse_sleep_depth(Some("depth")));
+        assert!(parse_sleep_depth(Some(" DEPTH ")));
+        assert!(!parse_sleep_depth(None));
+        assert!(!parse_sleep_depth(Some("")));
+        assert!(!parse_sleep_depth(Some("1")));
+        assert!(!parse_sleep_depth(Some("0")));
+        assert_eq!(parse_depth_k(None), 1);
+        assert_eq!(parse_depth_k(Some("2")), 2);
+        assert_eq!(parse_depth_k(Some(" 4 ")), 4);
+        // 0 is every tick, as without the switch; past 4 is past a frame
+        // or two of queue.
+        assert_eq!(parse_depth_k(Some("0")), 0);
+        assert_eq!(parse_depth_k(Some("5")), 1);
+        assert_eq!(parse_depth_k(Some("two")), 1);
+        assert_eq!(parse_target_us(None), 0);
+        assert_eq!(parse_target_us(Some("60")), 60_000);
+        assert_eq!(parse_target_us(Some("ms")), 0);
+    }
+
+    #[test]
+    fn the_depth_gate_sleeps_only_once_the_pipeline_holds_k_frames() {
+        let depth = |k, target_us| Sleep::Depth { k, target_us };
+        // Unset, as today: every tick, whatever the queue.
+        assert!(sleeps(Sleep::Always, 0, 0));
+        assert!(sleeps(Sleep::Always, 9, 90_000));
+        assert!(!sleeps(Sleep::Off, 0, 0));
+        assert!(!sleeps(Sleep::Off, 9, 90_000));
+        // K=0 is every tick again, as without the switch.
+        assert!(sleeps(depth(0, 0), 0, 0));
+        // K=1: an empty pipeline has nothing for the sleep to overlap.
+        assert!(!sleeps(depth(1, 0), 0, 0));
+        assert!(sleeps(depth(1, 0), 1, 0));
+        assert!(sleeps(depth(1, 0), 3, 0));
+        // K=2: one frame ahead is still let through.
+        assert!(!sleeps(depth(2, 0), 1, 0));
+        assert!(sleeps(depth(2, 0), 2, 0));
+        // The target arm: the sleep is back above the latency asked for, and
+        // a report that gave none (0) never triggers it.
+        assert!(sleeps(depth(1, 60_000), 0, 60_001));
+        assert!(!sleeps(depth(1, 60_000), 0, 60_000));
+        assert!(!sleeps(depth(1, 60_000), 0, 0));
+    }
+}
