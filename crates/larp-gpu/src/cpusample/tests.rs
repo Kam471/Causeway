@@ -378,7 +378,11 @@ fn asks_the_system(stop: &AtomicBool) {
 /// calls with the function that made them, while other threads allocate, load libraries and begin
 /// and end threads all the time (each of them stopped again and again holding those locks). A
 /// deadlock would hang the test.
+///
+/// Needs a real PC: on GitHub's hosted runner the sampler gets 1 to 26 looks in 3 s (the rig,
+/// 28 logical cores, 1,953). Run it with `cargo test -p larp-gpu cpusample -- --ignored`.
 #[test]
+#[ignore = "needs a real PC: the hosted runner's sampler gets too few looks"]
 fn busy_threads_are_found_while_others_allocate() {
     let stop = Arc::new(AtomicBool::new(false));
     let count = Arc::new(AtomicU64::new(0));
