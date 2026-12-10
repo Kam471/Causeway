@@ -3,8 +3,9 @@ name: Release
 # Builds the downloadable package: the launcher, the layer and the play scripts in one zip.
 #
 # When it publishes a GitHub release:
-# - a merge to main that changes the version in launcher/package.json publishes v<version>, if
-#   that release does not exist yet and the title data key is set (below);
+# - a merge to main that changes launcher/package.json or this file publishes v<version> (the
+#   version in launcher/package.json), if that release does not exist yet and the title data
+#   key is set (below);
 # - pushing a tag v* publishes that tag, with or without the key.
 # "Run workflow" by hand only uploads the zip as an artifact (kept 14 days), for trying a build.
 #
@@ -22,7 +23,7 @@ on:
   push:
     tags: ['v*']
     branches: [main]
-    paths: ['launcher/package.json']
+    paths: ['launcher/package.json', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -100,11 +101,14 @@ jobs:
           fi
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft and (.name == "title-data" or .tag_name == "title-data")) | .assets[] | select(.name == "title-data.tar.gz.enc") | .id' | head -n 1)
           if [ -z "$id" ]; then echo "no title-data.tar.gz.enc on a draft release named title-data"; exit 1; fi
-          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/td.enc"
-          mkdir -p "$RUNNER_TEMP/td"
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$RUNNER_TEMP/td.enc" -pass env:KEY | tar -xz -C "$RUNNER_TEMP/td"
-          rm -f "$RUNNER_TEMP/td.enc"
-          echo "LARP_TITLE_DATA=$(cygpath -w "$RUNNER_TEMP/td/title-data")" >> "$GITHUB_ENV"
+          # Unix-style path: GNU tar reads the "D:" of a Windows path as a remote host.
+          td="$(cygpath -u "$RUNNER_TEMP")/td"
+          mkdir -p "$td"
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$td.enc"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$(cygpath -w "$td.enc")" -pass env:KEY | tar -xz -C "$td"
+          rm -f "$td.enc"
+          test -d "$td/title-data"
+          echo "LARP_TITLE_DATA=$(cygpath -w "$td/title-data")" >> "$GITHUB_ENV"
           echo "kind=full" >> "$GITHUB_OUTPUT"
           echo "title data: built in" >> "$GITHUB_STEP_SUMMARY"
       - name: Build
