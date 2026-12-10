@@ -98,7 +98,7 @@ jobs:
             echo "title data: stubs (hooks and shader fixes that need it are off)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft and .name == "title-data") | .assets[] | select(.name == "title-data.tar.gz.enc") | .id' | head -n 1)
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft and (.name == "title-data" or .tag_name == "title-data")) | .assets[] | select(.name == "title-data.tar.gz.enc") | .id' | head -n 1)
           if [ -z "$id" ]; then echo "no title-data.tar.gz.enc on a draft release named title-data"; exit 1; fi
           gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/td.enc"
           mkdir -p "$RUNNER_TEMP/td"
