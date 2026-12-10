@@ -31,6 +31,11 @@ Every file in `stub/` must have a real counterpart in the folder, or the build s
 missing ones. A new hook or shader fix puts its values in a new data file and a matching stub,
 never in the code.
 
+The release build gets the folder from an encrypted file, `title-data.tar.gz.enc`, on a draft
+release named `title-data` (drafts are seen only by people with write access), with the key in
+the `LARP_TITLE_DATA_KEY` secret. It is never in git. Without the key, as in a fork, the release
+workflow builds with the stubs and the release notes say so.
+
 ## Allowed
 
 * our own code that understands formats;

@@ -1,12 +1,19 @@
 name: Release
 
 # Builds the downloadable package: the launcher, the layer and the play scripts in one zip.
-# A tag v* publishes it as a GitHub release; "Run workflow" by hand only uploads it as an
-# artifact (kept 14 days), for trying a build before tagging.
+#
+# When it publishes a GitHub release:
+# - a merge to main that changes the version in launcher/package.json publishes v<version>, if
+#   that release does not exist yet and the title data key is set (below);
+# - pushing a tag v* publishes that tag, with or without the key.
+# "Run workflow" by hand only uploads the zip as an artifact (kept 14 days), for trying a build.
 #
 # The layer is built with the stubs in crates/larp-title unless the repository has a
-# LARP_TITLE_DATA_ZIP secret (the title data folder, zipped and base64 encoded). Without it,
+# LARP_TITLE_DATA_KEY secret: then the title data comes from the file title-data.tar.gz.enc on
+# the repository's draft release named "title-data" (drafts are seen only by people with write
+# access), encrypted with that key (openssl enc -aes-256-cbc -pbkdf2 -iter 200000). Without it,
 # the hooks and shader fixes that need the title data stay off in this build; docs/asset-policy.md.
+# Either way the release notes say which build it is.
 #
 # Cost: two Windows jobs, about 30 to 60 minutes together with a cold cache. Windows minutes
 # count double on a private repository.
@@ -14,6 +21,8 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    paths: ['launcher/package.json']
   workflow_dispatch:
 
 permissions:
@@ -27,30 +36,77 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pick the release tag
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.LARP_TITLE_DATA_KEY != '' }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "by hand: zip as an artifact only" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          tag="v$(jq -r .version launcher/package.json)"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "$tag exists already: nothing to publish" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$HAS_KEY" != true ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "no LARP_TITLE_DATA_KEY secret: $tag not published (set it and re-run, or push the tag)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "publishing $tag" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   layer:
+    needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 150
+    outputs:
+      kind: ${{ steps.title.outputs.kind }}
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      - name: Title data (only if the secret is set)
-        shell: pwsh
+      - name: Title data (only if the key is set)
+        id: title
+        shell: bash
         env:
-          DATA: ${{ secrets.LARP_TITLE_DATA_ZIP }}
+          KEY: ${{ secrets.LARP_TITLE_DATA_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ($env:DATA) {
-            $zip = Join-Path $env:RUNNER_TEMP 'title-data.zip'
-            [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String($env:DATA))
-            $dir = Join-Path $env:RUNNER_TEMP 'title-data'
-            Expand-Archive $zip $dir
-            "LARP_TITLE_DATA=$dir" | Out-File -Append $env:GITHUB_ENV
-            'title data: built in' | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          } else {
-            'title data: stubs (hooks and shader fixes that need it are off)' | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          }
+          if [ -z "$KEY" ]; then
+            echo "kind=stubs" >> "$GITHUB_OUTPUT"
+            echo "title data: stubs (hooks and shader fixes that need it are off)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft and .name == "title-data") | .assets[] | select(.name == "title-data.tar.gz.enc") | .id' | head -n 1)
+          if [ -z "$id" ]; then echo "no title-data.tar.gz.enc on a draft release named title-data"; exit 1; fi
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/td.enc"
+          mkdir -p "$RUNNER_TEMP/td"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$RUNNER_TEMP/td.enc" -pass env:KEY | tar -xz -C "$RUNNER_TEMP/td"
+          rm -f "$RUNNER_TEMP/td.enc"
+          echo "LARP_TITLE_DATA=$(cygpath -w "$RUNNER_TEMP/td/title-data")" >> "$GITHUB_ENV"
+          echo "kind=full" >> "$GITHUB_OUTPUT"
+          echo "title data: built in" >> "$GITHUB_STEP_SUMMARY"
       - name: Build
         run: cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v4
@@ -60,6 +116,8 @@ jobs:
           retention-days: 3
 
   launcher:
+    needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -85,9 +143,11 @@ jobs:
           retention-days: 3
 
   package:
-    needs: [layer, launcher]
+    needs: [version, layer, launcher]
     runs-on: windows-latest
     timeout-minutes: 20
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -96,7 +156,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $name = if ($env:GITHUB_REF_TYPE -eq 'tag') { "Causeway-$env:GITHUB_REF_NAME" } else { "Causeway-$($env:GITHUB_SHA.Substring(0, 8))" }
+          $name = if ($env:TAG) { "Causeway-$env:TAG" } else { "Causeway-$($env:GITHUB_SHA.Substring(0, 8))" }
           $out = Join-Path 'dist' $name
           New-Item -ItemType Directory -Force (Join-Path $out 'launcher'), (Join-Path $out 'play\bin'), (Join-Path $out 'game') | Out-Null
           Copy-Item -Recurse package\* $out
@@ -116,8 +176,18 @@ jobs:
           name: ${{ env.NAME }}
           path: dist/*.zip*
           retention-days: 14
-      - name: Publish the release (tags only)
-        if: github.ref_type == 'tag'
+      - name: Publish the release
+        if: env.TAG != ''
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/*.zip dist/*.zip.sha256 --title "Causeway ${{ github.ref_name }}" --notes-file docs/release-notes.md --verify-tag
+          KIND: ${{ needs.layer.outputs.kind }}
+        run: |
+          $line = if ($env:KIND -eq 'full') { 'This build has the title data built in: every hook and shader fix is there.' } else { 'This build has no title data: the hooks and shader fixes that need it are off (one log line each).' }
+          (Get-Content docs\release-notes.md -Raw) + "`n$line`n" | Set-Content notes.md
+          $files = (Get-ChildItem dist\*.zip, dist\*.sha256).FullName
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            gh release create "$env:TAG" $files --title "Causeway $env:TAG" --notes-file notes.md --verify-tag
+          } else {
+            gh release create "$env:TAG" $files --title "Causeway $env:TAG" --notes-file notes.md --target "$env:GITHUB_SHA"
+          }
