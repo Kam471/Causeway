@@ -629,6 +629,17 @@ pub fn build_label(stem: &str, prefix: &str) -> String {
     RX.replace(rest, "ab-$1").into_owned()
 }
 
+/// The build named in `<exe stem>.build` next to the exe: one line, `<name> <hash>`, where the
+/// hash is the start of the exe's SHA-256 in hex (at least 8 digits). `None` when the line has
+/// no hash or the hash is not this exe's, so a file left over from an older install is ignored.
+pub fn build_file_name(text: &str, exe_sha256_hex: &str) -> Option<String> {
+    let mut words = text.lines().map(str::trim).find(|l| !l.is_empty())?.split_whitespace();
+    let (name, hash) = (words.next()?, words.next()?.to_ascii_lowercase());
+    let ours = exe_sha256_hex.to_ascii_lowercase();
+    (hash.len() >= 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && ours.starts_with(&hash))
+        .then(|| build_label(name, ""))
+}
+
 /* ---- where the play folder is, and what its files are called ---- */
 
 /// The daily script's name: the long name wins over the public one.
@@ -691,6 +702,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn build_file_names_the_exe_only_when_the_hash_matches() {
+        let sha = "79b6adff4ee527c3aa00000000000000000000000000000000000000000000ff";
+        assert_eq!(build_file_name("ab-1226 79b6adff4ee527c3\r\n", sha).as_deref(), Some("ab-1226"));
+        assert_eq!(build_file_name("\n  ab1226 79B6ADFF\n", sha).as_deref(), Some("ab-1226"));
+        assert_eq!(build_file_name("ab-1225 0123456789abcdef", sha), None);
+        assert_eq!(build_file_name("ab-1226", sha), None);
+        assert_eq!(build_file_name("ab-1226 79b6", sha), None);
+        assert_eq!(build_file_name("", sha), None);
     }
 
     #[test]
