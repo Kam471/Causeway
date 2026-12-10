@@ -1285,7 +1285,7 @@ function factsBarHtml(): string {
     </span>
     ${
       snap.rollbacks.length
-        ? `<button type="button" class="fact-item clickable" data-action="older-builds" title="the daily build of ${exeName()}. older builds are in settings">
+        ? `<button type="button" class="fact-item clickable" data-action="older-builds" title="the build of ${exeName()} installed now. backups of older builds are in settings">
       ${icons.chip}<span>build ${esc(snap.build)}</span>
     </button>`
         : `<span class="fact-item" title="the build of ${exeName()}">${icons.chip}<span>build ${esc(snap.build)}</span></span>`
@@ -2761,7 +2761,7 @@ function renderSettings(): string {
           <div class="cw-rb-row${i === 0 ? ' is-newest' : ''}">
             <span class="cw-rb-name">${esc(r.name.toLowerCase())}</span>
             <span class="cw-rb-date">${esc(when || 'no date')}</span>
-            ${i === 0 ? '<span class="cw-chip">newest</span>' : '<span></span>'}
+            ${i === 0 ? '<span class="cw-chip" title="the newest backup, not the build installed now">newest backup</span>' : '<span></span>'}
             <span class="cw-rb-tip" title="${esc(r.tip)}">${esc(r.tip.toLowerCase())}</span>
             <button type="button" class="btn sm" data-rollback="${esc(r.path)}" title="${esc(r.tip)}"${running() ? ' disabled' : ''}>${icons.revert}<span>roll back</span></button>
           </div>`
@@ -2772,12 +2772,12 @@ function renderSettings(): string {
   const rollbackSection = snap.rollbacks.length
     ? `
       <div class="adv-section cw-first">
-        <h3 class="adv-section-title">roll back the exe</h3>
+        <h3 class="adv-section-title">installed build and backups</h3>
         <div class="flat-rows">
           <div class="setting-row cw-rollback">
             <div class="setting-info">
-              <div class="setting-label-row"><span class="setting-label">daily build <b class="cw-accent">${esc(snap.build)}</b></span></div>
-              <p class="setting-desc">${running() ? 'close the game first.' : `puts an older ${exeName()} back, in its own console window. only the exe changes. saves stay. click twice to confirm.`}</p>
+              <div class="setting-label-row"><span class="setting-label">installed now <b class="cw-accent">${esc(snap.build)}</b></span></div>
+              <p class="setting-desc">${running() ? 'close the game first.' : `the rows below are backups of earlier builds, not the one installed now. roll back puts one in place of ${exeName()}, in its own console window. only the exe changes. saves stay. click twice to confirm.`}</p>
             </div>
             <div class="cw-rollbacks">${rollbacks}</div>
           </div>
