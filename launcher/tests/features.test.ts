@@ -296,6 +296,24 @@ test('the table: every entry has a group that exists and short lowercase words',
   }
 })
 
+test('experimental multiplayer: one on/off switch, off in the package script', () => {
+  assert.deepEqual(META.LARP_NATIVE_MODS[3], { kind: 'bool' })
+  assert.equal(META.LARP_NATIVE_MODS[1], 'game')
+  assert.deepEqual(META.LARP_MODS[3], { kind: 'path' })
+  const script = readFileSync(new URL('../../package/play/bin/launch.ps1', import.meta.url), 'utf8')
+  const sw = parse(script).find(s => s.name === 'LARP_NATIVE_MODS')
+  assert.ok(sw, 'the script has the line')
+  assert.equal(boolOn({ kind: 'bool' }, sw.def), false, 'off by default: the game starts as always')
+  assert.deepEqual(boolOp('LARP_NATIVE_MODS', { kind: 'bool' }, true), { name: 'LARP_NATIVE_MODS', on: true, val: '"1"' })
+  // co-op: a text field, off in the script; typed text cannot break out of the script string
+  assert.deepEqual(META.LARP_COOP[3], { kind: 'text', unset: 'off' })
+  const coop = parse(script).find(s => s.name === 'LARP_COOP')
+  assert.ok(coop && !coop.def.on, 'co-op is off in the package script')
+  assert.deepEqual(textOp('LARP_COOP', { kind: 'text', unset: 'off' }, ' sixm-5nrh-cgnq-4tr4 '), { name: 'LARP_COOP', on: true, val: '"sixm-5nrh-cgnq-4tr4"' })
+  // the folder line stays out: the default (bin\mods) is what the download fills
+  assert.ok(!/\$env:LARP_MODS\b/.test(script))
+})
+
 // set CAUSEWAY_LIVE_SCRIPT to a daily script to check it against the table; unset: skipped
 const LIVE = process.env.CAUSEWAY_LIVE_SCRIPT ?? ''
 test('the daily script on this machine: every switch is in the table', { skip: (!LIVE || !existsSync(LIVE)) && 'CAUSEWAY_LIVE_SCRIPT not set to an existing script' }, () => {

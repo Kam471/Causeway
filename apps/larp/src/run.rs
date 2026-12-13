@@ -296,6 +296,9 @@ pub fn run(
         // clock rows (the F10 menu's) verify the build and the clock's instruction themselves.
         unsafe { larp_hle::gameclock::install(&hash, image.base(), size) };
     }
+    // Native mods folder (`LARP_NATIVE_MODS=1`; unset: nothing loaded): after every hook,
+    // before the title's first thread, so a self-hosting mod sees the finished image.
+    crate::mods::load();
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
