@@ -180,6 +180,7 @@ $p = Start-Process -FilePath (Join-Path $bin 'larp.exe') -ArgumentList $args_ -N
 $null = $p.Handle
 $p.WaitForExit()
 if ($coopServer) { Stop-Process -Id $coopServer.Id -Force -ErrorAction SilentlyContinue }  # the co-op server ends with the game
+if ($env:LARP_COOP_MODE -and $p.ExitCode -ne 0) { Set-Content -LiteralPath (Join-Path $here 'coop-crash.txt') -Encoding ASCII -Value @("time=$((Get-Date).ToUniversalTime().ToString('o'))", "exit=$($p.ExitCode)", "coop=$env:LARP_COOP_MODE") }  # the launcher offers a rejoin for 15 minutes
 Get-Content "$log.err" | Add-Content $log
 Remove-Item -LiteralPath "$log.err"
 Write-Host "exit $($p.ExitCode)"
