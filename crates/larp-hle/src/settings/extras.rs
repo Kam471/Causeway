@@ -1,0 +1,256 @@
+//! The rows of the game's Settings screen (native-settings, [`super::nsxml`])
+//! that are not options of this layer's menu: what the launcher acts on at
+//! the next start (`multiplayer`, `coop`, `next_start`) and what this layer
+//! does at once (`perf_panel`, `support_zip`, `copy_invite`), so that a pad
+//! reaches them from the pause menu.
+//!
+//! native-settings only writes `settings.ini`. With `LARP_NS_LIVE` (on; `0`
+//! or `off` = nothing here runs, as before) a thread looks at the file's
+//! time once a second, and when it changed reads these keys: a new
+//! `perf_panel` value sets the performance panel's size; `support_zip = now`
+//! makes a support zip and `copy_invite = now` copies the co-op invite code,
+//! each then written back as `default` so that the row can be used again.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// Keys of `settings.ini` that are not options of the layer's menu: not an
+/// unknown key in the log.
+pub(crate) const KEYS: [&str; 6] = ["multiplayer", "coop", "next_start", "perf_panel", "support_zip", "copy_invite"];
+
+/// How often the file's time is looked at.
+const EVERY: Duration = Duration::from_secs(1);
+
+/// The value of `key` in `text` (`key = value` lines), lowercase; the last
+/// line wins, as when the file is read.
+pub(crate) fn value(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.starts_with([';', '#']) {
+                return None;
+            }
+            let (k, v) = line.split_once('=')?;
+            (k.trim() == key).then(|| v.split(['#', ';']).next().unwrap_or_default().trim().to_ascii_lowercase())
+        })
+        .next_back()
+}
+
+/// `text` with each `key = ...` line set to `key = value`, line ends kept.
+pub(crate) fn with_value(text: &str, key: &str, value: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let end = &line[body.len()..];
+        let is_key = body.split_once('=').is_some_and(|(k, _)| k.trim() == key) && !body.trim_start().starts_with([';', '#']);
+        if is_key {
+            out.push_str(&format!("{key} = {value}"));
+            out.push_str(end);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// What a read of the file asks for, against the `perf_panel` value seen
+/// before.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Asked {
+    pub perf: Option<larp_gpu::overlay::perf::Size>,
+    pub zip: bool,
+    pub copy: bool,
+}
+
+pub(crate) fn asked(text: &str, perf_before: &mut Option<String>) -> Asked {
+    use larp_gpu::overlay::perf::Size;
+    let perf_now = value(text, "perf_panel");
+    let perf = if perf_now != *perf_before {
+        *perf_before = perf_now.clone();
+        match perf_now.as_deref() {
+            Some("off") => Some(Size::Off),
+            Some("small") => Some(Size::Small),
+            Some("full") => Some(Size::Medium),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Asked {
+        perf,
+        zip: value(text, "support_zip").as_deref() == Some("now"),
+        copy: value(text, "copy_invite").as_deref() == Some("now"),
+    }
+}
+
+/// Starts the watch of `path` (`LARP_NS_LIVE`).
+pub(super) fn start(path: PathBuf) {
+    if !larp_core::switch_on("LARP_NS_LIVE") {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("larp settings rows".into()).spawn(move || {
+        // A perf_panel row already set at the start does not override
+        // LARP_PERF_OVERLAY; one changed later does.
+        let mut perf = std::fs::read_to_string(&path).ok().and_then(|t| value(&t, "perf_panel"));
+        if std::env::var_os("LARP_PERF_OVERLAY").is_none() {
+            perf = None;
+        }
+        let mut seen: Option<SystemTime> = None;
+        loop {
+            let time = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if time.is_some() && time != seen {
+                seen = time;
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    act(&path, &text, asked(&text, &mut perf));
+                    seen = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                }
+            }
+            std::thread::sleep(EVERY);
+        }
+    });
+}
+
+fn act(path: &Path, text: &str, asked: Asked) {
+    if let Some(size) = asked.perf {
+        larp_gpu::overlay::perf::set_size(size);
+    }
+    let mut text = text.to_owned();
+    if asked.zip {
+        text = with_value(&text, "support_zip", "default");
+        match support_zip(path) {
+            Ok(zip) => larp_gpu::overlay::notice::show(
+                "support zip",
+                &["Support zip saved", &zip.display().to_string()],
+                Some(Duration::from_secs(8)),
+            ),
+            Err(e) => larp_gpu::overlay::notice::show(
+                "support zip",
+                &["Support zip not made", &e],
+                Some(Duration::from_secs(8)),
+            ),
+        }
+    }
+    if asked.copy {
+        text = with_value(&text, "copy_invite", "default");
+        let (head, line) = match copy_invite() {
+            Ok(code) => ("Invite code copied", code),
+            Err(e) => ("Invite code not copied", e),
+        };
+        larp_gpu::overlay::notice::show("invite", &[head, &line], Some(Duration::from_secs(6)));
+    }
+    if (asked.zip || asked.copy)
+        && let Err(e) = super::save(path, &text)
+    {
+        tracing::warn!("settings rows: {} not written back ({e})", path.display());
+    }
+}
+
+/// A command with no window of its own.
+fn quiet(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut c = std::process::Command::new(program);
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+/// The co-op invite code (`LARP_COOP_INVITE`, set by the launch script when
+/// it hosts) on the clipboard, through Windows' `clip`.
+fn copy_invite() -> Result<String, String> {
+    use std::io::Write;
+    let code = std::env::var("LARP_COOP_INVITE").ok().filter(|c| !c.trim().is_empty()).ok_or("not hosting co-op this run")?;
+    let mut clip = quiet("clip.exe").stdin(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    clip.stdin.take().ok_or("no input")?.write_all(code.trim().as_bytes()).map_err(|e| e.to_string())?;
+    clip.wait().map_err(|e| e.to_string())?;
+    Ok(code.trim().to_owned())
+}
+
+/// What goes into a support zip: the settings folder's small text files
+/// (settings, achievements; never the saves), the launch logs
+/// (`play\logs`), sixm's logs and the co-op server's.
+fn support_files(settings: &Path, play: Option<&Path>) -> Vec<PathBuf> {
+    let listed = |dir: &Path, keep: &dyn Fn(&str) -> bool| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(keep))
+            .collect()
+    };
+    let mut files = Vec::new();
+    if let Some(dir) = settings.parent() {
+        files.extend(listed(dir, &|n| n.ends_with(".ini") || n.ends_with(".txt")));
+    }
+    if let Some(play) = play {
+        files.extend(listed(&play.join("logs"), &|n| n.ends_with(".log") || n.ends_with(".txt")));
+        files.extend(listed(&play.join("coop-server"), &|n| n.ends_with(".log")));
+        files.extend(listed(play, &|n| n.starts_with("coop-") && n.ends_with(".txt")));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        files.extend(listed(&Path::new(&local).join(r"larp\mods-data\sixm"), &|n| n.ends_with(".log")));
+    }
+    files
+}
+
+/// Zips [`support_files`] into `play\support` with PowerShell's
+/// `Compress-Archive`; the zip's path.
+fn support_zip(settings: &Path) -> Result<PathBuf, String> {
+    let play = std::env::current_exe().ok().and_then(|e| e.parent().and_then(Path::parent).map(Path::to_path_buf));
+    let files = support_files(settings, play.as_deref());
+    if files.is_empty() {
+        return Err("no logs found".into());
+    }
+    let dir = play.clone().unwrap_or_else(|| settings.parent().map(Path::to_path_buf).unwrap_or_default()).join("support");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let zip = dir.join(format!("causeway-support-{stamp}.zip"));
+    let status = quiet("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "& { Compress-Archive -LiteralPath $args[0..($args.Count - 2)] -DestinationPath $args[-1] -Force }"])
+        .args(&files)
+        .arg(&zip)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() || !zip.is_file() {
+        return Err(format!("Compress-Archive failed ({status})"));
+    }
+    tracing::info!(zip = %zip.display(), files = files.len(), "settings rows: support zip made");
+    Ok(zip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use larp_gpu::overlay::perf::Size;
+
+    #[test]
+    fn values_are_read_as_the_file_is() {
+        let text = "; c\r\nperf_panel = Full  # x\r\nsupport_zip=now\r\n# copy_invite = now\r\n";
+        assert_eq!(value(text, "perf_panel").as_deref(), Some("full"));
+        assert_eq!(value(text, "support_zip").as_deref(), Some("now"));
+        assert_eq!(value(text, "copy_invite"), None);
+    }
+
+    #[test]
+    fn a_value_is_written_back_with_its_line_end() {
+        let text = "a = 1\r\nsupport_zip = now\r\n# support_zip = now\r\nb = 2";
+        assert_eq!(with_value(text, "support_zip", "default"), "a = 1\r\nsupport_zip = default\r\n# support_zip = now\r\nb = 2");
+    }
+
+    #[test]
+    fn the_perf_row_acts_on_a_change_only() {
+        let mut before = Some("off".to_owned());
+        assert_eq!(asked("perf_panel = off", &mut before).perf, None);
+        assert_eq!(asked("perf_panel = small", &mut before).perf, Some(Size::Small));
+        assert_eq!(asked("perf_panel = small", &mut before).perf, None);
+        assert_eq!(asked("perf_panel = full\nsupport_zip = now", &mut before), Asked { perf: Some(Size::Medium), zip: true, copy: false });
+        assert_eq!(asked("perf_panel = default", &mut before).perf, None);
+    }
+
+    #[test]
+    fn every_key_is_a_launch_or_live_key_not_an_option() {
+        for key in KEYS {
+            assert!(!larp_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key}");
+        }
+    }
+}

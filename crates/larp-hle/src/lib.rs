@@ -55,6 +55,7 @@ macro_rules! assert_layout {
 }
 
 mod achievements;
+pub mod coop;
 mod host;
 pub mod firstperson;
 /// `LARP_JOIN_WAKE=1|report|all` (unset or `0`: nothing placed): wake sleeping job workers

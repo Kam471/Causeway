@@ -108,47 +108,180 @@ fn row(s: &Setting) -> Option<String> {
 /// edits land in that very file; `None` leaves native-settings' own rule
 /// (`LARP_DATA_DIR`, else `%LOCALAPPDATA%\larp\data`).
 pub(crate) fn xml(data_dir: Option<&Path>) -> String {
-    xml_with(data_dir, larp_core::switch_on("LARP_NS_MULTIPLAYER"))
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let extras = Extras {
+        multiplayer: larp_core::switch_on("LARP_NS_MULTIPLAYER"),
+        actions: larp_core::switch_on("LARP_NS_ACTIONS"),
+        mods_on: env("LARP_NATIVE_MODS").as_deref() == Some("1"),
+        invite: env("LARP_COOP_INVITE"),
+        ready: env("LARP_COOP_READY"),
+        first_person: env("LARP_FIRST_PERSON_KEY"),
+    };
+    xml_with(data_dir, &extras)
 }
 
-/// The rows of the "Multiplayer" section: the `settings.ini` keys the launch
-/// script reads ([`super::LAUNCH_KEYS`]), with each choice's value and label.
-const MULTIPLAYER_ROWS: [(&str, &str, &str, &[(&str, &str)]); 2] = [
-    (
-        "multiplayer",
-        "Multiplayer (experimental)",
-        "sixm multiplayer: downloaded on the first start, then Home (keyboard) or RB + Up (pad) opens its servers, LB + Right the chat, RB + Down the players. Off: the game as always.",
-        &[("off", "Off"), ("on", "On")],
-    ),
-    (
-        "coop",
-        "Co-op with a friend",
-        "Host for a friend: a server starts with the game and its invite code is copied to the clipboard and written to play\\coop-invite.txt. Rejoin: joins the last invite code given in the launcher. Turns multiplayer on.",
-        &[("off", "Off"), ("host", "Host for a friend"), ("rejoin", "Rejoin last friend")],
-    ),
-];
+/// The rows of the tab that are not options of this layer's menu
+/// ([`super::extras`]) and what they show.
+#[derive(Default)]
+pub(crate) struct Extras {
+    /// `LARP_NS_MULTIPLAYER` (on): the "Multiplayer" section.
+    pub multiplayer: bool,
+    /// `LARP_NS_ACTIONS` (on): the "Quick actions" and "Controls" sections.
+    pub actions: bool,
+    /// Multiplayer is on this run (`LARP_NATIVE_MODS=1`): sixm's keys in
+    /// "Controls".
+    pub mods_on: bool,
+    /// The co-op invite code this run hosts (`LARP_COOP_INVITE`).
+    pub invite: Option<String>,
+    /// The launch script's co-op ready check (`LARP_COOP_READY`): `name=state`
+    /// entries split by `;`.
+    pub ready: Option<String>,
+    /// `LARP_FIRST_PERSON_KEY`, if set.
+    pub first_person: Option<String>,
+}
 
-/// `LARP_NS_MULTIPLAYER` (on): the "Multiplayer" section, read by the launch
-/// script at the next start, never by this layer; the launcher's switch
-/// (`LARP_NATIVE_MODS`, `LARP_COOP`) wins over it. Off: no such section.
-fn multiplayer_section() -> String {
-    let mut rows = String::new();
-    for (key, label, about, choices) in MULTIPLAYER_ROWS {
-        let help = format!("{about} Takes effect at the next start. The launcher's own switch wins over it.");
-        let mut list = String::from("        <choice value=\"default\" label=\"Default\" />\n");
-        for (value, text) in choices {
-            list.push_str(&format!("        <choice value=\"{value}\" label=\"{}\" />\n", escape(text)));
+/// A row: a choice written to `settings.ini`, or a line to read.
+enum Extra<'a> {
+    Choice { key: &'a str, label: &'a str, about: &'a str, choices: &'a [(&'a str, &'a str)], default_label: &'a str },
+    Info { label: &'a str, value: String, about: &'a str },
+}
+
+fn extra_row(row: &Extra) -> String {
+    match row {
+        Extra::Choice { key, label, about, choices, default_label } => {
+            let mut list = format!("        <choice value=\"default\" label=\"{}\" />\n", escape(default_label));
+            for (value, text) in *choices {
+                list.push_str(&format!("        <choice value=\"{value}\" label=\"{}\" />\n", escape(text)));
+            }
+            format!(
+                "      <row label=\"{}\" help=\"{}\" mode=\"restart\" file=\"settings\" key=\"{key}\" kind=\"choice\" default=\"default\" default-label=\"{}\">\n{list}      </row>\n",
+                escape(label),
+                escape(cut(about, MAX_HELP)),
+                escape(default_label),
+            )
         }
-        rows.push_str(&format!(
-            "      <row label=\"{}\" help=\"{}\" mode=\"restart\" file=\"settings\" key=\"{key}\" kind=\"choice\" default=\"default\" default-label=\"Default\">\n{list}      </row>\n",
+        Extra::Info { label, value, about } => format!(
+            "      <row label=\"{}\" help=\"{}\" mode=\"read-only\" default-label=\"{}\" />\n",
             escape(label),
-            escape(cut(&help, MAX_HELP)),
-        ));
+            escape(cut(about, MAX_HELP)),
+            escape(cut(value, 256)),
+        ),
     }
-    format!("    <section label=\"Multiplayer\">\n{rows}    </section>\n")
 }
 
-fn xml_with(data_dir: Option<&Path>, multiplayer: bool) -> String {
+fn section(label: &str, rows: &[Extra]) -> String {
+    let rows: String = rows.iter().map(extra_row).collect();
+    format!("    <section label=\"{label}\">\n{rows}    </section>\n")
+}
+
+/// The ready check's entries (`name=state`), at most 8.
+fn ready_rows(ready: &str) -> Vec<(String, String)> {
+    ready
+        .split(';')
+        .filter_map(|e| e.split_once('='))
+        .map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned()))
+        .filter(|(n, v)| !n.is_empty() && !v.is_empty())
+        .take(8)
+        .collect()
+}
+
+/// The sections after the options: "Quick actions", "Multiplayer", "Controls".
+fn extra_sections(x: &Extras) -> String {
+    let mut out = String::new();
+    if x.actions {
+        out.push_str(&section("Quick actions", &[
+            Extra::Choice {
+                key: "next_start",
+                label: "Next start",
+                about: "Safe mode: the next Play starts with the launcher's safe settings. Back to tested setup: the next Play goes back to the last setup marked as tested. Once only, then back to Normal. Read by the launcher.",
+                choices: &[("safe", "Safe mode"), ("tested", "Back to tested setup")],
+                default_label: "Normal",
+            },
+            Extra::Choice {
+                key: "perf_panel",
+                label: "Performance panel",
+                about: "Changes within a second. Also F9 on a keyboard, or hold L3 + R3 on a pad for a second.",
+                choices: &[("off", "Off"), ("small", "Small"), ("full", "Full")],
+                default_label: "As started",
+            },
+            Extra::Choice {
+                key: "support_zip",
+                label: "Make a support zip",
+                about: "Make one now: the logs and settings (never your saves) go into a zip in play\\support, and a note says where. Share it when asking for help.",
+                choices: &[("now", "Make one now")],
+                default_label: "Not now",
+            },
+        ]));
+    }
+    if x.multiplayer {
+        let mut rows = vec![
+            Extra::Choice {
+                key: "multiplayer",
+                label: "Multiplayer (experimental)",
+                about: "sixm multiplayer: downloaded on the first start, then Home (keyboard) or RB + Up (pad) opens its servers. Off: the game as always. Takes effect at the next start; the launcher's own switch wins over it.",
+                choices: &[("off", "Off"), ("on", "On")],
+                default_label: "Launcher decides",
+            },
+            Extra::Choice {
+                key: "coop",
+                label: "Co-op with a friend",
+                about: "Host for a friend: a server starts with the game and its invite code shows here. Rejoin: joins the last invite code given in the launcher. Turns multiplayer on. Takes effect at the next start; the launcher's own switch wins over it.",
+                choices: &[("off", "Off"), ("host", "Host for a friend"), ("rejoin", "Rejoin last friend")],
+                default_label: "Launcher decides",
+            },
+        ];
+        if let Some(code) = &x.invite {
+            rows.push(Extra::Info {
+                label: "Your invite code",
+                value: code.trim().to_owned(),
+                about: "Send this to your friend: they paste it in the launcher's co-op box. It was copied when the game started, and it stays the same every time you host. Its last part is your build: theirs must match.",
+            });
+            rows.push(Extra::Choice {
+                key: "copy_invite",
+                label: "Copy invite code",
+                about: "Copy it now: the code goes to the clipboard again, to paste in a chat app.",
+                choices: &[("now", "Copy it now")],
+                default_label: "Not now",
+            });
+        }
+        let ready = x.ready.as_deref().map(ready_rows).unwrap_or_default();
+        let labels: Vec<String> = ready.iter().map(|(n, _)| format!("Ready check: {n}")).collect();
+        for ((_, state), label) in ready.iter().zip(&labels) {
+            rows.push(Extra::Info {
+                label,
+                value: state.clone(),
+                about: "Checked by the launch script when this game started. The launcher's PC setup page has the fixes.",
+            });
+        }
+        out.push_str(&section("Multiplayer", &rows));
+    }
+    if x.actions {
+        let first_person = x.first_person.clone().unwrap_or_else(|| (if x.mods_on { "F12" } else { "F8" }).to_owned());
+        let mut lines: Vec<(&str, String)> = vec![
+            ("Causeway settings", "F10, or this tab".to_owned()),
+            ("Performance panel", "F9, or hold L3 + R3".to_owned()),
+            ("First person", first_person),
+        ];
+        if x.mods_on {
+            lines.extend([
+                ("Servers (sixm)", "Home, or RB + Up".to_owned()),
+                ("Chat (sixm)", "T, or LB + Right".to_owned()),
+                ("Players (sixm)", "RB + Down".to_owned()),
+                ("Ride along (sixm)", "H, or RB + Right".to_owned()),
+                ("Talk (sixm)", "hold N".to_owned()),
+                ("sixm console", "F8".to_owned()),
+            ]);
+        }
+        let rows: Vec<Extra> = lines
+            .iter()
+            .map(|(label, value)| Extra::Info { label, value: value.clone(), about: "A key or button of this build." })
+            .collect();
+        out.push_str(&section("Controls", &rows));
+    }
+    out
+}
+
+fn xml_with(data_dir: Option<&Path>, extras: &Extras) -> String {
     let data_dir = data_dir
         .and_then(|d| d.to_str())
         .map(|d| format!(" data-dir=\"{}\"", escape(d)))
@@ -168,9 +301,7 @@ fn xml_with(data_dir: Option<&Path>, multiplayer: bool) -> String {
             out.push_str(&format!("    <section label=\"{label}\">\n{rows}    </section>\n"));
         }
     }
-    if multiplayer {
-        out.push_str(&multiplayer_section());
-    }
+    out.push_str(&extra_sections(extras));
     out.push_str("  </tab>\n</native-settings>\n");
     out
 }
@@ -185,7 +316,7 @@ mod tests {
         for s in SETTINGS.iter().filter(|s| s.works() && !s.at_launch()) {
             assert_eq!(text.matches(&format!(" key=\"{}\"", s.key)).count(), 1, "{}", s.key);
         }
-        assert_eq!(text.matches("<row ").count(), text.matches("</row>").count());
+        assert_eq!(text.matches("<row ").count(), text.matches("</row>").count() + text.matches("mode=\"read-only\"").count());
         assert_eq!(text.matches("<section ").count(), text.matches("</section>").count());
         assert!(text.contains(MARK));
         assert!(!text.contains("data-dir"));
@@ -210,22 +341,48 @@ mod tests {
     }
 
     #[test]
-    fn the_multiplayer_section_is_its_switchs() {
-        let on = xml_with(None, true);
-        let off = xml_with(None, false);
-        assert!(on.contains("<section label=\"Multiplayer\">"));
-        assert!(!off.contains("Multiplayer"));
-        for key in super::super::LAUNCH_KEYS {
-            assert_eq!(on.matches(&format!(" key=\"{key}\"")).count(), 1, "{key}");
+    fn the_extra_sections_are_their_switches() {
+        let all = Extras { multiplayer: true, actions: true, ..Default::default() };
+        let on = xml_with(None, &all);
+        let off = xml_with(None, &Extras::default());
+        for label in ["Quick actions", "Multiplayer", "Controls"] {
+            assert!(on.contains(&format!("<section label=\"{label}\">")), "{label}");
+            assert!(!off.contains(&format!("<section label=\"{label}\">")), "{label}");
+        }
+        let only_mp = xml_with(None, &Extras { multiplayer: true, ..Default::default() });
+        assert!(only_mp.contains("Multiplayer") && !only_mp.contains("Quick actions"));
+        for text in [&on, &off, &only_mp] {
+            assert_eq!(text.matches("<row ").count(), text.matches("</row>").count() + text.matches("mode=\"read-only\"").count());
+            assert_eq!(text.matches("<section ").count(), text.matches("</section>").count());
+        }
+    }
+
+    #[test]
+    fn every_written_key_is_a_known_extra() {
+        let x = Extras { multiplayer: true, actions: true, mods_on: true, invite: Some("sixm-abcd-efgh-jkmn-8092".into()), ready: Some("build=8092;firewall=allowed".into()), first_person: None };
+        let text = xml_with(None, &x);
+        for key in super::super::extras::KEYS {
+            assert_eq!(text.matches(&format!(" key=\"{key}\"")).count(), 1, "{key}");
+            assert!(plain_key(key));
             assert!(!SETTINGS.iter().any(|s| s.key == key), "{key} is an option of the layer too");
         }
-        for (key, _, _, choices) in MULTIPLAYER_ROWS {
-            assert!(plain_key(key));
-            assert!(choices.iter().all(|(v, _)| plain_value(v)));
+        assert!(text.contains("default-label=\"sixm-abcd-efgh-jkmn-8092\""));
+        assert!(text.contains("label=\"Ready check: firewall\"") && text.contains("default-label=\"allowed\""));
+        assert!(text.contains("label=\"Servers (sixm)\"") && text.contains("default-label=\"F12\""));
+        // A read-only row has no key or choices; a choice row has two or more.
+        for row in text.split("<row ").skip(1) {
+            let head = row.split('>').next().unwrap_or_default();
+            if head.contains("mode=\"read-only\"") {
+                assert!(!head.contains(" key=") && head.ends_with('/'), "{head}");
+            } else {
+                assert!(row.split("</row>").next().unwrap_or_default().matches("<choice ").count() >= 2, "{head}");
+            }
         }
-        assert!(on.contains("<choice value=\"host\" label=\"Host for a friend\" />"));
-        assert_eq!(on.matches("<row ").count(), on.matches("</row>").count());
-        assert_eq!(on.matches("<section ").count(), on.matches("</section>").count());
+    }
+
+    #[test]
+    fn the_ready_check_is_read_as_name_equals_state() {
+        assert_eq!(ready_rows(" build = 8092 ; firewall=not allowed;;x=;=y"), vec![("build".into(), "8092".into()), ("firewall".into(), "not allowed".into())]);
     }
 
     #[test]

@@ -308,6 +308,8 @@ pub fn run(
     // Native mods folder (`LARP_NATIVE_MODS=1`; unset: nothing loaded): after every hook,
     // before the title's first thread, so a self-hosting mod sees the finished image.
     crate::mods::load();
+    // Co-op notices from the hosted server's log (`LARP_COOP_SERVER_LOG`, set by multiplayer.ps1).
+    larp_hle::coop::start();
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),

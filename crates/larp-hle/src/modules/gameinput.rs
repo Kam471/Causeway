@@ -35,6 +35,7 @@ pub(crate) mod menumouse;
 pub(crate) mod mnk;
 mod mouse;
 mod padcursor;
+mod padwatch;
 pub(crate) use mnk::aim_settings;
 
 /// The F10 settings menu has the input.
@@ -1216,8 +1217,11 @@ impl Hub {
         for pad in pads.iter_mut().flatten() {
             *pad = apply_deadzone(*pad);
         }
+        let present = pads.iter().any(Option::is_some);
         let kbm_active = mnk::enabled() || mouse::controls_mode() != mouse::ControlsMode::Pad;
         let pads = filter_physical_pads(pads, kbm_active, !keys.is_empty() || take_kbm_activity());
+        // A notice when the controller goes, and L3 + R3 for the performance panel.
+        padwatch::poll(present, &merged(&pads));
         stats::host_pads(&pads, now());
         // A pad in use and the window fullscreen: no cursor (LARP_PAD_HIDES_CURSOR).
         for pad in pads.iter().flatten() {
