@@ -1,0 +1,163 @@
+// Friends page words and rules: `node --test tests/friends.test.ts`.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  SHARED_TEXT,
+  achievementTotals,
+  bestSlot,
+  buildDiffers,
+  canJoin,
+  cleanCode,
+  cleanNick,
+  compareRows,
+  inviteToShare,
+  plainOnlineError,
+  presenceDot,
+  presenceText,
+  showCode,
+} from '../src/friends-data.ts'
+import type { FriendCard } from '../src/friends-data.ts'
+
+const friend = (over: Partial<FriendCard> = {}): FriendCard => ({
+  code: 'ABCDEFGH',
+  nick: 'bob',
+  online: true,
+  status: 'playing',
+  story_percent: 40,
+  mission: 'Car Service',
+  achievements_unlocked: 10,
+  gamerscore: 200,
+  causeway_build: 'b1',
+  game_build: '1.0.2.1',
+  coop_invite: 'sixm-1',
+  ...over,
+})
+
+test('friend codes: 8 chars of the unambiguous base32, typed any way', () => {
+  assert.equal(cleanCode('abcd-efgh'), 'ABCDEFGH')
+  assert.equal(cleanCode(' abcd efgh '), 'ABCDEFGH')
+  assert.equal(cleanCode('ABCDEFG0'), null)
+  assert.equal(cleanCode('ABCDEFGI'), null)
+  assert.equal(cleanCode('ABCDEFG'), null)
+  assert.equal(showCode('ABCDEFGH'), 'ABCD-EFGH')
+  assert.equal(cleanCode(showCode('23456789')), '23456789')
+})
+
+test('nicknames', () => {
+  assert.equal(cleanNick('  kam '), 'kam')
+  assert.equal(cleanNick('José_99'), 'José_99')
+  assert.equal(cleanNick(''), null)
+  assert.equal(cleanNick('<b>'), null)
+  assert.equal(cleanNick('x'.repeat(25)), null)
+})
+
+test('achievement totals come from the stored marks, known ids only', () => {
+  const list = [
+    { id: 'a', gamerscore: 10 },
+    { id: 'b', gamerscore: 20 },
+    { id: 'c', gamerscore: 5 },
+  ]
+  const raw = JSON.stringify({ version: 1, unlocked: { a: { at: 'x' }, c: { at: 'y' }, zz: { at: 'z' } } })
+  assert.deepEqual(achievementTotals(raw, list), { unlocked: 2, gamerscore: 15 })
+  assert.deepEqual(achievementTotals(null, list), { unlocked: 0, gamerscore: 0 })
+  assert.deepEqual(achievementTotals('{broken', list), { unlocked: 0, gamerscore: 0 })
+  assert.deepEqual(achievementTotals('[1,2]', list), { unlocked: 0, gamerscore: 0 })
+})
+
+test('story is the save with the most progress', () => {
+  assert.deepEqual(
+    bestSlot([
+      { mission: 'A', percent: 10 },
+      { mission: 'B', percent: 31 },
+      { mission: 'C', percent: 30 },
+    ]),
+    { percent: 31, mission: 'B' },
+  )
+  assert.equal(bestSlot([]), null)
+  assert.equal(bestSlot(undefined), null)
+  assert.equal(bestSlot([{ mission: 'x', percent: 250 }])?.percent, 100)
+})
+
+test('the invite is shared only while playing and hosting, and only a clean code', () => {
+  assert.equal(inviteToShare(true, true, 'sixm-abcd'), 'sixm-abcd')
+  assert.equal(inviteToShare(false, true, 'sixm-abcd'), '')
+  assert.equal(inviteToShare(true, false, 'sixm-abcd'), '')
+  assert.equal(inviteToShare(true, true, null), '')
+  assert.equal(inviteToShare(true, true, 'two words'), '')
+  assert.equal(inviteToShare(true, true, 'q"uote'), '')
+  assert.equal(inviteToShare(true, true, 'x'.repeat(201)), '')
+})
+
+test('cards: presence words, dots, build warning and the join button', () => {
+  assert.equal(presenceText(friend()), 'playing · car service')
+  assert.equal(presenceText(friend({ status: 'launcher' })), 'in the launcher')
+  assert.equal(presenceText(friend({ status: 'offline' })), 'offline')
+  assert.equal(presenceDot('playing'), 'ok')
+  assert.equal(presenceDot('offline'), 'hollow')
+  assert.ok(buildDiffers('b1', 'b2'))
+  assert.ok(!buildDiffers('b1', 'B1'))
+  assert.ok(!buildDiffers(undefined, 'b2'))
+  assert.ok(!buildDiffers('b1', ''))
+  assert.ok(canJoin(friend(), false))
+  assert.ok(!canJoin(friend(), true))
+  assert.ok(!canJoin(friend({ coop_invite: '' }), false))
+  assert.ok(!canJoin(friend({ status: 'launcher' }), false))
+})
+
+test('compare marks who leads', () => {
+  const rows = compareRows({ story_percent: 50, mission: 'X', achievements_unlocked: 10, gamerscore: 100 }, friend(), 55)
+  assert.deepEqual(
+    rows.map(r => [r.label, r.mine, r.theirs, r.lead]),
+    [
+      ['story', '50%', '40%', -1],
+      ['mission', 'x', 'car service', 0],
+      ['achievements', '10/55', '10/55', 0],
+      ['gamerscore', '100', '200', 1],
+    ],
+  )
+})
+
+test('words are short and lowercase, no em dashes', () => {
+  for (const t of [SHARED_TEXT, presenceText(friend()), plainOnlineError(new Error('No Connection — Try Again'))]) {
+    assert.equal(t, t.toLowerCase())
+    assert.ok(!/[–—]/.test(t))
+  }
+  assert.ok(SHARED_TEXT.length < 200)
+})
+
+import { daysLeft, inboxLine, sendConfirmText, sentLine, usedText } from '../src/friends-data.ts'
+import type { SaveItem } from '../src/friends-data.ts'
+
+const save = (over: Partial<SaveItem> = {}): SaveItem => ({
+  id: '0'.repeat(32),
+  code: 'ABCDEFGH',
+  nick: 'bob',
+  size: 1000,
+  sha256: 'a'.repeat(64),
+  mission: 'Car Service',
+  percent: 42,
+  slot: 'SARC0015',
+  created: 0,
+  expires: 7 * 86_400_000,
+  ...over,
+})
+
+test('save inbox lines', () => {
+  assert.equal(inboxLine(save(), 0), 'bob sent you a save: car service, 42%, expires in 7 days')
+  assert.equal(inboxLine(save(), 6 * 86_400_000 + 1), 'bob sent you a save: car service, 42%, expires in 1 day')
+  assert.equal(inboxLine(save({ mission: '' }), 7 * 86_400_000), 'bob sent you a save: a story save, 42%, expired')
+  assert.equal(sentLine(save({ nick: 'amy', percent: 100.4 }), 0), 'sent to amy: car service, 100%, expires in 7 days')
+  assert.equal(daysLeft(10, 0), 1)
+  assert.equal(daysLeft(0, 10), 0)
+})
+
+test('save confirm and result words', () => {
+  assert.equal(sendConfirmText({ slot: 'SARC0015', mission: 'Island Dreams', percent: 50 }, 'bob'), 'send island dreams, 50% to bob?')
+  assert.equal(sendConfirmText(null, 'bob'), 'no story save to send yet')
+  const used = { backup: 'before-friend-save-1', folder: 'SARC0015~ab', mission: 'Chapter 3', percent: 69, replaced: true }
+  assert.match(usedText(used, 'bob'), /took the place of your sarc0015/)
+  assert.match(usedText({ ...used, replaced: false }, 'bob'), /other saves are as they were/)
+  for (const t of [inboxLine(save(), 0), sendConfirmText(null, 'x'), usedText(used, 'bob')]) assert.doesNotMatch(t, /[–—]/)
+})

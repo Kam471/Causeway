@@ -13,6 +13,8 @@ import {
   choiceIndex,
   choiceOp,
   choicesOf,
+  coopCode,
+  coopMode,
   easyShaderOptions,
   featureOf,
   GROUPS,
@@ -28,6 +30,7 @@ import {
   textOp,
 } from '../src/features.ts'
 import type { Control } from '../src/features.ts'
+import { explain, IMPACT } from '../src/impact.ts'
 import type { SwitchLine, SwitchValue, SwitchView } from '../src/types.ts'
 
 const LINE_RX = /^(\s*)(#\s*)?\$env:(LARP_[A-Z0-9_]+)\s*=\s*("[^"]*"|Join-Path\s+\$\w+\s+'[^']*')(.*)$/
@@ -75,6 +78,162 @@ const INVERTED = [
   'LARP_RT_BATCH',
   'LARP_DS_PLAYER_INDEX',
   'LARP_KEEP_DRAWN_PIPELINES',
+  // ab-1226: on in the build, a "0" line turns them off
+  'LARP_AUDIO_MMCSS',
+  'LARP_BARRIER_MERGE',
+  'LARP_CPU_WAVE1',
+  'LARP_FG_RESUME',
+  'LARP_OPT_FENCE_WAIT',
+  'LARP_SUBMIT_AHEAD',
+  'LARP_VODKA_MIPS_WAVE',
+  'LARP_VODKA_SCRATCH_WORDS',
+  'LARP_VODKA_VBIB_DEDUP',
+  'LARP_RT_BUILD_BARRIERS',
+  // kit 7b
+  'LARP_MENU',
+  'LARP_SETTINGS_REREAD',
+  'LARP_VISE',
+  'LARP_NS_XML',
+  'LARP_DS_HID_RETRY',
+  'LARP_DS_PLAYER_LED',
+  // ab-1228 kit 3
+  'LARP_BVH_GUARD',
+  'LARP_RT_DECODE_BOUNDS',
+  'LARP_ALIAS_REVALIDATE',
+  'LARP_HEAP_RETRY',
+  'LARP_CRASH_PAGE_SAFE',
+  'LARP_MIPS_UNLOCKED_READ',
+  'LARP_SUBRENDER_TLS_CACHE',
+  'LARP_FILL_BATCH',
+  'LARP_WARM_MANIFEST_INPUTS',
+  'LARP_THICK_SLABS',
+  'LARP_INT16_INLINE_F32',
+  'LARP_READFIRSTLANE_ONE_SELECT',
+  'LARP_LANE_UNIFORM_IMPLICIT',
+  'LARP_DPP_ROW_MASK_CONSOLE',
+  'LARP_DECODE_FIXES',
+  'LARP_INLINE_F64_BITS',
+  'LARP_PAIRS_FIXES',
+  'LARP_LANE_PAIRS_NVIDIA',
+  'LARP_WIDEN_BARRIER_REFUSE',
+  'LARP_OPT_CANON_CMP',
+  'LARP_SAVE_COPY_SPACE',
+  'LARP_SAVE_BLOB_SIZE',
+  'LARP_STORAGE_USAGE_ERR',
+  'LARP_STORAGE_PROMPT_WRITABLE',
+  'LARP_MANIFEST_SIZE_SAT',
+  'LARP_XMEM_MAP_OVERFLOW',
+  'LARP_DSTORAGE_READ_RANGE',
+  'LARP_DSTORAGE_STAGING_CLAMP',
+  'LARP_BUFFER_EXTENT',
+  'LARP_IMAGE_TMP_UNIQUE',
+  'LARP_MOUSE_PACKET_ATOMIC',
+  'LARP_PS_SLOT_KEEP',
+  'LARP_XG_TILING_NULL',
+  // kits 4 to 7a
+  'LARP_DSTORAGE_PANIC_GUARD',
+  'LARP_ALIAS_PAGES_MAX',
+  'LARP_CONSOLE_SAFE',
+  'LARP_SCRATCH_MIDDLE',
+  'LARP_RESIDENT_ASK',
+  'LARP_CUBE_LEAST_LEVEL',
+  'LARP_ISA_BITWISE_MODS',
+  'LARP_CVT_RPI_EXACT',
+  'LARP_GET_LOD_COORDS',
+  'LARP_SCALAR_ADD_SCC',
+  'LARP_IMAGE_G16_ADDR',
+  'LARP_DS_WRAP_DATA',
+  'LARP_TYPED_HEAP_ATOMICS',
+  'LARP_INT_MEDIAN_BOUNDS',
+  'LARP_RAY_TMIN_CLAMP',
+  'LARP_RAY_EXTENT_BITS',
+  'LARP_F16_RNE_FAST',
+  'LARP_FENCE_NO_INIT',
+  'LARP_TEX_BLOCK_STREAMING',
+  'LARP_UPLOAD_ARENA_SHARED',
+  'LARP_PRELOAD_NO_DEPTH',
+  'LARP_ALIAS_FLOAT_SPLIT',
+  'LARP_MIPS_READ_POOL',
+  'LARP_TEXTURE_ALLOC_INFO_CACHE',
+  'LARP_ASYNC_RESIDENT',
+  'LARP_GPU_DETILE',
+  'LARP_ICACHE_FLUSH',
+  'LARP_CRASH_STDERR_SAFE',
+  'LARP_CRASH_REGS',
+  'LARP_SETTINGS_BOM',
+  'LARP_WHEEL_KEYS_LB',
+  'LARP_LEAN_GAMEPLAY_CAM',
+  'LARP_PROMPTS_PAD',
+  'LARP_ACHIEVEMENTS',
+  'LARP_ZIPLOGS_DECODE',
+  'LARP_VEHICLE_LOG_INFO',
+  'LARP_LIT_TILES',
+  'LARP_DSTORAGE_LEN_ONCE',
+  'LARP_UPLOAD_EPOCH',
+  'LARP_PANIC_RECOVER',
+  'LARP_BLAS_BUFFERS_ONCE',
+  'LARP_DOT4_I8',
+  'LARP_WARM_MANIFEST_ALIAS',
+  'LARP_DIRECT_BITCODE',
+  'LARP_FMA_SPLIT',
+  'LARP_D3D_BG_IDLE',
+  'LARP_PERMLANE_LANES',
+  'LARP_MENU_FAST_PAINT',
+  'LARP_COMPARE_COALESCE',
+  'LARP_LOOP_EXIT',
+  'LARP_JOIN_EDGES',
+  'LARP_VODKA_SHADERS',
+  'LARP_NARROW_INDIRECT',
+  'LARP_CARDED_FIRST',
+  'LARP_SPARSE_UNMAP_ORDER',
+  'LARP_BARRIER_RANGE',
+  'LARP_RECT_PIECE_LIVE',
+  'LARP_ROOT_CBV_ZEROS',
+  'LARP_VIEW_CUT',
+  'LARP_RECORD_PRIORITY',
+  'LARP_TARGETED_BARRIERS',
+  'LARP_WINDOW_CLEAR_OF_TAKEN',
+  'LARP_FAST_FP',
+  'LARP_FEED_OUTSIDE_FAST',
+  // ab-1227 kit 2: on in the build, no script line yet
+  'LARP_CARD_WAIT_BOUNDED',
+  'LARP_BARRIER_HOLD',
+  'LARP_FINALS_FAST',
+  'LARP_RT_COUNTS_VRAM',
+  'LARP_COMMIT_GUARD_RESUME',
+  'LARP_SL_PICTURE_EXTENT',
+  'LARP_INDIRECT_SPLIT4',
+  'LARP_COMPACT_EXPORTS',
+  'LARP_BOUNDED_SCALAR_READS',
+  'LARP_ROUNDED_POINT_SAMPLES',
+  'LARP_IDLE_LDS_LOCAL',
+  'LARP_STACKS_SAFE',
+  'LARP_DS_FULL_PRESS',
+  'LARP_MENU_TAB_SOLID',
+  'LARP_F10_STICK_RELEASE',
+  'LARP_MENU_KEEP_SCROLL',
+  'LARP_CAP_LIVE',
+  'LARP_FOLDER_UNQUOTE',
+  'LARP_ZIPLOGS_CONTROLS',
+  'LARP_AGILITY_SCAN',
+  'LARP_LOG_WARN',
+  'LARP_DSTORAGE_WORKERS_CHECK',
+  'LARP_MAP_DRAG_WIDE',
+  'LARP_RAM_GUARD',
+  'LARP_DSTORAGE_NORMAL',
+  'LARP_ALIAS_OVERLAP_LIMIT',
+  'LARP_WARM_MANIFEST',
+  'LARP_RESOURCE_DESC1',
+
+  'LARP_JOIN_WAKE',
+  'LARP_VODKA_HOSTED_LOCKFREE',
+  'LARP_VODKA_STAGE_QUICK',
+  'LARP_VODKA_ARENA_CACHE',
+  'LARP_VODKA_VAS_SKIP',
+  'LARP_VODKA_BYTE_VIEWS',
+  'LARP_VODKA_AVX2_COPY',
+  'LARP_VODKA_MIPS_TRIM_ONCE',
+  'LARP_VODKA_SKIP_USED_BY',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
@@ -296,27 +455,44 @@ test('the table: every entry has a group that exists and short lowercase words',
   }
 })
 
-test('experimental multiplayer: one on/off switch, off in the package script', () => {
+// ported from Causeway PR 10 (launcher/tests/features.test.ts). That test reads the repo's package
+// script (package/play/bin/launch.ps1), which is not beside this launcher: synthetic lines in the
+// same shape stand in for it here.
+test('experimental multiplayer: one on/off switch, off in the script; co-op host or a code', () => {
   assert.deepEqual(META.LARP_NATIVE_MODS[3], { kind: 'bool' })
   assert.equal(META.LARP_NATIVE_MODS[1], 'game')
   assert.deepEqual(META.LARP_MODS[3], { kind: 'path' })
-  const script = readFileSync(new URL('../../package/play/bin/launch.ps1', import.meta.url), 'utf8')
-  const sw = parse(script).find(s => s.name === 'LARP_NATIVE_MODS')
+  const script = parse(
+    [
+      '# $env:LARP_NATIVE_MODS = "1"  # experimental multiplayer (sixm). off = as always',
+      '# $env:LARP_COOP = "host"  # co-op: host, or the invite code of a friend',
+    ].join('\r\n'),
+  )
+  const sw = script.find(s => s.name === 'LARP_NATIVE_MODS')
   assert.ok(sw, 'the script has the line')
   assert.equal(boolOn({ kind: 'bool' }, sw.def), false, 'off by default: the game starts as always')
   assert.deepEqual(boolOp('LARP_NATIVE_MODS', { kind: 'bool' }, true), { name: 'LARP_NATIVE_MODS', on: true, val: '"1"' })
   // co-op: a text field, off in the script; typed text cannot break out of the script string
   assert.deepEqual(META.LARP_COOP[3], { kind: 'text', unset: 'off' })
-  const coop = parse(script).find(s => s.name === 'LARP_COOP')
-  assert.ok(coop && !coop.def.on, 'co-op is off in the package script')
+  const coop = script.find(s => s.name === 'LARP_COOP')
+  assert.ok(coop && !coop.def.on, 'co-op is off in the script')
+  assert.equal(coopMode(coop.def), 'alone')
+  assert.equal(coopMode({ on: true, val: '"host"' }), 'host')
+  assert.equal(coopMode({ on: true, val: '"sixm-5nrh-cgnq-4tr4"' }), 'join')
   assert.deepEqual(textOp('LARP_COOP', { kind: 'text', unset: 'off' }, ' sixm-5nrh-cgnq-4tr4 '), { name: 'LARP_COOP', on: true, val: '"sixm-5nrh-cgnq-4tr4"' })
-  // the folder line stays out: the default (bin\mods) is what the download fills
-  assert.ok(!/\$env:LARP_MODS\b/.test(script))
 })
 
-// set CAUSEWAY_LIVE_SCRIPT to a daily script to check it against the table; unset: skipped
-const LIVE = process.env.CAUSEWAY_LIVE_SCRIPT ?? ''
-test('the daily script on this machine: every switch is in the table', { skip: (!LIVE || !existsSync(LIVE)) && 'CAUSEWAY_LIVE_SCRIPT not set to an existing script' }, () => {
+test('the invite code field: trimmed, one word, no quotes, at most 200 characters', () => {
+  assert.equal(coopCode('  sixm-5nrh-cgnq-4tr4 '), 'sixm-5nrh-cgnq-4tr4')
+  assert.equal(coopCode('203.0.113.7:30120'), '203.0.113.7:30120')
+  for (const bad of ['', '   ', 'two words', 'a"b', "a'b", 'a`b', 'a$b', 'host', 'HOST', 'x'.repeat(201)]) {
+    assert.equal(coopCode(bad), null, JSON.stringify(bad))
+  }
+  assert.equal(coopCode('x'.repeat(200)), 'x'.repeat(200))
+})
+
+const LIVE = 'C:\\GTA6\\play\\bin\\launch-200-fix.ps1'
+test('the daily script on this machine: every switch is in the table', { skip: !existsSync(LIVE) && 'no daily script here' }, () => {
   const sw = parse(readFileSync(LIVE, 'utf8').replace(/^\uFEFF/, ''))
   const unknown = sw.filter(s => !featureOf(s).known).map(s => s.name)
   assert.deepEqual(unknown, [], 'switches without a row of their own (they still show, as generic "new" rows)')
@@ -339,4 +515,29 @@ test('the daily script on this machine: every switch is in the table', { skip: (
     }
     if (c.kind === 'path') assert.match(s.def.val, /^Join-Path/, s.name)
   }
+})
+
+const GRADES = ['good', 'meh', 'bad']
+const plainOk = (name: string, im: ReturnType<typeof explain>) => {
+  assert.ok(GRADES.includes(im.speed) && GRADES.includes(im.picture), `${name}: grades`)
+  assert.ok(im.simple.length > 0 && im.simple.length <= 120, `${name}: one short plain sentence`)
+  assert.equal(im.simple, im.simple.toLowerCase(), `${name}: lowercase plain sentence`)
+  assert.ok(im.pictureText.length > 0 && im.detail.length > 0, `${name}: picture text and detail`)
+  assert.ok(!/[\u2013\u2014]/.test(im.simple + im.detail + im.pictureText + im.why), `${name}: no dashes`)
+}
+
+test('the impact table: every entry has tags, a plain sentence and a detail', () => {
+  for (const [name, im] of Object.entries(IMPACT)) plainOk(name, im)
+  // a measured loss or a crash is red, an unmeasured switch is never green on speed by its comment alone
+  assert.equal(IMPACT.LARP_JOIN_WAKE.speed, 'bad')
+  assert.equal(IMPACT.LARP_DRAW_SCRATCH.speed, 'bad')
+  assert.equal(explain('LARP_SOMETHING_NEW', 'cpu: a new idea').speed, 'meh')
+  assert.equal(explain('LARP_SOMETHING_NEW', 'cpu: a new idea').fps, 'not measured')
+  assert.equal(explain('LARP_X', 'A/B 2+2 runs: 34.3 vs 29.7 base fps').speed, 'good')
+})
+
+test('the daily script on this machine: every switch explains itself', { skip: !existsSync(LIVE) && 'no daily script here' }, () => {
+  const sw = parse(readFileSync(LIVE, 'utf8').replace(/^\uFEFF/, ''))
+  assert.ok(sw.length > 0)
+  for (const s of sw) plainOk(s.name, explain(s.name, s.note, featureOf(s).hint))
 })

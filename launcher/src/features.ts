@@ -86,7 +86,7 @@ const unset = (label: string): Choice => ({ label, on: false })
 
 type Meta = [label: string, home: GroupId, hint: string, control: Control]
 
-/* every switch of the daily script (the daily script as of build ab-1220), read from its lines and
+/* every switch of the daily script (launch-200-fix.ps1 as of ab-1220), read from its lines and
  * their comments. A name that is not here gets a generic row and lands in "new". */
 export const META: Record<string, Meta> = {
   // display
@@ -157,6 +157,190 @@ export const META: Record<string, Meta> = {
   LARP_DLSS_RR_PRESET: ['ray reconstruction model', 'picture', 'which model ray reconstruction uses. empty = the default', { kind: 'text', unset: 'default' }],
   LARP_DLSS_PRESET: ['dlss model', 'picture', 'k is faster on rtx 50, m a touch sharper', pick(is('k', 'K'), unset('m'))],
   LARP_REFLEX_SLEEP: ['reflex wait', 'frames', 'on = 50 ms lag. skip = +9% fps, 92 ms lag', pick(is('skip', '0'), unset('on'))],
+  // ab-1224..1226 (12-10)
+  LARP_LAND_SPLIT: ['split land drawing', 'performance', 'land drawn in smaller pieces. not slower here', B],
+  LARP_SCOPED_COPY_BARRIER: ['narrower copy waits', 'performance', 'copies wait only for their own buffer', B],
+  LARP_PATCH_INSERTQ: ['insertq crash fix', 'performance', 'runs two old amd cpu steps natively. fixes a crash', B],
+  LARP_DS_LIGHTBAR_TITLE: ['dualsense light bar', 'input', 'the light bar follows the game', B],
+  LARP_DS_RUMBLE_CURVE: ['dualsense rumble', 'input', 'ps5 style motor split on a dualsense', B],
+  LARP_LATENCY_REPORT: ['latency in the log', 'diagnostics', 'a pc latency line in play.log every 5 s', B],
+  LARP_BCPACK_AVX2: ['faster texture decode', 'performance', 'avx2 texture decoding. same result', B],
+  LARP_JOIN_WAKE: ['job wake up', 'performance', 'off: slower here (31.6 vs 33.6 fps)', INV],
+  LARP_FEED_DIRECT: ['direct feed', 'performance', 'off: slower here', B],
+  LARP_DRAW_FAST: ['fast draws', 'performance', 'off: no gain, more hitches', B],
+  LARP_JOB_FUTEX: ['job waits', 'performance', 'off: slower here', B],
+  LARP_REFLEX_LIMIT: ['reflex fps limit', 'frames', 'off: caps at 35 fps, no gain', B],
+  LARP_ASYNC_COMPUTE: ['async compute', 'performance', 'off: no gain here', B],
+  LARP_COALESCE_SENDS: ['merged sends', 'performance', 'off: no gain here', B],
+  LARP_OPT_FENCE_WAIT: ['fence wait', 'performance', 'on by default. 0 measured slower', INV],
+  LARP_WAIT_SPIN_US: ['wait spin', 'performance', 'off: 50 measured slower', num('µs', { step: 10 })],
+  LARP_SL_BUFFERS: ['streamline buffers', 'frames', 'off: 6 gave no gain', num('', { step: 1 })],
+  LARP_CORES: ['cpu cores', 'performance', 'off: free gave no gain', pick(is('free', 'free'), unset('game decides'))],
+  LARP_SHADER_FAST: ['fast shaders', 'frames', 'off: rebuilds the shader cache, not measured', B],
+  LARP_HOST_FLOAT: ['host float math', 'frames', 'off: rebuilds the shader cache, not measured', B],
+  LARP_SUBMIT_AHEAD: ['submit ahead', 'performance', 'on by default. gpu work sent from its own thread', INV],
+  LARP_VODKA_VBIB_DEDUP: ['skip repeat buffers', 'performance', 'on by default. from vodka', INV],
+  LARP_VODKA_MIPS_WAVE: ['batched mip uploads', 'performance', 'on by default. from vodka', INV],
+  LARP_VODKA_SCRATCH_WORDS: ['smaller scratch', 'performance', 'on by default. from vodka', INV],
+  LARP_BARRIER_MERGE: ['merged barriers', 'performance', 'on by default. from oceandrive', INV],
+  LARP_CPU_WAVE1: ['vodka cpu wave 1', 'performance', 'on by default. from vodka', INV],
+  LARP_FG_RESUME: ['frame gen comes back', 'frames', 'on by default. after map, pause or a skipped cutscene', INV],
+  LARP_AUDIO_MMCSS: ['audio priority', 'audio', 'on by default. game audio gets pro audio priority', INV],
+  // ab-1227 (12-11): on in the build, the "0" line turns them off
+  LARP_RT_BUILD_BARRIERS: ['rt build barriers', 'performance', 'off: tested with merged barriers', INV],
+  LARP_VODKA_HOSTED_LOCKFREE: ['lock-free hosted memory', 'performance', 'off: no gain as a group (vodka waves 5 to 8)', INV],
+  LARP_VODKA_STAGE_QUICK: ['quick staging', 'performance', 'off: no gain as a group (vodka waves 5 to 8)', INV],
+  LARP_VODKA_ARENA_CACHE: ['arena cache', 'performance', 'off: no gain as a group (vodka waves 5 to 8)', INV],
+  LARP_VODKA_VAS_SKIP: ['address space skip', 'performance', 'off: no gain as a group (vodka waves 5 to 8)', INV],
+  LARP_VODKA_BYTE_VIEWS: ['byte views', 'performance', 'off: no gain as a group (vodka waves 5 to 8)', INV],
+  LARP_VODKA_AVX2_COPY: ['avx2 copies', 'performance', 'off: no gain as a group (vodka waves 5 to 8)', INV],
+  LARP_VODKA_MIPS_TRIM_ONCE: ['mip trim once', 'performance', 'off: no gain as a group (vodka waves 5 to 8)', INV],
+  LARP_VODKA_SKIP_USED_BY: ['skip used-by', 'performance', 'off: no gain as a group (vodka waves 5 to 8)', INV],
+  // ab-1227 kit 2: on in the build, a "0" line turns them off
+  LARP_CARD_WAIT_BOUNDED: ['gpu loss message', 'performance', 'a lost gpu ends the game with a message, no hang', INV],
+  LARP_BARRIER_HOLD: ['freed texture crash fix', 'performance', 'fixes a crash when a texture is freed too early', INV],
+  LARP_FINALS_FAST: ['cheaper memory upkeep', 'performance', 'cheaper per-frame memory bookkeeping', INV],
+  LARP_RT_COUNTS_VRAM: ['rt counters on the card', 'performance', 'ray tracing counters live in video memory', INV],
+  LARP_COMMIT_GUARD_RESUME: ['pipeline cache comes back', 'performance', 'caching resumes after a low memory moment', INV],
+  LARP_SL_PICTURE_EXTENT: ['frame gen skips black bars', 'frames', 'frame gen ignores black bars', INV],
+  LARP_INDIRECT_SPLIT4: ['indirect light tiles fix', 'picture', 'fixes stale lighting tiles above 1440p render', INV],
+  LARP_COMPACT_EXPORTS: ['mirror makeup fix', 'picture', 'fixes dark glossy faces in mirrors. rebuilds the shader cache', INV],
+  LARP_BOUNDED_SCALAR_READS: ['makeup blur fix', 'picture', 'fixes makeup blur. needs the local hash list', INV],
+  LARP_ROUNDED_POINT_SAMPLES: ['soft shadow squares fix', 'picture', 'fixes dark squares in sun shadows. needs the hash list', INV],
+  LARP_IDLE_LDS_LOCAL: ['water glitch fix', 'picture', 'fixes water culling glitches. needs the hash list', INV],
+  LARP_STACKS_SAFE: ['safe crash dumper', 'diagnostics', 'the crash dumper cannot crash itself', INV],
+  LARP_DS_FULL_PRESS: ['full trigger at 95%', 'input', 'dualsense triggers read full at 95% press', INV],
+  LARP_MENU_TAB_SOLID: ['solid f10 tab', 'game', 'the selected f10 tab is painted solid', INV],
+  LARP_F10_STICK_RELEASE: ['f10 stick fix', 'input', 'closing f10 with a stick held keeps your input', INV],
+  LARP_MENU_KEEP_SCROLL: ['steady f10 list', 'game', 'the f10 list stops jumping when you move up', INV],
+  LARP_CAP_LIVE: ['live fps cap', 'frames', 'an fps cap changed in f10 applies at once', INV],
+  LARP_FOLDER_UNQUOTE: ['quoted folders work', 'diagnostics', 'folder settings with quotes work', INV],
+  LARP_ZIPLOGS_CONTROLS: ['controls in log zip', 'diagnostics', 'f6 log zip includes the controls file', INV],
+  LARP_AGILITY_SCAN: ['d3d12 start fix', 'performance', 'fixes d3d12 refusing to start', INV],
+  LARP_LOG_WARN: ['log setting warning', 'diagnostics', 'warns about a bad log setting', INV],
+  LARP_DSTORAGE_WORKERS_CHECK: ['directstorage hang fix', 'performance', 'no hang when directstorage workers fail', INV],
+  LARP_MAP_DRAG_WIDE: ['map drag fix', 'input', 'fixes a map drag overflow', INV],
+  LARP_RAM_GUARD: ['pause shaders on low ram', 'performance', 'shader builds pause under 2 gb free ram', INV],
+  LARP_DSTORAGE_NORMAL: ['normal streaming priority', 'performance', 'texture streaming at normal priority', INV],
+  LARP_SYSTEM_SHADER_CACHE: ['keep the windows shader copy', 'performance', 'off: windows keeps no second copy. same fps', B],
+  LARP_ALIAS_OVERLAP_LIMIT: ['water edge outline fix', 'picture', 'fixes coloured outlines at water edges', INV],
+  LARP_WARM_MANIFEST: ['faster warm starts', 'performance', 'warm starts skip pipelines already built', INV],
+  LARP_RESOURCE_DESC1: ['resource info read fix', 'performance', 'fixes a too-long read in resource info', INV],
+  LARP_HIDE_PIPELINE_BANNER: ['hide the shader banner', 'game', 'hides the pipeline compile banner. off by default', B],
+  LARP_BY_HASH_DIR: ['shader fix lists', 'diagnostics', 'folder with the local fix lists for three shader fixes', { kind: 'text' }],
+  // ab-1228 kit 3: on in the build, a "0" line turns them off
+  LARP_BVH_GUARD: ['rt setup guard', 'performance', 'ray tracing setup cannot call a missing function', INV],
+  LARP_RT_DECODE_BOUNDS: ['rt decode bounds', 'performance', 'ray tracing index decode stays in its buffer', INV],
+  LARP_ALIAS_REVALIDATE: ['stale texture view fix', 'picture', 'rebuilds stale texture view plans', INV],
+  LARP_HEAP_RETRY: ['memory comes back', 'performance', 'after a low memory moment, heaps return a second later', INV],
+  LARP_CRASH_PAGE_SAFE: ['amd step page guard', 'performance', 'the amd instruction handler cannot read past a page', INV],
+  LARP_MIPS_UNLOCKED_READ: ['unlocked texture reads', 'performance', 'texture reads skip a global lock while copying', INV],
+  LARP_SUBRENDER_TLS_CACHE: ['per-thread draw cache', 'performance', 'a lock-free cache on each recording thread', INV],
+  LARP_FILL_BATCH: ['fewer locks per list', 'performance', 'fewer locks when a command list closes', INV],
+  LARP_WARM_MANIFEST_INPUTS: ['warm start keeps input changes', 'performance', 'warm starts survive input setting changes', INV],
+  LARP_THICK_SLABS: ['volume texture layout', 'picture', 'correct layout for clouds and fog volumes', INV],
+  LARP_INT16_INLINE_F32: ['shader fix: 16-bit constants', 'frames', 'translator fix. rebuilds the shader cache once', INV],
+  LARP_READFIRSTLANE_ONE_SELECT: ['shader fix: empty lanes', 'frames', 'translator fix. rebuilds the shader cache once', INV],
+  LARP_LANE_UNIFORM_IMPLICIT: ['shader fix: lane analysis', 'frames', 'translator fix. rebuilds the shader cache once', INV],
+  LARP_DPP_ROW_MASK_CONSOLE: ['shader fix: row mask', 'frames', 'translator fix. rebuilds the shader cache once', INV],
+  LARP_DECODE_FIXES: ['shader fix: decode', 'frames', 'translator fix. rebuilds the shader cache once', INV],
+  LARP_INLINE_F64_BITS: ['shader fix: 64-bit constants', 'frames', 'translator fix. rebuilds the shader cache once', INV],
+  LARP_PAIRS_FIXES: ['shader fix: lane pairs', 'frames', 'translator fix. rebuilds the shader cache once', INV],
+  LARP_LANE_PAIRS_NVIDIA: ['tiled shadow fix', 'picture', 'fixes tiled shadows on nvidia. needs the hash list', INV],
+  LARP_WIDEN_BARRIER_REFUSE: ['gpu hang guard', 'frames', 'avoids a gpu hang pattern around barriers', INV],
+  LARP_OPT_CANON_CMP: ['merged comparisons', 'frames', 'the optimizer merges equal comparisons', INV],
+  LARP_SAVE_COPY_SPACE: ['save space check', 'game', 'saves check free space first', INV],
+  LARP_SAVE_BLOB_SIZE: ['save size check', 'game', 'refuses absurd save sizes', INV],
+  LARP_STORAGE_USAGE_ERR: ['honest storage errors', 'game', 'storage query fails honestly', INV],
+  LARP_STORAGE_PROMPT_WRITABLE: ['real free space', 'game', 'storage grant matches real free disk', INV],
+  LARP_MANIFEST_SIZE_SAT: ['quota fix', 'game', 'no tiny quota from a huge number', INV],
+  LARP_XMEM_MAP_OVERFLOW: ['memory map guard', 'performance', 'crash hardening for memory maps', INV],
+  LARP_DSTORAGE_READ_RANGE: ['bad read guard', 'performance', 'a bad streaming read fails fast', INV],
+  LARP_DSTORAGE_STAGING_CLAMP: ['staging size clamp', 'performance', 'a bad staging size setting clamps', INV],
+  LARP_BUFFER_EXTENT: ['buffer size guard', 'performance', 'overflowing buffer sizes refused', INV],
+  LARP_IMAGE_TMP_UNIQUE: ['safe game image cache', 'game', 'two launches cannot corrupt the cached image', INV],
+  LARP_MOUSE_PACKET_ATOMIC: ['smoother diagonal mouse', 'input', 'diagonal mouse moves stay in one frame', INV],
+  LARP_PS_SLOT_KEEP: ['dualsense keeps its slot', 'input', 'keeps the slot and rumble when another pad drops', INV],
+  LARP_XG_TILING_NULL: ['tiling query guard', 'performance', 'crash hardening for a tiling query', INV],
+  // kit 7b: on in the build, a "0" line turns them off
+  LARP_MENU: ['f10 overlay', 'game', 'the old in-game menu on f10. off when the game settings tab works', INV],
+  LARP_SETTINGS_REREAD: ['keep game screen changes', 'game', 'settings changed in the game screen are not overwritten', INV],
+  LARP_VISE: ['plugin host (vise)', 'game', 'loads vise from bin\\vise when its files are there', INV],
+  LARP_NS_XML: ['causeway settings tab', 'game', 'a causeway tab in the game settings screen', INV],
+  LARP_DS_HID_RETRY: ['dualsense resend', 'input', 'resends a missed rumble stop or trigger release', INV],
+  LARP_DS_PLAYER_LED: ['dualsense player light', 'input', 'lights the centre player light while connected', INV],
+
+  // kits 4 to 7b: on in the build, a "0" line turns them off (the last six take a value)
+  LARP_DSTORAGE_PANIC_GUARD: ['streaming hang guard', 'performance', 'a failed streaming request no longer hangs its worker', INV],
+  LARP_ALIAS_PAGES_MAX: ['bigger texture alias pool', 'performance', 'bigger reserved alias pool, address space only', INV],
+  LARP_CONSOLE_SAFE: ['console write guard', 'diagnostics', 'a console write failure cannot end the game', INV],
+  LARP_SCRATCH_MIDDLE: ['less scratch memory', 'performance', 'command lists hold less scratch memory', INV],
+  LARP_RESIDENT_ASK: ['faster memory zeroing', 'performance', 'faster memory zeroing emulation on intel', INV],
+  LARP_CUBE_LEAST_LEVEL: ['shader fix: cube levels', 'frames', 'translator correctness fix', INV],
+  LARP_ISA_BITWISE_MODS: ['shader fix: bitwise mods', 'frames', 'translator correctness fix', INV],
+  LARP_CVT_RPI_EXACT: ['shader fix: exact rounding', 'frames', 'translator correctness fix', INV],
+  LARP_GET_LOD_COORDS: ['shader fix: lod coords', 'frames', 'translator correctness fix', INV],
+  LARP_SCALAR_ADD_SCC: ['shader fix: scalar add', 'frames', 'translator correctness fix', INV],
+  LARP_IMAGE_G16_ADDR: ['shader fix: image address', 'frames', 'translator correctness fix', INV],
+  LARP_DS_WRAP_DATA: ['shader fix: wrapped data', 'frames', 'translator correctness fix', INV],
+  LARP_TYPED_HEAP_ATOMICS: ['shader fix: typed atomics', 'frames', 'translator correctness fix', INV],
+  LARP_INT_MEDIAN_BOUNDS: ['shader fix: median bounds', 'frames', 'translator correctness fix', INV],
+  LARP_RAY_TMIN_CLAMP: ['ray query min clamp', 'performance', 'ray tracing query fix', INV],
+  LARP_RAY_EXTENT_BITS: ['ray query extent bits', 'performance', 'ray tracing query fix', INV],
+  LARP_F16_RNE_FAST: ['cheaper half-float convert', 'frames', 'cheaper half-float conversion', INV],
+  LARP_FENCE_NO_INIT: ['fence waits keep gpu asleep', 'performance', 'cpu fence waits do not start the gpu device early', INV],
+  LARP_TEX_BLOCK_STREAMING: ['bigger texture heaps', 'performance', 'bigger texture streaming heaps on 16 gb cards', INV],
+  LARP_UPLOAD_ARENA_SHARED: ['shared upload buffers', 'performance', 'texture upload buffers shared and made ahead', INV],
+  LARP_PRELOAD_NO_DEPTH: ['keep shadow pipelines loaded', 'performance', 'shadow pipelines stay loaded from startup', INV],
+  LARP_ALIAS_FLOAT_SPLIT: ['shoreline fringe fix', 'picture', 'fixes the blue fringe on shorelines', INV],
+  LARP_MIPS_READ_POOL: ['reuse texture read buffers', 'performance', 'reuses texture read buffers', INV],
+  LARP_TEXTURE_ALLOC_INFO_CACHE: ['texture size cache', 'performance', 'caches texture size answers from the driver', INV],
+  LARP_ASYNC_RESIDENT: ['async texture residency', 'performance', 'new textures made resident off the frame. riskiest here', INV],
+  LARP_GPU_DETILE: ['gpu texture detiling', 'picture', 'big compressed textures detiled on the gpu', INV],
+  LARP_ICACHE_FLUSH: ['cpu cache flush after patch', 'performance', 'flushes the cpu instruction cache after patching code', INV],
+  LARP_CRASH_STDERR_SAFE: ['crash report always logged', 'diagnostics', 'the crash report always reaches the crash log', INV],
+  LARP_CRASH_REGS: ['crash log registers', 'diagnostics', 'crash log shows bytes and memory near registers', INV],
+  LARP_SETTINGS_BOM: ['settings with bom read', 'game', 'settings files saved with a bom read correctly', INV],
+  LARP_WHEEL_KEYS_LB: ['tab and q weapon wheel', 'input', 'kb/m: tab + q switches the weapon wheel in a car', INV],
+  LARP_LEAN_GAMEPLAY_CAM: ['lean keys in gameplay cam', 'input', 'kb/m: lean keys only in the gameplay camera', INV],
+  LARP_PROMPTS_PAD: ['pad prompts mean xbox', 'input', 'pad prompts means stock xbox prompts', INV],
+  LARP_ACHIEVEMENTS: ['offline achievements', 'game', 'offline achievement progress kept in achievements.txt', INV],
+  LARP_ZIPLOGS_DECODE: ['f6 zip has all logs', 'diagnostics', 'the f6 zip includes all logs and the build info', INV],
+  LARP_VEHICLE_LOG_INFO: ['vehicle changes logged', 'diagnostics', 'vehicle seat and camera changes logged at info', INV],
+  LARP_LIT_TILES: ['lighting reaches right edge', 'picture', 'native or dlaa at 5120x1440 keeps render width at 4096', INV],
+  LARP_DSTORAGE_LEN_ONCE: ['ask file length once', 'performance', 'streaming asks a file\'s length once, not every read', INV],
+  LARP_UPLOAD_EPOCH: ['upload byte count fix', 'performance', 'texture upload byte count stays right across a release', INV],
+  LARP_PANIC_RECOVER: ['shader panic recovery', 'performance', 'a crash in shader or pipeline making fails one shader', INV],
+  LARP_BLAS_BUFFERS_ONCE: ['fewer ray array refcounts', 'performance', 'fewer refcount calls building ray tracing arrays', INV],
+  LARP_DOT4_I8: ['int8 dot shaders', 'frames', 'translates two int8 dot instructions', INV],
+  LARP_WARM_MANIFEST_ALIAS: ['warm start keeps alias flip', 'performance', 'flipping the alias share switch keeps the warm manifest', INV],
+  LARP_DIRECT_BITCODE: ['faster shader writer', 'frames', 'faster shader writer, identical output', INV],
+  LARP_FMA_SPLIT: ['shadow block fix', 'picture', 'fixes hard 16x16 shadow blocks on nvidia', INV],
+  LARP_D3D_BG_IDLE: ['driver compile at idle', 'performance', 'the driver\'s background shader threads run at idle priority', INV],
+  LARP_PERMLANE_LANES: ['shader fix: permlane', 'frames', 'translator fix for v_permlane', INV],
+  LARP_MENU_FAST_PAINT: ['faster f10 menu', 'game', 'the f10 menu paints faster', INV],
+  LARP_COMPARE_COALESCE: ['fewer compare dispatches', 'performance', 'fewer gpu compare dispatches for split buffer writes', INV],
+  LARP_LOOP_EXIT: ['shader loops exit cleanly', 'frames', 'shader loops exit at their limit on every card', INV],
+  LARP_JOIN_EDGES: ['drop empty shader blocks', 'frames', 'drops empty blocks from translated shaders', INV],
+  LARP_VODKA_SHADERS: ['read vodka shaders', 'frames', 'reads vodka replacement shader files if any are there', INV],
+  LARP_NARROW_INDIRECT: ['narrower indirect barriers', 'frames', 'indirect draw barriers stop widening to all compute work', INV],
+  LARP_CARDED_FIRST: ['copy before publish fix', 'performance', 'crash and race fix, copy listed before published', INV],
+  LARP_SPARSE_UNMAP_ORDER: ['streamed geometry unmap fix', 'performance', 'race fix for streamed geometry unmaps', INV],
+  LARP_BARRIER_RANGE: ['barrier range fix', 'performance', 'barrier subresource range fix, no wrap', INV],
+  LARP_RECT_PIECE_LIVE: ['rectangle vertex fix', 'picture', 'rectangle verts read from a reused stream block fixed', INV],
+  LARP_ROOT_CBV_ZEROS: ['unset constants read zero', 'performance', 'unset root constant views read zeros, not stale data', INV],
+  LARP_VIEW_CUT: ['cut vertex and index views', 'performance', 'views cut to real size, empty index view drops the draw', INV],
+  LARP_RECORD_PRIORITY: ['recording threads top priority', 'performance', 'list recording threads at top priority', INV],
+  LARP_TARGETED_BARRIERS: ['buffer scoped barriers', 'frames', 'copy waits and uav barriers scoped to their buffers', INV],
+  LARP_WINDOW_CLEAR_OF_TAKEN: ['memory windows avoid gpu buffers', 'performance', 'memory windows clamped clear of gpu-owned buffers', INV],
+  LARP_FAST_FP: ['fast math shaders', 'frames', 'vodka fast-math flags on shaders', INV],
+  LARP_FEED_OUTSIDE_FAST: ['fast heap feed outside cards', 'performance', 'heap feed fast path for writes outside card ranges', INV],
+  LARP_PIPELINE_WAIT_MS: ['pipeline wait budget', 'performance', 'how long a frame waits for pipelines. 0 turns the default off', num('ms', { unset: '8' })],
+  LARP_DSTORAGE_STAGING_MB: ['streaming staging size', 'performance', 'size of the streaming staging buffer. 0 turns the default off', num('MB', { unset: '48' })],
+  LARP_XMA_HOLD_MS: ['audio decode hold', 'audio', 'how long audio decode holds. 0 turns the default off', num('ms', { unset: '120' })],
+  LARP_HITCH_MS: ['long frame log limit', 'diagnostics', 'logs what a long frame spent its time on. 0 = off', num('ms', { unset: '65' })],
+  LARP_CRASH_DUMP: ['crash dump size', 'diagnostics', 'small by default. full = full dump. 0 = none', { kind: 'text', unset: 'small' }],
+  LARP_HEAP: ['memory allocator', 'performance', 'mimalloc by default. system = the os heap', { kind: 'text', unset: 'mimalloc' }],
   LARP_FRAME_GENERATION: ['smoother motion', 'frames', 'frame generation: 2x, 3x or 4x the frames', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('in game'))],
   LARP_FRAME_GENERATOR: ['frame generation', 'frames', 'streamline is the newer path', pick(is('streamline', 'streamline'), unset('ngx'))],
   LARP_STREAMLINE_DIR: ['streamline folder', 'frames', 'where the streamline files are', PATH],
@@ -207,15 +391,9 @@ export const META: Record<string, Meta> = {
   LARP_PHOTO: ['photo mode', 'game', 'saves pngs to pictures\\larp photos', INV],
   LARP_EXIT_GAME: ['exit game in the pause menu', 'game', 'adds the entry to the pause menu', B],
   LARP_OWNED: ['add-ons you own', 'game', 'store ids with commas between. the log names the ones asked for', { kind: 'text', unset: 'none' }],
-  // experimental multiplayer (docs/multiplayer.md): off = as always
+  // experimental multiplayer (Causeway docs/multiplayer.md): off = as always
   LARP_NATIVE_MODS: ['experimental multiplayer', 'game', 'sixm, fetched on first start. home in game: servers. first person on f12', B],
   LARP_COOP: ['co-op with a friend', 'game', 'host, paste a friend\'s invite code, or rejoin. other builds: update first', { kind: 'text', unset: 'off' }],
-  LARP_NOTICES: ['on-screen notices', 'game', 'short notes at the bottom: controller lost, friend joined, zip saved', B],
-  LARP_NS_ACTIONS: ['quick actions in game settings', 'game', 'next start, perf panel, support zip and controls rows on the causeway tab', B],
-  LARP_NS_LIVE: ['game settings rows act at once', 'game', 'perf panel, support zip and copy invite act within a second, not next start', B],
-  LARP_PAD_LOST_NOTICE: ['controller lost notice', 'input', 'says so on screen when the controller in use disconnects. no pause', B],
-  LARP_PERF_PAD: ['perf panel on a pad', 'input', 'hold l3 + r3 for a second to step the performance panel, like f9', B],
-  LARP_COOP_TOASTS: ['co-op join notices', 'game', 'host sees friend joined or left, and coop-status says when it is ready', B],
   LARP_NS_MULTIPLAYER: ['multiplayer in game settings', 'game', 'multiplayer rows on the game settings screen (causeway tab, native-settings)', B],
   LARP_MODS: ['mods folder', 'game', 'where native mods are. empty = mods beside larp.exe', PATH],
 
@@ -391,6 +569,23 @@ export function textOp(name: string, c: Extract<Control, { kind: 'text' }>, text
   return { name, on: true, val }
 }
 
+/** a friend's invite code as typed into the join field: trimmed, at most 200 characters, no spaces
+ * or quotes (nor ` and $, which a PowerShell string would read). null when it is not usable;
+ * "host" is the host mode, not a code. */
+export function coopCode(text: string): string | null {
+  const t = text.trim()
+  if (!t || t.length > 200 || /[\s"'`$]/.test(t) || t.toLowerCase() === 'host') return null
+  return t
+}
+
+/** the co-op mode the LARP_COOP value stands for: unset is play alone */
+export function coopMode(v: SwitchValue): 'alone' | 'host' | 'join' {
+  if (!v.on) return 'alone'
+  const t = unq(v.val).trim()
+  if (!t) return 'alone'
+  return t.toLowerCase() === 'host' ? 'host' : 'join'
+}
+
 /* ---------------------------------------------------------------------------
  * words
  * ------------------------------------------------------------------------ */
@@ -474,7 +669,7 @@ function describePack(val: string, about: string): Omit<ShaderOpt, 'current'> {
       tip: about || `default + the ${group} group of the fork pack`,
     }
   }
-  // any other pack folder added later (e.g. narrow-try): untested until someone tests it
+  // any other pack folder the rig adds (e.g. narrow-try): untested until the owner says otherwise
   const name = d.replace(/[-_]+/g, ' ')
   return { ...base, label: `experimental: ${name}`, easyLabel: `test: ${name}`, experimental: true, tip: about || 'a newer test pack, untested in game' }
 }

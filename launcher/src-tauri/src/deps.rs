@@ -1,0 +1,761 @@
+//! Game files and add-ons: a pinned manifest compiled into the launcher. Each entry is downloaded
+//! from its own release, checked against its pinned sha256 (an empty pin means "waiting for a
+//! verified hash" and nothing is installed), then unpacked into the play folder or run as an
+//! installer. Never while the game runs, and never over the daily exe, the daily script or the saves.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Daily, State};
+use crate::net;
+use crate::rig::Paths;
+
+/// The pinned list. The rig fills in the sha256 values after checking each file itself.
+pub const MANIFEST: &str = r#"[
+  {
+    "id": "vcredist",
+    "name": "microsoft vc++ 2015-2022 x64",
+    "why": "the runtime the game layer and the add-ons are built against",
+    "url": "https://aka.ms/vs/17/release/vc_redist.x64.exe",
+    "sha256": "",
+    "signer": "Microsoft Corporation",
+    "size": 25000000,
+    "required_when": "always",
+    "install": { "kind": "installer", "args": ["/install", "/quiet", "/norestart"], "registry": "vcredist_x64" }
+  },
+  {
+    "id": "vise",
+    "name": "vise 0.3.2",
+    "why": "the script host the in-game menu add-ons run in",
+    "url": "https://github.com/letilav0/VISE/releases/download/v0.3.2/VISE-Runner-Bundle-0.3.2-windows-x64.zip",
+    "sha256": "",
+    "size": 3768827,
+    "required_when": "menu",
+    "install": { "kind": "unzip", "target": "bin/vise", "remove": ["xinput1_4.dll"], "empty": ["plugins"], "present": ["vise_core.dll"],
+      "files": { "vise_core.dll": "731b0ae52c22bad6e3ff7e26ab197dabdb270aedfc12dbc8c501d362eeebc274" } }
+  },
+  {
+    "id": "native-settings",
+    "name": "native settings 0.2.1 (vise edition)",
+    "why": "the settings pages inside the in-game menu",
+    "url": "https://git.gtahub.st/rdtg/native-settings/releases/download/release3/NativeSettings-vise-v0.2.1.zip",
+    "sha256": "",
+    "size": 397587,
+    "required_when": "menu",
+    "after": "vise",
+    "install": { "kind": "unzip", "target": "bin/vise/plugins", "present": ["NativeSettings.asi"],
+      "files": { "NativeSettings.asi": "14a77f1094c5efa36823d9bf76c02b1b0650347e244d65d9dfe2ac72a9008e75" } }
+  },
+  {
+    "id": "sixm",
+    "name": "multiplayer add-on (sixm)",
+    "why": "experimental multiplayer. the game fetches and checks it on the first start with multiplayer on",
+    "url": "https://github.com/traidy2222/sixm/releases/download/p11.190/sixm-mod-p11.zip",
+    "sha256": "32420a86825fa9151e0ccbc7000ce3e06a297b479ec9d6f971f8855b5740daff",
+    "size": 9157016,
+    "required_when": "multiplayer",
+    "install": { "kind": "game", "target": "bin/mods", "present": ["sixm_host.dll", "sixm.dll"] }
+  }
+]"#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequiredWhen {
+    Always,
+    Multiplayer,
+    Menu,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Install {
+    /// unpack into `target` (relative to the play folder), then delete `remove` and empty the
+    /// folders in `empty` (both relative to `target`). `present`: the files that show it is there
+    Unzip {
+        target: String,
+        #[serde(default)]
+        remove: Vec<String>,
+        #[serde(default)]
+        empty: Vec<String>,
+        #[serde(default)]
+        present: Vec<String>,
+        /// sha256 pins of files inside the zip (relative to `target`), checked after unpacking
+        /// and before anything is copied. A zip pin (`sha256`) or file pins: one is enough
+        #[serde(default)]
+        files: BTreeMap<String, String>,
+    },
+    /// run the download with `args`; `registry` names the check that says it is installed
+    Installer {
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        registry: Option<String>,
+    },
+    /// the game layer downloads and checks it itself: the launcher only reports it
+    Game {
+        target: String,
+        #[serde(default)]
+        present: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Dep {
+    pub id: String,
+    pub name: String,
+    pub why: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    pub required_when: RequiredWhen,
+    /// installed after this one (native settings goes into vise's plugins folder)
+    #[serde(default)]
+    pub after: Option<String>,
+    /// for a moving link (vc++): no sha256 pin, the file must carry a valid Authenticode
+    /// signature from this organisation instead
+    #[serde(default)]
+    pub signer: Option<String>,
+    pub install: Install,
+}
+
+pub fn parse_manifest(text: &str) -> Result<Vec<Dep>> {
+    let deps: Vec<Dep> = serde_json::from_str(text).context("the add-on list is damaged")?;
+    let mut seen = std::collections::BTreeSet::new();
+    for d in &deps {
+        if !seen.insert(d.id.clone()) {
+            bail!("the add-on list has {} twice", d.id);
+        }
+        if !d.url.starts_with("https://") {
+            bail!("{}: downloads are https only", d.id);
+        }
+        let h = d.sha256.trim();
+        if !h.is_empty() && (h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            bail!("{}: the pinned hash is not a sha256", d.id);
+        }
+        let target = match &d.install {
+            Install::Unzip { target, remove, empty, files, .. } => {
+                for (f, h) in files {
+                    rel_path(f).with_context(|| format!("{}: {f}", d.id))?;
+                    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        bail!("{}: the pin of {f} is not a sha256", d.id);
+                    }
+                }
+                for r in remove.iter().chain(empty) {
+                    rel_path(r).with_context(|| format!("{}: {r}", d.id))?;
+                }
+                Some(target)
+            }
+            Install::Game { target, .. } => Some(target),
+            Install::Installer { .. } => None,
+        };
+        if let Some(t) = target {
+            rel_path(t).with_context(|| format!("{}: {t}", d.id))?;
+        }
+    }
+    Ok(deps)
+}
+
+/// What an install is checked against, as one string (also the install record): the zip's
+/// sha256, else the file pins. Empty: nothing verified, so nothing is installed.
+pub fn pin_of(dep: &Dep) -> String {
+    let zip = dep.sha256.trim().to_ascii_lowercase();
+    if !zip.is_empty() {
+        return zip;
+    }
+    if let Some(signer) = dep.signer.as_deref().filter(|s| !s.trim().is_empty()) {
+        return format!("signed:{}", signer.trim());
+    }
+    match &dep.install {
+        Install::Unzip { files, .. } if !files.is_empty() => {
+            files.iter().map(|(f, h)| format!("{f}={}", h.to_ascii_lowercase())).collect::<Vec<_>>().join(";")
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn manifest() -> Vec<Dep> {
+    parse_manifest(MANIFEST).expect("the built-in add-on list parses")
+}
+
+/// A relative path with no `..`, no drive and no root.
+fn rel_path(p: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(p.replace('/', "\\"));
+    if p.is_empty() || path.components().any(|c| !matches!(c, Component::Normal(_))) {
+        bail!("not a plain relative path");
+    }
+    Ok(path)
+}
+
+/// The files an add-on may never write or delete: the daily exe, the daily script and the saves.
+pub fn protected(paths: &Paths, path: &Path) -> bool {
+    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let p = norm(path);
+    let exact = [paths.exe.clone(), paths.src.clone()];
+    if exact.iter().any(|e| norm(e) == p) {
+        return true;
+    }
+    let data = norm(&paths.play.join("data"));
+    p == data || p.starts_with(&(data + "\\"))
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Records {
+    /// id -> the sha256 that was installed
+    installed: BTreeMap<String, String>,
+}
+
+fn records_path() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("Causeway").join("addons.json")
+}
+
+fn read_records() -> Records {
+    fs::read(records_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_record(id: &str, sha: &str) -> Result<()> {
+    let mut r = read_records();
+    r.installed.insert(id.to_owned(), sha.to_owned());
+    let path = records_path();
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(&path, serde_json::to_vec_pretty(&r)?).context("writing the add-on record")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    Installed,
+    Missing,
+    Update,
+    WaitingForHash,
+    /// fetched by the game on its first start
+    ByGame,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepView {
+    pub id: String,
+    pub name: String,
+    pub why: String,
+    pub size: u64,
+    pub status: Status,
+    /// needed with the switches as they are now
+    pub needed: bool,
+    pub by_game: bool,
+}
+
+/// Which `required_when` hold with the current choices: (multiplayer, in-game menu).
+pub fn switches_on(daily: Option<&Daily>, state: &State) -> (bool, bool) {
+    let Some(daily) = daily else { return (false, true) };
+    let set = |name: &str| state.effective(daily, name).filter(|v| v.on).map(|v| v.val.trim_matches('"').to_owned());
+    let multiplayer = set("LARP_NATIVE_MODS").is_some_and(|v| v != "0");
+    // the menu and vise are on unless a line turns them off
+    let menu = set("LARP_MENU").as_deref() != Some("0") && set("LARP_VISE").as_deref() != Some("0");
+    (multiplayer, menu)
+}
+
+pub fn needed(dep: &Dep, multiplayer: bool, menu: bool) -> bool {
+    match dep.required_when {
+        RequiredWhen::Always => true,
+        RequiredWhen::Multiplayer => multiplayer,
+        RequiredWhen::Menu => menu,
+    }
+}
+
+fn present(paths: &Paths, dep: &Dep) -> bool {
+    match &dep.install {
+        Install::Unzip { target, present, .. } | Install::Game { target, present } => {
+            let dir = paths.play.join(target.replace('/', "\\"));
+            if present.is_empty() {
+                dir.is_dir()
+            } else {
+                present.iter().all(|f| dir.join(f).is_file())
+            }
+        }
+        Install::Installer { registry, .. } => registry.as_deref().is_some_and(registry_installed),
+    }
+}
+
+/// The status of each add-on, from the files and the install record. Pure, for the tests.
+pub fn status_of(dep: &Dep, is_present: bool, record: Option<&str>) -> Status {
+    if matches!(dep.install, Install::Game { .. }) {
+        return if is_present { Status::Installed } else { Status::ByGame };
+    }
+    let pin = pin_of(dep);
+    match (is_present, record) {
+        (true, Some(r)) if !pin.is_empty() && r != pin => Status::Update,
+        (true, _) => Status::Installed,
+        (false, _) if pin.is_empty() => Status::WaitingForHash,
+        (false, _) => Status::Missing,
+    }
+}
+
+pub fn list(paths: &Paths) -> Vec<DepView> {
+    let daily = paths.read_daily().ok();
+    let state = daily.as_ref().map(|d| paths.load_state(d)).unwrap_or_default();
+    let (multiplayer, menu) = switches_on(daily.as_ref(), &state);
+    let records = read_records();
+    manifest()
+        .into_iter()
+        .map(|d| {
+            let status = status_of(&d, present(paths, &d), records.installed.get(&d.id).map(String::as_str));
+            DepView {
+                needed: needed(&d, multiplayer, menu),
+                by_game: matches!(d.install, Install::Game { .. }),
+                id: d.id,
+                name: d.name,
+                why: d.why,
+                size: d.size,
+                status,
+            }
+        })
+        .collect()
+}
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Downloads, checks and installs one add-on. `progress(done, total)` while downloading.
+/// On any failure what was there stays.
+pub fn install(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Result<String> {
+    if crate::rig::game_running() {
+        bail!("close the game first: add-ons are never installed while it runs");
+    }
+    if BUSY.swap(true, Ordering::SeqCst) {
+        bail!("another download is running");
+    }
+    let result = install_inner(paths, id, progress);
+    BUSY.store(false, Ordering::SeqCst);
+    result
+}
+
+fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Result<String> {
+    let dep = manifest().into_iter().find(|d| d.id == id).context("unknown add-on")?;
+    if matches!(dep.install, Install::Game { .. }) {
+        bail!("the game fetches {} itself on its first start", dep.name);
+    }
+    // refused before any download: nothing is installed without a verified hash
+    let pin = pin_of(&dep);
+    if pin.is_empty() {
+        bail!("waiting for a verified hash");
+    }
+    if let Some(after) = &dep.after {
+        let first = manifest().into_iter().find(|d| &d.id == after).context("the add-on list is damaged")?;
+        if !present(paths, &first) {
+            bail!("install {} first", first.name);
+        }
+    }
+    let file = dep.url.rsplit('/').next().filter(|n| !n.is_empty() && !n.contains('\\')).unwrap_or("download.bin");
+    let dir = std::env::temp_dir().join("causeway-addons");
+    let dl = dir.join(file);
+    let actual = net::download(&dep.url, &dl, dep.size.saturating_mul(4).max(1 << 20), progress, || false)?;
+    if !dep.sha256.trim().is_empty() {
+        if let Err(e) = net::verify_sha256(&dep.sha256, &actual) {
+            let _ = fs::remove_file(&dl);
+            return Err(e);
+        }
+    }
+    if let Some(signer) = dep.signer.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Err(e) = verify_signer(&dl, signer.trim()) {
+            let _ = fs::remove_file(&dl);
+            return Err(e);
+        }
+    }
+    let result = match &dep.install {
+        Install::Unzip { target, remove, empty, files, .. } => unzip_into(paths, &dl, target, remove, empty, files),
+        Install::Installer { args, .. } => run_installer(&dl, args),
+        Install::Game { .. } => unreachable!(),
+    };
+    let _ = fs::remove_file(&dl);
+    result?;
+    write_record(&dep.id, &pin)?;
+    Ok(format!("{} installed", dep.name))
+}
+
+/// Windows' own Authenticode check: the signature must be Valid and the signer's organisation
+/// (O=) must be exactly `signer`.
+fn verify_signer(file: &Path, signer: &str) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let script = "$s = Get-AuthenticodeSignature -LiteralPath $env:CW_SIGNED_FILE; \
+                  $o = ''; if ($s.SignerCertificate) { $o = $s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false); \
+                  if ($s.SignerCertificate.Subject -match 'O=\"?([^,\"]+)') { $o = $Matches[1] } }; \
+                  Write-Output (\"$($s.Status)|$o\")";
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("CW_SIGNED_FILE", file)
+        .creation_flags(0x0800_0000)
+        .output()
+        .context("could not check the download's signature")?;
+    signer_ok(&String::from_utf8_lossy(&out.stdout), signer)
+}
+
+/// "Valid|Microsoft Corporation" from the check above
+fn signer_ok(line: &str, signer: &str) -> Result<()> {
+    let line = line.trim();
+    let (status, org) = line.split_once('|').unwrap_or((line, ""));
+    if status.trim() != "Valid" {
+        bail!("the download is not properly signed ({})", status.trim().to_lowercase());
+    }
+    if org.trim() != signer {
+        bail!("the download is signed by someone else");
+    }
+    Ok(())
+}
+
+/// Unpacks into a fresh folder beside the target first, so a broken zip leaves the target as it
+/// was, then copies over. One top folder shared by every entry is dropped.
+pub fn unzip_into(
+    paths: &Paths,
+    zip_path: &Path,
+    target: &str,
+    remove: &[String],
+    empty: &[String],
+    pins: &BTreeMap<String, String>,
+) -> Result<()> {
+    let target_dir = paths.play.join(rel_path(target)?);
+    if protected(paths, &target_dir) {
+        bail!("that folder is never written");
+    }
+    let stage = target_dir.with_file_name(format!(
+        "{}.causeway-new",
+        target_dir.file_name().and_then(|n| n.to_str()).unwrap_or("addon")
+    ));
+    let _ = fs::remove_dir_all(&stage);
+    let staged = (|| -> Result<Vec<PathBuf>> {
+        let f = fs::File::open(zip_path).context("opening the download")?;
+        let mut zip = zip::ZipArchive::new(f).context("the download is not a zip")?;
+        let mut names = Vec::new();
+        for i in 0..zip.len() {
+            let entry = zip.by_index(i)?;
+            let rel = entry.enclosed_name().context("the zip has an unsafe path")?;
+            names.push((i, rel, entry.is_dir()));
+        }
+        let top = common_top(&names.iter().map(|(_, r, _)| r.clone()).collect::<Vec<_>>());
+        let mut files = Vec::new();
+        for (i, rel, is_dir) in names {
+            let rel = match &top {
+                Some(t) => rel.strip_prefix(t).map(Path::to_path_buf).unwrap_or(rel),
+                None => rel,
+            };
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let out = stage.join(&rel);
+            if is_dir {
+                fs::create_dir_all(&out)?;
+                continue;
+            }
+            if let Some(d) = out.parent() {
+                fs::create_dir_all(d)?;
+            }
+            let mut entry = zip.by_index(i)?;
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf).context("the zip is damaged")?;
+            fs::write(&out, buf)?;
+            files.push(rel);
+        }
+        if files.is_empty() {
+            bail!("the zip is empty");
+        }
+        // the pinned files, checked before anything is copied
+        for (f, want) in pins {
+            let staged = stage.join(rel_path(f)?);
+            if !staged.is_file() {
+                bail!("the zip has no {f}, so it was not used");
+            }
+            let got = net::sha256_file(&staged, |_| {}, &|| false)?;
+            net::verify_sha256(want, &got).map_err(|_| anyhow::anyhow!("{f} does not match its hash, so it was not used"))?;
+        }
+        Ok(files)
+    })();
+    let files = match staged {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(e);
+        }
+    };
+    let copied = (|| -> Result<()> {
+        for rel in &files {
+            let to = target_dir.join(rel);
+            if protected(paths, &to) {
+                bail!("the zip has a file causeway never writes");
+            }
+            if let Some(d) = to.parent() {
+                fs::create_dir_all(d)?;
+            }
+            fs::copy(stage.join(rel), &to).with_context(|| format!("writing {}", to.display()))?;
+        }
+        for r in remove {
+            let p = target_dir.join(rel_path(r)?);
+            if p.is_file() && !protected(paths, &p) {
+                fs::remove_file(&p).with_context(|| format!("deleting {}", p.display()))?;
+            }
+        }
+        for e in empty {
+            let p = target_dir.join(rel_path(e)?);
+            if protected(paths, &p) {
+                continue;
+            }
+            if p.is_dir() {
+                for item in fs::read_dir(&p)?.flatten() {
+                    let ip = item.path();
+                    if ip.is_dir() { fs::remove_dir_all(&ip)? } else { fs::remove_file(&ip)? }
+                }
+            } else {
+                fs::create_dir_all(&p)?;
+            }
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    copied
+}
+
+/// The one top folder every entry sits in, when there is one and at least one entry under it.
+fn common_top(names: &[PathBuf]) -> Option<PathBuf> {
+    let first = names.iter().find_map(|n| n.components().next())?;
+    let top = PathBuf::from(first.as_os_str());
+    let all_under = names.iter().all(|n| n.starts_with(&top));
+    let any_deeper = names.iter().any(|n| n.components().count() > 1);
+    (all_under && any_deeper).then_some(top)
+}
+
+/// Runs an installer that asks windows for permission itself, and waits for it.
+fn run_installer(exe: &Path, args: &[String]) -> Result<()> {
+    let quote = |s: &str| s.replace('\'', "''");
+    let list = args.iter().map(|a| format!("'{}'", quote(a))).collect::<Vec<_>>().join(",");
+    let arg_part = if list.is_empty() { String::new() } else { format!(" -ArgumentList {list}") };
+    let script = format!(
+        "$p = Start-Process -FilePath '{}'{arg_part} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+        quote(&exe.display().to_string())
+    );
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .status()
+        .context("starting the installer")?;
+    match status.code() {
+        // 3010: done, a restart finishes it. 1638: a newer one is already there
+        Some(0 | 3010 | 1638) => Ok(()),
+        Some(1602 | 1223) => bail!("the install was cancelled"),
+        Some(c) => bail!("the installer stopped with code {c}"),
+        None => bail!("the installer did not finish"),
+    }
+}
+
+/// `HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`, Installed = 1.
+#[cfg(windows)]
+fn registry_installed(which: &str) -> bool {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::HSTRING;
+    if which != "vcredist_x64" {
+        return false;
+    }
+    let key = HSTRING::from(r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64");
+    let name = HSTRING::from("Installed");
+    let mut value: u32 = 0;
+    let mut size = size_of::<u32>() as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &name,
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut _),
+            Some(&mut size as *mut u32),
+        )
+    };
+    ok.is_ok() && value == 1
+}
+
+// ---- sixm's own switches: marker files in its data folder, as sixm reads them ----
+
+/// %LOCALAPPDATA%\larp\mods-data\sixm, where sixm keeps its settings on this layer.
+pub fn sixm_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("larp").join("mods-data").join("sixm")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SixmOptions {
+    /// no no-update.txt: sixm updates itself from its github release, so friends match
+    pub keep_updated: bool,
+    /// no no-autojoin.txt: sixm joins the last server once the world is up
+    pub rejoin: bool,
+}
+
+fn marker(which: &str) -> Result<&'static str> {
+    match which {
+        "keep-updated" => Ok("no-update.txt"),
+        "rejoin" => Ok("no-autojoin.txt"),
+        _ => bail!("unknown sixm switch"),
+    }
+}
+
+pub fn sixm_options_at(dir: &Path) -> SixmOptions {
+    SixmOptions { keep_updated: !dir.join("no-update.txt").exists(), rejoin: !dir.join("no-autojoin.txt").exists() }
+}
+
+/// on removes the marker file, off writes an empty one. Nothing else in the folder is touched.
+pub fn set_sixm_option_at(dir: &Path, which: &str, on: bool) -> Result<SixmOptions> {
+    let file = dir.join(marker(which)?);
+    if on {
+        if file.exists() {
+            fs::remove_file(&file).with_context(|| format!("deleting {}", file.display()))?;
+        }
+    } else {
+        fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+        fs::write(&file, b"").with_context(|| format!("writing {}", file.display()))?;
+    }
+    Ok(sixm_options_at(dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_manifest_parses() {
+        let deps = manifest();
+        let ids: Vec<_> = deps.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["vcredist", "vise", "native-settings", "sixm"]);
+        let vise = &deps[1];
+        assert_eq!(vise.required_when, RequiredWhen::Menu);
+        assert!(matches!(&vise.install, Install::Unzip { target, remove, .. } if target == "bin/vise" && remove == &["xinput1_4.dll"]));
+        assert!(matches!(&deps[0].install, Install::Installer { args, .. } if args == &["/install", "/quiet", "/norestart"]));
+        assert!(matches!(deps[3].install, Install::Game { .. }));
+        assert_eq!(deps[2].after.as_deref(), Some("vise"));
+    }
+
+    #[test]
+    fn bad_manifests_are_refused() {
+        let one = |extra: &str| {
+            format!(r#"[{{"id":"a","name":"a","why":"","url":"https://x/a.zip","sha256":"","size":1,"required_when":"always","install":{{"kind":"unzip","target":"{extra}"}}}}]"#)
+        };
+        assert!(parse_manifest(&one("bin/a")).is_ok());
+        assert!(parse_manifest(&one("../a")).is_err());
+        assert!(parse_manifest(&one("C:/a")).is_err());
+        assert!(parse_manifest(&one("")).is_err());
+        assert!(parse_manifest(&one("bin/a").replace("https://", "http://")).is_err());
+        assert!(parse_manifest(&one("bin/a").replace(r#""sha256":"""#, r#""sha256":"12""#)).is_err());
+        assert!(parse_manifest("not json").is_err());
+    }
+
+    #[test]
+    fn an_empty_hash_is_never_installed() {
+        // vc++ is checked by its microsoft signature, not a pin (aka.ms moves)
+        let dep = manifest().into_iter().find(|d| d.id == "vcredist").unwrap();
+        assert_eq!(pin_of(&dep), "signed:Microsoft Corporation");
+        assert!(signer_ok("Valid|Microsoft Corporation", "Microsoft Corporation").is_ok());
+        assert!(signer_ok("NotSigned|", "Microsoft Corporation").is_err());
+        assert!(signer_ok("HashMismatch|Microsoft Corporation", "Microsoft Corporation").is_err());
+        assert!(signer_ok("Valid|Evil Corp", "Microsoft Corporation").is_err());
+        let paths = Paths::at(std::env::temp_dir().join("causeway-deps-none"));
+        let e = install_inner(&paths, "sixm", |_, _| {}).unwrap_err().to_string();
+        assert!(e.contains("fetches"), "{e}");
+    }
+
+    #[test]
+    fn statuses() {
+        let mut dep = manifest().into_iter().find(|d| d.id == "vise").unwrap();
+        // pinned by the file inside the zip
+        assert!(pin_of(&dep).starts_with("vise_core.dll=731b0ae5"));
+        assert_eq!(status_of(&dep, false, None), Status::Missing);
+        assert_eq!(status_of(&dep, true, Some(&pin_of(&dep))), Status::Installed);
+        assert_eq!(status_of(&dep, true, Some("vise_core.dll=old")), Status::Update);
+        assert_eq!(status_of(&dep, true, None), Status::Installed);
+        dep.sha256 = "a".repeat(64);
+        assert_eq!(status_of(&dep, false, None), Status::Missing);
+        assert_eq!(status_of(&dep, true, Some(&"a".repeat(64))), Status::Installed);
+        assert_eq!(status_of(&dep, true, Some(&"b".repeat(64))), Status::Update);
+        let sixm = manifest().into_iter().find(|d| d.id == "sixm").unwrap();
+        assert_eq!(status_of(&sixm, false, None), Status::ByGame);
+        assert!(needed(&sixm, true, false) && !needed(&sixm, false, true));
+    }
+
+    #[test]
+    fn the_daily_exe_script_and_saves_are_protected() {
+        let paths = Paths::at(PathBuf::from(r"C:\Rig"));
+        assert!(protected(&paths, Path::new(r"C:\Rig\play\bin\larp-200-fix.exe")));
+        assert!(protected(&paths, Path::new(r"c:\rig\play\bin\LAUNCH-200-FIX.ps1")));
+        assert!(protected(&paths, Path::new(r"C:\Rig\play\data")));
+        assert!(protected(&paths, Path::new(r"C:\Rig\play\data\slot1\save.bin")));
+        assert!(!protected(&paths, Path::new(r"C:\Rig\play\database")));
+        assert!(!protected(&paths, Path::new(r"C:\Rig\play\bin\vise\vise_core.dll")));
+    }
+
+    #[test]
+    fn zips_unpack_over_the_target_and_clean_up() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("causeway-deps-zip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root.clone());
+        let vise = paths.play.join("bin").join("vise");
+        fs::create_dir_all(vise.join("plugins")).unwrap();
+        fs::write(vise.join("keep.txt"), "mine").unwrap();
+        fs::write(vise.join("plugins").join("old.asi"), "old").unwrap();
+        let zip_path = root.join("v.zip");
+        {
+            let mut z = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            for (n, body) in [("VISE/vise_core.dll", "core"), ("VISE/xinput1_4.dll", "x"), ("VISE/plugins/sample.asi", "s")] {
+                z.start_file(n, o).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let none = BTreeMap::new();
+        // a wrong pin: nothing is copied
+        let bad = BTreeMap::from([("vise_core.dll".to_owned(), "0".repeat(64))]);
+        let e = unzip_into(&paths, &zip_path, "bin/vise", &[], &[], &bad).unwrap_err().to_string();
+        assert!(e.contains("does not match"), "{e}");
+        assert!(!vise.join("vise_core.dll").exists());
+        let missing = BTreeMap::from([("other.dll".to_owned(), "0".repeat(64))]);
+        assert!(unzip_into(&paths, &zip_path, "bin/vise", &[], &[], &missing).is_err());
+        // sha256("core")
+        let good = BTreeMap::from([("vise_core.dll".to_owned(), net::sha256_file(&{ let p = root.join("core.txt"); fs::write(&p, "core").unwrap(); p }, |_| {}, &|| false).unwrap())]);
+        unzip_into(&paths, &zip_path, "bin/vise", &["xinput1_4.dll".into()], &["plugins".into()], &good).unwrap();
+        assert_eq!(fs::read_to_string(vise.join("vise_core.dll")).unwrap(), "core");
+        assert_eq!(fs::read_to_string(vise.join("keep.txt")).unwrap(), "mine");
+        assert!(!vise.join("xinput1_4.dll").exists());
+        assert!(vise.join("plugins").is_dir());
+        assert_eq!(fs::read_dir(vise.join("plugins")).unwrap().count(), 0);
+        assert!(!paths.play.join("bin").join("vise.causeway-new").exists());
+        // a broken zip leaves the folder as it was
+        fs::write(&zip_path, b"not a zip").unwrap();
+        assert!(unzip_into(&paths, &zip_path, "bin/vise", &[], &[], &none).is_err());
+        assert_eq!(fs::read_to_string(vise.join("vise_core.dll")).unwrap(), "core");
+        // the saves folder is never a target
+        assert!(unzip_into(&paths, &zip_path, "data", &[], &[], &none).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sixm_switches_are_marker_files() {
+        let dir = std::env::temp_dir().join(format!("causeway-sixm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(sixm_options_at(&dir), SixmOptions { keep_updated: true, rejoin: true });
+        let o = set_sixm_option_at(&dir, "keep-updated", false).unwrap();
+        assert!(!o.keep_updated && o.rejoin);
+        assert!(dir.join("no-update.txt").is_file());
+        let o = set_sixm_option_at(&dir, "rejoin", false).unwrap();
+        assert!(!o.rejoin && dir.join("no-autojoin.txt").is_file());
+        fs::write(dir.join("keys.txt"), "mine").unwrap();
+        let o = set_sixm_option_at(&dir, "keep-updated", true).unwrap();
+        assert!(o.keep_updated && !dir.join("no-update.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join("keys.txt")).unwrap(), "mine");
+        assert!(set_sixm_option_at(&dir, "other", true).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

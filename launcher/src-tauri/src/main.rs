@@ -1,18 +1,28 @@
-// Causeway: a launcher for the daily script play\bin\launch.ps1 (or launch-200-fix.ps1).
+// Causeway: a launcher for play\bin\launch-200-fix.ps1.
 // A modified version of the VODKA launcher by skuza and contributors
 // (https://github.com/skuza-oss/vodka), GPL-3.0-or-later. Modified 2026-12-09. See CREDITS.md.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod achicons;
+mod autoset;
+mod deps;
+mod gamefiles;
 mod model;
+mod net;
+mod online;
 mod pcsetup;
+mod precompile;
 mod rig;
+mod saveshare;
+mod update;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 
 use model::Value;
 use rig::Paths;
@@ -25,6 +35,8 @@ struct App {
     build: Mutex<(u128, String)>,
     /// summaries of the run logs, read again only when a log changes
     runs: Mutex<rig::RunCache>,
+    /// the last quick check of the game files, for build_id
+    game_check: Mutex<Option<gamefiles::Report>>,
 }
 
 type Reply<T> = std::result::Result<T, String>;
@@ -90,9 +102,9 @@ fn profile_views(daily: &model::Daily, state: &model::State) -> Vec<ProfileView>
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     paths: Paths,
-    /// no play folder found yet: the window shows the first-run screen
-    needs_setup: bool,
     error: Option<String>,
+    /// one line when launcher.json was damaged and a fallback copy (or no choices) was used
+    state_note: Option<String>,
     switches: Vec<SwitchView>,
     series_s: bool,
     intro: bool,
@@ -109,9 +121,9 @@ struct Snapshot {
 fn snapshot(app: &App) -> Snapshot {
     let p = &app.paths;
     let stamp = p.src_stamp();
-    let (switches, state, profiles, error) = match p.read_daily() {
+    let (switches, state, profiles, error, state_note) = match p.read_daily() {
         Ok(daily) => {
-            let state = p.load_state(&daily);
+            let (state, state_note) = p.load_state_noted(&daily);
             let views = daily
                 .switches
                 .iter()
@@ -130,15 +142,14 @@ fn snapshot(app: &App) -> Snapshot {
                 })
                 .collect();
             let profiles = profile_views(&daily, &state);
-            (views, state, profiles, None)
+            (views, state, profiles, None, state_note)
         }
-        Err(_) if !p.configured => (Vec::new(), model::State::default(), Vec::new(), Some("not set up yet".to_owned())),
-        Err(e) => (Vec::new(), model::State::default(), Vec::new(), Some(format!("{e:#}"))),
+        Err(e) => (Vec::new(), model::State::default(), Vec::new(), Some(format!("{e:#}")), None),
     };
     Snapshot {
         paths: p.clone(),
-        needs_setup: !p.configured,
         error,
+        state_note,
         switches,
         series_s: state.series_s,
         intro: state.intro,
@@ -147,7 +158,7 @@ fn snapshot(app: &App) -> Snapshot {
         rollbacks: rig::rollbacks(p),
         shader_packs: rig::shader_packs(p),
         src_stamp: stamp,
-        running: rig::game_running(),
+        running: game_up(),
         build: app.build(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
     }
@@ -163,20 +174,6 @@ fn edit(app: &App, change: impl FnOnce(&model::Daily, &mut model::State)) -> Res
         app.paths.save_state(&state)?;
     }
     Ok(snapshot(app))
-}
-
-/// First run: is this folder a play folder root? Returns the cleaned root.
-#[tauri::command]
-fn check_root(path: String) -> Reply<String> {
-    reply(rig::check_root(&path).map(|r| r.display().to_string()))
-}
-
-/// First run: checks the root, keeps it for the next start, and restarts the launcher on it.
-#[tauri::command]
-fn set_root(app_handle: tauri::AppHandle, path: String) -> Reply<()> {
-    let root = reply(rig::check_root(&path))?;
-    reply(rig::save_root(&root))?;
-    app_handle.restart()
 }
 
 #[tauri::command(async)]
@@ -282,6 +279,14 @@ fn cache_info(app: State<'_, App>) -> rig::CacheInfo {
 }
 
 #[tauri::command(async)]
+fn clear_cache(app: State<'_, App>) -> Reply<u64> {
+    if precompile::active() {
+        return Err("the shaders are being prepared: wait for it first".to_owned());
+    }
+    reply(rig::clear_cache(&app.paths))
+}
+
+#[tauri::command(async)]
 fn saves_info(app: State<'_, App>) -> rig::SavesInfo {
     rig::saves_info(&app.paths)
 }
@@ -312,6 +317,17 @@ fn save_thumb(app: State<'_, App>, mission: String) -> Option<String> {
 }
 
 #[tauri::command(async)]
+fn achievements(app: State<'_, App>) -> Vec<rig::AchievementSeen> {
+    rig::achievements(&app.paths)
+}
+
+/// the achievement pictures by game id (data: urls); `download` lets it fetch the missing ones
+#[tauri::command(async)]
+fn achievement_icons(app: State<'_, App>, download: bool) -> std::collections::HashMap<u32, String> {
+    achicons::icons(&app.paths, download)
+}
+
+#[tauri::command(async)]
 fn close_game() -> Reply<()> {
     reply(rig::close_game())
 }
@@ -323,6 +339,8 @@ struct Startup {
     tab: Option<String>,
     /// a run log to open in the console, as `--run=play-20261207-190744.log`
     run: Option<String>,
+    /// a causeway:// link the launcher was started with
+    link: Option<String>,
 }
 
 #[tauri::command]
@@ -330,7 +348,7 @@ fn startup() -> Startup {
     let arg = |key: &str| {
         std::env::args().skip(1).find_map(|a| a.strip_prefix(key).map(|v| v.to_lowercase()))
     };
-    Startup { mode: arg("--mode="), tab: arg("--tab="), run: arg("--run=") }
+    Startup { mode: arg("--mode="), tab: arg("--tab="), run: arg("--run="), link: link_arg(std::env::args().skip(1)) }
 }
 
 #[tauri::command(async)]
@@ -344,11 +362,150 @@ struct Status {
     running: bool,
     build: String,
     src_stamp: String,
+    /// prepare shaders runs (its larp-200-fix.exe is not the game)
+    preparing: bool,
+}
+
+/// The game runs: a larp process that is not the precompile causeway started.
+fn game_up() -> bool {
+    rig::game_running() && !precompile::active()
 }
 
 #[tauri::command(async)]
 fn status(app: State<'_, App>) -> Status {
-    Status { running: rig::game_running(), build: app.build(), src_stamp: app.paths.src_stamp() }
+    Status { running: game_up(), build: app.build(), src_stamp: app.paths.src_stamp(), preparing: precompile::active() }
+}
+
+/// safe start: series s, no frame generation, fast ray tracing, for this run only
+#[tauri::command(async)]
+fn launch_safe(app: State<'_, App>) -> Reply<()> {
+    let _lock = app.io.lock().unwrap();
+    reply(rig::launch_safe(&app.paths))
+}
+
+/// what the game's causeway tab asked for the next start: "safe", "tested" or null
+#[tauri::command(async)]
+fn next_start(app: State<'_, App>) -> Option<String> {
+    rig::next_start(&app.paths)
+}
+
+#[tauri::command(async)]
+fn coop_crash(app: State<'_, App>) -> Option<rig::CoopCrash> {
+    rig::coop_crash(&app.paths)
+}
+
+#[tauri::command(async)]
+fn launch_rejoin(app: State<'_, App>) -> Reply<()> {
+    let _lock = app.io.lock().unwrap();
+    reply(rig::launch_rejoin(&app.paths))
+}
+
+#[tauri::command(async)]
+fn pc_fix_all(app: State<'_, App>, ids: Vec<String>) -> Reply<Vec<pcsetup::FixResult>> {
+    reply(pcsetup::apply_all(&app.paths, &ids))
+}
+
+#[derive(Clone, Serialize)]
+struct PrepLine {
+    line: String,
+}
+
+/// prepare shaders: blocks until the precompile ends; its lines come as "precompile-line" events
+#[tauri::command(async)]
+fn precompile_run(app: State<'_, App>, handle: tauri::AppHandle, if_needed: bool, used_only: bool, start: Option<String>) -> Reply<precompile::Done> {
+    let start = start.filter(|m| m == "safe" || m == "tested");
+    reply(precompile::run(&app.paths, if_needed, used_only, start, move |line| {
+        let _ = handle.emit("precompile-line", PrepLine { line: line.to_owned() });
+    }))
+}
+
+#[tauri::command(async)]
+fn precompile_cancel() -> Reply<()> {
+    reply(precompile::cancel())
+}
+
+/// a windows notification (friends): title and body are short plain text from the page
+#[tauri::command]
+fn notify(handle: tauri::AppHandle, title: String, body: String) -> Reply<()> {
+    let title: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
+    let body: String = body.chars().filter(|c| !c.is_control()).take(200).collect();
+    handle.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+}
+
+/// while the game runs: the window goes to the tray (show / quit there)
+#[tauri::command]
+fn to_tray(handle: tauri::AppHandle) -> Reply<()> {
+    if let Some(tray) = handle.tray_by_id(TRAY) {
+        tray.set_visible(true).map_err(|e| e.to_string())?;
+    }
+    if let Some(w) = handle.get_webview_window("main") {
+        w.hide().map_err(|e| e.to_string())?;
+    }
+    // the window comes back when the game ends (a hidden page's timers run slowly, so not from there)
+    static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !WATCHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            let mut seen = false;
+            let mut waited = 0u32;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                waited += 2;
+                if game_up() {
+                    seen = true;
+                } else if seen || waited >= 180 {
+                    break;
+                }
+            }
+            WATCHING.store(false, std::sync::atomic::Ordering::SeqCst);
+            show_main(&handle);
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn from_tray(handle: tauri::AppHandle) -> Reply<()> {
+    show_main(&handle);
+    Ok(())
+}
+
+const TRAY: &str = "causeway";
+
+fn show_main(handle: &tauri::AppHandle) {
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+    if let Some(tray) = handle.tray_by_id(TRAY) {
+        let _ = tray.set_visible(false);
+    }
+}
+
+/// `causeway.exe causeway://add/ABCD-EFGH`: the link, when an argument is one (the page checks
+/// what it holds). Windows passes it as the first argument when a link is clicked.
+fn link_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
+    args.into_iter().find(|a| a.len() <= 300 && a.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("causeway://")))
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+    let show = MenuItem::with_id(app, "show", "show", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let mut tray = TrayIconBuilder::with_id(TRAY).tooltip("causeway").menu(&menu).on_menu_event(|app, event| match event.id.as_ref() {
+        "show" => show_main(app),
+        "quit" => app.exit(0),
+        _ => {}
+    });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    let tray = tray.build(app)?;
+    tray.set_visible(false)?;
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -384,6 +541,153 @@ fn open_folder(app: State<'_, App>, which: String) -> Reply<()> {
     reply(rig::open_folder(&dir))
 }
 
+/// The invite code the co-op host start wrote to play\coop-invite.txt, trimmed. Read only.
+/// None when the file is not there, not text, empty, over 200 characters or more than one line.
+#[tauri::command(async)]
+fn coop_invite(app: State<'_, App>) -> Option<String> {
+    coop_code(&app.paths.play.join("coop-invite.txt"))
+}
+
+/// The co-op note the game wrote to play\coop-status.txt, trimmed: an "update first" line when a
+/// friend runs another build. Read only. None when the file is not there, not text, empty, over
+/// 300 characters or more than one line.
+#[tauri::command(async)]
+fn coop_status(app: State<'_, App>) -> Option<String> {
+    coop_line(&app.paths.play.join("coop-status.txt"), 300)
+}
+
+fn coop_code(path: &std::path::Path) -> Option<String> {
+    coop_line(path, 200)
+}
+
+/// One short line of a small text file, or None.
+fn coop_line(path: &std::path::Path, max: usize) -> Option<String> {
+    // the line is short: a big file is not one, and is never read whole
+    if std::fs::metadata(path).ok()?.len() > 4096 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.trim_start_matches('\u{feff}').trim();
+    if line.is_empty() || line.chars().count() > max || line.chars().any(char::is_control) {
+        return None;
+    }
+    Some(line.to_owned())
+}
+
+// ---- self-update (update.rs), add-ons (deps.rs) and the game file check (gamefiles.rs) ----
+
+#[tauri::command(async)]
+fn update_check() -> Reply<update::UpdateInfo> {
+    reply(update::check(env!("CARGO_PKG_VERSION")))
+}
+
+#[derive(Clone, Serialize)]
+struct Progress {
+    id: String,
+    done: u64,
+    total: u64,
+}
+
+/// Downloads and verifies the setup; returns its path for update_install.
+#[tauri::command(async)]
+fn update_download(handle: tauri::AppHandle) -> Reply<String> {
+    if rig::game_running() {
+        return Err("close the game first: causeway never updates while it runs".to_owned());
+    }
+    let info = reply(update::check(env!("CARGO_PKG_VERSION")))?;
+    let path = reply(update::download(&info, |done, total| {
+        let _ = handle.emit("update-progress", Progress { id: "causeway".into(), done, total });
+    }))?;
+    Ok(path.display().to_string())
+}
+
+/// Runs the verified setup silently and closes causeway; the setup starts it again.
+#[tauri::command(async)]
+fn update_install(handle: tauri::AppHandle, path: PathBuf) -> Reply<()> {
+    reply(update::install(&path))?;
+    handle.exit(0);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn addons_list(app: State<'_, App>) -> Vec<deps::DepView> {
+    deps::list(&app.paths)
+}
+
+#[tauri::command(async)]
+fn addon_install(app: State<'_, App>, handle: tauri::AppHandle, id: String) -> Reply<String> {
+    let pid = id.clone();
+    reply(deps::install(&app.paths, &id, |done, total| {
+        let _ = handle.emit("addon-progress", Progress { id: pid.clone(), done, total });
+    }))
+}
+
+fn game_dir_of(app: &App) -> Reply<PathBuf> {
+    gamefiles::game_dir(&app.paths).ok_or_else(|| "no game folder: play\\game-dir.txt is missing".to_owned())
+}
+
+#[tauri::command(async)]
+fn game_check_quick(app: State<'_, App>) -> Reply<gamefiles::Report> {
+    let dir = game_dir_of(&app)?;
+    let r = gamefiles::quick(&gamefiles::manifest(), &dir);
+    *app.game_check.lock().unwrap() = Some(r.clone());
+    Ok(r)
+}
+
+#[derive(Clone, Serialize)]
+struct CheckProgress {
+    done: u64,
+    total: u64,
+    file: String,
+}
+
+#[tauri::command(async)]
+fn game_check_full(app: State<'_, App>, handle: tauri::AppHandle) -> Reply<gamefiles::Report> {
+    let dir = game_dir_of(&app)?;
+    reply(gamefiles::full(&gamefiles::manifest(), &dir, |done, total, file| {
+        let _ = handle.emit("game-check-progress", CheckProgress { done, total, file: file.to_owned() });
+    }))
+}
+
+#[tauri::command(async)]
+fn sixm_options() -> deps::SixmOptions {
+    deps::sixm_options_at(&deps::sixm_dir())
+}
+
+/// which: "keep-updated" or "rejoin"
+#[tauri::command(async)]
+fn set_sixm_option(which: String, on: bool) -> Reply<deps::SixmOptions> {
+    reply(deps::set_sixm_option_at(&deps::sixm_dir(), &which, on))
+}
+
+#[tauri::command]
+fn game_check_cancel() {
+    gamefiles::cancel_full();
+}
+
+#[derive(Serialize)]
+struct BuildId {
+    causeway_build: String,
+    game_build: String,
+}
+
+/// For the co-op invite: which causeway build and which game build this pc runs.
+#[tauri::command(async)]
+fn build_id(app: State<'_, App>) -> BuildId {
+    let cached = app.game_check.lock().unwrap().clone();
+    let report = cached.or_else(|| {
+        let dir = gamefiles::game_dir(&app.paths)?;
+        let r = gamefiles::quick(&gamefiles::manifest(), &dir);
+        *app.game_check.lock().unwrap() = Some(r.clone());
+        Some(r)
+    });
+    let game_build = match report {
+        Some(r) if r.ok => r.build,
+        _ => "unknown".to_owned(),
+    };
+    BuildId { causeway_build: app.build(), game_build }
+}
+
 /// `causeway.exe --dry-run`: writes the run copy from launcher.json and prints the changed lines
 /// (to the console it was started from, and to causeway-dryrun.txt beside the exe).
 fn dry_run() -> i32 {
@@ -394,9 +698,6 @@ fn dry_run() -> i32 {
     }
     let paths = Paths::discover();
     let result = (|| -> Result<String> {
-        if !paths.configured {
-            anyhow::bail!("no play folder found: set CAUSEWAY_ROOT or run causeway.exe once to set it up");
-        }
         let daily = paths.read_daily()?;
         let state = paths.load_state(&daily);
         let changed = paths.write_run(&daily, &state)?;
@@ -424,8 +725,7 @@ fn main() {
     // `causeway.exe --launch`: what the play button does, without the window (end-to-end tests).
     // The result goes to causeway-launch.txt beside the exe.
     if std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("--launch")) {
-        let paths = Paths::discover();
-        let r = if paths.configured { rig::launch(&paths) } else { Err(anyhow::anyhow!("no play folder found")) };
+        let r = rig::launch(&Paths::discover());
         let text = match &r {
             Ok(()) => "launched\r\n".to_owned(),
             Err(e) => format!("launch failed: {e:#}\r\n"),
@@ -436,16 +736,30 @@ fn main() {
         std::process::exit(if r.is_ok() { 0 } else { 1 });
     }
     tauri::Builder::default()
+        // first: a second causeway.exe (a clicked causeway:// link) hands its arguments to this one
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            show_main(app);
+            if let Some(link) = link_arg(argv.into_iter().skip(1)) {
+                let _ = app.emit("deep-link", link);
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()) });
+            // an installed causeway has the scheme from its setup; a dev build registers itself
+            #[cfg(debug_assertions)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let _ = app.deep_link().register("causeway");
+            }
+            build_tray(app)?;
+            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), game_check: Mutex::new(None) });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             load,
-            check_root,
-            set_root,
             set_switches,
             reset_switch,
             reset_all,
@@ -456,6 +770,8 @@ fn main() {
             rollback,
             read_log,
             open_folder,
+            coop_invite,
+            coop_status,
             back_to_daily,
             save_profile,
             apply_profile,
@@ -468,11 +784,56 @@ fn main() {
             saves_info,
             backup_saves,
             close_game,
+            achievements,
+            achievement_icons,
             save_thumb,
             restore_saves,
             pc_checks,
             pc_fix,
+            pc_fix_all,
+            clear_cache,
+            launch_safe,
+            next_start,
+            coop_crash,
+            launch_rejoin,
+            precompile_run,
+            precompile_cancel,
+            notify,
+            to_tray,
+            from_tray,
+            update_check,
+            update_download,
+            update_install,
+            addons_list,
+            addon_install,
+            game_check_quick,
+            game_check_full,
+            game_check_cancel,
+            build_id,
+            sixm_options,
+            set_sixm_option,
+            autoset::autoset_detect,
+            // friends (src/online.rs)
+            online::online_state,
+            online::online_enable,
+            online::online_disable,
+            online::online_set_nick,
+            online::online_heartbeat,
+            online::online_friends,
+            online::online_friend,
+            online::online_story,
+            online::online_save_preview,
+            online::online_save_send,
+            online::online_save_inbox,
+            online::online_save_delete,
+            online::online_save_use,
         ])
-        .run(tauri::generate_context!())
-        .expect("causeway failed to start");
+        .build(tauri::generate_context!())
+        .expect("causeway failed to start")
+        .run(|_, event| {
+            // closing causeway stops a precompile it started, and does nothing else
+            if let tauri::RunEvent::Exit = event {
+                let _ = precompile::cancel();
+            }
+        });
 }

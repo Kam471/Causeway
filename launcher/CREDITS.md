@@ -19,10 +19,10 @@ If you share a causeway binary, share this source folder with it.
 
 ## what changed
 
-- every page was rewritten for one job: starting the daily script (`play\bin\launch.ps1`, or `launch-200-fix.ps1`) with chosen switches
+- every page was rewritten for one job: starting `play\bin\launch-200-fix.ps1` with chosen switches
   (play, all switches, console on `play\logs\play.log`, settings with rollbacks)
 - the Rust backend was replaced (`src-tauri/src/model.rs`, `rig.rs`, `main.rs`); its logic is ported
-  from an earlier PowerShell prototype
+  from the owner's `gimzzy-launcher.ps1` prototype
 - removed: the updater and every network call, runtime downloads and installer, the keybind
   editor, settings.ini handling, hardware probing, vodka's own exe and config handling, the
   community links
@@ -97,3 +97,75 @@ and the dualsense touchpad became a pick (off, map, map and swipes, split) as th
   Written anew; no code copied. Its downloader, updater, auto-tuning and save tools are left out.
 - save details (mission name, progress, autosave) are read from each save slot's small header file, read only,
   in the format Ignition's `Saves.cs` reads (MIT; save format notes by ZeroNuxi). Written anew.
+- **VIceStation** again, for the achievements page (Nicknrss, GPL-3.0), this time with code ported:
+  the achievement list (names, descriptions, gamerscore, hidden flags) comes from its `shared/achievements.ts`
+  (gathered from gta.wiki and gamesfuze); the record formats follow its `electron/achievement-watch.ts`; the
+  unlock rules (a game id is linked once, each event counts once, the mythic entry follows the others) are
+  ported from `electron/achievements.ts`; the page and toast layout follow `AchievementsPage.tsx` and
+  `AchievementToast.tsx`; the badge drawings in `src/achievement-icons.ts` are ported from its
+  `AchievementIcon.tsx` (VIceStation's own drawings, no official art). The trophy in the rail, the tier
+  colours and the css are our own. Its toast sound, search box and translations are left out.
+
+## sixth pass (2026-12-13)
+
+- **Kira-Launcher** by realBritakee (https://github.com/realBritakee/Kira-Launcher, GPL-3.0):
+  - the setup flow, after `src/setup.rs`, `ui/setup.html` and `ui/setup.js`: the pc checks answer inside
+    their intro card (green, yellow and red rows from the existing `pc_checks`), and a last "you're set"
+    card shows the build and the graphics card and ends on play. written anew.
+  - key binding, after `ui/keys.js`: a "press a key" button on the key switches that records the next key
+    or mouse button. ported in small part: the swallowing of the mouse events that follow a recorded press
+    (marked in `src/main.ts`); the key names (`l`, `mouse4`, `F8`) are causeway's (`src/keybind.ts`).
+  - the changelog window as the idea for the what's new sheet.
+- **VODKA 0.7** by skuza and contributors (https://github.com/skuza-oss/vodka, GPL-3.0-or-later): the release
+  notes as the idea for the what's new sheet. it reads only this pc (the new build and the switches that
+  came since last time), never the network. no code copied (`src/whatsnew.ts`).
+- also new: the intro cards slide (not with reduced motion) and the dots can be clicked, notices fade,
+  a "new" filter on the switches page, and launcher.json is written through a .tmp file with one .bak
+  copy kept; a damaged file falls back to the copy and says so in one line.
+- **sixm** by traidy2222 (https://github.com/traidy2222/sixm, GPL-3.0-or-later) is the multiplayer mod behind
+  the multiplayer card on the home page (experimental multiplayer, host or join by invite code). the launcher
+  only sets the script's switches and reads `play\coop-invite.txt`; nothing of sixm is in it, and it makes
+  no network calls. the play script fetches sixm from its own release page.
+- **furrVI-launcher** by furrVIco (https://github.com/furrVIco/furrVI-launcher; no licence file, counted as
+  GPL-3.0 by the scene's rule for repos without one): the idea of a lucia or jason pick, here a disabled
+  "soon" slot in the multiplayer card. no code copied.
+
+## seventh pass (2026-12-13): an installer, updates and add-ons
+
+causeway now makes network calls, and only these: the update check (`releases/latest` of
+Kam471/Causeway on GitHub, unauthenticated, user agent `causeway-launcher`, nothing about the user)
+and the add-on downloads the user starts. Every download is checked against a pinned sha256 first.
+
+- **VISE** by letilav0 (https://github.com/letilav0/VISE, MIT): downloaded from its own release into
+  `play\bin\vise\` when the user asks. Nothing of it is in causeway.
+- **native-settings** by rdtg (https://git.gtahub.st/rdtg/native-settings, GPL-3.0): the VISE edition's
+  `NativeSettings.asi`, downloaded from its own release into `play\bin\vise\plugins\` when the user asks.
+- **sixm** by traidy2222 (https://github.com/traidy2222/sixm, GPL-3.0-or-later): listed only. the play
+  script fetches and checks it itself on the first start with multiplayer on.
+- **Microsoft Visual C++ 2015-2022 redistributable** (x64): downloaded from Microsoft and run by its own installer.
+- the game file check compares the game folder with `game/xbox-1.0.2.1.json` of the Leonardo repository
+  (file sizes and sha256 values only, no game content). it only reads the files.
+- Rust crates added: `ureq` (MIT or Apache-2.0) with rustls, and `zip` (MIT).
+
+## achievements page, console style
+
+- **SumoNoir-Achievements** by Sumo1433 (https://github.com/Sumo1433/SumoNoir-Achievements, treated as GPL-3.0 by
+  the owner): ideas only, rewritten for causeway. the 100% checklist view and its groups (story, activities,
+  collectibles, other), the progress-list layout and the controller walk through the list. nothing of its code or
+  art is copied. rarity is shown as the tier (common to ultra rare) because causeway has no global statistics.
+- **larp-achievements-icons** by Sumo1433 (https://github.com/Sumo1433/larp-achievements-icons, pinned commit
+  cdadc53): the 54 achievement pictures. They are Rockstar Games artwork and are not part of causeway: they are
+  downloaded at run time on the player's PC (only when the "pictures" switch on the achievements page is on),
+  checked against pinned sha256 values, and kept in `launcher\achievements\icons`. Never in git or the release.
+- **SumoNoir-Achievements** names list (`pack/achievements/names.en.tsv`, treated as GPL-3.0 by the owner): the
+  game's numeric achievement ids 1 to 54 and their names, used to link each id to its entry by itself
+  (`GAME_IDS` in `src/achievements.ts`).
+
+## prepare shaders, safe start, tray, links
+
+- **DILIH 1.4.1's launcher** (`launcher/Prepare.cs`, `Shell.cs`, commit b01eee1, as the rig's notes describe it):
+  the prepare shaders protocol only (the `precompile --progress` lines, auto / on / off, "cancel and play", the
+  smoothed and rounded time left, the log with the user name taken out). causeway's code is written anew in Rust
+  and TypeScript; nothing of DILIH's C# is copied.
+- Rust crates added: `tauri-plugin-deep-link`, `tauri-plugin-single-instance` and `tauri-plugin-notification`
+  (MIT or Apache-2.0), and tauri's `tray-icon` feature.

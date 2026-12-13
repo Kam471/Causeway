@@ -1,5 +1,5 @@
-//! The play folder on disk: the folders, the run copy, the game check, the build name, the
-//! optional rollbacks and the log.
+//! The rig on disk: the folders, the run copy, the game check, the build name, the rollbacks
+//! and the log. Paths follow gimzzy-launcher.ps1.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -31,55 +31,16 @@ pub struct Paths {
     pub exe: PathBuf,
     pub log: PathBuf,
     pub logs: PathBuf,
-    /// false: no play folder was found yet (first run); every other path is then relative and unused
-    pub configured: bool,
-}
-
-/// The root the user typed on the first-run screen: %APPDATA%\Causeway\root.txt.
-fn settings_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").filter(|a| !a.is_empty()).map(|a| PathBuf::from(a).join("Causeway").join("root.txt"))
-}
-
-fn saved_root() -> Option<PathBuf> {
-    let text = fs::read_to_string(settings_file()?).ok()?;
-    let line = text.trim_start_matches('\u{feff}').lines().next()?.trim();
-    (!line.is_empty()).then(|| PathBuf::from(line))
-}
-
-/// Checks a play folder root the user gave (quotes and a trailing slash are forgiven);
-/// returns the cleaned root.
-pub fn check_root(input: &str) -> Result<PathBuf> {
-    let clean = input.trim().trim_matches('"').trim();
-    if clean.is_empty() {
-        bail!("type the folder that holds your play folder");
-    }
-    let root = PathBuf::from(clean.trim_end_matches(['\\', '/']));
-    if !model::is_play_root(&root) {
-        bail!("{} has no play\\bin\\launch.ps1 (or launch-200-fix.ps1) in it", root.display());
-    }
-    Ok(root)
-}
-
-/// Remembers the root for the next start.
-pub fn save_root(root: &Path) -> Result<()> {
-    let file = settings_file().context("no %APPDATA% folder to keep the setting in")?;
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(&file, root.to_string_lossy().as_bytes()).with_context(|| format!("writing {}", file.display()))
 }
 
 impl Paths {
-    /// The root, in this order: the exe's parent's parent (the exe lives in <root>\launcher), the
-    /// CAUSEWAY_ROOT variable, the root saved on the first-run screen. None of them: not set up.
+    /// The exe lives in <root>\launcher; anywhere else (a dev build) the root is C:\GTA6.
     pub fn discover() -> Paths {
-        let from_exe = std::env::current_exe().ok().and_then(|e| e.parent().and_then(Path::parent).map(Path::to_owned));
-        let from_env = std::env::var_os("CAUSEWAY_ROOT").filter(|s| !s.is_empty()).map(PathBuf::from);
-        let found = model::choose_root(from_exe.into_iter().chain(from_env).chain(saved_root()));
-        let mut paths = match found {
-            Some(root) => Paths::at(root),
-            None => Paths { configured: false, ..Paths::at(PathBuf::new()) },
-        };
+        let from_exe = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().and_then(Path::parent).map(Path::to_owned))
+            .filter(|r| r.join("play").join("bin").join("launch-200-fix.ps1").is_file());
+        let mut paths = Paths::at(from_exe.unwrap_or_else(|| PathBuf::from(r"C:\GTA6")));
         // for trying things out: another choices file, so the real launcher.json is not touched
         if let Some(state) = std::env::var_os("CAUSEWAY_STATE").filter(|s| !s.is_empty()) {
             paths.state = PathBuf::from(state);
@@ -90,31 +51,18 @@ impl Paths {
     pub fn at(root: PathBuf) -> Paths {
         let play = root.join("play");
         let bin = play.join("bin");
-        let src = model::find_script(&bin).unwrap_or_else(|| bin.join("launch.ps1"));
-        let text = fs::read(&src).map(|b| model::decode(&b)).unwrap_or_default();
         Paths {
-            exe: model::pick_exe(&bin, &text, &src),
-            src,
+            src: bin.join("launch-200-fix.ps1"),
             run: bin.join("_launcher-run.ps1"),
             options: play.join("options.ini"),
             state: root.join("launcher").join("launcher.json"),
-            configured: true,
+            exe: bin.join("larp-200-fix.exe"),
             log: play.join("logs").join("play.log"),
             logs: play.join("logs"),
             bin,
             play,
             root,
         }
-    }
-
-    /// File name of the daily script ("launch.ps1" or "launch-200-fix.ps1").
-    pub fn script_name(&self) -> String {
-        self.src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    }
-
-    /// File name of the layer exe.
-    pub fn exe_name(&self) -> String {
-        self.exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     /// The daily script, read fresh every time: another session edits it at any time.
@@ -124,16 +72,55 @@ impl Paths {
     }
 
     pub fn load_state(&self, daily: &Daily) -> State {
-        let mut s = fs::read_to_string(&self.state).map(|t| State::from_json(&t)).unwrap_or_default();
-        s.prune(daily);
-        s
+        self.load_state_noted(daily).0
     }
 
+    /// The choices, and a one-line note when launcher.json was damaged and a fallback was used.
+    pub fn load_state_noted(&self, daily: &Daily) -> (State, Option<String>) {
+        let (mut s, note) = self.read_state_file();
+        s.prune(daily);
+        (s, note)
+    }
+
+    /// launcher.json as it is on disk. A damaged file falls back to launcher.json.bak (the copy
+    /// before the last save), then to no choices; either way the note says so. A missing file is
+    /// a first start: no choices, no note. Nothing is written here.
+    pub fn read_state_file(&self) -> (State, Option<String>) {
+        let text = match fs::read(&self.state) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (State::default(), None),
+            Err(_) => return (State::default(), Some("could not read launcher.json. your choices are back to daily for now.".to_owned())),
+        };
+        if let Some(s) = State::parse_json(&text) {
+            return (s, None);
+        }
+        let bak = fs::read_to_string(state_sibling(&self.state, ".bak")).ok().and_then(|t| State::parse_json(&t));
+        match bak {
+            Some(s) => (s, Some("launcher.json was damaged. the copy from before the last save is back.".to_owned())),
+            None => (State::default(), Some("launcher.json was damaged and had no good copy. your choices are back to daily.".to_owned())),
+        }
+    }
+
+    /// Writes launcher.json safely: the new text goes to launcher.json.tmp first and is renamed
+    /// over the old file, so a crash mid-write never leaves half a file. The old file, when it
+    /// still reads as JSON, is kept as launcher.json.bak (one copy).
     pub fn save_state(&self, state: &State) -> Result<()> {
         if let Some(dir) = self.state.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(&self.state, state.to_json()).with_context(|| format!("writing {}", self.state.display()))
+        let tmp = state_sibling(&self.state, ".tmp");
+        let bak = state_sibling(&self.state, ".bak");
+        {
+            use std::io::Write;
+            let mut f = fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+            f.write_all(state.to_json().as_bytes()).with_context(|| format!("writing {}", tmp.display()))?;
+            f.sync_all().with_context(|| format!("writing {}", tmp.display()))?;
+        }
+        // a damaged launcher.json is not kept: it would push out the last good copy
+        if fs::read_to_string(&self.state).ok().and_then(|t| State::parse_json(&t)).is_some() {
+            let _ = fs::copy(&self.state, &bak);
+        }
+        fs::rename(&tmp, &self.state).with_context(|| format!("writing {}", self.state.display()))
     }
 
     pub fn frame_rate(&self) -> String {
@@ -153,10 +140,9 @@ impl Paths {
     pub fn write_run(&self, daily: &Daily, state: &State) -> Result<Vec<String>> {
         let (lines, changed) = model::rewrite(daily, state);
         let head = format!(
-            "# generated by causeway ({}) at {} from {}. edit that one, not this.",
+            "# generated by causeway ({}) at {} from launch-200-fix.ps1. edit that one, not this.",
             self.root.join("launcher").display(),
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-            self.script_name()
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
         );
         fs::write(&self.run, model::encode_run(&head, &lines))
             .with_context(|| format!("writing {}", self.run.display()))?;
@@ -170,6 +156,13 @@ impl Paths {
             Err(_) => "missing".to_owned(),
         }
     }
+}
+
+/// launcher.json -> launcher.json.tmp or launcher.json.bak, next to it
+fn state_sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
 }
 
 fn nanos(t: Option<SystemTime>) -> u128 {
@@ -212,12 +205,145 @@ pub fn game_running() -> bool {
     }
 }
 
+/// Play. The in-game causeway tab can ask for the next start (`next_start = safe` or `tested` in
+/// the game's settings.ini): safe gets the safe start's switches, tested the daily script with no
+/// choices, for this run only. The line is set back to `default` when the game starts.
 pub fn launch(paths: &Paths) -> Result<()> {
+    let mode = next_start(paths);
+    launch_with(paths, |d, s| start_tweaks(mode.as_deref(), d, s))?;
+    if mode.is_some() {
+        let _ = set_next_start(paths, "default");
+    }
+    Ok(())
+}
+
+/// Safe start from the launcher's menu: the same `next_start = safe` line the game's tab writes,
+/// then play. Without a settings.ini the tweaks go straight into the run copy.
+pub fn launch_safe(paths: &Paths) -> Result<()> {
+    if set_next_start(paths, "safe").is_ok() && next_start(paths).as_deref() == Some("safe") {
+        return launch(paths);
+    }
+    launch_with(paths, safe_tweaks)
+}
+
+/// The run copy's choices for a start mode: "safe", "tested" or none (the choices as they are).
+pub fn start_tweaks(mode: Option<&str>, daily: &Daily, state: &mut State) {
+    match mode {
+        Some("safe") => safe_tweaks(daily, state),
+        Some("tested") => state.overrides.clear(),
+        _ => {}
+    }
+}
+
+/// The game's settings.ini: the newest play\data\<title>\settings.ini.
+pub fn game_settings_ini(paths: &Paths) -> Option<PathBuf> {
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for e in fs::read_dir(paths.play.join("data")).ok()?.flatten() {
+        let ini = e.path().join("settings.ini");
+        let Ok(t) = fs::metadata(&ini).and_then(|m| m.modified()) else { continue };
+        if best.as_ref().is_none_or(|(b, _)| t > *b) {
+            best = Some((t, ini));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+static NEXT_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?mi)^([ \t]*next_start[ \t]*=[ \t]*)([A-Za-z]*)").unwrap());
+
+/// "safe" or "tested" when settings.ini asks for it; None for default, other words or no file.
+pub fn next_start_in(text: &str) -> Option<String> {
+    let v = NEXT_RX.captures(text)?.get(2)?.as_str().to_ascii_lowercase();
+    matches!(v.as_str(), "safe" | "tested").then_some(v)
+}
+
+/// settings.ini with the next_start line's word replaced (the rest byte for byte), or the line
+/// added at the end when there is none.
+pub fn with_next_start(text: &str, word: &str) -> String {
+    if let Some(m) = NEXT_RX.captures(text).and_then(|c| c.get(2)) {
+        return format!("{}{}{}", &text[..m.start()], word, &text[m.end()..]);
+    }
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let sep = if text.is_empty() || text.ends_with('\n') { "" } else { nl };
+    format!("{text}{sep}next_start = {word}{nl}")
+}
+
+pub fn next_start(paths: &Paths) -> Option<String> {
+    let ini = game_settings_ini(paths)?;
+    next_start_in(&fs::read_to_string(ini).ok()?)
+}
+
+/// Writes the word into settings.ini: read, replace that one line, write .tmp, rename.
+pub fn set_next_start(paths: &Paths, word: &str) -> Result<()> {
+    let Some(ini) = game_settings_ini(paths) else { bail!("no settings.ini of the game yet") };
+    let text = fs::read_to_string(&ini).with_context(|| format!("reading {}", ini.display()))?;
+    let new = with_next_start(&text, word);
+    if new == text {
+        return Ok(());
+    }
+    let tmp = state_sibling(&ini, ".tmp");
+    fs::write(&tmp, new.as_bytes()).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, &ini).with_context(|| format!("writing {}", ini.display()))
+}
+
+#[derive(Debug, Serialize)]
+pub struct CoopCrash {
+    pub minutes: u64,
+    pub line: String,
+}
+
+/// play\coop-crash.txt when a co-op game ended with an error less than 15 minutes ago.
+pub fn coop_crash(paths: &Paths) -> Option<CoopCrash> {
+    let path = paths.play.join("coop-crash.txt");
+    let meta = fs::metadata(&path).ok()?;
+    if meta.len() > 4096 {
+        return None;
+    }
+    let age = meta.modified().ok()?.elapsed().ok()?.as_secs();
+    if age > 15 * 60 {
+        return None;
+    }
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let line = text.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim().chars().take(120).collect();
+    Some(CoopCrash { minutes: age / 60, line })
+}
+
+/// "rejoin": the same co-op choice, the crash note renamed so it is not offered again.
+pub fn launch_rejoin(paths: &Paths) -> Result<()> {
+    let path = paths.play.join("coop-crash.txt");
+    if path.is_file() {
+        let _ = fs::rename(&path, paths.play.join("coop-crash.used.txt"));
+    }
+    launch(paths)
+}
+
+pub fn safe_tweaks(daily: &Daily, state: &mut State) {
+    state.series_s = true;
+    state.set(daily, "LARP_FRAME_GENERATION", false, None);
+    if let Some(sw) = daily.get("LARP_STREAMLINE_DIR") {
+        // frame generation is streamline: its "no-streamline" line turns it off entirely
+        let none = sw.lines.iter().find(|l| l.val.trim_end_matches(['\'', '"']).to_lowercase().ends_with("no-streamline")).map(|l| l.val.clone());
+        if let Some(val) = none {
+            state.set(daily, "LARP_FRAME_GENERATOR", false, None);
+            state.set(daily, "LARP_STREAMLINE_DIR", true, Some(val));
+        }
+    }
+    if daily.contains("LARP_RT_PRESET") {
+        state.set(daily, "LARP_RT_PRESET", true, Some("\"fast\"".to_owned()));
+    }
+}
+
+/// Starts the game from a run copy made of the daily script and the choices, with `tweak`
+/// applied to a copy of the choices first (never saved).
+pub fn launch_with(paths: &Paths, tweak: impl FnOnce(&Daily, &mut State)) -> Result<()> {
     if game_running() {
         bail!("the game is already running");
     }
+    if crate::precompile::active() {
+        bail!("the shaders are being prepared. wait for it or stop it first");
+    }
     let daily = paths.read_daily()?;
-    let state = paths.load_state(&daily);
+    let mut state = paths.load_state(&daily);
+    tweak(&daily, &mut state);
     paths.write_run(&daily, &state)?;
     // a copy of the saves before every start; no copy, no start
     backup_saves(paths, "auto").context("backing up the saves before the start")?;
@@ -242,6 +368,8 @@ pub struct Rollback {
     pub name: String,
     pub path: PathBuf,
     pub tip: String,
+    /// when the rollback file was made, "12-10 14:05"
+    pub when: String,
 }
 
 /// play\Rollback-To-*.cmd, newest first; the tooltip is its first `rem` line.
@@ -263,7 +391,8 @@ pub fn rollbacks(paths: &Paths) -> Vec<Rollback> {
             .map(|l| l[4..].trim().to_owned())
             .unwrap_or_default();
         let when = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-        found.push((when, Rollback { name: model::build_label(stem, "Rollback-To-"), path: e.path(), tip }));
+        let stamp = chrono::DateTime::<chrono::Local>::from(when).format("%m-%d %H:%M").to_string();
+        found.push((when, Rollback { name: model::build_label(stem, "Rollback-To-"), path: e.path(), tip, when: stamp }));
     }
     found.sort_by(|a, b| b.0.cmp(&a.0));
     found.into_iter().map(|(_, r)| r).collect()
@@ -275,7 +404,7 @@ pub fn run_rollback(paths: &Paths, path: &Path) -> Result<()> {
     }
     let known = rollbacks(paths).into_iter().any(|r| r.path == path);
     if !known {
-        bail!("not a rollback of this play folder: {}", path.display());
+        bail!("not a rollback of this rig: {}", path.display());
     }
     Command::new(cmd_exe())
         .raw_arg(format!("/c \"{}\"", path.display()))
@@ -300,26 +429,32 @@ fn sha256(path: &Path) -> Result<Vec<u8>> {
     Ok(h.finalize().to_vec())
 }
 
-/// Which build the layer exe is: the name in bin\<exe name>.build if its hash is this exe's,
-/// else the bin\<exe name>-*.exe with the same SHA-256, else "latest (MM-dd HH:mm)".
+pub fn build_file_name(text: &str, hash: &[u8]) -> Option<String> {
+    let mut it = text.split_whitespace();
+    let (name, sha) = (it.next()?, it.next()?);
+    let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    (sha.eq_ignore_ascii_case(&hex) && name.len() <= 40).then(|| name.to_owned())
+}
+
+/// Which build larp-200-fix.exe is: the bin\larp-200-fix-*.exe with the same SHA-256, else
+/// "latest (MM-dd HH:mm)".
 pub fn build_name(paths: &Paths) -> String {
     let Ok(meta) = fs::metadata(&paths.exe) else { return "no exe".to_owned() };
     let Ok(hash) = sha256(&paths.exe) else { return "exe not readable".to_owned() };
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    if let Some(name) = fs::read_to_string(paths.exe.with_extension("build"))
-        .ok()
-        .and_then(|t| model::build_file_name(&t, &hex))
-    {
-        return name;
+    // bin\larp-200-fix.build: "<name> <first 16 hex of the exe's sha-256>", rewritten by every install.
+    // trusted only while the hash still matches the exe
+    if let Ok(text) = fs::read_to_string(paths.bin.join("larp-200-fix.build")) {
+        if let Some(name) = build_file_name(&text, &hash) {
+            return name;
+        }
     }
-    let prefix = format!("{}-", paths.exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default());
     let mut names: Vec<(String, PathBuf)> = fs::read_dir(&paths.bin)
         .map(|d| {
             d.flatten()
                 .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
                 .filter(|(n, _)| {
                     let l = n.to_lowercase();
-                    l.starts_with(&prefix) && l.ends_with(".exe")
+                    l.starts_with("larp-200-fix-") && l.ends_with(".exe")
                 })
                 .collect()
         })
@@ -328,7 +463,7 @@ pub fn build_name(paths: &Paths) -> String {
     for (name, path) in names {
         let same_len = fs::metadata(&path).map(|m| m.len() == meta.len()).unwrap_or(false);
         if same_len && sha256(&path).ok().as_deref() == Some(hash.as_slice()) {
-            return model::build_label(&name[..name.len() - 4], &prefix);
+            return model::build_label(&name[..name.len() - 4], "larp-200-fix-");
         }
     }
     match meta.modified() {
@@ -361,7 +496,7 @@ pub fn backups_dir(paths: &Paths) -> PathBuf {
     paths.root.join("backups").join("causeway-saves")
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
     fs::create_dir_all(to).with_context(|| format!("making {}", to.display()))?;
     let mut bytes = 0;
     for entry in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
@@ -435,7 +570,8 @@ pub fn parse_save_header(buf: &[u8]) -> Option<(String, u32)> {
 }
 
 /// Mission pictures for save previews: the names and pictures are from the Ignition launcher
-/// (zro-zro-zro-zro/Ignition, MIT; pictures by ZeroNuxi). Fetched from its github once (allowed on 2026-12-10), then kept in launcher\thumbs so they show offline.
+/// (zro-zro-zro-zro/Ignition, MIT; pictures by ZeroNuxi). Fetched from its github once (the owner allowed
+/// this on 2026-12-10), then kept in launcher\thumbs so they show offline.
 const THUMB_RULES: &[(&str, &str)] = &[
     ("clean up after donnie", "clean-up-donnie.jpg"),
     ("the end of the road", "end-of-the-road.jpg"),
@@ -512,8 +648,74 @@ pub fn save_thumb(paths: &Paths, mission: &str) -> Option<String> {
     Some(format!("data:image/jpeg;base64,{}", base64(&bytes)))
 }
 
-/// Story slots (SARC*) under a data folder (play\data or a backup of it), newest version of each.
-pub fn save_slots(data: &Path) -> Vec<SaveSlot> {
+/// Achievement records the game layer writes, read only: data\7952987A\achievements.txt ("<id> <percent>"
+/// lines, # comments) and play.log lines "achievement unlocked id=<n>" or "achievement: progress reported
+/// id=<n> percent=<p>" (the formats VIceStation reads; Nicknrss, GPL-3.0). Empty until the layer logs any.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AchievementSeen {
+    pub id: u32,
+    pub percent: u32,
+    pub at: String,
+}
+
+pub fn parse_achievements(file: &str, log: &str) -> Vec<AchievementSeen> {
+    static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d{1,10})\s+(\d{1,3})\s*$").unwrap());
+    static AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d{4}-\d\d-\d\dT[\d:]+)").unwrap());
+    static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bid=(\d{1,10})\b").unwrap());
+    static PCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bpercent=(\d{1,3})\b").unwrap());
+    let mut best: std::collections::BTreeMap<u32, AchievementSeen> = Default::default();
+    let mut note = |id: u32, percent: u32, at: &str| {
+        let e = best.entry(id).or_insert(AchievementSeen { id, percent: 0, at: String::new() });
+        if percent >= e.percent {
+            e.percent = percent.min(100);
+            if !at.is_empty() {
+                e.at = at.to_owned();
+            }
+        }
+    };
+    for line in file.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        if let Some(m) = FILE.captures(line) {
+            if let (Ok(id), Ok(p)) = (m[1].parse(), m[2].parse()) {
+                note(id, p, "");
+            }
+        }
+    }
+    for line in log.lines() {
+        let unlocked = line.contains("achievement unlocked");
+        if !unlocked && !line.contains("achievement: progress reported") && !line.contains("achievement progress id=") {
+            continue;
+        }
+        let Some(id) = ID.captures(line).and_then(|m| m[1].parse().ok()) else { continue };
+        let pct = if unlocked { 100 } else { PCT.captures(line).and_then(|m| m[1].parse().ok()).unwrap_or(0) };
+        let at = AT.captures(line).map(|m| m[1].to_owned()).unwrap_or_default();
+        note(id, pct, &at);
+    }
+    best.into_values().collect()
+}
+
+pub fn achievements(paths: &Paths) -> Vec<AchievementSeen> {
+    let file = fs::read_to_string(saves_dir(paths).join("7952987A").join("achievements.txt")).unwrap_or_default();
+    // only the achievement lines of the log matter; a big log is read once per call
+    let log = fs::read(&paths.log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    parse_achievements(&file, &log)
+}
+
+/// One story slot folder (SARC*~<id>) as it is on disk, with what its header says.
+#[derive(Clone, Debug)]
+pub struct SlotDir {
+    /// <data>\7952987A\saves\<user>\<title>\<folder>
+    pub dir: PathBuf,
+    pub user: String,
+    pub title: String,
+    /// the whole folder name, "SARC0015~f3ad35e1a05a7da0"
+    pub folder: String,
+    pub slot: SaveSlot,
+    /// when its newest vN folder changed
+    pub modified: SystemTime,
+}
+
+/// Story slot folders under a data folder (play\data or a backup of it), read from the newest vN of each.
+pub fn slot_dirs(data: &Path) -> Vec<SlotDir> {
     let mut out = Vec::new();
     let saves = data.join("7952987A").join("saves");
     for user in fs::read_dir(&saves).into_iter().flatten().flatten() {
@@ -530,18 +732,31 @@ pub fn save_slots(data: &Path) -> Vec<SaveSlot> {
                     .flatten()
                     .filter_map(|v| Some((v.metadata().ok()?.modified().ok()?, v.path())))
                     .max();
-                let Some((_, dir)) = newest else { continue };
+                let Some((modified, dir)) = newest else { continue };
                 let mut head = [0u8; 512];
                 let got = fs::File::open(dir.join("1")).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
                 if let Some((mission, percent)) = parse_save_header(&head[..got]) {
                     let autosave = mission.to_ascii_lowercase().contains("autosave");
                     let mission = mission.replace("(Autosave)", "").trim().to_owned();
-                    let slot = name.split('~').next().unwrap_or(&name).to_owned();
-                    out.push(SaveSlot { slot, mission, percent, autosave });
+                    let short = name.split('~').next().unwrap_or(&name).to_owned();
+                    out.push(SlotDir {
+                        dir: slot.path(),
+                        user: user.file_name().to_string_lossy().into_owned(),
+                        title: title.file_name().to_string_lossy().into_owned(),
+                        folder: name,
+                        slot: SaveSlot { slot: short, mission, percent, autosave },
+                        modified,
+                    });
                 }
             }
         }
     }
+    out
+}
+
+/// Story slots (SARC*) under a data folder (play\data or a backup of it), newest version of each.
+pub fn save_slots(data: &Path) -> Vec<SaveSlot> {
+    let mut out: Vec<SaveSlot> = slot_dirs(data).into_iter().map(|d| d.slot).collect();
     out.sort_by(|a, b| a.slot.cmp(&b.slot));
     out
 }
@@ -850,7 +1065,7 @@ pub fn shader_packs(paths: &Paths) -> Vec<ShaderPack> {
     out
 }
 
-/// The shader cache folder the launch would use (LARP_CACHE_DIR, with the user's choice), and
+/// The shader cache folder the launch would use (LARP_CACHE_DIR, with the owner's choice), and
 /// how much is in it. Read only: causeway never writes or deletes there.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CacheInfo {
@@ -868,6 +1083,25 @@ pub fn cache_dir(paths: &Paths) -> Option<PathBuf> {
         return None;
     }
     model::resolve_dir(&eff.val, &paths.play, &paths.bin)
+}
+
+/// Empties the shader cache folder (the game and prepare shaders make it again). Only a folder
+/// inside the rig's own folder, never while the game runs.
+pub fn clear_cache(paths: &Paths) -> Result<u64> {
+    if game_running() {
+        bail!("close the game first");
+    }
+    let Some(dir) = cache_dir(paths) else { bail!("the daily script names no cache folder") };
+    if !dir.starts_with(&paths.root) || dir == paths.root || dir == paths.play || dir == paths.bin {
+        bail!("{} is outside the rig folder: clear it by hand", dir.display());
+    }
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let bytes = tree_bytes(&dir);
+    fs::remove_dir_all(&dir).with_context(|| format!("emptying {}", dir.display()))?;
+    fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    Ok(bytes)
 }
 
 pub fn cache_info(paths: &Paths) -> CacheInfo {
@@ -892,6 +1126,55 @@ pub fn cache_info(paths: &Paths) -> CacheInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_start_changes_only_its_line() {
+        let ini = "[game]\r\nvolume = 3\r\nnext_start = safe\r\nother = x\r\n";
+        assert_eq!(next_start_in(ini).as_deref(), Some("safe"));
+        let back = with_next_start(ini, "default");
+        assert_eq!(back, "[game]\r\nvolume = 3\r\nnext_start = default\r\nother = x\r\n");
+        assert_eq!(next_start_in(&back), None);
+        assert_eq!(next_start_in("NEXT_START=Tested\n").as_deref(), Some("tested"));
+        assert_eq!(with_next_start("a = 1\r\n", "safe"), "a = 1\r\nnext_start = safe\r\n");
+        assert_eq!(with_next_start("a = 1", "safe"), "a = 1\nnext_start = safe\n");
+    }
+
+    #[test]
+    fn safe_start_tweaks_only_the_copy() {
+        let daily = Daily::parse(concat!(
+            "$env:LARP_FRAME_GENERATION = \"4\"  # fg\r\n",
+            "$env:LARP_RT_PRESET = \"fast\"\r\n",
+            "# $env:LARP_FRAME_GENERATOR = \"streamline\"\r\n",
+            "$env:LARP_STREAMLINE_DIR = Join-Path $bin 'streamline'\r\n",
+            "# $env:LARP_STREAMLINE_DIR = Join-Path $bin 'no-streamline'\r\n",
+        ));
+        let mut state = State::default();
+        safe_tweaks(&daily, &mut state);
+        assert!(state.series_s);
+        assert!(!state.effective(&daily, "LARP_FRAME_GENERATION").unwrap().on);
+        assert!(state.effective(&daily, "LARP_STREAMLINE_DIR").unwrap().val.contains("no-streamline"));
+        assert_eq!(state.effective(&daily, "LARP_RT_PRESET").unwrap().val, "\"fast\"");
+    }
+
+    #[test]
+    fn build_file_names_the_installed_exe() {
+        let hash = [0x79, 0xb6, 0xad, 0xff, 0x4e, 0xe5, 0x27, 0xc3, 0x11];
+        assert_eq!(build_file_name("ab-1226 79b6adff4ee527c3\n", &hash).as_deref(), Some("ab-1226"));
+        assert_eq!(build_file_name("ab-1225 0000000000000000", &hash), None);
+        assert_eq!(build_file_name("", &hash), None);
+    }
+
+    #[test]
+    fn achievement_records_are_read() {
+        let file = "# id percent\n123 40\n456 100\n";
+        let log = "2026-12-10T09:00:00Z INFO x: achievement progress id=456 percent=30\n2026-12-10T10:00:00Z INFO x: achievement: progress reported id=123 percent=60\n2026-12-10T11:00:00Z INFO x: achievement unlocked id=789\nnoise id=1\n";
+        let got = parse_achievements(file, log);
+        assert_eq!(got.iter().map(|a| (a.id, a.percent)).collect::<Vec<_>>(), vec![(123, 60), (456, 100), (789, 100)]);
+        assert_eq!(got[2].at, "2026-12-10T11:00:00");
+        // the layer's own file: a # header, then id<TAB>percent
+        let tabbed = parse_achievements("# achievements (id\tpercent)\n1\t100\n3\t40\n", "");
+        assert_eq!(tabbed.iter().map(|a| (a.id, a.percent)).collect::<Vec<_>>(), vec![(1, 100), (3, 40)]);
+    }
 
     #[test]
     fn mission_pictures_match_and_encode() {
@@ -934,6 +1217,39 @@ mod tests {
         assert_eq!(fs::read(saves_dir(&paths).join("slot").join("save.bin")).unwrap(), b"abc");
         assert_eq!(fs::read(backups_dir(&paths).join(&kept).join("slot").join("save.bin")).unwrap(), b"new");
         assert!(restore_saves(&paths, "..\\data").is_err());
+    }
+
+    #[test]
+    fn state_file_is_written_whole_and_falls_back_when_damaged() {
+        let root = std::env::temp_dir().join(format!("causeway-test-state-{}-{}", std::process::id(), nanos(Some(SystemTime::now()))));
+        let paths = Paths::at(root.clone());
+        let bak = state_sibling(&paths.state, ".bak");
+        let tmp = state_sibling(&paths.state, ".tmp");
+        // no file yet: no choices and no note
+        assert_eq!(paths.read_state_file(), (State::default(), None));
+        let first = State { series_s: true, ..State::default() };
+        let second = State { intro: true, ..State::default() };
+        paths.save_state(&first).unwrap();
+        assert!(!bak.exists(), "nothing to keep on the first save");
+        paths.save_state(&second).unwrap();
+        assert!(!tmp.exists(), "the temp file is renamed away");
+        assert_eq!(paths.read_state_file(), (second.clone(), None));
+        assert_eq!(State::parse_json(&fs::read_to_string(&bak).unwrap()), Some(first.clone()), "one copy of the file before");
+        // a cut-off launcher.json: the copy comes back, with a note
+        fs::write(&paths.state, "{\"overrides\":{\"LARP_X\":").unwrap();
+        let (got, note) = paths.read_state_file();
+        assert_eq!(got, first);
+        assert!(note.is_some_and(|n| n.contains("damaged")));
+        // the next save does not push the good copy out with the damaged file
+        paths.save_state(&second).unwrap();
+        assert_eq!(State::parse_json(&fs::read_to_string(&bak).unwrap()), Some(first));
+        // both damaged: no choices, with a note
+        fs::write(&paths.state, b"\xff\xfe not json").unwrap();
+        fs::write(&bak, "").unwrap();
+        let (got, note) = paths.read_state_file();
+        assert_eq!(got, State::default());
+        assert!(note.is_some_and(|n| n.contains("back to daily")));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

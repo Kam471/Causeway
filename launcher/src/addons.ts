@@ -1,0 +1,310 @@
+// Settings > game files and add-ons, the add-ons card of the intro, and the game file check.
+// The backend is deps.rs and gamefiles.rs; this file keeps its own state and its own clicks
+// (data-cw-addon), so main.ts only places the html: addonsSectionHtml() in settings and
+// addonsTourHtml() in the intro card, and calls initAddons() once.
+
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+
+import { STATUS_TEXT, canInstall, formatSize, missingNeeded, percent, plainError } from './addons-data'
+import type { Addon, GameReport } from './addons-data'
+import { setBannerNote } from './update'
+import './addons.css'
+
+let list: Addon[] = []
+let listError = ''
+let loaded = false
+/** id -> [done, total] while downloading */
+const progress = new Map<string, [number, number]>()
+const errors = new Map<string, string>()
+const done = new Map<string, string>()
+let busy = ''
+
+let game: GameReport | null = null
+let gameError = ''
+let gameRun: { done: number; total: number; file: string } | null = null
+let showDiffs = false
+
+/** sixm's own switches (marker files in its data folder) */
+let sixm: { keepUpdated: boolean; rejoin: boolean } | null = null
+let sixmError = ''
+
+function sixmToggle(which: 'keep-updated' | 'rejoin', label: string, desc: string, on: boolean): string {
+  return `
+    <div class="setting-row cw-addon cw-addon-sub">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">${label}</span></div>
+        <p class="setting-desc">${desc}</p>
+      </div>
+      <div class="setting-control-cell">
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-sixm="${which}"${on ? ' checked' : ''}> <span>${on ? 'on' : 'off'}</span></label>
+      </div>
+    </div>`
+}
+
+function sixmRows(): string {
+  if (sixmError) return `<p class="cw-addon-err">${esc(sixmError)}</p>`
+  if (!sixm) return ''
+  return (
+    sixmToggle('keep-updated', 'keep multiplayer up to date', 'the multiplayer add-on updates itself, so you and your friends match.', sixm.keepUpdated) +
+    sixmToggle('rejoin', 'rejoin the last server', 'multiplayer joins the server you played on last once the world is up.', sixm.rejoin)
+  )
+}
+
+function esc(value: unknown): string {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!)
+}
+
+function bar(p: number | null): string {
+  return `<div class="cw-addon-bar${p === null ? ' is-unknown' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${p === null ? '' : ` aria-valuenow="${p}"`}><span style="width:${p ?? 100}%"></span></div>`
+}
+
+function addonRow(a: Addon): string {
+  const prog = progress.get(a.id)
+  const err = errors.get(a.id)
+  const ok = done.get(a.id)
+  let control = ''
+  if (prog) control = `${bar(percent(prog[0], prog[1]))}<span class="cw-ro">${formatSize(prog[0])}</span>`
+  else if (canInstall(a)) {
+    const label = err ? 'try again' : a.status === 'update' ? 'update' : 'download'
+    control = `<button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}"${busy ? ' disabled' : ''}>${label}</button>`
+  }
+  const size = formatSize(a.size)
+  const note = err ? `<p class="cw-addon-err">${esc(err)}</p>` : ok ? `<p class="cw-addon-ok">${esc(ok)}</p>` : ''
+  return `
+    <div class="setting-row cw-addon" data-status="${esc(a.status)}">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">${esc(a.name)}</span>
+          <span class="cw-addon-pill">${esc(STATUS_TEXT[a.status])}</span>
+          ${a.needed ? '' : '<span class="cw-addon-pill is-quiet">not needed now</span>'}
+        </div>
+        <p class="setting-desc">${esc(a.why)}${size ? ` · ${size}` : ''}</p>
+        ${note}
+      </div>
+      <div class="setting-control-cell">${control}</div>
+    </div>`
+}
+
+function gameRow(): string {
+  let desc = 'checks that your game files are the build causeway supports. it only reads them.'
+  let control = `<button type="button" class="btn sm" data-cw-addon="verify">verify game files</button>`
+  let extra = ''
+  if (gameRun) {
+    const p = percent(gameRun.done, gameRun.total)
+    desc = `checking ${esc(gameRun.file || 'the files')}`
+    control = `${bar(p)}<button type="button" class="btn sm ghost" data-cw-addon="verify-stop">stop</button>`
+  } else if (gameError) {
+    extra = `<p class="cw-addon-err">${esc(gameError)}</p>`
+  } else if (game) {
+    extra = `<p class="${game.ok ? 'cw-addon-ok' : 'cw-addon-err'}">${esc(game.message)}${game.full ? '' : ' (quick check)'}</p>`
+    if (!game.ok) {
+      extra += `<button type="button" class="cw-addon-link" data-cw-addon="diffs">${showDiffs ? 'hide the list' : 'show the list'}</button>`
+      if (showDiffs) {
+        extra += `<ul class="cw-addon-diffs">${game.differ
+          .slice(0, 200)
+          .map(d => `<li><code>${esc(d.path)}</code> ${esc(d.why === 'size' ? 'size differs' : d.why === 'content' ? 'content differs' : 'missing')}</li>`)
+          .join('')}</ul>`
+      }
+    }
+  }
+  return `
+    <div class="setting-row cw-addon">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">game files</span>
+          ${game ? `<span class="cw-addon-pill">${esc(game.ok ? game.build : 'not supported')}</span>` : ''}
+        </div>
+        <p class="setting-desc">${desc}</p>
+        ${extra}
+      </div>
+      <div class="setting-control-cell">${control}</div>
+    </div>`
+}
+
+function sectionInner(): string {
+  const rows = listError ? `<p class="cw-addon-err">${esc(listError)}</p>` : list.map(a => addonRow(a) + (a.id === 'sixm' ? sixmRows() : '')).join('')
+  return `<div class="flat-rows">${gameRow()}${rows}</div>`
+}
+
+/** settings: the whole "game files and add-ons" section */
+export function addonsSectionHtml(): string {
+  return `
+    <div class="adv-section">
+      <h3 class="adv-section-title">game files and add-ons</h3>
+      <div id="cw-addons">${sectionInner()}</div>
+    </div>`
+}
+
+function tourInner(): string {
+  if (listError) return `<p class="cw-addon-err">${esc(listError)}</p>`
+  if (!loaded) return '<p class="cw-ro">looking</p>'
+  const missing = missingNeeded(list)
+  const waiting = list.filter(a => a.needed && a.status === 'waiting-for-hash')
+  const items = list
+    .filter(a => a.needed)
+    .map(a => {
+      const p = progress.get(a.id)
+      const pct = p ? percent(p[0], p[1]) : null
+      const state = p ? (pct === null ? 'downloading' : `${pct}%`) : errors.get(a.id) ?? STATUS_TEXT[a.status]
+      return `<li><span>${esc(a.name)}</span><span class="cw-ro">${esc(state)}</span></li>`
+    })
+    .join('')
+  const button = missing.length
+    ? `<button type="button" class="btn sm" data-cw-addon="install-missing"${busy ? ' disabled' : ''}>install what's missing (${missing.length})</button>`
+    : waiting.length
+      ? '<p class="cw-ro">some add-ons wait for a verified hash. they show up in settings.</p>'
+      : '<p class="cw-addon-ok">everything you need is here.</p>'
+  return `<ul class="cw-addon-tour">${items}</ul>${button}`
+}
+
+/** the intro's add-ons card: what is missing and one button for all of it */
+export function addonsTourHtml(): string {
+  return `<div class="cw-tour-addons" id="cw-tour-addons" aria-live="polite">${tourInner()}</div>`
+}
+
+function redraw(): void {
+  const s = document.getElementById('cw-addons')
+  if (s) s.innerHTML = sectionInner()
+  const t = document.getElementById('cw-tour-addons')
+  if (t) t.innerHTML = tourInner()
+}
+
+async function loadList(): Promise<void> {
+  try {
+    list = await invoke<Addon[]>('addons_list')
+    listError = ''
+    loaded = true
+  } catch (error) {
+    listError = plainError(error)
+  }
+  redraw()
+}
+
+async function installOne(id: string): Promise<boolean> {
+  errors.delete(id)
+  done.delete(id)
+  progress.set(id, [0, 0])
+  redraw()
+  try {
+    done.set(id, plainError(await invoke<string>('addon_install', { id })))
+    return true
+  } catch (error) {
+    // what was there stays; the row offers "try again"
+    errors.set(id, plainError(error))
+    return false
+  } finally {
+    progress.delete(id)
+  }
+}
+
+async function install(ids: string[]): Promise<void> {
+  if (busy) return
+  busy = ids.join(',')
+  try {
+    for (const id of ids) {
+      const ok = await installOne(id)
+      await loadList()
+      if (!ok) break
+    }
+  } finally {
+    busy = ''
+    redraw()
+  }
+}
+
+/** the quick check: every size and a few small key files */
+async function quickCheck(): Promise<void> {
+  try {
+    game = await invoke<GameReport>('game_check_quick')
+    gameError = ''
+    // never blocks play: the game files are only read, and the list is in settings
+    if (!game.ok) {
+      setBannerNote(`<div class="cw-update-banner is-warn" role="alert"><span>${esc(game.message)}. the list is in settings, game files and add-ons.</span><button type="button" class="btn sm ghost" data-cw-addon="hide-note">hide</button></div>`)
+    }
+  } catch (error) {
+    gameError = plainError(error)
+  }
+  redraw()
+}
+
+async function fullCheck(): Promise<void> {
+  if (gameRun) return
+  gameRun = { done: 0, total: 0, file: '' }
+  gameError = ''
+  redraw()
+  try {
+    game = await invoke<GameReport>('game_check_full')
+  } catch (error) {
+    gameError = plainError(error)
+  } finally {
+    gameRun = null
+    redraw()
+  }
+}
+
+async function loadSixm(): Promise<void> {
+  try {
+    sixm = await invoke<{ keepUpdated: boolean; rejoin: boolean }>('sixm_options')
+    sixmError = ''
+  } catch (error) {
+    sixmError = plainError(error)
+  }
+  redraw()
+}
+
+async function setSixm(which: string, on: boolean): Promise<void> {
+  try {
+    sixm = await invoke<{ keepUpdated: boolean; rejoin: boolean }>('set_sixm_option', { which, on })
+    sixmError = ''
+  } catch (error) {
+    sixmError = plainError(error)
+  }
+  redraw()
+}
+
+function onClick(event: MouseEvent): void {
+  const box = (event.target as HTMLElement | null)?.closest<HTMLInputElement>('input[data-cw-sixm]')
+  if (box) {
+    void setSixm(box.dataset.cwSixm ?? '', box.checked)
+    return
+  }
+  const btn = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-cw-addon]')
+  if (!btn) return
+  event.preventDefault()
+  const what = btn.dataset.cwAddon
+  if (what === 'install' && btn.dataset.id) void install([btn.dataset.id])
+  else if (what === 'install-missing') void install(missingNeeded(list).map(a => a.id))
+  else if (what === 'verify') void fullCheck()
+  else if (what === 'verify-stop') void invoke('game_check_cancel')
+  else if (what === 'hide-note') setBannerNote('')
+  else if (what === 'diffs') {
+    showDiffs = !showDiffs
+    redraw()
+  }
+}
+
+let started = false
+
+/** once, from main(): the clicks, the progress events, the list and the quick game check */
+export function initAddons(): void {
+  if (started) return
+  started = true
+  document.addEventListener('click', onClick)
+  void listen<{ id: string; done: number; total: number }>('addon-progress', e => {
+    if (!progress.has(e.payload.id)) return
+    progress.set(e.payload.id, [e.payload.done, e.payload.total])
+    redraw()
+  }).catch(() => {})
+  void listen<{ done: number; total: number; file: string }>('game-check-progress', e => {
+    if (!gameRun) return
+    gameRun = e.payload
+    redraw()
+  }).catch(() => {})
+  void loadList()
+  void loadSixm()
+  window.setTimeout(() => void quickCheck(), 2000)
+}
+
+/** the last game check, for a notice: null until it ran or when the files match */
+export function gameMismatch(): string | null {
+  return game && !game.ok ? game.message : null
+}

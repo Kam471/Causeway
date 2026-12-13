@@ -35,4 +35,5 @@ export const icons = {
   collapse: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2"/><path d="M6.2 3v10M10.6 6.4 9 8l1.6 1.6"/></svg>`,
   image: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2"/><circle cx="5.8" cy="6.2" r="1.1"/><path d="m2.6 11.4 3.2-3 2.4 2.2 2-1.8 3.2 2.8"/></svg>`,
   refresh: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13.2 2.6v2.6h-2.6"/></svg>`,
+  trophy: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2.4h6v3.4a3 3 0 0 1-6 0V2.4Z"/><path d="M5 3.6H2.8a2.3 2.3 0 0 0 2.4 2.9M11 3.6h2.2a2.3 2.3 0 0 1-2.4 2.9M8 8.8v2.6M5.4 13.6h5.2M6.4 11.4h3.2"/></svg>`,
 }
