@@ -1157,6 +1157,11 @@ impl Canvas {
         let a = a.min(1.0);
         let i = (y * w + x) as usize * 4;
         let p = &mut px[i..i + 4];
+        if a == 1.0 && fast_paint() {
+            // What the mixing below gives at 1, without it.
+            Self::fill(p, (r, g, b), solid);
+            return;
+        }
         p[0] = mix(p[0], b, a);
         p[1] = mix(p[1], g, a);
         p[2] = mix(p[2], r, a);
@@ -1166,14 +1171,38 @@ impl Canvas {
         }
     }
 
+    /// The pixels of `px` (4 bytes each) become `rgb`, and solid with `solid`: what
+    /// [`Canvas::put`] makes of a pixel covered wholly by an opaque colour.
+    fn fill(px: &mut [u8], (r, g, b): Rgb, solid: bool) {
+        for p in px.chunks_exact_mut(4) {
+            p[..3].copy_from_slice(&[b, g, r]);
+            if solid {
+                p[3] = 255;
+            }
+        }
+    }
+
     fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: Rgb, a: f32, solid: bool) {
         let (w, h) = (self.w, self.h);
         let px = self.px();
+        let fast = fast_paint();
+        let (left, right) = ((x0.floor() as i32).max(0), (x1.ceil() as i32).min(w));
+        // The columns each row covers wholly (`cx` 1 below).
+        let (inner_left, inner_right) = ((x0.ceil() as i32).max(left), (x1.floor() as i32).min(right));
         for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
             let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
-            for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
+            let mut x = left;
+            while x < right {
+                if fast && x == inner_left && inner_left < inner_right && a * cy >= 1.0 {
+                    // Wholly covered by an opaque colour: filled at once.
+                    let at = (y * w) as usize * 4;
+                    Self::fill(&mut px[at + inner_left as usize * 4..at + inner_right as usize * 4], rgb, solid);
+                    x = inner_right;
+                    continue;
+                }
                 let cx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0);
                 Self::put(px, w, h, x, y, rgb, a * cx * cy, solid);
+                x += 1;
             }
         }
     }
@@ -1254,7 +1283,34 @@ impl Canvas {
 
     /// The picture as RGBA: GDI's letters (alpha left at 0) made solid.
     fn finish(mut self) -> Vec<[u8; 4]> {
-        self.px().chunks_exact(4).map(|p| [p[2], p[1], p[0], if p[3] == 0 { 255 } else { p[3] }]).collect()
+        if !fast_paint() {
+            return self.px().chunks_exact(4).map(|p| [p[2], p[1], p[0], if p[3] == 0 { 255 } else { p[3] }]).collect();
+        }
+        to_rgba(self.px())
+    }
+}
+
+/// `LARP_MENU_FAST_PAINT` (default on, `0`/`off` = the painting as before): same pixels, less
+/// work. Source: larpcity 35b5a06d (Antoan Peychev).
+fn fast_paint() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MENU_FAST_PAINT"))
+}
+
+/// BGRA pixels to RGBA, an alpha GDI left at 0 made 255 ([`Canvas::finish`]): a word at a
+/// time, with no branch. Pixels that do not start on a word (never a DIB section's, which
+/// start on a page) take the same conversion from their bytes.
+fn to_rgba(px: &[u8]) -> Vec<[u8; 4]> {
+    fn rgba(bgra: u32) -> [u8; 4] {
+        let rgba = (bgra & 0xFF00_FF00) | (bgra >> 16 & 0xFF) | (bgra & 0xFF) << 16;
+        (rgba | (u32::from(rgba >> 24 == 0) * 0xFF00_0000)).to_le_bytes()
+    }
+    // SAFETY: `align_to` is an unsafe fn; any 4 initialised bytes are a valid `u32`.
+    let (head, words, tail) = unsafe { px.align_to::<u32>() };
+    if head.is_empty() && tail.is_empty() {
+        words.iter().map(|&w| rgba(u32::from_le(w))).collect()
+    } else {
+        px.chunks_exact(4).map(|p| rgba(u32::from_le_bytes([p[0], p[1], p[2], p[3]]))).collect()
     }
 }
 
@@ -1426,9 +1482,21 @@ fn paint_hits(v: &View, w: u32, h: u32) -> Option<((u32, u32, Vec<[u8; 4]>), Hit
         let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round() as u8;
         let (fw, fh) = ((w.max(2) - 1) as f32, (h.max(2) - 1) as f32);
         let px = c.px();
+        let row = w as usize * 4;
+        let fast = fast_paint();
+        // A row is made of its two ends' colours alone, and those change every few rows at
+        // most: a row with the same ends as the one above is a copy of it.
+        let mut above = None;
         for y in 0..h as usize {
             let t = y as f32 / fh;
             let (l, r) = (mix_rgb(PLUM_TL, PLUM_BL, t), mix_rgb(PLUM_TR, PLUM_BR, t));
+            if fast {
+                if above == Some((l, r)) {
+                    px.copy_within((y - 1) * row..y * row, y * row);
+                    continue;
+                }
+                above = Some((l, r));
+            }
             for x in 0..w as usize {
                 let col = mix_rgb(l, r, x as f32 / fw);
                 let i = (y * w as usize + x) * 4;
@@ -1832,6 +1900,58 @@ mod tests {
         assert_eq!(hit(&h, 400.0, 90.0), Some(Hit::Tab(1)));
         assert_eq!(hit(&h, 40.0, 90.0), Some(Hit::Turn(false)));
         assert_eq!(hit(&h, 540.0, 90.0), Some(Hit::Turn(true)));
+    }
+
+    #[test]
+    fn finish_gives_rgba_with_gdi_letters_solid() {
+        let mut c = Canvas::new(3, 1, false).unwrap();
+        c.px().copy_from_slice(&[1, 2, 3, 0, 10, 20, 30, 204, 7, 8, 9, 255]);
+        assert_eq!(c.finish(), [[3, 2, 1, 255], [30, 20, 10, 204], [9, 8, 7, 255]]);
+        // The same pixels one byte off a word: the byte path gives the same.
+        let mut bytes = vec![0u8; 13];
+        bytes[1..].copy_from_slice(&[1, 2, 3, 0, 10, 20, 30, 204, 7, 8, 9, 255]);
+        let off = &bytes[1..];
+        assert_ne!(off.as_ptr() as usize % 4, 0, "the slice is meant to be off a word");
+        assert_eq!(to_rgba(off), [[3, 2, 1, 255], [30, 20, 10, 204], [9, 8, 7, 255]]);
+    }
+
+    #[test]
+    fn rect_fills_as_each_pixel_put() {
+        let (w, h) = (40, 24);
+        let rects = [
+            (0.0, 0.0, 40.0, 24.0, 1.0),
+            (2.3, 1.6, 30.7, 20.2, 1.0),
+            (-5.5, 3.0, 12.25, 9.75, 1.0),
+            (4.0, 4.0, 4.6, 30.0, 1.0),
+            (1.5, 2.5, 38.5, 21.5, 0.6),
+            (10.0, 10.0, 20.0, 12.0, 1.7),
+        ];
+        for solid in [false, true] {
+            for (x0, y0, x1, y1, a) in rects {
+                let start: Vec<u8> = (0..w * h * 4).map(|i| (i * 37 % 251) as u8).collect();
+                let mut c = Canvas::new(w as u32, h as u32, false).unwrap();
+                c.px().copy_from_slice(&start);
+                c.rect(x0, y0, x1, y1, PINK, a, solid);
+                let mut want = start.clone();
+                for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
+                    let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
+                    for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
+                        let cx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0);
+                        let (a, i) = ((a * cx * cy).min(1.0), ((y * w + x) * 4) as usize);
+                        if a <= 0.0 {
+                            continue;
+                        }
+                        let p = &mut want[i..i + 4];
+                        (p[0], p[1], p[2]) = (mix(p[0], PINK.2, a), mix(p[1], PINK.1, a), mix(p[2], PINK.0, a));
+                        if solid {
+                            let old = if p[3] == 0 { 255.0 } else { f32::from(p[3]) };
+                            p[3] = (old + (255.0 - old) * a).round().clamp(1.0, 255.0) as u8;
+                        }
+                    }
+                }
+                assert!(c.px() == want.as_slice(), "rect {x0},{y0} to {x1},{y1} at {a}, solid {solid}");
+            }
+        }
     }
 
     #[test]

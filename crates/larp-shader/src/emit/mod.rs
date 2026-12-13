@@ -426,14 +426,18 @@ fn amd_default(asked: Option<bool>, vendor: u32, wine: bool) -> bool {
     asked.unwrap_or(vendor == AMD && !wine)
 }
 
+/// What the environment says of switch `name` (`1` / `0`, else nothing), kept in `asked`.
+fn asked_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> Option<bool> {
+    *asked.get_or_init(|| match std::env::var(name).ok().as_deref().map(str::trim) {
+        Some("1") => Some(true),
+        Some(v) if v == "0" || v.eq_ignore_ascii_case("off") => Some(false),
+        _ => None,
+    })
+}
+
 /// A switch for AMD's compiler ([`amd_default`]); `asked` keeps what the environment says.
 fn amd_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
-    let asked = *asked.get_or_init(|| match std::env::var(name).ok().as_deref().map(str::trim) {
-        Some("1") => Some(true),
-        Some("0") => Some(false),
-        _ => None,
-    });
-    amd_default(asked, HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed), on_wine())
+    amd_default(asked_switch(asked, name), HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed), on_wine())
 }
 
 /// `LARP_LOOP_EXIT`: a loop whose back edge is a block of its own (a latch reached from one
@@ -443,24 +447,26 @@ fn amd_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
 /// loop made AMD's compiler keep the values of the whole program live through its loops
 /// (CS_Gather_Classified_19: 256 VGPRs and spills, 144 without). A lane stopped by the limit
 /// then goes on after the loop (a pixel lane is no longer discarded there). On by default on
-/// AMD cards on Windows (measured on an RX 7900 XT; [`amd_default`]); `0` / `1` say
-/// otherwise. Part of the translation: the shader cache keys on it ([`crate::SWITCHES`], and
-/// its value as this host takes it). Ported from cool_fox 6becc5fc2 (homie amd-test ca64b8f7f).
+/// every card (measured first on an RX 7900 XT; DILIH 1.4.1 took it from AMD cards only); `0`
+/// or `off` turns it off. Part of the translation: the shader cache keys on it
+/// ([`crate::SWITCHES`], and its value as this host takes it). Ported from cool_fox 6becc5fc2
+/// (homie amd-test ca64b8f7f).
 pub fn loop_exit() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    amd_switch(&ASKED, "LARP_LOOP_EXIT")
+    asked_switch(&ASKED, "LARP_LOOP_EXIT").unwrap_or(true)
 }
 
 /// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
 /// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
 /// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
 /// compiler joined behind per-lane flags (CS 8cb27ccf 144 -> 72 VGPRs, 57724872 96 -> 45).
-/// Exact: no instruction moves. On by default on AMD cards on Windows (measured on an RX
-/// 7900 XT; [`amd_default`]); `0` / `1` say otherwise. Part of the translation: the shader
-/// cache keys on it. Ported from cool_fox 1e316adbe (homie amd-test ca64b8f7f).
+/// Exact: no instruction moves. On by default on every card (measured first on an RX 7900 XT;
+/// DILIH 1.4.1 took it from AMD cards only); `0` or `off` turns it off. Part of the
+/// translation: the shader cache keys on it (and on its value as this host takes it). Ported
+/// from cool_fox 1e316adbe (homie amd-test ca64b8f7f).
 pub fn join_edges() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    amd_switch(&ASKED, "LARP_JOIN_EDGES")
+    asked_switch(&ASKED, "LARP_JOIN_EDGES").unwrap_or(true)
 }
 
 /// `LARP_MAD64_CARRY_DWORDS`: the carry out of `v_mad_u64_u32` (`r < c` unsigned, `r` the low
@@ -521,7 +527,14 @@ fn host_float_bits_are_nvidias_and_three_at_most() {
 ///   32 a first-lane read of two host waves without the round that asks
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
-///   over the blocks above it.
+///   over the blocks above it, 128 loop-invariant code out of loops,
+///   2048 a select whose uses need one side gives that side (vodka's
+///   `GUARDS`), 8192 one read of a read-only raw view for one place over
+///   the blocks above it while nothing is stored (vodka's `DOM_LOADS`),
+///   4096 reads of consecutive dwords of a read-only raw view in a block
+///   as one read of up to 4 (vodka's `WIDE`), 16384 integer clamps,
+///   masks and overflow tests that cannot change a value dropped by
+///   unsigned bounds (vodka's `INT_RANGE`, its bit 128 being LICM here).
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
@@ -573,15 +586,28 @@ pub fn compact_exports() -> bool {
 /// key is ab-1220's. The switch is therefore not in [`crate::SWITCHES`]
 /// (whose loop would hash its name either way); `tests/switches.rs`
 /// lists it under `NOT_IN_KEY` with that reason.
+///
+/// `LARP_FAST_FP` (on unless `0` or `off`; vodka's `FAST_FP` name, as
+/// DILIH 1.4.1 ships it on): turns the same thing on by default. With
+/// `LARP_FAST_FP=0` this is `LARP_SHADER_FAST` alone, as before. Can
+/// change pixels where a NaN, an infinity, a zero's sign or a last bit
+/// matters (outside the strict cones). `LARP_FAST_FP` is in
+/// [`crate::SWITCHES`], so the cache key follows it.
 pub fn shader_fast() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse_shader_fast(std::env::var("LARP_SHADER_FAST").ok().as_deref());
+        let on = parse_fast_fp(std::env::var("LARP_FAST_FP").ok().as_deref())
+            || parse_shader_fast(std::env::var("LARP_SHADER_FAST").ok().as_deref());
         if on {
             tracing::info!("LARP_SHADER_FAST=1: f32 ops carry DXIL fast-math flags outside the strict cones, and the integer range clean-up runs");
         }
         on
     })
+}
+
+/// `LARP_FAST_FP`'s value: on unless `0` or `off` (any case, trimmed).
+fn parse_fast_fp(value: Option<&str>) -> bool {
+    !value.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"))
 }
 
 /// `LARP_SHADER_FAST`'s value: on only for exactly `1`.
@@ -682,6 +708,17 @@ fn replace_fast_build(text: &str) -> String {
 }
 
 include!("fastkey_build.rs");
+
+#[cfg(test)]
+#[test]
+fn fast_fp_is_on_unless_turned_off() {
+    for value in [None, Some(""), Some("1"), Some("on")] {
+        assert!(parse_fast_fp(value), "{value:?}");
+    }
+    for value in [Some("0"), Some(" 0"), Some("off"), Some("OFF")] {
+        assert!(!parse_fast_fp(value), "{value:?}");
+    }
+}
 
 #[cfg(test)]
 #[test]

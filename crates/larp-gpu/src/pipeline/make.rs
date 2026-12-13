@@ -132,6 +132,31 @@ impl Pending {
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
     pub(super) fn make(&self) {
+        self.catch_make(|| self.make_inner());
+    }
+
+    /// `LARP_PANIC_RECOVER` (larpcity cf0996a2, GPL-3.0): a panic in the make must not kill a
+    /// worker or leave a waiter asleep. The pipeline is then unavailable (as one left out), and
+    /// the caller still accounts for it after this returns. Off: the panic goes on as before.
+    pub(super) fn catch_make(&self, make: impl FnOnce()) {
+        if !super::panic_recover() {
+            return make();
+        }
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).is_ok() {
+            return;
+        }
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let unavailable = if self.made.get().is_some() {
+            matches!(self.made.get(), Some(None))
+        } else {
+            self.made.set(None).is_ok()
+        };
+        done.notify_all();
+        tracing::error!(pipeline = %self.key, unavailable, "pipeline: making panicked");
+    }
+
+    fn make_inner(&self) {
         if self.made.get().is_some() {
             return;
         }
@@ -177,10 +202,22 @@ impl Pending {
         // drawn whole with its base pipeline until then ([`ready`]), which
         // shows (dithered clouds flickering).
         let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), commit_low);
+        // Depth-only, culling and bake pipelines (`LARP_PRELOAD_NO_DEPTH`),
+        // under a memory floor of their own, not the drawn ones' guard.
+        let keep_preload = !compute
+            && !self.used.load(Ordering::Relaxed)
+            && preload_allowed(preload_kind(
+                compute,
+                self.shaders.iter().any(|s| s.cull) || self.lasting(),
+                self.graphics.as_deref().map(|g| g.targets.NumRenderTargets),
+            ));
+        if keep_preload {
+            PRELOAD_KEPT.fetch_add(1, Ordering::Relaxed);
+        }
         // Asked for by a run of its own or the whole graphics set kept: no
         // commit guard (as before), and what the guard counts is the
         // candidates below.
-        let always_keep = compute || self.used.load(Ordering::Relaxed) || keep_graphics_pipelines();
+        let always_keep = compute || self.used.load(Ordering::Relaxed) || keep_graphics_pipelines() || keep_preload;
         let guarded = keep_drawn || keep_quad;
         let keep_resident = always_keep || guarded;
         let warming = self.needs_blob_only(keep_resident);
@@ -676,6 +713,102 @@ pub fn configure_drawn_pipeline_residency(keep: bool) {
     }
 }
 
+/// `LARP_PRELOAD_NO_DEPTH` (vodka 7240810, default on; `0`, `off`, `false`, `no` or
+/// `drawn` restore the old behaviour): graphics pipelines with no render target
+/// (depth-only passes, the shadow casters) and the culling chain's and the
+/// decoration bake's pipelines are kept resident after warmup, not only the
+/// ones earlier runs drew, so their first draw does not wait for a build while
+/// a shadow cache fills. Kept only while Windows commit headroom and free
+/// physical memory are both over a floor: 4 GiB for the depth-only ones, 2 GiB
+/// for the culling and bake ones.
+fn preload_no_depth() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = preload_no_depth_value(std::env::var("LARP_PRELOAD_NO_DEPTH").ok().as_deref());
+        tracing::info!(on, "pipelines: depth-only, culling and bake pipelines kept resident (LARP_PRELOAD_NO_DEPTH=0 to disable)");
+        on
+    })
+}
+
+fn preload_no_depth_value(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no" | "drawn" | "used")
+    )
+}
+
+/// What a pipeline is for the preload: the culling chain and the bake (the
+/// kind of pipelines that must not be dropped), or a depth-only pass.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PreloadKind {
+    None,
+    Special,
+    DepthOnly,
+}
+
+fn preload_kind(compute: bool, special: bool, render_targets: Option<u32>) -> PreloadKind {
+    if compute {
+        PreloadKind::None
+    } else if special {
+        PreloadKind::Special
+    } else if render_targets == Some(0) {
+        PreloadKind::DepthOnly
+    } else {
+        PreloadKind::None
+    }
+}
+
+const PRELOAD_DEPTH_ONLY_FLOOR: u64 = 4 << 30;
+const PRELOAD_SPECIAL_FLOOR: u64 = 2 << 30;
+
+/// Whether both the commit headroom and the free physical memory are at
+/// least `floor` (no reading: yes).
+fn preload_headroom_allows(commit: Option<u64>, physical: Option<u64>, floor: u64) -> bool {
+    commit.zip(physical).is_none_or(|(c, p)| c >= floor && p >= floor)
+}
+
+static PRELOAD_CHECKS: AtomicU64 = AtomicU64::new(0);
+static PRELOAD_DEPTH_ONLY_STOPPED: AtomicBool = AtomicBool::new(false);
+static PRELOAD_SPECIAL_STOPPED: AtomicBool = AtomicBool::new(false);
+/// Pipelines kept by this preload, and passed over below the floor.
+static PRELOAD_KEPT: AtomicU64 = AtomicU64::new(0);
+static PRELOAD_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a pipeline of `kind` is kept resident now. The memory is read for
+/// one pipeline in 32; once under the floor the kind is not kept again.
+fn preload_allowed(kind: PreloadKind) -> bool {
+    let (floor, stopped) = match kind {
+        PreloadKind::None => return false,
+        PreloadKind::Special => (PRELOAD_SPECIAL_FLOOR, &PRELOAD_SPECIAL_STOPPED),
+        PreloadKind::DepthOnly => (PRELOAD_DEPTH_ONLY_FLOOR, &PRELOAD_DEPTH_ONLY_STOPPED),
+    };
+    if !preload_no_depth() {
+        return false;
+    }
+    if stopped.load(Ordering::Relaxed) {
+        PRELOAD_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    if PRELOAD_CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(32) {
+        let sample = SystemCommit::sample();
+        let allowed = preload_headroom_allows(sample.as_ref().map(SystemCommit::headroom), sample.as_ref().map(|s| s.phys_free), floor);
+        if !allowed {
+            if !stopped.swap(true, Ordering::Relaxed) {
+                tracing::info!(
+                    ?kind,
+                    floor_mb = floor >> 20,
+                    commit_headroom_mb = sample.as_ref().map_or(0, |s| s.headroom() >> 20),
+                    free_physical_mb = sample.as_ref().map_or(0, |s| s.phys_free >> 20),
+                    "pipelines: memory reached the preload floor; the rest of this kind is made at its first draw"
+                );
+            }
+            PRELOAD_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+    }
+    true
+}
+
 /// Windows' commit charge and limit, from `K32GetPerformanceInfo`.
 struct SystemCommit {
     used: u64,
@@ -1167,6 +1300,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    crate::hitch::note_us(crate::hitch::PSO_WAIT, waited.as_micros() as u64);
     let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(e) = episode.as_mut() {
         e.waits += 1;
@@ -2435,6 +2569,8 @@ fn say_drained() {
             made_by_title_threads = MADE_HERE.load(Ordering::Relaxed),
             kept_for_draws = KEPT_FOR_DRAWS.load(Ordering::Relaxed),
             kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
+            kept_by_preload = PRELOAD_KEPT.load(Ordering::Relaxed),
+            preload_skipped = PRELOAD_SKIPPED.load(Ordering::Relaxed),
             released_unasked = RELEASED.load(Ordering::Relaxed),
             not_made_blob_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
             not_described_manifest = super::manifest::SKIPPED.load(Ordering::Relaxed),
@@ -2513,11 +2649,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_panicked_make_leaves_the_pipeline_unavailable_and_the_worker_alive() {
+        // larpcity cf0996a2 (LARP_PANIC_RECOVER on, the default).
+        let p = Pending::new(Vec::new(), None);
+        let next = Pending::new(Vec::new(), None);
+        let ran = AtomicBool::new(false);
+        p.catch_make(|| std::panic::resume_unwind(Box::new("simulated pipeline panic")));
+        next.catch_make(|| ran.store(true, Ordering::Relaxed));
+        assert!(matches!(p.made.get(), Some(None)));
+        assert!(ran.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn commit_throttle_has_hysteresis() {
         assert!(!commit_throttled(false, 5 << 30));
         assert!(commit_throttled(false, 3 << 30));
         assert!(commit_throttled(true, 5 << 30));
         assert!(!commit_throttled(true, 7 << 30));
+    }
+
+    #[test]
+    fn preload_kinds_floors_and_switch() {
+        assert_eq!(preload_kind(true, false, Some(0)), PreloadKind::None);
+        assert_eq!(preload_kind(false, true, Some(1)), PreloadKind::Special);
+        assert_eq!(preload_kind(false, false, Some(0)), PreloadKind::DepthOnly);
+        assert_eq!(preload_kind(false, false, Some(2)), PreloadKind::None);
+        assert_eq!(preload_kind(false, false, None), PreloadKind::None);
+        assert!(preload_headroom_allows(Some(5 << 30), Some(5 << 30), PRELOAD_DEPTH_ONLY_FLOOR));
+        assert!(!preload_headroom_allows(Some(5 << 30), Some(3 << 30), PRELOAD_DEPTH_ONLY_FLOOR));
+        assert!(!preload_headroom_allows(Some(1 << 30), Some(9 << 30), PRELOAD_SPECIAL_FLOOR));
+        assert!(preload_headroom_allows(None, Some(0), PRELOAD_DEPTH_ONLY_FLOOR));
+        assert!(preload_no_depth_value(None));
+        assert!(preload_no_depth_value(Some("auto")));
+        for off in ["0", "off", " OFF ", "drawn"] {
+            assert!(!preload_no_depth_value(Some(off)), "{off}");
+        }
     }
 
     #[test]

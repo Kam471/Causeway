@@ -396,6 +396,7 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
     let mut old = 0u32;
     // SAFETY: the allocation above.
     unsafe { VirtualProtect(stubs as *const _, bytes, PAGE_EXECUTE_READ, &mut old) };
+    crate::callhook::flush_new_code(stubs as *const _, bytes);
     for (i, &(target, end, _)) in functions.iter().enumerate() {
         // SAFETY: a whole function of mapped code, by contract; the detour
         // displaces whole instructions with no branch among them and none

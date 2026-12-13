@@ -13,6 +13,10 @@ use std::path::Path;
 /// Switches named in the translator that are deliberately not part of the key.
 const NOT_IN_KEY: &[(&str, &str)] = &[
     (
+        "LARP_CONSOLE_SAFE",
+        "console writes only (a line that cannot be written is dropped, not a panic); no effect on translated output",
+    ),
+    (
         "LARP_NO_VIGNETTE",
         "read by by_hash.rs for one program's strength test (per-program, not a translation lever)",
     ),
@@ -37,6 +41,10 @@ const NOT_IN_KEY: &[(&str, &str)] = &[
     (
         "LARP_SHADER_FAST",
         "keyed in larp-gpu shader_cache::build only when on (canonical_source keeps the unset key ab-1220's), so naming it in SWITCHES would re-key every translation even unset",
+    ),
+    (
+        "LARP_DIRECT_BITCODE",
+        "how emit/bitcode.rs Writer buffers its words (bytes or u32s); the DXIL bytes are identical, so not a translation lever",
     ),
     (
         "LARP_HOST_FLOAT",

@@ -434,6 +434,56 @@ pub(crate) fn twin_resource<'a>(
     twin.map(|t| unsafe { &*std::ptr::from_ref(&t.colour.texture) })
 }
 
+/// The flattened subresources a barrier's range `sub` names in a texture of
+/// `shape` (mips, slices, planes), none outside it. The range is
+/// `[first mip, mips, first slice, slices, first plane, planes]`, a count of
+/// `u32::MAX` being all that remain past the first; a mip count of 0 names
+/// one subresource, `sub[0]`, by its index (`u32::MAX`: every one). Summed
+/// unchecked, a first mip or slice past 0 with all that remain wrapped (the
+/// range then named nothing, or the wrong subresources).
+pub(crate) fn subresources_named(sub: [u32; 6], shape: [u32; 3]) -> Vec<u32> {
+    let [mips, slices, planes] = shape;
+    let Some(count) = mips.checked_mul(slices).and_then(|n| n.checked_mul(planes)) else {
+        return Vec::new();
+    };
+    if sub[1] == 0 {
+        return match sub[0] {
+            u32::MAX => (0..count).collect(),
+            index if index < count => vec![index],
+            _ => Vec::new(),
+        };
+    }
+    let end = |first: u32, n: u32, most: u32| first.saturating_add(n).min(most);
+    let (mip_end, slice_end, plane_end) =
+        (end(sub[0], sub[1], mips), end(sub[2], sub[3], slices), end(sub[4], sub[5], planes));
+    let mut named = Vec::new();
+    for plane in sub[4]..plane_end {
+        for slice in sub[2]..slice_end {
+            for mip in sub[0]..mip_end {
+                named.push(mip + slice * mips + plane * mips * slices);
+            }
+        }
+    }
+    named
+}
+
+#[test]
+fn a_barrier_range_names_only_subresources_of_its_texture() {
+    // 4 mips, 3 slices, 1 plane.
+    let shape = [4, 3, 1];
+    assert_eq!(subresources_named([1, 2, 1, 2, 0, 1], shape), [5, 6, 9, 10]);
+    // All that remain after a first mip or slice past 0.
+    assert_eq!(subresources_named([1, u32::MAX, 0, 1, 0, 1], shape), [1, 2, 3]);
+    assert_eq!(subresources_named([0, 1, 1, u32::MAX, 0, 1], shape), [4, 8]);
+    assert_eq!(subresources_named([3, u32::MAX, 2, u32::MAX, 0, u32::MAX], shape), [11]);
+    // One by its index, inside the texture or not, and every one.
+    assert_eq!(subresources_named([11, 0, 0, 0, 0, 0], shape), [11]);
+    assert!(subresources_named([12, 0, 0, 0, 0, 0], shape).is_empty());
+    assert_eq!(subresources_named([u32::MAX, 0, 0, 0, 0, 0], shape).len(), 12);
+    // A second plane follows the first's subresources.
+    assert_eq!(subresources_named([0, 1, 0, 1, 1, 1], [2, 2, 2]), [4]);
+}
+
 /// The texture of the twin of the depth plane of `this`, a depth texture
 /// with a stencil plane, for the unordered access views of that plane.
 pub(crate) fn twin_plane_resource<'a>(
@@ -1682,7 +1732,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
             _ => 0,
         };
-        let Some((texture, casts)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at) else {
+        let Some((texture, casts)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None) else {
             r.host.refused.store(true, Relaxed);
             return None;
         };
@@ -2068,13 +2118,24 @@ impl HostTexture {
             layouts.each.clear();
             return;
         }
+        // `LARP_BARRIER_RANGE`: only subresources of the texture are named.
+        let named = crate::perf_flags::barrier_range().then(|| subresources_named(sub, self.shape));
+        if named.as_ref().is_some_and(Vec::is_empty) {
+            return;
+        }
         if layouts.each.is_empty() {
             if layouts.all == layout {
                 return;
             }
             layouts.each = vec![layouts.all; (mips * slices * planes) as usize];
         }
-        if sub[1] == 0 {
+        if let Some(named) = named {
+            for index in named {
+                if let Some(l) = layouts.each.get_mut(index as usize) {
+                    *l = layout;
+                }
+            }
+        } else if sub[1] == 0 {
             if let Some(l) = layouts.each.get_mut(sub[0] as usize) {
                 *l = layout;
             }
@@ -2330,6 +2391,7 @@ fn host_texture(
     clear: *const c_void,
     title: Option<&[u32]>,
     at: usize,
+    placed_bytes: Option<&mut u64>,
 ) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>)> {
     // (The description it is made with: [`host_desc`].)
     use windows::Win32::Graphics::Direct3D12::*;
@@ -2380,9 +2442,12 @@ fn host_texture(
     let Some(title) = title else {
         let _zone = larp_tracy::zone!("host texture: placed in a heap");
         let state = D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32);
-        let texture = crate::texheap::texture(host, (&raw const d).cast(), state)?;
+        let (texture, bytes) = crate::texheap::texture(host, (&raw const d).cast(), state)?;
         name(&texture, false);
         crate::host::note_texture(what, &texture);
+        if let Some(out) = placed_bytes {
+            *out = bytes;
+        }
         return Some((texture, Box::default()));
     };
     let device = host.device10()?;
@@ -2409,6 +2474,15 @@ fn host_texture(
     };
     let pooled = std::cell::Cell::new(false);
     let in_pool = if at != 0 { crate::poolheap::texture(at, &plain) } else { None };
+    // A read-only texture (no target, depth or unordered flag) is created
+    // not resident and handed to the paging queue, the host queues waiting
+    // for it (`crate::residency`, `LARP_ASYNC_RESIDENT`): its creation then
+    // does not wait for the paging on the title's thread.
+    let heap_flags = std::cell::Cell::new(if d.flags & (TARGET | DEPTH | UNORDERED) == 0 {
+        crate::residency::texture_heap_flag(&host.device)
+    } else {
+        D3D12_HEAP_FLAG_NONE
+    });
     let make = |casts: &[u32]| {
         let formats: Vec<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT> =
             casts.iter().map(|&f| windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32)).collect();
@@ -2455,7 +2529,7 @@ fn host_texture(
         let made = unsafe {
             device.CreateCommittedResource3(
                 &heap,
-                D3D12_HEAP_FLAG_NONE,
+                heap_flags.get(),
                 &desc1,
                 D3D12_BARRIER_LAYOUT(state as i32),
                 clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
@@ -2467,6 +2541,11 @@ fn host_texture(
         made.map(|()| texture)
     };
     let mut made = make(&casts);
+    // A host that refuses a texture not resident makes it resident, as before.
+    if heap_flags.get() != D3D12_HEAP_FLAG_NONE && !matches!(made, Ok(Some(_))) {
+        heap_flags.set(D3D12_HEAP_FLAG_NONE);
+        made = make(&casts);
+    }
     if !casts.is_empty() && !matches!(made, Ok(Some(_))) {
         crate::formatviews::add(crate::formatviews::N::Failed, 1);
         static SAID: std::sync::Once = std::sync::Once::new();
@@ -2480,6 +2559,17 @@ fn host_texture(
             );
         });
         casts.clear();
+        made = make(&casts);
+    }
+    // Not resident: to the paging queue before anything else sees it; if
+    // that is refused, made again resident, as before.
+    if heap_flags.get() != D3D12_HEAP_FLAG_NONE
+        && !pooled.get()
+        && let Ok(Some(t)) = &made
+        && !crate::residency::enqueue(&host.device, t)
+    {
+        drop(made);
+        heap_flags.set(D3D12_HEAP_FLAG_NONE);
         made = make(&casts);
     }
     match made {
@@ -3145,11 +3235,14 @@ pub(crate) fn placed_host_desc(desc: &[u32; 14]) -> Option<windows::Win32::Graph
 
 /// A host texture for a texture the title placed in memory, with the
 /// resource description `desc` (words), made in the copy destination state.
-pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+///
+/// With the texture, the bytes its heap piece takes (the allocator's own answer).
+pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, u64)> {
     const COPY_DEST: u32 = 0x400;
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
-    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0).map(|(t, _)| t)
+    let mut bytes = 0;
+    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _)| (t, bytes))
 }
 
 /// Textures the title placed in its own memory and views without a

@@ -33,6 +33,63 @@ pub(crate) fn card_dirty_fast() -> bool {
     )
 }
 
+/// A rectangle draw's vertices, read at submission from a streamed buffer's
+/// system copy, are read only while that buffer is still the one recorded,
+/// with its release held off through the copy (`LARP_RECT_PIECE_LIVE`).
+#[inline]
+pub(crate) fn rect_piece_live() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_RECT_PIECE_LIVE", "rectangle vertices read only from a piece still live")
+}
+
+/// A root constant buffer view the title did not set, or that no host copy
+/// backs, reads zeros instead of what the slot last held (`LARP_ROOT_CBV_ZEROS`).
+#[inline]
+pub(crate) fn root_cbv_zeros() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_ROOT_CBV_ZEROS", "unset or unbacked root constant views read zeros")
+}
+
+/// Vertex and index views are cut to the bytes their host copy has
+/// (`LARP_VIEW_CUT`).
+#[inline]
+pub(crate) fn view_cut() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_VIEW_CUT", "vertex and index views cut to their host copy")
+}
+
+/// A copy with a card side is listed for the sends' updates before any other
+/// thread can find it (`LARP_CARDED_FIRST`).
+#[inline]
+pub(crate) fn carded_first() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_CARDED_FIRST", "a copy with a card side is listed before it is published")
+}
+
+/// Idle chunks of streamed geometry that are unmapped order the copy queue's
+/// later writes to the buffer after the unmapping (`LARP_SPARSE_UNMAP_ORDER`).
+#[inline]
+pub(crate) fn sparse_unmap_order() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_SPARSE_UNMAP_ORDER", "copy queue waits for idle geometry chunks' unmapping")
+}
+
+/// A barrier's subresource range names only subresources of its texture
+/// (`LARP_BARRIER_RANGE`).
+#[inline]
+pub(crate) fn barrier_range() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_BARRIER_RANGE", "barrier subresource ranges stop at the texture's own")
+}
+
+/// The title's threads that record command lists run at least at the
+/// priority of its highest job threads (`LARP_RECORD_PRIORITY`).
+#[inline]
+pub(crate) fn record_priority() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_RECORD_PRIORITY", "the title's recording threads run as high as its job threads")
+}
+
 #[inline]
 pub(crate) fn fast_heap_tables() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -327,6 +384,34 @@ pub(crate) fn vodka_byte_views() -> bool {
 pub(crate) fn vodka_vbib_dedup() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "LARP_VODKA_VBIB_DEDUP", "vertex and index buffer set dedup")
+}
+
+/// Texture events' upload arenas (`crate::texevents`): one thread makes the
+/// next arena while the others wait for it, arenas made and not needed are
+/// kept as spares (`LARP_UPLOAD_ARENA_SHARED`, default on; source: vodka a3afc7a).
+/// Off: every thread short of room makes an arena of its own and all but one
+/// are let go.
+#[inline]
+pub(crate) fn upload_arena_shared() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_UPLOAD_ARENA_SHARED", "shared texture upload arenas")
+}
+
+/// With shared arenas, the next arena is made in the background once a
+/// quarter of the current one is used (`LARP_UPLOAD_ARENA_AHEAD`, default on).
+#[inline]
+pub(crate) fn upload_arena_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_UPLOAD_ARENA_AHEAD", "background texture upload arena refill")
+}
+
+/// Read-only title textures committed not resident and made resident by the
+/// paging queue, the host queues waiting for it (`crate::residency`,
+/// `LARP_ASYNC_RESIDENT`, default on; source: vodka a3afc7a).
+#[inline]
+pub(crate) fn async_resident() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_ASYNC_RESIDENT", "asynchronous residency of new read-only textures")
 }
 
 #[cfg(test)]

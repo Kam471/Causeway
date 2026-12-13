@@ -38,6 +38,89 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Writes a standard uncompressed (Store) ZIP file containing `(name, bytes)` entries.
+/// The text of a log or settings file whatever its encoding: UTF-16 by its
+/// byte order mark (LE or BE), UTF-8 without its mark, and anything else as
+/// UTF-8 with the bytes that are not UTF-8 replaced, so no file is left out of
+/// the zip for its encoding. A UTF-16 file cut off after an odd byte ends in
+/// U+FFFD. Source larpcity e374938e and e159c3a7, Kal0s-design.
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
+        let words = rest.chunks_exact(2).map(|c| word([c[0], c[1]]));
+        let mut text: String = char::decode_utf16(words).map(|c| c.unwrap_or('\u{FFFD}')).collect();
+        if !rest.len().is_multiple_of(2) {
+            text.push('\u{FFFD}');
+        }
+        text
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// Adds the file at `path`, decoded and redacted, to `entries` as `zip_name`;
+/// a file that cannot be read is left out. `LARP_ZIPLOGS_DECODE=0` restores
+/// the old UTF-8-only read (a file that is not UTF-8 is left out).
+fn add_text_file(entries: &mut Vec<(String, Vec<u8>)>, zip_name: String, path: &Path) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let text = if *ON.get_or_init(|| larp_core::switch_on("LARP_ZIPLOGS_DECODE")) {
+        fs::read(path).ok().map(|bytes| decode_text(&bytes))
+    } else {
+        fs::read_to_string(path).ok()
+    };
+    if let Some(text) = text {
+        entries.push((zip_name, sanitize_text(&text).into_bytes()));
+    }
+}
+
+/// `LARP_ZIPLOGS_EXTRA` (on unless `0` or `off`): `*.txt` beside the logs,
+/// BUILD.txt and the pipeline notes go into the zip too.
+fn extra_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_ZIPLOGS_EXTRA"))
+}
+
+/// Whether a file in a logs folder goes into the zip: the logs, and with
+/// `extra` the text files diagnostics leave there (`*.txt`).
+fn is_log_text(path: &Path, extra: bool) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("log") || (extra && e.eq_ignore_ascii_case("txt")))
+}
+
+/// The text files the layer keeps beside its compiled pipelines (the lists
+/// of pipelines drawn or compiled again), which a report needs and which are
+/// in no logs folder.
+const PIPELINE_NOTES: [&str; 3] = ["static-samplers.txt", "quad-pipelines.txt", "drawn-pipelines.txt"];
+/// The largest of them taken: they are lists of names.
+const PIPELINE_NOTE_MAX: u64 = 8 << 20;
+
+/// The pipelines folders to look in, the one in use first.
+fn pipeline_dirs(explicit: Option<&str>, cache: Option<&Path>, root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let explicit = explicit.map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from);
+    for dir in explicit.into_iter().chain(cache.map(|c| c.join("pipelines"))).chain([root.join("cache").join("pipelines")]) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Adds each of [`PIPELINE_NOTES`] from the first of `dirs` that has it, as
+/// `cache/pipelines/<name>`.
+fn add_pipeline_notes(entries: &mut Vec<(String, Vec<u8>)>, dirs: &[PathBuf]) {
+    for name in PIPELINE_NOTES {
+        let found = dirs.iter().map(|dir| dir.join(name)).find(|p| p.is_file());
+        if let Some(path) = found
+            && fs::metadata(&path).is_ok_and(|m| m.len() <= PIPELINE_NOTE_MAX)
+        {
+            add_text_file(entries, format!("cache/pipelines/{name}"), &path);
+        }
+    }
+}
+
 fn write_zip(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     let mut f = File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
     let mut central = Vec::new();
@@ -138,11 +221,7 @@ pub fn run() -> Result<()> {
     let home = home_dir().unwrap_or_else(|| root.to_path_buf());
 
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut add_file = |zip_name: String, path: &Path| {
-        if let Ok(text) = fs::read_to_string(path) {
-            entries.push((zip_name, sanitize_text(&text).into_bytes()));
-        }
-    };
+    let mut add_file = |zip_name: String, path: &Path| add_text_file(&mut entries, zip_name, path);
 
     // 1. logs\*.log (play.log among them)
     let mut seen = std::collections::HashSet::new();
@@ -151,7 +230,7 @@ pub fn run() -> Result<()> {
         if let Ok(rd) = fs::read_dir(dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
-                if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("log")) {
+                if p.is_file() && is_log_text(&p, extra_on()) {
                     if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
                         let zip_name = format!("logs/{name}");
                         if seen.insert(zip_name.clone()) {
@@ -160,6 +239,15 @@ pub fn run() -> Result<()> {
                     }
                 }
             }
+        }
+    }
+
+    // 1b. `LARP_ZIPLOGS_EXTRA`: the package's BUILD.txt and the pipeline notes
+    // beside the compiled pipelines (larpcity 024ad179, gamingwithhomie).
+    if extra_on() {
+        let build = root.join("BUILD.txt");
+        if build.is_file() {
+            add_file("BUILD.txt".to_owned(), &build);
         }
     }
 
@@ -201,6 +289,13 @@ pub fn run() -> Result<()> {
         }
     }
 
+    // 4. the text files beside the compiled pipelines (`LARP_ZIPLOGS_EXTRA`)
+    if extra_on() {
+        let cache = larp_core::Config::load().ok().map(|c| c.cache_dir);
+        let explicit = std::env::var("LARP_PIPELINE_CACHE_DIR").ok();
+        add_pipeline_notes(&mut entries, &pipeline_dirs(explicit.as_deref(), cache.as_deref(), root));
+    }
+
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let out_dir = if home.join("logs").is_dir() { home.join("logs") } else { home.clone() };
     fs::create_dir_all(&out_dir).ok();
@@ -234,5 +329,46 @@ mod controls_tests {
         std::fs::write(&named, "b").unwrap();
         assert_eq!(extra_controls(Some(named.clone()), vec![title]), Some(named));
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::{is_log_text, pipeline_dirs};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn text_files_beside_the_logs_go_in_only_with_the_switch() {
+        assert!(is_log_text(Path::new("play.log"), false));
+        assert!(!is_log_text(Path::new("stacks.TXT"), false));
+        assert!(is_log_text(Path::new("stacks.TXT"), true));
+        assert!(!is_log_text(Path::new("larp-logs-1.zip"), true));
+    }
+
+    #[test]
+    fn the_pipelines_folder_in_use_is_looked_in_first() {
+        let root = Path::new("root");
+        assert_eq!(
+            pipeline_dirs(Some(" elsewhere "), Some(Path::new("cache")), root),
+            [PathBuf::from("elsewhere"), Path::new("cache").join("pipelines"), root.join("cache").join("pipelines")]
+        );
+        assert_eq!(pipeline_dirs(None, None, root), [root.join("cache").join("pipelines")]);
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::decode_text;
+
+    #[test]
+    fn every_encoding_decodes() {
+        let be: Vec<u8> =
+            [0xFE, 0xFF].into_iter().chain("\u{e9} ok".encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        assert_eq!(decode_text(&be), "\u{e9} ok", "UTF-16 BE");
+        assert_eq!(decode_text(&[0xFF, 0xFE, b'o', 0, b'k', 0, b'!']), "ok\u{FFFD}");
+        assert_eq!(decode_text(&[0xFF, 0xFE, 0x00, 0xD8, b'a', 0]), "\u{FFFD}a");
+        assert_eq!(decode_text(b"\xEF\xBB\xBFkey = 1"), "key = 1");
+        assert_eq!(decode_text("plain".as_bytes()), "plain");
+        assert_eq!(decode_text(b"caf\xE9 crash"), "caf\u{FFFD} crash");
     }
 }

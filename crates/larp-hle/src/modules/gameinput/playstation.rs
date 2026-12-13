@@ -219,10 +219,10 @@ fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
 /// `LARP_DS_TOUCHPAD`: the touchpad click is View (on unless `0`).
 pub(super) fn touchpad_view() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        !matches!(
-            std::env::var("LARP_DS_TOUCHPAD").as_deref().map(str::trim),
-            Ok("0" | "off")
-        )
+        !std::env::var("LARP_DS_TOUCHPAD").is_ok_and(|v| {
+            let v = v.trim();
+            v == "0" || v.eq_ignore_ascii_case("off")
+        })
     });
     *ON
 }
@@ -231,10 +231,10 @@ pub(super) fn touchpad_view() -> bool {
 /// player index, which lights the DualSense's player LEDs (on unless `0`).
 pub(super) fn player_index() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        !matches!(
-            std::env::var("LARP_DS_PLAYER_INDEX").as_deref().map(str::trim),
-            Ok("0" | "off")
-        )
+        !std::env::var("LARP_DS_PLAYER_INDEX").is_ok_and(|v| {
+            let v = v.trim();
+            v == "0" || v.eq_ignore_ascii_case("off")
+        })
     });
     *ON
 }
@@ -377,13 +377,40 @@ pub(super) fn native_rumble(low: u16, high: u16) -> bool {
     }
 }
 
+/// `LARP_DS_HID_RETRY`: the native HID output loop counts a report as sent
+/// only once the write succeeded, so a failed write (a motor stop, a trigger
+/// release) is tried again on the next pass. On unless `0` or `off`.
+/// From larp-duelsense d59d17f (iPrintScreen).
+pub(super) fn hid_retry() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        !std::env::var("LARP_DS_HID_RETRY").is_ok_and(|v| {
+            let v = v.trim();
+            v == "0" || v.eq_ignore_ascii_case("off")
+        })
+    });
+    *ON
+}
+
+/// `LARP_DS_PLAYER_LED`: the native HID output loop lights the DualSense's
+/// centre player LED (Player 1) while the game runs and clears it on release.
+/// On unless `0` or `off`. From larp-duelsense d59d17f (iPrintScreen).
+pub(super) fn player_led() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        !std::env::var("LARP_DS_PLAYER_LED").is_ok_and(|v| {
+            let v = v.trim();
+            v == "0" || v.eq_ignore_ascii_case("off")
+        })
+    });
+    *ON
+}
+
 /// The lifecycle fixes are on unless `LARP_DS_LIFECYCLE=0`.
 pub(super) fn lifecycle() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        !matches!(
-            std::env::var("LARP_DS_LIFECYCLE").as_deref().map(str::trim),
-            Ok("0" | "off")
-        )
+        !std::env::var("LARP_DS_LIFECYCLE").is_ok_and(|v| {
+            let v = v.trim();
+            v == "0" || v.eq_ignore_ascii_case("off")
+        })
     });
     *ON
 }
@@ -1223,8 +1250,31 @@ pub(super) fn rumble_report_with_lightbar(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
 ) -> Vec<u8> {
+    rumble_report_player(pad, bluetooth, length, low, high, triggers, lightbar, None)
+}
+
+/// The centre player LED: the control flag and the pattern (Player 1).
+pub(super) fn set_player_indicator(common: &mut [u8], active: bool) {
+    common[1] |= 0x10;
+    common[43] = if active { 0x04 } else { 0 };
+}
+
+/// `rumble_report_with_lightbar` plus the DualSense player LED: `None` leaves
+/// it alone (the old report), `Some(on)` lights or clears it.
+/// From larp-duelsense d59d17f (iPrintScreen).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rumble_report_player(
+    pad: Sony,
+    bluetooth: bool,
+    length: usize,
+    low: u16,
+    high: u16,
+    triggers: Triggers,
+    lightbar: Option<[u8; 3]>,
+    player: Option<bool>,
+) -> Vec<u8> {
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
-    let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
+    let min_usb = if pad == Sony::DualSense && (lightbar.is_some() || player.is_some()) {
         48
     } else {
         32
@@ -1265,6 +1315,11 @@ pub(super) fn rumble_report_with_lightbar(
     r[motors] = high;
     r[motors + 1] = low;
     if pad == Sony::DualSense {
+        if let Some(active) = player
+            && r.len() > common + 43
+        {
+            set_player_indicator(&mut r[common..], active);
+        }
         if triggers.right[0] != 0 {
             r[common] |= 0x04;
             r[common + 10..common + 21].copy_from_slice(&triggers.right);
@@ -1413,7 +1468,7 @@ mod host {
 
     use super::{
         DONGLE, PadState, SONY, Sony, Triggers, apply_split_click, dongle_empty, effect_off, lightbar,
-        mac, parse, raw_clicks, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
+        mac, parse, raw_clicks, resolve_trigger_transition, rumble_report_player, rumble_report_with_lightbar, serial_mac,
         triggers,
     };
 
@@ -1950,7 +2005,7 @@ mod host {
         let mut write_failed = false;
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
-        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
+        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output, true);
         let why = 'pad: loop {
             if event.is_null() {
                 break 'pad "no event";
@@ -1963,10 +2018,13 @@ mod host {
                 && !wrote.is_null()
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                sent = wanted;
-                sent_triggers = wanted_triggers;
-                sent_lightbar = lightbar;
-                let report = rumble_report_with_lightbar(
+                let retry = super::hid_retry();
+                if !retry {
+                    sent = wanted;
+                    sent_triggers = wanted_triggers;
+                    sent_lightbar = lightbar;
+                }
+                let report = rumble_report_player(
                     kind,
                     bluetooth,
                     reports.output,
@@ -1974,8 +2032,15 @@ mod host {
                     wanted.1,
                     outgoing_triggers,
                     lightbar,
+                    super::player_led().then_some(true),
                 );
-                if !write(handle, wrote, &report) && !write_failed {
+                let written = write(handle, wrote, &report);
+                if retry && written {
+                    sent = wanted;
+                    sent_triggers = wanted_triggers;
+                    sent_lightbar = lightbar;
+                }
+                if !written && !write_failed {
                     write_failed = true;
                     tracing::info!(
                         pad = kind.name(),
@@ -2091,7 +2156,7 @@ mod host {
         );
         // Release adaptive triggers before closing the HID handle so resistance
         // does not stick until the pad is power-cycled (#1285).
-        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
+        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output, false);
         lock().retain(|pad| pad.id != id);
         // SAFETY: ours, and nothing uses them any more.
         unsafe {
@@ -2112,6 +2177,7 @@ mod host {
         kind: Sony,
         bluetooth: bool,
         output_len: usize,
+        player_on: bool,
     ) {
         if kind != Sony::DualSense || output_len == 0 || wrote.is_null() {
             return;
@@ -2120,7 +2186,16 @@ mod host {
             left: effect_off(),
             right: effect_off(),
         };
-        let report = rumble_report_with_lightbar(kind, bluetooth, output_len, 0, 0, off, None);
+        let report = rumble_report_player(
+            kind,
+            bluetooth,
+            output_len,
+            0,
+            0,
+            off,
+            None,
+            super::player_led().then_some(player_on),
+        );
         if !write(handle, wrote, &report) {
             tracing::debug!(
                 pad = kind.name(),
@@ -2662,6 +2737,28 @@ mod tests {
         );
         assert_eq!(bt[4] & 0x04, 0x04);
         assert_eq!(&bt[47..50], &[0xFF, 0x00, 0x00]);
+    }
+
+    /// The player LED (larp-duelsense d59d17f): untouched by default, lit or
+    /// cleared on request, and the old report is unchanged without it.
+    #[test]
+    fn player_led_is_opt_in_per_report() {
+        let old = rumble_report_with_lightbar(
+            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None,
+        );
+        assert_eq!(old[1], 0x03);
+        let none = rumble_report_player(
+            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, None,
+        );
+        assert_eq!(none[..48], old[..48]);
+        let on = rumble_report_player(
+            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, Some(true),
+        );
+        assert_eq!((on[2], on[44]), (0x10, 0x04));
+        let off = rumble_report_player(
+            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, Some(false),
+        );
+        assert_eq!((off[2], off[44]), (0x10, 0));
     }
 
     /// The colour words: off, the PlayStation blue, and the named presets;

@@ -72,6 +72,28 @@ fn stick_release() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_F10_STICK_RELEASE"))
 }
 
+/// `LARP_MENU` (default on; `0`/`off` = F10 does nothing and the overlay
+/// is never shown, for a player who uses the
+/// settings inside the game's own Settings screen instead, `LARP_VISE` with
+/// native-settings): the key then goes to the title as any other key. The
+/// settings file, the first-person key and every option keep working.
+pub(crate) fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch_on("LARP_MENU");
+        if !on {
+            tracing::info!("settings menu: off (LARP_MENU=0), F10 does nothing; the settings file still applies");
+        }
+        on
+    })
+}
+
+/// Whether a press of the menu's toggle is the menu's: always to close it,
+/// to open it only when the menu is [`enabled`].
+fn toggle_on(open: bool, enabled: bool) -> bool {
+    open || enabled
+}
+
 impl Swallow {
     pub(crate) fn start(actions: u32, pad_buttons: u32, raw_vks: &[u8], now: Instant) -> Self {
         Self { actions, pad_buttons, vks: raw_vks.to_vec(), deadline: now + SWALLOW_MAX }
@@ -540,7 +562,7 @@ pub fn input(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             show(s);
         }
     }
-    if pressed & TOGGLE != 0 {
+    if pressed & TOGGLE != 0 && toggle_on(s.menu.open, enabled()) {
         if s.menu.open {
             close(s);
         } else {
@@ -729,6 +751,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
+    if file::reread() {
+        s.file.reread(std::fs::read_to_string(&s.path));
+    }
     s.file.set(def.key, text, def.page);
     let saved = match save(&s.path, &s.file.text()) {
         Ok(()) => format!("written to {}", s.path.display()),
@@ -1051,6 +1076,15 @@ fn show_classic(s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LARP_MENU=0`: F10 never opens the menu; a menu already open still closes.
+    #[test]
+    fn toggle_opens_only_when_enabled() {
+        assert!(toggle_on(false, true));
+        assert!(!toggle_on(false, false));
+        assert!(toggle_on(true, false));
+        assert!(toggle_on(true, true));
+    }
 
     /// A stick direction on both sides of the close does not extend the swallow
     /// (larpcity 9b63489); a real arrow key still does.

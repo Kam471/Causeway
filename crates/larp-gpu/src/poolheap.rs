@@ -367,6 +367,39 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     // silhouettes over water). With the switch the host overlap of a pair is at most their
     // common console bytes scaled to host size.
     let limit_overlap = alias_overlap_limit();
+    // `LARP_ALIAS_FLOAT_SPLIT` (vodka f66e98a, PR #443 by rison1337, issues #295 and #322): a
+    // full-precision float unordered-access texture and a packed-float target that share only
+    // part of their console bytes have opaque native layouts on D3D12, so even an overlap
+    // limited to the common bytes left a blue fringe along shorelines. Such a pair is kept
+    // disjoint: it is made not to share.
+    if alias_float_split() {
+        let common_bytes = |a: &One, b: &One| -> u64 {
+            let mut total = 0u64;
+            for &(pa, a0, a1) in &a.spans {
+                for &(pb, b0, b1) in &b.spans {
+                    if pa == pb && a1.min(b1) > a0.max(b0) {
+                        total += (a1.min(b1) - a0.max(b0)) as u64;
+                    }
+                }
+            }
+            total
+        };
+        for i in 0..ones.len() {
+            for j in (i + 1)..ones.len() {
+                if shares[i][j]
+                    && is_float_split_pair(&ones[i].desc, &ones[j].desc)
+                    && incompatible_float_alias(
+                        (&ones[i].desc, ones[i].bytes),
+                        (&ones[j].desc, ones[j].bytes),
+                        common_bytes(&ones[i], &ones[j]),
+                    )
+                {
+                    shares[i][j] = false;
+                    shares[j][i] = false;
+                }
+            }
+        }
+    }
     let common: Vec<Vec<u64>> = if limit_overlap {
         let mut on_page: HashMap<[usize; 2], Vec<(usize, usize, usize)>> = HashMap::new();
         for (i, one) in ones.iter().enumerate() {
@@ -550,6 +583,44 @@ fn alias_overlap_limit() -> bool {
     })
 }
 
+/// `LARP_ALIAS_FLOAT_SPLIT` (unset or anything but `0`/`off` is on): see [`lay_out`].
+fn alias_float_split() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_ALIAS_FLOAT_SPLIT"))
+}
+
+/// Whether `a` and `b` are a 2D full-precision float (four channels) unordered-access texture
+/// and a 2D packed-float (11/11/10) render target that is also unordered-access.
+fn is_float_split_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT};
+    let (storage, target) = match (a.Format, b.Format) {
+        (DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT) => (a, b),
+        (DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT) => (b, a),
+        _ => return false,
+    };
+    storage.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && target.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && storage.Flags == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+        && target.Flags == (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+}
+
+/// Whether the pair `a`, `b` (with their console byte spans) must not share host memory: a
+/// [`is_float_split_pair`] that overlaps in only part of what either holds (`common` console
+/// bytes shared). A full overlap is the same data and may share.
+fn incompatible_float_alias(
+    (a, bytes_a): (&D3D12_RESOURCE_DESC, u64),
+    (b, bytes_b): (&D3D12_RESOURCE_DESC, u64),
+    common: u64,
+) -> bool {
+    if common >= bytes_a && common >= bytes_b {
+        return false;
+    }
+    is_float_split_pair(a, b)
+}
+
 /// The most host bytes two alias pool members that share `common` console bytes may overlap: the
 /// common bytes scaled to each member's host size, the smaller of the two.
 fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b: u64) -> u64 {
@@ -559,7 +630,33 @@ fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b:
 
 #[cfg(test)]
 mod overlap_tests {
-    use super::allowed_overlap;
+    use super::{allowed_overlap, incompatible_float_alias};
+
+    #[test]
+    fn packed_and_full_float_views_cannot_share_a_partial_allocation() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let storage = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let target = D3D12_RESOURCE_DESC {
+            Format: DXGI_FORMAT_R11G11B10_FLOAT,
+            Flags: storage.Flags | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..storage
+        };
+        let full = 4 << 20;
+        let part = 960 << 10;
+        assert!(incompatible_float_alias((&storage, full), (&target, part), part));
+        assert!(incompatible_float_alias((&target, part), (&storage, full), part));
+        assert!(!incompatible_float_alias((&storage, full), (&target, full), full));
+        let mask = D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_R8_UNORM, ..target };
+        assert!(!incompatible_float_alias((&storage, full), (&mask, part), part));
+        let sampled = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_NONE, ..target };
+        assert!(!incompatible_float_alias((&storage, full), (&sampled, part), part));
+    }
 
     #[test]
     fn allowed_overlap_scales_common_console_bytes_to_host_size() {

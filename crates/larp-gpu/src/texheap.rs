@@ -45,7 +45,9 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
-    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
+    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, flags: u32, heaps: *mut *mut c_void) -> HRESULT;
+    #[cfg(test)]
+    fn larp_d3d12ma_info_key_equal(a: *const D3D12_RESOURCE_DESC, b: *const D3D12_RESOURCE_DESC) -> i32;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
         device: *mut c_void,
@@ -61,9 +63,74 @@ unsafe extern "C" {
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
 }
 
+/// `larp_d3d12ma_create`'s flags (`d3d12ma/shim.cpp`).
+const INFO_CACHE: u32 = 1;
+const NARROW_SEARCH: u32 = 2;
+
+/// `LARP_TEXTURE_ALLOC_INFO_CACHE` (vodka a3afc7a, default on): the device's answer for a
+/// texture description is kept, and a texture's bytes are taken from its placing
+/// ([`texture`]) instead of asked of the device again.
+pub(crate) fn info_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_TEXTURE_ALLOC_INFO_CACHE", "placed textures' allocation info asked once")
+}
+
+/// `LARP_TEXHEAP_FAST_SEARCH` (vodka a3afc7a, default on): the allocator's search of a heap
+/// looks only where a texture could fit.
+fn narrow_search() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_TEXHEAP_FAST_SEARCH", "placed textures' heap search narrowed")
+}
+
+fn allocator_flags() -> u32 {
+    (u32::from(info_cache()) * INFO_CACHE) | (u32::from(narrow_search()) * NARROW_SEARCH)
+}
+
 /// The size of a heap of the pools': textures of up to this are cut from
 /// such heaps (the allocator's own default size for its heaps).
 pub(crate) const BLOCK: u64 = 64 << 20;
+
+/// The heap size when the card has room to spare (`LARP_TEX_BLOCK_STREAMING`,
+/// vodka 88d765f): larger heaps are made less often, which spares the driver's
+/// heap creation during bursts of streaming.
+const BLOCK_STREAMING: u64 = 128 << 20;
+/// The heap size when the card's budget is small.
+const BLOCK_COMPACT: u64 = 32 << 20;
+
+/// The heap size the allocator was made with; 0 before it is.
+static BLOCK_USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The heap size of the pools now: the one chosen when the allocator was made
+/// ([`BLOCK`] before).
+pub(crate) fn block() -> u64 {
+    match BLOCK_USED.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => BLOCK,
+        used => used,
+    }
+}
+
+/// The heap size for a card with `figures` (`override_mb`: `LARP_TEX_BLOCK_MB`,
+/// 8 to 256, when set). Large heaps need a budget of 6 GiB and 4 GiB of room
+/// below the target; a smaller budget gets the compact size.
+fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>) -> u64 {
+    if let Some(raw) = override_mb
+        && let Ok(mb) = raw.trim().parse::<u64>()
+        && (8..=256).contains(&mb)
+    {
+        return mb << 20;
+    }
+    match figures {
+        Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => BLOCK_STREAMING,
+        Some(_) => BLOCK_COMPACT,
+        None => BLOCK,
+    }
+}
+
+/// `LARP_TEX_BLOCK_STREAMING` (default on; `0` or `off`: the heaps stay [`BLOCK`]).
+fn streaming_blocks() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_TEX_BLOCK_STREAMING"))
+}
 
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
 struct Allocator(*mut c_void);
@@ -76,6 +143,14 @@ unsafe impl Sync for Allocator {}
 static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
+    // The card's figures are read before entering `OnceLock::get_or_init`:
+    // they look at the allocator's heaps ([`bytes`]), which are not there yet.
+    let block = if ALLOCATOR.get().is_none() && streaming_blocks() {
+        let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
+        select_block_size(override_mb.as_deref(), crate::cardmem::figures())
+    } else {
+        BLOCK
+    };
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -85,7 +160,8 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, &mut allocator).ok()?;
+                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, allocator_flags(), &mut allocator).ok()?;
+                    BLOCK_USED.store(block, std::sync::atomic::Ordering::Relaxed);
                     Ok(Allocator(allocator))
                 })()
             };
@@ -94,7 +170,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     tracing::info!(
                         "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
                          layer's pools, a heap made while the card's budget allows",
-                        BLOCK >> 20
+                        block >> 20
                     );
                     Some(allocator)
                 }
@@ -116,11 +192,11 @@ pub(crate) fn texture(
     host: &crate::host::Host,
     desc: *const D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
-) -> Option<ID3D12Resource> {
+) -> Option<(ID3D12Resource, u64)> {
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
-    let grow = crate::cardmem::may_grow(BLOCK);
+    let grow = crate::cardmem::may_grow(block());
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
     let made = unsafe {
@@ -159,7 +235,7 @@ pub(crate) fn texture(
     }
     crate::made::at("texture placed in a heap", bytes);
     // SAFETY: a reference the call gave us.
-    Some(unsafe { ID3D12Resource::from_raw(texture) })
+    Some((unsafe { ID3D12Resource::from_raw(texture) }, bytes))
 }
 
 /// The bytes of the heaps on the card and, of them, those in pieces taken
@@ -188,4 +264,78 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
         larp_d3d12ma_bytes(allocator.0, &mut all, &mut taken);
     }
     Some([count, pooled, all])
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+
+    fn card(budget: u64, used: u64) -> Option<crate::cardmem::Figures> {
+        Some(crate::cardmem::Figures { budget, used, system: budget })
+    }
+
+    /// The cache's key holds every field of a description: two that differ
+    /// in any one are two keys.
+    #[cfg(windows)]
+    #[test]
+    fn every_field_of_a_description_is_in_its_key() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        let base = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Alignment: 0,
+            Width: 512,
+            Height: 256,
+            DepthOrArraySize: 1,
+            MipLevels: 10,
+            Format: DXGI_FORMAT_BC7_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+        };
+        let equal = |a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC| {
+            // SAFETY: two whole descriptions.
+            unsafe { larp_d3d12ma_info_key_equal(a, b) == 1 }
+        };
+        assert!(equal(&base, &base.clone()));
+        let changes: [fn(&mut D3D12_RESOURCE_DESC); 11] = [
+            |d| d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+            |d| d.Alignment = 4096,
+            |d| d.Width = 1024,
+            |d| d.Height = 512,
+            |d| d.DepthOrArraySize = 6,
+            |d| d.MipLevels = 9,
+            |d| d.Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+            |d| d.SampleDesc.Count = 4,
+            |d| d.SampleDesc.Quality = 1,
+            |d| d.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE,
+            |d| d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut other = base;
+            change(&mut other);
+            assert!(!equal(&base, &other), "field {i}");
+        }
+    }
+
+    #[test]
+    fn large_heaps_need_budget_and_room() {
+        let roomy = card(14 << 30, 1 << 30);
+        assert_eq!(select_block_size(None, None), BLOCK);
+        assert_eq!(select_block_size(None, card(5 << 30, 0)), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, roomy), BLOCK_STREAMING);
+        // Room under the target is under 4 GiB.
+        assert_eq!(select_block_size(None, card(8 << 30, 5 << 30)), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(6 << 30, 8 << 30)), BLOCK_COMPACT);
+    }
+
+    #[test]
+    fn the_override_is_bounded() {
+        let roomy = card(14 << 30, 1 << 30);
+        assert_eq!(select_block_size(Some(" 8 "), roomy), 8 << 20);
+        assert_eq!(select_block_size(Some("256"), None), 256 << 20);
+        assert_eq!(select_block_size(Some("7"), None), BLOCK);
+        assert_eq!(select_block_size(Some("257"), roomy), BLOCK_STREAMING);
+        assert_eq!(select_block_size(Some("x"), None), BLOCK);
+    }
 }

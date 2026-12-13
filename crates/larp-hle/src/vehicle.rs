@@ -386,6 +386,14 @@ fn in_play(base: usize) -> bool {
     }
 }
 
+/// `LARP_VEHICLE_LOG_INFO` (on unless `0` or `off`): the change-only seat and
+/// cinematic-camera lines are info, so a release play.log carries them.
+/// Source larpcity f4947489, mihalij.
+fn state_log_info() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_VEHICLE_LOG_INFO"))
+}
+
 /// Where the local player sits: none on foot, out of play, or before the
 /// image is known (the mouse's vehicle and aircraft sensitivity and the
 /// camera's auto-centre read it).
@@ -419,7 +427,11 @@ pub fn seat() -> Seat {
     };
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
-        tracing::debug!(?seat, "vehicle controls: seat changed");
+        if state_log_info() {
+            tracing::info!(?seat, "vehicle controls: seat changed");
+        } else {
+            tracing::debug!(?seat, "vehicle controls: seat changed");
+        }
     }
     seat
 }
@@ -472,7 +484,11 @@ pub fn is_cinematic_camera_active() -> bool {
         unsafe { cinematic_camera_active_in(base) }
     };
     if LAST.swap(active, Ordering::Relaxed) != active {
-        tracing::debug!(cinematic = active, director, "vehicle controls: cinematic camera changed");
+        if state_log_info() {
+            tracing::info!(cinematic = active, director, "vehicle controls: cinematic camera changed");
+        } else {
+            tracing::debug!(cinematic = active, director, "vehicle controls: cinematic camera changed");
+        }
     }
     active
 }

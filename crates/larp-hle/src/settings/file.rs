@@ -35,8 +35,26 @@ pub(super) fn section(page: Page) -> &'static str {
     }
 }
 
+/// `LARP_SETTINGS_REREAD` (default on; `0`/`off` = the menu writes its own
+/// copy of the file, read at the start, over whatever is on disk): before
+/// the menu (F10, the first-person key, an import) saves the file, it takes
+/// the file as it is on disk now, so the edits of another program made while
+/// the title runs (native-settings, `LARP_VISE`) are kept.
+pub(super) fn reread() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_SETTINGS_REREAD"))
+}
+
 impl File {
     pub(super) fn parse(text: &str) -> File {
+        // `LARP_SETTINGS_BOM` (on unless `0`/`off`): skip a leading byte order
+        // mark, which would hide the first key. Source larpcity ae0c39c2.
+        static BOM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let text = if *BOM.get_or_init(|| larp_core::switch_on("LARP_SETTINGS_BOM")) {
+            text.trim_start_matches('\u{FEFF}')
+        } else {
+            text
+        };
         File {
             lines: text.lines().map(str::to_owned).collect(),
         }
@@ -95,6 +113,16 @@ impl File {
                 self.lines.push(header);
                 self.lines.push(line);
             }
+        }
+    }
+
+    /// The file as it is on disk now (`disk`, a read of it) in place of the
+    /// lines read at the start, when that read worked; else nothing changes.
+    /// So a line another program wrote while the title runs (native-settings
+    /// in the game's own Settings screen) stays when the menu saves.
+    pub(super) fn reread(&mut self, disk: std::io::Result<String>) {
+        if let Ok(text) = disk {
+            *self = File::parse(&text);
         }
     }
 
@@ -197,4 +225,39 @@ pub(super) fn default_text() -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod bom_tests {
+    use super::*;
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_line() {
+        let file = File::parse("\u{FEFF}upscaler = fsr ; comment\n[picture]\nreflex = on\n");
+        let entries: Vec<(&str, &str)> = file.entries().map(|e| (e.key, e.value)).collect();
+        assert_eq!(entries, [("upscaler", "fsr"), ("reflex", "on")]);
+        assert_eq!(file.strays().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod reread_tests {
+    use super::*;
+
+    /// A line another program wrote after the start stays when the menu sets its own.
+    #[test]
+    fn a_reread_keeps_the_other_programs_line() {
+        let mut file = File::parse("[picture]\nreflex = on\nupscaler = default\n");
+        file.reread(Ok("[picture]\nreflex = off\nupscaler = default\n".to_owned()));
+        file.set("upscaler", "dlss", Page::Picture);
+        assert_eq!(file.text(), "[picture]\nreflex = off\nupscaler = dlss\n");
+    }
+
+    /// A failed read keeps the lines read at the start.
+    #[test]
+    fn a_failed_reread_keeps_the_start_copy() {
+        let mut file = File::parse("[picture]\nreflex = on\n");
+        file.reread(Err(std::io::Error::other("gone")));
+        assert_eq!(file.text(), "[picture]\nreflex = on\n");
+    }
 }

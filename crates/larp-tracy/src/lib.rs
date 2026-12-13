@@ -24,6 +24,38 @@
 //! - [`thread_name`]: names this thread in the profiler;
 //!   [`title_thread_name`] only if it has no name yet.
 
+/// `eprintln!` for this crate without the standard one's panic when the
+/// write fails (a closed pipe, a full disk): this crate runs in the
+/// title's process, where that panic ends the game. As `larp_core::out`,
+/// which this crate does not depend on (`LARP_CONSOLE_SAFE=0` gives back the panic).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    () => {
+        eprintln!("")
+    };
+    ($($line:tt)*) => {{
+        use ::std::io::Write as _;
+        let r = ::std::writeln!(::std::io::stderr().lock(), $($line)*);
+        if r.is_err() && !crate::console_safe() {
+            panic!("failed printing to stderr");
+        }
+    }};
+}
+
+/// `LARP_CONSOLE_SAFE` (on unless `0` or `off`).
+#[cfg(not(test))]
+#[allow(dead_code)]
+fn console_safe() -> bool {
+    static ON: ::std::sync::OnceLock<bool> = ::std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        ::std::env::var("LARP_CONSOLE_SAFE").map_or(true, |v| {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        })
+    })
+}
+
 #[cfg(feature = "tracy")]
 #[doc(hidden)]
 pub use tracy_client as __client;

@@ -605,6 +605,21 @@ fn outside(from: usize, to: usize, skip: &[(usize, usize)]) -> Vec<(usize, usize
     out
 }
 
+/// `LARP_FEED_OUTSIDE_FAST` (default on, `0` or `off` = a `Vec` of pieces for every
+/// announcement as before): an announcement that touches none of the card's own ranges
+/// is one piece, `[from, to)`, found with a binary search and no allocation under the
+/// feed's lock. Source funk-larp bc71d75 (finn, funkyraptorzz/funk-larp).
+fn outside_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_FEED_OUTSIDE_FAST").is_ok_and(|v| matches!(v.trim(), "0" | "off")))
+}
+
+/// Whether any of `skip` (sorted and apart) overlaps `[from, to)`.
+fn touches(from: usize, to: usize, skip: &[(usize, usize)]) -> bool {
+    let first = skip.partition_point(|&(_, b)| b <= from);
+    skip.get(first).is_some_and(|&(a, _)| a < to)
+}
+
 /// These bytes of title memory, `[address, address + len)`, are final now
 /// (`event`: what the title's announcement was). Cut to the heap's range:
 /// their copy into the card buffer is queued, with the bytes as they are
@@ -670,9 +685,17 @@ pub fn written(address: usize, len: usize, event: Event) {
         let mut lates = 0;
         let unlocked = copy_unlocked();
         if from < to {
-            let pieces = outside(from, to, &feed.cards_own);
+            let one;
+            let many;
+            let pieces: &[(usize, usize)] = if outside_fast() && !touches(from, to, &feed.cards_own) {
+                one = [(from, to)];
+                &one
+            } else {
+                many = outside(from, to, &feed.cards_own);
+                &many
+            };
             let mut kept = 0;
-            for (a, b) in pieces {
+            for &(a, b) in pieces {
                 match feed.queue_bytes(start, a, b, &mut made, unlocked && lates < late.len()) {
                     Ok(data) => {
                         if let Some(data) = data {
@@ -2238,5 +2261,22 @@ mod direct_tests {
         // Wrapping past the last stripe comes back in ascending order.
         let wrap = stripes((STRIPE_COUNT - 1) << STRIPE_SHIFT, (STRIPE_COUNT + 1) << STRIPE_SHIFT);
         assert_eq!(stripe_order(wrap).collect::<Vec<_>>(), vec![0, STRIPE_COUNT - 1]);
+    }
+}
+
+#[cfg(test)]
+mod outside_fast_tests {
+    use super::*;
+
+    #[test]
+    fn touches_agrees_with_outside() {
+        let skip = [(10, 20), (30, 40), (60, 80)];
+        for from in 0..100 {
+            for to in from + 1..101 {
+                let alone = outside(from, to, &skip) == vec![(from, to)];
+                assert_eq!(!touches(from, to, &skip), alone, "{from}..{to}");
+            }
+        }
+        assert!(!touches(0, 10, &[]));
     }
 }

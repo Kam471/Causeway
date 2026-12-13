@@ -2307,6 +2307,26 @@ fn root_srv_at(sent: &mut Sent, list: &HostList, gpu: Option<u64>, param: u32, c
     true
 }
 
+/// The bytes of a vertex or index view of `size` bytes that its host copy
+/// has, `left` bytes from the view's address to the copy's end: a view
+/// longer than its buffer is invalid on the host.
+fn backed_view_bytes(size: u32, left: u64) -> u32 {
+    u32::try_from(left).map_or(size, |left| size.min(left))
+}
+
+/// Binds host address `gpu` as the root constant buffer view at `param`, or
+/// with none the buffer of zeros (`crate::shadow::zeros`). False if there is
+/// nothing to bind.
+fn root_cbv_zeros_at(sent: &mut Sent, list: &HostList, gpu: Option<u64>, param: u32, compute: bool) -> bool {
+    let Some(gpu) = gpu.or_else(crate::shadow::zeros) else {
+        return false;
+    };
+    // SAFETY: an open list; the address is in a buffer the list holds, or
+    // in the buffer of zeros, which lives as long as the process.
+    unsafe { sent.set(list, compute, param, Arg::Cbv, gpu) };
+    true
+}
+
 /// A kind of root argument a bind sends a host list ([`Sent`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -3585,13 +3605,28 @@ impl State {
                     whole = false;
                     continue;
                 };
-                shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Vertex, u64::from(v.size)));
+                // `LARP_VIEW_CUT`: a view longer than its host copy is cut to the
+                // copy's bytes (a view past its buffer is invalid on the host).
+                let size = if crate::perf_flags::view_cut() {
+                    backed_view_bytes(v.size, shadow.left(v.address))
+                } else {
+                    v.size
+                };
+                if size == 0 {
+                    once!("vertex buffer view: left unbound, its host copy has no bytes at its address");
+                    whole = false;
+                    continue;
+                }
+                if size < v.size {
+                    once!("vertex buffer view: cut to the bytes its host copy has");
+                }
+                shadow.refresh(list, v.address, u64::from(size), Ask::sized(Who::Vertex, u64::from(size)));
                 *view = D3D12_VERTEX_BUFFER_VIEW {
                     BufferLocation: shadow.gpu(v.address),
-                    SizeInBytes: v.size,
+                    SizeInBytes: size,
                     StrideInBytes: v.stride,
                 };
-                self.input_copies.push((false, shadow, v.address, u64::from(v.size)));
+                self.input_copies.push((false, shadow, v.address, u64::from(size)));
             }
             // SAFETY: an open list; the views name live host buffers.
             unsafe {
@@ -3610,15 +3645,30 @@ impl State {
             let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Index) else {
                 return false;
             };
-            shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Index, u64::from(v.size)));
+            // `LARP_VIEW_CUT`: no bytes behind the address drops the draw
+            // (whatever size the title set); a longer view is cut to the copy.
+            let size = if crate::perf_flags::view_cut() {
+                let left = shadow.left(v.address);
+                if left == 0 {
+                    once!("index buffer view: dropped the draw, its host copy has no bytes at its address");
+                    return false;
+                }
+                backed_view_bytes(v.size, left)
+            } else {
+                v.size
+            };
+            if size < v.size {
+                once!("index buffer view: cut to the bytes its host copy has");
+            }
+            shadow.refresh(list, v.address, u64::from(size), Ask::sized(Who::Index, u64::from(size)));
             let view = D3D12_INDEX_BUFFER_VIEW {
                 BufferLocation: shadow.gpu(v.address),
-                SizeInBytes: v.size,
+                SizeInBytes: size,
                 Format: DXGI_FORMAT(v.format as i32),
             };
             // SAFETY: an open list; the view names a live host buffer.
             unsafe { l.IASetIndexBuffer(Some(&view)) };
-            self.input_copies.push((true, shadow, v.address, u64::from(v.size)));
+            self.input_copies.push((true, shadow, v.address, u64::from(size)));
             self.input_index = Some(index_key);
         }
         true
@@ -3929,6 +3979,14 @@ impl State {
                         if srv && !root_srv_at(&mut self.sent, list, None, param, compute) {
                             return false;
                         }
+                        // `LARP_ROOT_CBV_ZEROS`: an unset constant buffer view
+                        // reads zeros, not what the slot last held.
+                        if !srv
+                            && crate::perf_flags::root_cbv_zeros()
+                            && !root_cbv_zeros_at(&mut self.sent, list, None, param, compute)
+                        {
+                            return false;
+                        }
                         continue;
                     };
                     if srv {
@@ -3949,7 +4007,15 @@ impl State {
                         .upload_view(list, address)
                         .map(|(_, _, gpu, _)| gpu)
                         .filter(|gpu| gpu % 256 == 0);
-                    let Some(gpu) = block.or_else(|| root_view(list, &mut self.memo, address, size)) else {
+                    let gpu = block.or_else(|| root_view(list, &mut self.memo, address, size));
+                    let Some(gpu) = gpu else {
+                        // `LARP_ROOT_CBV_ZEROS`: one no host copy backs reads zeros.
+                        if crate::perf_flags::root_cbv_zeros() {
+                            once!(slot, "root view: a constant buffer view reads memory with no host copy");
+                            if !root_cbv_zeros_at(&mut self.sent, list, None, param, compute) {
+                                return false;
+                            }
+                        }
                         continue;
                     };
                     // SAFETY: an open list; the address is in live memory.
@@ -7122,7 +7188,7 @@ impl State {
             // A piece's address is not memory: its system copy is read
             // (`crate::pieces`).
             let address = from;
-            let from = crate::pieces::readable(from, vertex_len, crate::pieces::Reader::Rects);
+            let (from, piece) = crate::pieces::readable_live(from, vertex_len, crate::pieces::Reader::Rects);
             // No live piece behind a piece's address: nothing to read.
             if crate::pieces::holds(from, 1) {
                 once!(slot, "rectangles: vertices at a piece's address with no piece, not drawn");
@@ -7133,6 +7199,9 @@ impl State {
             // (`crate::pager`), which nothing orders with the submission
             // that reads them.
             let system_copy = from != address;
+            // `LARP_RECT_PIECE_LIVE`: the read also checks that the piece is
+            // still the one looked up, and holds its release off through the copy.
+            let live = piece.filter(|_| system_copy && crate::perf_flags::rect_piece_live());
             let (from, to, stride) = (from as usize, to as usize, stride as usize);
             let n = rects as usize;
             list.defer_host_read(from as *const u8, n * 3 * stride, move || {
@@ -7149,7 +7218,14 @@ impl State {
                     // of no area, nothing drawn (but by a vertex shader
                     // that places vertices by `SV_VertexID`).
                     let mut src = vec![0u8; n * 3 * stride];
-                    if crate::safecopy::copy_known(from as *const u8, src.as_mut_ptr(), src.len()) {
+                    let len = src.len();
+                    let copied = match live {
+                        Some(piece) => piece.read(from, len, || {
+                            crate::safecopy::copy_known(from as *const u8, src.as_mut_ptr(), len)
+                        }) == Some(true),
+                        None => crate::safecopy::copy_known(from as *const u8, src.as_mut_ptr(), len),
+                    };
+                    if copied {
                         crate::primitive::expand_rects(&src, dst, stride, &elements);
                     } else {
                         dst.fill(0);

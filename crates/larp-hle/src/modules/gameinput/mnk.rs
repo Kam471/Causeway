@@ -144,6 +144,29 @@ const KEY_HEADLIGHTS: u8 = b'H';
 const KEY_SHIFT: u8 = 0x10;
 const KEY_CTRL: u8 = 0x11;
 
+/// `LARP_WHEEL_KEYS_LB` (on unless `0` or `off`): Tab + Q switches the item
+/// wheel's panel at the wheel. Source larpcity 9ec54bdb, gamingwithhomie.
+fn wheel_keys_lb() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_WHEEL_KEYS_LB"))
+}
+
+/// `LARP_LEAN_GAMEPLAY_CAM` (on unless `0` or `off`): Shift / Ctrl lean only
+/// with the gameplay camera, so Classic PC Ctrl is B in the shop menus and
+/// the cinematic camera. Source larpcity e497c54e, gamingwithhomie.
+fn lean_gameplay_only() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_LEAN_GAMEPLAY_CAM"))
+}
+
+/// Whether a key's on-foot binding gives way at the wheel.
+fn driving_claims(vk: u8, cinematic: bool, lb_held: bool, lean_gameplay: bool) -> bool {
+    (matches!(vk, KEY_SHIFT | KEY_CTRL | 0xA0..=0xA3) && !(lean_gameplay && cinematic))
+        // In the cinematic camera Space is the title's again.
+        || (!cinematic && vk == KEY_HANDBRAKE)
+        || (!lb_held && matches!(vk, KEY_HORN | KEY_RADIO | KEY_HEADLIGHTS))
+}
+
 /// The keys that fly an aircraft in the pilot's seat (`LARP_FLIGHT_KEYS`):
 /// throttle, yaw, pitch, roll, fire and the landing gear, the Classic PC
 /// layout (WASD, the numpad, Space and G). The switch turns them all on at
@@ -969,14 +992,14 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
     // At the wheel and in the pilot's seat the keys that take over there do
     // that, not what they do on foot (larpcity `mouse.rs`, `eval_buttons`).
+    // `LARP_WHEEL_KEYS_LB`: while a key bound to LB (the weapon / item wheel)
+    // is held, the horn / radio / headlights keys keep their on-foot action.
+    let lb_held = driving
+        && wheel_keys_lb()
+        && b.buttons.iter().any(|&(vk, bit)| bit == LEFT_SHOULDER && held(vk));
+    let lean_gameplay = lean_gameplay_only();
     let seat_claims = |vk: u8| {
-        (driving
-            && (matches!(vk, KEY_SHIFT | KEY_CTRL | 0xA0..=0xA3)
-                // In the cinematic camera Space is the title's again.
-                || (!cinematic && vk == KEY_HANDBRAKE)
-                || vk == KEY_HORN
-                || vk == KEY_RADIO
-                || vk == KEY_HEADLIGHTS))
+        (driving && driving_claims(vk, cinematic, lb_held, lean_gameplay))
             || (flying && FLIGHT.claims(vk))
     };
     let mut buttons = b.buttons.iter()
@@ -1014,16 +1037,22 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
                 buttons |= A;
             }
         }
-        if held(KEY_HORN) {
-            buttons |= LEFT_STICK;
+        if !lb_held {
+            if held(KEY_HORN) {
+                buttons |= LEFT_STICK;
+            }
+            if held(KEY_RADIO) {
+                buttons |= LEFT;
+            }
+            if held(KEY_HEADLIGHTS) {
+                buttons |= X;
+            }
         }
-        if held(KEY_RADIO) {
-            buttons |= LEFT;
+        // `LARP_LEAN_GAMEPLAY_CAM`: lean only with the gameplay camera; in the
+        // title's other vehicle cameras the move keys keep the left stick.
+        if !(lean_gameplay && cinematic) {
+            left_y = on(KEY_SHIFT) - on(KEY_CTRL);
         }
-        if held(KEY_HEADLIGHTS) {
-            buttons |= X;
-        }
-        left_y = on(KEY_SHIFT) - on(KEY_CTRL);
     }
 
     // The pilot's seat (`LARP_FLIGHT_KEYS`): the keys fly (larpcity
@@ -1351,6 +1380,20 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wheel_keys_yield_to_the_item_wheel_and_the_lean_to_the_gameplay_camera() {
+        // Tab held: the radio key keeps its on-foot action (RB at the wheel).
+        assert!(driving_claims(KEY_RADIO, false, false, true));
+        assert!(!driving_claims(KEY_RADIO, false, true, true));
+        // A non-gameplay camera: Ctrl and Shift keep their bindings.
+        assert!(driving_claims(0xA2, false, false, true));
+        assert!(!driving_claims(0xA2, true, false, true));
+        // Switch off: the old rule (Ctrl always leans at the wheel).
+        assert!(driving_claims(0xA2, true, false, false));
+        // The handbrake already yielded in the cinematic camera.
+        assert!(!driving_claims(KEY_HANDBRAKE, true, false, true));
+    }
+
     use super::*;
 
     /// Hold the walk key: the stick keeps its direction and is shortened

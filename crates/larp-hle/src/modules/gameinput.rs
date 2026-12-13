@@ -743,8 +743,19 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 fn first_person_key() -> Option<u8> {
     static KEY: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
     *KEY.get_or_init(|| {
-        first_person_key_of(std::env::var("LARP_FIRST_PERSON_KEY").ok().as_deref())
+        let mods = std::env::var("LARP_NATIVE_MODS").is_ok_and(|v| v.trim() == "1");
+        first_person_key_with(std::env::var("LARP_FIRST_PERSON_KEY").ok().as_deref(), mods)
     })
+}
+
+/// [`first_person_key_of`], but with native mods on (`LARP_NATIVE_MODS=1`, experimental
+/// multiplayer) an unset key is F12: the multiplayer mod opens its server browser on F8.
+/// A key named in `LARP_FIRST_PERSON_KEY` wins either way; mods off, nothing changes.
+fn first_person_key_with(text: Option<&str>, mods: bool) -> Option<u8> {
+    if text.is_none() && mods {
+        return Some(0x7B);
+    }
+    first_person_key_of(text)
 }
 
 /// [`first_person_key`] for the variable's text (`None`: unset, F8).
@@ -2185,7 +2196,7 @@ mod host {
 
 #[cfg(test)]
 mod first_person_key_tests {
-    use super::first_person_key_of;
+    use super::{first_person_key_of, first_person_key_with};
 
     /// F8 by default (F7 is the capture key); `F1`..`F12`, a letter or a
     /// digit; `off`, `none`, `0` and nothing switch nothing.
@@ -2202,6 +2213,16 @@ mod first_person_key_tests {
         // Not a key the parser knows: no key, not the default.
         assert_eq!(first_person_key_of(Some("F13")), None);
         assert_eq!(first_person_key_of(Some("Mouse1")), None);
+    }
+
+    /// Native mods on (experimental multiplayer): unset moves to F12, a named key stays.
+    #[test]
+    fn native_mods_move_the_default_off_f8() {
+        assert_eq!(first_person_key_with(None, false), Some(0x77));
+        assert_eq!(first_person_key_with(None, true), Some(0x7B));
+        assert_eq!(first_person_key_with(Some("F8"), true), Some(0x77));
+        assert_eq!(first_person_key_with(Some("v"), true), Some(b'V'));
+        assert_eq!(first_person_key_with(Some("off"), true), None);
     }
 }
 

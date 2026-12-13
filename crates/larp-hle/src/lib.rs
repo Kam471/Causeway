@@ -11,6 +11,32 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
+/// `println!` and `eprintln!` for this crate, over `larp_core::out`: the
+/// standard ones panic when the write fails (a closed pipe, a full disk),
+/// which from a hook the title calls ends the game. Defined before the
+/// modules, so every one of them says its lines through these. `LARP_CONSOLE_SAFE=0`
+/// gives back the standard panic. (Tests keep the standard ones.)
+#[cfg(not(test))]
+macro_rules! println {
+    () => {
+        ::larp_core::out::stdout(format_args!(""))
+    };
+    ($($line:tt)*) => {
+        ::larp_core::out::stdout(format_args!($($line)*))
+    };
+}
+// (In some builds only the tests say a line to the standard error.)
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    () => {
+        ::larp_core::out::stderr(format_args!(""))
+    };
+    ($($line:tt)*) => {
+        ::larp_core::out::stderr(format_args!($($line)*))
+    };
+}
+
 /// Asserts a struct's size and field offsets against the Xbox console ABI.
 #[cfg(test)]
 macro_rules! assert_layout {
@@ -28,6 +54,7 @@ macro_rules! assert_layout {
     }};
 }
 
+mod achievements;
 mod host;
 pub mod firstperson;
 /// `LARP_JOIN_WAKE=1|report|all` (unset or `0`: nothing placed): wake sleeping job workers
@@ -57,6 +84,11 @@ pub mod exitgame;
 /// clock rows (SomeRandomGame 993f131): nothing is written unless the
 /// player uses a row.
 pub mod gameclock;
+
+/// `LARP_VISE` (VISE's files present = started, `0` = never): VISE, the
+/// script extender, started in this process the way its proxy does, for
+/// native-settings in the game's own Settings screen (`LARP_NS_XML`).
+pub mod vise;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};

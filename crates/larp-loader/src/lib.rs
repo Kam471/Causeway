@@ -21,9 +21,41 @@
 //!    point on a thread with the stack size the image asks for; from then
 //!    on, pass every thread start and end on to the attached images.
 
+/// `println!`, `eprintln!` and `eprint!` for this crate, over `larp_core::out`: the
+/// standard ones panic when the write fails (a closed pipe, a full disk),
+/// which from a hook the title calls ends the game. Defined before the
+/// modules, so every one of them says its lines through these. `LARP_CONSOLE_SAFE=0`
+/// gives back the standard panic. (Tests keep the standard ones.)
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! println {
+    () => {
+        ::larp_core::out::stdout(format_args!(""))
+    };
+    ($($line:tt)*) => {
+        ::larp_core::out::stdout(format_args!($($line)*))
+    };
+}
+#[cfg(not(test))]
+macro_rules! eprintln {
+    () => {
+        ::larp_core::out::stderr(format_args!(""))
+    };
+    ($($line:tt)*) => {
+        ::larp_core::out::stderr(format_args!($($line)*))
+    };
+}
+#[cfg(not(test))]
+macro_rules! eprint {
+    ($($text:tt)*) => {
+        ::larp_core::out::stderr_text(format_args!($($text)*))
+    };
+}
+
 pub mod callhook;
 mod console_insn;
 mod crash;
+mod crash_dump;
 mod detour;
 mod hooks;
 pub mod prepare;

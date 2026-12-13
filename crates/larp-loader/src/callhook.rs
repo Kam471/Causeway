@@ -92,6 +92,18 @@ fn after_code(after: usize) -> Vec<u8> {
     c
 }
 
+/// `LARP_ICACHE_FLUSH`: flush the instruction cache after a generated thunk is
+/// made executable (on unless `0` or `off`). Source larpcity 0734aa20 and
+/// b5a0d360 (vanya890).
+pub(crate) fn flush_new_code(at: *const core::ffi::c_void, len: usize) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| !matches!(std::env::var("LARP_ICACHE_FLUSH").as_deref(), Ok("0") | Ok("off")));
+    if on {
+        // SAFETY: a range the caller just mapped and filled.
+        unsafe { FlushInstructionCache(GetCurrentProcess(), at, len) };
+    }
+}
+
 /// Our code on a fresh page near `near_to`, made executable.
 fn place(near_to: usize, code: &[u8]) -> Result<usize> {
     if code.len() > 4096 {
@@ -105,6 +117,7 @@ fn place(near_to: usize, code: &[u8]) -> Result<usize> {
     if unsafe { VirtualProtect(page as _, 4096, PAGE_EXECUTE_READ, &mut old) } == 0 {
         bail!("VirtualProtect(hook thunk) failed: {}", std::io::Error::last_os_error());
     }
+    flush_new_code(page as _, code.len());
     Ok(page as usize)
 }
 

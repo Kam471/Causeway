@@ -25,6 +25,8 @@
 mod file;
 mod look;
 mod menu;
+/// `LARP_NS_XML`: native-settings' `NativeSettings.xml` from this build's options.
+pub(crate) mod nsxml;
 mod share;
 
 use std::collections::BTreeMap;

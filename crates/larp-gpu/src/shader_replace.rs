@@ -347,9 +347,20 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
+    // `<hash>.<stage>.vodka.dxil` (`LARP_VODKA_SHADERS`, on unless `0` or `off`): vodka's own
+    // replacement of a program. Sorted after the plain file of its program, it takes that
+    // file's place, or is the program's replacement where there is none. Off, not read at all.
+    let vodka_on = vodka_on(std::env::var_os("LARP_VODKA_SHADERS").as_deref());
     for path in paths {
+        let vodka = is_vodka_file(&path);
+        if vodka && !vodka_on {
+            continue;
+        }
         match load(&path) {
             Ok((key, file)) => {
+                if vodka {
+                    tracing::info!(file = %path.display(), "shader replacement: VODKA's (LARP_VODKA_SHADERS, on by default, =0 turns it off; skuza-oss/vodka)");
+                }
                 files.insert(key, file);
             }
             Err(why) => {
@@ -419,6 +430,21 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         "shader replacements: folder read"
     );
     Ok(files)
+}
+
+/// `LARP_VODKA_SHADERS`' value (`None`: unset): on unless `0` or `off` (trimmed, any case).
+fn vodka_on(value: Option<&std::ffi::OsStr>) -> bool {
+    let off = value.is_some_and(|v| {
+        let v = v.to_string_lossy();
+        let v = v.trim();
+        v == "0" || v.eq_ignore_ascii_case("off")
+    });
+    !off
+}
+
+/// Whether `path` names a VODKA variant, `<hash>.<stage>.vodka.dxil`.
+fn is_vodka_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".vodka.dxil"))
 }
 
 /// The (hash, stage name, stage) a file of the folder is for, by its name:
@@ -532,7 +558,7 @@ fn read_interface(path: &Path) -> Result<Interface, String> {
 /// refused.
 fn load(path: &Path) -> Result<((String, &'static str), File), String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let Some((hash, stage, kind)) = key(name, ".dxil") else {
+    let Some((hash, stage, kind)) = key(name, ".vodka.dxil").or_else(|| key(name, ".dxil")) else {
         return Err(
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
         );
@@ -989,6 +1015,25 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_vodka_file_names_its_program_and_has_its_own_switch() {
+        let named = |n: &str| key(n, ".vodka.dxil").map(|(h, s, _)| (h, s));
+        let hash = "0123456789abcdef";
+        assert_eq!(named(&format!("{hash}.compute.vodka.dxil")), Some((hash.to_owned(), "compute")));
+        assert_eq!(named(&format!("{hash}.compute.dxil")), None);
+        assert_eq!(named(&format!("{hash}.compute.other.dxil")), None);
+        assert!(is_vodka_file(Path::new("a/0123456789abcdef.pixel.vodka.dxil")));
+        assert!(!is_vodka_file(Path::new("a/0123456789abcdef.pixel.dxil")));
+        // Sorted after the plain file of its program, so it takes that file's place.
+        let mut names = [format!("{hash}.compute.vodka.dxil"), format!("{hash}.compute.dxil")];
+        names.sort();
+        assert!(names[1].ends_with(".vodka.dxil"));
+        // `LARP_VODKA_SHADERS`: on unset, `1`, `on`; off with `0` or `off`.
+        let on = |v: Option<&str>| vodka_on(v.map(std::ffi::OsStr::new));
+        assert!(on(None) && on(Some("1")) && on(Some(" on ")));
+        assert!(!on(Some("0")) && !on(Some(" 0 ")) && !on(Some("OFF")));
+    }
+
     use super::*;
 
     #[test]

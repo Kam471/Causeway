@@ -101,6 +101,10 @@ pub(crate) struct Shadow {
     seen: AtomicU64,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
+    /// Skip the taken buffers' sub-ranges in [`Shadow::copy`] (a window made
+    /// clean of them, `LARP_WINDOW_CLEAR_OF_TAKEN`; false for a window whose
+    /// own ask met a taken buffer).
+    skip_taken: bool,
     /// `buffer` is in the card's memory and `data` maps it there
     /// (write-combined, over the bus): the CPU writes it and must not read
     /// it ([`WINDOW_MAPPED_MOST`]).
@@ -2157,6 +2161,7 @@ impl Shadow {
             card: None,
             seen: AtomicU64::new(u64::MAX),
             window: false,
+            skip_taken: true,
             mapped: false,
             owned: false,
             taken: false,
@@ -3398,6 +3403,25 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
+        // A window made clear of the taken buffers keeps clear of ones taken
+        // since: those sub-ranges are left out of the copy, from one read of
+        // the region map (empty, without allocating, when nothing is taken).
+        if from < to && self.window && !self.owned && self.skip_taken && window_clear_of_taken() {
+            let taken = crate::regions::taken_in(from, to);
+            if !taken.is_empty() {
+                let mut copied = 0;
+                for (lo, hi) in outside(from, to, taken) {
+                    #[cfg(feature = "diagnostics")]
+                    crate::regions::read(lo, hi);
+                    // SAFETY: inside the mapping (`lo` and `hi` are within `[from, to)`, inside the buffer).
+                    let at = unsafe { self.data.add(lo - start) };
+                    crate::host::copy_mapped(at, lo as *const u8, hi - lo, false);
+                    self.card_changed(lo - start, hi - start);
+                    copied += hi - lo;
+                }
+                return copied;
+            }
+        }
         #[cfg(feature = "diagnostics")]
         if from < to {
             crate::regions::read(from, to);
@@ -5254,6 +5278,15 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             if old.is_some() {
                 crate::descriptor::stage::changed(key.0, entry.end);
             }
+            // `LARP_CARDED_FIRST`: a copy with a card side is in the list of those the
+            // sends bring up to date (`card_dirty`) before any other thread can find it: a
+            // write between its publishing and its listing was seen a send late (the card
+            // side used stale meanwhile). The list's lock is taken under the table's and
+            // never the other way round.
+            let carded_first = crate::perf_flags::carded_first() && copy.card.is_some();
+            if carded_first {
+                CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&copy));
+            }
             entry.shadow = Some(copy.clone());
             drop(map);
             match sends {
@@ -5277,7 +5310,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             if let Some(old) = old {
                 crate::host::retire(old);
             }
-            if copy.card.is_some() {
+            if copy.card.is_some() && !carded_first {
                 CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&copy));
             }
             note_small(&copy);
@@ -5508,10 +5541,36 @@ fn cover(windows: impl Iterator<Item = (u64, u64)>) -> u64 {
 /// Copies of title memory outside buffers, by (start, length).
 static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::new());
 
+/// `LARP_WINDOW_CLEAR_OF_TAKEN` (on unless `0` or `off`; larp-rtx, from
+/// larpcity #392 by Lakanya): the 4 MiB windows over title memory outside
+/// buffers are clamped clear of the buffers the GPU has taken, and their
+/// copies leave taken sub-ranges out, so a window never copies bytes a taken
+/// buffer holds. Off: windows as before. Read once.
+fn window_clear_of_taken() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_WINDOW_CLEAR_OF_TAKEN",
+            crate::switch_on("LARP_WINDOW_CLEAR_OF_TAKEN"),
+            "shadow: loose windows kept clear of taken buffers",
+        )
+    })
+}
+
 #[track_caller]
 fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
     let (start, len) = window_of(address, end, WINDOW);
+    // `LARP_WINDOW_CLEAR_OF_TAKEN`: clamped clear of taken buffers, and
+    // whether it is still over one, from one read of the region map.
+    // Off: as made, and over a taken buffer where it meets one.
+    let (start, len, over_taken) = if window_clear_of_taken() {
+        let (s, l, over) =
+            crate::regions::window_clear_of_taken(address as usize, end as usize, start as usize, len as usize);
+        (s as u64, l as u64, over)
+    } else {
+        (start, len, crate::regions::touches_taken(start as usize, len as usize))
+    };
     // A window that would begin in the first 64 KiB, for an ask above it
     // ([`NULL_PAGE`]): none either. One run refused every ask below
     // 0x10000 and still had the window at 0 (1.3 refreshes a frame, 5.6 MB,
@@ -5555,8 +5614,10 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         return Some(shadow);
     }
     // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
-    // its bytes there title memory's (counted, and said).
-    if crate::regions::touches_taken(start as usize, len as usize) {
+    // its bytes there title memory's (counted, and said). With
+    // `LARP_WINDOW_CLEAR_OF_TAKEN` reached only when the ask itself meets
+    // the buffer, so the window could not be clamped clear of it.
+    if over_taken {
         crate::regions::window_over_taken(
             address as usize,
             (end - address) as usize,
@@ -5586,6 +5647,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     }
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
+    shadow.skip_taken = !over_taken;
     shadow.mapped = is_mapped;
     let shadow = Arc::new(shadow);
     note(&shadow);

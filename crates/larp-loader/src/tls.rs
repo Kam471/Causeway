@@ -148,6 +148,7 @@ fn thunks(block: *mut u8, index: u32) -> Result<usize> {
             std::io::Error::last_os_error()
         );
     }
+    crate::callhook::flush_new_code(block as _, 4096);
     Ok(block as usize)
 }
 

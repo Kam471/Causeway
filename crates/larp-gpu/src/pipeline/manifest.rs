@@ -56,7 +56,20 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 24] = [
+const RUNTIME_ONLY: [&str; 38] = [
+    // Of the vodka 12-12 ports: runtime knobs and diagnostics, none reaches a pipeline's description.
+    "LARP_FENCE_NO_INIT",
+    "LARP_TEX_BLOCK_STREAMING",
+    "LARP_TEX_BLOCK_MB",
+    "LARP_UPLOAD_ARENA_SHARED",
+    "LARP_UPLOAD_ARENA_AHEAD",
+    "LARP_ALIAS_FLOAT_SPLIT",
+    "LARP_HITCH_MS",
+    "LARP_MIPS_READ_POOL",
+    "LARP_TEXTURE_ALLOC_INFO_CACHE",
+    "LARP_TEXHEAP_FAST_SEARCH",
+    "LARP_ASYNC_RESIDENT",
+    "LARP_GPU_DETILE",
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -83,6 +96,9 @@ const RUNTIME_ONLY: [&str; 24] = [
     "LARP_RAM_GUARD",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_KEPT_MIPS_MB",
+    // Of the larp-rtx ports: barrier scoping, no part of a pipeline's description.
+    "LARP_TARGETED_BARRIERS",
+    "LARP_WINDOW_CLEAR_OF_TAKEN",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -98,6 +114,18 @@ const RUNTIME_ONLY_INPUT: [&str; 7] = [
     "LARP_DSP_REVERB",
     "LARP_SUBRENDER_WORKERS",
 ];
+
+/// Nor does `LARP_ALIAS_SHARE`: alias-pool sharing selects the resources' backing memory, not a
+/// pipeline's description (larpcity 47cffcc3, mihalij, GPL-3.0), so trying it on and off kept no
+/// manifest before. `LARP_WARM_MANIFEST_ALIAS` (on unless `0` or `off`); off leaves it in the
+/// identity as before.
+const RUNTIME_ONLY_ALIAS: [&str; 1] = ["LARP_ALIAS_SHARE"];
+
+/// Whether [`RUNTIME_ONLY_ALIAS`] is left out of the identity.
+fn alias_left_out() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_WARM_MANIFEST_ALIAS"))
+}
 
 /// Whether [`RUNTIME_ONLY_INPUT`] is left out of the identity.
 fn inputs_left_out() -> bool {
@@ -578,6 +606,7 @@ fn affects_blobs(key: &OsStr) -> bool {
     (key.starts_with("LARP_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !(inputs_left_out() && RUNTIME_ONLY_INPUT.contains(&key.as_str()))
+        && !(alias_left_out() && RUNTIME_ONLY_ALIAS.contains(&key.as_str()))
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -677,6 +706,9 @@ mod tests {
             "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
+            "LARP_FENCE_NO_INIT", "LARP_TEX_BLOCK_STREAMING", "LARP_TEX_BLOCK_MB", "LARP_UPLOAD_ARENA_SHARED",
+            "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL",
+            "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
@@ -736,6 +768,10 @@ mod tests {
         }
         for knob in RUNTIME_ONLY_INPUT {
             assert!(!affects_blobs(OsStr::new(knob)) || !inputs_left_out(), "{knob}");
+            assert!(!RUNTIME_ONLY.contains(&knob), "{knob} is listed twice");
+        }
+        for knob in RUNTIME_ONLY_ALIAS {
+            assert!(!affects_blobs(OsStr::new(knob)) || !alias_left_out(), "{knob}");
             assert!(!RUNTIME_ONLY.contains(&knob), "{knob} is listed twice");
         }
         for place in PLACES {

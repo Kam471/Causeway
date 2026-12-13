@@ -500,6 +500,12 @@ pub(crate) fn send(host: &crate::host::Host) {
                 continue;
             }
             let Some(k) = e.chunks.remove(&c) else { continue };
+            // `LARP_SPARSE_UNMAP_ORDER`: an idle chunk unmapped from a buffer still alive:
+            // the copy queue goes on writing that buffer's other chunks, and its writes
+            // after this are to wait for the unmapping as for a mapping.
+            if crate::perf_flags::sparse_unmap_order() {
+                geometry |= e.class == Class::Geometry;
+            }
             let tiles = (e.chunk / TILE) as u32;
             unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
             back.push(k.tiles);

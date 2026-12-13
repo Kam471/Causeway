@@ -26,6 +26,12 @@
 //! - `LARP_MOVREL_WATERFALL`: waterfall loops over an M0 register index
 //!   (`v_movrels`/`v_movreld`) proven like a descriptor's and run once for every lane
 //!   (Darner de329bf, `DARNER_MOVREL_WATERFALL`). In `resource.rs`.
+//! - `LARP_FMA_SPLIT` (on; `0` restores the old form): the console's fused f32 multiply-adds
+//!   (`v_fma_f32`, `v_fmaak_f32`, `v_fmamk_f32`, `v_fmac_f32`) as a multiply then an add
+//!   instead of DXIL `FMad`, which a driver may or may not fuse. Source: dilih-stable 1.4
+//!   (fc49d61, from the bandaid larp fork), who saw a tiled shadow pass rebuild a normal
+//!   wrong under `FMad` on NVIDIA (hard 16 x 16 blocks on sunlit faces). `v_mad_*`,
+//!   `v_mac_*`, f16 and `v_div_fmas_f32` keep their form. Part of the shader cache key.
 //! - `LARP_TILE_BALANCE_CAP` (off unless `1`, or a number of rounds): `CS_ShadowTileBalanceRTCost`'s loops stop
 //!   after 1,024 rounds instead of the compute stage's 4,096 (Darner de329bf,
 //!   `DARNER_SHADER_LOOP_LIMIT_OF`'s default). Off by default: on here (LA2, 2026-12-05) the
@@ -37,8 +43,9 @@ use super::{Attr, Bin, Fields, Inst, Lower, Program, V, pred};
 use crate::emit::bitcode::Module;
 
 /// The switches on unless the environment says `0`: exact by their tests
-/// (`native_bit_fields_match_the_hardware`, `the_minmax_skip_changes_no_result`).
-const ON_UNLESS_OFF: &[&str] = &["LARP_BFE_NATIVE", "LARP_MINMAX_NONZERO"];
+/// (`native_bit_fields_match_the_hardware`, `the_minmax_skip_changes_no_result`), and
+/// `LARP_FMA_SPLIT` (not bit-exact against `FMad`; see its entry).
+const ON_UNLESS_OFF: &[&str] = &["LARP_BFE_NATIVE", "LARP_MINMAX_NONZERO", "LARP_FMA_SPLIT"];
 
 fn switch(name: &str) -> bool {
     match std::env::var_os(name) {
@@ -72,6 +79,10 @@ pub(super) fn bfe_native_on() -> bool {
 
 fn colour_guard_on() -> bool {
     once!("LARP_COLOUR_GUARD")
+}
+
+fn fma_split_on() -> bool {
+    once!("LARP_FMA_SPLIT")
 }
 
 fn barrier_uav_on() -> bool {
@@ -159,6 +170,24 @@ fn guarded_bits(bits: u32) -> u32 {
 }
 
 impl Lower<'_> {
+    /// A console fused f32 multiply-add `a * b + c`: with `LARP_FMA_SPLIT` (on), a multiply
+    /// then an add, each rounded; with `=0`, DXIL `FMad` as before.
+    pub(super) fn fused(&mut self, a: V, b: V, c: V) -> V {
+        if !fma_split_on() {
+            return self.fmad(a, b, c);
+        }
+        let blk = self.cur;
+        let m = self.s.m.bin(blk, Bin::Mul, a, b);
+        let r = self.s.m.bin(blk, Bin::Add, m, c);
+        if crate::emit::shader_fast() {
+            // (`LARP_FAST_FP`: the pair keeps no flags, or the driver may
+            // fuse it again; DILIH 1.4.1.)
+            self.s.m.keep_strict(m);
+            self.s.m.keep_strict(r);
+        }
+        r
+    }
+
     /// [`Lower::bfe`] with DXIL's bit field extract: `[iu]bfe` takes width and offset
     /// mod 32, gives 0 for width 0 and `src >> offset` (arithmetic for `Ibfe`) where the
     /// field runs to or past bit 31, which is the hardware's rule. Only widths from 32 on
@@ -303,6 +332,12 @@ fn needed(p: &Program, emitted: impl Fn(usize, usize) -> bool) -> HashSet<(usize
 mod tests {
     use super::*;
     use crate::ir;
+
+    #[test]
+    fn the_fma_split_is_on_unless_turned_off() {
+        assert!(ON_UNLESS_OFF.contains(&"LARP_FMA_SPLIT"));
+        assert!(crate::SWITCHES.contains(&"LARP_FMA_SPLIT"));
+    }
 
     #[test]
     fn only_a_constant_off_zero_spares_the_minmax_test() {

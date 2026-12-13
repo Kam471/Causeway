@@ -731,12 +731,22 @@ impl State {
             ));
             return None;
         }
+        // `LARP_RECT_PIECE_LIVE`: the buffers whose memory lies in it have their pieces
+        // released before the block is given back (decommitted, or free to hand out): a
+        // read of a piece's copy made at a submission holds the pieces' lock and is waited
+        // for here (lock order: this one, then the pieces').
+        let pieces_first = crate::perf_flags::rect_piece_live();
+        if pieces_first {
+            crate::pieces::released(address, PAGE << b.order);
+        }
         self.blocks.remove(&page);
         self.give(page, b.order as usize, b.committed);
         self.counted = self.counted.saturating_sub(round64k(bytes));
         // The buffers whose memory lies in it have their pieces released, and the
         // ray-tracing structures named in it end.
-        crate::pieces::released(address, PAGE << b.order);
+        if !pieces_first {
+            crate::pieces::released(address, PAGE << b.order);
+        }
         crate::rt::released(address, PAGE << b.order);
         Some(b)
     }

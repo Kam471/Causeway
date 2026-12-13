@@ -1,0 +1,191 @@
+//! Native mods folder: the groundwork for multiplayer mods (`LARP_NATIVE_MODS`).
+//!
+//! Off unless `LARP_NATIVE_MODS=1`; off, nothing here runs and the layer starts the title as
+//! before. On, every `*.dll` in the mods folder is loaded into the process once, after the
+//! layer's own hooks and before the title's first thread runs, in name order. Nothing else:
+//! no table of functions is handed over and no export is called. A mod that needs a mod API
+//! brings its own host (a self-hosting DLL that finds the title and hooks it from its
+//! `DllMain` thread), which is what the "larp-derived DLL loader" contract of the
+//! community's multiplayer mods asks of a runner.
+//!
+//! A DLL that exports `larp_mod_main` is a mod for a mod API host, which this layer is not: it
+//! is left for its host to load (from a copy, so the mod's updater can write over the file),
+//! unless its name ends in `_host` (a host that is a mod too, like sixm's `sixm_host.dll`).
+//!
+//! The folder is `LARP_MODS`, else `LARP_MODS_DIR`, else `mods` beside `larp.exe`. Names
+//! starting with `_` or `.` are skipped, so a mod is parked by renaming it. Loaded modules are
+//! never unloaded: a mod's threads and hooks live as long as the process.
+//!
+//! Multiplayer itself (netcode, player sync, servers) is the mod's, not the layer's.
+
+use std::path::{Path, PathBuf};
+
+/// The switch: on only when asked for with `1` (trimmed).
+pub(crate) fn asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// The mods folder: `LARP_MODS`, else `LARP_MODS_DIR`, else `mods` beside the layer's exe.
+/// Empty values count as unset.
+pub(crate) fn folder(mods: Option<&str>, mods_dir: Option<&str>, exe_dir: &Path) -> PathBuf {
+    let given = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(PathBuf::from);
+    given(mods).or_else(|| given(mods_dir)).unwrap_or_else(|| exe_dir.join("mods"))
+}
+
+/// The files to load out of a folder's names: `*.dll` (any case), not starting with `_` or
+/// `.`, in name order ignoring case, each once.
+pub(crate) fn pick<I, S>(names: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let mut picked: Vec<String> = names
+        .into_iter()
+        .map(Into::into)
+        .filter(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.len() > 4 && lower.ends_with(".dll") && !n.starts_with('_') && !n.starts_with('.')
+        })
+        .collect();
+    picked.sort_by_key(|n| n.to_ascii_lowercase());
+    picked.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    picked
+}
+
+/// Whether the layer loads a DLL itself: yes unless it is a mod for a mod API host (exports
+/// `larp_mod_main`) whose name does not end in `_host`.
+pub(crate) fn loads(name: &str, exports_mod_main: bool) -> bool {
+    let stem = name.get(..name.len().saturating_sub(4)).unwrap_or(name);
+    !exports_mod_main || stem.to_ascii_lowercase().ends_with("_host")
+}
+
+/// Whether the DLL at `path` exports `larp_mod_main`; `None` when it is not a readable image.
+fn exports_mod_main(path: &Path) -> Option<bool> {
+    let data = std::fs::read(path).ok()?;
+    let info = larp_pe::ImageInfo::parse(&data).ok()?;
+    Some(info.exports.iter().any(|e| e.name.as_deref() == Some("larp_mod_main")))
+}
+
+/// Loads the mods folder when `LARP_NATIVE_MODS=1`. Call once, after the layer's hooks and
+/// before the title's first thread. Every failure is a log line; the title starts regardless.
+pub(crate) fn load() {
+    if !asked(std::env::var("LARP_NATIVE_MODS").ok().as_deref()) {
+        return;
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = folder(
+        std::env::var("LARP_MODS").ok().as_deref(),
+        std::env::var("LARP_MODS_DIR").ok().as_deref(),
+        &exe_dir,
+    );
+    let names = match std::fs::read_dir(&dir) {
+        Ok(entries) => pick(
+            entries
+                .filter_map(Result::ok)
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| e.file_name().to_string_lossy().into_owned()),
+        ),
+        Err(e) => {
+            println!("mods           folder {} not read: {e}", dir.display());
+            return;
+        }
+    };
+    if names.is_empty() {
+        println!("mods           none in {}", dir.display());
+        return;
+    }
+    for name in &names {
+        let path = dir.join(name);
+        match exports_mod_main(&path) {
+            None => {
+                println!("mods           {name} not loaded (not a readable DLL)");
+                continue;
+            }
+            Some(api) if !loads(name, api) => {
+                println!("mods           {name} left to its host (a mod API mod)");
+                continue;
+            }
+            Some(_) => {}
+        }
+        match load_one(&path) {
+            Ok(()) => println!("mods           loaded {name}"),
+            Err(code) => println!("mods           {name} not loaded (error {code})"),
+        }
+    }
+    // The multiplayer mod opens its server browser on F8: with mods on, an unset first person
+    // key is F12 (`larp_hle` gameinput); one set to F8 by hand stays and clashes.
+    match std::env::var("LARP_FIRST_PERSON_KEY").ok() {
+        None => println!("mods           first person key moved to F12 (mods use F8)"),
+        Some(k) if k.trim().eq_ignore_ascii_case("F8") => {
+            println!("mods           first person is on F8 by LARP_FIRST_PERSON_KEY: a mod's F8 clashes");
+        }
+        Some(_) => {}
+    }
+}
+
+/// Loads one DLL by full path; its own dependencies resolve from its folder first.
+#[cfg(windows)]
+fn load_one(path: &Path) -> Result<(), u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a NUL-terminated full path. Loading runs the mod's DllMain: the mod is code the
+    // player chose to put in the folder, as with any DLL mod.
+    let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    if module.is_null() {
+        // SAFETY: no other call in between.
+        return Err(unsafe { GetLastError() });
+    }
+    // Never freed: the mod lives as long as the process.
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn load_one(_path: &Path) -> Result<(), u32> {
+    Err(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn off_unless_one() {
+        assert!(!asked(None));
+        for v in ["", "0", "off", "on", "true", "2"] {
+            assert!(!asked(Some(v)), "{v:?}");
+        }
+        assert!(asked(Some("1")));
+        assert!(asked(Some(" 1\r\n")));
+    }
+
+    #[test]
+    fn folder_order() {
+        let exe = Path::new("play").join("bin");
+        assert_eq!(folder(None, None, &exe), exe.join("mods"));
+        assert_eq!(folder(Some("  "), None, &exe), exe.join("mods"));
+        assert_eq!(folder(None, Some("b"), &exe), PathBuf::from("b"));
+        assert_eq!(folder(Some(" a "), Some("b"), &exe), PathBuf::from("a"));
+    }
+
+    #[test]
+    fn mod_api_mods_are_left_to_their_host() {
+        assert!(loads("plain.dll", false));
+        assert!(!loads("sixm.dll", true));
+        assert!(loads("sixm_host.dll", true));
+        assert!(loads("SIXM_HOST.DLL", true));
+        assert!(!loads("host.dll", true));
+        assert!(!loads("my_hostage.dll", true));
+    }
+
+    #[test]
+    fn picks_dlls_in_name_order() {
+        let names = ["zeta.DLL", "readme.txt", "_parked.dll", ".hidden.dll", "Alpha.dll", "x.dll.bak", ".dll", "beta.dll", "ALPHA.DLL"];
+        assert_eq!(pick(names), ["Alpha.dll", "beta.dll", "zeta.DLL"]);
+        assert!(pick(Vec::<String>::new()).is_empty());
+    }
+}

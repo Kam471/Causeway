@@ -1,0 +1,93 @@
+//! Long-frame diagnostics (`LARP_HITCH_MS`).
+//!
+//! Adapted from vodka 360e65a (skuza-oss), whose notes credit recompdev/tequila.
+//! Places that can hold up a frame add the time they waited to a slot; when
+//! the present that ends a frame came `LARP_HITCH_MS` (default 65) or more
+//! after the one before, the slots are said with the frame. Slots overlap
+//! (threads wait at the same time, waits nest): they are not summed and not
+//! taken from the frame's time. `LARP_HITCH_MS=0` turns it off: nothing is
+//! counted and nothing is said.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) const PRESENT: usize = 0;
+pub(crate) const DLSSFG: usize = 1;
+pub(crate) const PREP: usize = 2;
+pub(crate) const GPU_WAIT: usize = 3;
+pub(crate) const FRAME_WAIT: usize = 4;
+pub(crate) const PSO_WAIT: usize = 5;
+const SLOTS: usize = 6;
+
+static US: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
+static DRAWN_BEFORE: AtomicU64 = AtomicU64::new(0);
+
+/// The threshold in microseconds; 0 is off.
+fn threshold_us() -> u64 {
+    static THRESHOLD: OnceLock<u64> = OnceLock::new();
+    *THRESHOLD.get_or_init(|| threshold_from(std::env::var("LARP_HITCH_MS").ok().as_deref()))
+}
+
+fn threshold_from(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(65).saturating_mul(1000)
+}
+
+/// Adds `us` microseconds waited to `slot`.
+#[inline]
+pub(crate) fn note_us(slot: usize, us: u64) {
+    if us > 0 && threshold_us() != 0 {
+        US[slot].fetch_add(us, Ordering::Relaxed);
+    }
+}
+
+/// Whether the interval of `dt_us` between two presents is a hitch.
+fn is_hitch(dt_us: u32, threshold: u64) -> bool {
+    threshold > 0 && u64::from(dt_us) >= threshold
+}
+
+/// A frame was presented `dt_us` after the one before: says the slots if
+/// that was a hitch, and starts them again.
+pub(crate) fn frame(dt_us: u32) {
+    let threshold = threshold_us();
+    if threshold == 0 {
+        return;
+    }
+    let slots = US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    let drawn = crate::draw::drawn();
+    let draws = drawn.saturating_sub(DRAWN_BEFORE.swap(drawn, Ordering::Relaxed));
+    if is_hitch(dt_us, threshold) && !crate::pipeline::holding_input() {
+        let ms = |slot: usize| format!("{:.1}", slots[slot] as f64 / 1e3);
+        tracing::warn!(
+            dt_ms = format_args!("{:.1}", f64::from(dt_us) / 1e3),
+            present_ms = ms(PRESENT),
+            dlssfg_ms = ms(DLSSFG),
+            prep_ms = ms(PREP),
+            gpu_wait_ms = ms(GPU_WAIT),
+            frame_wait_ms = ms(FRAME_WAIT),
+            pso_wait_ms = ms(PSO_WAIT),
+            draws,
+            making = crate::pipeline::making(),
+            "hitch: frame interval over the threshold (LARP_HITCH_MS; the times overlap across threads)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_hitch, threshold_from};
+
+    #[test]
+    fn the_threshold_defaults_to_65_ms_and_zero_is_off() {
+        assert_eq!(threshold_from(None), 65_000);
+        assert_eq!(threshold_from(Some(" 40 ")), 40_000);
+        assert_eq!(threshold_from(Some("x")), 65_000);
+        assert_eq!(threshold_from(Some("0")), 0);
+    }
+
+    #[test]
+    fn an_interval_at_the_threshold_is_a_hitch_unless_off() {
+        assert!(!is_hitch(64_999, 65_000));
+        assert!(is_hitch(65_000, 65_000));
+        assert!(!is_hitch(u32::MAX, 0));
+    }
+}

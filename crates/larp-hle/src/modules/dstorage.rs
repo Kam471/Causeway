@@ -54,10 +54,18 @@ const FACTORY: Guid = Guid::new(
 );
 const E_NOINTERFACE: HRESULT = 0x8000_4002_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
+const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_HANDLE_EOF)`: the source ends early.
 const END_OF_FILE: HRESULT = 0x8007_0026_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_INVALID_DATA)`: a bad compressed stream.
 const INVALID_DATA: HRESULT = 0x8007_000D_u32 as i32;
+/// What a request reports when running it panicked on a worker
+/// ([`execute_guarded`], [`landed_guarded`]): the worker fails it with this
+/// rather than dying and leaving its lane's staging held, its status
+/// unwritten and `close_lane` waiting on its `running` set forever.
+/// `E_FAIL`: the panic is a fault on our side, not something wrong with
+/// the title's request.
+const WORKER_PANICKED: HRESULT = E_FAIL;
 
 type Out = *mut *mut c_void;
 
@@ -307,13 +315,36 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    /// The file's length, asked of the host once ([`File::len`]).
+    len: OnceLock<u64>,
 }
 
 impl File {
     /// `seeks`: whether the drive under `file` pays for seeks (`None`: the
     /// host can't tell). Reads go side by side only where it's known not to.
     fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
-        File { file, readers: Mutex::new(Vec::new()), no_readers: AtomicBool::new(seeks != Some(false)), id }
+        File {
+            file,
+            readers: Mutex::new(Vec::new()),
+            no_readers: AtomicBool::new(seeks != Some(false)),
+            id,
+            len: OnceLock::new(),
+        }
+    }
+
+    /// The file's length: asked of the host at the first read and kept
+    /// (`LARP_DSTORAGE_LEN_ONCE`, on; `0` asks before every read). The
+    /// title's files are read-only archives, the same length while open.
+    fn len(&self) -> std::io::Result<u64> {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_LEN_ONCE")) {
+            return Ok(self.file.metadata()?.len());
+        }
+        if let Some(&len) = self.len.get() {
+            return Ok(len);
+        }
+        let len = self.file.metadata()?.len();
+        Ok(*self.len.get_or_init(|| len))
     }
 
     /// A handle of its own for one read: a returned one, else `file`
@@ -716,41 +747,142 @@ fn work(scheduler: &'static Scheduler) {
     }
     let mut lanes = scheduler.lock();
     loop {
-        let Some(mut job) = lanes.start() else {
+        let Some(job) = lanes.start() else {
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
         };
         drop(lanes);
-        stats::started(job.queued);
-        let result = execute(&job.request, job.into.as_ref());
-        // Release source staging budget before synchronous mip landing so another
-        // queued read can enter staging without waiting on GPU upload scheduling.
-        if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
-            let mut lanes = scheduler.lock();
-            lanes.release_staging(&mut job);
-            if std::mem::take(&mut lanes.starved) {
-                scheduler.work.notify_all();
-            }
-        }
-        // A read into a mip handle's transient buffer: its bytes are in
-        // (or failed), and the buffer it completes is detiled and its copy
-        // queued here, before the status entry after it is written
-        // (`Lanes::finish`): a view the title writes after the status never
-        // names a level whose copy is not queued. Its hold on the buffer's
-        // memory goes with it.
-        if let Some(into) = job.into.take() {
-            larp_gpu::mips::landed(into, result.is_ok());
-        }
-        stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
-        // Release the file handle before taking the scheduler lock and before
-        // `Lanes::finish` publishes status completion.
-        job.request.release_file();
-        lanes = stats::locked(|| scheduler.lock());
-        lanes.finish(&job, result.map(drop));
+        lanes = run_job(scheduler, job, execute, larp_gpu::mips::landed, panic_guard());
+    }
+}
+
+/// `LARP_DSTORAGE_PANIC_GUARD` (on unless `0` or `off`): a request that panics on a
+/// worker is failed (`E_FAIL`) and the worker lives on; off, the panic ends the worker
+/// as before. Read once.
+fn panic_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_PANIC_GUARD"))
+}
+
+/// Runs one started job to its finish: the request, the early staging
+/// release for a buffer destination, the mip landing, then `finish`.
+/// With `guard`, a panic in the request or the landing fails the request
+/// ([`WORKER_PANICKED`]) instead of killing this worker, after whose
+/// death no job of its running ones would finish: their staging would
+/// never be freed, their status never written, and their lane never
+/// closed. So `finish` runs on every path, and the job's staging is
+/// released exactly once on each of them.
+///
+/// Returns the lock `finish` left held, which `work` takes its next
+/// job under.
+fn run_job<'a>(
+    scheduler: &'a Scheduler,
+    mut job: Job,
+    execute: fn(&Request, Option<&Destination>) -> Result<Served, HRESULT>,
+    landed: fn(Destination, bool),
+    guard: bool,
+) -> MutexGuard<'a, Lanes> {
+    stats::started(job.queued);
+    let mut result = if guard { execute_guarded(&job, execute) } else { execute(&job.request, job.into.as_ref()) };
+    // Release source staging budget before synchronous mip landing so another
+    // queued read can enter staging without waiting on GPU upload scheduling.
+    if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
+        let mut lanes = scheduler.lock();
+        lanes.release_staging(&mut job);
         if std::mem::take(&mut lanes.starved) {
             scheduler.work.notify_all();
         }
-        scheduler.finished.notify_all();
+    }
+    // A read into a mip handle's transient buffer: its bytes are in
+    // (or failed), and the buffer it completes is detiled and its copy
+    // queued here, before the status entry after it is written
+    // (`Lanes::finish`): a view the title writes after the status never
+    // names a level whose copy is not queued. Its hold on the buffer's
+    // memory goes with it.
+    let landed_panicked = match job.into.take() {
+        Some(into) if guard => landed_guarded(&job, into, result.is_ok(), landed),
+        Some(into) => {
+            landed(into, result.is_ok());
+            false
+        }
+        None => false,
+    };
+    if landed_panicked && result.is_ok() {
+        result = Err(WORKER_PANICKED);
+    }
+    stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+    // Release the file handle before taking the scheduler lock and before
+    // `Lanes::finish` publishes status completion.
+    job.request.release_file();
+    let mut lanes = stats::locked(|| scheduler.lock());
+    lanes.finish(&job, result.map(drop));
+    if std::mem::take(&mut lanes.starved) {
+        scheduler.work.notify_all();
+    }
+    scheduler.finished.notify_all();
+    lanes
+}
+
+/// `execute` with its panic caught: the request fails
+/// ([`WORKER_PANICKED`], said here) and this worker lives to its
+/// `finish` in [`run_job`]. The request runs without the scheduler
+/// lock held and the job is only read, so unwinding out of it leaves
+/// nothing of the scheduler's locked or borrowed.
+fn execute_guarded(
+    job: &Job,
+    execute: fn(&Request, Option<&Destination>) -> Result<Served, HRESULT>,
+) -> Result<Served, HRESULT> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(&job.request, job.into.as_ref()))) {
+        Ok(result) => result,
+        Err(payload) => {
+            tracing::error!(
+                lane = job.lane,
+                seq = job.seq,
+                options = format_args!("{:#x}", job.request.options),
+                offset = job.request.offset,
+                source_size = job.request.source_size,
+                destination_size = job.request.destination_size,
+                intermediate_size = job.request.intermediate_size,
+                tag = job.request.tag,
+                name = text(job.request.name),
+                panic = panic_text(&*payload),
+                hr = format_args!("{:#010x}", WORKER_PANICKED as u32),
+                "dstorage: request panicked; failing it and keeping the worker"
+            );
+            Err(WORKER_PANICKED)
+        }
+    }
+}
+
+/// `larp_gpu::mips::landed` with its panic caught (and said): whether
+/// it panicked. As in [`execute_guarded`], no scheduler lock is held.
+fn landed_guarded(job: &Job, into: Destination, ok: bool, landed: fn(Destination, bool)) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| landed(into, ok))) {
+        Ok(()) => false,
+        Err(payload) => {
+            tracing::error!(
+                lane = job.lane,
+                seq = job.seq,
+                ok,
+                destination_size = job.request.destination_size,
+                name = text(job.request.name),
+                panic = panic_text(&*payload),
+                hr = format_args!("{:#010x}", WORKER_PANICKED as u32),
+                "dstorage: landing a read panicked; failing the request and keeping the worker"
+            );
+            true
+        }
+    }
+}
+
+/// A caught panic's message, for the log.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown".to_owned()
     }
 }
 
@@ -1600,7 +1732,7 @@ fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
     if size != 0 && *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_READ_RANGE")) {
         // SAFETY: a file object we created; the title keeps it open.
         let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
-        let file_len = state.file.metadata().map_err(|error| from_win32(&error))?.len();
+        let file_len = state.len().map_err(|error| from_win32(&error))?;
         if !range_fits(request.offset, request.source_size, file_len) {
             return Err(END_OF_FILE);
         }
@@ -1665,6 +1797,18 @@ fn into_destination(
             // SAFETY: the buffer holds the request's `destination_size`
             // bytes, at least `len`, and the request's hold keeps them until
             // it has run.
+            // `LARP_MIPS_READ_POOL`: the buffer's bytes are not zeroed when it is
+            // made (a pooled one holds an earlier read's), and its detiling
+            // reads every byte, so a pooled buffer is written whole: what the
+            // request does not bring is zeros.
+            if larp_gpu::mips::read_pool() {
+                let whole = request.destination_size as usize;
+                // SAFETY: as above, for the whole destination.
+                let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), whole.max(len)) };
+                let written = fill(&mut out[..len])?;
+                zero_rest(out, written);
+                return Ok(());
+            }
             let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
             return fill(out).map(drop);
         }
@@ -1685,6 +1829,13 @@ fn into_destination(
     // nothing to tell it again. (After a failure too: part may be written.)
     larp_gpu::kernel_wrote(request.destination as usize, len);
     done.map(drop)
+}
+
+/// Zeroes `out` from `written` on (nothing when the bytes written fill it).
+fn zero_rest(out: &mut [u8], written: usize) {
+    if let Some(rest) = out.get_mut(written..) {
+        rest.fill(0);
+    }
 }
 
 /// Slots by the 2020 order, which the argument shapes at
@@ -1720,6 +1871,21 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod queue_tests {
+    /// A mip buffer's destination is written whole: what the request does
+    /// not bring is zeros, whatever the buffer held before.
+    #[test]
+    fn the_rest_of_a_buffer_destination_is_zeroed() {
+        let mut out = [0xA5u8; 16];
+        super::zero_rest(&mut out, 10);
+        assert_eq!(out[..10], [0xA5; 10]);
+        assert_eq!(out[10..], [0; 6]);
+        let mut full = [0xA5u8; 4];
+        super::zero_rest(&mut full, 4);
+        assert_eq!(full, [0xA5; 4]);
+        super::zero_rest(&mut full, 9);
+        assert_eq!(full, [0xA5; 4]);
+    }
+
     #[test]
     fn a_file_range_past_the_end_does_not_fit() {
         assert!(range_fits(1, 4, 5));
@@ -2099,6 +2265,7 @@ mod queue_tests {
             file: std::fs::File::open(&path).unwrap(),
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
+            len: OnceLock::new(),
             id: None,
         };
         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
@@ -2307,5 +2474,23 @@ mod queue_tests {
 
         assert_eq!(release::<File>(file), 0);
         std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod panic_guard_tests {
+    use super::*;
+
+    #[test]
+    fn a_caught_panics_message_is_read_whatever_its_kind() {
+        let text = |f: fn()| panic_text(&*std::panic::catch_unwind(f).unwrap_err());
+        assert_eq!(text(|| panic!("a str")), "a str");
+        assert_eq!(text(|| panic!("{}", String::from("a string"))), "a string");
+        assert_eq!(text(|| std::panic::panic_any(7u32)), "unknown");
+    }
+
+    #[test]
+    fn a_worker_panic_is_the_hosts_fault_not_the_titles() {
+        assert_eq!(WORKER_PANICKED, E_FAIL);
     }
 }

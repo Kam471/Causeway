@@ -155,6 +155,9 @@ pub fn run(
         let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
         let want_ps = match env_lc.as_deref() {
             Some("xbox" | "live" | "follow") => false,
+            // `LARP_PROMPTS_PAD` (on unless `0`/`off`): `pad` is another name for xbox
+            // (larpcity 482e8b0c, BeegSchmooze).
+            Some("pad") if larp_core::switch_on("LARP_PROMPTS_PAD") => false,
             Some("playstation" | "ps" | "dualsense") => true,
             _ => larp_hle::modules::gameinput::playstation_pad_present(),
         };
@@ -302,6 +305,9 @@ pub fn run(
         // clock rows (the F10 menu's) verify the build and the clock's instruction themselves.
         unsafe { larp_hle::gameclock::install(&hash, image.base(), size) };
     }
+    // Native mods folder (`LARP_NATIVE_MODS=1`; unset: nothing loaded): after every hook,
+    // before the title's first thread, so a self-hosting mod sees the finished image.
+    crate::mods::load();
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -313,6 +319,10 @@ pub fn run(
     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    // VISE (`LARP_VISE`: only when its files are there; `0` never): after every
+    // hook of the layer, so its plugins (native-settings) patch a title the
+    // layer is done with; before the title runs, as VISE's proxy would be.
+    larp_hle::vise::start(&larp_hle::runtime::title().settings_file());
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
     let code = main

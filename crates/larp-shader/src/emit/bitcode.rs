@@ -300,6 +300,9 @@ pub(crate) struct Module {
     fast_fp: bool,
     strict_outputs: Vec<u32>,
     // larp-fast-key-end
+    /// Instructions written without `fast` whatever `fast_fp` says
+    /// ([`Self::keep_strict`]).
+    kept_strict: Vec<u32>,
 }
 
 impl Module {
@@ -460,6 +463,16 @@ impl Module {
         self.strict_outputs = ids;
     }
 
+    /// Keeps `v`, an instruction, without `fast` (`LARP_FAST_FP`); a float
+    /// product a kept sum reads keeps none either, so the driver cannot
+    /// fuse the pair again (`LARP_FMA_SPLIT`'s multiply then add). From
+    /// DILIH 1.4.1 (b01eee1, `bitcode/fastfp.rs` `keep_strict`).
+    pub fn keep_strict(&mut self, v: V) {
+        if let V::Inst(i) = v {
+            self.kept_strict.push(i);
+        }
+    }
+
     /// Whether `v` may hold a non-finite float (infinity or NaN) from a
     /// direct non-finite-producing op (`fdiv`/`v_rcp_f32`, `log2`, `rsqrt`,
     /// `exp2`, or a non-finite constant), traced up to `depth` hops through
@@ -599,6 +612,19 @@ impl Module {
             for_each_operand(&self.insts[i as usize].op, |v| {
                 mark(v, &mut strict, &mut work);
             });
+        }
+        for &i in &self.kept_strict {
+            let Some(s) = strict.get_mut(i as usize) else { continue };
+            *s = true;
+            if let Op::Bin(Bin::Add | Bin::Sub, a, b) = self.insts[i as usize].op {
+                for v in [a, b] {
+                    if let V::Inst(j) = v
+                        && matches!(self.insts[j as usize].op, Op::Bin(Bin::Mul, ..))
+                    {
+                        strict[j as usize] = true;
+                    }
+                }
+            }
         }
         strict
     }
@@ -1601,6 +1627,10 @@ fn signed(v: i64) -> u64 {
 #[derive(Default)]
 struct Writer {
     words: Vec<u32>,
+    /// `LARP_DIRECT_BITCODE` (larpcity f2cb0c1d, ilovetoscam): words are written straight to
+    /// bytes in `bytes`, and `words` stays empty. Off: the old word vector.
+    direct: bool,
+    bytes: Vec<u8>,
     cur: u64,
     bits: u32,
     /// Per open block: abbreviation width, index of its length word.
@@ -1609,12 +1639,34 @@ struct Writer {
 
 impl Writer {
     fn with_capacity(words: usize) -> Self {
+        Self::with_mode(words, super::port_on!("LARP_DIRECT_BITCODE"))
+    }
+
+    fn with_mode(words: usize, direct: bool) -> Self {
         Self {
-            words: Vec::with_capacity(words),
+            words: if direct { Vec::new() } else { Vec::with_capacity(words) },
+            direct,
+            bytes: if direct { Vec::with_capacity(words * 4) } else { Vec::new() },
             cur: 0,
             bits: 0,
             stack: Vec::with_capacity(4),
         }
+    }
+
+    /// Append one finished 32-bit word.
+    #[inline]
+    fn push_word(&mut self, w: u32) {
+        if self.direct {
+            self.bytes.extend_from_slice(&w.to_le_bytes());
+        } else {
+            self.words.push(w);
+        }
+    }
+
+    /// Words written so far.
+    #[inline]
+    fn word_count(&self) -> usize {
+        if self.direct { self.bytes.len() / 4 } else { self.words.len() }
     }
 
     #[inline]
@@ -1628,7 +1680,7 @@ impl Writer {
         self.cur |= v << self.bits;
         self.bits += width;
         if self.bits >= 32 {
-            self.words.push(self.cur as u32);
+            self.push_word(self.cur as u32);
             self.cur >>= 32;
             self.bits -= 32;
         }
@@ -1650,7 +1702,7 @@ impl Writer {
 
     fn align(&mut self) {
         if self.bits > 0 {
-            self.words.push(self.cur as u32);
+            self.push_word(self.cur as u32);
             self.cur = 0;
             self.bits = 0;
         }
@@ -1667,15 +1719,20 @@ impl Writer {
         self.vbr(id, 8);
         self.vbr(u64::from(width), 4);
         self.align();
-        self.words.push(0);
-        self.stack.push((width, self.words.len()));
+        self.push_word(0);
+        self.stack.push((width, self.word_count()));
     }
 
     fn exit(&mut self) {
         self.emit(0, self.width()); // END_BLOCK
         self.align();
         let (_, start) = self.stack.pop().expect("open block");
-        self.words[start - 1] = (self.words.len() - start) as u32;
+        let len = (self.word_count() - start) as u32;
+        if self.direct {
+            self.bytes[(start - 1) * 4..start * 4].copy_from_slice(&len.to_le_bytes());
+        } else {
+            self.words[start - 1] = len;
+        }
     }
 
     /// An unabbreviated record.
@@ -1704,6 +1761,9 @@ impl Writer {
 
     fn finish(mut self) -> Vec<u8> {
         self.align();
+        if self.direct {
+            return self.bytes;
+        }
         let mut out = Vec::with_capacity(self.words.len() * 4);
         for &w in &self.words {
             out.extend_from_slice(&w.to_le_bytes());
@@ -1819,6 +1879,26 @@ mod tests {
     }
 
     #[test]
+    fn direct_writer_matches_word_writer_with_nested_blocks() {
+        // larpcity f2cb0c1d: the same stream in both modes, nested block lengths and tail padding.
+        let build = |direct: bool| {
+            let mut writer = Writer::with_mode(4, direct);
+            writer.bytes(b"BC\xc0\xde");
+            writer.enter(8, 3);
+            writer.record(2, &[0, 31, 32, u64::MAX]);
+            writer.enter(12, 4);
+            writer.record_bytes(6, &[7], b"dx.op");
+            writer.exit();
+            writer.record(4, &[17, 63, 64]);
+            writer.exit();
+            writer.emit(5, 3);
+            writer.finish()
+        };
+        assert_eq!(build(true), build(false));
+        assert_eq!(build(true).len() % 4, 0);
+    }
+
+    #[test]
     fn primitive_type_cache_preserves_insertion_order_and_single_latches() {
         let mut m = Module::default();
         let f = m.float();
@@ -1860,5 +1940,99 @@ mod tests {
         m.single_latches();
         let bytes = m.write();
         assert!(bytes.starts_with(b"BC\xC0\xDE"));
+    }
+}
+
+/// `LARP_FAST_FP`'s strict cones, from DILIH 1.4.1 (b01eee1,
+/// `bitcode/fastfp.rs` tests; vodka's cones), on this tree's
+/// [`Module::strict_fp_insts`].
+#[cfg(test)]
+mod fast_fp_tests {
+    use super::{Attr, Bin, Module, V, pred};
+
+    /// A module with a float input `x` (a load) in block 0.
+    fn module() -> (Module, usize, V) {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let f32t = m.float();
+        let g = m.global("x", f32t, 3);
+        let x = m.load(b, g);
+        (m, b, x)
+    }
+
+    fn index(v: V) -> usize {
+        match v {
+            V::Inst(i) => i as usize,
+            _ => panic!("not an instruction"),
+        }
+    }
+
+    #[test]
+    fn quotients_and_arithmetic_on_possible_infinities_stay_strict() {
+        let (mut m, b, x) = module();
+        let one = m.f32(1f32.to_bits());
+        let div = m.bin(b, Bin::SDiv, one, x);
+        let after = m.bin(b, Bin::Mul, div, x);
+        let f32t = m.float();
+        let i32t = m.int(32);
+        let fty = m.func_ty(f32t, vec![i32t, f32t]);
+        let log = m.function("dx.op.unary.f32", fty, Some(Attr::ReadNone), false);
+        let op = m.i32(23);
+        let l = m.call(b, log, vec![op, x]);
+        let quarter = m.f32(0.25f32.to_bits());
+        let scaled = m.bin(b, Bin::Mul, l, quarter);
+        let other = m.bin(b, Bin::Mul, x, quarter);
+        let strict = m.strict_fp_insts();
+        for v in [div, after, scaled] {
+            assert!(strict[index(v)]);
+        }
+        assert!(!strict[index(other)]);
+    }
+
+    #[test]
+    fn a_nan_test_keeps_its_cone() {
+        let (mut m, b, x) = module();
+        let two = m.f32(2f32.to_bits());
+        let y = m.bin(b, Bin::Mul, x, two);
+        let z = m.bin(b, Bin::Add, y, two);
+        let _ = m.cmp(b, pred::UNO, z, z);
+        let w = m.bin(b, Bin::Add, x, two);
+        let strict = m.strict_fp_insts();
+        assert!(strict[index(y)] && strict[index(z)]);
+        assert!(!strict[index(w)]);
+    }
+
+    #[test]
+    fn kept_sums_keep_their_products() {
+        let (mut m, b, x) = module();
+        let two = m.f32(2f32.to_bits());
+        let p = m.bin(b, Bin::Mul, x, two);
+        let s = m.bin(b, Bin::Add, p, x);
+        m.keep_strict(s);
+        let q = m.bin(b, Bin::Mul, x, x);
+        let strict = m.strict_fp_insts();
+        assert!(strict[index(p)] && strict[index(s)]);
+        assert!(!strict[index(q)]);
+    }
+
+    #[test]
+    fn only_the_strict_outputs_cone_stays_strict() {
+        let (mut m, b, x) = module();
+        let two = m.f32(2f32.to_bits());
+        let pos = m.bin(b, Bin::Mul, x, two);
+        let colour = m.bin(b, Bin::Add, x, two);
+        let void = m.void();
+        let (i32t, i8t, f32t) = (m.int(32), m.int(8), m.float());
+        let fty = m.func_ty(void, vec![i32t, i32t, i32t, i8t, f32t]);
+        let store = m.function("dx.op.storeOutput.f32", fty, Some(Attr::NoUnwind), false);
+        let (op, row, col) = (m.i32(5), m.i32(0), m.i8(0));
+        for (sig, v) in [(0, pos), (1, colour)] {
+            let sig = m.i32(sig);
+            m.call(b, store, vec![op, sig, row, col, v]);
+        }
+        m.set_strict_outputs(vec![0]);
+        let strict = m.strict_fp_insts();
+        assert!(strict[index(pos)]);
+        assert!(!strict[index(colour)]);
     }
 }

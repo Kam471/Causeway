@@ -109,13 +109,41 @@ pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
     }
 }
 
+#[cfg(test)]
+mod alias_pages_tests {
+    use super::{ALIAS_PAGES_MAX, ALIAS_PAGES_OLD, pool_pages};
+
+    #[test]
+    fn the_switch_picks_the_count_and_the_count_survives_the_32_bit_shift() {
+        assert_eq!(pool_pages(false), ALIAS_PAGES_OLD);
+        assert_eq!(pool_pages(true), ALIAS_PAGES_MAX);
+        let bytes = ALIAS_PAGES_MAX.checked_mul(1 << 16).expect("fits 32 bits");
+        assert_eq!((u64::from(bytes) + 0xFFFF) >> 16, u64::from(ALIAS_PAGES_MAX));
+    }
+}
+
 /// The write-combined heap's size given to the title in place of the
 /// console's: the most its allocator's u32 offsets hold, on the heap's
 /// 2 MiB pages.
 const WC_HEAP: u64 = 0xF000_0000;
 /// The alias pool's pages given to the title in place of the console's
 /// (2 GiB): the title turns the count into bytes in 32 bits.
-const ALIAS_PAGES: u32 = 0x8000;
+const ALIAS_PAGES_OLD: u32 = 0x8000;
+/// `LARP_ALIAS_PAGES_MAX` (on unless `0` or `off`): the most pages the title's 32-bit
+/// `shl 16` holds (4 GiB less one page). The pool is a reserved section never
+/// committed, so this costs address space only; 2 GiB was too little for the
+/// aliased targets of one render step at 4K native with every option at ultra.
+const ALIAS_PAGES_MAX: u32 = 0xFFFF;
+
+/// The pool's page count: [`ALIAS_PAGES_MAX`] or, with the switch off, [`ALIAS_PAGES_OLD`].
+fn alias_pages() -> u32 {
+    static PAGES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PAGES.get_or_init(|| pool_pages(larp_core::switch_on("LARP_ALIAS_PAGES_MAX")))
+}
+
+fn pool_pages(max: bool) -> u32 {
+    if max { ALIAS_PAGES_MAX } else { ALIAS_PAGES_OLD }
+}
 
 /// `xmem_extheap_alloc_vfn` and `xmem_extheap_free_vfn` as they were.
 static WC_HEAP_ALLOC: AtomicUsize = AtomicUsize::new(0);
@@ -218,7 +246,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         c.wc_heap.len()
     );
 
-    let table = match larp_loader::near_data(base + c.alias_page_table, ALIAS_PAGES as usize * 8) {
+    let table = match larp_loader::near_data(base + c.alias_page_table, alias_pages() as usize * 8) {
         Ok(table) => table,
         Err(e) => {
             tracing::warn!("hook: alias pool not enlarged: {e}");
@@ -265,7 +293,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
                 code[1..].copy_from_slice(&n.to_le_bytes());
                 code
             };
-            match unsafe { larp_loader::patch(base + rva, &code(count), &code(ALIAS_PAGES)) } {
+            match unsafe { larp_loader::patch(base + rva, &code(count), &code(alias_pages())) } {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::warn!("hook: alias pool page count at title+{rva:#x} not patched: {e}");
@@ -275,11 +303,12 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         })
         .count();
     if pages > 0 {
-        larp_hle::alias_pool_pages(ALIAS_PAGES as usize);
+        larp_hle::alias_pool_pages(alias_pages() as usize);
     }
     tracing::debug!(
-        "hook: alias pool of {ALIAS_PAGES:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
-        ALIAS_PAGES as usize >> 4,
+        "hook: alias pool of {:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
+        alias_pages(),
+        alias_pages() as usize >> 4,
         c.alias_pages.len()
     );
 }

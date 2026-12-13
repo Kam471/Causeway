@@ -6,6 +6,38 @@
 //! (compiler options) and the zlib-compressed GFX10 code. The bitcode may use
 //! console-only intrinsics, so the GFX10 code is translated in general.
 
+/// `eprintln!` for this crate without the standard one's panic when the
+/// write fails (a closed pipe, a full disk): this crate runs in the
+/// title's process, where that panic ends the game. As `larp_core::out`,
+/// which this crate does not depend on (`LARP_CONSOLE_SAFE=0` gives back the panic).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    () => {
+        eprintln!("")
+    };
+    ($($line:tt)*) => {{
+        use ::std::io::Write as _;
+        let r = ::std::writeln!(::std::io::stderr().lock(), $($line)*);
+        if r.is_err() && !crate::console_safe() {
+            panic!("failed printing to stderr");
+        }
+    }};
+}
+
+/// `LARP_CONSOLE_SAFE` (on unless `0` or `off`).
+#[cfg(not(test))]
+#[allow(dead_code)]
+fn console_safe() -> bool {
+    static ON: ::std::sync::OnceLock<bool> = ::std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        ::std::env::var("LARP_CONSOLE_SAFE").map_or(true, |v| {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        })
+    })
+}
+
 pub mod bvh;
 pub mod dxbc;
 pub mod dxil;
@@ -15,6 +47,7 @@ pub mod io;
 pub mod ir;
 pub mod native;
 pub mod resource;
+pub(crate) mod scope;
 pub mod spill;
 pub mod structure;
 
@@ -61,6 +94,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/by_hash.rs"),
         larp_title::text!("crates-larp-shader-src-emit-by_hash"),
         include_str!("emit/container.rs"),
+        include_str!("emit/dot4.rs"),
         include_str!("emit/counted.rs"),
         include_str!("emit/f16native.rs"),
         include_str!("emit/halves.rs"),
@@ -92,6 +126,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("lib.rs"),
         include_str!("native.rs"),
         include_str!("resource.rs"),
+        include_str!("scope.rs"),
         include_str!("spill.rs"),
         include_str!("structure.rs"),
     ]
@@ -107,6 +142,8 @@ pub const SWITCHES: &[&str] = &[
     "LARP_COLOUR_GUARD",
     "LARP_COMPACT_EXPORTS",
     "LARP_F16_NATIVE",
+    "LARP_FAST_FP",
+    "LARP_FMA_SPLIT",
     "LARP_IDLE_LDS_LOCAL",
     "LARP_INT16_INLINE_F32",
     "LARP_DECODE_FIXES",
@@ -135,4 +172,18 @@ pub const SWITCHES: &[&str] = &[
     "LARP_WIDEN_BARRIER_REFUSE",
     "LARP_SHADER_OPT",
     "LARP_TILE_BALANCE_CAP",
+    "LARP_INT_MEDIAN_BOUNDS",
+    "LARP_F16_RNE_FAST",
+    "LARP_TYPED_HEAP_ATOMICS",
+    "LARP_IMAGE_G16_ADDR",
+    "LARP_DS_WRAP_DATA",
+    "LARP_RAY_EXTENT_BITS",
+    "LARP_RAY_TMIN_CLAMP",
+    "LARP_SCALAR_ADD_SCC",
+    "LARP_GET_LOD_COORDS",
+    "LARP_PERMLANE_LANES",
+    "LARP_CVT_RPI_EXACT",
+    "LARP_ISA_BITWISE_MODS",
+    "LARP_CUBE_LEAST_LEVEL",
+    "LARP_DOT4_I8",
 ];

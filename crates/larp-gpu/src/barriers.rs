@@ -875,8 +875,15 @@ impl Read {
             // entry does not name: its sync and access also as a global
             // barrier, which orders the twin's writes and reads as the
             // entry orders the depth texture's.
-            self.take(Global { sync: r.sync, access: r.access });
+            // With `LARP_TARGETED_BARRIERS` (larp-rtx, from larpcity #3569) a
+            // transition that is not into or out of unordered access (depth
+            // write to shader resource) takes no global barrier: the twin is
+            // only read and written in unordered access (and its entry and
+            // exit copies), so that global would only drain the GPU.
             let [from, to] = r.layout;
+            if !targeted() || from == LAYOUT_UNORDERED_ACCESS || to == LAYOUT_UNORDERED_ACCESS {
+                self.take(Global { sync: r.sync, access: r.access });
+            }
             // A transition whose flag 1 says it writes nothing (a read-only
             // unlock) gives the twin nothing to copy, when asked
             // (`LARP_TWIN_SKIP=1`): skipping it saves a whole texture's copy.
@@ -1047,6 +1054,10 @@ pub(crate) enum Wait {
     /// (`crate::indirect`), where `LARP_CLAMP_SCOPED` is off; the scoped
     /// buffer barrier [`clamp_after`] stands in its place where it is on.
     ClampAfter,
+    /// Before the clamp's dispatch, with `LARP_NARROW_INDIRECT` on ([`narrow_indirect`]): its
+    /// read of the record after the work before it, in the place of the title's barriers
+    /// being widened to it ([`Read::widen`]).
+    ClampBefore,
     /// Before a copy on the card that involves a texture (`crate::list`
     /// `read_back`): everything before.
     CopyBefore,
@@ -1112,6 +1123,7 @@ impl Wait {
                 sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT],
                 access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
             },
+            Wait::ClampBefore => Global { sync: [SYNC_ALL, SYNC_COMPUTE_SHADING], access: [ACCESS_COMMON, ACCESS_COMMON] },
             Wait::BufferCopyBefore if scoped => Global {
                 sync: [buffer_sync, SYNC_COPY],
                 access: [buffer_access, ACCESS_COPY_SOURCE | ACCESS_COPY_DEST],
@@ -1136,6 +1148,7 @@ impl Wait {
     fn name(self) -> &'static str {
         match self {
             Wait::ClampAfter => "after a clamp",
+            Wait::ClampBefore => "before a clamp",
             Wait::CopyBefore => "before a copy on the card",
             Wait::BufferCopyBefore => "before a buffer copy on the card",
             Wait::CopyBetween => "between the copies through a list buffer",
@@ -1148,7 +1161,7 @@ impl Wait {
     #[cfg(feature = "diagnostics")]
     fn site(self) -> usize {
         match self {
-            Wait::ClampAfter => stats::SITE_CLAMP_AFTER,
+            Wait::ClampAfter | Wait::ClampBefore => stats::SITE_CLAMP_AFTER,
             Wait::CopyBefore | Wait::BufferCopyBefore => stats::SITE_COPY_BEFORE,
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter | Wait::BufferCopyAfter => stats::SITE_COPY_AFTER,
@@ -1175,6 +1188,89 @@ pub(crate) fn scoped_copy_barriers() -> bool {
         }
         on
     })
+}
+
+/// `LARP_NARROW_INDIRECT` (on unless `0` or `off`; the Atlas package's Loom C24 and C15 G1, as
+/// DILIH 1.4.1 has it): the title's barriers that order execute-indirect keep their own scopes
+/// ([`Read::widen`] is skipped). Widened, SyncAfter COMPUTE_SHADING makes every compute
+/// dispatch after such a barrier wait for it too, though the clamp it is for runs only for
+/// some executions; the clamp orders its own read of the record with [`Wait::ClampBefore`]
+/// instead (`crate::indirect`). Read once.
+pub(crate) fn narrow_indirect() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_NARROW_INDIRECT",
+            crate::switch_on("LARP_NARROW_INDIRECT"),
+            "barriers: execute-indirect barriers keep their scopes; the clamp waits for its own read",
+        )
+    })
+}
+
+/// `LARP_TARGETED_BARRIERS` (on unless `0` or `off`; larp-rtx, from larpcity
+/// #3569 by way of its LarpRTX port): the layer's own copy waits name the
+/// buffers they order instead of being global, the UAV barriers before copies
+/// name their buffers, and a depth twin's non-UAV transitions take no global
+/// barrier. Read once.
+pub(crate) fn targeted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_TARGETED_BARRIERS",
+            crate::switch_on("LARP_TARGETED_BARRIERS"),
+            "barriers: copy waits and UAV barriers scoped to their buffers",
+        )
+    })
+}
+
+/// The wait `wait` scoped to `buffers` (at most four distinct ones) as buffer
+/// barriers with the sync and access of its global barrier, so unrelated GPU
+/// work is not drained. Without [`targeted`], the global barrier of [`wait`]
+/// as before.
+pub(crate) fn wait_buffers(list: &HostList, wait: Wait, buffers: &[&ID3D12Resource]) {
+    if !targeted() {
+        self::wait(list, wait);
+        return;
+    }
+    let g = wait.global();
+    let mut entries = [Buffer { sync: g.sync, access: g.access, resource: std::ptr::null_mut(), offset: 0, size: u64::MAX }; 4];
+    let count = distinct_buffers(buffers.iter().map(|b| b.as_raw()), |i, raw| entries[i].resource = raw);
+    if count == 0 {
+        return;
+    }
+    #[cfg(feature = "diagnostics")]
+    {
+        let line = || format!("wait (ours, {}): {} buffer barriers {}", wait.name(), count, g.text());
+        list.note_op(line);
+        recorded(list, wait.site());
+        crate::passes::by(wait.site());
+    }
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: count as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: entries.as_ptr().cast() },
+    };
+    // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout,
+    // `entries` outlives the call, and the buffers are borrowed from the caller.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// Hands `set` the first four distinct pointers of `ptrs` (index, pointer) and
+/// returns how many there were.
+fn distinct_buffers(ptrs: impl IntoIterator<Item = *mut core::ffi::c_void>, mut set: impl FnMut(usize, *mut core::ffi::c_void)) -> usize {
+    let mut seen = [std::ptr::null_mut::<core::ffi::c_void>(); 4];
+    let mut count = 0usize;
+    for raw in ptrs {
+        if seen[..count].contains(&raw) {
+            continue;
+        }
+        if count < seen.len() {
+            seen[count] = raw;
+            set(count, raw);
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Records the wait `wait` of the layer's own into `list`: its global
@@ -1510,7 +1606,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
     }
     READ.with_borrow_mut(|read| {
         self::read(count, groups, read);
-        read.widen();
+        if !narrow_indirect() {
+            read.widen();
+        }
         read.host_access();
         if subsuming() {
             read.coalesce_globals();
@@ -2113,6 +2211,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn distinct_buffers_skips_repeats_and_stops_at_four() {
+        let p = |n: usize| n as *mut core::ffi::c_void;
+        let mut got = [std::ptr::null_mut(); 6];
+        let n = distinct_buffers([p(8), p(8), p(16), p(8), p(24), p(32), p(40)], |i, r| got[i] = r);
+        assert_eq!(n, 4);
+        assert_eq!(&got[..4], &[p(8), p(16), p(24), p(32)]);
+        assert_eq!(distinct_buffers([], |_, _| unreachable!()), 0);
+    }
+
+    #[test]
     fn read_deduplicates_kept_and_collapses_full() {
         let mut r = Read::default();
         let a = Global { sync: [SYNC_COPY, SYNC_COMPUTE_SHADING], access: [ACCESS_COPY_DEST, ACCESS_SHADER_RESOURCE] };
@@ -2420,5 +2528,20 @@ mod tests {
         // Graphics-only layouts become common.
         assert_eq!(compute_layout(LAYOUT_RENDER_TARGET), LAYOUT_COMMON);
         assert_eq!(compute_layout(LAYOUT_DEPTH_STENCIL_WRITE), LAYOUT_COMMON);
+    }
+}
+
+#[cfg(test)]
+mod narrow_indirect_tests {
+    use super::*;
+
+    /// The clamp's own wait: all work before it, and its compute read after.
+    #[test]
+    fn the_clamp_waits_for_all_work_and_orders_its_compute_read() {
+        let g = Wait::ClampBefore.global();
+        assert_eq!(g.sync, [SYNC_ALL, SYNC_COMPUTE_SHADING]);
+        assert_eq!(g.access, [ACCESS_COMMON, ACCESS_COMMON]);
+        // The wait after the clamp is not the one before it.
+        assert_ne!(Wait::ClampAfter.global(), g);
     }
 }

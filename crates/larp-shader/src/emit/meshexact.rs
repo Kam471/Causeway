@@ -13,7 +13,8 @@
 //! and the second lowering are not. A program without a plan keeps the
 //! maxima, exactly as this tree translated before the switch existed.
 //!
-//! Modes (unset, 0, off: today's translation byte for byte; 1 or on: live).
+//! Modes (0 or off: the translation as it was before the switch, byte for byte; unset, 1 or
+//! on: live). On by default as in DILIH 1.4.1 (b01eee1), which turned vodka's own default on.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -38,24 +39,42 @@ impl MeshExact {
     }
 }
 
-/// The switch as set (read once), and the value it was set to when that is
+/// The switch as set (read once; unset is live), and the value it was set to when that is
 /// none of the known ones (then off).
 pub fn mesh_exact_setting() -> (MeshExact, Option<&'static str>) {
     static SET: OnceLock<(MeshExact, Option<&'static str>)> = OnceLock::new();
     *SET.get_or_init(|| {
-        let Some(v) = std::env::var_os("LARP_MESH_EXACT") else {
-            return (MeshExact::Off, None);
-        };
-        let v = v.to_string_lossy().trim().to_ascii_lowercase();
-        match v.as_str() {
-            "" | "0" | "off" => (MeshExact::Off, None),
-            "1" | "on" => (MeshExact::Live, None),
-            // Report/verify change no output without the counters they feed;
-            // this port carries live only, so they translate as before.
-            "report" | "verify" => (MeshExact::Off, None),
-            _ => (MeshExact::Off, Some(Box::leak(v.into_boxed_str()))),
-        }
+        let value = std::env::var_os("LARP_MESH_EXACT").map(|v| v.to_string_lossy().trim().to_ascii_lowercase());
+        let (mode, unknown) = mode_of(value.as_deref());
+        (mode, unknown.then(|| &*Box::leak(value.unwrap_or_default().into_boxed_str())))
     })
+}
+
+/// The mode a value of the switch gives (unset: live), and whether the value is none of the
+/// known ones (then off).
+fn mode_of(value: Option<&str>) -> (MeshExact, bool) {
+    match value {
+        None => (MeshExact::Live, false),
+        Some("" | "0" | "off" | "false" | "no") => (MeshExact::Off, false),
+        Some("1" | "on" | "true" | "yes") => (MeshExact::Live, false),
+        // Report/verify change no output without the counters they feed;
+        // this port carries live only, so they translate as before.
+        Some("report" | "verify") => (MeshExact::Off, false),
+        Some(_) => (MeshExact::Off, true),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mesh_exact_is_live_unless_turned_off() {
+    assert_eq!(mode_of(None), (MeshExact::Live, false));
+    for on in ["1", "on", "true", "yes"] {
+        assert_eq!(mode_of(Some(on)), (MeshExact::Live, false), "{on}");
+    }
+    for off in ["", "0", "off", "false", "no", "report", "verify"] {
+        assert_eq!(mode_of(Some(off)), (MeshExact::Off, false), "{off}");
+    }
+    assert_eq!(mode_of(Some("maybe")), (MeshExact::Off, true));
 }
 
 /// The mode translations run in (LARP_MESH_EXACT).

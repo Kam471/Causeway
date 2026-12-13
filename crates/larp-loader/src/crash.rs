@@ -35,10 +35,31 @@ static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 
 /// Also appends every unhandled-exception report and panic to `file`, so a
 /// crash can be read after the console is gone.
+/// Also makes the thread that writes a crash's memory dump next to it
+/// ([`crate::crash_dump::prepare`], `LARP_CRASH_DUMP`).
 pub fn log_crashes_to(file: std::path::PathBuf) {
+    if let Some(folder) = file.parent() {
+        crate::crash_dump::prepare(folder);
+    }
     if LOG.set(file).is_ok() {
         let print = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            if stderr_safe() {
+                // Source larpcity 08ecc819 (vanya890): the log first, stderr
+                // best effort (a full or closed stderr must not lose the report).
+                let name = std::thread::current().name().unwrap_or("?").to_owned();
+                let backtrace = std::backtrace::Backtrace::capture();
+                let mut report = format!("larp: panic on thread {name:?}: {info}\n{}", title_output());
+                let mut stderr = format!("thread '{name}' {info}");
+                if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+                    report.push_str(&format!("\n{backtrace}"));
+                    stderr.push_str(&format!("\n{backtrace}"));
+                }
+                append_to_log(&report);
+                stderr.push('\n');
+                write_stderr_best_effort(&stderr);
+                return;
+            }
             print(info);
             append_to_log(&format!(
                 "larp: panic on thread {:?}: {info}\n{}",
@@ -54,8 +75,28 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
 pub fn log_crash(text: &str) {
     let text = format!("{text}
 {}", title_output());
+    if stderr_safe() {
+        append_to_log(&text);
+        write_stderr_best_effort(&text);
+        return;
+    }
     eprint!("{text}");
     append_to_log(&text);
+}
+
+/// `LARP_CRASH_STDERR_SAFE`: crash reports tolerate a failing stderr (on
+/// unless `0` or `off`).
+fn stderr_safe() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("LARP_CRASH_STDERR_SAFE").as_deref(), Ok("0") | Ok("off")))
+}
+
+fn write_best_effort(writer: &mut impl std::io::Write, text: &str) {
+    let _ = std::io::Write::write_all(writer, text.as_bytes());
+}
+
+fn write_stderr_best_effort(text: &str) {
+    write_best_effort(&mut std::io::stderr().lock(), text);
 }
 
 fn append_to_log(text: &str) {
@@ -425,6 +466,23 @@ fn stacks_at_kill() -> bool {
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
+    // SAFETY: as above.
+    unsafe { dump(info) };
+}
+
+/// Writes a memory dump next to the crash log (`LARP_CRASH_DUMP`, see
+/// [`crate::crash_dump`]) and says where, on the console and in the log.
+///
+/// # Safety
+/// See [`report_unhandled`].
+unsafe fn dump(info: *const EXCEPTION_POINTERS) {
+    // SAFETY: forwarded from the caller.
+    let line = match unsafe { crate::crash_dump::write(info) } {
+        Ok((path, size)) => format!("larp: memory dump written: {} ({} MB)", path.display(), size >> 20),
+        Err(why) => format!("larp: no memory dump: {why}"),
+    };
+    eprintln!("{line}");
+    append_to_log(&line);
 }
 
 /// The bytes at `at` as hex, as many as the longest x86 instruction (15),
@@ -570,12 +628,116 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
             }
         }
     }
+    // An access violation nobody handled: the faulting instruction (which
+    // register it read through, without the reporter's disassembler) and
+    // the memory the registers point at. A field of ours that was written
+    // over (#3345: a vector's pointer and length) is told from a wild
+    // pointer by the words beside it, which also show how wide the write
+    // was. After the frames: a fault here loses none of them.
+    if to_file && code == EXCEPTION_ACCESS_VIOLATION && crash_regs() {
+        if readable(at, 1) {
+            // SAFETY: the instruction's page is readable, checked above.
+            line(format!("  code {}", unsafe { instruction_bytes(at) }));
+        }
+        let registers = [
+            ("rax", context.Rax),
+            ("rbx", context.Rbx),
+            ("rcx", context.Rcx),
+            ("rdx", context.Rdx),
+            ("rsi", context.Rsi),
+            ("rdi", context.Rdi),
+            ("r8", context.R8),
+            ("r9", context.R9),
+            ("r10", context.R10),
+            ("r11", context.R11),
+            ("r12", context.R12),
+            ("r13", context.R13),
+            ("r14", context.R14),
+            ("r15", context.R15),
+        ];
+        let mut shown: Vec<usize> = Vec::new();
+        for (name, value) in registers {
+            let value = value as usize;
+            // (Registers that hold the same pointer, or one a few fields
+            // on, are shown once.)
+            if shown.iter().any(|s| value.abs_diff(*s) < WORDS_BEFORE * 8) {
+                continue;
+            }
+            if let Some(words) = words_near(value) {
+                shown.push(value);
+                line(format!("  {name} -> {words}"));
+            }
+        }
+    }
     if to_file {
         let said = title_output();
         eprint!("{said}");
         text.push_str(&said);
         append_to_log(&text);
     }
+}
+
+/// `LARP_CRASH_REGS` (on unless `0` or `off`): an unhandled access violation
+/// also logs the faulting instruction and the memory at the registers.
+/// Source larpcity 158d0e03, gamingwithhomie. Logging only.
+fn crash_regs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("LARP_CRASH_REGS").as_deref(), Ok("0") | Ok("off")))
+}
+
+/// Words listed below and in all around a register's value ([`words_near`]).
+const WORDS_BEFORE: usize = 4;
+const WORDS_NEAR: usize = 16;
+
+/// Whether `len` bytes at `address` are committed memory that reads do not
+/// fault on (no guard page, some access), by the address space's
+/// bookkeeping: nothing at `address` is read.
+fn readable(address: usize, len: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
+    };
+    let Some(end) = address.checked_add(len) else {
+        return false;
+    };
+    let mut at = address;
+    while at < end {
+        // SAFETY: a zeroed MEMORY_BASIC_INFORMATION is valid.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: reads the address space's bookkeeping, not `at` itself.
+        let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
+        if n == 0
+            || info.State != MEM_COMMIT
+            || info.Protect & (PAGE_GUARD | PAGE_NOACCESS) != 0
+            || info.Protect & 0xff == 0
+        {
+            return false;
+        }
+        let next = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+        if next <= at {
+            return false;
+        }
+        at = next;
+    }
+    true
+}
+
+/// The [`WORDS_NEAR`] 8-byte words around `address`, from [`WORDS_BEFORE`]
+/// words below it (the address taken down to a word), as hex after the
+/// address of the first: for a register of a crash report. None for a value
+/// that is no pointer to data (a small number, memory that is not there or
+/// not readable, an image's pages: code and constants say nothing here).
+fn words_near(address: usize) -> Option<String> {
+    let start = (address & !7).checked_sub(WORDS_BEFORE * 8)?;
+    if start < 0x1_0000 || !readable(start, WORDS_NEAR * 8) || module_of(address).is_some() {
+        return None;
+    }
+    let mut words = Vec::with_capacity(WORDS_NEAR);
+    for i in 0..WORDS_NEAR {
+        // SAFETY: the words are readable memory, checked above.
+        let word = unsafe { ((start + i * 8) as *const u64).read_volatile() };
+        words.push(format!("{word:x}"));
+    }
+    Some(format!("{start:#x}: {}", words.join(" ")))
 }
 
 /// Return addresses of the faulting thread's frames, from the faulting
@@ -845,7 +1007,7 @@ fn memory_at(address: usize) -> String {
 
 #[cfg(test)]
 mod page_safe_tests {
-    use super::{clwb_len, clwb_loop_end, clwb_loop_end_wrapping, sse4a};
+    use super::{clwb_len, clwb_loop_end, clwb_loop_end_wrapping, readable, sse4a, words_near};
 
     #[test]
     fn clwb_loop_ends_are_checked() {
@@ -858,6 +1020,57 @@ mod page_safe_tests {
         // Where it fits, the old wrapping end is the same.
         assert_eq!(clwb_loop_end_wrapping(0x1000, 0x1080), 0x10c0);
         assert_eq!(clwb_loop_end_wrapping(0x10c0, 0x1080), 0x1100);
+    }
+
+    #[test]
+    fn words_near_lists_the_words_around_a_pointer_and_nothing_for_a_number() {
+        let words: Vec<u64> = (0..32).map(|i| 0xA000 + i).collect();
+        let at = words.as_ptr() as usize + 8 * 8;
+        // From four words below, sixteen words; an address inside a word
+        // is taken down to it.
+        let want: Vec<String> = words[4..20].iter().map(|w| format!("{w:x}")).collect();
+        let want = format!("{:#x}: {}", at - 32, want.join(" "));
+        assert_eq!(words_near(at).as_deref(), Some(want.as_str()));
+        assert_eq!(words_near(at + 3).as_deref(), Some(want.as_str()));
+        // A vector's pointer and length written over, as in #3345: the
+        // zero and the all-ones stand beside their neighbours.
+        let spoiled = [7u64, 0x40, 0, u64::MAX, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let listed = words_near(spoiled.as_ptr() as usize + 4 * 8).unwrap();
+        assert!(listed.contains(": 7 40 0 ffffffffffffffff 9 0 "), "{listed}");
+        // Not pointers to data: small numbers, an address with nothing
+        // mapped, the top of the address space, code.
+        for number in [0usize, 4, 0x5f, 0x17ed, usize::MAX - 3, usize::MAX] {
+            assert_eq!(words_near(number), None, "{number:#x}");
+        }
+        assert_eq!(words_near(words_near as fn(usize) -> Option<String> as usize), None);
+    }
+
+    #[test]
+    fn readable_is_false_for_memory_that_is_not_there() {
+        let word = 5u64;
+        assert!(readable(std::ptr::from_ref(&word) as usize, 8));
+        assert!(!readable(0, 1));
+        assert!(!readable(usize::MAX - 7, 16));
+        // SAFETY: reserves (does not commit) a page, released below.
+        let reserved = unsafe {
+            windows_sys::Win32::System::Memory::VirtualAlloc(
+                std::ptr::null(),
+                0x1000,
+                windows_sys::Win32::System::Memory::MEM_RESERVE,
+                windows_sys::Win32::System::Memory::PAGE_READWRITE,
+            )
+        } as usize;
+        assert_ne!(reserved, 0);
+        assert!(!readable(reserved, 8));
+        assert_eq!(words_near(reserved + 0x100), None);
+        // SAFETY: the reservation made above.
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualFree(
+                reserved as *mut _,
+                0,
+                windows_sys::Win32::System::Memory::MEM_RELEASE,
+            )
+        };
     }
 
     #[test]
@@ -884,5 +1097,32 @@ mod page_safe_tests {
         for code in [&[][..], &[0x66], &[0x0f], &[0xf2], &[0x66, 0x0f], &[0x66, 0x41, 0x0f, 0x78]] {
             assert_eq!(sse4a(code, &mut xmm), None, "{code:02x?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod stderr_tests {
+    use super::write_best_effort;
+
+    struct FullDisk {
+        attempted: bool,
+    }
+
+    impl std::io::Write for FullDisk {
+        fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
+            self.attempted = true;
+            Err(std::io::Error::other("disk full"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stderr_write_failure_is_ignored() {
+        let mut writer = FullDisk { attempted: false };
+        write_best_effort(&mut writer, "panic report\n");
+        assert!(writer.attempted);
     }
 }

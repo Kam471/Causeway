@@ -3,6 +3,32 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+/// `println!` and `eprintln!` for this crate, over `larp_core::out`: the
+/// standard ones panic when the write fails (a closed pipe, a full disk),
+/// which from a hook the title calls ends the game. Defined before the
+/// modules, so every one of them says its lines through these. `LARP_CONSOLE_SAFE=0`
+/// gives back the standard panic. (Tests keep the standard ones.)
+#[cfg(not(test))]
+macro_rules! println {
+    () => {
+        ::larp_core::out::stdout(format_args!(""))
+    };
+    ($($line:tt)*) => {
+        ::larp_core::out::stdout(format_args!($($line)*))
+    };
+}
+// (In some builds only the tests say a line to the standard error.)
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    () => {
+        ::larp_core::out::stderr(format_args!(""))
+    };
+    ($($line:tt)*) => {
+        ::larp_core::out::stderr(format_args!($($line)*))
+    };
+}
+
 mod advisor;
 mod agility;
 mod census;
@@ -12,6 +38,7 @@ mod heap_events;
 mod hooks;
 mod inspect;
 mod mips;
+mod mods;
 mod pieces;
 mod precompile;
 mod run;
@@ -20,6 +47,11 @@ mod subrender;
 mod translate;
 mod weather;
 mod ziplogs;
+
+// `LARP_HEAP=system` goes back to the OS heap (larp-core `allocator`). Source funk-larp e22591a.
+#[cfg(not(feature = "diagnostics"))]
+#[global_allocator]
+static HEAP: larp_core::allocator::LarpAlloc = larp_core::allocator::LarpAlloc;
 
 use std::path::PathBuf;
 

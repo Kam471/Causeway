@@ -24,8 +24,8 @@ walkdir.workspace = true
 larp-tracy.workspace = true
 tracing.workspace = true
 # The rain fix's page-readability probe (VirtualQuery) before it reads a
-# title table that a save load may be rebuilding.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Memory"] }
+# title table that a save load may be rebuilding. LoadLibraryExW for the native mods folder.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Memory"] }
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,

@@ -245,7 +245,9 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
-    crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    let wait_us = wait.min(limit).as_micros() as u64;
+    crate::framewaits::slept(wait_us);
+    crate::hitch::note_us(crate::hitch::FRAME_WAIT, wait_us);
     let hr = if wait > limit {
         sleep_then_spin(limit);
         TIMEOUT

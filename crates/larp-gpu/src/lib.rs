@@ -15,6 +15,33 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
+/// `println!` and `eprintln!` for this crate, over `larp_core::out`: the
+/// standard ones panic when the write fails (a closed pipe, a full disk),
+/// which from a hook the title calls ends the game. Defined before the
+/// modules, so every one of them says its lines through these. `LARP_CONSOLE_SAFE=0`
+/// gives back the standard panic. (Tests keep the standard ones.)
+#[cfg(not(test))]
+macro_rules! println {
+    () => {
+        ::larp_core::out::stdout(format_args!(""))
+    };
+    ($($line:tt)*) => {
+        ::larp_core::out::stdout(format_args!($($line)*))
+    };
+}
+// (In some builds only the tests say a line to the standard error.)
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    () => {
+        ::larp_core::out::stderr(format_args!(""))
+    };
+    ($($line:tt)*) => {
+        ::larp_core::out::stderr(format_args!($($line)*))
+    };
+}
+
+mod bgidle;
 mod submitzones;
 pub mod framewaits;
 pub mod monitor;
@@ -87,6 +114,8 @@ mod fillclose;
 mod formatviews;
 mod halves;
 pub mod hdr;
+mod detile_gpu;
+mod hitch;
 mod host;
 mod hostcaps;
 mod threads;
@@ -107,6 +136,7 @@ pub mod reflex;
 pub mod streamline;
 pub mod vendor;
 pub mod regions;
+mod residency;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
@@ -221,7 +251,10 @@ pub use watch::{
 /// A switch that is on unless its variable is `0` or `off` (the DILIH ports' `LARP_*`
 /// switches, on by default).
 pub(crate) fn switch_on(name: &str) -> bool {
-    std::env::var(name).map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+    std::env::var(name).map_or(true, |v| {
+        let v = v.trim();
+        v != "0" && !v.eq_ignore_ascii_case("off")
+    })
 }
 
 /// A port's switch, read once by its caller: says whether it is on.

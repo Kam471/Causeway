@@ -920,11 +920,33 @@ extern "system" fn close(this: This) -> HRESULT {
     }
     S_OK
 }
+/// `LARP_RECORD_PRIORITY` (`crate::perf_flags::record_priority`): a thread
+/// that resets a list records the title's frame; below `HIGHEST` (the title's
+/// job threads') it is raised to it. Asked at every reset, so a priority the
+/// title sets again later is raised again; never lowered.
+fn raise_recording_thread() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    };
+    if !crate::perf_flags::record_priority() {
+        return;
+    }
+    // SAFETY: the pseudo handle of the calling thread.
+    unsafe {
+        let me = GetCurrentThread();
+        let now = GetThreadPriority(me);
+        // `THREAD_PRIORITY_ERROR_RETURN` is `MAXLONG`.
+        if now != i32::MAX && now < THREAD_PRIORITY_HIGHEST {
+            SetThreadPriority(me, THREAD_PRIORITY_HIGHEST);
+        }
+    }
+}
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
     if allocator.is_null() {
         return E_INVALIDARG;
     }
     larp_tracy::title_thread_name("title: records lists");
+    raise_recording_thread();
     let _zone = larp_tracy::zone!("list: reset");
     // Every submission of the list has run (submissions are waited for).
     // SAFETY: the title passes one of our lists.
@@ -1244,7 +1266,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     } else {
         list.note_op(|| format!("title copy {src:#x} -> {dst:#x} ({len:#x} bytes) on the card, from a buffer object's copy"));
     }
-    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyBefore);
+    crate::barriers::wait_buffers(list, crate::barriers::Wait::BufferCopyBefore, &[&from.buffer, &to.buffer]);
     // SAFETY: an open list; the ranges lie in the live buffers (checked
     // above), which the list keeps.
     unsafe {
@@ -1261,14 +1283,18 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
                 D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
-            crate::barriers::wait(list, crate::barriers::Wait::CopyBetween);
+            // The transition above already orders the list buffer's two
+            // copies; the global wait stays unless `LARP_TARGETED_BARRIERS`.
+            if !crate::barriers::targeted() {
+                crate::barriers::wait(list, crate::barriers::Wait::CopyBetween);
+            }
             list.list.CopyBufferRegion(&to.buffer, into, &through, 0, len);
             list.keep(&through);
         } else {
             list.list.CopyBufferRegion(&to.buffer, into, &from.buffer, at, len);
         }
     }
-    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyAfter);
+    crate::barriers::wait_buffers(list, crate::barriers::Wait::BufferCopyAfter, &[&from.buffer, &to.buffer]);
     true
 }
 
@@ -1532,7 +1558,7 @@ fn owned_footprint_source(
     #[cfg(feature = "diagnostics")]
     crate::regions::on_card(0, data as usize, bytes as usize);
     let at = shadow.offset(data);
-    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyBefore);
+    crate::barriers::wait_buffers(list, crate::barriers::Wait::BufferCopyBefore, &[&shadow.buffer]);
     if at.is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
         return Some((shadow.buffer.clone(), at));
     }
@@ -1619,7 +1645,7 @@ fn read_back(
         to.resource = buffer.as_raw().cast_const().cast();
         to.footprint = placed;
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
-        crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+        crate::barriers::wait_buffers(list, crate::barriers::Wait::CopyBefore, &[&buffer]);
         // SAFETY: an open list; both locations in the host's layout, naming
         // a live texture and the live host copy, which the list keeps; the
         // footprint lies in the copy (checked above); the box is the
@@ -1628,7 +1654,7 @@ fn read_back(
             list.list
                 .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
         };
-        crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
+        crate::barriers::wait_buffers(list, crate::barriers::Wait::CopyAfter, &[&buffer]);
         return Ok(());
     }
     let buffer = host.read_back_buffer(crate::hostmem::Pool::ReadBack, size).ok_or("no read-back buffer")?;

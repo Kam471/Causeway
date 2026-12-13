@@ -98,7 +98,7 @@ fn plan(vendor: u32, native_wave64: bool) -> String {
     }];
     said.push(if native_wave64 { "console wave64 compute at wave64" } else { "console wave64 compute in 32-lane forms" });
     if vendor == AMD {
-        said.push("AMD shader switches on unless 0 (LARP_LOOP_EXIT, LARP_JOIN_EDGES, LARP_MAD64_CARRY_DWORDS, LARP_BVH_FENCES)");
+        said.push("AMD shader switches on unless 0 (LARP_MAD64_CARRY_DWORDS, LARP_BVH_FENCES)");
     }
     said.join("; ")
 }
@@ -205,8 +205,8 @@ mod tests {
         assert!(plan(NVIDIA, false).starts_with("upscaler DLSS"));
         assert!(plan(NVIDIA, false).contains("32-lane forms"));
         let amd = plan(AMD, true);
-        assert!(amd.contains("FSR") && amd.contains("at wave64") && amd.contains("LARP_LOOP_EXIT"));
+        assert!(amd.contains("FSR") && amd.contains("at wave64") && amd.contains("LARP_BVH_FENCES"));
         let intel = plan(INTEL, false);
-        assert!(intel.contains("NVIDIA only") && !intel.contains("LARP_LOOP_EXIT"));
+        assert!(intel.contains("NVIDIA only") && !intel.contains("LARP_BVH_FENCES"));
     }
 }
