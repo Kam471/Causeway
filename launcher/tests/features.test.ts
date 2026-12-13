@@ -305,6 +305,11 @@ test('experimental multiplayer: one on/off switch, off in the package script', (
   assert.ok(sw, 'the script has the line')
   assert.equal(boolOn({ kind: 'bool' }, sw.def), false, 'off by default: the game starts as always')
   assert.deepEqual(boolOp('LARP_NATIVE_MODS', { kind: 'bool' }, true), { name: 'LARP_NATIVE_MODS', on: true, val: '"1"' })
+  // co-op: a text field, off in the script; typed text cannot break out of the script string
+  assert.deepEqual(META.LARP_COOP[3], { kind: 'text', unset: 'off' })
+  const coop = parse(script).find(s => s.name === 'LARP_COOP')
+  assert.ok(coop && !coop.def.on, 'co-op is off in the package script')
+  assert.deepEqual(textOp('LARP_COOP', { kind: 'text', unset: 'off' }, ' sixm-5nrh-cgnq-4tr4 '), { name: 'LARP_COOP', on: true, val: '"sixm-5nrh-cgnq-4tr4"' })
   // the folder line stays out: the default (bin\mods) is what the download fills
   assert.ok(!/\$env:LARP_MODS\b/.test(script))
 })

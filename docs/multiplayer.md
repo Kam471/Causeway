@@ -1,53 +1,75 @@
-# Experimental multiplayer
+# Experimental multiplayer and co-op
 
-One switch: **experimental multiplayer** in the launcher (`LARP_NATIVE_MODS`, in the game group
-and the world quick toggles). Off, the game starts exactly as before. On, the next start puts
-[sixm](https://github.com/traidy2222/sixm) in `play\bin\mods` and the game loads it. Causeway
-has no netcode of its own: servers, player sync and voice are sixm's.
+Two launcher settings, both off by default (off: the game starts exactly as before):
 
-## What happens when it is on
+- **experimental multiplayer** (`LARP_NATIVE_MODS=1`, also a world quick toggle): loads
+  [sixm](https://github.com/traidy2222/sixm), the community multiplayer mod.
+- **co-op with a friend** (`LARP_COOP`): `host` to host for a friend, or a friend's invite code to
+  join theirs. Turns on experimental multiplayer by itself.
+
+Causeway has no netcode of its own: servers, player sync, voice and chat are sixm's.
+
+## How a start goes
 
 1. `launch.ps1` runs `multiplayer.ps1`. If `bin\mods` has no `sixm_host.dll` and `sixm.dll`, it
-   downloads sixm's release zip (pinned to `p11.190`, about 9 MB) from sixm's own GitHub release,
-   checks its SHA-256, and unpacks it with its licence files. Any failure is a warning and the
-   game starts without multiplayer. After that sixm updates itself.
-2. The layer (`apps/larp/src/mods.rs`) loads every `*.dll` in the mods folder after its own
-   hooks, before the title's first thread, in name order. LoadLibrary only: no API table, no
-   export called, never unloaded. sixm's host DLL finds the title and hooks it itself.
-3. The first person key moves from F8 to F12 (`larp_hle` gameinput), because sixm opens its
-   server browser on F8. A key set by hand in `LARP_FIRST_PERSON_KEY` is kept.
+   downloads sixm's mod zip (pinned to `p11.190`, about 9 MB) from sixm's own GitHub release,
+   checks its SHA-256 and unpacks it with its licence files. After that sixm updates itself.
+2. sixm's keys are set to Home (server browser) and F8 (console) when the player has none of their
+   own yet (`%LOCALAPPDATA%\larp\mods-data\sixm\keys.txt`). T is chat, N push to talk.
+3. `LARP_COOP=host`: sixm's server (`sixm-server-p11.zip`, same release, pinned and checked) goes
+   into `play\coop-server` once, with a `server.toml` for friends by invite code, at most 4
+   players, not listed. It starts hidden; its invite code is copied to the clipboard, printed in
+   the launch window and written to `play\coop-invite.txt`. It stays the same every time. The
+   server stops when the game ends. Windows may ask about network access for `sixm-server` the
+   first time: allow it.
+4. `LARP_COOP=<invite code>`: sixm joins that server once the world is up. The host's game joins
+   its own server the same way. (Both use sixm's own "join the last server" file.)
+5. The layer (`apps/larp/src/mods.rs`) loads the DLLs in the mods folder after its own hooks and
+   before the title's first thread. LoadLibrary only. A DLL that exports `larp_mod_main` is a mod
+   for a mod API host and is left to its host (from a copy, so sixm's updater can write over it),
+   unless its name ends in `_host`: so `sixm_host.dll` is loaded and `sixm.dll` is not.
+   `sixm_host.dll` then finds the title, hooks its script update and runs `sixm.dll` itself.
+6. The first person key moves from F8 to F12 while mods are on (`larp_hle` gameinput). A key set by
+   hand in `LARP_FIRST_PERSON_KEY` is kept.
 
-In the game: F8 opens sixm's server browser, F9 its console. F9 also cycles the layer's perf
-overlay; that clash is not fixed.
+What sixm syncs in free roam: players, cars and passengers (H rides along), traffic, car radio,
+time of day, weather, outfits, voice. Story mode (`story on` in its console) is each player's own
+story: you see each other, but missions are not shared.
 
 | Switch | Default | What |
 |---|---|---|
 | `LARP_NATIVE_MODS` | off | `1` turns it on |
+| `LARP_COOP` | off | `host`, or an invite code (`sixm-xxxx-xxxx-xxxx`) or `host:port` |
 | `LARP_MODS` | `bin\mods` | the mods folder (`LARP_MODS_DIR` is read too). Not in the script |
 
 - A DLL whose name starts with `_` or `.` is skipped: rename one to park it.
-- A DLL that fails to load is a line in `play.log` (`mods  x.dll not loaded (error N)`, N is the
-  Windows error code).
-- To turn it off, switch it off. `bin\mods` can stay; it is only read when the switch is on.
-- sixm can reload your last save when you switch its modes: back up `data\` before trying it.
+- A DLL that fails to load is a line in `play.log`.
+- sixm can reload your last save when you switch its modes: back up `data\` first.
 
 Nothing of sixm is in Causeway's repository or zip: the player's PC downloads it from sixm's
-release page. sixm is GPL-3.0-or-later; its licence comes with it into `bin\mods`.
+release page. sixm is GPL-3.0-or-later; its licence comes with it.
 
-## Not tested
+## Known gaps
 
-No game run with sixm on this layer yet. sixm's own notes say startup was tested on stock larp
-1.3.0 and Neo; whether its hooks get along with this layer's is unknown until someone plays.
+- **Not run yet.** No game has been started with sixm on this layer, and `multiplayer.ps1` has
+  not been run. sixm's notes say it was tested on stock larp 1.3.0 and Neo.
+- **Typing reaches the game.** sixm's host can't hold the keyboard from the title on this layer,
+  so letters typed in sixm's chat or console also reach the game. A fix needs the layer to offer
+  sixm's mod API (larp-mod-api v4) itself.
+- Story co-op (shared missions) is not in sixm or any mod checked. Research, not plumbing.
+- Some home internet (shared addresses) blocks the invite code: sixm's `HOSTING.md` has the fixes
+  (UPnP, forwarding UDP 30120, a UDP tunnel).
 
 ## Other mods checked (2026-12-13, source read only, nothing ported)
 
 | Mod | What it is | What it needs | Licence |
 |---|---|---|---|
-| [sixm](https://github.com/traidy2222/sixm) | full multiplayer: QUIC server and client, server browser, Luau resources from the server, voice | a DLL mods folder | GPL-3.0-or-later |
-| [GotTwoApples](https://github.com/TideOPL/GotTwoApples) | trainer menu plus experimental UDP co-op, own server exe | a `dxgi.dll` proxy beside `larp.exe`; controller input to its menu needs larpcity's `LARP_TRAINER`, which this layer does not have | GPL-3.0-or-later, credit line required |
-| [furrVI launcher](https://github.com/furrVIco/furrVI-launcher) | launcher multiplayer page: server browser, host over Tailscale, squads | its own game plugin | no licence file: ideas only |
+| [sixm](https://github.com/traidy2222/sixm) | full multiplayer: QUIC server and client, invite codes, server browser, Luau resources, voice | a DLL mods folder | GPL-3.0-or-later |
+| [GotTwoApples](https://github.com/TideOPL/GotTwoApples) | trainer menu plus experimental co-op (players, cars, traffic, police, radio, time, weather), Cloudflare link hosting | a `dxgi.dll` proxy beside `larp.exe`; pad input to its menu needs larpcity's `LARP_TRAINER` (not ported) | GPL-3.0-or-later, credit line required |
+| [furrVI launcher](https://github.com/furrVIco/furrVI-launcher) | launcher multiplayer page: server browser, host over Tailscale, squads, Lucia/Jason pick | its own game plugin | GPL-3.0 per the community's rule |
 
 ## Updating the pinned sixm
 
-New release: change `$release` and `$sha256` in `package/play/bin/multiplayer.ps1` (SHA-256 of
-`sixm-mod-p11.zip` from that release). A new protocol number (`p12`) also changes the file name.
+New release: change `$release` and both `Sha256` values in `package/play/bin/multiplayer.ps1`
+(SHA-256 of `sixm-mod-p11.zip` and `sixm-server-p11.zip` from that release). A new protocol
+number (`p12`) also changes the file names and the server zip's folder name.

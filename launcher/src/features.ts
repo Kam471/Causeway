@@ -208,7 +208,8 @@ export const META: Record<string, Meta> = {
   LARP_EXIT_GAME: ['exit game in the pause menu', 'game', 'adds the entry to the pause menu', B],
   LARP_OWNED: ['add-ons you own', 'game', 'store ids with commas between. the log names the ones asked for', { kind: 'text', unset: 'none' }],
   // experimental multiplayer (docs/multiplayer.md): off = as always
-  LARP_NATIVE_MODS: ['experimental multiplayer', 'game', 'sixm, fetched on first start. f8 in game: servers. first person on f12', B],
+  LARP_NATIVE_MODS: ['experimental multiplayer', 'game', 'sixm, fetched on first start. home in game: servers. first person on f12', B],
+  LARP_COOP: ['co-op with a friend', 'game', 'host to host for a friend (code copied for you), or paste their invite code', { kind: 'text', unset: 'off' }],
   LARP_MODS: ['mods folder', 'game', 'where native mods are. empty = mods beside larp.exe', PATH],
 
   // diagnostics and folders
