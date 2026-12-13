@@ -389,3 +389,14 @@ lc-qol (source: larpcity = larpcity/larp, GPL-3.0, range 712074e..origin/HEAD). 
   Run `cargo test --workspace` once without `LARP_TITLE_DATA` before a release.
 - The pad script (`LARP_INPUT_SCRIPT`) reaches the game's Settings screen with: menu, down x5, A, then
   right shoulder x8 for the Causeway tab (allow 4 s per tab change).
+
+## Ports 12-14 (kit 8)
+
+- `LARP_SAMPLER_SANITIZE` (default on, `0`/`off` restores): sampler descriptors are sanitized (NaN and infinite LODs and bias, address modes, comparison functions, border colours, LOD range) and anisotropic samplers keep point mips where the device reports support (`D3D12_OPTIONS19`). Source larp-city 300595df, ExzoTikStyle (larpcity). GPL-3.0.
+- `LARP_XASYNC_REUSE` (default on, `0`/`off` restores): a title that begins a new async call on a zeroed block whose earlier completed call was never fetched gets the old call retired (its cleanup runs) instead of `E_INVALIDARG` for good. Source larp-city 2f1f584c, ExzoTikStyle. GPL-3.0.
+- `LARP_AFFINITY_MODES` (default on, `0`/`off` restores): `SetThreadAffinityMask` from a title image is handled in every `LARP_CORES` mode (dropped in `fast` and `free` with the thread's own mask as the answer, translated in `title`). Source larp-city 1a5c5002, ExzoTikStyle. GPL-3.0.
+- `LARP_FOOTPRINT_FIX` (default on, `0`/`off` restores): `GetCopyableFootprints` tells depth and stencil planes apart (512-byte rows), places subresources relative to the caller's base, knows packed 2x1 formats and fails closed on overflow. Source larp-city de0315ce, ExzoTikStyle. GPL-3.0.
+- `LARP_VIEW_RETIRE` (default on, `0`/`off` restores): when the title releases a resource, its staged views are retired once the table locks are dropped, before the resource's host copy is taken (no lock-order inversion with the view maker). Source larp-city 3384f9f0, ExzoTikStyle. GPL-3.0.
+- `LARP_PAGER_HARDEN` (default on, `0`/`off` restores): the streamed pager refuses an arena that is empty or overflows, a zero or oversized block and resource maps whose chunk estimates overflow, instead of wrapping. Other arithmetic in the pager is now saturating or checked and gives the same answers for sane values. Source larp-city 308ebaca, ExzoTikStyle. GPL-3.0.
+- `LARP_PAD_DROP_PAUSE` (default on, `0`/`off` restores): when the pad in use drops out, the keyboard's stand-in pad is held back so the title shows its own controller-disconnected screen; the next key or mouse use brings the stand-in back. Source larp-city 09efe789, tasoby. GPL-3.0.
+
