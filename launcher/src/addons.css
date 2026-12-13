@@ -1,0 +1,88 @@
+/* game files and add-ons (src/addons.ts) and the update banner (src/update.ts) */
+
+.cw-addon-pill {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.cw-addon[data-status='installed'] .cw-addon-pill:first-of-type { color: var(--ok); border-color: var(--ok); }
+.cw-addon[data-status='missing'] .cw-addon-pill:first-of-type,
+.cw-addon[data-status='update'] .cw-addon-pill:first-of-type { color: var(--warn); border-color: var(--warn); }
+.cw-addon-pill.is-quiet { color: var(--fg-subtle); }
+
+.cw-addon-err { margin: 4px 0 0; color: var(--danger); font-size: 12px; }
+.cw-addon-ok { margin: 4px 0 0; color: var(--ok); font-size: 12px; }
+
+.cw-addon-bar {
+  width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-hover);
+  overflow: hidden;
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 8px;
+}
+.cw-addon-bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
+.cw-addon-bar.is-unknown > span { opacity: 0.45; }
+
+.cw-addon-link {
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cw-addon-diffs {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.cw-tour-addons { margin-top: 12px; }
+.cw-addon-tour { list-style: none; margin: 0 0 10px; padding: 0; }
+.cw-addon-tour li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+#cw-update-host {
+  position: fixed;
+  right: 16px;
+  bottom: 72px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 420px;
+}
+.cw-update-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-size: 13px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+}
+.cw-update-banner > span:first-child { flex: 1; }
+.cw-update-banner.is-warn { border-color: var(--warn); }
+
+.cw-update-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; }
+.cw-addon-sub { padding-left: 18px; }

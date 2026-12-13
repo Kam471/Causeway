@@ -1,5 +1,5 @@
 export type Values = Record<string, string>
-export type Tab = 'play' | 'switches' | 'profiles' | 'setup' | 'settings' | 'console'
+export type Tab = 'play' | 'achievements' | 'friends' | 'switches' | 'profiles' | 'setup' | 'settings' | 'console'
 export type Mode = 'easy' | 'advanced'
 export type LogFilter = 'all' | 'info' | 'warn' | 'error'
 export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
@@ -44,6 +44,7 @@ export interface Rollback {
   name: string
   path: string
   tip: string
+  when?: string
 }
 
 export interface Paths {
@@ -57,13 +58,13 @@ export interface Paths {
   exe: string
   log: string
   logs: string
-  configured: boolean
 }
 
 export interface Snapshot {
   paths: Paths
-  needsSetup: boolean
   error: string | null
+  /** one line when launcher.json was damaged and a fallback copy (or no choices) was used */
+  stateNote: string | null
   switches: SwitchView[]
   seriesS: boolean
   intro: boolean
@@ -81,6 +82,8 @@ export interface Status {
   running: boolean
   build: string
   srcStamp: string
+  /** prepare shaders runs (an older causeway.exe leaves it out) */
+  preparing?: boolean
 }
 
 export interface LogChunk {
@@ -144,4 +147,6 @@ export interface Startup {
   mode: string | null
   tab: string | null
   run: string | null
+  /** a causeway:// link the launcher was started with */
+  link?: string | null
 }

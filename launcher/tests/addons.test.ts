@@ -1,0 +1,49 @@
+// Add-ons, game file check and self-update words and rules: `node --test tests/addons.test.ts`.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { STATUS_TEXT, canInstall, formatSize, missingNeeded, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
+import type { Addon } from '../src/addons-data.ts'
+
+const row = (id: string, status: Addon['status'], needed = true, byGame = false): Addon => ({
+  id, name: id, why: '', size: 1, status, needed, byGame,
+})
+
+test('the status words are short and lowercase', () => {
+  for (const t of Object.values(STATUS_TEXT)) {
+    assert.equal(t, t.toLowerCase())
+    assert.ok(!/[–—]/.test(t))
+  }
+  assert.equal(STATUS_TEXT['waiting-for-hash'], 'waiting for a verified hash')
+})
+
+test('only missing or outdated add-ons with a hash get a button, and never the game\'s own', () => {
+  assert.ok(canInstall(row('a', 'missing')))
+  assert.ok(canInstall(row('a', 'update')))
+  assert.ok(!canInstall(row('a', 'installed')))
+  assert.ok(!canInstall(row('a', 'waiting-for-hash')))
+  assert.ok(!canInstall(row('a', 'missing', true, true)))
+  const list = [row('vise', 'missing'), row('native', 'missing'), row('sixm', 'by-game', true, true), row('x', 'missing', false)]
+  assert.deepEqual(missingNeeded(list).map(a => a.id), ['vise', 'native'])
+})
+
+test('the automatic update check runs at most once a day and can be off', () => {
+  const now = 10 * 86_400_000
+  assert.ok(shouldAutoCheck(null, null, now))
+  assert.ok(!shouldAutoCheck('0', null, now))
+  assert.ok(!shouldAutoCheck('1', String(now - 3_600_000), now))
+  assert.ok(shouldAutoCheck('1', String(now - 86_400_000), now))
+  assert.ok(shouldAutoCheck(null, 'garbage', now))
+  assert.ok(shouldAutoCheck(null, String(now + 86_400_000), now), 'a clock set back does not stop it for good')
+})
+
+test('sizes, progress and errors read plainly', () => {
+  assert.equal(formatSize(3768827), '3.6 mb')
+  assert.equal(formatSize(397587), '388 kb')
+  assert.equal(formatSize(0), '')
+  assert.equal(percent(5, 10), 50)
+  assert.equal(percent(5, 0), null)
+  assert.equal(percent(20, 10), 100)
+  assert.equal(plainError(new Error('The Download — broke\nmore')), 'the download, broke')
+})

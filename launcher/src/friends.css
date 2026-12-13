@@ -1,0 +1,108 @@
+/* the friends page (src/friends.ts). theme tokens only, so all six themes carry over */
+
+.cw-friends .setting-control-cell { gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.cw-fr-input { width: 180px; }
+
+.cw-fr-note { margin: 0 0 12px; font-size: 13px; color: var(--ok); }
+.cw-fr-note.is-error { color: var(--danger); }
+.cw-fr-empty { margin: 6px 0; font-size: 13px; color: var(--fg-muted); }
+.cw-fr-err { color: var(--danger); }
+
+.cw-fr-mycode {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-in, 6px);
+  background: var(--well, transparent);
+  user-select: all;
+}
+
+.cw-fr-grid {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 10px;
+}
+
+.cw-fr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r, 10px);
+  background: var(--raise, var(--surface));
+}
+.cw-fr-card.is-playing { border-color: var(--ok); }
+.cw-fr-card.is-offline { opacity: 0.78; }
+
+.cw-fr-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cw-fr-nick { font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-fr-code { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--fg-subtle); }
+.cw-fr-status { margin: 0; font-size: 12px; color: var(--fg-muted); }
+.cw-fr-card.is-playing .cw-fr-status { color: var(--ok); }
+
+.cw-fr-stats { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--fg-muted); }
+.cw-fr-stats b { color: var(--fg); font-weight: 600; }
+
+.cw-fr-bar { height: 5px; border-radius: 3px; background: var(--well, var(--border)); overflow: hidden; }
+.cw-fr-bar > span { display: block; height: 100%; background: var(--accent); }
+
+.cw-fr-build { margin: 0; font-size: 11px; color: var(--fg-subtle); }
+.cw-fr-warn { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--warn); }
+
+.cw-fr-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.cw-fr-actions .btn[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); }
+
+.cw-fr-compare { width: 100%; max-width: 520px; border-collapse: collapse; font-size: 13px; }
+.cw-fr-compare th,
+.cw-fr-compare td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--line, var(--border)); }
+.cw-fr-compare thead th { color: var(--fg-muted); font-weight: 500; }
+.cw-fr-compare tbody th { color: var(--fg-muted); font-weight: 500; width: 30%; }
+.cw-fr-compare td { color: var(--fg); }
+.cw-fr-compare td.is-lead { color: var(--accent); font-weight: 600; }
+
+.cw-friends :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* saves sent between friends */
+.cw-fr-confirm { margin: 6px 0 0; font-size: 12px; color: var(--accent); }
+.cw-coop-share { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+
+/* the activity feed */
+.cw-fr-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+}
+
+.cw-fr-feed-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--fg);
+}
+
+.cw-fr-feed-item:nth-child(odd) {
+  background: color-mix(in srgb, var(--raise) 60%, transparent);
+}
+
+.cw-fr-feed-item.is-host .cw-fr-feed-text {
+  color: var(--accent);
+}
+
+.cw-fr-feed-when {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: 13px;
+}

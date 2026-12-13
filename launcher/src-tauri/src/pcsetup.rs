@@ -3,7 +3,7 @@
 //! `pcsetup.rs` (skuza and contributors, GPL-3.0-or-later) and larpcity's `docs/launchers/*.bat`
 //! (GPL-3.0-or-later); this code is written anew for causeway.
 //!
-//! Checks only read. A fix runs only when the user clicks its button, and a fix that needs
+//! Checks only read. A fix runs only when the owner clicks its button, and a fix that needs
 //! administrator rights asks windows for them (one UAC prompt).
 
 use std::os::windows::process::CommandExt;
@@ -106,18 +106,18 @@ fn elevated(script: &str) -> Result<i32> {
 
 /* ---- the checks ---- */
 
-/// `<layer exe> nvprofile`: exit 0 the heap is set, 2 needs administrator rights, 3 no nvidia card.
+/// `larp-200-fix.exe nvprofile`: exit 0 the heap is set, 2 needs administrator rights, 3 no nvidia card.
 fn check_nvprofile(paths: &Paths) -> Check {
     let title = "nvidia shader heap";
     if !paths.exe.is_file() {
-        return Check::new("nvprofile", title, Tone::Info, format!("{} is not there.", paths.exe_name()));
+        return Check::new("nvprofile", title, Tone::Info, "larp-200-fix.exe is not there.");
     }
     if rig::game_running() {
         return Check::new("nvprofile", title, Tone::Info, "checked when the game is closed.");
     }
     let code = hidden(&paths.exe.to_string_lossy()).arg("nvprofile").current_dir(&paths.play).status().ok().and_then(|s| s.code());
     match code {
-        Some(0) => Check::new("nvprofile", title, Tone::Ok, format!("raised for {} in the driver: fewer gpu resets on big scenes.", paths.exe_name())),
+        Some(0) => Check::new("nvprofile", title, Tone::Ok, "raised for larp-200-fix.exe in the driver: fewer gpu resets on big scenes."),
         Some(2) => Check::new(
             "nvprofile",
             title,
@@ -263,16 +263,72 @@ fn check_disk(paths: &Paths) -> Check {
     }
 }
 
+/// The co-op choice of the run copy: (multiplayer on, hosting).
+fn coop_wanted(paths: &Paths) -> (bool, bool) {
+    let Ok(daily) = paths.read_daily() else { return (false, false) };
+    let state = paths.load_state(&daily);
+    let val = |name: &str| state.effective(&daily, name).filter(|v| v.on).map(|v| v.val.trim().trim_matches(['"', '\'']).trim().to_lowercase());
+    let mods = val("LARP_NATIVE_MODS").is_some_and(|v| !v.is_empty() && v != "0" && v != "off");
+    let host = val("LARP_COOP").is_some_and(|v| v == "host");
+    (mods || host, host)
+}
+
+pub const FIREWALL_RULE: &str = "Causeway co-op (sixm)";
+
+/// The powershell that counts enabled inbound allow rules bound to `exe`.
+fn firewall_query(exe: &str) -> String {
+    format!(
+        "@(Get-NetFirewallApplicationFilter -Program {} -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Enabled -eq 'True' }}).Count",
+        quote_ps(exe)
+    )
+}
+
+/// The one rule the fix adds: inbound, allow, for the game layer's exe only (sixm runs inside it).
+/// No port is opened for anything else.
+fn firewall_fix(exe: &str) -> String {
+    format!(
+        "New-NetFirewallRule -DisplayName {} -Direction Inbound -Program {} -Action Allow -Profile Private,Public -ErrorAction Stop | Out-Null",
+        quote_ps(FIREWALL_RULE),
+        quote_ps(exe)
+    )
+}
+
+/// Only while multiplayer or co-op hosting is chosen: friends can reach a hosted game.
+fn check_firewall(paths: &Paths) -> Option<Check> {
+    let (wanted, host) = coop_wanted(paths);
+    if !wanted || !paths.exe.is_file() {
+        return None;
+    }
+    let title = "co-op hosting through the windows firewall";
+    let exe = paths.exe.to_string_lossy();
+    let count = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &firewall_query(&exe)])
+        .and_then(|t| t.trim().parse::<u32>().ok());
+    Some(match count {
+        Some(n) if n > 0 => Check::new("firewall", title, Tone::Ok, "allowed for larp-200-fix.exe: friends can join a game you host."),
+        Some(_) => Check::new(
+            "firewall",
+            title,
+            if host { Tone::Warn } else { Tone::Info },
+            "no rule lets friends reach a game you host. the fix allows larp-200-fix.exe only, on private and public networks. no port is opened for anything else.",
+        )
+        .fix("allow co-op hosting", true, false),
+        None => Check::new("firewall", title, Tone::Info, "the firewall rules could not be read."),
+    })
+}
+
 pub fn run_checks(paths: &Paths) -> Vec<Check> {
     let procs = processes();
-    vec![
+    let firewall = check_firewall(paths);
+    let mut checks = vec![
         check_nvprofile(paths),
         check_hags(),
         check_pagefile(),
         check_defender(paths),
         check_apps(&procs),
         check_disk(paths),
-    ]
+    ];
+    checks.extend(firewall);
+    checks
 }
 
 /// Runs the fix of check `id`. Only ever called from the fix button.
@@ -288,7 +344,7 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
                 quote_ps(&paths.play.to_string_lossy())
             );
             match elevated(&script)? {
-                0 => Ok(format!("the nvidia shader heap is raised for {}.", paths.exe_name())),
+                0 => Ok("the nvidia shader heap is raised for larp-200-fix.exe.".into()),
                 3 => Ok("not an nvidia card: nothing to do.".into()),
                 code => bail!("the nvidia profile was not set (exit {code})"),
             }
@@ -318,8 +374,100 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             }
             Ok("the pagefile is system managed. restart windows to use it.".into())
         }
+        "firewall" => {
+            let code = elevated(&firewall_fix(&paths.exe.to_string_lossy()))?;
+            if code != 0 {
+                bail!("windows refused the rule (exit {code})");
+            }
+            Ok("friends can join a game you host now.".into())
+        }
         other => bail!("nothing to fix for {other}"),
     }
+}
+
+/// One step of "fix all": the powershell that makes the change inside the one elevated script,
+/// throwing when it fails, and the line shown when it worked.
+fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
+    Ok(match id {
+        "nvprofile" => {
+            if rig::game_running() {
+                bail!("close the game first");
+            }
+            (
+                format!(
+                    "$p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -WindowStyle Hidden -Wait -PassThru; if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3) {{ throw 'nvprofile' }}",
+                    quote_ps(&paths.exe.to_string_lossy()),
+                    quote_ps(&paths.play.to_string_lossy())
+                ),
+                "the nvidia shader heap is raised.".into(),
+            )
+        }
+        "defender" => {
+            let Some(dir) = rig::cache_dir(paths) else { bail!("the daily script names no cache folder") };
+            (
+                format!("Add-MpPreference -ExclusionPath {} -ErrorAction Stop", quote_ps(&dir.to_string_lossy())),
+                "defender skips the shader cache.".into(),
+            )
+        }
+        "hags" => (
+            format!("Set-ItemProperty -Path 'Registry::{GRAPHICS_KEY}' -Name HwSchMode -Type DWord -Value 2 -ErrorAction Stop"),
+            "hardware gpu scheduling is on.".into(),
+        ),
+        "pagefile" => {
+            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+            (
+                format!(
+                    "Set-ItemProperty -Path 'Registry::{MEMORY_KEY}' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0' -ErrorAction Stop"
+                ),
+                "the pagefile is system managed.".into(),
+            )
+        }
+        "firewall" => (firewall_fix(&paths.exe.to_string_lossy()), "co-op hosting is allowed for larp-200-fix.exe.".into()),
+        other => bail!("nothing to fix for {other}"),
+    })
+}
+
+/// The one elevated script of "fix all": each step in its own try, a failed step sets its bit in
+/// the exit code (step 0 is bit 1, step 1 bit 2 and so on), so one step failing does not stop the rest.
+pub fn batch_script(steps: &[String]) -> String {
+    let mut s = String::from("$fail = 0");
+    for (i, step) in steps.iter().enumerate() {
+        s.push_str(&format!("; try {{ {step} }} catch {{ $fail = $fail -bor {} }}", 1u32 << i));
+    }
+    s.push_str("; exit $fail");
+    s
+}
+
+#[derive(Debug, Serialize)]
+pub struct FixResult {
+    pub id: String,
+    pub ok: bool,
+    pub text: String,
+}
+
+/// "fix all": every fix in `ids`, in that order, through ONE administrator prompt.
+pub fn apply_all(paths: &Paths, ids: &[String]) -> Result<Vec<FixResult>> {
+    let mut out = Vec::new();
+    let mut steps = Vec::new();
+    let mut ran: Vec<(String, String)> = Vec::new();
+    for id in ids.iter().take(16) {
+        match fix_step(paths, id) {
+            Ok((script, done)) => {
+                steps.push(script);
+                ran.push((id.clone(), done));
+            }
+            Err(e) => out.push(FixResult { id: id.clone(), ok: false, text: format!("{e:#}") }),
+        }
+    }
+    if steps.is_empty() {
+        return Ok(out);
+    }
+    let code = elevated(&batch_script(&steps))?;
+    for (i, (id, done)) in ran.into_iter().enumerate() {
+        let failed = code < 0 || (code as u32) & (1 << i) != 0;
+        out.push(FixResult { ok: !failed, text: if failed { "windows refused the change".into() } else { done }, id });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -340,6 +488,21 @@ mod tests {
         assert_eq!(parse_pagefile(r"C:\pagefile.sys 0 0"), Pagefile::Managed);
         assert_eq!(parse_pagefile(r"C:\pagefile.sys 4096 8192"), Pagefile::Custom(8192));
         assert_eq!(parse_pagefile(""), Pagefile::None);
+    }
+
+    #[test]
+    fn the_batch_sets_one_bit_per_step() {
+        let s = batch_script(&["a".into(), "b".into()]);
+        assert_eq!(s, "$fail = 0; try { a } catch { $fail = $fail -bor 1 }; try { b } catch { $fail = $fail -bor 2 }; exit $fail");
+    }
+
+    #[test]
+    fn the_firewall_rule_is_bound_to_the_program() {
+        let fix = firewall_fix(r"C:\GTA6\play\bin\larp-200-fix.exe");
+        assert!(fix.contains(r"-Program 'C:\GTA6\play\bin\larp-200-fix.exe'"));
+        assert!(fix.contains("-Direction Inbound") && fix.contains("-Profile Private,Public"));
+        assert!(!fix.contains("LocalPort"));
+        assert!(firewall_query("x").contains("-Program 'x'"));
     }
 
     #[test]

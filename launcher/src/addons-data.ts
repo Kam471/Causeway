@@ -1,0 +1,89 @@
+// Data and words for the add-ons, the game file check and the self-update: no window, no tauri,
+// so `tests/addons.test.ts` can read them. src/addons.ts draws them.
+
+export type AddonStatus = 'installed' | 'missing' | 'update' | 'waiting-for-hash' | 'by-game'
+
+/** one row of `addons_list` (deps.rs DepView) */
+export interface Addon {
+  id: string
+  name: string
+  why: string
+  size: number
+  status: AddonStatus
+  needed: boolean
+  byGame: boolean
+}
+
+/** gamefiles.rs Report */
+export interface GameReport {
+  build: string
+  gameDir: string
+  full: boolean
+  checked: number
+  ok: boolean
+  differ: { path: string; why: string }[]
+  message: string
+}
+
+/** update.rs UpdateInfo */
+export interface UpdateInfo {
+  current: string
+  latest: string | null
+  available: boolean
+  tag: string
+  setupName: string
+  setupSize: number
+  note: string | null
+}
+
+export const UPDATE_AUTO_KEY = 'causeway.update.auto'
+export const UPDATE_LAST_KEY = 'causeway.update.last'
+const DAY_MS = 24 * 60 * 60 * 1000
+
+export const STATUS_TEXT: Record<AddonStatus, string> = {
+  installed: 'installed',
+  missing: 'missing',
+  update: 'update',
+  'waiting-for-hash': 'waiting for a verified hash',
+  'by-game': 'fetched by the game',
+}
+
+/** 3768827 -> "3.6 mb" */
+export function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} kb`
+  const mb = bytes / (1024 * 1024)
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} mb`
+  return `${(mb / 1024).toFixed(1)} gb`
+}
+
+/** 0 to 100, or null while the size is not known */
+export function percent(done: number, total: number): number | null {
+  if (!total || total <= 0) return null
+  return Math.max(0, Math.min(100, Math.round((done / total) * 100)))
+}
+
+/** a row gets a download button: missing or update, with a verified hash, not the game's own */
+export function canInstall(a: Addon): boolean {
+  return !a.byGame && (a.status === 'missing' || a.status === 'update')
+}
+
+/** what the one onboarding button installs, in manifest order (vise before native settings) */
+export function missingNeeded(list: Addon[]): Addon[] {
+  return list.filter(a => a.needed && canInstall(a))
+}
+
+/** the automatic check: on unless turned off, at most once a day */
+export function shouldAutoCheck(auto: string | null, last: string | null, now: number): boolean {
+  if (auto === '0') return false
+  const at = Number(last)
+  if (!last || !Number.isFinite(at)) return true
+  return now - at >= DAY_MS || at > now
+}
+
+/** errors from the backend, as one short lowercase line */
+export function plainError(error: unknown): string {
+  const text = String(error instanceof Error ? error.message : error ?? 'something went wrong')
+  const line = text.split('\n')[0].replace(/\s*[–—]\s*/g, ', ').trim()
+  return (line || 'something went wrong').toLowerCase().slice(0, 160)
+}

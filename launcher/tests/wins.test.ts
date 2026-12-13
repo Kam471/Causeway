@@ -1,0 +1,159 @@
+// Status chip, safe start, support report, links, build switch and prepare shaders: `node --test tests/wins.test.ts`.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { diffFriends, mergeFeed, readFeed, FEED_MAX } from '../src/friends-data.ts'
+import type { FriendCard, FriendsList } from '../src/friends-data.ts'
+import {
+  EtaSmoother,
+  inviteLink,
+  parseLink,
+  prepFlags,
+  prepProgress,
+  prepSummary,
+  rollbackFor,
+  roundMinutes,
+  scrubUser,
+  statusChip,
+  supportReport,
+  twoCrashes,
+} from '../src/wins.ts'
+
+test('the chip folds checks, game files and the update', () => {
+  assert.equal(statusChip({ checks: null, gameMismatch: null, update: false }).tone, 'wait')
+  assert.deepEqual(statusChip({ checks: [{ tone: 'ok', title: 'a' }, { tone: 'info', title: 'b' }], gameMismatch: null, update: false }).text, 'pc ready')
+  const one = statusChip({ checks: [{ tone: 'warn', title: 'pagefile' }], gameMismatch: null, update: false })
+  assert.equal(one.tone, 'warn')
+  assert.equal(one.text, '1 thing to check')
+  const two = statusChip({ checks: [{ tone: 'ok', title: 'a' }], gameMismatch: null, update: true })
+  assert.equal(two.text, '1 thing to check')
+  const red = statusChip({ checks: [{ tone: 'warn', title: 'a' }], gameMismatch: '3 files differ', update: false })
+  assert.equal(red.tone, 'bad')
+  assert.equal(red.text, '2 things to fix')
+  assert.match(red.detail, /game files: 3 files differ/)
+})
+
+const run = (cleanEnd: boolean, lines = 10) => ({ summary: { started: '2026-12-13T10:00:00', cleanEnd, cause: '', lines } })
+
+test('two crashes in a row offer safe start', () => {
+  assert.equal(twoCrashes([run(false), run(false)]), true)
+  assert.equal(twoCrashes([run(false), run(true)]), false)
+  assert.equal(twoCrashes([run(false)]), false)
+  assert.equal(twoCrashes([run(false, 0), run(false)]), false)
+})
+
+test('the user name leaves every path', () => {
+  assert.equal(scrubUser(String.raw`C:\Users\alex\AppData\Local\x.log`), String.raw`C:\Users\<you>\AppData\Local\x.log`)
+  assert.equal(scrubUser('d:/users/Some.One/saves'), 'd:/users/<you>/saves')
+  assert.equal(scrubUser(String.raw`C:\Users\<you>\x`), String.raw`C:\Users\<you>\x`)
+  const r = supportReport({
+    version: '0.1.0',
+    build: 'ab-1230',
+    gpu: 'rtx 5070 ti · driver 591.44 · 16 gb',
+    ramMb: 32768,
+    lastRun: { label: 'latest', cleanEnd: false, cause: 'the graphics driver reset (a gpu crash)', firstError: String.raw`open C:\Users\alex\x failed` },
+    checks: [{ title: 'pagefile', tone: 'warn', detail: 'small' }],
+    log: ['a', String.raw`cache C:\Users\alex\cache`],
+    now: '2026-12-13 12:00',
+  })
+  assert.doesNotMatch(r, /alex/)
+  assert.match(r, /ram: 32 gb/)
+  assert.match(r, /ended: the graphics driver reset/)
+  assert.match(r, /last 2 lines of play.log/)
+})
+
+test('causeway links are checked like the fields', () => {
+  assert.deepEqual(parseLink('causeway://add/abcd-efgh'), { kind: 'add', code: 'ABCDEFGH' })
+  assert.deepEqual(parseLink('CAUSEWAY://add/K7QM4RTX/'), { kind: 'add', code: 'K7QM4RTX' })
+  assert.equal(parseLink('causeway://add/abc'), null)
+  assert.deepEqual(parseLink('causeway://join/sixm-7k3q-h9dm-2xwp'), { kind: 'join', invite: 'sixm-7k3q-h9dm-2xwp' })
+  assert.equal(parseLink('causeway://join/host'), null)
+  assert.equal(parseLink('causeway://join/a%20b'), null)
+  assert.equal(parseLink('causeway://join/a%22b'), null)
+  assert.equal(parseLink('https://example.com'), null)
+  assert.equal(parseLink('causeway://join/%E0%A4%A'), null)
+  assert.equal(inviteLink('Q4ZB8MNV'), 'causeway://add/Q4ZB-8MNV')
+})
+
+test('a friend build is switched to only through its rollback', () => {
+  const rb = [{ name: 'ab-1229', path: 'p1' }, { name: 'AB-1226', path: 'p2' }]
+  assert.equal(rollbackFor('ab-1226', rb)?.path, 'p2')
+  assert.equal(rollbackFor('ab-1198', rb), null)
+  assert.equal(rollbackFor('unknown', rb), null)
+  assert.equal(rollbackFor(undefined, rb), null)
+})
+
+test('prepare shaders reads its progress lines', () => {
+  assert.deepEqual(prepProgress('progress 12/90 pipelines 300'), { phase: 'pipelines', done: 12, total: 90, secs: 300 })
+  assert.deepEqual(prepProgress('progress 0/0 list ?'), { phase: 'list', done: 0, total: 0, secs: null })
+  assert.equal(prepProgress('progress 1/2 pipelines 3 extra'), null)
+  assert.equal(prepProgress('precompile: translation key x'), null)
+  assert.deepEqual(prepProgress('pipelines [#####.....] 50/200  12/s  ETA 0:01:05   '), { phase: 'pipelines', done: 50, total: 200, secs: 65 })
+  assert.equal(prepSummary('precompile: up to date (nothing changed since the last precompile)'), 'shaders are up to date.')
+  assert.match(prepSummary('precompile: 84482 pipelines in 218 s (388/s): 11837 compiled, 72645 already cached'), /11,837 made, 72,645 already there, 218 s/)
+})
+
+test('the time left is smoothed and rounded', () => {
+  assert.equal(roundMinutes(10), 1)
+  assert.equal(roundMinutes(14 * 60 + 1), 15)
+  assert.equal(roundMinutes(16 * 60), 20)
+  assert.equal(roundMinutes(61 * 60), 70)
+  const e = new EtaSmoother()
+  assert.equal(e.text(0), 'working out the time left')
+  e.push(30, 0)
+  assert.equal(e.text(0), 'under a minute left')
+  assert.equal(e.text(40_000), 'under a minute left')
+  const f = new EtaSmoother()
+  f.push(10 * 60, 0)
+  assert.equal(f.text(0), 'about 10 min left')
+  // one step up is held, two steps up is shown
+  f.push(11 * 60 + 30, 1000)
+  assert.equal(f.text(1000), 'about 10 min left')
+  const g = new EtaSmoother()
+  g.push(5000, 0)
+  assert.equal(g.text(0), 'about 1 h 30 min left')
+  assert.deepEqual(prepFlags('auto', 'ab-1230', 'ab-1229'), { ifNeeded: true, usedOnly: true })
+  assert.deepEqual(prepFlags('on', 'ab-1230', 'ab-1230'), { ifNeeded: false, usedOnly: false })
+  assert.equal(prepFlags('off', 'ab-1230', null), null)
+})
+
+const card = (o: Partial<FriendCard>): FriendCard => ({
+  code: 'K7QM4RTX',
+  nick: 'mara',
+  online: false,
+  status: 'offline',
+  story_percent: 40,
+  mission: '',
+  achievements_unlocked: 10,
+  gamerscore: 0,
+  causeway_build: 'ab-1230',
+  game_build: '',
+  coop_invite: '',
+  ...o,
+})
+const list = (friends: FriendCard[], incoming: { code: string; nick: string }[] = []): FriendsList => ({ friends, incoming, outgoing: [] })
+
+test('the feed comes from two list replies', () => {
+  const a = list([card({})])
+  assert.deepEqual(diffFriends(null, a, 1), [])
+  const b = list([card({ status: 'playing', online: true, story_percent: 46, achievements_unlocked: 13, coop_invite: 'sixm-x' })], [{ code: 'P3HWN8ZD', nick: 'jules' }])
+  const got = diffFriends(a, b, 5).map(x => x.text)
+  assert.deepEqual(got, ['mara is online', 'mara reached 46% story', 'mara unlocked 3 achievements', 'mara is hosting co-op', 'jules wants to be friends'])
+  const feed = mergeFeed([], diffFriends(a, b, 5))
+  assert.deepEqual(feed.map(x => x.kind), ['story', 'ach', 'host'])
+  const many = Array.from({ length: 60 }, (_, i) => ({ at: i, code: 'x', nick: 'x', kind: 'story' as const, text: `t${i}` }))
+  assert.equal(mergeFeed([], many).length, FEED_MAX)
+  assert.equal(readFeed(JSON.stringify(many)).length, FEED_MAX)
+  assert.deepEqual(readFeed('nope'), [])
+})
+
+test('the report hides names, codes and invites', () => {
+  const r = supportReport({
+    version: '0.1.0', build: 'ab-1230', gpu: '', ramMb: null, lastRun: null, checks: null,
+    log: ['mara joined K7QM-4RTX', 'invite sixm-7k3q-h9dm-2xwp', '$env:LARP_COOP = "abc123"', '$env:LARP_COOP = "host"', 'nick sunny here'],
+    now: 'x', secrets: ['sunny', 'mara'],
+  })
+  assert.doesNotMatch(r, /mara|K7QM|7k3q|abc123|sunny/)
+  assert.match(r, /LARP_COOP = "host"/)
+})

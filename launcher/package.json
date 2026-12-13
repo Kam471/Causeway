@@ -1,13 +1,13 @@
 {
   "name": "causeway",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test tests/features.test.ts",
+    "test": "node --test tests/features.test.ts tests/onboarding.test.ts tests/keybind.test.ts tests/addons.test.ts tests/autoset.test.ts tests/friends.test.ts tests/achievements.test.ts tests/wins.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {

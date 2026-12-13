@@ -1,5 +1,5 @@
 //! The data model of the daily launcher script (play\bin\launch-200-fix.ps1) and of the run copy
-//! causeway writes from it. Ported from an earlier PowerShell prototype: same regex, same
+//! causeway writes from it. Ported from the gimzzy-launcher.ps1 prototype: same regex, same
 //! defaults, same override rules, same run-copy rewrite.
 //!
 //! The daily script is never written. A switch is every `$env:LARP_X = "..."` or
@@ -205,9 +205,15 @@ impl State {
     /// plus the optional {profiles:{NAME:{overrides,seriesS,intro}}}. A BOM (Windows PowerShell's
     /// Set-Content -Encoding utf8) is allowed.
     pub fn from_json(text: &str) -> State {
+        State::parse_json(text).unwrap_or_default()
+    }
+
+    /// As `from_json`, but None when the text is not a JSON object (a damaged or cut-off file),
+    /// so the caller can fall back to the backup copy.
+    pub fn parse_json(text: &str) -> Option<State> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut s = State::default();
-        let Ok(serde_json::Value::Object(j)) = serde_json::from_str::<serde_json::Value>(text) else { return s };
+        let Ok(serde_json::Value::Object(j)) = serde_json::from_str::<serde_json::Value>(text) else { return None };
         s.overrides = read_overrides(j.get("overrides"));
         s.series_s = j.get("seriesS").map(truthy).unwrap_or(false);
         s.intro = j.get("intro").map(truthy).unwrap_or(false);
@@ -232,7 +238,7 @@ impl State {
                 s.extra.insert(k, v);
             }
         }
-        s
+        Some(s)
     }
 
     /// The `profiles` key is written only when there is a profile: without one the file is the
@@ -578,7 +584,7 @@ pub fn with_frame_rate(ini: &str, fps: u32) -> String {
 }
 
 /// A shader pack folder the picker may offer without a line of its own in the daily script:
-/// any folder (a pack added later, e.g. narrow-try), except `*-src` source folders, made of characters that are safe inside the script's quotes.
+/// any folder (a pack the rig adds later, e.g. narrow-try), except `*-src` source folders, made of characters that are safe inside the script's quotes.
 pub fn is_offered_pack(dir: &str) -> bool {
     static OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").unwrap());
     let d = dir.to_lowercase();
@@ -629,133 +635,9 @@ pub fn build_label(stem: &str, prefix: &str) -> String {
     RX.replace(rest, "ab-$1").into_owned()
 }
 
-/// The build named in `<exe stem>.build` next to the exe: one line, `<name> <hash>`, where the
-/// hash is the start of the exe's SHA-256 in hex (at least 8 digits). `None` when the line has
-/// no hash or the hash is not this exe's, so a file left over from an older install is ignored.
-pub fn build_file_name(text: &str, exe_sha256_hex: &str) -> Option<String> {
-    let mut words = text.lines().map(str::trim).find(|l| !l.is_empty())?.split_whitespace();
-    let (name, hash) = (words.next()?, words.next()?.to_ascii_lowercase());
-    let ours = exe_sha256_hex.to_ascii_lowercase();
-    (hash.len() >= 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && ours.starts_with(&hash))
-        .then(|| build_label(name, ""))
-}
-
-/* ---- where the play folder is, and what its files are called ---- */
-
-/// The daily script's name: the long name wins over the public one.
-const SCRIPT_NAMES: [&str; 2] = ["launch-200-fix.ps1", "launch.ps1"];
-
-/// The first of the known script names that `has` accepts.
-pub fn pick_script_name(has: impl Fn(&str) -> bool) -> Option<&'static str> {
-    SCRIPT_NAMES.into_iter().find(|n| has(n))
-}
-
-/// `<bin>\launch-200-fix.ps1` if there, else `<bin>\launch.ps1`.
-pub fn find_script(bin: &std::path::Path) -> Option<std::path::PathBuf> {
-    pick_script_name(|n| bin.join(n).is_file()).map(|n| bin.join(n))
-}
-
-/// A play folder root holds `play\bin\<daily script>`.
-pub fn is_play_root(root: &std::path::Path) -> bool {
-    !root.as_os_str().is_empty() && find_script(&root.join("play").join("bin")).is_some()
-}
-
-/// The first candidate (in the order given) that is a play folder root.
-pub fn choose_root(candidates: impl IntoIterator<Item = std::path::PathBuf>) -> Option<std::path::PathBuf> {
-    candidates.into_iter().find(|r| is_play_root(r))
-}
-
-/// Names of programs the script starts: `.exe` words on lines that are not comments.
-pub fn exe_names_in_script(text: &str) -> Vec<String> {
-    static RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)([A-Za-z0-9][A-Za-z0-9._-]*\.exe)\b").unwrap());
-    let mut out: Vec<String> = Vec::new();
-    for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
-        for c in RX.captures_iter(line) {
-            let name = c[1].to_owned();
-            let l = name.to_lowercase();
-            if ["powershell.exe", "pwsh.exe", "cmd.exe"].contains(&l.as_str()) || out.iter().any(|o| o.to_lowercase() == l) {
-                continue;
-            }
-            out.push(name);
-        }
-    }
-    out
-}
-
-/// The layer exe: what the script starts (if it is in `bin`), else `larp-200-fix.exe`, else
-/// `larp.exe`; when none is there, the name that goes with the script's name.
-pub fn pick_exe(bin: &std::path::Path, script_text: &str, script: &std::path::Path) -> std::path::PathBuf {
-    let from_script = exe_names_in_script(script_text).into_iter().find(|n| bin.join(n).is_file());
-    let name = from_script.or_else(|| ["larp-200-fix.exe", "larp.exe"].into_iter().find(|n| bin.join(n).is_file()).map(str::to_owned));
-    bin.join(name.unwrap_or_else(|| {
-        let long_name = script.file_name().is_some_and(|f| f.eq_ignore_ascii_case("launch-200-fix.ps1"));
-        (if long_name { "larp-200-fix.exe" } else { "larp.exe" }).to_owned()
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn scratch(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("causeway-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn build_file_names_the_exe_only_when_the_hash_matches() {
-        let sha = "79b6adff4ee527c3aa00000000000000000000000000000000000000000000ff";
-        assert_eq!(build_file_name("ab-1226 79b6adff4ee527c3\r\n", sha).as_deref(), Some("ab-1226"));
-        assert_eq!(build_file_name("\n  ab1226 79B6ADFF\n", sha).as_deref(), Some("ab-1226"));
-        assert_eq!(build_file_name("ab-1225 0123456789abcdef", sha), None);
-        assert_eq!(build_file_name("ab-1226", sha), None);
-        assert_eq!(build_file_name("ab-1226 79b6", sha), None);
-        assert_eq!(build_file_name("", sha), None);
-    }
-
-    #[test]
-    fn script_name_prefers_the_long_name() {
-        assert_eq!(pick_script_name(|_| true), Some("launch-200-fix.ps1"));
-        assert_eq!(pick_script_name(|n| n == "launch.ps1"), Some("launch.ps1"));
-        assert_eq!(pick_script_name(|_| false), None);
-    }
-
-    #[test]
-    fn roots_are_checked_for_the_script() {
-        let a = scratch("root-a");
-        let b = scratch("root-b");
-        let bin = b.join("play").join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        assert!(!is_play_root(&a) && !is_play_root(&b) && !is_play_root(std::path::Path::new("")));
-        std::fs::write(bin.join("launch.ps1"), "x").unwrap();
-        assert!(is_play_root(&b));
-        assert_eq!(find_script(&bin), Some(bin.join("launch.ps1")));
-        std::fs::write(bin.join("launch-200-fix.ps1"), "x").unwrap();
-        assert_eq!(find_script(&bin), Some(bin.join("launch-200-fix.ps1")));
-        assert_eq!(choose_root([a.clone(), b.clone()]), Some(b.clone()));
-        assert_eq!(choose_root([a.clone()]), None);
-        let _ = std::fs::remove_dir_all(&a);
-        let _ = std::fs::remove_dir_all(&b);
-    }
-
-    #[test]
-    fn the_exe_is_what_the_script_starts() {
-        let text = "# & .\\old.exe\r\n& powershell.exe -x\r\n& \"$here\\bin\\layer.exe\" run\r\n";
-        assert_eq!(exe_names_in_script(text), ["layer.exe"]);
-        let bin = scratch("exe");
-        let script = bin.join("launch.ps1");
-        // nothing there: the public name
-        assert_eq!(pick_exe(&bin, text, &script), bin.join("larp.exe"));
-        std::fs::write(bin.join("larp.exe"), "x").unwrap();
-        assert_eq!(pick_exe(&bin, "", &script), bin.join("larp.exe"));
-        std::fs::write(bin.join("larp-200-fix.exe"), "x").unwrap();
-        assert_eq!(pick_exe(&bin, "", &script), bin.join("larp-200-fix.exe"));
-        std::fs::write(bin.join("layer.exe"), "x").unwrap();
-        assert_eq!(pick_exe(&bin, text, &script), bin.join("layer.exe"));
-        let _ = std::fs::remove_dir_all(&bin);
-    }
 
     // Synthetic lines in the shape of the daily script; nothing here comes from the live file.
     const FIXTURE: &str = "param([switch]$Intro)\r\n\
@@ -1001,9 +883,9 @@ $env:LARP_C = \"1\"
     #[test]
     fn folder_switch_values_resolve() {
         use std::path::{Path, PathBuf};
-        let (here, bin) = (Path::new(r"C:\game\play"), Path::new(r"C:\game\play\bin"));
-        assert_eq!(resolve_dir("Join-Path $here 'cache-1'", here, bin), Some(PathBuf::from(r"C:\game\play\cache-1")));
-        assert_eq!(resolve_dir("Join-Path $bin 'dlss'", here, bin), Some(PathBuf::from(r"C:\game\play\bin\dlss")));
+        let (here, bin) = (Path::new(r"C:\rig\play"), Path::new(r"C:\rig\play\bin"));
+        assert_eq!(resolve_dir("Join-Path $here 'cache-1'", here, bin), Some(PathBuf::from(r"C:\rig\play\cache-1")));
+        assert_eq!(resolve_dir("Join-Path $bin 'dlss'", here, bin), Some(PathBuf::from(r"C:\rig\play\bin\dlss")));
         assert_eq!(resolve_dir(r#""D:\caches\one""#, here, bin), Some(PathBuf::from(r"D:\caches\one")));
         assert_eq!(resolve_dir("Join-Path $other 'x'", here, bin), None);
         assert_eq!(resolve_dir(r#""relative\x""#, here, bin), None);
