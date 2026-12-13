@@ -142,6 +142,35 @@ try {
 }
 Write-Host 'multiplayer: in the game, Home opens the server browser, F8 the sixm console, T the chat'
 
+# The game's status line for the launcher (play\coop-status.txt), and the layer's notices.
+$statusFile = Join-Path $play 'coop-status.txt'
+$env:LARP_COOP_STATUS_FILE = $statusFile
+function Set-CoopStatus([string]$text) {
+    try { Set-Content -LiteralPath $statusFile -Value $text -Encoding ASCII } catch { }
+}
+
+# Ready check, shown in the launch window, play\coop-ready.txt and the game's Settings screen
+# (Causeway tab, through LARP_COOP_READY): read only, nothing is changed. The firewall is checked
+# for hosting only, where a friend has to reach this PC.
+function Get-ReadyCheck([string]$serverExe) {
+    $ready = [ordered]@{}
+    try { $ready['build'] = "$(Get-BuildTag) (must match your friend's)" } catch { $ready['build'] = 'unknown' }
+    $ready['sixm'] = "installed ($release)"
+    $ready['DualSense'] = if (Test-Path (Join-Path $Bin 'SDL3.dll')) { 'SDL3.dll found' } else { 'no SDL3.dll: sixm cannot read a DualSense' }
+    if ($serverExe) {
+        $allowed = $null
+        try {
+            $allowed = Get-NetFirewallApplicationFilter -Program $serverExe -ErrorAction Stop | Get-NetFirewallRule -ErrorAction Stop |
+                Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }
+        } catch { }
+        $ready['firewall'] = if ($allowed) { 'sixm-server allowed' } else { 'not allowed yet: PC setup can add it' }
+    }
+    $lines = $ready.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }
+    $env:LARP_COOP_READY = ($lines | ForEach-Object { $_ -replace ';', ',' }) -join ';'
+    try { Set-Content -LiteralPath (Join-Path $play 'coop-ready.txt') -Value $lines -Encoding ASCII } catch { }
+    foreach ($l in $lines) { Write-Host "co-op ready check: $($l -replace '=', ': ')" }
+}
+
 # 3. Co-op. What this script last had sixm join is noted, so a start that asks for no co-op (or
 # is stopped below) does not join it again; a server picked in sixm's own browser is left alone.
 $joined = Join-Path $play 'coop-joined.txt'
@@ -172,7 +201,7 @@ if ($coop -ne 'host') {
         try { $ours = Get-BuildTag } catch { $ours = $null }
         if ($ours -and $theirs -ne $ours) {
             $why = "co-op: your friend is on a different build (theirs $theirs, yours $ours). Both of you need the same Causeway release and the same game version: update first, then join."
-            Set-Content -LiteralPath (Join-Path $play 'coop-status.txt') -Value $why -Encoding ASCII
+            Set-CoopStatus $why
             Write-Warning $why
             return
         }
@@ -180,7 +209,9 @@ if ($coop -ne 'host') {
     } elseif ($coop -match '^sixm-') {
         Write-Host 'co-op: an invite code without a build tag (from sixm itself): the builds are not checked'
     }
-    Remove-Item -LiteralPath (Join-Path $play 'coop-status.txt') -ErrorAction SilentlyContinue
+    Set-CoopStatus "co-op: joining $coop once your game has loaded."
+    $env:LARP_COOP_MODE = 'join'
+    Get-ReadyCheck $null
     Set-SixmJoin $coop
     try { Set-Content -LiteralPath $friend -Value $given -NoNewline -Encoding ASCII } catch { }
     Write-Host "co-op: joining $coop once the world is up"
@@ -230,6 +261,12 @@ try {
     Set-Content -LiteralPath (Join-Path $play 'coop-invite.txt') -Value $invite -Encoding ASCII
     try { Set-Clipboard -Value $invite } catch { }
     Set-SixmJoin "127.0.0.1:$port"
+    # The game reads the server's log for its notices and the ready line, and shows the code.
+    $env:LARP_COOP_SERVER_LOG = $log
+    $env:LARP_COOP_INVITE = $invite
+    $env:LARP_COOP_MODE = 'host'
+    Set-CoopStatus "co-op: hosting, server up, your game is loading. Invite code: $invite"
+    Get-ReadyCheck $exe
     Write-Host ''
     Write-Host "co-op: hosting. send your friend this invite code (it is on your clipboard):"
     Write-Host "    $invite"
@@ -238,4 +275,5 @@ try {
     $server
 } catch {
     Write-Warning "co-op: not hosting: $($_.Exception.Message). The game starts without it."
+    Set-CoopStatus "co-op: not hosting: $($_.Exception.Message)"
 }
