@@ -67,7 +67,7 @@ impl Paths {
 
     /// The daily script, read fresh every time: another session edits it at any time.
     pub fn read_daily(&self) -> Result<Daily> {
-        let bytes = fs::read(&self.src).with_context(|| format!("reading {}", self.src.display()))?;
+        let bytes = fs::read(&self.src).with_context(|| format!("Reading {}", self.src.display()))?;
         Ok(Daily::parse(&model::decode(&bytes)))
     }
 
@@ -89,15 +89,15 @@ impl Paths {
         let text = match fs::read(&self.state) {
             Ok(b) => String::from_utf8_lossy(&b).into_owned(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (State::default(), None),
-            Err(_) => return (State::default(), Some("could not read launcher.json. your choices are back to daily for now.".to_owned())),
+            Err(_) => return (State::default(), Some("Could not read launcher.json. Your choices are back to daily for now.".to_owned())),
         };
         if let Some(s) = State::parse_json(&text) {
             return (s, None);
         }
         let bak = fs::read_to_string(state_sibling(&self.state, ".bak")).ok().and_then(|t| State::parse_json(&t));
         match bak {
-            Some(s) => (s, Some("launcher.json was damaged. the copy from before the last save is back.".to_owned())),
-            None => (State::default(), Some("launcher.json was damaged and had no good copy. your choices are back to daily.".to_owned())),
+            Some(s) => (s, Some("launcher.json was damaged. The copy from before the last save is back.".to_owned())),
+            None => (State::default(), Some("launcher.json was damaged and had no good copy. Your choices are back to daily.".to_owned())),
         }
     }
 
@@ -112,15 +112,15 @@ impl Paths {
         let bak = state_sibling(&self.state, ".bak");
         {
             use std::io::Write;
-            let mut f = fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
-            f.write_all(state.to_json().as_bytes()).with_context(|| format!("writing {}", tmp.display()))?;
-            f.sync_all().with_context(|| format!("writing {}", tmp.display()))?;
+            let mut f = fs::File::create(&tmp).with_context(|| format!("Writing {}", tmp.display()))?;
+            f.write_all(state.to_json().as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
+            f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
         }
         // a damaged launcher.json is not kept: it would push out the last good copy
         if fs::read_to_string(&self.state).ok().and_then(|t| State::parse_json(&t)).is_some() {
             let _ = fs::copy(&self.state, &bak);
         }
-        fs::rename(&tmp, &self.state).with_context(|| format!("writing {}", self.state.display()))
+        fs::rename(&tmp, &self.state).with_context(|| format!("Writing {}", self.state.display()))
     }
 
     pub fn frame_rate(&self) -> String {
@@ -129,11 +129,11 @@ impl Paths {
 
     pub fn set_frame_rate(&self, fps: u32) -> Result<()> {
         if ![30, 40, 60].contains(&fps) {
-            bail!("frame cap is 30, 40 or 60");
+            bail!("Frame cap is 30, 40 or 60");
         }
         let old = fs::read_to_string(&self.options).unwrap_or_default();
         fs::write(&self.options, model::with_frame_rate(&old, fps))
-            .with_context(|| format!("writing {}", self.options.display()))
+            .with_context(|| format!("Writing {}", self.options.display()))
     }
 
     /// Writes the run copy from the daily script and the choices; returns the changed lines.
@@ -145,7 +145,7 @@ impl Paths {
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
         );
         fs::write(&self.run, model::encode_run(&head, &lines))
-            .with_context(|| format!("writing {}", self.run.display()))?;
+            .with_context(|| format!("Writing {}", self.run.display()))?;
         Ok(changed)
     }
 
@@ -274,15 +274,15 @@ pub fn next_start(paths: &Paths) -> Option<String> {
 
 /// Writes the word into settings.ini: read, replace that one line, write .tmp, rename.
 pub fn set_next_start(paths: &Paths, word: &str) -> Result<()> {
-    let Some(ini) = game_settings_ini(paths) else { bail!("no settings.ini of the game yet") };
-    let text = fs::read_to_string(&ini).with_context(|| format!("reading {}", ini.display()))?;
+    let Some(ini) = game_settings_ini(paths) else { bail!("No settings.ini of the game yet") };
+    let text = fs::read_to_string(&ini).with_context(|| format!("Reading {}", ini.display()))?;
     let new = with_next_start(&text, word);
     if new == text {
         return Ok(());
     }
     let tmp = state_sibling(&ini, ".tmp");
-    fs::write(&tmp, new.as_bytes()).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, &ini).with_context(|| format!("writing {}", ini.display()))
+    fs::write(&tmp, new.as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
+    fs::rename(&tmp, &ini).with_context(|| format!("Writing {}", ini.display()))
 }
 
 #[derive(Debug, Serialize)]
@@ -336,17 +336,17 @@ pub fn safe_tweaks(daily: &Daily, state: &mut State) {
 /// applied to a copy of the choices first (never saved).
 pub fn launch_with(paths: &Paths, tweak: impl FnOnce(&Daily, &mut State)) -> Result<()> {
     if game_running() {
-        bail!("the game is already running");
+        bail!("The game is already running");
     }
     if crate::precompile::active() {
-        bail!("the shaders are being prepared. wait for it or stop it first");
+        bail!("The shaders are being prepared. Wait for it or stop it first");
     }
     let daily = paths.read_daily()?;
     let mut state = paths.load_state(&daily);
     tweak(&daily, &mut state);
     paths.write_run(&daily, &state)?;
     // a copy of the saves before every start; no copy, no start
-    backup_saves(paths, "auto").context("backing up the saves before the start")?;
+    backup_saves(paths, "auto").context("Backing up the saves before the start")?;
     let mut args = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", paths.run.display());
     if state.intro {
         args.push_str(" -Intro");
@@ -354,14 +354,27 @@ pub fn launch_with(paths: &Paths, tweak: impl FnOnce(&Daily, &mut State)) -> Res
     if state.series_s {
         args.push_str(" -SeriesS");
     }
-    Command::new(cmd_exe())
-        .raw_arg(format!("/c title causeway & powershell {args} & echo. & pause"))
-        .current_dir(&paths.play)
-        .creation_flags(CREATE_NEW_CONSOLE)
-        .spawn()
-        .context("starting the launch console")?;
+    if SHOW_CONSOLE.load(std::sync::atomic::Ordering::Relaxed) {
+        Command::new(cmd_exe())
+            .raw_arg(format!("/c title causeway & powershell {args} & echo. & pause"))
+            .current_dir(&paths.play)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .context("Starting the launch console")?;
+    } else {
+        // no window: the script already writes the game's output to logs\play.log
+        Command::new("powershell")
+            .raw_arg(format!("-WindowStyle Hidden {args}"))
+            .current_dir(&paths.play)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .context("Starting the game")?;
+    }
     Ok(())
 }
+
+/// settings > "show the game console": the old visible console with its pause at the end
+pub static SHOW_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Rollback {
@@ -400,18 +413,18 @@ pub fn rollbacks(paths: &Paths) -> Vec<Rollback> {
 
 pub fn run_rollback(paths: &Paths, path: &Path) -> Result<()> {
     if game_running() {
-        bail!("close the game first");
+        bail!("Close the game first");
     }
     let known = rollbacks(paths).into_iter().any(|r| r.path == path);
     if !known {
-        bail!("not a rollback of this rig: {}", path.display());
+        bail!("Not a rollback of this rig: {}", path.display());
     }
     Command::new(cmd_exe())
         .raw_arg(format!("/c \"{}\"", path.display()))
         .current_dir(&paths.play)
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
-        .context("starting the rollback")?;
+        .context("Starting the rollback")?;
     Ok(())
 }
 
@@ -482,7 +495,7 @@ pub fn open_folder(path: &Path) -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join("explorer.exe");
-    Command::new(explorer).arg(path).creation_flags(CREATE_NO_WINDOW).spawn().context("opening the folder")?;
+    Command::new(explorer).arg(path).creation_flags(CREATE_NO_WINDOW).spawn().context("Opening the folder")?;
     Ok(())
 }
 
@@ -497,16 +510,16 @@ pub fn backups_dir(paths: &Paths) -> PathBuf {
 }
 
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
-    fs::create_dir_all(to).with_context(|| format!("making {}", to.display()))?;
+    fs::create_dir_all(to).with_context(|| format!("Making {}", to.display()))?;
     let mut bytes = 0;
-    for entry in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+    for entry in fs::read_dir(from).with_context(|| format!("Reading {}", from.display()))? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let dest = to.join(entry.file_name());
         if kind.is_dir() {
             bytes += copy_tree(&entry.path(), &dest)?;
         } else if kind.is_file() {
-            bytes += fs::copy(entry.path(), &dest).with_context(|| format!("copying {}", entry.path().display()))?;
+            bytes += fs::copy(entry.path(), &dest).with_context(|| format!("Copying {}", entry.path().display()))?;
         }
     }
     Ok(bytes)
@@ -529,7 +542,7 @@ pub fn backup_saves(paths: &Paths, tag: &str) -> Result<String> {
     // copied under a .partial name first: a half copy must never look like a good backup
     let partial = root.join(format!("{name}.partial"));
     copy_tree(&from, &partial)?;
-    fs::rename(&partial, root.join(&name)).context("naming the finished backup")?;
+    fs::rename(&partial, root.join(&name)).context("Naming the finished backup")?;
     Ok(name)
 }
 
@@ -548,14 +561,14 @@ pub fn copy_newest_backup_to(paths: &Paths, dest: &Path) -> Result<String> {
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
         .filter(|(_, n)| !n.ends_with(".partial"))
         .max()
-        .ok_or_else(|| anyhow::anyhow!("there is no backup yet. back up now first"))?;
+        .ok_or_else(|| anyhow::anyhow!("There is no backup yet. Back up now first"))?;
     // never into the saves or the backups themselves
     let inside = |dir: &Path| match (dest.canonicalize(), dir.canonicalize()) {
         (Ok(d), Ok(r)) => d.starts_with(r),
         _ => false,
     };
     if inside(&saves_dir(paths)) || inside(&root) {
-        bail!("pick a folder outside the saves and the backups");
+        bail!("Pick a folder outside the saves and the backups");
     }
     let mut target = name.clone();
     let mut n = 1;
@@ -565,7 +578,7 @@ pub fn copy_newest_backup_to(paths: &Paths, dest: &Path) -> Result<String> {
     }
     let partial = dest.join(format!("{target}.partial"));
     copy_tree(&root.join(&name), &partial)?;
-    fs::rename(&partial, dest.join(&target)).context("naming the finished copy")?;
+    fs::rename(&partial, dest.join(&target)).context("Naming the finished copy")?;
     Ok(target)
 }
 
@@ -819,10 +832,10 @@ pub fn saves_info(paths: &Paths) -> SavesInfo {
 /// before-restore-<time>, then the backup is copied in. Refused while the game runs.
 pub fn restore_saves(paths: &Paths, name: &str) -> Result<String> {
     if game_running() {
-        bail!("close the game first");
+        bail!("Close the game first");
     }
     if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') || name.ends_with(".partial") {
-        bail!("that is not a backup name");
+        bail!("That is not a backup name");
     }
     let root = backups_dir(paths);
     let from = root.join(name);
@@ -832,10 +845,10 @@ pub fn restore_saves(paths: &Paths, name: &str) -> Result<String> {
     let data = saves_dir(paths);
     let keep = format!("before-restore-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
     if data.exists() {
-        fs::rename(&data, root.join(&keep)).context("moving the current saves into the backups")?;
+        fs::rename(&data, root.join(&keep)).context("Moving the current saves into the backups")?;
     }
     let partial = paths.play.join("data.restoring");
-    let copied = copy_tree(&from, &partial).and_then(|_| fs::rename(&partial, &data).context("naming the restored saves"));
+    let copied = copy_tree(&from, &partial).and_then(|_| fs::rename(&partial, &data).context("Naming the restored saves"));
     if let Err(e) = copied {
         // put the saves that were there back where they were
         if !data.exists() {
@@ -861,7 +874,7 @@ fn tree_bytes(dir: &Path) -> u64 {
 /// Asks the game to close, the same as its window's close button: it suspends and saves cleanly.
 pub fn close_game() -> Result<()> {
     if !game_running() {
-        bail!("the game is not running");
+        bail!("The game is not running");
     }
     let status = Command::new("powershell")
         .args([
@@ -871,9 +884,9 @@ pub fn close_game() -> Result<()> {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .status()
-        .context("asking the game to close")?;
+        .context("Asking the game to close")?;
     if !status.success() {
-        bail!("powershell could not ask the game to close");
+        bail!("PowerShell could not ask the game to close");
     }
     Ok(())
 }
@@ -1051,7 +1064,7 @@ pub fn runs(paths: &Paths, cache: &mut RunCache) -> Vec<Run> {
 
 /// The lines of one run's log (its last 16 MB), colour codes dropped. Only names `runs` gives.
 pub fn read_run(paths: &Paths, name: &str) -> Result<Vec<String>> {
-    let Some(files) = run_files(paths, name) else { bail!("not a run log: {name}") };
+    let Some(files) = run_files(paths, name) else { bail!("Not a run log: {name}") };
     let mut lines = Vec::new();
     for f in files {
         let buf = read_tail(&f, RUN_READ);
@@ -1091,7 +1104,7 @@ pub fn shader_packs(paths: &Paths) -> Vec<ShaderPack> {
             let group = dir.to_lowercase();
             let about = counts
                 .get(group.strip_prefix("grp-").unwrap_or(&group))
-                .map(|n| format!("the default set + {n} rewritten shaders"))
+                .map(|n| format!("The default set + {n} rewritten shaders"))
                 .unwrap_or_default();
             ShaderPack { val: model::pack_value(&dir), about, dir }
         })
@@ -1125,9 +1138,9 @@ pub fn cache_dir(paths: &Paths) -> Option<PathBuf> {
 /// inside the rig's own folder, never while the game runs.
 pub fn clear_cache(paths: &Paths) -> Result<u64> {
     if game_running() {
-        bail!("close the game first");
+        bail!("Close the game first");
     }
-    let Some(dir) = cache_dir(paths) else { bail!("the daily script names no cache folder") };
+    let Some(dir) = cache_dir(paths) else { bail!("The daily script names no cache folder") };
     if !dir.starts_with(&paths.root) || dir == paths.root || dir == paths.play || dir == paths.bin {
         bail!("{} is outside the rig folder: clear it by hand", dir.display());
     }
@@ -1135,8 +1148,8 @@ pub fn clear_cache(paths: &Paths) -> Result<u64> {
         return Ok(0);
     }
     let bytes = tree_bytes(&dir);
-    fs::remove_dir_all(&dir).with_context(|| format!("emptying {}", dir.display()))?;
-    fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    fs::remove_dir_all(&dir).with_context(|| format!("Emptying {}", dir.display()))?;
+    fs::create_dir_all(&dir).with_context(|| format!("Making {}", dir.display()))?;
     Ok(bytes)
 }
 
@@ -1323,7 +1336,7 @@ mod tests {
         let dirs: Vec<&str> = got.iter().map(|p| p.dir.as_str()).collect();
         assert_eq!(dirs, ["safe-guess", "forks", "grp-gi-lighting", "grp-post"]);
         assert_eq!(got[2].val, r"Join-Path $here 'shader-packs\grp-gi-lighting'");
-        assert_eq!(got[2].about, "the default set + 23 rewritten shaders");
+        assert_eq!(got[2].about, "The default set + 23 rewritten shaders");
         assert_eq!(got[3].about, "");
         // no folder at all is no packs, not an error
         assert!(shader_packs(&Paths::at(root)).is_empty());

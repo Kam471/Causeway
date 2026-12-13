@@ -57,30 +57,30 @@ function plan(): Plan | null {
   })
   const cap = pickFrameCap(found)
   const fps = host.frameRate() === String(cap) ? null : cap
-  if (fps !== null) rows.push({ label: 'frame cap', from: host.frameRate() || 'not set', to: String(cap), why: cap === 30 ? 'steadier on this pc' : '' })
+  if (fps !== null) rows.push({ label: 'Frame cap', from: host.frameRate() || 'Not set', to: String(cap), why: cap === 30 ? 'Steadier on this PC' : '' })
   return { ops, fps, rows }
 }
 
 function inner(): string {
   if (phase === 'idle') {
-    return `<p class="cw-ro">reads your graphics card, cpu, memory and screen, and proposes settings. nothing changes until you press apply.</p>
-      <div class="cw-auto-actions"><button type="button" class="btn sm" data-cw-auto="detect">auto settings</button></div>`
+    return `<p class="cw-ro">Reads your graphics card, CPU, memory and screen, and proposes settings. Nothing changes until you press apply.</p>
+      <div class="cw-auto-actions"><button type="button" class="btn sm" data-cw-auto="detect">Auto settings</button></div>`
   }
-  if (phase === 'looking') return '<p class="cw-ro">looking at this pc...</p>'
+  if (phase === 'looking') return '<p class="cw-ro">Looking at this PC...</p>'
   if (phase === 'error') {
     return `<p class="cw-auto-err">${esc(error)}</p>
-      <div class="cw-auto-actions"><button type="button" class="btn sm" data-cw-auto="detect">try again</button></div>`
+      <div class="cw-auto-actions"><button type="button" class="btn sm" data-cw-auto="detect">Try again</button></div>`
   }
   if (phase === 'kept') {
-    return `<p class="cw-ro">kept your settings.</p>
-      <div class="cw-auto-actions"><button type="button" class="btn sm ghost" data-cw-auto="show">show again</button></div>`
+    return `<p class="cw-ro">Kept your settings.</p>
+      <div class="cw-auto-actions"><button type="button" class="btn sm ghost" data-cw-auto="show">Show again</button></div>`
   }
   const d = found!
   const more = detectedMore(d)
   const head = `<p class="cw-auto-found">${esc(detectedText(d))}</p>${more ? `<p class="cw-ro">${esc(more)}</p>` : ''}`
   if (phase === 'applied') {
     const cap = appliedCap ? ` the frame cap is ${appliedCap} now; back to usual does not change it.` : ''
-    return `${head}<p class="cw-auto-ok">applied to the run copy. back to usual undoes it.${esc(cap)}</p>`
+    return `${head}<p class="cw-auto-ok">Applied to the run copy. Back to usual undoes it.${esc(cap)}</p>`
   }
   const p = plan()!
   const notes = pickNotes(d)
@@ -93,15 +93,15 @@ function inner(): string {
             `<li><span class="cw-auto-k">${esc(r.label)}:</span> <span class="cw-auto-v">${esc(r.from)} to ${esc(r.to)}</span>${r.why ? `<span class="cw-auto-why">${esc(r.why)}</span>` : ''}</li>`,
         )
         .join('')}</ul>`
-    : '<p class="cw-auto-ok">your settings already fit this pc.</p>'
+    : '<p class="cw-auto-ok">Your settings already fit this PC.</p>'
   const lock = host?.running() ?? false
   const none = !p.rows.length
   return `${head}${list}<ul class="cw-auto-notes">${notes}</ul>
     <div class="cw-auto-actions">
-      <button type="button" class="btn sm primary" data-cw-auto="apply"${lock || none || applying ? ' disabled' : ''} title="${lock ? 'close the game first' : 'changes the run copy, never the usual script'}">apply</button>
-      <button type="button" class="btn sm ghost" data-cw-auto="keep"${applying ? ' disabled' : ''}>keep mine</button>
+      <button type="button" class="btn sm primary" data-cw-auto="apply"${lock || none || applying ? ' disabled' : ''} title="${lock ? 'Close the game first' : 'Changes the run copy, never the usual script'}">Apply</button>
+      <button type="button" class="btn sm ghost" data-cw-auto="keep"${applying ? ' disabled' : ''}>Keep mine</button>
     </div>
-    ${lock ? '<p class="cw-ro">close the game first.</p>' : ''}`
+    ${lock ? '<p class="cw-ro">Close the game first.</p>' : ''}`
 }
 
 function box(where: string): string {
@@ -112,7 +112,7 @@ function box(where: string): string {
 export function autosetSectionHtml(): string {
   return `
     <div class="adv-section">
-      <h3 class="adv-section-title">recommended for your pc</h3>
+      <h3 class="adv-section-title">Recommended for your PC</h3>
       ${box('setup')}
     </div>`
 }
@@ -156,7 +156,7 @@ async function detect(): Promise<void> {
     found = d
     phase = 'ready'
   } catch (e) {
-    error = `could not read this pc: ${String(e).toLowerCase()}`
+    error = `Could not read this PC: ${String(e)}`
     phase = 'error'
   }
   redraw()

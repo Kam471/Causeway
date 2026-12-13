@@ -25,7 +25,6 @@ import {
   choiceOp,
   choicesOf,
   coopCode,
-  coopName,
   coopMode,
   easyShaderOptions,
   featureOf,
@@ -76,7 +75,7 @@ import { newsSince, readSeen, SEEN_KEY } from './whatsnew'
 import type { News, Seen } from './whatsnew'
 import { RISK_TEXT, explain, pictureTag, speedTag } from './impact'
 import type { Grade, Impact } from './impact'
-import { achievementsChange, achievementsClick, achievementsMeta, nextAchievement, pollAchievements, renderAchievements, unlocksBetween } from './achievements-page'
+import { achievementProgress, achievementsChange, lastUnlockedName, achievementsClick, achievementsMeta, nextAchievement, pollAchievements, renderAchievements, unlocksBetween } from './achievements-page'
 // friends, presence and co-op invites keep their own state and clicks (src/friends.ts)
 import {
   BUILD_BEFORE_KEY,
@@ -131,14 +130,14 @@ import './shell.css'
 import './causeway.css'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
-  { id: 'play', label: 'play', icon: icons.play },
-  { id: 'achievements', label: 'achievements', icon: icons.trophy },
-  { id: 'friends', label: 'friends', icon: friendsIcon },
-  { id: 'setup', label: 'pc setup', icon: icons.wrench },
-  { id: 'settings', label: 'settings', icon: icons.settings },
-  { id: 'switches', label: 'switches', icon: icons.toggles },
-  { id: 'profiles', label: 'profiles', icon: icons.stack },
-  { id: 'console', label: 'console', icon: icons.console },
+  { id: 'play', label: 'Play', icon: icons.play },
+  { id: 'achievements', label: 'Achievements', icon: icons.trophy },
+  { id: 'friends', label: 'Friends', icon: friendsIcon },
+  { id: 'setup', label: 'PC setup', icon: icons.wrench },
+  { id: 'settings', label: 'Settings', icon: icons.settings },
+  { id: 'switches', label: 'Switches', icon: icons.toggles },
+  { id: 'profiles', label: 'Profiles', icon: icons.stack },
+  { id: 'console', label: 'Console', icon: icons.console },
 ]
 
 /** the pages of easy mode. the rail shows every page in both modes, the others under "more";
@@ -165,30 +164,30 @@ interface QuickToggle {
 
 const QUICK: Record<string, QuickToggle[]> = {
   world: [
-    { name: 'LARP_WEATHER_FIX', label: 'weather', hint: 'weather and seasons move again' },
-    { name: 'LARP_RAIN_FIX', label: 'rain', hint: 'rainy weather really rains' },
+    { name: 'LARP_WEATHER_FIX', label: 'Weather', hint: 'Weather and seasons move again' },
+    { name: 'LARP_RAIN_FIX', label: 'Rain', hint: 'Rainy weather really rains' },
   ],
   picture: [
-    { name: 'LARP_HDR', label: 'hdr', hint: 'for an hdr screen with hdr on in windows' },
-    { name: 'LARP_RAY_TRACING', label: 'lighter rt', hint: 'lighter ray tracing. off = rt shadows back (slower)' },
-    { name: 'LARP_UPSCALER', label: 'ray reconstruction', hint: 'cleaner rt reflections and shadows. costs a little fps' },
-    { name: 'LARP_FIRST_PERSON', label: 'first person', hint: 'play from the eyes, also in the f10 menu' },
-    { name: 'LARP_ULTRAWIDE_HUD', label: 'ultrawide hud', hint: 'hud in the screen corners. off if it looks stretched' },
+    { name: 'LARP_HDR', label: 'HDR', hint: 'For an HDR screen with HDR on in Windows' },
+    { name: 'LARP_RAY_TRACING', label: 'Lighter RT', hint: 'Lighter ray tracing. Off = RT shadows back (slower)' },
+    { name: 'LARP_UPSCALER', label: 'Ray reconstruction', hint: 'Cleaner RT reflections and shadows. Costs a little FPS' },
+    { name: 'LARP_FIRST_PERSON', label: 'First person', hint: 'Play from the eyes, also in the F10 menu' },
+    { name: 'LARP_ULTRAWIDE_HUD', label: 'Ultrawide HUD', hint: 'HUD in the screen corners. Off if it looks stretched' },
   ],
   qol: [
-    { name: 'LARP_KEEP_AWAKE', label: 'keep pc awake', hint: 'the pc and screen never sleep while the game runs' },
-    { name: 'LARP_KEYBOARD_DRIVING', label: 'keyboard driving', hint: 'wasd drives, space handbrake' },
-    { name: 'LARP_FLIGHT_KEYS', label: 'keyboard flying', hint: 'keyboard controls in the pilot seat' },
-    { name: 'LARP_MENU', label: 'f10 overlay', hint: 'the old in-game menu. off = use the causeway tab in the game settings' },
-    { name: 'LARP_FLIGHT_MOUSE', label: 'mouse flying', hint: 'the mouse pitches and rolls planes and helis' },
-    { name: 'LARP_LMB_MELEE', label: 'click to punch', hint: 'left click melees when unarmed' },
-    { name: 'LARP_MOUSE_SWIPE', label: 'fast swipes', hint: 'quick mouse flicks are no longer dropped' },
-    { name: 'LARP_KBM_RETURN', label: 'mouse takes over', hint: 'keyboard and mouse get control back when the pad rests' },
+    { name: 'LARP_KEEP_AWAKE', label: 'Keep PC awake', hint: 'The PC and screen never sleep while the game runs' },
+    { name: 'LARP_KEYBOARD_DRIVING', label: 'Keyboard driving', hint: 'WASD drives, space handbrake' },
+    { name: 'LARP_FLIGHT_KEYS', label: 'Keyboard flying', hint: 'Keyboard controls in the pilot seat' },
+    { name: 'LARP_MENU', label: 'F10 overlay', hint: 'The old in-game menu. Off = use the Causeway tab in the game settings' },
+    { name: 'LARP_FLIGHT_MOUSE', label: 'Mouse flying', hint: 'The mouse pitches and rolls planes and helis' },
+    { name: 'LARP_LMB_MELEE', label: 'Click to punch', hint: 'Left click melees when unarmed' },
+    { name: 'LARP_MOUSE_SWIPE', label: 'Fast swipes', hint: 'Quick mouse flicks are no longer dropped' },
+    { name: 'LARP_KBM_RETURN', label: 'Mouse takes over', hint: 'Keyboard and mouse get control back when the pad rests' },
   ],
   pad: [
-    { name: 'LARP_DS_HAPTICS', label: 'haptics', hint: 'dualsense audio haptics on the actuators' },
-    { name: 'LARP_DS_TRIGGERS', label: 'triggers', hint: "the game's dualsense trigger effects" },
-    { name: 'LARP_PAD_HIDES_CURSOR', label: 'hide pointer', hint: 'the mouse pointer hides while a pad is used' },
+    { name: 'LARP_DS_HAPTICS', label: 'Haptics', hint: 'DualSense audio haptics on the actuators' },
+    { name: 'LARP_DS_TRIGGERS', label: 'Triggers', hint: "The game's DualSense trigger effects" },
+    { name: 'LARP_PAD_HIDES_CURSOR', label: 'Hide pointer', hint: 'The mouse pointer hides while a pad is used' },
   ],
 }
 
@@ -217,9 +216,9 @@ const SPEED_OPS: Record<Exclude<SpeedId, 'daily'>, Op[]> = {
 }
 
 const SPEED_STOPS: { id: SpeedId; label: string; hint: string; icon: string }[] = [
-  { id: 'faster', label: 'faster', hint: 'more frames, a softer picture', icon: icons.bolt },
-  { id: 'daily', label: 'usual', hint: 'the tested everyday setup', icon: icons.road },
-  { id: 'prettier', label: 'prettier', hint: 'sharper shadows, fewer frames', icon: icons.gem },
+  { id: 'faster', label: 'Faster', hint: 'More frames, a softer picture', icon: icons.bolt },
+  { id: 'daily', label: 'Usual', hint: 'The tested everyday setup', icon: icons.road },
+  { id: 'prettier', label: 'Prettier', hint: 'Sharper shadows, fewer frames', icon: icons.gem },
 ]
 
 const MAX_LOG_LINES = 8000
@@ -353,13 +352,13 @@ function changeCount(): number {
 /** each thing that differs from daily, in the words of its row: "shader set: forks" */
 function changeNames(): string[] {
   const out: string[] = []
-  if (snap?.seriesS) out.push('console: series s')
-  if (snap?.intro) out.push('intro video: on')
+  if (snap?.seriesS) out.push('Console: Series S')
+  if (snap?.intro) out.push('Intro video: On')
   for (const s of overrides()) {
     const f = featureOf(s)
     if (s.name === SHADER_SWITCH) {
       const cur = shaderOpts().find(o => o.current)
-      out.push(`shader set: ${cur ? cur.label : 'off'}`)
+      out.push(`Shader set: ${cur ? cur.label : 'Off'}`)
     } else {
       out.push(`${f.label}: ${stateText(s, f, s.eff)}`)
     }
@@ -420,13 +419,13 @@ function duration(sec: number): string {
 /** when a run ended, in local time: "today 17:18", "yesterday 20:21", "12-07 20:21" */
 function runWhen(r: Run): string {
   const d = r.summary.ended ? new Date(r.summary.ended + 'Z') : null
-  if (!d || Number.isNaN(d.getTime())) return r.latest ? 'latest' : r.label
+  if (!d || Number.isNaN(d.getTime())) return r.latest ? 'Latest' : r.label
   const pad = (n: number) => String(n).padStart(2, '0')
   const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
   const gap = Math.round((day(new Date()) - day(d)) / 86400000)
-  if (gap === 0) return `today ${hm}`
-  if (gap === 1) return `yesterday ${hm}`
+  if (gap === 0) return `Today ${hm}`
+  if (gap === 1) return `Yesterday ${hm}`
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`
 }
 
@@ -434,22 +433,22 @@ type Fact = { text: string; tone?: 'ok' | 'warn' | 'danger'; tip?: string }
 
 /** a run in plain words; the exit code is not in the log, the way it ended is */
 const CAUSE_TIPS: Record<string, string> = {
-  'the graphics driver reset (a gpu crash)': 'try a lower render scale or frame cap, or go back to usual. a fresh gpu driver can help too.',
-  'it ran out of memory': 'close other apps, or go back to usual: some experiments use more memory.',
-  'the game layer stopped on an internal error (a panic)': 'open the console on this run for the line. going back to usual usually avoids it.',
-  'the game crashed (access violation)': 'go back to usual, or roll back the exe in settings if it keeps happening.',
+  'the graphics driver reset (a gpu crash)': 'Try a lower render scale or frame cap, or go back to usual. A fresh GPU driver can help too.',
+  'it ran out of memory': 'Close other apps, or go back to usual: some experiments use more memory.',
+  'the game layer stopped on an internal error (a panic)': 'Open the console on this run for the line. Going back to usual usually avoids it.',
+  'the game crashed (access violation)': 'Go back to usual, or roll back the exe in settings if it keeps happening.',
 }
 
 function runFacts(r: Run): Fact[] {
   const s = r.summary
   if (!s.started) {
-    return [{ text: 'stopped before the game got going', tone: 'warn', tip: 'the log has only the start banner' }]
+    return [{ text: 'Stopped before the game got going', tone: 'warn', tip: 'The log has only the start banner' }]
   }
   const facts: Fact[] = [{ text: duration(s.seconds) }]
   if (s.fps !== null) {
     facts.push({
-      text: `about ${Math.round(s.fps)} fps`,
-      tip: `typical game frames a second, before frame generation${s.fpsLow !== null ? `. slow stretches: ${Math.round(s.fpsLow)}` : ''}`,
+      text: `About ${Math.round(s.fps)} FPS`,
+      tip: `Typical game frames a second, before frame generation${s.fpsLow !== null ? `. Slow stretches: ${Math.round(s.fpsLow)}` : ''}`,
     })
   }
   facts.push(
@@ -457,15 +456,15 @@ function runFacts(r: Run): Fact[] {
       ? {
           text: plural(s.freezes, 'freeze'),
           tone: s.freezes > 20 ? 'warn' : undefined,
-          tip: `5 second stretches with a frame of 250 ms or more. longest: ${Math.round(s.longestMs)} ms`,
+          tip: `5 second stretches with a frame of 250 ms or more. Longest: ${Math.round(s.longestMs)} ms`,
         }
-      : { text: 'no freezes', tone: 'ok', tip: 'no frame took 250 ms or more' },
+      : { text: 'No freezes', tone: 'ok', tip: 'No frame took 250 ms or more' },
   )
   if (s.errors) facts.push({ text: plural(s.errors, 'error'), tone: 'danger', tip: s.firstError })
-  if (s.cleanEnd) facts.push({ text: 'closed normally', tone: 'ok' })
-  else if (r.latest && running()) facts.push({ text: 'still running', tone: 'ok' })
-  else if (s.cause) facts.push({ text: `crashed: ${s.cause}`, tone: 'danger', tip: CAUSE_TIPS[s.cause] ?? 'from the first crash sign in the log' })
-  else facts.push({ text: 'did not close cleanly', tone: 'warn', tip: 'the log has no goodbye line: a crash, or the console window was closed' })
+  if (s.cleanEnd) facts.push({ text: 'Closed normally', tone: 'ok' })
+  else if (r.latest && running()) facts.push({ text: 'Still running', tone: 'ok' })
+  else if (s.cause) facts.push({ text: `Crashed: ${s.cause}`, tone: 'danger', tip: CAUSE_TIPS[s.cause] ?? 'From the first crash sign in the log' })
+  else facts.push({ text: 'Did not close cleanly', tone: 'warn', tip: 'The log has no goodbye line: a crash, or the console window was closed' })
   return facts
 }
 
@@ -538,39 +537,39 @@ function startGamepad(): void {
 let runStartedAt = 0
 
 function liveTimeText(): string {
-  return runStartedAt ? `playing for ${duration(Math.round((Date.now() - runStartedAt) / 1000))}` : ''
+  return runStartedAt ? `Playing for ${duration(Math.round((Date.now() - runStartedAt) / 1000))}` : ''
 }
 
 function lastRunHtml(): string {
   if (running()) {
-    const fps = liveFps === null ? 'waiting for the first frames' : `${Math.round(liveFps)} fps right now`
-    return `<span class="cw-last-label">now</span><span class="cw-fact is-ok" id="live-fps" title="game frames a second, before frame generation">${esc(fps)}</span><span class="cw-fact" id="live-time">${esc(liveTimeText())}</span>`
+    const fps = liveFps === null ? 'Waiting for the first frames' : `${Math.round(liveFps)} FPS right now`
+    return `<span class="cw-last-label">Now</span><span class="cw-fact is-ok" id="live-fps" title="Game frames a second, before frame generation">${esc(fps)}</span><span class="cw-fact" id="live-time">${esc(liveTimeText())}</span>`
   }
-  if (!runsLoaded) return `<span class="cw-last-label">last run:</span><span class="cw-fact">reading the logs...</span>`
+  if (!runsLoaded) return `<span class="cw-last-label">Last run:</span><span class="cw-fact">Reading the logs...</span>`
   const r = runs[0]
-  if (!r) return `<span class="cw-last-label">last run:</span><span class="cw-fact">none yet</span>`
+  if (!r) return `<span class="cw-last-label">Last run:</span><span class="cw-fact">None yet</span>`
   return runVerdictHtml(r)
 }
 
 /** the last session in one short line: "last run: 6 min, 26 fps, 1 error". the log link only after an error */
 function runVerdictHtml(r: Run): string {
   const s = r.summary
-  const log = `<button type="button" class="link-btn cw-see-run" data-action="see-run" title="open this session's log in the console">see the log</button>`
-  const label = `<span class="cw-last-label" title="${esc(`${runWhen(r)}\n${r.name}`)}">last run:</span>`
+  const log = `<button type="button" class="link-btn cw-see-run" data-action="see-run" title="Open this session's log in the console">See the log</button>`
+  const label = `<span class="cw-last-label" title="${esc(`${runWhen(r)}\n${r.name}`)}">Last run:</span>`
   if (!s.started) {
-    return `${label}<span class="cw-fact is-warn">stopped before the game got going</span>${log}`
+    return `${label}<span class="cw-fact is-warn">Stopped before the game got going</span>${log}`
   }
   const parts: string[] = [esc(duration(s.seconds))]
-  if (s.fps !== null) parts.push(`${Math.round(s.fps)} fps`)
+  if (s.fps !== null) parts.push(`${Math.round(s.fps)} FPS`)
   if (s.freezes > 20) parts.push(`<span class="cw-fact is-warn" title="${esc(`longest: ${Math.round(s.longestMs)} ms`)}">${plural(s.freezes, 'freeze')}</span>`)
   if (s.errors) parts.push(`<span class="cw-fact is-danger" title="${esc(s.firstError)}">${plural(s.errors, 'error')}</span>`)
   let next = ''
   if (!s.cleanEnd && !(r.latest && running())) {
     if (s.cause) {
-      parts.push(`<span class="cw-fact is-danger">crashed</span>`)
-      next = CAUSE_TIPS[s.cause] ?? `${s.cause}. the log has the first crash sign.`
+      parts.push(`<span class="cw-fact is-danger">Crashed</span>`)
+      next = CAUSE_TIPS[s.cause] ?? `${s.cause}. The log has the first crash sign.`
     } else {
-      parts.push(`<span class="cw-fact is-warn" title="a crash, or the console window was closed">did not close cleanly</span>`)
+      parts.push(`<span class="cw-fact is-warn" title="A crash, or the console window was closed">Did not close cleanly</span>`)
     }
   }
   const bad = s.errors > 0 || !!s.cause
@@ -614,13 +613,14 @@ async function loadDiff(): Promise<void> {
  * notices
  * ============================================================================ */
 
-/** tauri and windows errors in plain words: no "Error:" prefixes, no os error codes */
+/** tauri and windows errors in plain words: no "Error:" prefixes, no os error codes, a capital first letter */
 function friendly(text: unknown): string {
   return String(text)
     .replace(/^(error|uncaught \(in promise\)):\s*/i, '')
     .replace(/\s*\(os error \d+\)/gi, '')
-    .replace(/access is denied\.?/i, 'windows said no (access denied). is the game or another window using it?')
+    .replace(/access is denied\.?/i, 'Windows said no (access denied). Is the game or another window using it?')
     .trim()
+    .replace(/^[a-z]/, c => c.toUpperCase())
 }
 
 let noticeTimer = 0
@@ -649,7 +649,7 @@ function setNotice(text?: unknown, error = false): void {
   host.hidden = false
   host.classList.toggle('error', notice.error)
   host.innerHTML = `<span>${esc(notice.text)}</span>
-    <button type="button" class="notice-close" data-action="dismiss-notice" aria-label="dismiss">${icons.close}</button>`
+    <button type="button" class="notice-close" data-action="dismiss-notice" aria-label="Dismiss">${icons.close}</button>`
   host.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
 
@@ -742,7 +742,7 @@ async function undoLast(): Promise<void> {
     undoing = false
   }
   undoState = null
-  setNotice('the last change is undone.')
+  setNotice('The last change is undone.')
   redrawPreservingFocus()
 }
 
@@ -813,9 +813,9 @@ async function closeGame(): Promise<void> {
   updateChrome()
   try {
     await invoke('close_game')
-    setNotice('asked the game to close. it saves and shuts down in a few seconds.')
+    setNotice('Asked the game to close. It saves and shuts down in a few seconds.')
     window.setTimeout(() => {
-      if (closing && running()) setNotice('still closing. the game is saving, give it a moment.')
+      if (closing && running()) setNotice('Still closing. The game is saving, give it a moment.')
     }, 20000)
     window.setTimeout(() => {
       // never stuck: after a minute the button is a close button again
@@ -825,7 +825,7 @@ async function closeGame(): Promise<void> {
   } catch (error) {
     closing = false
     updateChrome()
-    setNotice(`could not close: ${friendly(error)}`, true)
+    setNotice(`Could not close: ${friendly(error)}`, true)
   }
 }
 
@@ -863,12 +863,12 @@ async function launch(safe = false, rejoin = false): Promise<void> {
     coopCrash = null
     setNotice(
       start === 'safe'
-        ? 'safe start: series s, no frame generation, fast ray tracing, this time only. saves backed up.'
+        ? 'Safe start: Series S, no frame generation, fast ray tracing, this time only. Saves backed up.'
         : start === 'tested'
-          ? 'tested start: the usual script as it is, without your choices, this time only.'
+          ? 'Tested start: the usual script as it is, without your choices, this time only.'
         : prepared === 'cancelled'
-          ? 'started without finished shaders: expect stutter while the game makes what is missing.'
-          : 'saves backed up, game started in its own console window. this window steps aside.',
+          ? 'Started without finished shaders: expect stutter while the game makes what is missing.'
+          : 'Saves backed up, game started in its own console window. This window steps aside.',
     )
     savesInfo = undefined
     window.setTimeout(() => {
@@ -878,7 +878,7 @@ async function launch(safe = false, rejoin = false): Promise<void> {
   } catch (error) {
     starting = false
     updateChrome()
-    setNotice(`could not start: ${friendly(error)}`, true)
+    setNotice(`Could not start: ${friendly(error)}`, true)
     return
   }
   window.setTimeout(() => {
@@ -927,7 +927,7 @@ async function pollStatus(): Promise<void> {
     if ((st.running && Date.now() - achPolledAt >= 10_000) || ended) void refreshAchievements(true)
     // the daily script joins the log a moment after the game ends
     if (ended) {
-      if (closing) setNotice('the game closed cleanly.')
+      if (closing) setNotice('The game closed cleanly.')
       closing = false
       window.setTimeout(() => void loadRuns(), 2500)
       // the game is gone: bring the launcher back with the last session's summary
@@ -963,10 +963,10 @@ async function pollStatus(): Promise<void> {
  * ============================================================================ */
 
 function playTitleHtml(): string {
-  if (running()) return 'gta vi is <b>running</b>'
-  if (starting) return 'starting <b>gta vi</b>'
-  if (snap?.error) return 'not <b>ready</b>'
-  return 'ready to <b>play</b>'
+  if (running()) return 'GTA VI is <b>running</b>'
+  if (starting) return 'Starting <b>GTA VI</b>'
+  if (snap?.error) return 'Not <b>ready</b>'
+  return 'Ready to <b>play</b>'
 }
 
 function pageTitleHtml(): string {
@@ -974,15 +974,15 @@ function pageTitleHtml(): string {
     case 'play':
       return playTitleHtml()
     case 'achievements':
-      return 'your <b>achievements</b>'
+      return 'Your <b>achievements</b>'
     case 'friends':
-      return 'your <b>friends</b>'
+      return 'Your <b>friends</b>'
     case 'switches':
-      return 'all <b>switches</b>'
+      return 'All <b>switches</b>'
     case 'profiles':
-      return 'profiles and <b>diff</b>'
+      return 'Profiles and <b>diff</b>'
     case 'setup':
-      return 'pc <b>setup</b>'
+      return 'PC <b>setup</b>'
     case 'console':
       return 'console'
     case 'settings':
@@ -998,19 +998,19 @@ function pageMeta(): string {
     case 'friends':
       return friendsMeta()
     case 'play':
-      if (snap.error) return 'the usual launcher script was not found, so there is nothing to start yet.'
-      if (running()) return 'close the game to change these.'
+      if (snap.error) return 'The usual launcher script was not found, so there is nothing to start yet.'
+      if (running()) return 'Close the game to change these.'
       return ''
     case 'switches':
-      return `${snap.switches.length} switches in launch-200-fix.ps1. hover a row, or change it, for what it costs.`
+      return `${snap.switches.length} switches in launch-200-fix.ps1. Hover a row, or change it, for what it costs.`
     case 'profiles':
-      return 'named sets of choices, and the exact lines your launch changes in the usual script.'
+      return 'Named sets of choices, and the exact lines your launch changes in the usual script.'
     case 'console':
       return consoleMeta()
     case 'setup':
-      return 'windows settings that help the game. nothing changes until you click a fix.'
+      return 'Windows settings that help the game. Nothing changes until you click a fix.'
     case 'settings':
-      return 'older builds, saves, look and folders.'
+      return 'Older builds, saves, look and folders.'
   }
 }
 
@@ -1025,7 +1025,7 @@ function updateChrome(): void {
   const collapse = el('rail-collapse')
   if (collapse) {
     collapse.setAttribute('aria-pressed', String(railCollapsed))
-    collapse.title = railCollapsed ? 'show the names again' : 'shrink the menu to icons'
+    collapse.title = railCollapsed ? 'Show the names again' : 'Shrink the menu to icons'
     collapse.setAttribute('aria-label', collapse.title)
   }
   drawPlayTime()
@@ -1054,24 +1054,24 @@ function updateChrome(): void {
     text.title = ''
     if (!snap) {
       dot.classList.add('warn')
-      text.textContent = 'reading the usual script...'
+      text.textContent = 'Reading the usual script...'
     } else if (snap.error) {
       dot.classList.add('danger')
       text.textContent = 'launch-200-fix.ps1 not found'
     } else if (closing) {
       dot.classList.add('warn')
-      text.textContent = 'closing. the game is saving...'
+      text.textContent = 'Closing. The game is saving...'
     } else if (running()) {
       dot.classList.add('live')
-      text.textContent = liveFps === null ? 'gta vi is running' : `running · ${Math.round(liveFps)} fps`
+      text.textContent = liveFps === null ? 'GTA VI is running' : `Running · ${Math.round(liveFps)} FPS`
     } else if (starting) {
       dot.classList.add('live')
-      text.textContent = 'starting...'
+      text.textContent = 'Starting...'
     } else {
       dot.classList.add('ok')
       // the number of changes is said once, in the strip on the home
-      text.textContent = preparing ? 'preparing shaders...' : 'ready to play'
-      text.title = changeCount() ? `differs from usual:\n${changeNames().join('\n')}` : ''
+      text.textContent = preparing ? 'Preparing shaders...' : 'Ready to play'
+      text.title = changeCount() ? `Differs from usual:\n${changeNames().join('\n')}` : ''
     }
   }
 
@@ -1097,10 +1097,10 @@ function updateChrome(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-action="play"]')) {
     btn.disabled = playLocked
     const label = closing
-      ? 'closing...'
+      ? 'Closing...'
       : running()
-        ? closeArmed ? 'sure? click again' : 'close game'
-        : starting ? 'starting...' : 'play'
+        ? closeArmed ? 'Sure? Click again' : 'Close game'
+        : starting ? 'Starting...' : 'Play'
     const span = btn.querySelector('span')
     if (span) span.textContent = label
     btn.classList.toggle('is-close', running())
@@ -1113,8 +1113,8 @@ function updateChrome(): void {
       btn.insertAdjacentHTML('afterbegin', running() ? icons.close : icons.play)
     }
     btn.title = running()
-      ? 'closes the game the clean way, like its own close button'
-      : snap?.error ? 'launch-200-fix.ps1 not found' : 'your saves are copied to backups first'
+      ? 'Closes the game the clean way, like its own close button'
+      : snap?.error ? 'launch-200-fix.ps1 not found' : 'Your saves are copied to backups first'
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-rollback]')) {
     btn.disabled = running()
@@ -1162,9 +1162,9 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
 
 /** a row of the home. `info` names a switch: its label then opens the details view */
 function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string } = {}): string {
-  const mod = `<span class="cw-mod" title="changed from usual"></span>`
+  const mod = `<span class="cw-mod" title="Changed from usual"></span>`
   const head = opts.info && sw(opts.info)
-    ? `<button type="button" class="quick-label cw-label-btn" data-info="${esc(opts.info)}" title="what this does">${esc(label)}${mod}</button>`
+    ? `<button type="button" class="quick-label cw-label-btn" data-info="${esc(opts.info)}" title="What this does">${esc(label)}${mod}</button>`
     : `<span class="quick-label">${esc(label)}${mod}</span>`
   return `
     <div class="quick-item${opts.dim ? ' is-dimmed' : ''}${opts.mod ? ' is-mod' : ''}"${opts.tip ? ` title="${esc(opts.tip)}"` : ''}>
@@ -1176,7 +1176,7 @@ function quickRow(label: string, hint: string, control: string, opts: { dim?: bo
     </div>`
 }
 
-const ABSENT = 'not in the usual launcher right now'
+const ABSENT = 'Not in the usual launcher right now'
 
 /** a pill that turns one switch on or off; several pills of a row may be on at once */
 /** the plain reading of a switch: the table, the script comment, or a "not measured" one */
@@ -1188,7 +1188,7 @@ function explainSw(name: string, note: string): Impact {
 /** "speed +16% · picture same · safe · on: cheaper ray tracing" for tooltips */
 function impactText(name: string, note: string): string {
   const im = explainSw(name, note)
-  return [speedTag(im), pictureTag(im), im.lag ? `lag: ${im.lag}` : '', RISK_TEXT[im.risk], im.why].filter(Boolean).join(' · ')
+  return [speedTag(im), pictureTag(im), im.lag ? `Lag: ${im.lag}` : '', RISK_TEXT[im.risk], im.why].filter(Boolean).join(' · ')
 }
 
 /** a colored tag: a dot whose shape also tells the grade, plus its words */
@@ -1201,14 +1201,14 @@ function impactTags(im: Impact): string {
 }
 
 /** what the script says of every switch it has no note for: said once on the page, not on each row */
-const BOILERPLATE_WHY = ['as the usual script has it.', 'no note in the usual script.']
+const BOILERPLATE_WHY = ['As the usual script has it.', 'No note in the usual script.']
 
 /** the tags as a line under a switch; shown when the row is changed, risky, hovered or focused */
 function impactHtml(im: Impact): string {
   const why = BOILERPLATE_WHY.includes(im.why) ? '' : im.why
   return `<p class="cw-impact">
     ${impactTags(im)}
-    ${im.lag ? `<span class="cw-impact-k">lag</span> ${esc(im.lag)}` : ''}
+    ${im.lag ? `<span class="cw-impact-k">Lag</span> ${esc(im.lag)}` : ''}
     <span class="cw-impact-risk is-${im.risk}">${esc(RISK_TEXT[im.risk])}</span>
     ${why ? `<span class="cw-impact-why">${esc(why)}</span>` : ''}
   </p>`
@@ -1247,22 +1247,22 @@ function fgRowHtml(plain = false): string {
   const current = fgOn ? 'streamline' : 'ngx'
   const absent = !hasGen && !hasDir
   const hint = absent
-    ? 'not in the usual launcher right now'
+    ? 'Not in the usual launcher right now'
     : plain
       ? fgOn
-        ? 'the newer way to add in-between frames'
-        : 'the older way to add in-between frames'
+        ? 'The newer way to add in-between frames'
+        : 'The older way to add in-between frames'
       : fgOn
-        ? 'streamline dlss-g with flip metering'
-        : "the layer's own ngx path"
+        ? 'Streamline DLSS-G with flip metering'
+        : "The layer's own NGX path"
   const mod = !!sw('LARP_FRAME_GENERATOR')?.overridden || !!sw('LARP_STREAMLINE_DIR')?.overridden
   const lock = running()
   return quickRow(
-    'frame generation',
+    'Frame generation',
     hint,
-    `<div class="segmented" role="radiogroup" aria-label="frame generation">
-      <button type="button" class="seg-btn" data-seg="fg" data-val="streamline" aria-pressed="${current === 'streamline'}"${!slOk || lock ? ' disabled' : ''}>${plain ? 'newer' : 'streamline'}</button>
-      <button type="button" class="seg-btn" data-seg="fg" data-val="ngx" aria-pressed="${current === 'ngx'}"${absent || lock ? ' disabled' : ''}>${plain ? 'classic' : 'ngx'}</button>
+    `<div class="segmented" role="radiogroup" aria-label="Frame generation">
+      <button type="button" class="seg-btn" data-seg="fg" data-val="streamline" aria-pressed="${current === 'streamline'}"${!slOk || lock ? ' disabled' : ''}>${plain ? 'Newer' : 'Streamline'}</button>
+      <button type="button" class="seg-btn" data-seg="fg" data-val="ngx" aria-pressed="${current === 'ngx'}"${absent || lock ? ' disabled' : ''}>${plain ? 'Classic' : 'NGX'}</button>
     </div>`,
     { mod, dim: absent, tip: plain ? '' : 'LARP_FRAME_GENERATOR + LARP_STREAMLINE_DIR' },
   )
@@ -1286,10 +1286,10 @@ function valueRow(name: string, label: string, hint: string, pills: [string, str
 
 /** the settings measured on this pc on 12-10, each a plain choice */
 const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, string][]; unset: [string, string] }[] = [
-  { name: 'LARP_FRAME_GENERATION', label: 'smoother motion', hint: 'extra frames between real ones. 4x runs best here. in game: pick it in f10', pills: [['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'in game'] },
-  { name: 'LARP_RT_PRESET', label: 'ray tracing cost', hint: 'fast measured +16% fps, picture checked', pills: [['fast', 'fast']], unset: ['normal', 'full'] },
-  { name: 'LARP_REFLEX_SLEEP', label: 'reflex wait', hint: 'on: 50 ms lag. skip: +9% fps, 92 ms lag', pills: [['0', 'skip']], unset: ['on', 'on'] },
-  { name: 'LARP_DLSS_PRESET', label: 'dlss model', hint: 'k: +15% fps here. m: a bit sharper', pills: [['K', 'k (faster)']], unset: ['m', 'm (sharper)'] },
+  { name: 'LARP_FRAME_GENERATION', label: 'Smoother motion', hint: 'Extra frames between real ones. 4x runs best here. In game: pick it in F10', pills: [['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
+  { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast measured +16% FPS, picture checked', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
+  { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'On: 50 ms lag. Skip: +9% FPS, 92 ms lag', pills: [['0', 'Skip']], unset: ['on', 'On'] },
+  { name: 'LARP_DLSS_PRESET', label: 'DLSS model', hint: 'K: +15% FPS here. M: a bit sharper', pills: [['K', 'K (faster)']], unset: ['m', 'M (sharper)'] },
 ]
 
 /** frames shown stays on the home; the other measured rows sit behind "more settings" */
@@ -1318,22 +1318,22 @@ function shaderRow(plain: boolean): string {
   const s = sw(SHADER_SWITCH)
   const all = shaderOpts()
   const opts = plain ? easyShaderOptions(all) : all
-  const title = plain ? 'shaders' : 'shader set'
+  const title = plain ? 'shaders' : 'Shader set'
   if (!s || opts.length < 2) {
     // easy mode: nothing to pick means no row at all
     if (plain) return ''
-    return quickRow(title, 'only one shader set to pick right now', '', { dim: true })
+    return quickRow(title, 'Only one shader set to pick right now', '', { dim: true })
   }
   const lock = running()
   const cur = all.find(o => o.current)
-  const tipOf = (o: ShaderOpt) => [o.warn ? `known problem: ${o.warn}` : '', o.tip, plain ? '' : showVal(o.val)].filter(Boolean).join('\n')
+  const tipOf = (o: ShaderOpt) => [o.warn ? `Known problem: ${o.warn}` : '', o.tip, plain ? '' : showVal(o.val)].filter(Boolean).join('\n')
   let control: string
   if (opts.length > 4) {
     // too many for a row of buttons
     control = `
       <div class="select-wrap cw-shader-select${cur?.warn ? ' is-warn' : ''}">
         <select class="select-native" data-shader-pick="1" aria-label="${title}"${lock ? ' disabled' : ''} title="${esc(cur ? tipOf(cur) : '')}">
-          ${cur ? '' : '<option value="" selected disabled>off</option>'}
+          ${cur ? '' : '<option value="" selected disabled>Off</option>'}
           ${opts.map(o => `<option value="${esc(o.val)}"${o.current ? ' selected' : ''} title="${esc(tipOf(o))}">${esc(shaderOptText(o, plain))}</option>`).join('')}
         </select>
         <span class="select-chevron">${icons.chevron}</span>
@@ -1349,10 +1349,10 @@ function shaderRow(plain: boolean): string {
   const hint = cur?.warn
     ? `${cur.label}: ${cur.warn}`
     : cur?.experimental
-      ? 'a test set. compare the picture'
+      ? 'A test set. Compare the picture'
       : plain
-        ? 'can change the picture'
-        : 'one set at a time'
+        ? 'Can change the picture'
+        : 'One set at a time'
   return quickRow(title, hint, control, {
     mod: !!s.overridden,
     warn: !!cur?.warn,
@@ -1368,9 +1368,9 @@ function shaderRow(plain: boolean): string {
 
 function seriesRow(): string {
   return quickRow(
-    'console',
-    'which xbox the game sees. usual is series x',
-    segmented('series', snap?.seriesS ? 's' : 'x', [['s', 'series s'], ['x', 'series x']], running()),
+    'Console',
+    'Which Xbox the game sees. Usual is Series X',
+    segmented('series', snap?.seriesS ? 's' : 'x', [['s', 'Series S'], ['x', 'Series X']], running()),
     { mod: !!snap?.seriesS },
   )
 }
@@ -1378,8 +1378,8 @@ function seriesRow(): string {
 function capRow(): string {
   const fps = snap?.frameRate ?? ''
   return quickRow(
-    'frame cap',
-    ['30', '40', '60'].includes(fps) ? 'frames a second the game aims for' : `options.ini says ${fps}`,
+    'Frame cap',
+    ['30', '40', '60'].includes(fps) ? 'Frames a second the game aims for' : `options.ini says ${fps}`,
     segmented('fps', fps, [['30', '30'], ['40', '40'], ['60', '60']], running()),
   )
 }
@@ -1391,12 +1391,12 @@ function speedRow(): string {
   const hint = !usable
     ? ABSENT
     : state === 'custom'
-      ? 'your own mix, set in switches'
+      ? 'Your own mix, set in switches'
       : (SPEED_STOPS.find(st => st.id === state)?.hint ?? '')
   return quickRow(
-    'speed or looks',
+    'Speed or looks',
     hint,
-    `<div class="segmented" role="radiogroup" aria-label="speed or looks">${SPEED_STOPS.map(
+    `<div class="segmented" role="radiogroup" aria-label="Speed or looks">${SPEED_STOPS.map(
       st =>
         `<button type="button" class="seg-btn" data-speed="${st.id}" aria-pressed="${st.id === state}" title="${esc(st.hint)}"${lock ? ' disabled' : ''}>${st.label}</button>`,
     ).join('')}</div>`,
@@ -1407,9 +1407,9 @@ function speedRow(): string {
 function inputRow(): string {
   const kb = sw('LARP_KEYBOARD')
   return quickRow(
-    'input',
-    !kb ? ABSENT : kb.eff.on ? 'f2 frees the mouse pointer' : 'xbox or dualsense controller',
-    segmented('input', kb?.eff.on ? 'kbm' : 'pad', [['pad', 'controller'], ['kbm', 'mouse + keys']], !kb || running()),
+    'Input',
+    !kb ? ABSENT : kb.eff.on ? 'F2 frees the mouse pointer' : 'Xbox or DualSense controller',
+    segmented('input', kb?.eff.on ? 'kbm' : 'pad', [['pad', 'Controller'], ['kbm', 'Mouse + keys']], !kb || running()),
     { dim: !kb, mod: !!kb?.overridden },
   )
 }
@@ -1420,9 +1420,9 @@ function promptsRow(): string {
   if (!pr) return ''
   const val = pr.eff.on ? pr.eff.val.replace(/"/g, '').toLowerCase() : 'xbox'
   return quickRow(
-    'button prompts',
-    'which buttons the game shows',
-    segmented('prompts', val === 'auto' ? 'live' : val, [['live', 'follow pad'], ['playstation', 'ps'], ['xbox', 'xbox']], running()),
+    'Button prompts',
+    'Which buttons the game shows',
+    segmented('prompts', val === 'auto' ? 'live' : val, [['live', 'Follow pad'], ['playstation', 'PlayStation'], ['xbox', 'Xbox']], running()),
     { mod: !!pr.overridden },
   )
 }
@@ -1432,17 +1432,17 @@ function profileRow(plain: boolean): string {
   if (!list.length) {
     if (plain) return ''
     return quickRow(
-      'profile',
-      'no profile yet. a profile is a named set of choices',
-      `<button type="button" class="link-btn" data-tab="profiles"><span>make one</span>${icons.arrowRight}</button>`,
+      'Profile',
+      'No profile yet. A profile is a named set of choices',
+      `<button type="button" class="link-btn" data-tab="profiles"><span>Make one</span>${icons.arrowRight}</button>`,
     )
   }
   const active = list.find(p => p.active)
   const lock = running()
   return quickRow(
-    'profile',
-    active ? profileDesc(active) : 'a saved set of choices, back with one click',
-    `<div class="segmented cw-pills" role="radiogroup" aria-label="profiles">${list
+    'Profile',
+    active ? profileDesc(active) : 'A saved set of choices, back with one click',
+    `<div class="segmented cw-pills" role="radiogroup" aria-label="Profiles">${list
       .map(
         p =>
           `<button type="button" class="seg-btn" data-profile-apply="${esc(p.name)}" aria-pressed="${p.active}"${lock ? ' disabled' : ''} title="${esc(profileDesc(p))}">${esc(p.name)}</button>`,
@@ -1455,7 +1455,7 @@ function extrasRow(): string {
   const have = EXTRAS.filter(n => sw(n))
   const on = have.length > 0 && have.every(isOn)
   return quickRow(
-    'extras',
+    'Extras',
     have.length ? `${have.length} perf switches and the view guard` : ABSENT,
     toggle('data-pack="extras"', on, !have.length || running()),
     { dim: !have.length, mod: have.some(n => sw(n)!.overridden), tip: have.map(short).join(', ') },
@@ -1470,19 +1470,19 @@ function weatherCardHtml(plain: boolean): string {
   const sub = !names.length
     ? ABSENT
     : all
-      ? 'the weather changes, and rain really rains'
+      ? 'The weather changes, and rain really rains'
       : on
-        ? 'only one of the two fixes is on'
-        : 'both fixes are off'
+        ? 'Only one of the two fixes is on'
+        : 'Both fixes are off'
   const control = plain
     ? toggle('data-easy="weather"', all, !names.length || running())
-    : `<div class="segmented cw-pills" role="group" aria-label="weather and rain">${QUICK.world.map(q => pillHtml(q, false)).join('')}</div>`
+    : `<div class="segmented cw-pills" role="group" aria-label="Weather and rain">${QUICK.world.map(q => pillHtml(q, false)).join('')}</div>`
   const mod = names.some(n => sw(n)!.overridden)
   return `
     <div class="mfg-inline-bar cw-feature${mod ? ' is-mod' : ''}${names.length ? '' : ' is-dimmed'}">
       <div class="mfg-inline-info">
         <span class="dot ${all ? 'ok' : on ? 'warn' : 'hollow'}"></span>
-        <span class="cw-feature-copy"><strong>weather and rain</strong><span class="mfg-inline-sub">${sub}</span></span>
+        <span class="cw-feature-copy"><strong>Weather and rain</strong><span class="mfg-inline-sub">${sub}</span></span>
       </div>
       <div class="mfg-inline-actions">${control}</div>
     </div>`
@@ -1498,8 +1498,6 @@ let coopJoinPicked = false
 /** the join field holds text that is no usable code */
 let coopBad = false
 let coopDraft = ''
-/** the name field holds text that is no usable name */
-let coopNameBad = false
 /** the line in play\coop-status.txt: "update first" when a friend runs another build (null: none) */
 let coopStatus: string | null = null
 
@@ -1507,7 +1505,7 @@ let coopStatus: string | null = null
 function coopWarnHtml(): string {
   const on = !!sw('LARP_NATIVE_MODS') && boolOn({ kind: 'bool' }, sw('LARP_NATIVE_MODS')!.eff)
   if (!on || !coopStatus) return '<div id="cw-coop-warn" hidden></div>'
-  return `<div class="cw-coop-warn" id="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>co-op:</b> ${esc(coopStatus.toLowerCase())}</span></div>`
+  return `<div class="cw-coop-warn" id="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Co-op:</b> ${esc(coopStatus)}</span></div>`
 }
 
 /** the multiplayer card; nothing when the daily script has no LARP_NATIVE_MODS line */
@@ -1521,52 +1519,40 @@ function multiplayerCardHtml(): string {
   const shown = saved === 'alone' && coopJoinPicked ? 'join' : saved
   const rows = [
     quickRow(
-      'experimental multiplayer',
-      on ? 'the multiplayer add-on loads when the game starts' : 'off: the game starts as always',
+      'Experimental multiplayer',
+      on ? 'The multiplayer add-on loads when the game starts' : 'Off: the game starts as always',
       toggle('data-mp="on"', on, lock),
       { mod: mods.overridden, info: 'LARP_NATIVE_MODS' },
     ),
   ]
   if (on) {
-    const name = sw('LARP_COOP_NAME')
-    if (name) {
-      const val = name.eff.on ? unq(name.eff.val) : ''
-      rows.push(
-        quickRow(
-          'your name',
-          coopNameBad ? '3 to 16 letters or digits, spaces, _ or - inside' : 'what friends see in the game',
-          `<input type="text" class="input cw-val" id="coop-name" maxlength="16" value="${esc(val)}" placeholder="a Player number" spellcheck="false" autocomplete="off"${coopNameBad ? ' aria-invalid="true"' : ''}${lock ? ' disabled' : ''}>`,
-          { mod: name.overridden, warn: coopNameBad },
-        ),
-      )
-    }
     rows.push(
       quickRow(
-        'play',
-        !coop ? 'co-op is not in the usual launcher yet' : shown === 'alone' ? 'just you, no co-op' : shown === 'host' ? 'friends join your game' : 'join a friend who hosts',
-        segmented('coop', shown, [['alone', 'play alone'], ['host', 'host'], ['join', 'join']], lock || !coop),
+        'Play',
+        !coop ? 'Co-op is not in the usual launcher yet' : shown === 'alone' ? 'Just you, no co-op' : shown === 'host' ? 'Friends join your game' : 'Join a friend who hosts',
+        segmented('coop', shown, [['alone', 'Play alone'], ['host', 'Host'], ['join', 'Join']], lock || !coop),
         { mod: !!coop?.overridden, dim: !coop },
       ),
     )
     if (coop && shown === 'host') {
       rows.push(
         quickRow(
-          'invite code',
-          coopInvite ? 'send it to your friends' : 'your friends get a code when the game starts',
+          'Invite code',
+          coopInvite ? 'Send it to your friends' : 'Your friends get a code when the game starts',
           coopInvite
-            ? `<code class="cw-mono cw-invite">${esc(coopInvite)}</code><button type="button" class="btn sm" data-action="copy-invite">${icons.copy}<span>copy</span></button>`
+            ? `<code class="cw-mono cw-invite">${esc(coopInvite)}</code><button type="button" class="btn sm" data-action="copy-invite">${icons.copy}<span>Copy</span></button>`
             : '',
         ),
       )
       // friends on: send the story save, so host and friend start from the same point
       const share = coopSaveShareHtml()
-      if (share) rows.push(quickRow('share my story save', coopSaveShareHint(), `<div class="cw-coop-share">${share}</div>`))
+      if (share) rows.push(quickRow('Share my story save', coopSaveShareHint(), `<div class="cw-coop-share">${share}</div>`))
     } else if (coop && shown === 'join') {
       const val = saved === 'join' && !coopBad ? unq(coop.eff.val) : coopDraft
       rows.push(
         quickRow(
-          'invite code',
-          coopBad ? 'one word, no spaces or quotes, up to 200 characters' : 'paste the code your friend sent',
+          'Invite code',
+          coopBad ? 'One word, no spaces or quotes, up to 200 characters' : 'Paste the code your friend sent',
           `<input type="text" class="input cw-val cw-mono" id="coop-code" maxlength="200" value="${esc(val)}" placeholder="sixm-xxxx-xxxx-xxxx" spellcheck="false" autocomplete="off"${coopBad ? ' aria-invalid="true"' : ''}${lock ? ' disabled' : ''}>`,
           { warn: coopBad },
         ),
@@ -1574,12 +1560,12 @@ function multiplayerCardHtml(): string {
     }
   }
   return `
-    <section class="quick-card cw-mp" id="cw-mp" aria-label="multiplayer">
+    <section class="quick-card cw-mp" id="cw-mp" aria-label="Multiplayer">
       <div class="section-head">
-        <h2 class="section-title">multiplayer</h2>
+        <h2 class="section-title">Multiplayer</h2>
       </div>
       <div class="quick-grid">${rows.join('')}</div>
-      <small class="quick-hint cw-mp-note">experimental. sixm runs underneath: invite here or on the game's causeway tab. t chat, n talk.</small>
+      <small class="quick-hint cw-mp-note">Experimental. Home in game opens the servers.</small>
     </section>`
 }
 
@@ -1621,7 +1607,6 @@ async function setMultiplayer(on: boolean): Promise<void> {
   if (!on) {
     coopJoinPicked = false
     coopBad = false
-    coopNameBad = false
     if (sw('LARP_COOP')?.eff.on) ops.push({ name: 'LARP_COOP', on: false })
   }
   await setSwitches(ops)
@@ -1642,26 +1627,6 @@ async function setCoop(mode: string): Promise<void> {
   }
 }
 
-/** the name field, when it is left or enter is pressed: a usable name is saved, empty goes back to
- * a Player number, anything else is marked */
-async function setCoopName(text: string): Promise<void> {
-  if (!sw('LARP_COOP_NAME') || running()) return
-  if (!text.trim()) {
-    coopNameBad = false
-    if (sw('LARP_COOP_NAME')!.eff.on) await setSwitches([{ name: 'LARP_COOP_NAME', on: false }])
-    else redrawPreservingFocus()
-    return
-  }
-  const name = coopName(text)
-  coopNameBad = !name
-  if (!name) {
-    redrawPreservingFocus()
-    return
-  }
-  const op = textOp('LARP_COOP_NAME', { kind: 'text', unset: 'random' }, name)
-  if (op) await setSwitches([op])
-}
-
 /** the join field, when it is left or enter is pressed: a usable code is saved, else it is marked */
 async function setCoopCode(text: string): Promise<void> {
   if (!sw('LARP_COOP') || running()) return
@@ -1678,7 +1643,7 @@ async function setCoopCode(text: string): Promise<void> {
     return
   }
   coopBad = false
-  const op = textOp('LARP_COOP', { kind: 'text', unset: 'off' }, code)
+  const op = textOp('LARP_COOP', { kind: 'text', unset: 'Off' }, code)
   if (op) await setSwitches([op])
 }
 
@@ -1689,9 +1654,9 @@ function dailyBarHtml(plain: boolean): string {
   const all = changeNames()
   const shown = all.slice(0, 3)
   const text = !n
-    ? 'you are on your usual setup'
+    ? 'You are on your usual setup'
     : n === 1
-      ? 'one thing differs from usual'
+      ? 'One thing differs from usual'
       : `<b>${n}</b> things differ from usual`
   const names = n
     ? `<span class="cw-changes-list" title="${esc(all.join('\n'))}">${shown.map(t => `<code>${esc(t)}</code>`).join('')}${
@@ -1699,31 +1664,31 @@ function dailyBarHtml(plain: boolean): string {
       }</span>`
     : ''
   return `
-    <section class="cw-daily${n ? ' has-changes' : ''}" aria-label="usual setup">
+    <section class="cw-daily${n ? ' has-changes' : ''}" aria-label="Usual setup">
       <div class="cw-daily-copy"><span class="cw-daily-text">${text}</span>${names}</div>
       <div class="cw-daily-actions">
-        ${plain || !n ? '' : `<button type="button" class="link-btn" data-tab="profiles" title="the exact lines your launch changes">see the diff</button>`}
-        ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${live ? ' disabled' : ''} title="puts back the choices from before the last change">${icons.revert}<span>undo last change</span></button>` : ''}
-        <button type="button" class="btn sm cw-daily-btn" data-action="back-to-daily"${n && !live ? '' : ' disabled'} title="${live ? 'close the game first' : 'puts every choice back'}">${icons.revert}<span>back to usual</span></button>
+        ${plain || !n ? '' : `<button type="button" class="link-btn" data-tab="profiles" title="The exact lines your launch changes">See the diff</button>`}
+        ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${live ? ' disabled' : ''} title="Puts back the choices from before the last change">${icons.revert}<span>Undo last change</span></button>` : ''}
+        <button type="button" class="btn sm cw-daily-btn" data-action="back-to-daily"${n && !live ? '' : ' disabled'} title="${live ? 'Close the game first' : 'Puts every choice back'}">${icons.revert}<span>Back to usual</span></button>
       </div>
     </section>`
 }
 
 function gpuShort(gpu: string): string {
-  return gpu.replace(/\b(nvidia|geforce|amd|radeon|intel\(r\)|intel|\(tm\)|\(r\)|graphics)\b/gi, '').replace(/\s+/g, ' ').trim().toLowerCase() || gpu.toLowerCase()
+  return gpu.replace(/\b(nvidia|geforce|amd|radeon|intel\(r\)|intel|\(tm\)|\(r\)|graphics)\b/gi, '').replace(/\s+/g, ' ').trim() || gpu
 }
 
 /** the quiet line at the end of the home: gpu and installed build */
 function factsBarHtml(): string {
   if (!snap) return ''
   const gpu = runs.map(r => r.summary.gpu).find(Boolean)
-  const gpuLine = gpu ? gpuShort(gpu) : runsLoaded ? 'gpu shows after the first start' : 'reading the logs...'
+  const gpuLine = gpu ? gpuShort(gpu) : runsLoaded ? 'GPU shows after the first start' : 'Reading the logs...'
   return `
-    <span class="fact-item" title="${esc(gpu ? `${gpu}\nfrom the latest log` : 'the graphics card is read from the log of a session')}">
+    <span class="fact-item" title="${esc(gpu ? `${gpu}\nFrom the latest log` : 'The graphics card is read from the log of a session')}">
       <span>${esc(gpuLine)}</span>
     </span>
-    <button type="button" class="fact-item clickable" data-action="older-builds" title="the installed build of larp-200-fix.exe. older builds are in settings">
-      <span>build ${esc(snap.build)}</span>
+    <button type="button" class="fact-item clickable" data-action="older-builds" title="The installed build of larp-200-fix.exe. Older builds are in settings">
+      <span>Build ${esc(snap.build)}</span>
     </button>`
 }
 
@@ -1738,37 +1703,37 @@ function tilesHtml(): string {
   // the last session
   let last: string
   const r = runs[0]
-  if (running()) last = card('data-action="see-run"', icons.console, 'playing now', liveFps === null ? liveTimeText() || 'waiting for the first frames' : `${Math.round(liveFps)} fps · ${liveTimeText()}`)
-  else if (!runsLoaded) last = card('data-action="see-run"', icons.console, 'last session', 'reading the logs...')
-  else if (!r) last = card('data-action="see-run"', icons.console, 'last session', 'none yet. press play.')
+  if (running()) last = card('data-action="see-run"', icons.console, 'Playing now', liveFps === null ? liveTimeText() || 'Waiting for the first frames' : `${Math.round(liveFps)} FPS · ${liveTimeText()}`)
+  else if (!runsLoaded) last = card('data-action="see-run"', icons.console, 'Last session', 'Reading the logs...')
+  else if (!r) last = card('data-action="see-run"', icons.console, 'Last session', 'None yet. Press play.')
   else {
     const sm = r.summary
-    const parts = sm.started ? [duration(sm.seconds)] : ['stopped before the game got going']
-    if (sm.fps !== null) parts.push(`${Math.round(sm.fps)} fps`)
+    const parts = sm.started ? [duration(sm.seconds)] : ['Stopped before the game got going']
+    if (sm.fps !== null) parts.push(`${Math.round(sm.fps)} FPS`)
     const got = sm.started ? unlocksBetween(sm.started, sm.ended) : 0
     if (got) parts.push(plural(got, 'unlock'))
     const crash = sm.started && !sm.cleanEnd
-    if (crash) parts.push(sm.cause ? 'crashed' : 'did not close cleanly')
-    last = card('data-action="see-run"', icons.console, `last session · ${runWhen(r)}`, parts.join(', '), crash ? 'warn' : '')
+    if (crash) parts.push(sm.cause ? 'crashed' : 'Did not close cleanly')
+    last = card('data-action="see-run"', icons.console, `Last session · ${runWhen(r)}`, parts.join(', '), crash ? 'warn' : '')
   }
   // a friend to join
   const host = hostingFriends()[0]
   const partner = lastPartner()
   const hosting = !!sw('LARP_COOP') && coopMode(sw('LARP_COOP')!.eff) === 'host'
   const friend = host
-    ? card(`data-action="join-friend" data-code="${esc(host.code)}"`, friendsIcon, `join ${host.nick}`, running() ? 'close the game to join' : 'hosting co-op now. one click sets join.', 'accent')
+    ? card(`data-action="join-friend" data-code="${esc(host.code)}"`, friendsIcon, `Join ${host.nick}`, running() ? 'Close the game to join' : 'Hosting co-op now. One click sets join.', 'accent')
     : partner && hosting && coopInvite
-      ? card('data-action="invite-partner"', friendsIcon, `invite ${partner.nick}`, 'copies a join link for your last co-op partner')
-      : card('data-tab="friends"', friendsIcon, 'friends', friendsMeta())
+      ? card('data-action="invite-partner"', friendsIcon, `Invite ${partner.nick}`, 'Copies a join link for your last co-op partner')
+      : card('data-tab="friends"', friendsIcon, 'Friends', friendsMeta())
   // what's new
   const ln = lastNews()
   const buildSub = ln && ln.build === snap?.build && ln.oldBuild
-    ? `build ${ln.build}, was ${ln.oldBuild}${ln.added ? ` · ${plural(ln.added, 'new switch', 'new switches')}` : ''}`
-    : `build ${snap?.build ?? ''} · causeway ${snap?.version ?? ''}`
+    ? `Build ${ln.build}, was ${ln.oldBuild}${ln.added ? ` · ${plural(ln.added, 'new switch', 'new switches')}` : ''}`
+    : `Build ${snap?.build ?? ''} · Causeway ${snap?.version ?? ''}`
   const sub = newsSub(buildSub, releaseNotesLine())
-  const whatsNew = card('data-action="news-reopen"', icons.chip, "what's new", sub)
+  const whatsNew = card('data-action="news-reopen"', icons.chip, "What's new", sub)
   const next = nextAchievement()
-  const ach = next ? card('data-tab="achievements"', icons.trophy, 'next achievement', `${next.name.toLowerCase()} · ${next.percent}%`) : ''
+  const ach = next ? card('data-tab="achievements"', icons.trophy, 'Next achievement', `${next.name} · ${next.percent}%`) : ''
   return [last, friend, ach, whatsNew].join('')
 }
 
@@ -1783,10 +1748,10 @@ function chipHtml(): string {
   const dot = { ok: 'ok', warn: 'warn', bad: 'danger', wait: 'hollow' }[c.tone]
   const chip = `<button type="button" class="cw-status-chip is-${c.tone}" data-tab="setup" title="${esc(c.detail)}"><span class="dot ${dot}" aria-hidden="true"></span><span>${esc(c.text)}</span></button>`
   const rebuild = needsRebuild()
-    ? `<button type="button" class="cw-status-chip is-warn" data-action="prep-now" title="${esc(needsRebuild())}"${running() || preparing ? ' disabled' : ''}>${icons.refresh}<span>rebuild shaders</span></button>`
+    ? `<button type="button" class="cw-status-chip is-warn" data-action="prep-now" title="${esc(needsRebuild())}"${running() || preparing ? ' disabled' : ''}>${icons.refresh}<span>Rebuild shaders</span></button>`
     : ''
   const cont = continueText()
-  return `${chip}${rebuild}${cont ? `<span class="cw-continue" title="the newest story save">${esc(cont)}</span>` : ''}`
+  return `${chip}${rebuild}${cont ? `<span class="cw-continue" title="The newest story save">${esc(cont)}</span>` : ''}`
 }
 
 let chipSig = ''
@@ -1804,7 +1769,7 @@ function drawChip(): void {
 function continueText(): string {
   const slots = savesInfo?.current ?? []
   const best = [...slots].sort((a, b) => b.percent - a.percent)[0]
-  return best?.mission ? `continue: ${best.mission.toLowerCase()}` : ''
+  return best?.mission ? `Continue: ${best.mission}` : ''
 }
 
 const PREP_DRIVER_KEY = 'causeway.prepDriver'
@@ -1818,10 +1783,10 @@ function driverNow(): string {
 function needsRebuild(): string {
   if (!snap || readPrepMode(store(PREP_MODE_KEY)) === 'off') return ''
   const ready = store(PREP_READY_KEY)
-  if (ready && ready !== snap.build) return `the shaders were prepared for ${ready}. this is ${snap.build}.`
+  if (ready && ready !== snap.build) return `The shaders were prepared for ${ready}. This is ${snap.build}.`
   const drv = store(PREP_DRIVER_KEY)
   const now = driverNow()
-  if (drv && now && drv !== now) return `the graphics driver changed (${drv} to ${now}).`
+  if (drv && now && drv !== now) return `The graphics driver changed (${drv} to ${now}).`
   return ''
 }
 
@@ -1844,19 +1809,19 @@ function storeSet(key: string, value: string | null): void {
 
 /* ---- controller check: the buttons and sticks the pad reports, live, while settings is open ---- */
 
-const PAD_NAMES = ['a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'view', 'menu', 'left stick', 'right stick', 'up', 'down', 'left', 'right', 'home']
+const PAD_NAMES = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'Left stick', 'Right stick', 'Up', 'Down', 'Left', 'Right', 'Home']
 let padLoop = 0
 
 function padCheckText(): string {
   const pads = [...(navigator.getGamepads?.() ?? [])].filter((p): p is Gamepad => !!p)
-  if (!pads.length) return 'no controller seen yet. press any button on it.'
+  if (!pads.length) return 'No controller seen yet. Press any button on it.'
   return pads
     .map(p => {
-      const pressed = p.buttons.map((b, i) => (b.pressed || b.value > 0.5 ? PAD_NAMES[i] ?? `button ${i}` : '')).filter(Boolean)
+      const pressed = p.buttons.map((b, i) => (b.pressed || b.value > 0.5 ? PAD_NAMES[i] ?? `Button ${i}` : '')).filter(Boolean)
       const sticks = [0, 2].map(i => [p.axes[i] ?? 0, p.axes[i + 1] ?? 0]).map(([x, y]) => (Math.hypot(x, y) > 0.25 ? `${x.toFixed(1)}, ${y.toFixed(1)}` : ''))
-      const st = sticks.map((v, i) => (v ? `${i ? 'right' : 'left'} stick ${v}` : '')).filter(Boolean)
-      const name = p.id.replace(/\(.*\)/, '').trim().toLowerCase() || 'controller'
-      return `${name}: ${[...pressed, ...st].join(', ') || 'nothing pressed'}`
+      const st = sticks.map((v, i) => (v ? `${i ? 'Right' : 'Left'} stick ${v}` : '')).filter(Boolean)
+      const name = p.id.replace(/\(.*\)/, '').trim() || 'Controller'
+      return `${name}: ${[...pressed, ...st].join(', ') || 'Nothing pressed'}`
     })
     .join(' · ')
 }
@@ -1893,19 +1858,19 @@ async function loadCoopCrash(): Promise<void> {
 function safeOfferHtml(): string {
   if (coopCrash && !running() && !starting) {
     return `
-    <section class="cw-safe-offer" aria-label="rejoin">
+    <section class="cw-safe-offer" aria-label="Rejoin">
       <span class="dot warn" aria-hidden="true"></span>
-      <span class="cw-safe-text">your co-op game crashed${coopCrash.minutes ? ` ${plural(coopCrash.minutes, 'minute')} ago` : ' just now'}. rejoin with the same co-op choice?</span>
-      <button type="button" class="btn sm primary" data-action="rejoin">${icons.play}<span>rejoin</span></button>
+      <span class="cw-safe-text">Your co-op game crashed${coopCrash.minutes ? ` ${plural(coopCrash.minutes, 'minute')} ago` : ' just now'}. Rejoin with the same co-op choice?</span>
+      <button type="button" class="btn sm primary" data-action="rejoin">${icons.play}<span>Rejoin</span></button>
     </section>`
   }
   if (!runsLoaded || running() || starting || !twoCrashes(runs)) return ''
   return `
-    <section class="cw-safe-offer" aria-label="safe start">
+    <section class="cw-safe-offer" aria-label="Safe start">
       <span class="dot warn" aria-hidden="true"></span>
-      <span class="cw-safe-text">the last two sessions crashed. a safe start plays once as a series s, without frame generation and with fast ray tracing. your choices stay as they are.</span>
-      <button type="button" class="btn sm primary" data-action="safe-start">${icons.play}<span>safe start</span></button>
-      <button type="button" class="btn sm" data-action="report">${icons.copy}<span>support report</span></button>
+      <span class="cw-safe-text">The last two sessions crashed. A safe start plays once as a Series S, without frame generation and with fast ray tracing. Your choices stay as they are.</span>
+      <button type="button" class="btn sm primary" data-action="safe-start">${icons.play}<span>Safe start</span></button>
+      <button type="button" class="btn sm" data-action="report">${icons.copy}<span>Support report</span></button>
     </section>`
 }
 
@@ -1919,14 +1884,14 @@ function drawFacts(): void {
 }
 
 function renderPlay(): string {
-  if (!snap) return `<div class="empty-state">reading launch-200-fix.ps1...</div>`
+  if (!snap) return `<div class="empty-state">Reading launch-200-fix.ps1...</div>`
   if (snap.error) {
     return `
       <div class="play-stack cw-home">
-        <section class="cw-daily is-broken" aria-label="not ready">
-          <div class="cw-daily-copy"><span class="cw-daily-text">looked for it here</span><span class="cw-changes-list"><code>${esc(snap.paths.src)}</code></span></div>
+        <section class="cw-daily is-broken" aria-label="Not ready">
+          <div class="cw-daily-copy"><span class="cw-daily-text">Looked for it here</span><span class="cw-changes-list"><code>${esc(snap.paths.src)}</code></span></div>
           <div class="cw-daily-actions">
-            <button type="button" class="btn sm" data-open="play">${icons.folder}<span>open the play folder</span></button>
+            <button type="button" class="btn sm" data-open="play">${icons.folder}<span>Open the play folder</span></button>
           </div>
         </section>
       </div>`
@@ -1938,18 +1903,18 @@ function renderPlay(): string {
   // everything is in "adjust before you play" (closed by default, remembered): the home is play and cards
   const core = [seriesRow(), capRow(), valueRowsHtml(true)].join('')
   const rows = [
-    pillRow('picture', 'right-click a pill for what it does and costs', picture, plain),
-    pillRow('play comforts', 'right-click a pill for what it does and costs', QUICK.qol, plain),
+    pillRow('Picture', 'Right-click a pill for what it does and costs', picture, plain),
+    pillRow('Play comforts', 'Right-click a pill for what it does and costs', QUICK.qol, plain),
     fgRowHtml(plain),
     valueRowsHtml(false),
     shaderRow(plain),
     speedRow(),
     inputRow(),
-    plain ? '' : pillRow('controller', 'dualsense feedback, and the pointer while a pad is used', QUICK.pad, false),
+    plain ? '' : pillRow('Controller', 'DualSense feedback, and the pointer while a pad is used', QUICK.pad, false),
     promptsRow(),
     plain
       ? ''
-      : quickRow('intro video', 'off skips to the title screen', toggle('data-start="intro"', snap.intro, running()), { mod: snap.intro }),
+      : quickRow('Intro video', 'Off skips to the title screen', toggle('data-start="intro"', snap.intro, running()), { mod: snap.intro }),
     plain ? '' : extrasRow(),
     profileRow(plain),
   ].join('')
@@ -1958,8 +1923,8 @@ function renderPlay(): string {
   const adjust = `
     <button type="button" class="cw-more" data-action="home-more" aria-expanded="${homeMore}" aria-controls="cw-adjust-body">
       <span class="cw-more-chevron">${icons.chevron}</span>
-      <span class="cw-more-label">adjust before you play</span>
-      <span class="cw-more-hint">${homeMore ? '' : 'console, frame cap, smoother motion, picture, multiplayer and more'}</span>
+      <span class="cw-more-label">Adjust before you play</span>
+      <span class="cw-more-hint">${homeMore ? '' : 'Console, frame cap, smoother motion, picture, multiplayer and more'}</span>
     </button>`
   return `
     <div class="play-stack cw-home">
@@ -1967,12 +1932,12 @@ function renderPlay(): string {
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       ${coopWarnHtml()}
-      <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="adjust before you play">
+      <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Adjust before you play">
         ${adjust}
         ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body"><div class="quick-grid">${core}${rows}</div>${weather}${mp}</div>` : ''}
       </section>
       ${changeCount() || undoState ? dailyBarHtml(plain) : ''}
-      <nav class="cw-tiles" id="play-tiles" aria-label="more places">${tilesHtml()}</nav>
+      <nav class="cw-tiles" id="play-tiles" aria-label="More places">${tilesHtml()}</nav>
       <footer class="facts-bar" id="play-facts">${factsBarHtml()}</footer>
     </div>`
 }
@@ -2029,7 +1994,7 @@ function rowChoices(s: SwitchView, f: Feature): Choice[] {
     raw: o.val,
     warn: o.warn || undefined,
   }))
-  choices.push({ label: 'off', on: false })
+  choices.push({ label: 'Off', on: false })
   return choicesOf(s, { kind: 'enum', choices })
 }
 
@@ -2053,7 +2018,7 @@ function rawControl(s: SwitchView, id: string, lock: boolean): string {
   } else {
     value = `<span class="cw-ro cw-mono" title="${esc(s.eff.val)}">${esc(showVal(s.eff.val))}</span>`
   }
-  return `${value}<span class="cw-unit" title="turns the script line itself on or off">line</span>${toggle(`data-sw="${esc(s.name)}"`, s.eff.on, lock, id)}`
+  return `${value}<span class="cw-unit" title="Turns the script line itself on or off">Line</span>${toggle(`data-sw="${esc(s.name)}"`, s.eff.on, lock, id)}`
 }
 
 function featureControl(s: SwitchView, f: Feature, id: string, lock: boolean): string {
@@ -2105,10 +2070,10 @@ function featureControl(s: SwitchView, f: Feature, id: string, lock: boolean): s
       if (!isKeySwitch(s.name, c.kind)) return field
       const on = binding === s.name
       return `${field}<button type="button" class="btn sm cw-bind${on ? ' is-armed' : ''}" id="bind-${name}" data-action="bind-key" data-name="${name}" aria-pressed="${on}"
-        title="press a key, or the middle or a side mouse button. esc cancels"${dis}>${on ? 'press a key...' : 'press a key'}</button>`
+        title="Press a key, or the middle or a side mouse button. Esc cancels"${dis}>${on ? 'Press a key...' : 'Press a key'}</button>`
     }
     case 'path':
-      return `<span class="cw-ro cw-mono" title="${esc(s.eff.val)}\nset by the script, not changed here">${esc(s.eff.on ? showVal(s.eff.val) : 'not set')}</span>`
+      return `<span class="cw-ro cw-mono" title="${esc(s.eff.val)}\nset by the script, not changed here">${esc(s.eff.on ? showVal(s.eff.val) : 'Not set')}</span>`
     default:
       return rawControl(s, id, lock)
   }
@@ -2135,7 +2100,7 @@ function switchRowHtml(s: SwitchView): string {
   const off = c.kind === 'bool' ? !boolOn(c, s.eff) : c.kind === 'raw' ? !s.eff.on : false
   const home = GROUPS.find(g => g.id === f.home)?.label ?? ''
   const chips =
-    (f.isNew ? `<span class="cw-chip is-new" title="${f.known ? 'added to the script lately' : 'this launcher does not know it yet: shown as its script line'}">new</span>` : '') +
+    (f.isNew ? `<span class="cw-chip is-new" title="${f.known ? 'Added to the script lately' : 'This launcher does not know it yet: shown as its script line'}">New</span>` : '') +
     (f.isNew && f.known && home ? `<span class="cw-chip">${esc(home)}</span>` : '')
   const tip = `${s.name}${s.note ? `\n${s.note}` : ''}`
   const im = explainSw(s.name, s.note)
@@ -2147,10 +2112,10 @@ function switchRowHtml(s: SwitchView): string {
         <div class="setting-label-row">
           <label class="setting-label" for="${esc(id)}">${esc(f.label)}</label>
           ${chips}
-          <span class="mod-dot" title="changed from usual"></span>
-          ${s.overridden ? `<span class="cw-was">usual: ${esc(dailyText(s, f))}</span>` : ''}
-          <button type="button" class="cw-info-link" data-info="${esc(s.name)}">details</button>
-          <button type="button" class="cw-info-link" data-action="sw-open" data-name="${esc(s.name)}" aria-expanded="${openRows.has(s.name)}">${openRows.has(s.name) ? 'less' : 'more'}</button>
+          <span class="mod-dot" title="Changed from usual"></span>
+          ${s.overridden ? `<span class="cw-was">Usual: ${esc(dailyText(s, f))}</span>` : ''}
+          <button type="button" class="cw-info-link" data-info="${esc(s.name)}">Details</button>
+          <button type="button" class="cw-info-link" data-action="sw-open" data-name="${esc(s.name)}" aria-expanded="${openRows.has(s.name)}">${openRows.has(s.name) ? 'Less' : 'More'}</button>
         </div>
         <p class="setting-desc">${esc(f.hint)}</p>
         <div class="cw-sw-more">
@@ -2160,7 +2125,7 @@ function switchRowHtml(s: SwitchView): string {
       </div>
       <div class="setting-control-cell">
         <button type="button" class="btn sm icon-only ghost revert-btn" data-reset="${esc(s.name)}"
-          title="back to usual" aria-label="reset ${esc(f.label)}"${lock ? ' disabled' : ''}>${icons.revert}</button>
+          title="Back to usual" aria-label="Reset ${esc(f.label)}"${lock ? ' disabled' : ''}>${icons.revert}</button>
         ${featureControl(s, f, id, lock)}
       </div>
     </div>`
@@ -2229,7 +2194,7 @@ function drawBindButton(name: string): void {
   const on = binding === name
   b.classList.toggle('is-armed', on)
   b.setAttribute('aria-pressed', String(on))
-  b.textContent = on ? 'press a key...' : 'press a key'
+  b.textContent = on ? 'Press a key...' : 'Press a key'
 }
 
 function takeBinding(value: string): void {
@@ -2253,7 +2218,7 @@ function onBindKey(e: KeyboardEvent): void {
   if (v) takeBinding(v)
   else {
     stopBinding()
-    setNotice('that key has no name here. type it in the field instead.')
+    setNotice('That key has no name here. Type it in the field instead.')
   }
 }
 
@@ -2292,10 +2257,10 @@ function switchListHtml(): string {
   if (!rows.length) {
     return `<div class="empty-state">${
       newOnly && !words.length && !changedOnly
-        ? 'no new switches in the script right now.'
+        ? 'No new switches in the script right now.'
         : changedOnly && !words.length
-        ? 'nothing changed from usual. every switch is as the script has it.'
-        : `no switch matches "${esc(switchSearch.trim())}". try a word from its name or its description.`
+        ? 'Nothing changed from usual. Every switch is as the script has it.'
+        : `No switch matches "${esc(switchSearch.trim())}". Try a word from its name or its description.`
     }</div>`
   }
   if (!grouped) return `<div class="flat-rows">${rows.map(r => switchRowHtml(r.s)).join('')}</div>`
@@ -2311,7 +2276,7 @@ function switchListHtml(): string {
           <span class="cw-group-chevron">${icons.chevron}</span>
           <span class="cw-group-title">${g.label}</span>
           <span class="cw-group-hint">${g.hint}</span>
-          ${changed ? `<span class="nav-pill" title="changed from usual">${changed}</span>` : ''}
+          ${changed ? `<span class="nav-pill" title="Changed from usual">${changed}</span>` : ''}
           <span class="cw-group-count">${mine.length}</span>
         </button>
         ${open ? `<div class="flat-rows">${mine.map(r => switchRowHtml(r.s)).join('')}</div>` : ''}
@@ -2320,7 +2285,7 @@ function switchListHtml(): string {
 }
 
 function renderSwitches(): string {
-  if (!snap) return `<div class="empty-state">reading launch-200-fix.ps1...</div>`
+  if (!snap) return `<div class="empty-state">Reading launch-200-fix.ps1...</div>`
   const n = overrides().length
   return `
     <div class="settings-shell">
@@ -2328,16 +2293,16 @@ function renderSwitches(): string {
         <div class="search-wrap">
           <span class="search-icon">${icons.search}</span>
           <input type="text" class="input" id="switch-search" value="${esc(switchSearch)}"
-            placeholder="find a switch (ctrl+k)" autocomplete="off" spellcheck="false" aria-label="filter switches">
-          <button type="button" class="search-clear" data-action="clear-search" aria-label="clear"${switchSearch ? '' : ' hidden'}>${icons.close}</button>
+            placeholder="Find a switch (Ctrl+k)" autocomplete="off" spellcheck="false" aria-label="Filter switches">
+          <button type="button" class="search-clear" data-action="clear-search" aria-label="Clear"${switchSearch ? '' : ' hidden'}>${icons.close}</button>
         </div>
         <div class="cw-tools">
           <button type="button" class="filter-pill" data-action="changed-only" aria-pressed="${changedOnly}">
-            <span>changed</span><span class="filter-pill-count" id="changed-count">${n}</span>
+            <span>Changed</span><span class="filter-pill-count" id="changed-count">${n}</span>
           </button>
-          <button type="button" class="filter-pill" data-action="new-only" aria-pressed="${newOnly}" title="only the switches added to the script lately"><span>new</span></button>
-          <button type="button" class="filter-pill" data-action="toggle-grouped" aria-pressed="${grouped}" title="group the switches by what they are for"><span>grouped</span></button>
-          <button type="button" class="btn sm ghost" id="switches-reset" data-action="reset-all"${n && !running() ? '' : ' disabled'}>${icons.revert}<span>back to usual</span></button>
+          <button type="button" class="filter-pill" data-action="new-only" aria-pressed="${newOnly}" title="Only the switches added to the script lately"><span>New</span></button>
+          <button type="button" class="filter-pill" data-action="toggle-grouped" aria-pressed="${grouped}" title="Group the switches by what they are for"><span>Grouped</span></button>
+          <button type="button" class="btn sm ghost" id="switches-reset" data-action="reset-all"${n && !running() ? '' : ' disabled'}>${icons.revert}<span>Back to usual</span></button>
         </div>
       </div>
       <div id="switch-list">${switchListHtml()}</div>
@@ -2361,8 +2326,8 @@ const PROFILE_IDEAS = ['fps', 'pretty', 'debug']
 let pendingDelete = ''
 
 function profileDesc(p: { count: number; missing: number; seriesS: boolean; intro: boolean }): string {
-  const parts = [p.count ? `${plural(p.count, 'switch', 'switches')} changed` : 'the usual launcher as it is']
-  if (p.seriesS) parts.push('as a series s')
+  const parts = [p.count ? `${plural(p.count, 'switch', 'switches')} changed` : 'The usual launcher as it is']
+  if (p.seriesS) parts.push('as a Series S')
   if (p.intro) parts.push('with the intro')
   if (p.missing) parts.push(`${p.missing} not in the script now, left out`)
   return parts.join(' · ')
@@ -2370,18 +2335,18 @@ function profileDesc(p: { count: number; missing: number; seriesS: boolean; intr
 
 function diffHtml(): string {
   if (!snap) return ''
-  if (!diffLines) return `<div class="empty-state">comparing with the usual script...</div>`
+  if (!diffLines) return `<div class="empty-state">Comparing with the usual script...</div>`
   const flags: [string, string][] = []
-  if (snap.seriesS) flags.push(['-SeriesS', 'the game sees an xbox series s'])
-  if (snap.intro) flags.push(['-Intro', 'keeps the intro video'])
+  if (snap.seriesS) flags.push(['-SeriesS', 'The game sees an Xbox Series S'])
+  if (snap.intro) flags.push(['-Intro', 'Keeps the intro video'])
   if (!diffLines.length && !flags.length) {
-    return `<div class="empty-state cw-same">${icons.check}<span>your launch is the usual script, line for line.</span></div>`
+    return `<div class="empty-state cw-same">${icons.check}<span>Your launch is the usual script, line for line.</span></div>`
   }
   const rows = diffLines
     .map(
       d => `
       <div class="cw-diff-row">
-        <span class="cw-diff-no" title="line ${d.line} of launch-200-fix.ps1">${d.line}</span>
+        <span class="cw-diff-no" title="Line ${d.line} of launch-200-fix.ps1">${d.line}</span>
         <div class="cw-diff-lines">
           <div class="cw-diff-del" title="${esc(d.before)}">${esc(d.before)}</div>
           <div class="cw-diff-add" title="${esc(d.after)}">${esc(d.after)}</div>
@@ -2393,18 +2358,18 @@ function diffHtml(): string {
     .map(
       ([flag, why]) => `
       <div class="cw-diff-row">
-        <span class="cw-diff-no" title="passed to the script">args</span>
+        <span class="cw-diff-no" title="Passed to the script">Args</span>
         <div class="cw-diff-lines"><div class="cw-diff-add">${esc(flag)}<span class="cw-diff-why">${esc(why)}</span></div></div>
       </div>`,
     )
     .join('')
-  return `<div class="cw-diff" role="table" aria-label="lines that differ">${rows}${args}</div>`
+  return `<div class="cw-diff" role="table" aria-label="Lines that differ">${rows}${args}</div>`
 }
 
 function diffCountText(): string {
   if (!diffLines || !snap) return ''
   const n = diffLines.length + (snap.seriesS ? 1 : 0) + (snap.intro ? 1 : 0)
-  return n ? plural(n, 'difference') : 'no difference'
+  return n ? plural(n, 'difference') : 'No difference'
 }
 
 function diffText(): string {
@@ -2423,32 +2388,32 @@ function setupShareHtml(lock: boolean): string {
     preview = `<p class="cw-note cw-warn">${esc(r.error)}</p>`
   } else if (r) {
     const lines = r.changes.map(
-      c => `<li><span class="cw-setup-name">${esc(c.label)}</span> <span class="cw-ro">was ${esc(c.from)}, now ${esc(c.to)}</span></li>`,
+      c => `<li><span class="cw-setup-name">${esc(c.label)}</span> <span class="cw-ro">Was ${esc(c.from)}, now ${esc(c.to)}</span></li>`,
     )
     const extra = [
       r.same ? `${r.same} already the same` : '',
-      r.missing.length ? `not in your script, skipped: ${esc(r.missing.join(', '))}` : '',
+      r.missing.length ? `Not in your script, skipped: ${esc(r.missing.join(', '))}` : '',
     ].filter(Boolean)
     preview = `
       <div class="cw-setup-preview">
-        ${r.changes.length ? `<ul class="cw-setup-list">${lines.join('')}</ul>` : '<p class="cw-note">nothing to change. you already have these.</p>'}
+        ${r.changes.length ? `<ul class="cw-setup-list">${lines.join('')}</ul>` : '<p class="cw-note">Nothing to change. You already have these.</p>'}
         ${extra.length ? `<p class="cw-note">${extra.join(' · ')}</p>` : ''}
         <div class="cw-section-row">
-          <button type="button" class="btn sm primary" data-action="apply-setup"${r.changes.length && !lock ? '' : ' disabled'} title="${lock ? 'close the game first' : 'make these changes'}">apply ${r.changes.length ? plural(r.changes.length, 'change') : ''}</button>
-          <button type="button" class="btn sm ghost" data-action="cancel-setup">cancel</button>
+          <button type="button" class="btn sm primary" data-action="apply-setup"${r.changes.length && !lock ? '' : ' disabled'} title="${lock ? 'Close the game first' : 'Make these changes'}">Apply ${r.changes.length ? plural(r.changes.length, 'change') : ''}</button>
+          <button type="button" class="btn sm ghost" data-action="cancel-setup">Cancel</button>
         </div>
       </div>`
   }
   return `
       <div class="adv-section">
-        <h3 class="adv-section-title">share a setup</h3>
+        <h3 class="adv-section-title">Share a setup</h3>
         <div class="flat-rows">
-          ${settingRow('copy setup code', 'your changed switches as one short code. no paths and no friend data. a friend pastes it to see what it changes.', `<button type="button" class="btn sm" data-action="copy-setup"${overrides().length ? '' : ' disabled'}>${icons.copy}<span>copy setup code</span></button>`)}
+          ${settingRow('Copy setup code', 'Your changed switches as one short code. No paths and no friend data. A friend pastes it to see what it changes.', `<button type="button" class="btn sm" data-action="copy-setup"${overrides().length ? '' : ' disabled'}>${icons.copy}<span>Copy setup code</span></button>`)}
           ${settingRow(
-            'paste setup code',
-            'you see every change first. nothing is applied until you confirm.',
-            `<input type="text" class="input" id="setup-code" value="${esc(setupDraft)}" placeholder="cw1...." autocomplete="off" spellcheck="false" aria-label="setup code">
-             <button type="button" class="btn sm" data-action="read-setup">preview</button>`,
+            'Paste setup code',
+            'You see every change first. Nothing is applied until you confirm.',
+            `<input type="text" class="input" id="setup-code" value="${esc(setupDraft)}" placeholder="Cw1...." autocomplete="off" spellcheck="false" aria-label="Setup code">
+             <button type="button" class="btn sm" data-action="read-setup">Preview</button>`,
           )}
         </div>
         ${preview}
@@ -2456,7 +2421,7 @@ function setupShareHtml(lock: boolean): string {
 }
 
 function renderProfiles(): string {
-  if (!snap) return `<div class="empty-state">reading launch-200-fix.ps1...</div>`
+  if (!snap) return `<div class="empty-state">Reading launch-200-fix.ps1...</div>`
   const lock = running()
   const list = snap.profiles
   const ideas = PROFILE_IDEAS.filter(i => !list.some(p => p.name.toLowerCase() === i))
@@ -2468,48 +2433,48 @@ function renderProfiles(): string {
           <div class="setting-info">
             <div class="setting-label-row">
               <span class="setting-label">${esc(p.name)}</span>
-              ${p.active ? '<span class="cw-tag">in use</span>' : ''}
+              ${p.active ? '<span class="cw-tag">In use</span>' : ''}
             </div>
             <p class="setting-desc" title="${esc(p.names.map(short).join(', '))}">${esc(profileDesc(p))}</p>
           </div>
           <div class="setting-control-cell">
-            <button type="button" class="btn sm${p.active ? '' : ' primary'}" data-profile-apply="${esc(p.name)}"${lock || p.active ? ' disabled' : ''} title="${lock ? 'close the game first' : 'make these the choices for the next start'}">use</button>
-            <button type="button" class="btn sm ghost" data-profile-save="${esc(p.name)}"${p.active ? ' disabled' : ''} title="store the choices as they are now under this name">update</button>
-            <button type="button" class="btn sm ghost cw-del${pendingDelete === p.name ? ' is-armed' : ''}" data-profile-delete="${esc(p.name)}" title="delete this profile" aria-label="delete ${esc(p.name)}">${
-              pendingDelete === p.name ? '<span>delete?</span>' : icons.trash
+            <button type="button" class="btn sm${p.active ? '' : ' primary'}" data-profile-apply="${esc(p.name)}"${lock || p.active ? ' disabled' : ''} title="${lock ? 'Close the game first' : 'Make these the choices for the next start'}">Use</button>
+            <button type="button" class="btn sm ghost" data-profile-save="${esc(p.name)}"${p.active ? ' disabled' : ''} title="Store the choices as they are now under this name">Update</button>
+            <button type="button" class="btn sm ghost cw-del${pendingDelete === p.name ? ' is-armed' : ''}" data-profile-delete="${esc(p.name)}" title="Delete this profile" aria-label="Delete ${esc(p.name)}">${
+              pendingDelete === p.name ? '<span>Delete?</span>' : icons.trash
             }</button>
           </div>
         </div>`,
         )
         .join('')
-    : `<div class="empty-state cw-empty-left">no profile yet. set the switches the way you like, give that a name here, and get it back with one click later.</div>`
+    : `<div class="empty-state cw-empty-left">No profile yet. Set the switches the way you like, give that a name here, and get it back with one click later.</div>`
   const any = changeCount() > 0
   return `
     <div class="settings-shell">
       <div class="adv-section cw-first">
-        <h3 class="adv-section-title">profiles</h3>
+        <h3 class="adv-section-title">Profiles</h3>
         <div class="cw-profile-new">
           <input type="text" class="input" id="profile-name" value="${esc(profileDraft)}" maxlength="32"
-            placeholder="name the current choices" autocomplete="off" spellcheck="false" aria-label="profile name">
-          <button type="button" class="btn primary" data-action="save-profile">${icons.plus}<span>save as profile</span></button>
-          ${ideas.map(i => `<button type="button" class="filter-pill" data-profile-idea="${i}" title="use this name">${i}</button>`).join('')}
+            placeholder="Name the current choices" autocomplete="off" spellcheck="false" aria-label="Profile name">
+          <button type="button" class="btn primary" data-action="save-profile">${icons.plus}<span>Save as profile</span></button>
+          ${ideas.map(i => `<button type="button" class="filter-pill" data-profile-idea="${i}" title="Use this name">${i}</button>`).join('')}
         </div>
         <div class="flat-rows">${rows}</div>
       </div>
       <div class="adv-section">
         <div class="cw-section-row">
-          <h3 class="adv-section-title">your launch vs the usual script</h3>
+          <h3 class="adv-section-title">Your launch vs the usual script</h3>
           <span class="cw-ro" id="diff-count">${diffCountText()}</span>
-          <button type="button" class="btn sm ghost" data-action="copy-diff"${any ? '' : ' disabled'}>${icons.copy}<span>copy</span></button>
-          <button type="button" class="btn sm ghost" data-action="back-to-daily"${any && !lock ? '' : ' disabled'}>${icons.revert}<span>back to usual</span></button>
+          <button type="button" class="btn sm ghost" data-action="copy-diff"${any ? '' : ' disabled'}>${icons.copy}<span>Copy</span></button>
+          <button type="button" class="btn sm ghost" data-action="back-to-daily"${any && !lock ? '' : ' disabled'}>${icons.revert}<span>Back to usual</span></button>
         </div>
         <div id="diff-host">${diffHtml()}</div>
       </div>
       ${setupShareHtml(lock)}
       <div class="adv-section">
-        <h3 class="adv-section-title">compare two setups</h3>
-        <p class="cw-note">save each setup as a profile. play the same stretch for a few minutes with one, close the game, then with the other.
-          in the console, pick the two runs from the list: each shows its typical fps, slow stretches and freezes. causeway never starts a benchmark by itself.</p>
+        <h3 class="adv-section-title">Compare two setups</h3>
+        <p class="cw-note">Save each setup as a profile. Play the same stretch for a few minutes with one, close the game, then with the other.
+          in the console, pick the two runs from the list: each shows its typical FPS, slow stretches and freezes. Causeway never starts a benchmark by itself.</p>
       </div>
     </div>`
 }
@@ -2614,10 +2579,10 @@ function logRow(line: LogLine, q: string): HTMLDivElement {
 function consoleMeta(): string {
   const n = shownLines().length.toLocaleString()
   if (logSource !== 'live') {
-    if (historyLoading) return `reading ${logSource}...`
+    if (historyLoading) return `Reading ${logSource}...`
     return `play\\logs\\${logSource} · ${n} lines${shownLines().length >= MAX_HISTORY_LINES ? ' (the last ones)' : ''}`
   }
-  return logExists ? `live · play\\logs\\play.log · ${n} lines` : 'no play.log yet. it appears once the game starts.'
+  return logExists ? `Live · play\\logs\\play.log · ${n} lines` : 'No play.log yet. It appears once the game starts.'
 }
 
 function selectedRun(): Run | undefined {
@@ -2628,14 +2593,14 @@ function runOptionsHtml(): string {
   const opt = (value: string, label: string) =>
     `<option value="${esc(value)}"${value === logSource ? ' selected' : ''}>${esc(label)}</option>`
   return (
-    opt('live', 'live · follows the game') +
+    opt('live', 'Live · follows the game') +
     runs
       .map(r => {
         const s = r.summary
-        const bits = [r.latest ? `latest run · ${runWhen(r)}` : runWhen(r)]
+        const bits = [r.latest ? `Latest run · ${runWhen(r)}` : runWhen(r)]
         if (s.started) bits.push(duration(s.seconds))
-        else bits.push('no start')
-        if (s.fps !== null) bits.push(`${Math.round(s.fps)} fps`)
+        else bits.push('No start')
+        if (s.fps !== null) bits.push(`${Math.round(s.fps)} FPS`)
         if (s.errors) bits.push(plural(s.errors, 'error'))
         return opt(r.name, bits.join(' · '))
       })
@@ -2645,12 +2610,12 @@ function runOptionsHtml(): string {
 
 function runStripHtml(): string {
   const r = selectedRun()
-  if (!r) return `<span class="cw-fact">${runsLoaded ? 'no run in play\\logs yet.' : 'reading the logs...'}</span>`
+  if (!r) return `<span class="cw-fact">${runsLoaded ? 'No run in play\\logs yet.' : 'Reading the logs...'}</span>`
   const s = r.summary
   const more: Fact[] = []
-  if (s.fpsLow !== null) more.push({ text: `slow stretches ${Math.round(s.fpsLow)} fps`, tip: 'the 10th percentile of the fps lines' })
+  if (s.fpsLow !== null) more.push({ text: `Slow stretches ${Math.round(s.fpsLow)} FPS`, tip: 'The 10th percentile of the FPS lines' })
   if (s.warns) more.push({ text: plural(s.warns, 'warning'), tone: 'warn' })
-  return `<span class="cw-last-label" title="${esc(r.name)}">${esc(r.latest ? 'latest run' : runWhen(r))}</span>${factsHtml([...runFacts(r), ...more])}`
+  return `<span class="cw-last-label" title="${esc(r.name)}">${esc(r.latest ? 'Latest run' : runWhen(r))}</span>${factsHtml([...runFacts(r), ...more])}`
 }
 
 function drawRunPicker(): void {
@@ -2669,35 +2634,35 @@ function renderConsole(): string {
   return `
     <div class="console-shell">
       <div class="console-toolbar cw-console-top">
-        <div class="select-wrap cw-run-pick" title="the live log, or a run kept in play\\logs">
-          <select class="select-native" id="run-pick" aria-label="which run">${runOptionsHtml()}</select>
+        <div class="select-wrap cw-run-pick" title="The live log, or a run kept in play\\logs">
+          <select class="select-native" id="run-pick" aria-label="Which run">${runOptionsHtml()}</select>
           <span class="select-chevron">${icons.chevron}</span>
         </div>
         <div class="search-wrap cw-log-search">
           <span class="search-icon">${icons.search}</span>
-          <input type="text" class="input" id="log-search" value="${esc(logSearch)}" placeholder="search this log (ctrl+f)"
-            autocomplete="off" spellcheck="false" aria-label="search the log">
-          <button type="button" class="search-clear" data-action="clear-log-search" aria-label="clear"${logSearch ? '' : ' hidden'}>${icons.close}</button>
+          <input type="text" class="input" id="log-search" value="${esc(logSearch)}" placeholder="Search this log (Ctrl+f)"
+            autocomplete="off" spellcheck="false" aria-label="Search the log">
+          <button type="button" class="search-clear" data-action="clear-log-search" aria-label="Clear"${logSearch ? '' : ' hidden'}>${icons.close}</button>
         </div>
         <div class="console-actions">
-          <button type="button" class="btn sm icon-only" data-action="prev-error" title="previous error (shift+f8)" aria-label="previous error">${icons.up}</button>
-          <button type="button" class="btn sm" data-action="next-error" title="next error, or warning when there is no error (f8)">${icons.down}<span>errors</span></button>
+          <button type="button" class="btn sm icon-only" data-action="prev-error" title="Previous error (shift+F8)" aria-label="Previous error">${icons.up}</button>
+          <button type="button" class="btn sm" data-action="next-error" title="Next error, or warning when there is no error (F8)">${icons.down}<span>Errors</span></button>
         </div>
       </div>
       <div class="console-toolbar">
-        <div class="pill-bar" role="group" aria-label="log filter">
-          ${pill('all', 'all')}${pill('info', 'info')}${pill('warn', 'warnings')}${pill('error', 'errors')}
+        <div class="pill-bar" role="group" aria-label="Log filter">
+          ${pill('all', 'All')}${pill('info', 'Info')}${pill('warn', 'Warnings')}${pill('error', 'Errors')}
         </div>
         <div class="console-actions">
-          <button type="button" class="filter-pill" id="toggle-autoscroll" data-action="toggle-autoscroll" aria-pressed="${autoScroll}" title="stay at the newest line"><span>follow</span></button>
-          <button type="button" class="btn sm" data-action="copy-logs" title="copy the lines shown">${icons.copy}<span>copy</span></button>
-          <button type="button" class="btn sm" data-action="open-logs" title="open play\\logs">${icons.folder}<span>logs</span></button>
+          <button type="button" class="filter-pill" id="toggle-autoscroll" data-action="toggle-autoscroll" aria-pressed="${autoScroll}" title="Stay at the newest line"><span>Follow</span></button>
+          <button type="button" class="btn sm" data-action="copy-logs" title="Copy the lines shown">${icons.copy}<span>Copy</span></button>
+          <button type="button" class="btn sm" data-action="open-logs" title="Open play\\logs">${icons.folder}<span>Logs</span></button>
         </div>
       </div>
       <div class="cw-run-strip cw-last" id="run-strip">${runStripHtml()}</div>
       <div class="console-surface">
-        <div class="console-output" id="log-console" role="log" aria-label="log" tabindex="0"></div>
-        <button type="button" class="btn sm primary jump-latest" id="jump-latest" data-action="jump-latest" hidden>jump to latest</button>
+        <div class="console-output" id="log-console" role="log" aria-label="Log" tabindex="0"></div>
+        <button type="button" class="btn sm primary jump-latest" id="jump-latest" data-action="jump-latest" hidden>Jump to latest</button>
       </div>
     </div>`
 }
@@ -2712,16 +2677,16 @@ function appendConsole(lines: LogLine[], reset = false): void {
     output.replaceChildren()
     if (!matching.length) {
       const why = historyLoading
-        ? 'reading the log...'
+        ? 'Reading the log...'
         : shownLines().length
           ? q
-            ? `nothing matches "${logSearch.trim()}" here.`
-            : 'nothing here for this filter.'
+            ? `Nothing matches "${logSearch.trim()}" here.`
+            : 'Nothing here for this filter.'
           : logSource === 'live'
             ? logExists
-              ? 'the log is empty so far.'
-              : 'no play.log yet. it fills while the game runs.'
-            : 'this log is empty.'
+              ? 'The log is empty so far.'
+              : 'No play.log yet. It fills while the game runs.'
+            : 'This log is empty.'
       const empty = document.createElement('div')
       empty.className = 'console-empty'
       empty.textContent = why
@@ -2799,7 +2764,7 @@ function jumpError(dir: 1 | -1): void {
   let rows = [...out.querySelectorAll<HTMLElement>('.log-row[data-level="error"]')]
   if (!rows.length) rows = [...out.querySelectorAll<HTMLElement>('.log-row[data-level="warn"]')]
   if (!rows.length) {
-    setNotice('no error or warning among the lines shown.')
+    setNotice('No error or warning among the lines shown.')
     return
   }
   const top = out.scrollTop + 24
@@ -2872,7 +2837,7 @@ function wireConsoleScroll(): void {
  * ============================================================================ */
 
 const UI_SCALE_CHOICES: [string, string][] = [
-  ['auto', 'auto'],
+  ['auto', 'Auto'],
   ['0.9', '90%'],
   ['1', '100%'],
   ['1.15', '115%'],
@@ -2932,14 +2897,14 @@ function settingRow(label: string, desc: string, control: string, extraClass = '
 }
 
 const KEYS: [string, string][] = [
-  ['controller', 'd-pad moves, a picks, b back, lb / rb pages, y plays'],
-  ['ctrl + m', 'easy or advanced'],
-  ['ctrl + 1 to 6', 'the first six pages'],
-  ['ctrl + k', 'find a switch'],
-  ['ctrl + f', 'search the log'],
-  ['f8 / shift + f8', 'next or previous error in the log'],
-  ['f5', 'read the usual script and the logs again'],
-  ['esc', 'clear a search, close a drawer'],
+  ['Controller', 'D-pad moves, A picks, B back, LB / RB pages, Y plays'],
+  ['Ctrl + M', 'Easy or advanced'],
+  ['Ctrl + 1 to 6', 'The first six pages'],
+  ['Ctrl + K', 'Find a switch'],
+  ['Ctrl + F', 'Search the log'],
+  ['F8 / Shift + F8', 'Next or previous error in the log'],
+  ['F5', 'Read the usual script and the logs again'],
+  ['Esc', 'Clear a search, close a drawer'],
 ]
 
 interface CacheInfo {
@@ -2952,22 +2917,22 @@ let cacheInfo: CacheInfo | undefined
 let cacheLoading = false
 
 function bytesText(n: number): string {
-  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} gb`
-  if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)} mb`
-  return `${Math.round(n / 1024)} kb`
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`
+  if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)} MB`
+  return `${Math.round(n / 1024)} KB`
 }
 
 function cacheText(): string {
-  if (cacheLoading) return 'counting the files...'
-  if (!cacheInfo) return 'not measured yet.'
-  if (!cacheInfo.path) return 'the usual script names no cache folder.'
-  if (!cacheInfo.exists) return `${cacheInfo.path} is not there yet. the first start makes it.`
-  return `${cacheInfo.path} · ${cacheInfo.files.toLocaleString()} files · ${bytesText(cacheInfo.bytes)}. read only here.`
+  if (cacheLoading) return 'Counting the files...'
+  if (!cacheInfo) return 'Not measured yet.'
+  if (!cacheInfo.path) return 'The usual script names no cache folder.'
+  if (!cacheInfo.exists) return `${cacheInfo.path} is not there yet. The first start makes it.`
+  return `${cacheInfo.path} · ${cacheInfo.files.toLocaleString()} files · ${bytesText(cacheInfo.bytes)}. Read only here.`
 }
 
 function gpuText(): string {
   const gpu = runs.map(r => r.summary.gpu).find(Boolean)
-  return gpu ? `${gpu} (from the latest log)` : runsLoaded ? 'not in the logs yet. it shows after the first start.' : 'reading the logs...'
+  return gpu ? `${gpu} (from the latest log)` : runsLoaded ? 'Not in the logs yet. It shows after the first start.' : 'Reading the logs...'
 }
 
 interface PcCheck {
@@ -2983,7 +2948,7 @@ let pcChecks: PcCheck[] | undefined
 let pcLoading = false
 let pcFixing = ''
 
-const TONE_WORD: Record<PcCheck['tone'], string> = { ok: 'fine', warn: 'worth fixing', bad: 'fix this', info: 'optional' }
+const TONE_WORD: Record<PcCheck['tone'], string> = { ok: 'Fine', warn: 'Worth fixing', bad: 'Fix this', info: 'Optional' }
 
 const TONE_DOT: Record<PcCheck['tone'], string> = { ok: 'ok', warn: 'warn', bad: 'danger', info: 'hollow' }
 
@@ -3001,24 +2966,24 @@ function pcApplyList(): PcCheck[] {
 const pcFixed = new Map<string, { ok: boolean; text: string }>()
 
 function pcChecksHtml(): string {
-  if (pcLoading && !pcChecks) return `<p class="setting-desc cw-pc-wait">checking this pc...</p>`
-  if (!pcChecks) return `<p class="setting-desc cw-pc-wait">not checked yet.</p>`
+  if (pcLoading && !pcChecks) return `<p class="setting-desc cw-pc-wait">Checking this PC...</p>`
+  if (!pcChecks) return `<p class="setting-desc cw-pc-wait">Not checked yet.</p>`
   return pcChecks
     .map(c => {
       // every check says where it stands; a note with nothing to do says "note"
-      const word = c.tone === 'info' && !c.fix ? 'note' : TONE_WORD[c.tone]
+      const word = c.tone === 'info' && !c.fix ? 'Note' : TONE_WORD[c.tone]
       const badge = ` <span class="cw-fact is-${c.tone === 'bad' ? 'danger' : c.tone}">${word}</span>`
       const chips = c.fix
-        ? `${c.admin ? '<span class="cw-chip" title="windows asks for administrator rights">administrator</span>' : ''}${
-            c.reboot ? '<span class="cw-chip" title="needs a restart of windows">restart</span>' : ''
+        ? `${c.admin ? '<span class="cw-chip" title="Windows asks for administrator rights">Administrator</span>' : ''}${
+            c.reboot ? '<span class="cw-chip" title="Needs a restart of Windows">Restart</span>' : ''
           }`
         : ''
       const btn = c.fix
-        ? `<button type="button" class="btn sm${c.tone === 'info' ? '' : ' primary'}" data-pc-fix="${esc(c.id)}"${pcFixing || (c.id === 'nvprofile' && running()) ? ' disabled' : ''}>${pcFixing === c.id ? 'working...' : esc(c.fix)}</button>`
+        ? `<button type="button" class="btn sm${c.tone === 'info' ? '' : ' primary'}" data-pc-fix="${esc(c.id)}"${pcFixing || (c.id === 'nvprofile' && running()) ? ' disabled' : ''}>${pcFixing === c.id ? 'Working...' : esc(c.fix)}</button>`
         : ''
       const done = pcFixed.get(c.id)
       const tick = done
-        ? `<span class="cw-fix-tick${done.ok ? '' : ' is-bad'}">${done.ok ? icons.check : icons.close}<span>${esc(done.ok ? `fixed: ${done.text}` : `not fixed: ${done.text}`)}</span></span>`
+        ? `<span class="cw-fix-tick${done.ok ? '' : ' is-bad'}">${done.ok ? icons.check : icons.close}<span>${esc(done.ok ? `Fixed: ${done.text}` : `Not fixed: ${done.text}`)}</span></span>`
         : ''
       return settingRow(`<span class="dot ${TONE_DOT[c.tone]}"></span>${esc(c.title)}${badge}${chips}`, esc(c.detail) + tick, btn, 'cw-pc-row')
     })
@@ -3031,17 +2996,17 @@ function pcHeadHtml(): string {
   const list = pcApplyList()
   const reboot = list.some(c => c.reboot)
   const line = !pcChecks
-    ? `<span class="cw-badge"><span class="dot hollow"></span>${pcLoading ? 'checking this pc...' : 'not checked yet'}</span>`
+    ? `<span class="cw-badge"><span class="dot hollow"></span>${pcLoading ? 'Checking this PC...' : 'Not checked yet'}</span>`
     : todo
-      ? `<span class="cw-badge is-warn"><span class="dot warn"></span>${plural(todo, 'thing')} worth fixing${list.length ? `, ${list.length} with one click${reboot ? ' (then restart windows)' : ''}` : ''}</span>`
-      : `<span class="cw-badge is-ok"><span class="dot ok"></span>all fine${list.length ? `, ${plural(list.length, 'optional fix', 'optional fixes')}` : ''}</span>`
-  const tip = list.length ? `one administrator prompt, then in order:\n${list.map(c => `${c.title}: ${c.fix}`).join('\n')}` : 'nothing to fix with one click'
+      ? `<span class="cw-badge is-warn"><span class="dot warn"></span>${plural(todo, 'thing')} worth fixing${list.length ? `, ${list.length} with one click${reboot ? ' (then restart Windows)' : ''}` : ''}</span>`
+      : `<span class="cw-badge is-ok"><span class="dot ok"></span>All fine${list.length ? `, ${plural(list.length, 'optional fix', 'optional fixes')}` : ''}</span>`
+  const tip = list.length ? `One administrator prompt, then in order:\n${list.map(c => `${c.title}: ${c.fix}`).join('\n')}` : 'Nothing to fix with one click'
   return `
     <div class="cw-setup-status">${line}</div>
     <div class="cw-setup-actions">
-      <button type="button" class="btn sm ghost icon-only" data-action="pc-recheck" title="check again" aria-label="check again"${pcLoading || pcFixing ? ' disabled' : ''}>${icons.refresh}</button>
+      <button type="button" class="btn sm ghost icon-only" data-action="pc-recheck" title="Check again" aria-label="Check again"${pcLoading || pcFixing ? ' disabled' : ''}>${icons.refresh}</button>
       <button type="button" class="btn sm primary" id="pc-apply-all" data-action="pc-apply-all" title="${esc(tip)}"${list.length && !pcFixing && !pcLoading ? '' : ' disabled'}>${icons.shield}<span>${
-        pcFixing && pcApplyingAll ? 'working...' : list.length ? `fix all (${list.length})` : 'fix all'
+        pcFixing && pcApplyingAll ? 'Working...' : list.length ? `Fix all (${list.length})` : 'Fix all'
       }</span></button>
     </div>`
 }
@@ -3076,11 +3041,11 @@ async function pcApplyAll(): Promise<void> {
     const bad = results.filter(r => !r.ok).length
     const reboot = list.some(c => c.reboot && pcFixed.get(c.id)?.ok)
     setNotice(
-      `${results.length - bad} of ${results.length} fixed.${bad ? ` ${bad} not: see the rows.` : ''}${reboot ? ' restart windows to use them.' : ''}`,
+      `${results.length - bad} of ${results.length} fixed.${bad ? ` ${bad} not: see the rows.` : ''}${reboot ? ' Restart Windows to use them.' : ''}`,
       bad > 0,
     )
   } catch (error) {
-    setNotice(`not fixed: ${friendly(error)}`, true)
+    setNotice(`Not fixed: ${friendly(error)}`, true)
   } finally {
     pcFixing = ''
     pcApplyingAll = false
@@ -3091,17 +3056,17 @@ async function pcApplyAll(): Promise<void> {
 /* crash help: an exit code in, what it means and what to try out. the list of codes and their
  * meanings follows ignition's CrashHelp.cs (zro-zro-zro-zro/Ignition, MIT); the fixes are written for this pc. */
 const CRASH_CODES: { codes: number[]; what: string; fix: string }[] = [
-  { codes: [0x887a0005, 0x887a0006, 0x887a0007], what: 'the graphics card stopped responding (a gpu reset).', fix: 'raise the nvidia shader heap above, go back to usual, or lower the frame cap.' },
-  { codes: [0xc0000005], what: 'access violation: the game or a driver read memory it may not.', fix: 'go back to usual. if it keeps happening, roll back the exe in settings.' },
-  { codes: [0xc0000409], what: 'the game stopped itself (a safety check or an abort).', fix: 'go back to usual and send the log to the rig side.' },
-  { codes: [0x80000003], what: 'an assertion in the game.', fix: 'go back to usual. the log has the line.' },
-  { codes: [0xc000001d], what: 'the processor lacks an instruction the game layer needs.', fix: 'it needs a cpu with avx2.' },
-  { codes: [0xc0000135, 0xc0000142], what: 'a dll is missing or failed to start.', fix: 'roll back the exe, or install the latest visual c++ redistributable (x64) and restart windows.' },
-  { codes: [0xc0000017, 0x8007000e, 0xc000012d], what: 'out of memory.', fix: 'keep the pagefile system managed, close browsers, or play as a series s.' },
-  { codes: [0xc00000fd, 0xc0000374], what: 'stack overflow or heap damage inside the game.', fix: 'go back to usual. some experiments cause it.' },
-  { codes: [0xe06d7363], what: 'an unhandled c++ error, usually in the graphics driver.', fix: 'update the graphics driver, then let the shader cache rebuild once.' },
-  { codes: [0xffffffff, 0x40010004, 0xc000013a], what: 'the game was ended from outside (task manager or its console closed).', fix: 'not a crash. close it with close game next time, so its shaders are kept.' },
-  { codes: [0x887a0001, 0x887a0004, 0x80070057], what: 'direct3d refused a call.', fix: 'update the graphics driver and go back to usual.' },
+  { codes: [0x887a0005, 0x887a0006, 0x887a0007], what: 'The graphics card stopped responding (a GPU reset).', fix: 'Raise the NVIDIA shader heap above, go back to usual, or lower the frame cap.' },
+  { codes: [0xc0000005], what: 'Access violation: the game or a driver read memory it may not.', fix: 'Go back to usual. If it keeps happening, roll back the exe in settings.' },
+  { codes: [0xc0000409], what: 'The game stopped itself (a safety check or an abort).', fix: 'Go back to usual and send the log to the rig side.' },
+  { codes: [0x80000003], what: 'An assertion in the game.', fix: 'Go back to usual. The log has the line.' },
+  { codes: [0xc000001d], what: 'The processor lacks an instruction the game layer needs.', fix: 'It needs a CPU with AVX2.' },
+  { codes: [0xc0000135, 0xc0000142], what: 'A DLL is missing or failed to start.', fix: 'Roll back the exe, or install the latest Visual C++ Redistributable (x64) and restart Windows.' },
+  { codes: [0xc0000017, 0x8007000e, 0xc000012d], what: 'Out of memory.', fix: 'Keep the pagefile system managed, close browsers, or play as a Series S.' },
+  { codes: [0xc00000fd, 0xc0000374], what: 'Stack overflow or heap damage inside the game.', fix: 'Go back to usual. Some experiments cause it.' },
+  { codes: [0xe06d7363], what: 'An unhandled C++ error, usually in the graphics driver.', fix: 'Update the graphics driver, then let the shader cache rebuild once.' },
+  { codes: [0xffffffff, 0x40010004, 0xc000013a], what: 'The game was ended from outside (Task Manager or its console closed).', fix: 'Not a crash. Close it with Close game next time, so its shaders are kept.' },
+  { codes: [0x887a0001, 0x887a0004, 0x80070057], what: 'Direct3D refused a call.', fix: 'Update the graphics driver and go back to usual.' },
 ]
 
 /** seconds played over the kept runs, or null while there is nothing to show */
@@ -3123,24 +3088,24 @@ function drawPlayTime(): void {
 }
 
 function playTimeText(): string {
-  if (!runsLoaded) return 'reading the logs...'
+  if (!runsLoaded) return 'Reading the logs...'
   const kept = runs.filter(r => r.summary.started)
-  if (!kept.length) return 'no sessions in the kept logs yet.'
+  if (!kept.length) return 'No sessions in the kept logs yet.'
   const total = kept.reduce((a, r) => a + r.summary.seconds, 0)
   return `${duration(total)} over the ${plural(kept.length, 'session')} in the kept logs.`
 }
 
 function crashLookup(text: string): string {
   const t = text.trim()
-  if (!t) return 'type the code the game closed with, like 0xC0000005 or -1073741819.'
+  if (!t) return 'Type the code the game closed with, like 0xC0000005 or -1073741819.'
   let code: number | undefined
   const hex = /0x([0-9a-f]{1,8})/i.exec(t)
   if (hex) code = parseInt(hex[1], 16)
   else if (/^-?\d+$/.test(t)) code = Number(t) >>> 0
-  if (code === undefined || Number.isNaN(code)) return 'that is not a code. it looks like 0x887A0005 or -1073741819.'
+  if (code === undefined || Number.isNaN(code)) return 'That is not a code. It looks like 0x887A0005 or -1073741819.'
   const e = CRASH_CODES.find(c => c.codes.includes(code!))
   const shown = `0x${code.toString(16).toUpperCase().padStart(8, '0')}`
-  return e ? `${shown}: ${e.what} try: ${e.fix}` : `${shown} is not a known crash code. the log usually says more.`
+  return e ? `${shown}: ${e.what} try: ${e.fix}` : `${shown} is not a known crash code. The log usually says more.`
 }
 
 function renderSetup(): string {
@@ -3151,36 +3116,36 @@ function renderSetup(): string {
       <div class="flat-rows" id="pc-setup">${pcChecksHtml()}</div>
       ${autosetSectionHtml()}
       <div class="adv-section">
-        <h3 class="adv-section-title">crash help</h3>
+        <h3 class="adv-section-title">Crash help</h3>
         <div class="flat-rows">
           ${settingRow(
-            'what does this code mean',
+            'What does this code mean',
             `<span id="crash-answer">${esc(crashLookup(''))}</span>`,
-            `<input type="text" class="cw-crash-input" id="crash-code" placeholder="0xC0000005" spellcheck="false" autocomplete="off" aria-label="crash code" />`,
+            `<input type="text" class="cw-crash-input" id="crash-code" placeholder="0xC0000005" spellcheck="false" autocomplete="off" aria-label="Crash code" />`,
           )}
           ${settingRow(
-            'safe start',
-            'plays once as a series s, without frame generation and with fast ray tracing. your choices stay as they are.',
-            `<button type="button" class="btn sm" data-action="safe-start"${running() || starting ? ' disabled' : ''}>${icons.shield}<span>safe start</span></button>`,
+            'Safe start',
+            'Plays once as a Series S, without frame generation and with fast ray tracing. Your choices stay as they are.',
+            `<button type="button" class="btn sm" data-action="safe-start"${running() || starting ? ' disabled' : ''}>${icons.shield}<span>Safe start</span></button>`,
           )}
           ${settingRow(
-            'ask for help',
-            'a short report to paste where you ask: you see it first.',
-            `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>copy support report</span></button>`,
+            'Ask for help',
+            'A short report to paste where you ask: you see it first.',
+            `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button>`,
           )}
         </div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">this pc</h3>
+        <h3 class="adv-section-title">This PC</h3>
         <div class="flat-rows">
-          ${settingRow('graphics card', `<span id="pc-gpu">${esc(gpuText())}</span>`, '')}
-          ${settingRow('play time', `<span>${esc(playTimeText())}</span>`, '')}
+          ${settingRow('Graphics card', `<span id="pc-gpu">${esc(gpuText())}</span>`, '')}
+          ${settingRow('Play time', `<span>${esc(playTimeText())}</span>`, '')}
           ${settingRow(
-            'shader cache',
+            'Shader cache',
             `<span id="pc-cache">${esc(cacheText())}</span>`,
-            `<button type="button" class="btn sm ghost" data-action="measure-cache" title="count the files again">${icons.refresh}<span>measure</span></button>
-             <button type="button" class="btn sm" data-open="cache">${icons.folder}<span>open</span></button>
-             <button type="button" class="btn sm cw-del" data-action="clear-cache" title="deletes the cached shaders. the next play or prepare makes them again, which takes a while."${running() || prep ? ' disabled' : ''}>clear</button>`,
+            `<button type="button" class="btn sm ghost" data-action="measure-cache" title="Count the files again">${icons.refresh}<span>Measure</span></button>
+             <button type="button" class="btn sm" data-open="cache">${icons.folder}<span>Open</span></button>
+             <button type="button" class="btn sm cw-del" data-action="clear-cache" title="Deletes the cached shaders. The next play or prepare makes them again, which takes a while."${running() || prep ? ' disabled' : ''}>Clear</button>`,
           )}
         </div>
       </div>
@@ -3194,7 +3159,7 @@ async function loadPcChecks(force = false): Promise<void> {
   try {
     pcChecks = await invoke<PcCheck[]>('pc_checks')
   } catch (error) {
-    pcChecks = [{ id: 'err', title: 'this pc', tone: 'info', detail: `could not check: ${friendly(error)}. try check again.`, fix: null, admin: false, reboot: false }]
+    pcChecks = [{ id: 'err', title: 'This PC', tone: 'info', detail: `Could not check: ${friendly(error)}. Try check again.`, fix: null, admin: false, reboot: false }]
   } finally {
     pcLoading = false
   }
@@ -3208,7 +3173,7 @@ async function pcFix(id: string): Promise<void> {
   try {
     setNotice(await invoke<string>('pc_fix', { id }))
   } catch (error) {
-    setNotice(`not fixed: ${error}`, true)
+    setNotice(`Not fixed: ${error}`, true)
   } finally {
     pcFixing = ''
   }
@@ -3258,8 +3223,8 @@ async function loadThumbs(): Promise<void> {
 
 /** "car service, 28% · autosave: car service, 28%" */
 function slotsText(slots: SaveSlot[] | undefined): string {
-  if (!slots?.length) return 'no story save read'
-  return slots.map(sl => `${sl.autosave ? 'autosave: ' : ''}${sl.mission.toLowerCase()}, ${sl.percent}%`).join(' · ')
+  if (!slots?.length) return 'No story save read'
+  return slots.map(sl => `${sl.autosave ? 'Autosave: ' : ''}${sl.mission}, ${sl.percent}%`).join(' · ')
 }
 let savesInfo: SavesInfo | undefined
 
@@ -3270,9 +3235,9 @@ function backupWhen(name: string): string {
 }
 
 function savesText(): string {
-  if (!savesInfo) return 'play\\data is copied to backups before every start. reading...'
-  if (!savesInfo.count) return 'play\\data is copied to backups before every start. no copy yet.'
-  return `copied before every start. ${plural(savesInfo.count, 'copy', 'copies')}, ${bytesText(savesInfo.bytes)}. newest ${backupWhen(savesInfo.newest ?? '')}. nothing is ever put back by itself.`
+  if (!savesInfo) return 'The play\\data folder is copied to backups before every start. Reading...'
+  if (!savesInfo.count) return 'The play\\data folder is copied to backups before every start. No copy yet.'
+  return `Copied before every start. ${plural(savesInfo.count, 'copy', 'copies')}, ${bytesText(savesInfo.bytes)}. Newest ${backupWhen(savesInfo.newest ?? '')}. Nothing is ever put back by itself.`
 }
 
 async function loadSaves(): Promise<void> {
@@ -3292,15 +3257,15 @@ async function loadSaves(): Promise<void> {
  * putting one back first moves the saves there now into the backups (before-restore-*). */
 function saveListHtml(): string {
   const list = savesInfo?.list ?? []
-  const now = settingRow('your saves now', esc(slotsText(savesInfo?.current)), thumbHtml(savesInfo?.current))
+  const now = settingRow('Your saves now', esc(slotsText(savesInfo?.current)), thumbHtml(savesInfo?.current))
   if (!list.length) return now
   return now + list
     .map(
       (n, i) =>
         settingRow(
-          `${esc(backupWhen(n))}${i === 0 ? ' <span class="cw-fact is-ok">newest</span>' : ''}`,
+          `${esc(backupWhen(n))}${i === 0 ? ' <span class="cw-fact is-ok">Newest</span>' : ''}`,
           `${esc(slotsText(savesInfo?.slots?.[i]))} <code class="cw-ro">${esc(n)}</code>`,
-          `${thumbHtml(savesInfo?.slots?.[i])}<button type="button" class="btn sm" data-restore="${esc(n)}"${running() ? ' disabled' : ''} title="your saves now are kept as a backup first">${icons.revert}<span>put back</span></button>`,
+          `${thumbHtml(savesInfo?.slots?.[i])}<button type="button" class="btn sm" data-restore="${esc(n)}"${running() ? ' disabled' : ''} title="Your saves now are kept as a backup first">${icons.revert}<span>Put back</span></button>`,
         ),
     )
     .join('')
@@ -3393,7 +3358,7 @@ async function pickBg(file: File): Promise<void> {
     if (!file.type.startsWith('image/')) throw new Error('not a picture')
     bmp = await createImageBitmap(file)
   } catch {
-    setNotice('could not read that file as a picture.', true)
+    setNotice('Could not read that file as a picture.', true)
     return
   }
   const scale = Math.min(1, 1920 / bmp.width)
@@ -3406,13 +3371,13 @@ async function pickBg(file: File): Promise<void> {
   try {
     localStorage.setItem(BG_KEY, url)
   } catch {
-    setNotice('that picture is too big to keep. try a smaller one.', true)
+    setNotice('That picture is too big to keep. Try a smaller one.', true)
     return
   }
   bgData = url
   await drawBg()
   if (tab === 'settings') redrawPreservingFocus()
-  setNotice('background picture set. it stays on this pc.')
+  setNotice('Background picture set. It stays on this PC.')
 }
 
 function removeBg(): void {
@@ -3460,7 +3425,7 @@ async function runPrepare(kind: 'play' | 'button', start: string | null): Promis
   try {
     const done = await invoke<PrepDone>('precompile_run', { ifNeeded: flags.ifNeeded, usedOnly: flags.usedOnly, start })
     if (done.cancelled || prep?.cancelled) {
-      prepNote = kind === 'play' ? 'shaders: cancelled. the game makes what is missing while you play.' : 'shaders: cancelled. the next play goes on where this stopped.'
+      prepNote = kind === 'play' ? 'Shaders: cancelled. The game makes what is missing while you play.' : 'Shaders: cancelled. The next play goes on where this stopped.'
       return 'cancelled'
     }
     if (done.code === 0) {
@@ -3468,13 +3433,13 @@ async function runPrepare(kind: 'play' | 'button', start: string | null): Promis
       if (!start) storeSet(PREP_READY_KEY, snap?.build ?? '')
       const drv = driverNow()
       if (drv) storeSet(PREP_DRIVER_KEY, drv)
-      prepNote = done.summary ? prepSummary(done.summary) : 'shaders are ready.'
+      prepNote = done.summary ? prepSummary(done.summary) : 'Shaders are ready.'
       return 'ok'
     }
-    prepNote = `prepare shaders stopped with code ${done.code ?? 'none'}. the game makes what is missing itself. log: ${done.log}`
+    prepNote = `Prepare shaders stopped with code ${done.code ?? 'none'}. The game makes what is missing itself. Log: ${done.log}`
     return 'failed'
   } catch (error) {
-    prepNote = `prepare shaders did not run: ${friendly(error)}`
+    prepNote = `Prepare shaders did not run: ${friendly(error)}`
     return 'failed'
   } finally {
     window.clearTimeout(show)
@@ -3509,23 +3474,23 @@ function drawPrep(): void {
   }
   const p = prep.progress
   const pct = p && p.total ? Math.min(100, (p.done / p.total) * 100) : null
-  const phase = prep.cancelled ? 'stopping...' : p ? (PHASE_TEXT[p.phase] ?? 'working') : 'starting'
+  const phase = prep.cancelled ? 'Stopping...' : p ? (PHASE_TEXT[p.phase] ?? 'Working') : 'Starting'
   const count = p ? countText(p) : ''
   const eta = prep.eta.text(Date.now(), !p || p.done < p.total)
   const note =
     prep.kind === 'play'
-      ? 'cancel starts the game now. it then stutters while the game makes what is missing.'
-      : 'cancel stops here. the next play goes on where this stopped.'
+      ? 'Cancel starts the game now. It then stutters while the game makes what is missing.'
+      : 'Cancel stops here. The next play goes on where this stopped.'
   const first = host.hidden
   host.innerHTML = `
     <div class="cw-prep-box">
-      <h2 class="cw-prep-title" id="prep-title">preparing shaders</h2>
+      <h2 class="cw-prep-title" id="prep-title">Preparing shaders</h2>
       <p class="cw-prep-phase">${esc(phase)}</p>
       <div class="cw-prep-bar${pct === null ? ' is-unknown' : ''}" role="progressbar" aria-labelledby="prep-title"${pct === null ? '' : ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"`}><span style="width:${pct ?? 100}%"></span></div>
       <p class="cw-prep-count">${esc([count, eta].filter(Boolean).join(' · '))}</p>
       <p class="cw-prep-note">${esc(note)}</p>
       <div class="cw-prep-foot">
-        <button type="button" class="btn primary" data-action="prep-cancel"${prep.cancelled ? ' disabled' : ''}>${prep.kind === 'play' ? 'cancel and play' : 'cancel'}</button>
+        <button type="button" class="btn primary" data-action="prep-cancel"${prep.cancelled ? ' disabled' : ''}>${prep.kind === 'play' ? 'Cancel and play' : 'Cancel'}</button>
       </div>
     </div>`
   host.hidden = false
@@ -3536,20 +3501,20 @@ function drawPrep(): void {
 function prepSectionHtml(): string {
   const mode = readPrepMode(store(PREP_MODE_KEY))
   const ready = store(PREP_READY_KEY)
-  const state = prep ? 'preparing now...' : prepNote || (ready ? `last whole prepare: ${ready}.` : 'not prepared yet on this pc.')
+  const state = prep ? 'Preparing now...' : prepNote || (ready ? `Last whole prepare: ${ready}.` : 'Not prepared yet on this PC.')
   return `
       <div class="adv-section">
-        <h3 class="adv-section-title">shaders</h3>
+        <h3 class="adv-section-title">Shaders</h3>
         <div class="flat-rows">
           ${settingRow(
-            'prepare shaders before play',
-            'auto makes only what changed and answers in seconds when nothing did. on makes everything each time. the game is closed while it runs.',
-            segmented('prep', mode, [['auto', 'auto'], ['on', 'on'], ['off', 'off']]),
+            'Prepare shaders before play',
+            'Auto makes only what changed and answers in seconds when nothing did. On makes everything each time. The game is closed while it runs.',
+            segmented('prep', mode, [['auto', 'Auto'], ['on', 'On'], ['off', 'Off']]),
           )}
           ${settingRow(
-            'prepare shaders now',
+            'Prepare shaders now',
             `<span id="prep-state">${esc(state)}</span>`,
-            `<button type="button" class="btn sm" data-action="prep-now"${running() || prep ? ' disabled' : ''}>${icons.refresh}<span>prepare shaders now</span></button>`,
+            `<button type="button" class="btn sm" data-action="prep-now"${running() || prep ? ' disabled' : ''}>${icons.refresh}<span>Prepare shaders now</span></button>`,
           )}
         </div>
       </div>`
@@ -3570,7 +3535,7 @@ function openSheet(title: string, body: string, foot: string): void {
   host.innerHTML = `
     <div class="cw-news-head">
       <h2 class="cw-news-title" id="sheet-title">${esc(title)}</h2>
-      <button type="button" class="btn sm icon-only ghost" data-action="sheet-close" aria-label="close">${icons.close}</button>
+      <button type="button" class="btn sm icon-only ghost" data-action="sheet-close" aria-label="Close">${icons.close}</button>
     </div>
     ${body}
     <div class="cw-news-foot">${foot}</div>`
@@ -3594,7 +3559,7 @@ function askSheet(title: string, text: string, okLabel: string): Promise<boolean
   openSheet(
     title,
     `<p class="cw-news-sub">${esc(text)}</p>`,
-    `<button type="button" class="btn sm" data-action="sheet-close">not now</button><button type="button" class="btn sm primary" data-action="sheet-ok">${esc(okLabel)}</button>`,
+    `<button type="button" class="btn sm" data-action="sheet-close">Not now</button><button type="button" class="btn sm primary" data-action="sheet-ok">${esc(okLabel)}</button>`,
   )
   return new Promise(resolve => (sheetAnswer = resolve))
 }
@@ -3630,10 +3595,10 @@ async function openReport(): Promise<void> {
     secrets: [...friendSecrets(), ...(coopInvite ? [coopInvite] : []), ...(sw('LARP_COOP') ? [unq(sw('LARP_COOP')!.eff.val)].filter(v => v && v.toLowerCase() !== 'host') : [])],
   })
   openSheet(
-    'support report',
-    `<p class="cw-news-sub">this is all it holds. your user name, nickname, friend codes and invite codes are taken out. nothing is sent: you paste it yourself.</p>
+    'Support report',
+    `<p class="cw-news-sub">This is all it holds. Your user name, nickname, friend codes and invite codes are taken out. Nothing is sent: you paste it yourself.</p>
      <pre class="cw-report" id="report-text" tabindex="0">${esc(text)}</pre>`,
-    `<button type="button" class="btn sm" data-action="sheet-close">close</button><button type="button" class="btn sm primary" data-action="report-copy">${icons.copy}<span>copy</span></button>`,
+    `<button type="button" class="btn sm" data-action="sheet-close">Close</button><button type="button" class="btn sm primary" data-action="report-copy">${icons.copy}<span>Copy</span></button>`,
   )
 }
 
@@ -3642,7 +3607,7 @@ async function openReport(): Promise<void> {
 async function handleLink(url: string): Promise<void> {
   const link = parseLink(url)
   if (!link) {
-    setNotice('that causeway link is not one causeway knows.', true)
+    setNotice('That Causeway link is not one Causeway knows.', true)
     return
   }
   if (link.kind === 'add') {
@@ -3652,20 +3617,20 @@ async function handleLink(url: string): Promise<void> {
     return
   }
   if (!sw('LARP_COOP')) {
-    setNotice('co-op is not in the usual launcher yet, so a join link can not be used.', true)
+    setNotice('Co-op is not in the usual launcher yet, so a join link can not be used.', true)
     return
   }
   if (running()) {
-    setNotice('close the game first, then open the link again.', true)
+    setNotice('Close the game first, then open the link again.', true)
     return
   }
   selectTab('play')
-  const ok = await askSheet('join a friend', `set co-op to join with the invite from this link? nothing starts until you press play.`, 'set join')
+  const ok = await askSheet('Join a friend', `Set co-op to join with the invite from this link? Nothing starts until you press play.`, 'Set join')
   if (!ok) return
   if (!sw('LARP_NATIVE_MODS') || !boolOn({ kind: 'bool' }, sw('LARP_NATIVE_MODS')!.eff)) await setMultiplayer(true)
   await setCoopCode(link.invite)
-  if (coopMode(sw('LARP_COOP')!.eff) === 'join') setNotice('set to join your friend. press play.')
-  else setNotice('could not set co-op from the link.', true)
+  if (coopMode(sw('LARP_COOP')!.eff) === 'join') setNotice('Set to join your friend. Press play.')
+  else setNotice('Could not set co-op from the link.', true)
 }
 
 /* ============================================================================
@@ -3677,12 +3642,12 @@ function playMenuHtml(): string {
   const item = (action: string, icon: string, label: string, off: boolean) =>
     `<button type="button" class="cw-menu-item" role="menuitem" tabindex="-1" data-action="${action}"${off ? ' disabled' : ''}>${icon}<span>${label}</span></button>`
   return [
-    item('menu-series', icons.chip, snap?.seriesS ? 'play as series x' : 'play as series s', lock),
-    item('menu-intro', icons.play, snap?.intro ? 'play without the intro' : 'play with the intro', lock),
-    item('menu-safe', icons.shield, 'safe start (this time only)', lock || !!prep),
+    item('menu-series', icons.chip, snap?.seriesS ? 'Play as Series X' : 'Play as Series S', lock),
+    item('menu-intro', icons.play, snap?.intro ? 'Play without the intro' : 'Play with the intro', lock),
+    item('menu-safe', icons.shield, 'Safe start (this time only)', lock || !!prep),
     '<div class="cw-menu-sep" role="separator"></div>',
-    item('menu-backup', icons.copy, 'back up saves now', lock),
-    item('menu-log', icons.console, 'open the log', false),
+    item('menu-backup', icons.copy, 'Back up saves now', lock),
+    item('menu-log', icons.console, 'Open the log', false),
   ].join('')
 }
 
@@ -3743,7 +3708,7 @@ function renderSettings(): string {
     </button>`
   }).join('')
   const scale = readUiScale()
-  const scaleCtl = `<div class="segmented" role="radiogroup" aria-label="interface size">${UI_SCALE_CHOICES.map(
+  const scaleCtl = `<div class="segmented" role="radiogroup" aria-label="Interface size">${UI_SCALE_CHOICES.map(
     ([v, l]) => `<button type="button" class="seg-btn" data-ui-scale="${v}" aria-pressed="${v === scale}">${l}</button>`,
   ).join('')}</div>`
 
@@ -3754,8 +3719,8 @@ function renderSettings(): string {
     return `
           <div class="cw-rb-row" title="${esc(r.tip)}">
             <span class="cw-rb-name">${esc(r.name.toLowerCase())}</span>
-            <span class="cw-rb-date">${esc(when || 'no date')}</span>
-            <button type="button" class="btn sm" data-rollback="${esc(r.path)}" title="${esc(r.tip)}"${running() ? ' disabled' : ''}>${icons.revert}<span>roll back</span></button>
+            <span class="cw-rb-date">${esc(when || 'No date')}</span>
+            <button type="button" class="btn sm" data-rollback="${esc(r.path)}" title="${esc(r.tip)}"${running() ? ' disabled' : ''}>${icons.revert}<span>Roll back</span></button>
           </div>`
   }
   const older = snap.rollbacks.slice(3)
@@ -3764,62 +3729,62 @@ function renderSettings(): string {
       (older.length
         ? `<button type="button" class="cw-more cw-rb-more" data-action="older-rollbacks" aria-expanded="${rbOlderOpen}">
             <span class="cw-more-chevron">${icons.chevron}</span>
-            <span class="cw-more-label">older builds</span>
+            <span class="cw-more-label">Older builds</span>
             <span class="cw-more-count">${older.length}</span>
           </button>${rbOlderOpen ? older.map(rbRow).join('') : ''}`
         : '')
-    : `<span class="cw-ro">no rollback-to-*.cmd in the play folder</span>`
+    : `<span class="cw-ro">No rollback-to-*.cmd in the play folder</span>`
 
   const p = snap.paths
   const pathRow = (label: string, path: string, which?: string) =>
     settingRow(
       label,
       `<code>${esc(path)}</code>`,
-      which ? `<button type="button" class="btn sm" data-open="${which}">${icons.folder}<span>open</span></button>` : '',
+      which ? `<button type="button" class="btn sm" data-open="${which}">${icons.folder}<span>Open</span></button>` : '',
     )
 
   return `
     <div class="settings-shell">
       <div class="adv-section cw-first">
-        <h3 class="adv-section-title">roll back the exe</h3>
+        <h3 class="adv-section-title">Roll back the exe</h3>
         <div class="flat-rows">
           <div class="setting-row cw-rollback">
             <div class="setting-info">
-              <div class="setting-label-row"><span class="setting-label">installed: <b class="cw-accent">${esc(snap.build)}</b></span></div>
-              <p class="setting-desc">${running() ? 'close the game first.' : 'roll back puts an older build in place of the installed one. saves stay. click twice.'}</p>
+              <div class="setting-label-row"><span class="setting-label">Installed: <b class="cw-accent">${esc(snap.build)}</b></span></div>
+              <p class="setting-desc">${running() ? 'Close the game first.' : 'Roll back puts an older build in place of the installed one. Saves stay. Click twice.'}</p>
             </div>
             <div class="cw-rollbacks">${rollbacks}</div>
           </div>
         </div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">saves</h3>
+        <h3 class="adv-section-title">Saves</h3>
         <div class="flat-rows">
           ${settingRow(
-            'save backups',
+            'Save backups',
             `<span id="pc-saves">${esc(savesText())}</span>`,
-            `<button type="button" class="btn sm" data-action="backup-saves">${icons.copy}<span>back up now</span></button>
-             <button type="button" class="btn sm" data-action="copy-backup-to" title="copies the newest backup into a folder you pick">${icons.copy}<span>copy a backup to...</span></button>
-             <button type="button" class="btn sm" data-open="backups">${icons.folder}<span>open</span></button>`,
+            `<button type="button" class="btn sm" data-action="backup-saves">${icons.copy}<span>Back up now</span></button>
+             <button type="button" class="btn sm" data-action="copy-backup-to" title="Copies the newest backup into a folder you pick">${icons.copy}<span>Copy a backup to...</span></button>
+             <button type="button" class="btn sm" data-open="backups">${icons.folder}<span>Open</span></button>`,
           )}
           <div id="save-list">${saveListHtml()}</div>
         </div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">look</h3>
+        <h3 class="adv-section-title">Look</h3>
         <div class="flat-rows">
           ${settingRow(
-            'mode',
-            'easy: the basics. advanced: every switch and the console. ctrl + m.',
-            `<div class="segmented" role="radiogroup" aria-label="mode">
-              <button type="button" class="seg-btn" data-mode="easy" aria-pressed="${mode === 'easy'}">easy</button>
-              <button type="button" class="seg-btn" data-mode="advanced" aria-pressed="${mode === 'advanced'}">advanced</button>
+            'Mode',
+            'Easy: the basics. Advanced: every switch and the console. Ctrl + M.',
+            `<div class="segmented" role="radiogroup" aria-label="Mode">
+              <button type="button" class="seg-btn" data-mode="easy" aria-pressed="${mode === 'easy'}">Easy</button>
+              <button type="button" class="seg-btn" data-mode="advanced" aria-pressed="${mode === 'advanced'}">Advanced</button>
             </div>`,
           )}
-          ${settingRow('theme', 'six palettes. default: ember.', `<div class="theme-presets-inline">${chips}</div>`, 'cw-row-wrap')}
+          ${settingRow('Theme', 'Six palettes. Default: Ember.', `<div class="theme-presets-inline">${chips}</div>`, 'cw-row-wrap')}
           ${settingRow(
-            'palette studio',
-            'fine tune each colour of the theme.',
+            'Palette studio',
+            'Fine tune each colour of the theme.',
             `<button type="button" class="palette-trigger" id="palette-trigger" data-action="open-palette" aria-haspopup="dialog" aria-expanded="${paletteOpen}" aria-controls="palette-drawer">
               <span class="swatch-trio" id="palette-trigger-swatches" aria-hidden="true">
                 ${[resolved.bg, resolved.surface, resolved.accent].map(c => `<span class="swatch-dot" style="background:${c}"></span>`).join('')}
@@ -3827,72 +3792,72 @@ function renderSettings(): string {
               <span id="palette-trigger-name">${esc(custom ? `${preset.name} (custom)` : preset.name)}</span>
             </button>`,
           )}
-          ${settingRow('interface size', 'auto grows the launcher with its window. bigger makes the text bigger.', scaleCtl)}
-          ${settingRow('couch mode', 'for a tv and a controller: bigger text, buttons and focus ring.', toggle('data-pref="couch"', store(COUCH_KEY) === '1', false))}
-          ${settingRow('reduce motion', 'no sliding, fading or moving stripes.', toggle('data-pref="motion"', store(MOTION_KEY) === '1', false))}
+          ${settingRow('Interface size', 'Auto grows the launcher with its window. Bigger makes the text bigger.', scaleCtl)}
+          ${settingRow('Couch mode', 'For a TV and a controller: bigger text, buttons and focus ring.', toggle('data-pref="couch"', store(COUCH_KEY) === '1', false))}
+          ${settingRow('Reduce motion', 'No sliding, fading or moving stripes.', toggle('data-pref="motion"', store(MOTION_KEY) === '1', false))}
           ${settingRow(
-            'intro',
-            'the five short cards from the first start.',
-            `<button type="button" class="btn sm" data-action="tour-again"${running() ? ' disabled' : ''}>${icons.play}<span>show the intro again</span></button>`,
+            'Intro',
+            'The five short cards from the first start.',
+            `<button type="button" class="btn sm" data-action="tour-again"${running() ? ' disabled' : ''}>${icons.play}<span>Show the intro again</span></button>`,
           )}
           ${settingRow(
-            'background picture',
-            bgData ? 'your own picture sits behind the pages. kept on this pc only.' : 'pick your own picture to sit behind the pages. kept on this pc only.',
+            'Background picture',
+            bgData ? 'Your own picture sits behind the pages. Kept on this PC only.' : 'Pick your own picture to sit behind the pages. Kept on this PC only.',
             `<input type="file" id="bg-file" accept="image/*" hidden>
-             <button type="button" class="btn sm" data-action="pick-bg">${icons.image}<span>pick a picture</span></button>
-             <button type="button" class="btn sm ghost" data-action="remove-bg"${bgData ? '' : ' disabled'}>remove</button>`,
+             <button type="button" class="btn sm" data-action="pick-bg">${icons.image}<span>Pick a picture</span></button>
+             <button type="button" class="btn sm ghost" data-action="remove-bg"${bgData ? '' : ' disabled'}>Remove</button>`,
           )}
           ${settingRow(
-            'picture dimming',
-            bgData ? 'how dark the layer over the picture is.' : 'pick a picture first.',
-            `<input type="range" class="cw-bg-range" id="bg-scrim" min="40" max="95" step="1" value="${bgScrim}" aria-label="picture dimming"${bgData ? '' : ' disabled'}>
+            'Picture dimming',
+            bgData ? 'How dark the layer over the picture is.' : 'Pick a picture first.',
+            `<input type="range" class="cw-bg-range" id="bg-scrim" min="40" max="95" step="1" value="${bgScrim}" aria-label="Picture dimming"${bgData ? '' : ' disabled'}>
              <span class="cw-ro" id="bg-scrim-out">${bgScrim}%</span>`,
           )}
         </div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">folders</h3>
+        <h3 class="adv-section-title">Folders</h3>
         <div class="flat-rows">
-          ${pathRow('play folder', p.play, 'play')}
-          ${pathRow('log', p.log, 'logs')}
-          ${pathRow('usual script', p.src)}
-          ${pathRow('run copy', `${p.run}, written at each start`)}
-          ${pathRow('choices', p.state)}
+          ${pathRow('Play folder', p.play, 'play')}
+          ${pathRow('Log', p.log, 'logs')}
+          ${pathRow('Usual script', p.src)}
+          ${pathRow('Run copy', `${p.run}, written at each start`)}
+          ${pathRow('Choices', p.state)}
         </div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">keys</h3>
+        <h3 class="adv-section-title">Keys</h3>
         <div class="cw-keys">
           ${KEYS.map(([k, what]) => `<div class="cw-key"><kbd>${k}</kbd><span>${what}</span></div>`).join('')}
         </div>
       </div>
       ${prepSectionHtml()}
       <div class="adv-section">
-        <h3 class="adv-section-title">controller check</h3>
+        <h3 class="adv-section-title">Controller check</h3>
         <div class="flat-rows">
-          ${settingRow('pressed now', '<span id="pad-check">press any button on the controller.</span>', '')}
+          ${settingRow('Pressed now', '<span id="pad-check">Press any button on the controller.</span>', '')}
         </div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">notifications and sounds</h3>
+        <h3 class="adv-section-title">Notifications and sounds</h3>
         <div class="flat-rows">
-          ${settingRow('notify me about friends', 'a windows notification when a friend sends a request, comes online or hosts co-op, while causeway is in the back.', toggle('data-pref="notify"', notifyOn(), false))}
-          ${settingRow('sounds', 'a short chime on an achievement and when a friend comes online.', toggle('data-pref="sounds"', soundsOn(), false))}
-          ${settingRow('tray while playing', 'causeway waits in the tray while the game runs, and comes back when it ends.', toggle('data-pref="tray"', trayOn(), false))}
+          ${settingRow('Notify me about friends', 'A Windows notification when a friend sends a request, comes online or hosts co-op, while Causeway is in the back.', toggle('data-pref="notify"', notifyOn(), false))}
+          ${settingRow('Sounds', 'A short chime on an achievement and when a friend comes online.', toggle('data-pref="sounds"', soundsOn(), false))}
+          ${settingRow('Tray while playing', 'Causeway waits in the tray while the game runs, and comes back when it ends.', toggle('data-pref="tray"', trayOn(), false))}
         </div>
       </div>
       ${addonsSectionHtml()}
       <div class="adv-section">
-        <h3 class="adv-section-title">about</h3>
+        <h3 class="adv-section-title">About</h3>
         <div class="flat-rows">
           ${settingRow(
-            `causeway <span class="cw-ro">v${esc(snap.version)}</span>`,
-            'based on vodka launcher (gpl-3.0). a modified version of the vodka launcher by skuza and contributors, gpl-3.0-or-later: its shell, themes and palette studio are theirs. ideas from oceandrive, thanos larp, ignition, vicestation, kira and the larp bat launchers. see LICENSE and CREDITS.md in the source folder. the only network calls: the update check on github and the add-on downloads you start.',
+            `Causeway <span class="cw-ro">v${esc(snap.version)}</span>`,
+            'Based on Vodka launcher (GPL-3.0). A modified version of the Vodka launcher by Skuza and contributors, GPL-3.0-or-later: its shell, themes and palette studio are theirs. Ideas from OceanDrive, thanos LARP, ignition, vicestation, kira and the LARP bat launchers. See LICENSE and CREDITS.md in the source folder. The only network calls: the update check on GitHub and the add-on downloads you start.',
             '',
           )}
           ${updateRowHtml()}
           ${discordRowHtml()}
-          ${settingRow('support report', 'launcher, build, graphics card, the last session, the pc checks and the end of the log. you see it before you copy it.', `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>copy support report</span></button>`)}
+          ${settingRow('Support report', 'Launcher, build, graphics card, the last session, the PC checks and the end of the log. You see it before you copy it.', `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button>`)}
         </div>
       </div>
     </div>`
@@ -4043,16 +4008,16 @@ function tourKey(event: KeyboardEvent): boolean {
 /** the pc checks inside the pc card: one row each, green, yellow or red, with its word */
 function tourPcHtml(): string {
   if (!pcChecks) {
-    return `<p class="cw-tour-pc-wait"><span class="dot hollow"></span>${pcLoading ? 'checking this pc...' : 'not checked yet.'}</p>`
+    return `<p class="cw-tour-pc-wait"><span class="dot hollow"></span>${pcLoading ? 'Checking this PC...' : 'Not checked yet.'}</p>`
   }
   const todo = pcTodo().length
   const rows = pcChecks
     .map(c => {
-      const word = c.tone === 'info' && !c.fix ? 'note' : TONE_WORD[c.tone]
+      const word = c.tone === 'info' && !c.fix ? 'Note' : TONE_WORD[c.tone]
       return `<li class="cw-tour-pc-row is-${c.tone}" title="${esc(c.detail)}"><span class="dot ${TONE_DOT[c.tone]}"></span><span class="cw-tour-pc-name">${esc(c.title)}</span><span class="cw-tour-pc-word">${esc(word)}</span></li>`
     })
     .join('')
-  const sum = todo ? `${plural(todo, 'thing')} worth fixing. pc setup has a button for each.` : 'all fine. nothing to fix.'
+  const sum = todo ? `${plural(todo, 'thing')} worth fixing. PC setup has a button for each.` : 'All fine. Nothing to fix.'
   return `<p class="cw-tour-pc-sum">${esc(sum)}</p><ul class="cw-tour-pc-list">${rows}</ul>`
 }
 
@@ -4068,9 +4033,9 @@ function tourReadyHtml(): string {
   const gpu = runs.map(r => r.summary.gpu).find(Boolean)
   const n = changeCount()
   const rows: [string, string, string][] = [
-    [icons.chip, 'build', snap.build],
-    [icons.bolt, 'graphics card', gpu ? gpuShort(gpu) : 'shows after the first start'],
-    [icons.toggles, 'setup', n ? plural(n, 'change') + ' from usual' : 'usual, as tested'],
+    [icons.chip, 'Build', snap.build],
+    [icons.bolt, 'Graphics card', gpu ? gpuShort(gpu) : 'Shows after the first start'],
+    [icons.toggles, 'Setup', n ? plural(n, 'change') + ' from usual' : 'Usual, as tested'],
   ]
   return `<dl class="cw-tour-ready">${rows
     .map(([icon, k, v]) => `<div class="cw-tour-ready-row"><dt>${icon}<span>${esc(k)}</span></dt><dd>${esc(v)}</dd></div>`)
@@ -4084,13 +4049,13 @@ function drawTour(): void {
   if (!s || !body || !foot) return
   const last = tourIndex === TOUR_STEPS.length - 1
   const count = el('tour-count')
-  if (count) count.textContent = `intro · ${tourIndex + 1} of ${TOUR_STEPS.length}`
+  if (count) count.textContent = `Intro · ${tourIndex + 1} of ${TOUR_STEPS.length}`
   const slide = tourDir > 0 ? ' is-in-next' : tourDir < 0 ? ' is-in-back' : ''
   const live = s.live === 'pc' ? `<div class="cw-tour-pc" id="tour-pc" aria-live="polite">${tourPcHtml()}</div>` : s.live === 'ready' ? tourReadyHtml() : s.live === 'addons' ? addonsTourHtml() : s.live === 'auto' ? autosetTourHtml() : ''
   const buttons = s.action
     ? `<div class="cw-tour-actions">
         <button type="button" class="btn sm" data-tour="${s.action.id}">${s.action.id === 'check-pc' ? icons.refresh : icons.arrowRight}<span>${esc(s.action.label)}</span></button>
-        ${s.live === 'pc' ? `<button type="button" class="btn sm ghost" data-tour="open-setup">${icons.wrench}<span>open pc setup</span></button>` : ''}
+        ${s.live === 'pc' ? `<button type="button" class="btn sm ghost" data-tour="open-setup">${icons.wrench}<span>Open PC setup</span></button>` : ''}
       </div>`
     : ''
   body.innerHTML = `
@@ -4103,14 +4068,14 @@ function drawTour(): void {
     </div>`
   const dots = TOUR_STEPS.map(
     (t, i) =>
-      `<button type="button" class="cw-tour-dot" data-tour="dot" data-step="${i}" aria-label="card ${i + 1}: ${esc(t.title)}" aria-current="${i === tourIndex ? 'step' : 'false'}"></button>`,
+      `<button type="button" class="cw-tour-dot" data-tour="dot" data-step="${i}" aria-label="Card ${i + 1}: ${esc(t.title)}" aria-current="${i === tourIndex ? 'step' : 'false'}"></button>`,
   ).join('')
   foot.innerHTML = `
-    <div class="cw-tour-dots" role="group" aria-label="intro cards">${dots}</div>
-    <button type="button" class="btn sm ghost" data-tour="back"${tourIndex === 0 ? ' disabled' : ''}>back</button>
+    <div class="cw-tour-dots" role="group" aria-label="Intro cards">${dots}</div>
+    <button type="button" class="btn sm ghost" data-tour="back"${tourIndex === 0 ? ' disabled' : ''}>Back</button>
     ${last
-      ? `<button type="button" class="btn sm primary" data-tour="play"${running() || starting ? ' disabled' : ''}>${icons.play}<span>play</span></button>`
-      : `<button type="button" class="btn sm primary" data-tour="next"><span>next</span>${icons.arrowRight}</button>`}`
+      ? `<button type="button" class="btn sm primary" data-tour="play"${running() || starting ? ' disabled' : ''}>${icons.play}<span>Play</span></button>`
+      : `<button type="button" class="btn sm primary" data-tour="next"><span>Next</span>${icons.arrowRight}</button>`}`
   ringNav(s.nav)
   // the pc card asks for the checks once; they only read
   if (s.live === 'pc') void loadPcChecks()
@@ -4224,23 +4189,23 @@ function drawNews(): void {
     .join('')
   const more = added.length - max
   const lines = [
-    news.oldBuild !== null ? `<p class="cw-news-line">${icons.chip}<span>build <b class="cw-accent">${esc(snap.build)}</b>, was ${esc(news.oldBuild)}</span></p>` : '',
-    news.oldVersion !== null ? `<p class="cw-news-line">${icons.arrowRight}<span>causeway ${esc(snap.version)}, was ${esc(news.oldVersion)}</span></p>` : '',
+    news.oldBuild !== null ? `<p class="cw-news-line">${icons.chip}<span>Build <b class="cw-accent">${esc(snap.build)}</b>, was ${esc(news.oldBuild)}</span></p>` : '',
+    news.oldVersion !== null ? `<p class="cw-news-line">${icons.arrowRight}<span>Causeway ${esc(snap.version)}, was ${esc(news.oldVersion)}</span></p>` : '',
   ].join('')
   host.innerHTML = `
     <div class="cw-news-head">
-      <h2 class="cw-news-title" id="news-title">what's new</h2>
-      <button type="button" class="btn sm icon-only ghost" data-action="news-close" aria-label="close">${icons.close}</button>
+      <h2 class="cw-news-title" id="news-title">What's new</h2>
+      <button type="button" class="btn sm icon-only ghost" data-action="news-close" aria-label="Close">${icons.close}</button>
     </div>
     ${lines}
     ${added.length
       ? `<p class="cw-news-sub">${plural(added.length, 'new switch', 'new switches')} since last time</p>
          <ul class="cw-news-list">${rows}</ul>
-         ${more > 0 ? `<p class="cw-news-more">and ${more} more</p>` : ''}`
-      : '<p class="cw-news-sub">no new switches came with it.</p>'}
+         ${more > 0 ? `<p class="cw-news-more">And ${more} more</p>` : ''}`
+      : '<p class="cw-news-sub">No new switches came with it.</p>'}
     <div class="cw-news-foot">
-      ${added.length ? `<button type="button" class="btn sm" data-action="news-show">${icons.toggles}<span>see new switches</span></button>` : ''}
-      <button type="button" class="btn sm primary" data-action="news-close">got it</button>
+      ${added.length ? `<button type="button" class="btn sm" data-action="news-show">${icons.toggles}<span>See new switches</span></button>` : ''}
+      <button type="button" class="btn sm primary" data-action="news-close">Got it</button>
     </div>`
   host.hidden = false
 }
@@ -4302,17 +4267,17 @@ function drawInfoDrawer(): void {
       <p class="cw-info-simple">${esc(im.simple)}</p>
       <div class="cw-info-tags">
         ${impactTags(im)}
-        ${im.lag ? `<span class="cw-info-fact"><span class="cw-impact-k">lag</span> ${esc(im.lag)}</span>` : ''}
+        ${im.lag ? `<span class="cw-info-fact"><span class="cw-impact-k">Lag</span> ${esc(im.lag)}</span>` : ''}
         <span class="cw-impact-risk is-${im.risk}">${esc(RISK_TEXT[im.risk])}</span>
       </div>
       <p class="cw-info-why">${esc(im.why)}</p>
-      <h3 class="cw-info-h">in detail</h3>
+      <h3 class="cw-info-h">In detail</h3>
       <p class="cw-info-detail">${esc(im.detail)}</p>
       <dl class="cw-info-state">
-        <dt>usual</dt><dd>${esc(dailyText(s, f))}</dd>
-        <dt>now</dt><dd>${esc(stateText(s, f, s.eff))}${s.overridden ? ' <span class="cw-was">changed</span>' : ''}</dd>
+        <dt>Usual</dt><dd>${esc(dailyText(s, f))}</dd>
+        <dt>Now</dt><dd>${esc(stateText(s, f, s.eff))}${s.overridden ? ' <span class="cw-was">Changed</span>' : ''}</dd>
       </dl>
-      <h3 class="cw-info-h">for the curious</h3>
+      <h3 class="cw-info-h">For the curious</h3>
       <p class="cw-info-line cw-mono">${esc(scriptLine(s))}</p>
     </div>`
 }
@@ -4378,15 +4343,15 @@ function drawPaletteDrawer(): void {
   }).join('')
   body.innerHTML = `
     <div>
-      <div class="drawer-section-label">presets</div>
+      <div class="drawer-section-label">Presets</div>
       <div class="preset-list">${presetsHtml}</div>
     </div>
     <div>
-      <div class="drawer-section-label">quick swatches</div>
+      <div class="drawer-section-label">Quick swatches</div>
       <div class="swatch-grid">${coreHtml}</div>
     </div>
     <details class="tokens-disclosure" id="palette-tokens-disclosure"${tokensOpen ? ' open' : ''}>
-      <summary><span>all 14 tokens</span><span class="chevron">${icons.chevron}</span></summary>
+      <summary><span>All 14 tokens</span><span class="chevron">${icons.chevron}</span></summary>
       <div class="token-list">${allHtml}</div>
     </details>`
   updatePaletteReset()
@@ -4396,7 +4361,7 @@ function updatePaletteReset(): void {
   const btn = el<HTMLButtonElement>('palette-reset-btn')
   if (!btn) return
   const custom = hasCustomTokenOverrides(theme)
-  btn.textContent = custom ? 'reset overrides' : 'reset to ember'
+  btn.textContent = custom ? 'Reset overrides' : 'Reset to Ember'
   btn.disabled = !custom && detectActivePreset(theme) === 'ember'
 }
 
@@ -4608,12 +4573,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'back-to-daily':
       await apply('back_to_daily', {})
-      if (!changeCount()) setNotice('back on the usual setup. nothing is changed now.')
+      if (!changeCount()) setNotice('Back on the usual setup. Nothing is changed now.')
       break
     case 'save-profile': {
       const name = (el<HTMLInputElement>('profile-name')?.value ?? profileDraft).trim()
       if (!name) {
-        setNotice('give the profile a name first.')
+        setNotice('Give the profile a name first.')
         el('profile-name')?.focus()
         break
       }
@@ -4627,7 +4592,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       if (!coopInvite) break
       await navigator.clipboard.writeText(coopInvite)
       const prev = btn.innerHTML
-      btn.innerHTML = `${icons.check}<span>copied</span>`
+      btn.innerHTML = `${icons.check}<span>Copied</span>`
       window.setTimeout(() => (btn.innerHTML = prev), 1400)
       break
     }
@@ -4636,9 +4601,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       const { entries, left } = setupEntries(snap.switches)
       await navigator.clipboard.writeText(encodeSetup(entries))
       const prev = btn.innerHTML
-      btn.innerHTML = `${icons.check}<span>copied</span>`
+      btn.innerHTML = `${icons.check}<span>Copied</span>`
       window.setTimeout(() => (btn.innerHTML = prev), 1400)
-      setNotice(left ? `copied ${plural(Object.keys(entries).length, 'switch', 'switches')}. ${left} left out (folders and friend data are never shared).` : `copied ${plural(Object.keys(entries).length, 'switch', 'switches')}.`)
+      setNotice(left ? `Copied ${plural(Object.keys(entries).length, 'switch', 'switches')}. ${left} left out (folders and friend data are never shared).` : `Copied ${plural(Object.keys(entries).length, 'switch', 'switches')}.`)
       break
     }
     case 'read-setup': {
@@ -4665,13 +4630,13 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         break
       }
       await setSwitches(again.changes.map(c => c.op))
-      setNotice(`applied ${plural(again.changes.length, 'change')}.`)
+      setNotice(`Applied ${plural(again.changes.length, 'change')}.`)
       break
     }
     case 'copy-diff': {
       await navigator.clipboard.writeText(diffText())
       const prev = btn.innerHTML
-      btn.innerHTML = `${icons.check}<span>copied</span>`
+      btn.innerHTML = `${icons.check}<span>Copied</span>`
       window.setTimeout(() => (btn.innerHTML = prev), 1400)
       break
     }
@@ -4714,7 +4679,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         pendingApplyAll = true
         armed = { button: btn, html: btn.innerHTML }
         btn.classList.add('is-armed')
-        btn.innerHTML = `${icons.shield}<span>sure? one prompt, click again</span>`
+        btn.innerHTML = `${icons.shield}<span>Sure? One prompt, click again</span>`
         armTimer = window.setTimeout(disarmAll, 3500)
         break
       }
@@ -4728,9 +4693,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       btn.disabled = true
       try {
         const name = await invoke<string>('backup_saves')
-        setNotice(`saves copied to backups\\causeway-saves\\${name}`)
+        setNotice(`Saves copied to backups\\causeway-saves\\${name}`)
       } catch (error) {
-        setNotice(`could not back up: ${error}`, true)
+        setNotice(`Could not back up: ${error}`, true)
       } finally {
         btn.disabled = false
       }
@@ -4740,13 +4705,13 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'copy-backup-to': {
       btn.disabled = true
       try {
-        const dest = await pickFolder({ directory: true, multiple: false, title: 'copy the newest backup to' })
+        const dest = await pickFolder({ directory: true, multiple: false, title: 'Copy the newest backup to' })
         if (typeof dest === 'string') {
           const name = await invoke<string>('copy_backup_to', { dest })
-          setNotice(`backup ${name} copied to ${dest}`)
+          setNotice(`Backup ${name} copied to ${dest}`)
         }
       } catch (error) {
-        setNotice(`could not copy the backup: ${error}`, true)
+        setNotice(`Could not copy the backup: ${error}`, true)
       } finally {
         btn.disabled = false
       }
@@ -4799,7 +4764,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'palette-copy': {
       await navigator.clipboard.writeText(formatCssTokensSnippet(theme))
       const prev = btn.innerHTML
-      btn.innerHTML = `${icons.check}<span>copied</span>`
+      btn.innerHTML = `${icons.check}<span>Copied</span>`
       window.clearTimeout(copyFeedbackTimer)
       copyFeedbackTimer = window.setTimeout(() => (btn.innerHTML = prev), 1600)
       break
@@ -4841,7 +4806,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
           .join(''),
       )
       const prev = btn.innerHTML
-      btn.innerHTML = `${icons.check}<span>copied</span>`
+      btn.innerHTML = `${icons.check}<span>Copied</span>`
       window.setTimeout(() => (btn.innerHTML = prev), 1400)
       break
     }
@@ -4889,7 +4854,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         pendingClear = true
         armed = { button: btn, html: btn.innerHTML }
         btn.classList.add('is-armed')
-        btn.innerHTML = '<span>delete the cache? click again</span>'
+        btn.innerHTML = '<span>Delete the cache? Click again</span>'
         armTimer = window.setTimeout(disarmAll, 3500)
         break
       }
@@ -4897,9 +4862,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       try {
         const freed = await invoke<number>('clear_cache')
         storeSet(PREP_READY_KEY, null)
-        setNotice(`shader cache cleared (${bytesText(freed)}). the next play makes it again.`)
+        setNotice(`Shader cache cleared (${bytesText(freed)}). The next play makes it again.`)
       } catch (error) {
-        setNotice(`not cleared: ${friendly(error)}`, true)
+        setNotice(`Not cleared: ${friendly(error)}`, true)
       }
       await loadCache(true)
       break
@@ -4910,7 +4875,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       else openRows.delete(name)
       btn.closest('.cw-sw')?.classList.toggle('is-open', open)
       btn.setAttribute('aria-expanded', String(open))
-      btn.textContent = open ? 'less' : 'more'
+      btn.textContent = open ? 'Less' : 'More'
       break
     }
     case 'undo-last':
@@ -4933,10 +4898,10 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       const text = el('report-text')?.textContent ?? ''
       try {
         await navigator.clipboard.writeText(text)
-        btn.innerHTML = `${icons.check}<span>copied</span>`
-        setNotice('support report copied. paste it where you ask for help.')
+        btn.innerHTML = `${icons.check}<span>Copied</span>`
+        setNotice('Support report copied. Paste it where you ask for help.')
       } catch {
-        setNotice('could not copy. select the text and copy it instead.', true)
+        setNotice('Could not copy. Select the text and copy it instead.', true)
       }
       break
     }
@@ -4966,7 +4931,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         news = { oldBuild: ln.oldBuild, oldVersion: ln.oldVersion, added: ln.names }
         drawNews()
       } else {
-        setNotice(`build ${snap?.build ?? ''} and causeway ${snap?.version ?? ''}. nothing new since the last change.`)
+        setNotice(`Build ${snap?.build ?? ''} and Causeway ${snap?.version ?? ''}. Nothing new since the last change.`)
       }
       break
     }
@@ -4975,9 +4940,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       if (!p || !coopInvite) break
       try {
         await navigator.clipboard.writeText(`causeway://join/${encodeURIComponent(coopInvite)}`)
-        setNotice(`join link copied. send it to ${p.nick}: it opens causeway and sets join.`)
+        setNotice(`Join link copied. Send it to ${p.nick}: it opens Causeway and sets join.`)
       } catch {
-        setNotice('could not copy the link.', true)
+        setNotice('Could not copy the link.', true)
       }
       break
     }
@@ -5122,7 +5087,7 @@ function wireEvents(): void {
           pendingDelete = d.profileDelete
           armed = { button, html: button.innerHTML }
           button.classList.add('is-armed')
-          button.innerHTML = '<span>delete?</span>'
+          button.innerHTML = '<span>Delete?</span>'
           armTimer = window.setTimeout(disarmAll, 3500)
         }
       } else if (d.profileIdea) {
@@ -5150,7 +5115,7 @@ function wireEvents(): void {
           pendingRestore = d.restore
           armed = { button, html: button.innerHTML }
           button.classList.add('is-armed')
-          button.innerHTML = `${icons.revert}<span>sure? click again</span>`
+          button.innerHTML = `${icons.revert}<span>Sure? Click again</span>`
           armTimer = window.setTimeout(disarmAll, 3500)
           return
         }
@@ -5158,9 +5123,9 @@ function wireEvents(): void {
         disarmAll()
         try {
           const kept = await invoke<string>('restore_saves', { name })
-          setNotice(`saves put back from ${backupWhen(name)}. the ones you had are kept as ${kept}.`)
+          setNotice(`Saves put back from ${backupWhen(name)}. The ones you had are kept as ${kept}.`)
         } catch (error) {
-          setNotice(`not put back: ${friendly(error)}`, true)
+          setNotice(`Not put back: ${friendly(error)}`, true)
         }
         await loadSaves()
       } else if (d.rollback) {
@@ -5169,7 +5134,7 @@ function wireEvents(): void {
           pendingRollback = d.rollback
           armed = { button, html: button.innerHTML }
           button.classList.add('is-armed')
-          button.innerHTML = `${icons.revert}<span>sure? click again</span>`
+          button.innerHTML = `${icons.revert}<span>Sure? Click again</span>`
           armTimer = window.setTimeout(disarmAll, 3500)
           return
         }
@@ -5177,7 +5142,7 @@ function wireEvents(): void {
         await invoke('rollback', { path: d.rollback })
         if (d.prevBuild) storeSet(BUILD_BEFORE_KEY, d.prevBuild)
         if (d.backMine) storeSet(BUILD_BEFORE_KEY, null)
-        setNotice('rollback started in its own window. the build name follows when it is done.')
+        setNotice('Rollback started in its own window. The build name follows when it is done.')
       } else if (d.open) {
         await invoke('open_folder', { which: d.open })
       } else if (d.pcFix) {
@@ -5240,8 +5205,6 @@ function wireEvents(): void {
       if (!running()) void setMultiplayer(checked)
     } else if (t.id === 'coop-code') {
       void setCoopCode(t.value)
-    } else if (t.id === 'coop-name') {
-      void setCoopName(t.value)
     } else if (d.easy === 'weather') {
       void setSwitches(['LARP_WEATHER_FIX', 'LARP_RAIN_FIX'].filter(n => sw(n)).map(name => ({ name, on: checked })))
     } else if (d.feat) {
@@ -5312,9 +5275,6 @@ function wireEvents(): void {
       profileDraft = t.value
     } else if (t.id === 'setup-code') {
       setupDraft = t.value
-    } else if (t.id === 'coop-name') {
-      if (t.value.trim() && !coopName(t.value)) t.setAttribute('aria-invalid', 'true')
-      else t.removeAttribute('aria-invalid')
     } else if (t.id === 'coop-code') {
       coopDraft = t.value
       if (t.value.trim() && !coopCode(t.value)) t.setAttribute('aria-invalid', 'true')
@@ -5489,8 +5449,8 @@ async function syncWindowMaxState(): Promise<void> {
     const btn = el<HTMLButtonElement>('win-max-btn')
     if (btn) {
       btn.innerHTML = maximized ? icons.winRestore : icons.winMax
-      btn.setAttribute('aria-label', maximized ? 'restore window' : 'maximize window')
-      btn.title = maximized ? 'restore' : 'maximize'
+      btn.setAttribute('aria-label', maximized ? 'Restore window' : 'Maximize window')
+      btn.title = maximized ? 'Restore' : 'Maximize'
     }
   } catch {
     // outside a tauri window
@@ -5499,10 +5459,10 @@ async function syncWindowMaxState(): Promise<void> {
 
 /** the folders menu of the rail: [open_folder which, label, tooltip, icon] */
 const FOLDERS: [string, string, string, string][] = [
-  ['play', 'play folder', 'open the play folder', icons.folder],
-  ['logs', 'logs', 'open play\\logs', icons.console],
-  ['backups', 'save backups', 'open the folder with the save copies', icons.copy],
-  ['cache', 'shader cache', 'open the shader cache folder', icons.stack],
+  ['play', 'Play folder', 'Open the play folder', icons.folder],
+  ['logs', 'Logs', 'Open play\\logs', icons.console],
+  ['backups', 'Save backups', 'Open the folder with the save copies', icons.copy],
+  ['cache', 'Shader cache', 'Open the shader cache folder', icons.stack],
 ]
 
 function navItemHtml(t: { id: Tab; label: string; icon: string }): string {
@@ -5511,7 +5471,7 @@ function navItemHtml(t: { id: Tab; label: string; icon: string }): string {
                 ${t.icon}
                 <span class="nav-label">${t.label}</span>
                 <span class="nav-meta">
-                  ${t.id === 'switches' ? '<span class="nav-pill" id="nav-badge-switches" title="changed from usual" hidden>0</span>' : ''}
+                  ${t.id === 'switches' ? '<span class="nav-pill" id="nav-badge-switches" title="Changed from usual" hidden>0</span>' : ''}
                   ${t.id === 'setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
                   ${t.id === 'console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
                 </span>
@@ -5539,32 +5499,32 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame mode-${mode}${railCollapsed ? ' rail-collapsed' : ''}" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
-        <div class="win-controls" aria-label="window controls">
-          <button type="button" class="win-btn" data-action="win-min" title="minimize" aria-label="minimize window">${icons.winMin}</button>
-          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="maximize" aria-label="maximize window">${icons.winMax}</button>
-          <button type="button" class="win-btn close" data-action="win-close" title="close" aria-label="close window">${icons.winClose}</button>
+        <div class="win-controls" aria-label="Window controls">
+          <button type="button" class="win-btn" data-action="win-min" title="Minimize" aria-label="Minimize window">${icons.winMin}</button>
+          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="Maximize" aria-label="Maximize window">${icons.winMax}</button>
+          <button type="button" class="win-btn close" data-action="win-close" title="Close" aria-label="Close window">${icons.winClose}</button>
         </div>
       </div>
 
       <div class="shell">
         <canvas class="cw-bg" id="cw-bg" aria-hidden="true"></canvas>
-        <aside class="rail" aria-label="navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="causeway">
-            <span class="wordmark-name" data-tauri-drag-region>causeway</span>
-            <span class="wordmark-by" data-tauri-drag-region>gta vi</span>
+        <aside class="rail" aria-label="Navigation">
+          <div class="wordmark" data-tauri-drag-region aria-label="Causeway">
+            <span class="wordmark-name" data-tauri-drag-region>Causeway</span>
+            <span class="wordmark-by" data-tauri-drag-region>GTA VI</span>
           </div>
-          <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="pages">
+          <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Pages">
             ${TABS.filter(t => EASY_TABS.includes(t.id)).map(navItemHtml).join('')}
-            <div class="cw-nav-sep" role="presentation"><span>more</span></div>
+            <div class="cw-nav-sep" role="presentation"><span>More</span></div>
             ${TABS.filter(t => !EASY_TABS.includes(t.id)).map(navItemHtml).join('')}
           </nav>
           <div class="cw-folders">
-            <button type="button" class="nav-item cw-folders-btn" id="folders-btn" data-action="folders" aria-expanded="${foldersOpen}" aria-controls="folders-list" title="open a folder">
+            <button type="button" class="nav-item cw-folders-btn" id="folders-btn" data-action="folders" aria-expanded="${foldersOpen}" aria-controls="folders-list" title="Open a folder">
               ${icons.folder}
-              <span class="nav-label">folders</span>
+              <span class="nav-label">Folders</span>
               <span class="nav-meta cw-folders-chevron">${icons.chevron}</span>
             </button>
-            <div class="cw-folders-list" id="folders-list" role="group" aria-label="folders"${foldersOpen ? '' : ' hidden'}>
+            <div class="cw-folders-list" id="folders-list" role="group" aria-label="Folders"${foldersOpen ? '' : ' hidden'}>
               ${FOLDERS.map(
                 ([which, label, tip, icon]) =>
                   `<button type="button" class="cw-shortcut" data-open="${which}" title="${tip}" aria-label="${label}">${icon}<span>${label}</span></button>`,
@@ -5572,8 +5532,8 @@ function mountShell(): void {
             </div>
           </div>
           <div class="rail-footer cw-rail-foot">
-            <button type="button" class="cw-foot-link" data-tab="settings" title="about causeway, in settings"><span id="rail-ver">causeway</span> · about</button>
-            <button type="button" class="cw-foot-link cw-collapse" id="rail-collapse" data-action="rail-collapse" aria-pressed="${railCollapsed}">${icons.collapse}<span>collapse</span></button>
+            <button type="button" class="cw-foot-link" data-tab="settings" title="About Causeway, in settings"><span id="rail-ver">Causeway</span> · About</button>
+            <button type="button" class="cw-foot-link cw-collapse" id="rail-collapse" data-action="rail-collapse" aria-pressed="${railCollapsed}">${icons.collapse}<span>Collapse</span></button>
           </div>
         </aside>
 
@@ -5582,16 +5542,16 @@ function mountShell(): void {
             <div class="canvas-inner">
               <header class="page-head">
                 <div class="page-head-copy">
-                  <h1 class="page-title" id="topbar-title">play</h1>
+                  <h1 class="page-title" id="topbar-title">Play</h1>
                   <p class="page-meta" id="topbar-meta"></p>
                 </div>
                 <div class="cw-playtime" id="home-playtime" hidden>
-                  <span class="cw-playtime-label">play time</span>
+                  <span class="cw-playtime-label">Play time</span>
                   <span class="cw-playtime-num" id="home-playtime-num"></span>
                 </div>
                 <div class="cw-play-group">
-                  <button type="button" class="btn btn-launch cw-hero-play" data-action="play" data-icon="play">${icons.play}<span>play</span></button>
-                  <button type="button" class="cw-play-more" id="play-more" data-action="play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="play-menu" aria-label="more ways to play" title="more ways to play">${icons.kebab}</button>
+                  <button type="button" class="btn btn-launch cw-hero-play" data-action="play" data-icon="play">${icons.play}<span>Play</span></button>
+                  <button type="button" class="cw-play-more" id="play-more" data-action="play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="play-menu" aria-label="More ways to play" title="More ways to play">${icons.kebab}</button>
                 </div>
               </header>
               <div class="notice" id="notice" role="status" hidden></div>
@@ -5602,15 +5562,15 @@ function mountShell(): void {
       </div>
 
       <footer class="actionbar">
-        <button type="button" class="foot-status" data-action="rail-status" title="show the log">
+        <button type="button" class="foot-status" data-action="rail-status" title="Show the log">
           <span class="dot" id="rail-status-dot"></span>
-          <span class="rail-status-text" id="rail-status-text" aria-live="polite">starting...</span>
+          <span class="rail-status-text" id="rail-status-text" aria-live="polite">Starting...</span>
         </button>
-        <button type="button" class="btn primary btn-launch cw-mini-play" data-action="play" data-icon="play">${icons.play}<span>play</span></button>
+        <button type="button" class="btn primary btn-launch cw-mini-play" data-action="play" data-icon="play">${icons.play}<span>Play</span></button>
       </footer>
     </div>
 
-    <div class="cw-menu" id="play-menu" role="menu" aria-label="more ways to play" hidden></div>
+    <div class="cw-menu" id="play-menu" role="menu" aria-label="More ways to play" hidden></div>
     <section class="cw-news" id="news-sheet" role="dialog" aria-labelledby="news-title" hidden></section>
     <section class="cw-news cw-sheet" id="cw-sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden></section>
     <section class="cw-prep" id="prep-sheet" role="dialog" aria-modal="true" aria-labelledby="prep-title" hidden></section>
@@ -5618,29 +5578,29 @@ function mountShell(): void {
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
     <aside class="palette-drawer cw-info-drawer" id="info-drawer" role="dialog" aria-modal="true" aria-labelledby="info-title" aria-hidden="true">
       <div class="drawer-head">
-        <span class="drawer-head-title" id="info-title">what it does</span>
-        <button type="button" class="btn sm icon-only ghost" data-action="close-info" aria-label="close">${icons.close}</button>
+        <span class="drawer-head-title" id="info-title">What it does</span>
+        <button type="button" class="btn sm icon-only ghost" data-action="close-info" aria-label="Close">${icons.close}</button>
       </div>
       <div class="drawer-body" id="info-drawer-body"></div>
     </aside>
     <div class="drawer-backdrop cw-tour-backdrop" id="tour-backdrop"></div>
     <aside class="palette-drawer cw-tour" id="tour-drawer" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-hidden="true">
       <div class="drawer-head">
-        <span class="drawer-head-title cw-tour-count" id="tour-count">intro</span>
-        <button type="button" class="btn sm ghost" data-tour="skip" title="skip the intro (esc)">skip</button>
+        <span class="drawer-head-title cw-tour-count" id="tour-count">Intro</span>
+        <button type="button" class="btn sm ghost" data-tour="skip" title="Skip the intro (esc)">Skip</button>
       </div>
       <div class="drawer-body" id="tour-body"></div>
       <div class="drawer-foot cw-tour-foot" id="tour-foot"></div>
     </aside>
-    <aside class="palette-drawer" id="palette-drawer" role="dialog" aria-label="palette studio" aria-hidden="true">
+    <aside class="palette-drawer" id="palette-drawer" role="dialog" aria-label="Palette studio" aria-hidden="true">
       <div class="drawer-head">
-        <span class="drawer-head-title">${icons.palette}<span>palette studio</span></span>
-        <button type="button" class="btn sm icon-only ghost" data-action="close-palette" aria-label="close">${icons.close}</button>
+        <span class="drawer-head-title">${icons.palette}<span>Palette studio</span></span>
+        <button type="button" class="btn sm icon-only ghost" data-action="close-palette" aria-label="Close">${icons.close}</button>
       </div>
       <div class="drawer-body" id="palette-drawer-body"></div>
       <div class="drawer-foot">
-        <button type="button" class="btn sm" id="palette-reset-btn" data-action="palette-reset">reset</button>
-        <button type="button" class="btn sm primary" data-action="palette-copy">${icons.copy}<span>copy css tokens</span></button>
+        <button type="button" class="btn sm" id="palette-reset-btn" data-action="palette-reset">Reset</button>
+        <button type="button" class="btn sm primary" data-action="palette-copy">${icons.copy}<span>Copy css tokens</span></button>
       </div>
     </aside>`
 }
@@ -5692,11 +5652,20 @@ async function main(): Promise<void> {
   initUpdate()
   initDiscord(running, () => {
     const c = sw('LARP_COOP')
+    const ap = achievementProgress()
     return {
       coop: c ? coopMode(c.eff) : 'alone',
       coopLine: coopStatus,
       startedAtMs: runStartedAt,
       build: snap?.build ?? '',
+      chapter: ap.chapter,
+      achDone: ap.done,
+      achTotal: ap.total,
+      gamerscore: ap.score,
+      console: snap?.seriesS ? 's' : 'x',
+      partner: c && coopMode(c.eff) !== 'alone' ? (lastPartner()?.nick ?? null) : null,
+      playSeconds: playSeconds(),
+      lastUnlocked: lastUnlockedName(),
     }
   })
   onUpdateInfo(() => {

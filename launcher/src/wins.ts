@@ -27,13 +27,13 @@ export interface Chip {
 
 /** pc checks, game files and the update in one chip: green "pc ready", amber "n things to check", red */
 export function statusChip(i: ChipInput): Chip {
-  if (!i.checks) return { tone: 'wait', text: 'checking this pc', detail: 'the pc checks run in the background' }
+  if (!i.checks) return { tone: 'wait', text: 'Checking this PC', detail: 'The PC checks run in the background' }
   const bad: string[] = i.checks.filter(c => c.tone === 'bad').map(c => c.title)
   const warn: string[] = i.checks.filter(c => c.tone === 'warn').map(c => c.title)
-  if (i.gameMismatch) bad.push(`game files: ${i.gameMismatch}`)
-  if (i.update) warn.push('a new causeway is out')
+  if (i.gameMismatch) bad.push(`Game files: ${i.gameMismatch}`)
+  if (i.update) warn.push('A new Causeway is out')
   const all = [...bad, ...warn]
-  if (!all.length) return { tone: 'ok', text: 'pc ready', detail: 'pc checks fine, game files match, causeway up to date' }
+  if (!all.length) return { tone: 'ok', text: 'PC ready', detail: 'PC checks fine, game files match, Causeway up to date' }
   const n = all.length
   const text = bad.length ? (n === 1 ? '1 thing to fix' : `${n} things to fix`) : n === 1 ? '1 thing to check' : `${n} things to check`
   return { tone: bad.length ? 'bad' : 'warn', text, detail: all.join('\n') }
@@ -90,26 +90,26 @@ export interface ReportInput {
 }
 
 export function supportReport(i: ReportInput): string {
-  const out: string[] = ['causeway support report', `made: ${i.now}`, '']
-  out.push(`launcher: causeway ${i.version}`)
-  out.push(`installed build: ${i.build || 'unknown'}`)
-  out.push(`gpu and driver: ${i.gpu || 'not in the logs yet'}`)
-  out.push(`ram: ${i.ramMb ? `${Math.round(i.ramMb / 1024)} gb` : 'unknown'}`)
+  const out: string[] = ['Causeway support report', `Made: ${i.now}`, '']
+  out.push(`Launcher: Causeway ${i.version}`)
+  out.push(`Installed build: ${i.build || 'Unknown'}`)
+  out.push(`GPU and driver: ${i.gpu || 'Not in the logs yet'}`)
+  out.push(`RAM: ${i.ramMb ? `${Math.round(i.ramMb / 1024)} GB` : 'Unknown'}`)
   out.push('')
   if (i.lastRun) {
-    const how = i.lastRun.cleanEnd ? 'closed cleanly' : i.lastRun.cause ? `ended: ${i.lastRun.cause}` : 'ended without the game closing it (crash or killed)'
-    out.push(`last run (${i.lastRun.label}): ${how}`)
-    if (i.lastRun.firstError) out.push(`first error: ${i.lastRun.firstError}`)
-    out.push('exit code: only in the launch console, not in the log')
+    const how = i.lastRun.cleanEnd ? 'Closed cleanly' : i.lastRun.cause ? `Ended: ${i.lastRun.cause}` : 'Ended without the game closing it (crash or killed)'
+    out.push(`Last run (${i.lastRun.label}): ${how}`)
+    if (i.lastRun.firstError) out.push(`First error: ${i.lastRun.firstError}`)
+    out.push('Exit code: only in the launch console, not in the log')
   } else {
-    out.push('last run: none in the logs')
+    out.push('Last run: none in the logs')
   }
   out.push('')
-  out.push('pc checks:')
-  if (!i.checks) out.push('  not checked yet')
+  out.push('PC checks:')
+  if (!i.checks) out.push('  Not checked yet')
   else for (const c of i.checks) out.push(`  ${c.tone.padEnd(4)} ${c.title}: ${c.detail}`)
   out.push('')
-  out.push(`last ${i.log.length} lines of play.log:`)
+  out.push(`Last ${i.log.length} lines of play.log:`)
   for (const l of i.log) out.push(`  ${l}`)
   return redact(out.join('\n'), i.secrets ?? []) + '\n'
 }
@@ -177,9 +177,9 @@ export function prepProgress(line: string): PrepProgress | null {
 }
 
 export const PHASE_TEXT: Record<string, string> = {
-  list: 'checking what changed',
-  shaders: "translating the game's shaders",
-  pipelines: 'making pipelines',
+  list: 'Checking what changed',
+  shaders: "Translating the game's shaders",
+  pipelines: 'Making pipelines',
 }
 
 /** the step a time is rounded to: 1 min under 15 min, 5 under an hour, 10 above */
@@ -195,10 +195,10 @@ export function roundMinutes(secs: number): number {
 }
 
 export function minutesText(min: number): string {
-  if (min < 60) return `about ${min} min left`
+  if (min < 60) return `About ${min} min left`
   const h = Math.floor(min / 60)
   const m = min % 60
-  return m ? `about ${h} h ${m} min left` : `about ${h} h left`
+  return m ? `About ${h} h ${m} min left` : `About ${h} h left`
 }
 
 /** larp's estimate followed by a moving average (about 15 s), counted down between lines and
@@ -222,10 +222,10 @@ export class EtaSmoother {
 
   text(now: number, workLeft = true): string {
     const secs = this.seconds(now)
-    if (secs === null) return 'working out the time left'
+    if (secs === null) return 'Working out the time left'
     if (secs < 60) {
       this.shown = null
-      return workLeft || secs > 0 ? 'under a minute left' : 'almost done'
+      return workLeft || secs > 0 ? 'Under a minute left' : 'Almost done'
     }
     const min = roundMinutes(secs)
     if (this.shown === null || min < this.shown || min >= this.shown + 2 * step(this.shown)) this.shown = min
@@ -241,9 +241,9 @@ export function countText(p: PrepProgress): string {
 /** the last summary line, in a few plain words */
 export function prepSummary(line: string): string {
   const t = line.trim()
-  if (/^precompile: up to date/i.test(t)) return 'shaders are up to date.'
+  if (/^precompile: up to date/i.test(t)) return 'Shaders are up to date.'
   const m = /^precompile: (\d+) pipelines in (\d+) s .*?: (\d+) compiled, (\d+) already cached/i.exec(t)
-  if (m) return `shaders ready: ${Number(m[3]).toLocaleString('en')} made, ${Number(m[4]).toLocaleString('en')} already there, ${m[2]} s.`
+  if (m) return `Shaders ready: ${Number(m[3]).toLocaleString('en')} made, ${Number(m[4]).toLocaleString('en')} already there, ${m[2]} s.`
   return t.replace(/^precompile:\s*/i, '')
 }
 

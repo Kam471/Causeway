@@ -434,7 +434,7 @@ pub struct RunSummary {
     pub clean_end: bool,
     pub first_error: String,
     pub lines: u32,
-    /// the graphics card as the layer's start banner names it: "name · driver N · N gb"
+    /// the graphics card as the layer's start banner names it: "name · driver N · N GB"
     pub gpu: String,
     /// a plain-word guess at what ended the run, from the first known crash sign in the log; "" when none
     pub cause: String,
@@ -463,7 +463,7 @@ fn gpu_of(line: &str) -> Option<String> {
     words.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let mut out = format!("{} · driver {}", words.join(" "), &m[2]);
     if let Some(mib) = m.get(3).and_then(|x| x.as_str().parse::<f64>().ok()) {
-        out.push_str(&format!(" · {:.0} gb", mib / 1024.0));
+        out.push_str(&format!(" · {:.0} GB", mib / 1024.0));
     }
     Some(out)
 }
@@ -1032,7 +1032,7 @@ $env:LARP_C = \"1\"
         assert_eq!(s.lines, 11);
         assert_eq!(s.gpu, "");
         let s = summarize_log("gpu            ACME ACME Pixel 9000 (vendor 0x1, device 0x2), driver 12.34; SM 6.8, 15995 MiB own memory; more\r\n");
-        assert_eq!(s.gpu, "ACME Pixel 9000 · driver 12.34 · 16 gb");
+        assert_eq!(s.gpu, "ACME Pixel 9000 · driver 12.34 · 16 GB");
         assert_eq!(gpu_of("gpu  Card (vendor 0x1, device 0x2), driver 7; nothing else"), Some("Card · driver 7".into()));
         // a start that never reached the layer's own lines
         let s = summarize_log("build   x\r\nsettings   y\r\n");

@@ -231,7 +231,7 @@ fn back_to_daily(app: State<'_, App>) -> Reply<Snapshot> {
 #[tauri::command(async)]
 fn save_profile(app: State<'_, App>, name: String) -> Reply<Snapshot> {
     if model::profile_name(&name).is_none() {
-        return Err("give the profile a name".to_owned());
+        return Err("Give the profile a name".to_owned());
     }
     reply(edit(&app, |_, s| {
         s.save_profile(&name);
@@ -282,7 +282,7 @@ fn cache_info(app: State<'_, App>) -> rig::CacheInfo {
 #[tauri::command(async)]
 fn clear_cache(app: State<'_, App>) -> Reply<u64> {
     if precompile::active() {
-        return Err("the shaders are being prepared: wait for it first".to_owned());
+        return Err("The shaders are being prepared: wait for it first".to_owned());
     }
     reply(rig::clear_cache(&app.paths))
 }
@@ -515,6 +515,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+#[tauri::command]
+fn set_show_console(on: bool) {
+    rig::SHOW_CONSOLE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[tauri::command(async)]
 fn launch(app: State<'_, App>) -> Reply<()> {
     let _lock = app.io.lock().unwrap();
@@ -541,9 +546,9 @@ fn open_folder(app: State<'_, App>, which: String) -> Reply<()> {
         "cache" => match rig::cache_dir(p) {
             // only a folder that is there: opening must not create one
             Some(dir) if dir.is_dir() => dir,
-            _ => return Err("the cache folder is not there yet".to_owned()),
+            _ => return Err("The cache folder is not there yet".to_owned()),
         },
-        _ => return Err("unknown folder".to_owned()),
+        _ => return Err("Unknown folder".to_owned()),
     };
     reply(rig::open_folder(&dir))
 }
@@ -599,7 +604,7 @@ struct Progress {
 #[tauri::command(async)]
 fn update_download(handle: tauri::AppHandle) -> Reply<String> {
     if rig::game_running() {
-        return Err("close the game first: causeway never updates while it runs".to_owned());
+        return Err("Close the game first: Causeway never updates while it runs".to_owned());
     }
     let info = reply(update::check(env!("CARGO_PKG_VERSION")))?;
     let path = reply(update::download(&info, |done, total| {
@@ -630,7 +635,7 @@ fn addon_install(app: State<'_, App>, handle: tauri::AppHandle, id: String) -> R
 }
 
 fn game_dir_of(app: &App) -> Reply<PathBuf> {
-    gamefiles::game_dir(&app.paths).ok_or_else(|| "no game folder: play\\game-dir.txt is missing".to_owned())
+    gamefiles::game_dir(&app.paths).ok_or_else(|| "No game folder: play\\game-dir.txt is missing".to_owned())
 }
 
 #[tauri::command(async)]
@@ -708,7 +713,7 @@ fn dry_run() -> i32 {
         let daily = paths.read_daily()?;
         let state = paths.load_state(&daily);
         let changed = paths.write_run(&daily, &state)?;
-        let mut out = format!("wrote {}\r\n{} changed lines:\r\n", paths.run.display(), changed.len());
+        let mut out = format!("Wrote {}\r\n{} changed lines:\r\n", paths.run.display(), changed.len());
         for l in changed {
             out.push_str(&format!("  {l}\r\n"));
         }
@@ -716,7 +721,7 @@ fn dry_run() -> i32 {
     })();
     let (text, code) = match result {
         Ok(t) => (t, 0),
-        Err(e) => (format!("dry run failed: {e:#}\r\n"), 1),
+        Err(e) => (format!("Dry run failed: {e:#}\r\n"), 1),
     };
     print!("{text}");
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
@@ -735,7 +740,7 @@ fn main() {
         let r = rig::launch(&Paths::discover());
         let text = match &r {
             Ok(()) => "launched\r\n".to_owned(),
-            Err(e) => format!("launch failed: {e:#}\r\n"),
+            Err(e) => format!("Launch failed: {e:#}\r\n"),
         };
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
             let _ = std::fs::write(dir.join("causeway-launch.txt"), &text);
@@ -767,6 +772,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            set_show_console,
             load,
             set_switches,
             reset_switch,
@@ -833,6 +839,7 @@ fn main() {
             online::online_story,
             discord::discord_available,
             discord::discord_status,
+            discord::game_presence,
             online::online_save_preview,
             online::online_save_send,
             online::online_save_inbox,

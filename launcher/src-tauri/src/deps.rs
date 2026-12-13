@@ -21,8 +21,8 @@ use crate::rig::Paths;
 pub const MANIFEST: &str = r#"[
   {
     "id": "vcredist",
-    "name": "microsoft vc++ 2015-2022 x64",
-    "why": "the runtime the game layer and the add-ons are built against",
+    "name": "Microsoft VC++ 2015-2022 x64",
+    "why": "The runtime the game layer and the add-ons are built against",
     "url": "https://aka.ms/vs/17/release/vc_redist.x64.exe",
     "sha256": "",
     "signer": "Microsoft Corporation",
@@ -32,8 +32,8 @@ pub const MANIFEST: &str = r#"[
   },
   {
     "id": "vise",
-    "name": "vise 0.3.2",
-    "why": "the script host the in-game menu add-ons run in",
+    "name": "VISE 0.3.2",
+    "why": "The script host the in-game menu add-ons run in",
     "url": "https://github.com/letilav0/VISE/releases/download/v0.3.2/VISE-Runner-Bundle-0.3.2-windows-x64.zip",
     "sha256": "",
     "size": 3768827,
@@ -43,8 +43,8 @@ pub const MANIFEST: &str = r#"[
   },
   {
     "id": "native-settings",
-    "name": "native settings 0.2.1 (vise edition)",
-    "why": "the settings pages inside the in-game menu",
+    "name": "NativeSettings 0.2.1 (VISE edition)",
+    "why": "The settings pages inside the in-game menu",
     "url": "https://git.gtahub.st/rdtg/native-settings/releases/download/release3/NativeSettings-vise-v0.2.1.zip",
     "sha256": "",
     "size": 397587,
@@ -55,8 +55,8 @@ pub const MANIFEST: &str = r#"[
   },
   {
     "id": "sixm",
-    "name": "multiplayer add-on (sixm)",
-    "why": "experimental multiplayer. the game fetches and checks it on the first start with multiplayer on",
+    "name": "Multiplayer add-on (sixm)",
+    "why": "Experimental multiplayer. The game fetches and checks it on the first start with multiplayer on",
     "url": "https://github.com/traidy2222/sixm/releases/download/p11.190/sixm-mod-p11.zip",
     "sha256": "32420a86825fa9151e0ccbc7000ce3e06a297b479ec9d6f971f8855b5740daff",
     "size": 9157016,
@@ -126,11 +126,11 @@ pub struct Dep {
 }
 
 pub fn parse_manifest(text: &str) -> Result<Vec<Dep>> {
-    let deps: Vec<Dep> = serde_json::from_str(text).context("the add-on list is damaged")?;
+    let deps: Vec<Dep> = serde_json::from_str(text).context("The add-on list is damaged")?;
     let mut seen = std::collections::BTreeSet::new();
     for d in &deps {
         if !seen.insert(d.id.clone()) {
-            bail!("the add-on list has {} twice", d.id);
+            bail!("The add-on list has {} twice", d.id);
         }
         if !d.url.starts_with("https://") {
             bail!("{}: downloads are https only", d.id);
@@ -188,7 +188,7 @@ pub fn manifest() -> Vec<Dep> {
 fn rel_path(p: &str) -> Result<PathBuf> {
     let path = PathBuf::from(p.replace('/', "\\"));
     if p.is_empty() || path.components().any(|c| !matches!(c, Component::Normal(_))) {
-        bail!("not a plain relative path");
+        bail!("Not a plain relative path");
     }
     Ok(path)
 }
@@ -227,7 +227,7 @@ fn write_record(id: &str, sha: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(&path, serde_json::to_vec_pretty(&r)?).context("writing the add-on record")
+    fs::write(&path, serde_json::to_vec_pretty(&r)?).context("Writing the add-on record")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -328,10 +328,10 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// On any failure what was there stays.
 pub fn install(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Result<String> {
     if crate::rig::game_running() {
-        bail!("close the game first: add-ons are never installed while it runs");
+        bail!("Close the game first: add-ons are never installed while it runs");
     }
     if BUSY.swap(true, Ordering::SeqCst) {
-        bail!("another download is running");
+        bail!("Another download is running");
     }
     let result = install_inner(paths, id, progress);
     BUSY.store(false, Ordering::SeqCst);
@@ -339,19 +339,19 @@ pub fn install(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Resul
 }
 
 fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Result<String> {
-    let dep = manifest().into_iter().find(|d| d.id == id).context("unknown add-on")?;
+    let dep = manifest().into_iter().find(|d| d.id == id).context("Unknown add-on")?;
     if matches!(dep.install, Install::Game { .. }) {
-        bail!("the game fetches {} itself on its first start", dep.name);
+        bail!("The game fetches {} itself on its first start", dep.name);
     }
     // refused before any download: nothing is installed without a verified hash
     let pin = pin_of(&dep);
     if pin.is_empty() {
-        bail!("waiting for a verified hash");
+        bail!("Waiting for a verified hash");
     }
     if let Some(after) = &dep.after {
-        let first = manifest().into_iter().find(|d| &d.id == after).context("the add-on list is damaged")?;
+        let first = manifest().into_iter().find(|d| &d.id == after).context("The add-on list is damaged")?;
         if !present(paths, &first) {
-            bail!("install {} first", first.name);
+            bail!("Install {} first", first.name);
         }
     }
     let file = dep.url.rsplit('/').next().filter(|n| !n.is_empty() && !n.contains('\\')).unwrap_or("download.bin");
@@ -394,7 +394,7 @@ fn verify_signer(file: &Path, signer: &str) -> Result<()> {
         .env("CW_SIGNED_FILE", file)
         .creation_flags(0x0800_0000)
         .output()
-        .context("could not check the download's signature")?;
+        .context("Could not check the download's signature")?;
     signer_ok(&String::from_utf8_lossy(&out.stdout), signer)
 }
 
@@ -403,10 +403,10 @@ fn signer_ok(line: &str, signer: &str) -> Result<()> {
     let line = line.trim();
     let (status, org) = line.split_once('|').unwrap_or((line, ""));
     if status.trim() != "Valid" {
-        bail!("the download is not properly signed ({})", status.trim().to_lowercase());
+        bail!("The download is not properly signed ({})", status.trim().to_lowercase());
     }
     if org.trim() != signer {
-        bail!("the download is signed by someone else");
+        bail!("The download is signed by someone else");
     }
     Ok(())
 }
@@ -423,7 +423,7 @@ pub fn unzip_into(
 ) -> Result<()> {
     let target_dir = paths.play.join(rel_path(target)?);
     if protected(paths, &target_dir) {
-        bail!("that folder is never written");
+        bail!("That folder is never written");
     }
     let stage = target_dir.with_file_name(format!(
         "{}.causeway-new",
@@ -431,12 +431,12 @@ pub fn unzip_into(
     ));
     let _ = fs::remove_dir_all(&stage);
     let staged = (|| -> Result<Vec<PathBuf>> {
-        let f = fs::File::open(zip_path).context("opening the download")?;
-        let mut zip = zip::ZipArchive::new(f).context("the download is not a zip")?;
+        let f = fs::File::open(zip_path).context("Opening the download")?;
+        let mut zip = zip::ZipArchive::new(f).context("The download is not a ZIP")?;
         let mut names = Vec::new();
         for i in 0..zip.len() {
             let entry = zip.by_index(i)?;
-            let rel = entry.enclosed_name().context("the zip has an unsafe path")?;
+            let rel = entry.enclosed_name().context("The ZIP has an unsafe path")?;
             names.push((i, rel, entry.is_dir()));
         }
         let top = common_top(&names.iter().map(|(_, r, _)| r.clone()).collect::<Vec<_>>());
@@ -459,18 +459,18 @@ pub fn unzip_into(
             }
             let mut entry = zip.by_index(i)?;
             let mut buf = Vec::new();
-            entry.read_to_end(&mut buf).context("the zip is damaged")?;
+            entry.read_to_end(&mut buf).context("The ZIP is damaged")?;
             fs::write(&out, buf)?;
             files.push(rel);
         }
         if files.is_empty() {
-            bail!("the zip is empty");
+            bail!("The ZIP is empty");
         }
         // the pinned files, checked before anything is copied
         for (f, want) in pins {
             let staged = stage.join(rel_path(f)?);
             if !staged.is_file() {
-                bail!("the zip has no {f}, so it was not used");
+                bail!("The ZIP has no {f}, so it was not used");
             }
             let got = net::sha256_file(&staged, |_| {}, &|| false)?;
             net::verify_sha256(want, &got).map_err(|_| anyhow::anyhow!("{f} does not match its hash, so it was not used"))?;
@@ -488,17 +488,17 @@ pub fn unzip_into(
         for rel in &files {
             let to = target_dir.join(rel);
             if protected(paths, &to) {
-                bail!("the zip has a file causeway never writes");
+                bail!("The ZIP has a file Causeway never writes");
             }
             if let Some(d) = to.parent() {
                 fs::create_dir_all(d)?;
             }
-            fs::copy(stage.join(rel), &to).with_context(|| format!("writing {}", to.display()))?;
+            fs::copy(stage.join(rel), &to).with_context(|| format!("Writing {}", to.display()))?;
         }
         for r in remove {
             let p = target_dir.join(rel_path(r)?);
             if p.is_file() && !protected(paths, &p) {
-                fs::remove_file(&p).with_context(|| format!("deleting {}", p.display()))?;
+                fs::remove_file(&p).with_context(|| format!("Deleting {}", p.display()))?;
             }
         }
         for e in empty {
@@ -542,13 +542,13 @@ fn run_installer(exe: &Path, args: &[String]) -> Result<()> {
     let status = Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .status()
-        .context("starting the installer")?;
+        .context("Starting the installer")?;
     match status.code() {
         // 3010: done, a restart finishes it. 1638: a newer one is already there
         Some(0 | 3010 | 1638) => Ok(()),
-        Some(1602 | 1223) => bail!("the install was cancelled"),
-        Some(c) => bail!("the installer stopped with code {c}"),
-        None => bail!("the installer did not finish"),
+        Some(1602 | 1223) => bail!("The install was cancelled"),
+        Some(c) => bail!("The installer stopped with code {c}"),
+        None => bail!("The installer did not finish"),
     }
 }
 
@@ -599,7 +599,7 @@ fn marker(which: &str) -> Result<&'static str> {
     match which {
         "keep-updated" => Ok("no-update.txt"),
         "rejoin" => Ok("no-autojoin.txt"),
-        _ => bail!("unknown sixm switch"),
+        _ => bail!("Unknown sixm switch"),
     }
 }
 
@@ -612,11 +612,11 @@ pub fn set_sixm_option_at(dir: &Path, which: &str, on: bool) -> Result<SixmOptio
     let file = dir.join(marker(which)?);
     if on {
         if file.exists() {
-            fs::remove_file(&file).with_context(|| format!("deleting {}", file.display()))?;
+            fs::remove_file(&file).with_context(|| format!("Deleting {}", file.display()))?;
         }
     } else {
-        fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-        fs::write(&file, b"").with_context(|| format!("writing {}", file.display()))?;
+        fs::create_dir_all(dir).with_context(|| format!("Making {}", dir.display()))?;
+        fs::write(&file, b"").with_context(|| format!("Writing {}", file.display()))?;
     }
     Ok(sixm_options_at(dir))
 }

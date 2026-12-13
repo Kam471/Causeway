@@ -167,11 +167,11 @@ function applyDetected(events: SeenAchievement[]): { newly: string[]; unlinked: 
 /** the user says which entry a game id is: keeps the link, and unlocks when the id is at 100% */
 function link(gameId: string, id: string): string | undefined {
   const a = BY_ID.get(id)
-  if (!a) return 'that achievement is not in the list.'
-  if (a.mythic) return 'this one unlocks by itself when all the others are unlocked.'
-  if (entryOfGameId(gameId)) return `game id ${gameId} is already known.`
+  if (!a) return 'That achievement is not in the list.'
+  if (a.mythic) return 'This one unlocks by itself when all the others are unlocked.'
+  if (entryOfGameId(gameId)) return `Game ID ${gameId} is already known.`
   const other = Object.entries(GAME_IDS).find(([, v]) => v === id) ?? Object.entries(doc.links).find(([x, v]) => v === id && x !== gameId)
-  if (other) return `that achievement is already game id ${other[0]}.`
+  if (other) return `That achievement is already game ID ${other[0]}.`
   doc.links[gameId] = id
   const e = latest.find(s => String(s.id) === gameId)
   if (e && e.percent >= 100) unlockIn(id, 'auto', validDate(e.at) ? e.at : new Date().toISOString())
@@ -206,7 +206,7 @@ function toast(html: string, mythic = false): void {
 
 function toastUnlocked(a: Achievement): void {
   toast(
-    `${achievementIcon(a.id)}<div class="ach-toast-text"><span class="ach-toast-title">achievement unlocked</span><span class="ach-toast-name">${
+    `${achievementIcon(a.id)}<div class="ach-toast-text"><span class="ach-toast-title">Achievement unlocked</span><span class="ach-toast-name">${
       a.gamerscore > 0 ? `<b>${a.gamerscore} g</b> ` : ''
     }${esc(a.name)}</span></div>`,
     !!a.mythic,
@@ -237,7 +237,7 @@ export async function pollAchievements(announce: boolean): Promise<boolean> {
       }
       if (unlinked.length) {
         toast(
-          `${achievementIcon('', { secret: true })}<div class="ach-toast-text"><span class="ach-toast-title">an achievement unlocked in game</span><span class="ach-toast-name">link it on the achievements page</span></div>`,
+          `${achievementIcon('', { secret: true })}<div class="ach-toast-text"><span class="ach-toast-title">An achievement unlocked in game</span><span class="ach-toast-name">Link it on the achievements page</span></div>`,
         )
       }
     }
@@ -254,17 +254,17 @@ export async function pollAchievements(announce: boolean): Promise<boolean> {
 
 function when(at: string): string {
   const d = new Date(at)
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).toLowerCase()
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
 function whenFull(at: string): string {
   const d = new Date(at)
   if (Number.isNaN(d.getTime())) return ''
-  return `${when(at)}, ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }).toLowerCase()}`
+  return `${when(at)}, ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`
 }
 
 /** there are no global stats, so the tier stands in for rarity (no real percentages anywhere) */
-const RARITY: Record<Achievement['tier'], string> = { bronze: 'common', silver: 'uncommon', gold: 'rare', platinum: 'ultra rare' }
+const RARITY: Record<Achievement['tier'], string> = { bronze: 'Common', silver: 'Uncommon', gold: 'Rare', platinum: 'Ultra rare' }
 
 type Group = 'story' | 'activities' | 'collectibles' | 'other'
 const GROUPS: Group[] = ['story', 'activities', 'collectibles', 'other']
@@ -305,15 +305,15 @@ function pendingBox(): string {
     .join('')
   return `
     <section class="ach-card ach-pending">
-      <h2 class="ach-card-title">seen in the game</h2>
-      <p class="ach-note">this game id is not one causeway knows. tell it once which achievement it is.</p>
+      <h2 class="ach-card-title">Seen in the game</h2>
+      <p class="ach-note">This game ID is not one Causeway knows. Tell it once which achievement it is.</p>
       ${list
         .map(
           s => `
         <div class="ach-pending-row">
-          <span class="ach-pending-id">game id ${esc(s.id)}, ${esc(Math.round(s.percent))}%</span>
-          <select class="select-native" data-ach-link="${esc(s.id)}" aria-label="which achievement is game id ${esc(s.id)}">
-            <option value="">which one is this?</option>${options}
+          <span class="ach-pending-id">Game ID ${esc(s.id)}, ${esc(Math.round(s.percent))}%</span>
+          <select class="select-native" data-ach-link="${esc(s.id)}" aria-label="Which achievement is game ID ${esc(s.id)}">
+            <option value="">Which one is this?</option>${options}
           </select>
         </div>`,
         )
@@ -336,7 +336,7 @@ function markSwitch(a: Achievement, u: Unlock | undefined): string {
   if (a.mythic) return ''
   // an unlock read from the game is the game's word: no switch to undo it by hand
   if (u && u.source === 'auto' && gameLinked(a.id)) return ''
-  return `<label class="ach-mark" title="${u ? 'unmark it' : 'mark it unlocked yourself'}"><span>mark</span><span class="switch"><input type="checkbox" tabindex="-1" data-ach-mark="${esc(a.id)}"${u ? ' checked' : ''}><span class="switch-track"></span></span></label>`
+  return `<label class="ach-mark" title="${u ? 'Unmark it' : 'Mark it unlocked yourself'}"><span>Mark</span><span class="switch"><input type="checkbox" tabindex="-1" data-ach-mark="${esc(a.id)}"${u ? ' checked' : ''}><span class="switch-track"></span></span></label>`
 }
 
 function card(a: Achievement, first: string): string {
@@ -344,20 +344,20 @@ function card(a: Achievement, first: string): string {
   const secret = a.hidden && !u && !showHidden
   const pct = u ? 0 : progressOf(a.id)
   const note = u
-    ? `<span class="ach-date">unlocked ${esc(when(u.at))}${u.source === 'auto' ? ' <span class="ach-tag">in game</span>' : ''}</span>`
+    ? `<span class="ach-date">Unlocked ${esc(when(u.at))}${u.source === 'auto' ? ' <span class="ach-tag">In game</span>' : ''}</span>`
     : a.mythic
-      ? '<span class="ach-date">unlocks by itself with the others</span>'
+      ? '<span class="ach-date">Unlocks by itself with the others</span>'
       : pct > 0
         ? `<span class="ach-date">${pct}%</span>`
-        : '<span class="ach-date">locked</span>'
+        : '<span class="ach-date">Locked</span>'
   return `
     <li class="ach-item ach-nav tier-${a.tier}${u ? ' unlocked' : ''}${a.mythic ? ' mythic' : ''}" tabindex="${tabStop(a, first)}" data-ach-id="${esc(a.id)}">
       ${achievementIcon(a.id, { locked: !u, secret })}
       <div class="ach-body">
-        <div class="ach-name">${secret ? 'hidden achievement' : esc(a.name)}${a.hidden && !secret ? ' <span class="ach-tag">hidden</span>' : ''}</div>
-        <div class="ach-desc">${secret ? 'turn on show hidden to see what it is.' : esc(a.description)}</div>
+        <div class="ach-name">${secret ? 'Hidden achievement' : esc(a.name)}${a.hidden && !secret ? ' <span class="ach-tag">Hidden</span>' : ''}</div>
+        <div class="ach-desc">${secret ? 'Turn on show hidden to see what it is.' : esc(a.description)}</div>
         <div class="ach-meta"><span class="ach-rarity">${RARITY[a.tier]}</span>${note}</div>
-        ${pct > 0 ? `<div class="ach-prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="progress"><span style="width:${pct}%"></span></div>` : ''}
+        ${pct > 0 ? `<div class="ach-prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Progress"><span style="width:${pct}%"></span></div>` : ''}
       </div>
       <div class="ach-side">
         ${a.gamerscore > 0 ? `<span class="ach-g">${a.gamerscore} g</span>` : ''}
@@ -374,8 +374,8 @@ function checkRow(a: Achievement, first: string): string {
   return `
     <li class="ach-row ach-nav tier-${a.tier}${u ? ' unlocked' : ''}" tabindex="${tabStop(a, first)}" data-ach-id="${esc(a.id)}">
       <span class="ach-tick" aria-hidden="true">${u ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : ''}</span>
-      <span class="ach-row-name">${secret ? 'hidden achievement' : esc(a.name)}<span class="sr-only">${u ? ', unlocked' : ', locked'}</span></span>
-      <span class="ach-row-desc">${secret ? 'show hidden to see it' : esc(a.description)}</span>
+      <span class="ach-row-name">${secret ? 'Hidden achievement' : esc(a.name)}<span class="sr-only">${u ? ', unlocked' : ', locked'}</span></span>
+      <span class="ach-row-desc">${secret ? 'Show hidden to see it' : esc(a.description)}</span>
       <span class="ach-rarity">${RARITY[a.tier]}</span>
       <span class="ach-row-state">${state}</span>
       <span class="ach-g">${a.gamerscore > 0 ? `${a.gamerscore} g` : ''}</span>
@@ -403,11 +403,11 @@ function header(done: Achievement[]): string {
     if (!last || Date.parse(at) > Date.parse(last.at)) last = { a, at }
   }
   const lastHtml = last
-    ? `<div class="ach-last">${achievementIcon(last.a.id)}<div class="ach-last-text"><span class="ach-last-label">last unlocked</span><b>${esc(last.a.name)}</b><span>${esc(whenFull(last.at))}</span></div></div>`
-    : '<div class="ach-last ach-last-none"><div class="ach-last-text"><span class="ach-last-label">last unlocked</span><span>nothing unlocked yet</span></div></div>'
+    ? `<div class="ach-last">${achievementIcon(last.a.id)}<div class="ach-last-text"><span class="ach-last-label">Last unlocked</span><b>${esc(last.a.name)}</b><span>${esc(whenFull(last.at))}</span></div></div>`
+    : '<div class="ach-last ach-last-none"><div class="ach-last-text"><span class="ach-last-label">Last unlocked</span><span>Nothing unlocked yet</span></div></div>'
   return `
       <section class="ach-card ach-summary ach-profile">
-        <div class="ach-ring" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="achievements unlocked">
+        <div class="ach-ring" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Achievements unlocked">
           <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="ach-ring-track" cx="60" cy="60" r="52" pathLength="100"/><circle class="ach-ring-fill" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${pct} 100" transform="rotate(-90 60 60)"/></svg>
           <div class="ach-ring-text"><b>${pct}%</b><span>${done.length} of ${ACHIEVEMENTS.length}</span></div>
         </div>
@@ -426,18 +426,18 @@ export function renderAchievements(): string {
   const pick = (a: Achievement) => (filter === 'all' ? true : filter === 'unlocked' ? !!doc.unlocked[a.id] : !doc.unlocked[a.id])
   const shown = sorted(ACHIEVEMENTS.filter(pick))
   const first = (shown.find(a => a.id === navId) ?? shown[0])?.id ?? ''
-  const pill = (attr: string, v: string) => `<button type="button" class="seg-btn" data-ach-${attr}="${v}" aria-pressed="${(attr === 'filter' ? filter : attr === 'view' ? view : sort === 'locked' ? 'locked first' : sort) === v}">${v}</button>`
+  const pill = (attr: string, v: string) => `<button type="button" class="seg-btn" data-ach-${attr}="${v}" aria-pressed="${(attr === 'filter' ? filter : attr === 'view' ? view : sort === 'locked' ? 'locked first' : sort) === v}">${v.charAt(0).toUpperCase() + v.slice(1)}</button>`
   let body: string
   if (!shown.length) {
-    body = `<p class="ach-note ach-empty">${filter === 'unlocked' ? 'nothing unlocked yet.' : 'nothing left to unlock.'}</p>`
+    body = `<p class="ach-note ach-empty">${filter === 'unlocked' ? 'Nothing unlocked yet.' : 'Nothing left to unlock.'}</p>`
   } else if (view === 'cards') {
-    body = `<ul class="ach-grid" aria-label="achievements">${shown.map(a => card(a, first)).join('')}</ul>`
+    body = `<ul class="ach-grid" aria-label="Achievements">${shown.map(a => card(a, first)).join('')}</ul>`
   } else {
     body = GROUPS.map(g => {
       const all = ACHIEVEMENTS.filter(a => groupOf(a) === g)
       const inGroup = shown.filter(a => groupOf(a) === g)
       if (!inGroup.length) return ''
-      return `<section class="ach-group"><h3 class="ach-group-title">${g}<span>${all.filter(a => doc.unlocked[a.id]).length} / ${all.length}</span></h3><ul class="ach-check" aria-label="${g}">${inGroup.map(a => checkRow(a, first)).join('')}</ul></section>`
+      return `<section class="ach-group"><h3 class="ach-group-title">${g.charAt(0).toUpperCase() + g.slice(1)}<span>${all.filter(a => doc.unlocked[a.id]).length} / ${all.length}</span></h3><ul class="ach-check" aria-label="${g.charAt(0).toUpperCase() + g.slice(1)}">${inGroup.map(a => checkRow(a, first)).join('')}</ul></section>`
     }).join('')
   }
   const out = `
@@ -445,14 +445,14 @@ export function renderAchievements(): string {
       ${header(done)}
       ${pendingBox()}
       <div class="ach-toolbar">
-        <div class="segmented" role="group" aria-label="view">${pill('view', 'cards')}${pill('view', 'checklist')}</div>
-        <div class="segmented" role="group" aria-label="filter">${pill('filter', 'all')}${pill('filter', 'unlocked')}${pill('filter', 'locked')}</div>
+        <div class="segmented" role="group" aria-label="View">${pill('view', 'cards')}${pill('view', 'checklist')}</div>
+        <div class="segmented" role="group" aria-label="Filter">${pill('filter', 'all')}${pill('filter', 'unlocked')}${pill('filter', 'locked')}</div>
         <details class="ach-more" data-ach-more="1"${moreOpen ? ' open' : ''}>
-          <summary class="btn sm ghost">more</summary>
+          <summary class="btn sm ghost">More</summary>
           <div class="ach-more-menu">
-            <div class="segmented" role="group" aria-label="sort">${pill('sort', 'recent')}${pill('sort', 'locked first')}${pill('sort', 'gamerscore')}</div>
-            <label class="ach-mark"><span>pictures</span><span class="switch"><input type="checkbox" data-ach-pictures="1"${picturesOn() ? ' checked' : ''}><span class="switch-track"></span></span></label>
-            <label class="ach-mark"><span>show hidden</span><span class="switch"><input type="checkbox" data-ach-hidden="1"${showHidden ? ' checked' : ''}><span class="switch-track"></span></span></label>
+            <div class="segmented" role="group" aria-label="Sort">${pill('sort', 'recent')}${pill('sort', 'locked first')}${pill('sort', 'gamerscore')}</div>
+            <label class="ach-mark"><span>Pictures</span><span class="switch"><input type="checkbox" data-ach-pictures="1"${picturesOn() ? ' checked' : ''}><span class="switch-track"></span></span></label>
+            <label class="ach-mark"><span>Show hidden</span><span class="switch"><input type="checkbox" data-ach-hidden="1"${showHidden ? ' checked' : ''}><span class="switch-track"></span></span></label>
           </div>
         </details>
       </div>
@@ -469,6 +469,21 @@ export function renderAchievements(): string {
 /** one line under the page title */
 export function achievementsMeta(): string {
   return `${ACHIEVEMENTS.filter(a => doc.unlocked[a.id]).length} of ${ACHIEVEMENTS.length} unlocked`
+}
+
+/** what the discord status can say: unlocked of total, the gamerscore, and the chapter (one after the last "Complete Chapter n" unlocked) */
+export function achievementProgress(): { done: number; total: number; score: number; chapter: number | null } {
+  let done = 0
+  let score = 0
+  let last = 0
+  for (const a of ACHIEVEMENTS) {
+    if (!doc.unlocked[a.id]) continue
+    done++
+    score += a.gamerscore
+    const m = /^Complete Chapter (\d+)\.?$/.exec(a.description)
+    if (m) last = Math.max(last, Number(m[1]))
+  }
+  return { done, total: ACHIEVEMENTS.length, score, chapter: last + 1 }
 }
 
 /** a click on the page. returns true when it was ours and the page should be drawn again */
@@ -490,7 +505,7 @@ export function achievementsChange(t: HTMLInputElement | HTMLSelectElement): { h
   const d = t.dataset
   if (d.achMark) {
     const a = BY_ID.get(d.achMark)
-    if (!a || a.mythic) return { handled: true, error: 'this one unlocks by itself when all the others are unlocked.' }
+    if (!a || a.mythic) return { handled: true, error: 'This one unlocks by itself when all the others are unlocked.' }
     if ((t as HTMLInputElement).checked) unlockIn(a.id, 'manual', new Date().toISOString())
     else lock(a.id)
     save()
@@ -614,9 +629,20 @@ export function nextAchievement(): { name: string; percent: number } | null {
   for (const a of ACHIEVEMENTS) {
     if (doc.unlocked[a.id] || a.mythic) continue
     const p = progressOf(a.id)
-    if (p > 0 && (!best || p > best.percent)) best = { name: a.hidden ? 'a secret achievement' : a.name, percent: p }
+    if (p > 0 && (!best || p > best.percent)) best = { name: a.hidden ? 'A secret achievement' : a.name, percent: p }
   }
   return best
+}
+
+/** the name of the achievement unlocked last, for the discord status */
+export function lastUnlockedName(): string | null {
+  let last: { name: string; at: number } | null = null
+  for (const a of ACHIEVEMENTS) {
+    const u = doc.unlocked[a.id]
+    const at = u ? Date.parse(u.at) || 0 : -1
+    if (u && (!last || at >= last.at)) last = { name: a.name, at }
+  }
+  return last?.name ?? null
 }
 
 /** for the session card: how many entries unlocked between two log times (UTC, as the log writes them) */

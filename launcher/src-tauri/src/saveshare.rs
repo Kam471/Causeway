@@ -90,7 +90,7 @@ pub fn pack(slot: &SlotDir, causeway_build: &str) -> Result<(Vec<u8>, Manifest)>
         created: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
     };
     if !slot_folder_ok(&manifest.folder) {
-        bail!("that save slot has an odd folder name");
+        bail!("That save slot has an odd folder name");
     }
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -100,29 +100,29 @@ pub fn pack(slot: &SlotDir, causeway_build: &str) -> Result<(Vec<u8>, Manifest)>
     add_tree(&mut zw, &slot.dir, &manifest.folder, opts, &mut total)?;
     let bytes = zw.finish()?.into_inner();
     if bytes.len() > MAX_ZIP {
-        bail!("the save is over 8 MB");
+        bail!("The save is over 8 MB");
     }
     Ok((bytes, manifest))
 }
 
 fn add_tree(zw: &mut zip::ZipWriter<Cursor<Vec<u8>>>, dir: &Path, prefix: &str, opts: zip::write::SimpleFileOptions, total: &mut u64) -> Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?.flatten().collect();
+    let mut entries: Vec<_> = fs::read_dir(dir).with_context(|| format!("Reading {}", dir.display()))?.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     zw.add_directory(format!("{prefix}/"), opts)?;
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
         if !plain_name(&name) {
-            bail!("the save has an odd file name: {name}");
+            bail!("The save has an odd file name: {name}");
         }
         let kind = e.file_type()?;
         let inner = format!("{prefix}/{name}");
         if kind.is_dir() {
             add_tree(zw, &e.path(), &inner, opts, total)?;
         } else if kind.is_file() {
-            let data = fs::read(e.path()).with_context(|| format!("reading {}", e.path().display()))?;
+            let data = fs::read(e.path()).with_context(|| format!("Reading {}", e.path().display()))?;
             *total += data.len() as u64;
             if *total > MAX_UNPACKED {
-                bail!("the save is too big to send");
+                bail!("The save is too big to send");
             }
             zw.start_file(inner, opts)?;
             zw.write_all(&data)?;
@@ -134,7 +134,7 @@ fn add_tree(zw: &mut zip::ZipWriter<Cursor<Vec<u8>>>, dir: &Path, prefix: &str, 
 /// Checks one name inside the zip: only `MANIFEST` and paths under `folder/`, plain parts only.
 /// Gives the path parts below the slot folder (empty for the folder itself).
 fn check_entry<'a>(name: &'a str, folder: &str) -> Result<Vec<&'a str>> {
-    let bad = || anyhow!("the save zip has a path that is not allowed: {}", name.chars().take(80).collect::<String>());
+    let bad = || anyhow!("The save ZIP has a path that is not allowed: {}", name.chars().take(80).collect::<String>());
     if name.contains('\\') || name.contains(':') || name.starts_with('/') || name.contains('\0') {
         return Err(bad());
     }
@@ -152,26 +152,26 @@ fn check_entry<'a>(name: &'a str, folder: &str) -> Result<Vec<&'a str>> {
 /// Gives the manifest; the slot ends up in `into/<manifest.folder>`.
 pub fn unpack(bytes: &[u8], into: &Path) -> Result<Manifest> {
     if bytes.len() > MAX_ZIP {
-        bail!("the save is over 8 MB");
+        bail!("The save is over 8 MB");
     }
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("the save is not a zip")?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("The save is not a ZIP")?;
     if zip.len() > MAX_ENTRIES {
-        bail!("the save zip has too many files");
+        bail!("The save ZIP has too many files");
     }
     let manifest: Manifest = {
-        let mut f = zip.by_name(MANIFEST).context("the save zip has no causeway manifest")?;
+        let mut f = zip.by_name(MANIFEST).context("The save ZIP has no Causeway manifest")?;
         let mut buf = Vec::new();
         f.by_ref().take(64 * 1024).read_to_end(&mut buf)?;
-        serde_json::from_slice(&buf).context("the save manifest is damaged")?
+        serde_json::from_slice(&buf).context("The save manifest is damaged")?
     };
     if !slot_folder_ok(&manifest.folder) || slot_base(&manifest.folder) != manifest.slot {
-        bail!("the save manifest names an odd slot");
+        bail!("The save manifest names an odd slot");
     }
     if !plain_name(&manifest.user) || !plain_name(&manifest.title) {
-        bail!("the save manifest names an odd folder");
+        bail!("The save manifest names an odd folder");
     }
     let root = into.join(&manifest.folder);
-    fs::create_dir_all(&root).with_context(|| format!("making {}", root.display()))?;
+    fs::create_dir_all(&root).with_context(|| format!("Making {}", root.display()))?;
     let mut total = 0u64;
     let mut files = 0;
     for i in 0..zip.len() {
@@ -183,7 +183,7 @@ pub fn unpack(bytes: &[u8], into: &Path) -> Result<Manifest> {
         let parts = check_entry(&name, &manifest.folder)?;
         // the zip crate's own check, too
         if f.enclosed_name().is_none() {
-            bail!("the save zip has a path that is not allowed");
+            bail!("The save ZIP has a path that is not allowed");
         }
         let mut dest: PathBuf = root.clone();
         for p in &parts {
@@ -194,23 +194,23 @@ pub fn unpack(bytes: &[u8], into: &Path) -> Result<Manifest> {
             continue;
         }
         if parts.is_empty() {
-            bail!("the save zip has a path that is not allowed");
+            bail!("The save ZIP has a path that is not allowed");
         }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut out = fs::File::create(&dest).with_context(|| format!("writing {}", dest.display()))?;
+        let mut out = fs::File::create(&dest).with_context(|| format!("Writing {}", dest.display()))?;
         // never trust the sizes in the zip: count what comes out
         let left = MAX_UNPACKED - total;
         let n = std::io::copy(&mut f.by_ref().take(left + 1), &mut out)?;
         total += n;
         if total > MAX_UNPACKED {
-            bail!("the save unpacks to too much");
+            bail!("The save unpacks to too much");
         }
         files += 1;
     }
     if files == 0 {
-        bail!("the save zip is empty");
+        bail!("The save ZIP is empty");
     }
     Ok(manifest)
 }
@@ -232,10 +232,10 @@ pub struct Installed {
 pub fn install(paths: &Paths, unpacked: &Path, manifest: &Manifest) -> Result<Installed> {
     let from = unpacked.join(&manifest.folder);
     if !from.is_dir() || !slot_folder_ok(&manifest.folder) {
-        bail!("the unpacked save is not there");
+        bail!("The unpacked save is not there");
     }
     let data = rig::saves_dir(paths);
-    fs::create_dir_all(&data).with_context(|| format!("making {}", data.display()))?;
+    fs::create_dir_all(&data).with_context(|| format!("Making {}", data.display()))?;
     // 1. the backup, before anything in play\data changes
     let backup = rig::backup_saves(paths, BACKUP_TAG)?;
 
@@ -245,7 +245,7 @@ pub fn install(paths: &Paths, unpacked: &Path, manifest: &Manifest) -> Result<In
         .max_by_key(|d| d.modified)
         .and_then(|d| d.dir.parent().map(Path::to_owned))
         .unwrap_or_else(|| data.join("7952987A").join("saves").join(&manifest.user).join(&manifest.title));
-    fs::create_dir_all(&title_dir).with_context(|| format!("making {}", title_dir.display()))?;
+    fs::create_dir_all(&title_dir).with_context(|| format!("Making {}", title_dir.display()))?;
 
     // 3. copied in under a temporary name first, so a half copy never looks like a slot
     let staging = title_dir.join(format!("incoming-{}.partial", std::process::id()));
@@ -263,11 +263,11 @@ pub fn install(paths: &Paths, unpacked: &Path, manifest: &Manifest) -> Result<In
     for e in fs::read_dir(&title_dir)?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if e.path() != staging && slot_base(&name).to_ascii_uppercase() == base && e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            fs::remove_dir_all(e.path()).with_context(|| format!("replacing {name}"))?;
+            fs::remove_dir_all(e.path()).with_context(|| format!("Replacing {name}"))?;
             replaced = true;
         }
     }
-    fs::rename(&staging, title_dir.join(&manifest.folder)).context("naming the new slot")?;
+    fs::rename(&staging, title_dir.join(&manifest.folder)).context("Naming the new slot")?;
     Ok(Installed { backup, folder: manifest.folder.clone(), mission: manifest.mission.clone(), percent: manifest.percent, replaced })
 }
 

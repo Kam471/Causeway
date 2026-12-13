@@ -93,9 +93,9 @@ test('the invite is shared only while playing and hosting, and only a clean code
 })
 
 test('cards: presence words, dots, build warning and the join button', () => {
-  assert.equal(presenceText(friend()), 'playing · car service')
-  assert.equal(presenceText(friend({ status: 'launcher' })), 'in the launcher')
-  assert.equal(presenceText(friend({ status: 'offline' })), 'offline')
+  assert.equal(presenceText(friend()), 'Playing · Car Service')
+  assert.equal(presenceText(friend({ status: 'launcher' })), 'In the launcher')
+  assert.equal(presenceText(friend({ status: 'offline' })), 'Offline')
   assert.equal(presenceDot('playing'), 'ok')
   assert.equal(presenceDot('offline'), 'hollow')
   assert.ok(buildDiffers('b1', 'b2'))
@@ -113,17 +113,17 @@ test('compare marks who leads', () => {
   assert.deepEqual(
     rows.map(r => [r.label, r.mine, r.theirs, r.lead]),
     [
-      ['story', '50%', '40%', -1],
-      ['mission', 'x', 'car service', 0],
-      ['achievements', '10/55', '10/55', 0],
-      ['gamerscore', '100', '200', 1],
+      ['Story', '50%', '40%', -1],
+      ['Mission', 'X', 'Car Service', 0],
+      ['Achievements', '10/55', '10/55', 0],
+      ['Gamerscore', '100', '200', 1],
     ],
   )
 })
 
-test('words are short and lowercase, no em dashes', () => {
+test('words are short and start with a capital, no em dashes', () => {
   for (const t of [SHARED_TEXT, presenceText(friend()), plainOnlineError(new Error('No Connection — Try Again'))]) {
-    assert.equal(t, t.toLowerCase())
+    assert.match(t, /^[A-Z0-9]/)
     assert.ok(!/[–—]/.test(t))
   }
   assert.ok(SHARED_TEXT.length < 200)
@@ -147,17 +147,17 @@ const save = (over: Partial<SaveItem> = {}): SaveItem => ({
 })
 
 test('save inbox lines', () => {
-  assert.equal(inboxLine(save(), 0), 'bob sent you a save: car service, 42%, expires in 7 days')
-  assert.equal(inboxLine(save(), 6 * 86_400_000 + 1), 'bob sent you a save: car service, 42%, expires in 1 day')
+  assert.equal(inboxLine(save(), 0), 'bob sent you a save: Car Service, 42%, expires in 7 days')
+  assert.equal(inboxLine(save(), 6 * 86_400_000 + 1), 'bob sent you a save: Car Service, 42%, expires in 1 day')
   assert.equal(inboxLine(save({ mission: '' }), 7 * 86_400_000), 'bob sent you a save: a story save, 42%, expired')
-  assert.equal(sentLine(save({ nick: 'amy', percent: 100.4 }), 0), 'sent to amy: car service, 100%, expires in 7 days')
+  assert.equal(sentLine(save({ nick: 'amy', percent: 100.4 }), 0), 'Sent to amy: Car Service, 100%, expires in 7 days')
   assert.equal(daysLeft(10, 0), 1)
   assert.equal(daysLeft(0, 10), 0)
 })
 
 test('save confirm and result words', () => {
-  assert.equal(sendConfirmText({ slot: 'SARC0015', mission: 'Island Dreams', percent: 50 }, 'bob'), 'send island dreams, 50% to bob?')
-  assert.equal(sendConfirmText(null, 'bob'), 'no story save to send yet')
+  assert.equal(sendConfirmText({ slot: 'SARC0015', mission: 'Island Dreams', percent: 50 }, 'bob'), 'Send Island Dreams, 50% to bob?')
+  assert.equal(sendConfirmText(null, 'bob'), 'No story save to send yet')
   const used = { backup: 'before-friend-save-1', folder: 'SARC0015~ab', mission: 'Chapter 3', percent: 69, replaced: true }
   assert.match(usedText(used, 'bob'), /took the place of your sarc0015/)
   assert.match(usedText({ ...used, replaced: false }, 'bob'), /other saves are as they were/)

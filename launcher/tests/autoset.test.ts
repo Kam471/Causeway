@@ -45,7 +45,7 @@ test('rtx 5070 ti at 32:9: 4x frames, fast rt, model k, half scale for the wide 
     LARP_UPSCALER_SCALE: '"0.5"',
   })
   assert.equal(pickFrameCap(d), 60)
-  assert.equal(detectedText(d), 'rtx 5070 ti, 16 gb, 5120x1440, 32:9')
+  assert.equal(detectedText(d), 'RTX 5070 Ti, 16 GB, 5120x1440, 32:9')
   assert.deepEqual(pickNotes(d), [REFLEX_NOTE])
 })
 
@@ -84,7 +84,7 @@ test('amd 7800 xt at 21:9: frame generation and ray reconstruction off, a note',
   })
   assert.equal(pickFrameCap(d), 60)
   assert.equal(pickNotes(d)[0], NOT_NVIDIA_NOTE)
-  assert.equal(detectedText(d), 'radeon rx 7800 xt, 16 gb, 3440x1440, 21:9')
+  assert.equal(detectedText(d), 'Radeon RX 7800 XT, 16 GB, 3440x1440, 21:9')
 })
 
 test('a big rtx 40 keeps the daily rt and gets 2x frames and 0.67 at 1440p', () => {
@@ -112,9 +112,9 @@ test('only switches the script has are set, and unchanged ones are left out', ()
   assert.deepEqual(changesOnly(ops, { ...now, LARP_DLSS_PRESET: { on: false, val: '"K"' } }).map(o => o.name), ['LARP_DLSS_PRESET'])
 })
 
-test('the words are short and lowercase with no dashes', () => {
+test('the words are short, start with a capital or a digit and have no dashes', () => {
   for (const t of [...Object.values(WHY), REFLEX_NOTE, NOT_NVIDIA_NOTE]) {
-    assert.equal(t, t.toLowerCase())
+    assert.match(t, /^[A-Z0-9]/)
     assert.ok(!/[–—]/.test(t))
     assert.ok(t.length <= 80)
   }

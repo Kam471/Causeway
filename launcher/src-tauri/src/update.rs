@@ -132,7 +132,7 @@ pub fn read_release(release: &serde_json::Value, current: &str) -> UpdateInfo {
         notes_line: release["body"].as_str().and_then(first_notes_line),
     };
     let Some(setup) = setup else {
-        info.note = Some("the latest release has no launcher setup".to_owned());
+        info.note = Some("The latest release has no launcher setup".to_owned());
         return info;
     };
     info.setup_name = name_of(setup);
@@ -140,16 +140,16 @@ pub fn read_release(release: &serde_json::Value, current: &str) -> UpdateInfo {
     info.setup_size = setup["size"].as_u64().unwrap_or(0);
     info.sums_url = sums.and_then(|s| s["browser_download_url"].as_str()).unwrap_or("").to_owned();
     let (Some(offered), Some(have)) = (offered_version(&tag, &info.setup_name), Version::parse(current)) else {
-        info.note = Some("the latest release has no version number".to_owned());
+        info.note = Some("The latest release has no version number".to_owned());
         return info;
     };
     info.latest = Some(format!("{}.{}.{}", offered.nums[0], offered.nums[1], offered.nums[2]));
     if offered <= have {
-        info.note = Some("causeway is up to date".to_owned());
+        info.note = Some("Causeway is up to date".to_owned());
     } else if info.sums_url.is_empty() {
-        info.note = Some("an update is out but has no SHA256SUMS, so it is not offered".to_owned());
+        info.note = Some("An update is out but has no SHA256SUMS, so it is not offered".to_owned());
     } else if !info.setup_url.starts_with("https://github.com/") {
-        info.note = Some("an update is out but not on github, so it is not offered".to_owned());
+        info.note = Some("An update is out but not on GitHub, so it is not offered".to_owned());
     } else {
         info.available = true;
     }
@@ -180,21 +180,21 @@ pub fn update_dir() -> PathBuf {
 /// it. Returns the verified setup's path; on a mismatch the setup is deleted and the reason given.
 pub fn download(info: &UpdateInfo, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
     if !info.available {
-        bail!("no update to download");
+        bail!("No update to download");
     }
     let name = Path::new(&info.setup_name)
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty() && !n.contains(['/', '\\']))
-        .context("the setup has no usable file name")?
+        .context("The setup has no usable file name")?
         .to_owned();
     let dir = update_dir();
     let sums_path = dir.join("SHA256SUMS");
-    net::download(&info.sums_url, &sums_path, MAX_SUMS, |_, _| {}, || false).context("downloading SHA256SUMS")?;
-    let sums = fs::read_to_string(&sums_path).context("reading SHA256SUMS")?;
+    net::download(&info.sums_url, &sums_path, MAX_SUMS, |_, _| {}, || false).context("Downloading SHA256SUMS")?;
+    let sums = fs::read_to_string(&sums_path).context("Reading SHA256SUMS")?;
     let expected = sum_for(&sums, &name).context("SHA256SUMS does not list the setup, so it was not used")?;
     let setup = dir.join(&name);
-    let actual = net::download(&info.setup_url, &setup, MAX_SETUP, progress, || false).context("downloading the setup")?;
+    let actual = net::download(&info.setup_url, &setup, MAX_SETUP, progress, || false).context("Downloading the setup")?;
     if let Err(e) = net::verify_sha256(&expected, &actual) {
         let _ = fs::remove_file(&setup);
         return Err(e);
@@ -206,13 +206,13 @@ pub fn download(info: &UpdateInfo, progress: impl FnMut(u64, u64)) -> Result<Pat
 /// again. The caller exits right after. Never while the game runs.
 pub fn install(setup: &Path) -> Result<()> {
     if crate::rig::game_running() {
-        bail!("close the game first: causeway never updates while it runs");
+        bail!("Close the game first: Causeway never updates while it runs");
     }
     let dir = update_dir();
     if setup.parent() != Some(dir.as_path()) || !setup.is_file() {
-        bail!("that is not a downloaded update");
+        bail!("That is not a downloaded update");
     }
-    let me = std::env::current_exe().context("finding causeway's own exe")?;
+    let me = std::env::current_exe().context("Finding Causeway's own exe")?;
     let quote = |p: &Path| p.display().to_string().replace('\'', "''");
     let script = format!(
         "Start-Sleep -Seconds 2; $p = Start-Process -FilePath '{}' -ArgumentList '/S' -Verb RunAs -Wait -PassThru; if (Test-Path -LiteralPath '{}') {{ Start-Process -FilePath '{}' }}",
@@ -224,7 +224,7 @@ pub fn install(setup: &Path) -> Result<()> {
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .context("starting the setup")?;
+        .context("Starting the setup")?;
     Ok(())
 }
 

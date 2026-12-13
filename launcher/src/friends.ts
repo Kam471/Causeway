@@ -101,14 +101,14 @@ function announce(items: FeedItem[]): void {
   // the page tells it already when the launcher is in front
   if (!document.hidden && document.hasFocus()) return
   for (const x of items.filter(i => NOTIFY_KINDS.includes(i.kind)).slice(0, 3)) {
-    void invoke('notify', { title: 'causeway', body: x.text }).catch(() => {})
+    void invoke('notify', { title: 'Causeway', body: x.text }).catch(() => {})
   }
 }
 
 /** a friend code from a causeway://add link: filled in, the owner presses add */
 export function fillFriendCode(code: string): void {
   codeDraft = showCode(code)
-  setNote(`add ${showCode(code)} from a link? press add to send the request.`)
+  setNote(`Add ${showCode(code)} from a link? Press add to send the request.`)
   redraw()
 }
 
@@ -328,7 +328,7 @@ async function act(fn: () => Promise<void>): Promise<void> {
 async function turnOn(): Promise<void> {
   const nick = cleanNick(nickDraft)
   if (!nick) {
-    setNote('pick a nickname: 1 to 24 letters, digits or spaces', true)
+    setNote('Pick a nickname: 1 to 24 letters, digits or spaces', true)
     redraw()
     return
   }
@@ -337,14 +337,14 @@ async function turnOn(): Promise<void> {
     nickDraft = view.nick
     lastRunning = hooks?.running() ?? false
     await beat()
-    setNote('friends are on. send your code to a friend.')
+    setNote('Friends are on. Send your code to a friend.')
   })
 }
 
 async function friendAction(action: 'request' | 'accept' | 'remove', code: string, done: string): Promise<void> {
   await act(async () => {
     const r = await invoke<{ state?: string } | null>('online_friend', { action, code })
-    setNote(r?.state === 'friends' && action === 'request' ? 'you are friends now' : done)
+    setNote(r?.state === 'friends' && action === 'request' ? 'You are friends now' : done)
   })
 }
 
@@ -370,7 +370,7 @@ function section(title: string, body: string, extra = ''): string {
 }
 
 function nickInput(): string {
-  return `<input type="text" class="input cw-fr-input" id="fr-nick" data-fr-input="nick" maxlength="24" value="${esc(nickDraft)}" placeholder="nickname" spellcheck="false" autocomplete="off"${busy ? ' disabled' : ''}>`
+  return `<input type="text" class="input cw-fr-input" id="fr-nick" data-fr-input="nick" maxlength="24" value="${esc(nickDraft)}" placeholder="Nickname" spellcheck="false" autocomplete="off"${busy ? ' disabled' : ''}>`
 }
 
 function offHtml(): string {
@@ -379,9 +379,9 @@ function offHtml(): string {
   return section(
     'friends',
     row(
-      'turn on friends',
-      esc(ready ? SHARED_TEXT : 'the friends server is not set up in this build yet.'),
-      `${nickInput()}<button type="button" class="btn sm primary" data-fr="on"${busy || !ready ? ' disabled' : ''}>${ICON_FRIENDS}<span>turn on</span></button>`,
+      'Turn on friends',
+      esc(ready ? SHARED_TEXT : 'The friends server is not set up in this build yet.'),
+      `${nickInput()}<button type="button" class="btn sm primary" data-fr="on"${busy || !ready ? ' disabled' : ''}>${ICON_FRIENDS}<span>Turn on</span></button>`,
       'cw-first',
     ),
     'cw-first',
@@ -394,7 +394,7 @@ function cardHtml(f: FriendCard): string {
   const removeKey = `remove:${f.code}`
   const switchBtn = buildSwitchHtml(f, differs, running)
   const join = canJoin(f, running)
-    ? `<button type="button" class="btn sm primary" data-fr="join" data-code="${esc(f.code)}"${busy ? ' disabled' : ''}>${icons.play}<span>join</span></button>`
+    ? `<button type="button" class="btn sm primary" data-fr="join" data-code="${esc(f.code)}"${busy ? ' disabled' : ''}>${icons.play}<span>Join</span></button>`
     : ''
   return `
     <li class="cw-fr-card is-${f.status}" data-code="${esc(f.code)}">
@@ -405,21 +405,21 @@ function cardHtml(f: FriendCard): string {
       </div>
       <p class="cw-fr-status">${esc(presenceText(f))}</p>
       <div class="cw-fr-stats">
-        <span title="story progress"><b>${f.story_percent}%</b> story</span>
-        <span title="achievements"><b>${f.achievements_unlocked}/${ACHIEVEMENTS.length}</b> achievements</span>
-        <span title="gamerscore"><b>${f.gamerscore}</b> g</span>
+        <span title="Story progress"><b>${f.story_percent}%</b> story</span>
+        <span title="Achievements"><b>${f.achievements_unlocked}/${ACHIEVEMENTS.length}</b> achievements</span>
+        <span title="Gamerscore"><b>${f.gamerscore}</b> g</span>
       </div>
-      <div class="cw-fr-bar" role="progressbar" aria-label="story" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${f.story_percent}"><span style="width:${Math.max(0, Math.min(100, f.story_percent))}%"></span></div>
-      <p class="cw-fr-build" title="game ${esc(f.game_build || 'unknown')}">build ${esc((f.causeway_build || 'unknown').toLowerCase())}${
-        differs ? ' <span class="cw-fr-warn"><span class="dot warn" aria-hidden="true"></span>build differs</span>' : ''
+      <div class="cw-fr-bar" role="progressbar" aria-label="Story" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${f.story_percent}"><span style="width:${Math.max(0, Math.min(100, f.story_percent))}%"></span></div>
+      <p class="cw-fr-build" title="Game ${esc(f.game_build || 'unknown')}">Build ${esc((f.causeway_build || 'unknown').toLowerCase())}${
+        differs ? ' <span class="cw-fr-warn"><span class="dot warn" aria-hidden="true"></span>Build differs</span>' : ''
       }</p>
       <div class="cw-fr-actions">
         ${join}
         ${switchBtn}
         ${sendSaveButton(f)}
-        <button type="button" class="btn sm" data-fr="compare" data-code="${esc(f.code)}" aria-pressed="${compareCode === f.code}">compare</button>
+        <button type="button" class="btn sm" data-fr="compare" data-code="${esc(f.code)}" aria-pressed="${compareCode === f.code}">Compare</button>
         <button type="button" class="btn sm cw-del${armed === removeKey ? ' is-armed' : ''}" data-fr="remove" data-code="${esc(f.code)}"${busy ? ' disabled' : ''}>${
-          armed === removeKey ? 'click again' : 'remove'
+          armed === removeKey ? 'Click again' : 'remove'
         }</button>
       </div>
       ${armed === `send:${f.code}` ? `<p class="cw-fr-confirm" role="status">${esc(sendConfirmText(sendPreview, f.nick))}</p>` : ''}
@@ -435,7 +435,7 @@ function buildSwitchHtml(f: FriendCard, differs: boolean, running: boolean): str
   if (differs) {
     const rb = rollbackFor(f.causeway_build, rbs)
     if (!rb) return ''
-    return `<button type="button" class="btn sm" data-rollback="${esc(rb.path)}" data-prev-build="${esc(mine)}" title="installs ${esc(rb.name)} in place of ${esc(mine)}. saves stay, a copy is made at the next play. click twice."${off}>${icons.revert}<span>switch to their build</span></button>`
+    return `<button type="button" class="btn sm" data-rollback="${esc(rb.path)}" data-prev-build="${esc(mine)}" title="Installs ${esc(rb.name)} in place of ${esc(mine)}. Saves stay, a copy is made at the next play. Click twice."${off}>${icons.revert}<span>Switch to their build</span></button>`
   }
   let before = ''
   try {
@@ -446,14 +446,14 @@ function buildSwitchHtml(f: FriendCard, differs: boolean, running: boolean): str
   if (!before || before.toLowerCase() === mine.toLowerCase()) return ''
   const back = rollbackFor(before, rbs)
   if (!back) return ''
-  return `<button type="button" class="btn sm" data-rollback="${esc(back.path)}" data-back-mine="1" title="puts ${esc(back.name)} back. click twice."${off}>${icons.revert}<span>back to mine</span></button>`
+  return `<button type="button" class="btn sm" data-rollback="${esc(back.path)}" data-back-mine="1" title="Puts ${esc(back.name)} back. Click twice."${off}>${icons.revert}<span>Back to mine</span></button>`
 }
 
 /** "send my save": the first press shows what goes (mission, %), the second sends it */
 function sendSaveButton(f: FriendCard, where = 'send-save'): string {
   const on = armed === `send:${f.code}`
   return `<button type="button" class="btn sm${on ? ' primary is-armed' : ''}" data-fr="${where}" data-code="${esc(f.code)}"${busy ? ' disabled' : ''}>${
-    on ? 'yes, send it' : where === 'coop-send' ? `share with ${esc(f.nick)}` : 'send my save'
+    on ? 'Yes, send it' : where === 'coop-send' ? `Share with ${esc(f.nick)}` : 'Send my save'
   }</button>`
 }
 
@@ -465,11 +465,11 @@ function savesHtml(): string {
   if (undo) {
     rows.push(
       row(
-        'put back my old save',
-        esc(running ? 'close the game first.' : `your saves as they were before ${undo.nick}'s save.`),
+        'Put back my old save',
+        esc(running ? 'Close the game first.' : `Your saves as they were before ${undo.nick}'s save.`),
         `<button type="button" class="btn sm${armed === 'undo-save' ? ' is-armed' : ''}" data-fr="undo-save"${busy || running ? ' disabled' : ''}>${
-          armed === 'undo-save' ? 'click again' : 'put back'
-        }</button><button type="button" class="btn sm" data-fr="keep-save"${busy ? ' disabled' : ''}>keep this one</button>`,
+          armed === 'undo-save' ? 'Click again' : 'Put back'
+        }</button><button type="button" class="btn sm" data-fr="keep-save"${busy ? ' disabled' : ''}>Keep this one</button>`,
       ),
     )
   }
@@ -477,13 +477,13 @@ function savesHtml(): string {
     rows.push(
       row(
         esc(s.nick),
-        esc(inboxLine(s, now) + (running ? '. close the game to use it.' : '. your saves are backed up first.')),
-        `<button type="button" class="btn sm primary" data-fr="use-save" data-code="${esc(s.id)}"${busy || running ? ' disabled' : ''}>use this save</button><button type="button" class="btn sm" data-fr="decline-save" data-code="${esc(s.id)}"${busy ? ' disabled' : ''}>decline</button>`,
+        esc(inboxLine(s, now) + (running ? '. Close the game to use it.' : '. Your saves are backed up first.')),
+        `<button type="button" class="btn sm primary" data-fr="use-save" data-code="${esc(s.id)}"${busy || running ? ' disabled' : ''}>Use this save</button><button type="button" class="btn sm" data-fr="decline-save" data-code="${esc(s.id)}"${busy ? ' disabled' : ''}>Decline</button>`,
       ),
     )
   }
   for (const s of saves?.sent ?? []) {
-    rows.push(row(esc(s.nick), esc(sentLine(s, now)), `<button type="button" class="btn sm" data-fr="unsend-save" data-code="${esc(s.id)}"${busy ? ' disabled' : ''}>take back</button>`))
+    rows.push(row(esc(s.nick), esc(sentLine(s, now)), `<button type="button" class="btn sm" data-fr="unsend-save" data-code="${esc(s.id)}"${busy ? ' disabled' : ''}>Take back</button>`))
   }
   return rows.length ? section('saves', rows.join('')) : ''
 }
@@ -502,7 +502,7 @@ export function coopSaveShareHtml(): string {
 export function coopSaveShareHint(): string {
   const f = list?.friends.find(x => armed === `send:${x.code}`)
   if (f) return sendConfirmText(sendPreview, f.nick)
-  return note && coopNote ? note.text : 'so you both start from the same point'
+  return note && coopNote ? note.text : 'So you both start from the same point'
 }
 
 /** the note came from the co-op shortcut (shown there, too) */
@@ -517,7 +517,7 @@ function compareHtml(): string {
   return section(
     'compare',
     `<table class="cw-fr-compare">
-      <thead><tr><th></th><th>you</th><th>${esc(them.nick)}</th></tr></thead>
+      <thead><tr><th></th><th>You</th><th>${esc(them.nick)}</th></tr></thead>
       <tbody>${rows.map(r => `<tr><th scope="row">${esc(r.label)}</th>${cell(r.mine, r.lead < 0)}${cell(r.theirs, r.lead > 0)}</tr>`).join('')}</tbody>
     </table>`,
   )
@@ -531,7 +531,7 @@ function feedHtml(): string {
     .slice(0, 12)
     .map(x => `<li class="cw-fr-feed-item is-${x.kind}"><span class="cw-fr-feed-text">${esc(x.text)}</span><span class="cw-fr-feed-when">${esc(feedWhen(x.at, now))}</span></li>`)
     .join('')
-  const more = feed.length > 12 ? `<p class="cw-fr-empty">${feed.length - 12} older kept on this pc.</p>` : ''
+  const more = feed.length > 12 ? `<p class="cw-fr-empty">${feed.length - 12} older kept on this PC.</p>` : ''
   return section('activity', `<ul class="cw-fr-feed">${items}</ul>${more}`)
 }
 
@@ -541,22 +541,22 @@ function onHtml(): string {
   const you = section(
     'you',
     row(
-      'your friend code',
-      'send it to a friend. they add it here.',
-      `<code class="cw-fr-mycode">${esc(showCode(code))}</code><button type="button" class="btn sm" data-fr="copy"${code ? '' : ' disabled'}>${icons.copy}<span>copy</span></button><button type="button" class="btn sm" data-fr="copy-link"${code ? '' : ' disabled'} title="${esc(code ? inviteLink(code) : '')}">${icons.copy}<span>copy invite link</span></button>`,
+      'Your friend code',
+      'Send it to a friend. They add it here.',
+      `<code class="cw-fr-mycode">${esc(showCode(code))}</code><button type="button" class="btn sm" data-fr="copy"${code ? '' : ' disabled'}>${icons.copy}<span>Copy</span></button><button type="button" class="btn sm" data-fr="copy-link"${code ? '' : ' disabled'} title="${esc(code ? inviteLink(code) : '')}">${icons.copy}<span>Copy invite link</span></button>`,
     ) +
       row(
         'nickname',
-        'what your friends see.',
-        `${nickInput()}<button type="button" class="btn sm" data-fr="nick"${busy ? ' disabled' : ''}>save</button>`,
+        'What your friends see.',
+        `${nickInput()}<button type="button" class="btn sm" data-fr="nick"${busy ? ' disabled' : ''}>Save</button>`,
       ),
   )
   const add = section(
-    'add a friend',
+    'Add a friend',
     row(
-      'friend code',
-      'the 8 letters and digits your friend sent.',
-      `<input type="text" class="input cw-fr-input cw-mono" id="fr-code" data-fr-input="code" maxlength="12" value="${esc(codeDraft)}" placeholder="xxxx-xxxx" spellcheck="false" autocomplete="off"${busy ? ' disabled' : ''}><button type="button" class="btn sm primary" data-fr="add"${busy ? ' disabled' : ''}>add</button>`,
+      'Friend code',
+      'The 8 letters and digits your friend sent.',
+      `<input type="text" class="input cw-fr-input cw-mono" id="fr-code" data-fr-input="code" maxlength="12" value="${esc(codeDraft)}" placeholder="xxxx-xxxx" spellcheck="false" autocomplete="off"${busy ? ' disabled' : ''}><button type="button" class="btn sm primary" data-fr="add"${busy ? ' disabled' : ''}>Add</button>`,
     ),
   )
   const inc = list?.incoming ?? []
@@ -569,8 +569,8 @@ function onHtml(): string {
             .map(p =>
               row(
                 esc(p.nick),
-                `wants to be friends · ${esc(showCode(p.code))}`,
-                `<button type="button" class="btn sm primary" data-fr="accept" data-code="${esc(p.code)}"${busy ? ' disabled' : ''}>accept</button><button type="button" class="btn sm" data-fr="decline" data-code="${esc(p.code)}"${busy ? ' disabled' : ''}>decline</button>`,
+                `Wants to be friends · ${esc(showCode(p.code))}`,
+                `<button type="button" class="btn sm primary" data-fr="accept" data-code="${esc(p.code)}"${busy ? ' disabled' : ''}>Accept</button><button type="button" class="btn sm" data-fr="decline" data-code="${esc(p.code)}"${busy ? ' disabled' : ''}>Decline</button>`,
               ),
             )
             .join('') +
@@ -578,8 +578,8 @@ function onHtml(): string {
               .map(p =>
                 row(
                   esc(p.nick),
-                  `waiting for them to accept · ${esc(showCode(p.code))}`,
-                  `<button type="button" class="btn sm" data-fr="cancel" data-code="${esc(p.code)}"${busy ? ' disabled' : ''}>cancel</button>`,
+                  `Waiting for them to accept · ${esc(showCode(p.code))}`,
+                  `<button type="button" class="btn sm" data-fr="cancel" data-code="${esc(p.code)}"${busy ? ' disabled' : ''}>Cancel</button>`,
                 ),
               )
               .join(''),
@@ -589,17 +589,17 @@ function onHtml(): string {
   const cards = listError
     ? `<p class="cw-fr-empty cw-fr-err">${esc(listError)}</p>`
     : !list
-      ? '<p class="cw-fr-empty">reading...</p>'
+      ? '<p class="cw-fr-empty">Reading...</p>'
       : friends.length
         ? `<ul class="cw-fr-grid">${friends.map(cardHtml).join('')}</ul>`
-        : '<p class="cw-fr-empty">no friends yet. add one with their code.</p>'
+        : '<p class="cw-fr-empty">No friends yet. Add one with their code.</p>'
   const online = friends.filter(f => f.online).length
   const off = section(
-    'friends online',
+    'Friends online',
     row(
-      'turn off friends',
-      'you show as offline. erase also deletes your code and everything the server has.',
-      `<button type="button" class="btn sm" data-fr="off"${busy ? ' disabled' : ''}>turn off</button><button type="button" class="btn sm cw-del${armed === 'erase' ? ' is-armed' : ''}" data-fr="erase"${busy ? ' disabled' : ''}>${armed === 'erase' ? 'click again' : 'turn off and erase'}</button>`,
+      'Turn off friends',
+      'You show as offline. Erase also deletes your code and everything the server has.',
+      `<button type="button" class="btn sm" data-fr="off"${busy ? ' disabled' : ''}>Turn off</button><button type="button" class="btn sm cw-del${armed === 'erase' ? ' is-armed' : ''}" data-fr="erase"${busy ? ' disabled' : ''}>${armed === 'erase' ? 'Click again' : 'Turn off and erase'}</button>`,
     ),
   )
   // the friends come first; your code and adding a friend are below them
@@ -622,14 +622,14 @@ export function friendsHtml(): string {
   if (offlineMode() && view?.enabled) body = `<p class="cw-fr-empty">${esc(STAYING_TEXT)}</p>`
   else if (unreachable && view?.enabled) body = `<p class="cw-fr-empty">${esc(OFFLINE_TEXT)}</p>`
   else if (viewError) body = `<p class="cw-fr-empty cw-fr-err">${esc(viewError)}</p>`
-  else if (!view) body = '<p class="cw-fr-empty">reading...</p>'
+  else if (!view) body = '<p class="cw-fr-empty">Reading...</p>'
   else body = view.enabled ? onHtml() : offHtml()
   return `<div class="settings-shell cw-friends" id="cw-friends">${n}${body}</div>`
 }
 
 export function friendsMeta(): string {
-  if (!view?.enabled) return 'see what your friends play, compare progress and join their co-op.'
-  if (offlineMode()) return 'paused. stay offline is on.'
+  if (!view?.enabled) return 'See what your friends play, compare progress and join their co-op.'
+  if (offlineMode()) return 'Paused. Stay offline is on.'
   if (unreachable) return OFFLINE_TEXT
   const friends = list?.friends ?? []
   const playing = friends.filter(f => f.status === 'playing').length
@@ -705,7 +705,7 @@ async function onClick(event: MouseEvent): Promise<void> {
       }
       if (!sendPreview) {
         armed = ''
-        setNote('no story save to send yet', true)
+        setNote('No story save to send yet', true)
       } else {
         armed = key
         setNote('')
@@ -723,9 +723,9 @@ async function onClick(event: MouseEvent): Promise<void> {
       if (view?.code) {
         try {
           await navigator.clipboard.writeText(showCode(view.code))
-          setNote('code copied')
+          setNote('Code copied')
         } catch {
-          setNote('could not copy, select the code instead', true)
+          setNote('Could not copy, select the code instead', true)
         }
       }
       redraw()
@@ -734,9 +734,9 @@ async function onClick(event: MouseEvent): Promise<void> {
       if (view?.code) {
         try {
           await navigator.clipboard.writeText(inviteLink(view.code))
-          setNote('invite link copied. a friend with causeway opens it to add you.')
+          setNote('Invite link copied. A friend with Causeway opens it to add you.')
         } catch {
-          setNote('could not copy the link', true)
+          setNote('Could not copy the link', true)
         }
       }
       redraw()
@@ -744,43 +744,43 @@ async function onClick(event: MouseEvent): Promise<void> {
     case 'nick': {
       const nick = cleanNick(nickDraft)
       if (!nick) {
-        setNote('nickname: 1 to 24 letters, digits or spaces', true)
+        setNote('Nickname: 1 to 24 letters, digits or spaces', true)
         redraw()
         break
       }
       await act(async () => {
         view = await invoke<OnlineView>('online_set_nick', { nick })
-        setNote('nickname saved')
+        setNote('Nickname saved')
       })
       break
     }
     case 'add': {
       const c = cleanCode(codeDraft)
       if (!c) {
-        setNote('a friend code is 8 letters and digits', true)
+        setNote('A friend code is 8 letters and digits', true)
         redraw()
         break
       }
       if (c === view?.code) {
-        setNote('that is your own code', true)
+        setNote('That is your own code', true)
         redraw()
         break
       }
       codeDraft = ''
-      await friendAction('request', c, 'request sent')
+      await friendAction('request', c, 'Request sent')
       break
     }
     case 'accept':
-      await friendAction('accept', code, 'you are friends now')
+      await friendAction('accept', code, 'You are friends now')
       break
     case 'decline':
-      await friendAction('remove', code, 'declined')
+      await friendAction('remove', code, 'Declined')
       break
     case 'cancel':
-      await friendAction('remove', code, 'request cancelled')
+      await friendAction('remove', code, 'Request cancelled')
       break
     case 'remove':
-      await friendAction('remove', code, 'removed')
+      await friendAction('remove', code, 'Removed')
       break
     case 'compare':
       compareCode = compareCode === code ? '' : code
@@ -791,12 +791,12 @@ async function onClick(event: MouseEvent): Promise<void> {
       const f = list?.friends.find(x => x.code === code)
       if (!f || !hooks) break
       if (hooks.running()) {
-        setNote('close the game first', true)
+        setNote('Close the game first', true)
       } else if (await hooks.join(f.coop_invite)) {
         rememberPartner(f)
-        setNote(`set to join ${f.nick}. press play.`)
+        setNote(`Set to join ${f.nick}. Press play.`)
       } else {
-        setNote('could not set co-op. is it in the usual launcher?', true)
+        setNote('Could not set co-op. Is it in the usual launcher?', true)
       }
       redraw()
       break
@@ -807,7 +807,7 @@ async function onClick(event: MouseEvent): Promise<void> {
       if (!f) break
       await act(async () => {
         await invoke('online_save_send', { code })
-        setNote(`save sent to ${f.nick}. it waits for them 7 days.`)
+        setNote(`Save sent to ${f.nick}. It waits for them 7 days.`)
       })
       break
     }
@@ -815,7 +815,7 @@ async function onClick(event: MouseEvent): Promise<void> {
       const s = saves?.inbox.find(x => x.id === code)
       if (!s) break
       if (hooks?.running()) {
-        setNote('close the game first', true)
+        setNote('Close the game first', true)
         redraw()
         break
       }
@@ -829,13 +829,13 @@ async function onClick(event: MouseEvent): Promise<void> {
     case 'decline-save':
       await act(async () => {
         await invoke('online_save_delete', { id: code })
-        setNote('declined')
+        setNote('Declined')
       })
       break
     case 'unsend-save':
       await act(async () => {
         await invoke('online_save_delete', { id: code })
-        setNote('taken back')
+        setNote('Taken back')
       })
       break
     case 'undo-save': {
@@ -844,13 +844,13 @@ async function onClick(event: MouseEvent): Promise<void> {
       await act(async () => {
         await invoke<string>('restore_saves', { name: u.backup })
         setUndo(null)
-        setNote('your old saves are back. the ones from before are kept in the backups.')
+        setNote('Your old saves are back. The ones from before are kept in the backups.')
       })
       break
     }
     case 'keep-save':
       setUndo(null)
-      setNote('kept. the old saves stay in the backups.')
+      setNote('Kept. The old saves stay in the backups.')
       redraw()
       break
     case 'off':
@@ -858,7 +858,7 @@ async function onClick(event: MouseEvent): Promise<void> {
         view = await invoke<OnlineView>('online_disable', { erase: false })
         list = null
         lastMe = null
-        setNote('friends are off')
+        setNote('Friends are off')
       })
       break
     case 'erase':
@@ -867,7 +867,7 @@ async function onClick(event: MouseEvent): Promise<void> {
         list = null
         lastMe = null
         nickDraft = ''
-        setNote('erased. your code and data are gone from the server.')
+        setNote('Erased. Your code and data are gone from the server.')
       })
       break
   }
@@ -918,11 +918,11 @@ export function initFriends(h: FriendsHooks): void {
 /** "join" from the home's friend card: the same path as the friend card's join button */
 export async function joinFriend(code: string): Promise<{ ok: boolean; text: string }> {
   const f = list?.friends.find(x => x.code === code)
-  if (!f || !hooks || !f.coop_invite) return { ok: false, text: 'that friend is not hosting now' }
-  if (hooks.running()) return { ok: false, text: 'close the game first' }
+  if (!f || !hooks || !f.coop_invite) return { ok: false, text: 'That friend is not hosting now' }
+  if (hooks.running()) return { ok: false, text: 'Close the game first' }
   if (await hooks.join(f.coop_invite)) rememberPartner(f)
-  else return { ok: false, text: 'could not set co-op. is it in the usual launcher?' }
-  return { ok: true, text: `set to join ${f.nick}. press play.` }
+  else return { ok: false, text: 'Could not set co-op. Is it in the usual launcher?' }
+  return { ok: true, text: `Set to join ${f.nick}. Press play.` }
 }
 
 /** what the support report leaves out: your nickname and code, friends' nicknames, codes and invites */

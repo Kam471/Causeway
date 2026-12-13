@@ -3,7 +3,7 @@
  * Everything takes its colour from vodka's 14 theme tokens, so every preset works.
  * ============================================================================ */
 
-/* the owner writes everything lowercase: vodka's uppercase captions follow */
+/* text reads in sentence case: vodka's uppercase captions follow (the logo keeps its own styling) */
 .wordmark-name,
 .wordmark-by,
 .section-title,
@@ -11,7 +11,11 @@
 .log-src,
 .adv-section-title,
 .adv-group-title,
-.drawer-section-label {
+.drawer-section-label,
+.quick-label,
+.titlebar-pill,
+.telemetry-label,
+.shader-counter dt {
   text-transform: none;
 }
 

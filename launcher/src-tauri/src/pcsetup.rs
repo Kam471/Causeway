@@ -97,10 +97,10 @@ fn elevated(script: &str) -> Result<i32> {
     let status = hidden("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &outer])
         .status()
-        .context("starting powershell")?;
+        .context("Starting PowerShell")?;
     match status.code() {
         Some(code) if status.success() || code > 0 => Ok(code),
-        _ => bail!("the change was not made: the administrator prompt was cancelled"),
+        _ => bail!("The change was not made: the administrator prompt was cancelled"),
     }
 }
 
@@ -108,52 +108,52 @@ fn elevated(script: &str) -> Result<i32> {
 
 /// `larp-200-fix.exe nvprofile`: exit 0 the heap is set, 2 needs administrator rights, 3 no nvidia card.
 fn check_nvprofile(paths: &Paths) -> Check {
-    let title = "nvidia shader heap";
+    let title = "NVIDIA shader heap";
     if !paths.exe.is_file() {
         return Check::new("nvprofile", title, Tone::Info, "larp-200-fix.exe is not there.");
     }
     if rig::game_running() {
-        return Check::new("nvprofile", title, Tone::Info, "checked when the game is closed.");
+        return Check::new("nvprofile", title, Tone::Info, "Checked when the game is closed.");
     }
     let code = hidden(&paths.exe.to_string_lossy()).arg("nvprofile").current_dir(&paths.play).status().ok().and_then(|s| s.code());
     match code {
-        Some(0) => Check::new("nvprofile", title, Tone::Ok, "raised for larp-200-fix.exe in the driver: fewer gpu resets on big scenes."),
+        Some(0) => Check::new("nvprofile", title, Tone::Ok, "Raised for larp-200-fix.exe in the driver: fewer GPU resets on big scenes."),
         Some(2) => Check::new(
             "nvprofile",
             title,
             Tone::Warn,
-            "the driver's shader heap is at its default. cards can hit gpu resets (0x887a0005) on big scenes.",
+            "The driver's shader heap is at its default. Cards can hit GPU resets (0x887a0005) on big scenes.",
         )
-        .fix("raise it", true, false),
-        Some(3) => Check::new("nvprofile", title, Tone::Info, "not an nvidia card: nothing to do."),
-        _ => Check::new("nvprofile", title, Tone::Info, "this build can not check it."),
+        .fix("Raise it", true, false),
+        Some(3) => Check::new("nvprofile", title, Tone::Info, "Not an NVIDIA card: nothing to do."),
+        _ => Check::new("nvprofile", title, Tone::Info, "This build can not check it."),
     }
 }
 
 fn check_defender(paths: &Paths) -> Check {
-    let title = "defender and the shader cache";
+    let title = "Defender and the shader cache";
     match rig::cache_dir(paths) {
         Some(dir) => Check::new(
             "defender",
             title,
             Tone::Info,
             format!(
-                "defender scans each of the cache's tens of thousands of small files, which costs a little cpu while shaders build. excluding only {} stops that. it holds compiled shader data, no programs. windows only shows the exclusion list to an administrator.",
+                "Defender scans each of the cache's tens of thousands of small files, which costs a little CPU while shaders build. Excluding only {} stops that. It holds compiled shader data, no programs. Windows only shows the exclusion list to an administrator.",
                 dir.display()
             ),
         )
-        .fix("exclude the cache", true, false),
-        None => Check::new("defender", title, Tone::Info, "the daily script names no cache folder."),
+        .fix("Exclude the cache", true, false),
+        None => Check::new("defender", title, Tone::Info, "The daily script names no cache folder."),
     }
 }
 
 fn check_hags() -> Check {
-    let title = "hardware gpu scheduling";
+    let title = "Hardware GPU scheduling";
     match reg_value(GRAPHICS_KEY, "HwSchMode").and_then(|d| dword(&d)) {
-        Some(2) => Check::new("hags", title, Tone::Ok, "on. frame generation needs it."),
+        Some(2) => Check::new("hags", title, Tone::Ok, "On. Frame generation needs it."),
         // no value: windows decides, and on this kind of card that is on (frame generation runs)
-        None => Check::new("hags", title, Tone::Ok, "left to windows, which turns it on for this card."),
-        _ => Check::new("hags", title, Tone::Warn, "off: dlss frame generation can not run without it.").fix("turn it on", true, true),
+        None => Check::new("hags", title, Tone::Ok, "Left to Windows, which turns it on for this card."),
+        _ => Check::new("hags", title, Tone::Warn, "Off: DLSS frame generation can not run without it.").fix("Turn it on", true, true),
     }
 }
 
@@ -183,32 +183,32 @@ fn parse_pagefile(data: &str) -> Pagefile {
 }
 
 fn check_pagefile() -> Check {
-    let title = "windows pagefile";
+    let title = "Windows pagefile";
     match reg_value(MEMORY_KEY, "PagingFiles").map(|d| parse_pagefile(&d)) {
-        Some(Pagefile::Managed) => Check::new("pagefile", title, Tone::Ok, "system managed: windows grows it when the game needs more."),
-        Some(Pagefile::Custom(mb)) if mb >= 16384 => Check::new("pagefile", title, Tone::Ok, format!("custom, up to {} gb.", mb / 1024)),
+        Some(Pagefile::Managed) => Check::new("pagefile", title, Tone::Ok, "System managed: Windows grows it when the game needs more."),
+        Some(Pagefile::Custom(mb)) if mb >= 16384 => Check::new("pagefile", title, Tone::Ok, format!("Custom, up to {} GB.", mb / 1024)),
         Some(Pagefile::Custom(mb)) => Check::new(
             "pagefile",
             title,
             Tone::Bad,
-            format!("custom and small (up to {} gb). shader builds and the game can crash when it runs out.", mb / 1024),
+            format!("Custom and small (up to {} GB). Shader builds and the game can crash when it runs out.", mb / 1024),
         )
-        .fix("make it system managed", true, true),
-        Some(Pagefile::None) => Check::new("pagefile", title, Tone::Bad, "off. the game needs one: crashes are likely.").fix("make it system managed", true, true),
-        None => Check::new("pagefile", title, Tone::Info, "could not be read."),
+        .fix("Make it system managed", true, true),
+        Some(Pagefile::None) => Check::new("pagefile", title, Tone::Bad, "Off. The game needs one: crashes are likely.").fix("Make it system managed", true, true),
+        None => Check::new("pagefile", title, Tone::Info, "Could not be read."),
     }
 }
 
 const REMAPPERS: &[(&str, &str)] = &[
-    ("ds4windows.exe", "ds4windows"),
-    ("dsx.exe", "dsx"),
-    ("rewasd.exe", "rewasd"),
-    ("rewasdengine.exe", "rewasd"),
+    ("ds4windows.exe", "DS4Windows"),
+    ("dsx.exe", "DSX"),
+    ("rewasd.exe", "reWASD"),
+    ("rewasdengine.exe", "reWASD"),
     ("x360ce.exe", "x360ce"),
-    ("joytokey.exe", "joytokey"),
-    ("antimicrox.exe", "antimicrox"),
+    ("joytokey.exe", "JoyToKey"),
+    ("antimicrox.exe", "AntiMicroX"),
 ];
-const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "rivatuner"), ("msiafterburner.exe", "msi afterburner")];
+const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner"), ("msiafterburner.exe", "MSI Afterburner")];
 
 fn processes() -> Vec<String> {
     run("tasklist.exe", &["/FO", "CSV", "/NH"])
@@ -225,7 +225,7 @@ fn found(list: &[(&str, &'static str)], procs: &[String]) -> Vec<&'static str> {
 }
 
 fn check_apps(procs: &[String]) -> Check {
-    let title = "apps that get in the way";
+    let title = "Apps that get in the way";
     let mut notes = Vec::new();
     let remap = found(REMAPPERS, procs);
     if !remap.is_empty() {
@@ -236,7 +236,7 @@ fn check_apps(procs: &[String]) -> Check {
         notes.push(format!("{}'s overlay can crash frame generation or cost frames.", over.join(", ")));
     }
     if notes.is_empty() {
-        Check::new("apps", title, Tone::Ok, "no controller remapper or overlay running.")
+        Check::new("apps", title, Tone::Ok, "No controller remapper or overlay running.")
     } else {
         Check::new("apps", title, Tone::Warn, notes.join(" "))
     }
@@ -252,14 +252,14 @@ fn free_gb(dir: &Path) -> Option<f64> {
 }
 
 fn check_disk(paths: &Paths) -> Check {
-    let title = "free disk space";
+    let title = "Free disk space";
     let dir = rig::cache_dir(paths).unwrap_or_else(|| paths.play.clone());
     match free_gb(&dir) {
         Some(free) if free < 20.0 => {
-            Check::new("disk", title, Tone::Warn, format!("{free:.0} gb free where the shader cache lives. keep 20 gb or more free."))
+            Check::new("disk", title, Tone::Warn, format!("{free:.0} GB free where the shader cache lives. Keep 20 GB or more free."))
         }
-        Some(free) => Check::new("disk", title, Tone::Ok, format!("{free:.0} gb free where the shader cache lives.")),
-        None => Check::new("disk", title, Tone::Info, "could not be read."),
+        Some(free) => Check::new("disk", title, Tone::Ok, format!("{free:.0} GB free where the shader cache lives.")),
+        None => Check::new("disk", title, Tone::Info, "Could not be read."),
     }
 }
 
@@ -299,20 +299,20 @@ fn check_firewall(paths: &Paths) -> Option<Check> {
     if !wanted || !paths.exe.is_file() {
         return None;
     }
-    let title = "co-op hosting through the windows firewall";
+    let title = "Co-op hosting through the Windows firewall";
     let exe = paths.exe.to_string_lossy();
     let count = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &firewall_query(&exe)])
         .and_then(|t| t.trim().parse::<u32>().ok());
     Some(match count {
-        Some(n) if n > 0 => Check::new("firewall", title, Tone::Ok, "allowed for larp-200-fix.exe: friends can join a game you host."),
+        Some(n) if n > 0 => Check::new("firewall", title, Tone::Ok, "Allowed for larp-200-fix.exe: friends can join a game you host."),
         Some(_) => Check::new(
             "firewall",
             title,
             if host { Tone::Warn } else { Tone::Info },
-            "no rule lets friends reach a game you host. the fix allows larp-200-fix.exe only, on private and public networks. no port is opened for anything else.",
+            "No rule lets friends reach a game you host. The fix allows larp-200-fix.exe only, on private and public networks. No port is opened for anything else.",
         )
-        .fix("allow co-op hosting", true, false),
-        None => Check::new("firewall", title, Tone::Info, "the firewall rules could not be read."),
+        .fix("Allow co-op hosting", true, false),
+        None => Check::new("firewall", title, Tone::Info, "The firewall rules could not be read."),
     })
 }
 
@@ -336,7 +336,7 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
     match id {
         "nvprofile" => {
             if rig::game_running() {
-                bail!("close the game first");
+                bail!("Close the game first");
             }
             let script = format!(
                 "$p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
@@ -344,25 +344,25 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
                 quote_ps(&paths.play.to_string_lossy())
             );
             match elevated(&script)? {
-                0 => Ok("the nvidia shader heap is raised for larp-200-fix.exe.".into()),
-                3 => Ok("not an nvidia card: nothing to do.".into()),
-                code => bail!("the nvidia profile was not set (exit {code})"),
+                0 => Ok("The NVIDIA shader heap is raised for larp-200-fix.exe.".into()),
+                3 => Ok("Not an NVIDIA card: nothing to do.".into()),
+                code => bail!("The NVIDIA profile was not set (exit {code})"),
             }
         }
         "defender" => {
-            let Some(dir) = rig::cache_dir(paths) else { bail!("the daily script names no cache folder") };
+            let Some(dir) = rig::cache_dir(paths) else { bail!("The daily script names no cache folder") };
             let code = elevated(&format!("Add-MpPreference -ExclusionPath {}", quote_ps(&dir.to_string_lossy())))?;
             if code != 0 {
-                bail!("defender refused the exclusion (exit {code})");
+                bail!("Defender refused the exclusion (exit {code})");
             }
-            Ok(format!("defender now skips {}.", dir.display()))
+            Ok(format!("Defender now skips {}.", dir.display()))
         }
         "hags" => {
             let code = elevated(&format!("Set-ItemProperty -Path 'Registry::{GRAPHICS_KEY}' -Name HwSchMode -Type DWord -Value 2"))?;
             if code != 0 {
-                bail!("windows refused the change (exit {code})");
+                bail!("Windows refused the change (exit {code})");
             }
-            Ok("hardware gpu scheduling is on. restart windows to use it.".into())
+            Ok("Hardware GPU scheduling is on. Restart Windows to use it.".into())
         }
         "pagefile" => {
             let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -370,18 +370,18 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
                 "Set-ItemProperty -Path 'Registry::{MEMORY_KEY}' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0'"
             ))?;
             if code != 0 {
-                bail!("windows refused the change (exit {code})");
+                bail!("Windows refused the change (exit {code})");
             }
-            Ok("the pagefile is system managed. restart windows to use it.".into())
+            Ok("The pagefile is system managed. Restart Windows to use it.".into())
         }
         "firewall" => {
             let code = elevated(&firewall_fix(&paths.exe.to_string_lossy()))?;
             if code != 0 {
-                bail!("windows refused the rule (exit {code})");
+                bail!("Windows refused the rule (exit {code})");
             }
-            Ok("friends can join a game you host now.".into())
+            Ok("Friends can join a game you host now.".into())
         }
-        other => bail!("nothing to fix for {other}"),
+        other => bail!("Nothing to fix for {other}"),
     }
 }
 
@@ -391,7 +391,7 @@ fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
     Ok(match id {
         "nvprofile" => {
             if rig::game_running() {
-                bail!("close the game first");
+                bail!("Close the game first");
             }
             (
                 format!(
@@ -399,19 +399,19 @@ fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
                     quote_ps(&paths.exe.to_string_lossy()),
                     quote_ps(&paths.play.to_string_lossy())
                 ),
-                "the nvidia shader heap is raised.".into(),
+                "The NVIDIA shader heap is raised.".into(),
             )
         }
         "defender" => {
-            let Some(dir) = rig::cache_dir(paths) else { bail!("the daily script names no cache folder") };
+            let Some(dir) = rig::cache_dir(paths) else { bail!("The daily script names no cache folder") };
             (
                 format!("Add-MpPreference -ExclusionPath {} -ErrorAction Stop", quote_ps(&dir.to_string_lossy())),
-                "defender skips the shader cache.".into(),
+                "Defender skips the shader cache.".into(),
             )
         }
         "hags" => (
             format!("Set-ItemProperty -Path 'Registry::{GRAPHICS_KEY}' -Name HwSchMode -Type DWord -Value 2 -ErrorAction Stop"),
-            "hardware gpu scheduling is on.".into(),
+            "Hardware GPU scheduling is on.".into(),
         ),
         "pagefile" => {
             let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -419,11 +419,11 @@ fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
                 format!(
                     "Set-ItemProperty -Path 'Registry::{MEMORY_KEY}' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0' -ErrorAction Stop"
                 ),
-                "the pagefile is system managed.".into(),
+                "The pagefile is system managed.".into(),
             )
         }
-        "firewall" => (firewall_fix(&paths.exe.to_string_lossy()), "co-op hosting is allowed for larp-200-fix.exe.".into()),
-        other => bail!("nothing to fix for {other}"),
+        "firewall" => (firewall_fix(&paths.exe.to_string_lossy()), "Co-op hosting is allowed for larp-200-fix.exe.".into()),
+        other => bail!("Nothing to fix for {other}"),
     })
 }
 
@@ -465,7 +465,7 @@ pub fn apply_all(paths: &Paths, ids: &[String]) -> Result<Vec<FixResult>> {
     let code = elevated(&batch_script(&steps))?;
     for (i, (id, done)) in ran.into_iter().enumerate() {
         let failed = code < 0 || (code as u32) & (1 << i) != 0;
-        out.push(FixResult { ok: !failed, text: if failed { "windows refused the change".into() } else { done }, id });
+        out.push(FixResult { ok: !failed, text: if failed { "Windows refused the change".into() } else { done }, id });
     }
     Ok(out)
 }

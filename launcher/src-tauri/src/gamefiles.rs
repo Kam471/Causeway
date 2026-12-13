@@ -44,16 +44,16 @@ pub struct Manifest {
 }
 
 pub fn parse_manifest(text: &str) -> Result<Manifest> {
-    let m: Manifest = serde_json::from_str(text).context("the game file list is damaged")?;
+    let m: Manifest = serde_json::from_str(text).context("The game file list is damaged")?;
     if m.files.is_empty() {
-        bail!("the game file list is empty");
+        bail!("The game file list is empty");
     }
     for (path, e) in &m.files {
         if path.contains("..") || path.starts_with(['/', '\\']) || path.contains(':') {
-            bail!("the game file list has an unsafe path");
+            bail!("The game file list has an unsafe path");
         }
         if e.sha256.len() != 64 || !e.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail!("the game file list has a bad hash for {path}");
+            bail!("The game file list has a bad hash for {path}");
         }
     }
     Ok(m)
@@ -98,9 +98,9 @@ pub struct Report {
 fn report(m: &Manifest, dir: &Path, full: bool, checked: usize, differ: Vec<Diff>) -> Report {
     let ok = differ.is_empty();
     let message = if ok {
-        format!("game files match {}", build_name(m))
+        format!("Game files match {}", build_name(m))
     } else {
-        format!("game version not supported: {} files differ", differ.len())
+        format!("Game version not supported: {} files differ", differ.len())
     };
     Report { build: build_name(m), game_dir: dir.display().to_string(), full, checked, ok, differ, message }
 }
@@ -148,7 +148,7 @@ pub fn cancel_full() {
 /// Size and sha256 of every file. `progress(done_bytes, total_bytes, file)`.
 pub fn full(m: &Manifest, dir: &Path, mut progress: impl FnMut(u64, u64, &str)) -> Result<Report> {
     if RUNNING.swap(true, Ordering::SeqCst) {
-        bail!("a check is already running");
+        bail!("A check is already running");
     }
     CANCEL.store(false, Ordering::SeqCst);
     let result = (|| -> Result<Report> {
@@ -157,7 +157,7 @@ pub fn full(m: &Manifest, dir: &Path, mut progress: impl FnMut(u64, u64, &str)) 
         let mut differ = Vec::new();
         for (rel, e) in &m.files {
             if CANCEL.load(Ordering::SeqCst) {
-                bail!("stopped");
+                bail!("Stopped");
             }
             progress(done, total, rel);
             let path = on_disk(dir, rel);
@@ -179,7 +179,7 @@ pub fn full(m: &Manifest, dir: &Path, mut progress: impl FnMut(u64, u64, &str)) 
                     match sum {
                         Ok(s) if s.eq_ignore_ascii_case(&e.sha256) => {}
                         Ok(_) => differ.push(Diff { path: rel.clone(), why: "content".into() }),
-                        Err(_) if CANCEL.load(Ordering::SeqCst) => bail!("stopped"),
+                        Err(_) if CANCEL.load(Ordering::SeqCst) => bail!("Stopped"),
                         Err(_) => differ.push(Diff { path: rel.clone(), why: "missing".into() }),
                     }
                 }
@@ -234,7 +234,7 @@ mod tests {
         fs::write(dir.join("game.exe"), "").unwrap();
         let q = quick(&m, &dir);
         assert!(!q.ok);
-        assert_eq!(q.message, "game version not supported: 3 files differ");
+        assert_eq!(q.message, "Game version not supported: 3 files differ");
         let why = |r: &Report, p: &str| r.differ.iter().find(|d| d.path == p).map(|d| d.why.clone());
         assert_eq!(why(&q, "b.bin").as_deref(), Some("size"));
         assert_eq!(why(&q, "gone.bin").as_deref(), Some("missing"));
