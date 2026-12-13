@@ -11,14 +11,22 @@ use std::sync::Mutex;
 use anyhow::{Result, bail};
 use serde_json::json;
 
-/// The application id from the Discord developer portal. Empty = the feature does nothing.
-pub const DISCORD_APP_ID: &str = "";
+/// The application id of the "causeway" app in the Discord developer portal.
+pub const DISCORD_APP_ID: &str = "1581761074414358620";
+/// The second app, named "Grand Theft Auto VI". Empty = not offered.
+pub const DISCORD_APP_ID_GAME: &str = "1581761718328229910";
+
+/// The client id for a "show as" choice; empty when that app does not exist.
+pub fn app_id_for(show_as: &str) -> &'static str {
+    if show_as == "game" { DISCORD_APP_ID_GAME } else { DISCORD_APP_ID }
+}
 
 const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const MAX_REPLY: usize = 64 * 1024;
 
-static CONN: Mutex<Option<File>> = Mutex::new(None);
+/// The open pipe and the client id it was opened for (a changed id means a reconnect).
+static CONN: Mutex<Option<(String, File)>> = Mutex::new(None);
 
 /// One IPC frame: opcode and length as little-endian u32, then the json.
 pub fn frame(op: u32, json: &str) -> Vec<u8> {
@@ -34,18 +42,46 @@ pub fn handshake_json(app_id: &str) -> String {
     json!({"v": 1, "client_id": app_id}).to_string()
 }
 
-/// A mission name made safe for a status line: no control characters, 64 characters at most.
-pub fn clean_mission(mission: &str) -> String {
-    mission.chars().filter(|c| !c.is_control()).take(64).collect::<String>().trim().to_owned()
+/// A status text made safe: no control characters, `max` characters at most.
+pub fn clean_text(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_owned()
 }
 
-/// The SET_ACTIVITY command. `mission` None clears the status.
-pub fn activity_json(pid: u32, mission: Option<&str>, nonce: &str) -> String {
-    let activity = mission.map(|m| {
-        let m = clean_mission(m);
-        let mut a = json!({"details": "playing causeway"});
-        if !m.is_empty() {
-            a["state"] = json!(m);
+/// A mission name made safe for a status line: no control characters, 64 characters at most.
+pub fn clean_mission(mission: &str) -> String {
+    clean_text(mission, 64)
+}
+
+/// What the launcher wants shown. The launcher builds the lines; this side only cleans them.
+#[derive(serde::Deserialize, Default, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ActivityIn {
+    pub details: String,
+    pub state: String,
+    /// unix seconds the game started, 0 = no timer
+    pub start: u64,
+    pub small_text: String,
+}
+
+/// The SET_ACTIVITY command. `activity` None clears the status.
+pub fn activity_json(pid: u32, activity: Option<&ActivityIn>, nonce: &str) -> String {
+    let activity = activity.map(|i| {
+        let mut a = json!({"assets": {"large_image": "logo", "large_text": "causeway"}});
+        let details = clean_text(&i.details, 64);
+        let state = clean_text(&i.state, 64);
+        let small = clean_text(&i.small_text, 64);
+        if !details.is_empty() {
+            a["details"] = json!(details);
+        }
+        if !state.is_empty() {
+            a["state"] = json!(state);
+        }
+        if !small.is_empty() {
+            a["assets"]["small_image"] = json!("logo");
+            a["assets"]["small_text"] = json!(small);
+        }
+        if i.start > 0 {
+            a["timestamps"] = json!({"start": i.start});
         }
         a
     });
@@ -65,13 +101,13 @@ fn read_frame(f: &mut File) -> Result<(u32, Vec<u8>)> {
     Ok((op, body))
 }
 
-fn connect() -> Result<File> {
+fn connect(app_id: &str) -> Result<File> {
     let mut last = None;
     for i in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{i}");
         match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(mut f) => {
-                f.write_all(&frame(OP_HANDSHAKE, &handshake_json(DISCORD_APP_ID)))?;
+                f.write_all(&frame(OP_HANDSHAKE, &handshake_json(app_id)))?;
                 let (_, reply) = read_frame(&mut f)?;
                 if !String::from_utf8_lossy(&reply).contains("\"READY\"") {
                     bail!("discord did not accept the handshake");
@@ -84,28 +120,34 @@ fn connect() -> Result<File> {
     bail!("discord is not running{}", last.map(|e| format!(" ({e})")).unwrap_or_default())
 }
 
-fn send(conn: &mut Option<File>, mission: Option<&str>) -> Result<()> {
-    if conn.is_none() {
-        *conn = Some(connect()?);
+fn send(conn: &mut Option<(String, File)>, app_id: &str, activity: Option<&ActivityIn>) -> Result<()> {
+    // another app name = another client id = a new connection
+    if conn.as_ref().is_some_and(|(id, _)| id != app_id) {
+        *conn = None;
     }
-    let f = conn.as_mut().expect("just connected");
+    if conn.is_none() {
+        *conn = Some((app_id.to_owned(), connect(app_id)?));
+    }
+    let (_, f) = conn.as_mut().expect("just connected");
     let nonce = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-    f.write_all(&frame(OP_FRAME, &activity_json(std::process::id(), mission, &nonce)))?;
+    f.write_all(&frame(OP_FRAME, &activity_json(std::process::id(), activity, &nonce)))?;
     // the answer must be read, or the pipe fills up
     read_frame(f)?;
     Ok(())
 }
 
-/// Sets (Some) or clears (None) the status. Ok(false) = did nothing (no application id).
-pub fn set(mission: Option<&str>) -> Result<bool> {
-    if DISCORD_APP_ID.is_empty() {
+/// Sets (Some) or clears (None) the status for the app named by `show_as`.
+/// Ok(false) = did nothing (that app has no id).
+pub fn set(show_as: &str, activity: Option<&ActivityIn>) -> Result<bool> {
+    let app_id = app_id_for(show_as);
+    if app_id.is_empty() {
         return Ok(false);
     }
     let mut guard = CONN.lock().map_err(|_| anyhow::anyhow!("discord state is stuck"))?;
     // a pipe Discord closed (it was restarted) is dropped and opened once more
-    if send(&mut guard, mission).is_err() {
+    if send(&mut guard, app_id, activity).is_err() {
         *guard = None;
-        let r = send(&mut guard, mission);
+        let r = send(&mut guard, app_id, activity);
         if r.is_err() {
             *guard = None;
         }
@@ -114,18 +156,18 @@ pub fn set(mission: Option<&str>) -> Result<bool> {
     Ok(true)
 }
 
-/// Is there a Discord application id in this build?
+/// Which apps this build has: [causeway, grand theft auto vi].
 #[tauri::command]
-pub fn discord_available() -> bool {
-    !DISCORD_APP_ID.is_empty()
+pub fn discord_available() -> Vec<bool> {
+    vec![!DISCORD_APP_ID.is_empty(), !DISCORD_APP_ID_GAME.is_empty()]
 }
 
-/// Shows "playing causeway" with the mission, or clears the status when `mission` is null.
-/// A missing Discord is not an error the player needs: it answers false.
+/// Shows the activity, or clears the status when `activity` is null. `show_as` is "causeway" or
+/// "game". A missing Discord is not an error the player needs: it answers false.
 #[tauri::command(async)]
-pub fn discord_status(mission: Option<String>, playing: bool) -> bool {
-    let m = playing.then(|| mission.unwrap_or_default());
-    set(m.as_deref()).unwrap_or(false)
+pub fn discord_status(activity: Option<ActivityIn>, show_as: Option<String>) -> bool {
+    let show_as = show_as.unwrap_or_default();
+    set(&show_as, activity.as_ref()).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -141,29 +183,47 @@ mod tests {
     }
 
     #[test]
-    fn the_status_names_the_mission_and_clears() {
-        let v: serde_json::Value = serde_json::from_str(&activity_json(7, Some("Car Service"), "n")).unwrap();
+    fn the_status_carries_the_lines_and_clears() {
+        let i = ActivityIn { details: "Car Service".into(), state: "40% of the story".into(), start: 1700000000, small_text: "build ab-1231".into() };
+        let v: serde_json::Value = serde_json::from_str(&activity_json(7, Some(&i), "n")).unwrap();
         assert_eq!(v["cmd"], "SET_ACTIVITY");
         assert_eq!(v["args"]["pid"], 7);
-        assert_eq!(v["args"]["activity"]["details"], "playing causeway");
-        assert_eq!(v["args"]["activity"]["state"], "Car Service");
-        let v: serde_json::Value = serde_json::from_str(&activity_json(7, Some(""), "n")).unwrap();
+        let a = &v["args"]["activity"];
+        assert_eq!(a["details"], "Car Service");
+        assert_eq!(a["state"], "40% of the story");
+        assert_eq!(a["timestamps"]["start"], 1700000000u64);
+        assert_eq!(a["assets"]["large_image"], "logo");
+        assert_eq!(a["assets"]["large_text"], "causeway");
+        assert_eq!(a["assets"]["small_text"], "build ab-1231");
+        let v: serde_json::Value = serde_json::from_str(&activity_json(7, Some(&ActivityIn::default()), "n")).unwrap();
         assert!(v["args"]["activity"].get("state").is_none());
+        assert!(v["args"]["activity"].get("timestamps").is_none());
         let v: serde_json::Value = serde_json::from_str(&activity_json(7, None, "n")).unwrap();
         assert!(v["args"]["activity"].is_null());
     }
 
     #[test]
-    fn missions_are_cleaned() {
+    fn texts_are_cleaned_and_capped() {
         assert_eq!(clean_mission("a\nb\u{7}c"), "abc");
         assert_eq!(clean_mission(&"x".repeat(100)).chars().count(), 64);
+        let i = ActivityIn { state: "y".repeat(200), ..Default::default() };
+        let v: serde_json::Value = serde_json::from_str(&activity_json(1, Some(&i), "n")).unwrap();
+        assert_eq!(v["args"]["activity"]["state"].as_str().unwrap().chars().count(), 64);
     }
 
     #[test]
-    fn with_no_application_id_nothing_happens() {
-        assert!(DISCORD_APP_ID.is_empty());
-        assert!(!discord_available());
-        assert_eq!(set(Some("x")).unwrap(), false);
-        assert!(!discord_status(Some("x".into()), true));
+    fn app_ids_follow_the_choice() {
+        assert_eq!(app_id_for("causeway"), "1581761074414358620");
+        assert_eq!(app_id_for(""), DISCORD_APP_ID);
+        assert_eq!(app_id_for("game"), "1581761718328229910");
+        assert_eq!(discord_available(), vec![true, !DISCORD_APP_ID_GAME.is_empty()]);
+    }
+
+    #[test]
+    fn an_app_without_an_id_does_nothing() {
+        if DISCORD_APP_ID_GAME.is_empty() {
+            assert_eq!(set("game", Some(&ActivityIn::default())).unwrap(), false);
+            assert!(!discord_status(None, Some("game".into())));
+        }
     }
 }

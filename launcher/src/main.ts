@@ -47,7 +47,7 @@ import { ONBOARD_KEY, TOUR_STEPS, tourStep } from './onboarding'
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons } from './addons'
 import { initUpdate, onUpdateInfo, releaseNotesLine, updateAvailable, updateRowHtml } from './update'
 import { newsSub } from './offline-data'
-import { discordRowHtml, initDiscord } from './discord'
+import { discordPoke, discordRowHtml, initDiscord } from './discord'
 import { encodeSetup, readSetup, setupEntries } from './setupcode'
 import type { SetupRead } from './setupcode'
 import { SOUNDS_KEY, soundsOn } from './sounds'
@@ -917,8 +917,10 @@ async function pollStatus(): Promise<void> {
     if (st.running && tourIndex >= 0) closeTour(false)
     if (st.running && news) closeNews(false)
     if (st.running && binding) stopBinding()
+    const wasRunning = runStartedAt > 0
     if (st.running && !runStartedAt) runStartedAt = Date.now()
     if (!st.running) runStartedAt = 0
+    if (wasRunning !== runStartedAt > 0) discordPoke()
     if (!st.running) liveFps = null
     // the game's achievement records: every 10 s while it runs, and once more when it ends
     if ((st.running && Date.now() - achPolledAt >= 10_000) || ended) void refreshAchievements(true)
@@ -5647,7 +5649,15 @@ async function main(): Promise<void> {
   maybeShowNews()
   initAddons()
   initUpdate()
-  initDiscord(running)
+  initDiscord(running, () => {
+    const c = sw('LARP_COOP')
+    return {
+      coop: c ? coopMode(c.eff) : 'alone',
+      coopLine: coopStatus,
+      startedAtMs: runStartedAt,
+      build: snap?.build ?? '',
+    }
+  })
   onUpdateInfo(() => {
     if (tab === 'play' && !busy) redrawPreservingFocus()
   })
