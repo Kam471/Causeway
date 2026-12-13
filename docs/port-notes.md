@@ -371,3 +371,21 @@ lc-qol (source: larpcity = larpcity/larp, GPL-3.0, range 712074e..origin/HEAD). 
 - `LARP_PRECOMPILE_QUAD` (default on, `0`/`off` restores): quad mask variants are also made for every used graphics pipeline and for every pipeline drawing to the targets variants are asked on most; off: only those a draw asked for. Source larp-dilih b01eee1 (no switch upstream), GPL-3.0.
 - `LARP_PRECOMPILE_STAMP` (default on, `0`/`off` restores the earlier stamp and its all-or-nothing `--if-needed`): the stamp names larp's own build and the game's shader files (size and time, not their bytes), and when only the list grew `--if-needed` makes the pipelines without translating the files again. One full pass runs after the update (older stamps lack the new lines). Source larp-dilih b01eee1 (no switch upstream), GPL-3.0.
 - Not ported: the write queue that waits for room (`LARP_BLOB_QUEUE_MB`; the rig's blob writer has no byte cap, a separate port), `LARP_CACHE_LISTS_ON_UPDATE=trim` and the cutscene list (not in the rig, off or separate upstream).
+
+## Lessons from the v1.1.0 release (12-13)
+
+- A kit that crashes every start is found fastest by halving: kits off as groups, then the one guilty
+  group split into single switches (2-minute runs). Targeted barriers (kit 6) was the one; it ships off.
+- After a change to a switch that is part of the shader key, the whole shader cache is translated again:
+  short runs then sit at the account picker at 60 fps. Warm up for 12 minutes before measuring.
+- Two 15-minute soaks on different builds drifted 4 fps apart (38.4 vs 34.4) with no real regression.
+  Compare builds side by side in alternating 4-minute runs (3 or more each), not soak against soak.
+  3+3 runs can still show a false gap of about 3 fps; confirm a close call with 5+5.
+- Target-CPU codegen (raptorlake) measured no faster than the portable x86-64-v3 (35.2 vs 36.9), so the
+  release keeps x86-64-v3.
+- VISE with NativeSettings measured faster on than off (34.8 vs 32.9). It logs one handled access
+  violation in vise_core.dll in about half of the runs; the game carries on.
+- Tests that read title-data tables need `#[cfg(larp_title_data)]`, or a build from git fails them.
+  Run `cargo test --workspace` once without `LARP_TITLE_DATA` before a release.
+- The pad script (`LARP_INPUT_SCRIPT`) reaches the game's Settings screen with: menu, down x5, A, then
+  right shoulder x8 for the Causeway tab (allow 4 s per tab change).
