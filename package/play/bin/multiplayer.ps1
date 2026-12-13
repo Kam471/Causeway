@@ -303,7 +303,11 @@ try {
     }
     $log = Join-Path $serverDir 'server.log'
     Remove-Item -LiteralPath $log, "$log.err" -ErrorAction SilentlyContinue
-    $server = Start-Process -FilePath $exe -WorkingDirectory $serverDir -WindowStyle Hidden -PassThru `
+    # No window of its own: it shares the launch script's console (hidden when the launcher starts
+    # the game), its output goes to server.log. A hidden window of its own can still show where
+    # Windows Terminal is the default terminal. LARP_SIXM_UI=1 keeps the old start.
+    $show = if ($sixmUi) { @{ WindowStyle = 'Hidden' } } else { @{ NoNewWindow = $true } }
+    $server = Start-Process -FilePath $exe -WorkingDirectory $serverDir @show -PassThru `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     # Its first line says where it listens and its certificate, which the invite code comes from.
     $line = $null

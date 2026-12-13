@@ -36,7 +36,8 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
    Home, console on F8, updates) and first person moves to F12.
 3. `LARP_COOP=host`: sixm's server (`sixm-server-p11.zip`, same release, pinned and checked) goes
    into `play\coop-server` once, with a `server.toml` for friends by invite code, at most 4
-   players, not listed. It starts hidden; its invite code is copied to the clipboard, printed in
+   players, not listed. It starts with no window of its own (it shares the launch window, which the
+   launcher keeps hidden; output in `server.log`); its invite code is copied to the clipboard, printed in
    the launch window and written to `play\coop-invite.txt`. It stays the same every time. The
    server stops when the game ends. Windows may ask about network access for `sixm-server` the
    first time: allow it.

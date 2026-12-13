@@ -778,7 +778,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'not measured', risk: 'watch', why: 'off: experimental, not tried on this pc yet.',
     speed: 'meh', ...SAME,
     simple: 'co-op with a friend: host a game, or join one with their invite code.',
-    detail: 'host starts a hidden sixm server, puts its invite code on the clipboard and in play\\coop-invite.txt, then joins it. a friend\'s invite code joins their game instead. turns on experimental multiplayer by itself. off by default: experimental, and missions are not shared.',
+    detail: 'host starts the co-op server with no window, puts its invite code on the clipboard and in play\\coop-invite.txt, then joins it. a friend\'s invite code joins their game instead. turns on experimental multiplayer by itself. off by default: experimental, and missions are not shared.',
   },
   LARP_COOP_NAME: {
     fps: 'no change', risk: 'safe', why: 'not set: a Player number, picked once and kept.',
