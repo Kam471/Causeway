@@ -5695,7 +5695,7 @@ mod take_stored_tests {
             assert_ne!(VirtualFree(region, 0, MEM_RELEASE), 0);
         }
     }
-}
+}
 
 #[cfg(test)]
 mod retire_tests {
