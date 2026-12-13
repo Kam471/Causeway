@@ -19,7 +19,7 @@ const ALLOWED_EXTENSIONS: &[&str] = &[
     // Third-party C/C++ sources: D3D12 Memory Allocator (AMD, MIT) and NVIDIA Image Scaling (MIT).
     "h", "cpp",
     // The launcher's web side (launcher/src, launcher/index.html).
-    "ts", "css", "html",
+    "ts", "js", "mjs", "css", "html",
     // The package's options.ini (package/play).
     "ini",
 ];
@@ -40,6 +40,10 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     (
         "crates/larp-formats/src/bcpack-tables.bin",
         "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (decision of 2026-11-23; docs/asset-policy.md)",
+    ),
+    (
+        "launcher/src-tauri/src/game-files.json",
+        "sizes and SHA-256s of the Xbox package files, so the launcher can check a player's copy; no game data (owner's decision of 2026-12-13; docs/asset-policy.md)",
     ),
     ("launcher/src/fonts/archivo-latin.woff2", "the launcher's font, Archivo, SIL Open Font License (launcher/src/fonts/OFL.txt)"),
     ("launcher/src/fonts/archivo-italic-latin.woff2", "the launcher's font, Archivo italic, SIL Open Font License"),
