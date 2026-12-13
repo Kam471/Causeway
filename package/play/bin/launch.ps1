@@ -188,6 +188,27 @@ $coopServer = $null
 if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }  # does nothing unless the switches above or the game's Settings screen ask for multiplayer
 
 $logs = Join-Path $here 'logs'
+# In-game choices win (v1.1.1): a row of the game's Settings screen (Causeway tab) or F10 that the
+# player set to anything but "default" in settings.ini drops this script's variable for it, so the
+# player's choice is the one used. "Default" in game = this script's value. LARP_LAUNCHER_WINS=1 = old way.
+if ($env:LARP_LAUNCHER_WINS -ne '1') {
+  $rowVars = @{ resolution='LARP_RESOLUTION'; frame_rate='LARP_FRAME_RATE'; upscaler='LARP_UPSCALER'; upscaler_mode='LARP_UPSCALER_SCALE';
+    upscaler_sharpening='LARP_SHARPENING'; frame_generation='LARP_FRAME_GENERATION'; frame_generator='LARP_FRAME_GENERATOR'; fullscreen='LARP_FULLSCREEN';
+    mfg_unlocker='LARP_MFG_UNLOCKER_SETTING'; keyboard_prompts='LARP_KEY_PROMPTS'; ds_haptics='LARP_DS_HAPTICS'; haptics_gain='LARP_HAPTICS_GAIN_DB';
+    ds_trigger_rumble='LARP_DS_TRIGGER_RUMBLE'; pad_rumble='LARP_RUMBLE'; vehicle_camera='LARP_VEHICLE_AUTO_CENTER'; ray_tracing='LARP_RAY_TRACING';
+    graphics='LARP_GRAPHICS'; reflex='LARP_REFLEX'; texture_detail='LARP_TEXTURE_DETAIL'; first_person='LARP_FIRST_PERSON';
+    first_person_fov='LARP_FIRST_PERSON_FOV'; ultrawide_hud='LARP_ULTRAWIDE_HUD'; exit_game='LARP_EXIT_GAME'; pad_hides_cursor='LARP_PAD_HIDES_CURSOR' }
+  $dataDir = if ($env:LARP_DATA_DIR) { $env:LARP_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'larp\data' }
+  $ini = Get-ChildItem -LiteralPath $dataDir -Filter settings.ini -Recurse -Depth 1 -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($ini) {
+    foreach ($line in Get-Content -LiteralPath $ini.FullName) {
+      if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$' -and $rowVars.ContainsKey($Matches[1]) -and $Matches[2] -ne 'default') {
+        $v = $rowVars[$Matches[1]]
+        if (Test-Path "env:$v") { Remove-Item "env:$v"; Write-Host "in-game choice $($Matches[1]) = $($Matches[2]) wins over $v" }
+      }
+    }
+  }
+}
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
 $log = Join-Path $logs 'play.log'
 if (Test-Path $log) { Copy-Item $log (Join-Path $logs ("play-" + (Get-Item $log).LastWriteTime.ToString("yyyyMMdd-HHmmss") + ".log")) }  # keep each run's log

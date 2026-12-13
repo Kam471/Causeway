@@ -71,7 +71,7 @@ fn help(s: &Setting) -> String {
         When::Now | When::Reset => " Takes effect at the next start (F10 changes it at once).",
     });
     if let Some(var) = s.env {
-        help.push_str(&format!(" {var} given at the launch wins over it."));
+        help.push_str(&format!(" Default keeps the launcher's value ({var}); any other choice here wins over it at the next start."));
     }
     cut(&help, MAX_HELP).to_owned()
 }
@@ -94,7 +94,9 @@ fn row(s: &Setting) -> Option<String> {
     if seen.len() < 2 {
         return None;
     }
-    let env = s.env.filter(|v| v.starts_with("LARP_") && plain_key(v)).map(|v| format!(" env=\"{v}\"")).unwrap_or_default();
+    // No `env`: native-settings locks a row whose variable is set, and the launcher sets most of
+    // them. The launch script drops its variable for a row the player set here instead.
+    let env = "";
     Some(format!(
         "      <row label=\"{}\" help=\"{}\" mode=\"restart\" file=\"settings\" key=\"{}\"{env} kind=\"choice\" default=\"default\" default-label=\"Default\">\n{choices}      </row>\n",
         escape(s.label),

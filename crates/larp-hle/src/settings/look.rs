@@ -189,7 +189,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         Item::Export | Item::Import => None,
         Item::Opt(o) => {
             let opt = &s.opts[o];
-            opt.env.is_none().then(|| (opt.def.choices.len() + 1, menu::index(opt.wanted)))
+            Some((opt.def.choices.len() + 1, menu::index(opt.wanted)))
         }
         // A clock row has no list to choose from: CONFIRM steps it live
         // (`choosing` is its stepping flag), the arrows step it.
@@ -207,7 +207,10 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         Item::Text => menu::set_value(s, "text", (to != 0).then_some(TEXTS[to.min(TEXTS.len() - 1)].0)),
         Item::Export | Item::Import => {}
         Item::Opt(o) => {
-            if s.opts[o].env.is_none() && !menu::hidden(s.opts[o].def, to) {
+            if !menu::hidden(s.opts[o].def, to) {
+                // A row the launcher's variable fixed: the choice goes to the file, and the
+                // launch script drops that variable at the next start (in-game choices win).
+                s.opts[o].env = None;
                 menu::change(s, o, menu::pick(to));
             }
         }
@@ -810,8 +813,7 @@ fn view(s: &State) -> View {
             let mut notes = Vec::new();
             match (&opt.env, super::env_var(opt.def)) {
                 (Some((text, _)), Some(var)) => {
-                    // Not a list to choose from here: the launcher's value is the one.
-                    options.clear();
+                    // The launcher's value for now; a choice here is saved and wins at the next start.
                     notes.push(larp_core::i18n::format("look.env.about", &[&var, &text.as_str()]))
                 }
                 _ if !opt.def.works() => notes.push(t("look.not_working").to_owned()),
