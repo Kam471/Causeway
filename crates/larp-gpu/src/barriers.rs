@@ -1207,17 +1207,19 @@ pub(crate) fn narrow_indirect() -> bool {
     })
 }
 
-/// `LARP_TARGETED_BARRIERS` (on unless `0` or `off`; larp-rtx, from larpcity
+/// `LARP_TARGETED_BARRIERS` (off unless `1`; larp-rtx, from larpcity
 /// #3569 by way of its LarpRTX port): the layer's own copy waits name the
 /// buffers they order instead of being global, the UAV barriers before copies
 /// name their buffers, and a depth twin's non-UAV transitions take no global
-/// barrier. Read once.
+/// barrier. Off by default: on an RTX 5070 Ti (driver 621.24) every start
+/// with it on ended ~18 s in with a host command list that would not close
+/// (E_INVALIDARG); LarpRTX ships it off too. Read once.
 pub(crate) fn targeted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         crate::said_switch(
             "LARP_TARGETED_BARRIERS",
-            crate::switch_on("LARP_TARGETED_BARRIERS"),
+            std::env::var("LARP_TARGETED_BARRIERS").is_ok_and(|v| v.trim() == "1"),
             "barriers: copy waits and UAV barriers scoped to their buffers",
         )
     })

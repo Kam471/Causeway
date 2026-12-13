@@ -27,6 +27,11 @@ mod look;
 mod menu;
 /// `LARP_NS_XML`: native-settings' `NativeSettings.xml` from this build's options.
 pub(crate) mod nsxml;
+
+/// Keys of `settings.ini` that the launch script reads, not this layer: the
+/// Multiplayer rows of the game's Settings screen ([`nsxml`]). Not an
+/// unknown key in the log.
+pub(crate) const LAUNCH_KEYS: [&str; 2] = ["multiplayer", "coop"];
 mod share;
 
 use std::collections::BTreeMap;
@@ -570,6 +575,9 @@ pub fn load(path: PathBuf) {
     }
     for e in file.entries() {
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+            if LAUNCH_KEYS.contains(&e.key) {
+                continue;
+            }
             tracing::warn!(
                 "settings: {} line {}: unknown key `{}`, ignored",
                 path.display(),

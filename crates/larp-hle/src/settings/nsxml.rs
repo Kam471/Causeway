@@ -108,6 +108,47 @@ fn row(s: &Setting) -> Option<String> {
 /// edits land in that very file; `None` leaves native-settings' own rule
 /// (`LARP_DATA_DIR`, else `%LOCALAPPDATA%\larp\data`).
 pub(crate) fn xml(data_dir: Option<&Path>) -> String {
+    xml_with(data_dir, larp_core::switch_on("LARP_NS_MULTIPLAYER"))
+}
+
+/// The rows of the "Multiplayer" section: the `settings.ini` keys the launch
+/// script reads ([`super::LAUNCH_KEYS`]), with each choice's value and label.
+const MULTIPLAYER_ROWS: [(&str, &str, &str, &[(&str, &str)]); 2] = [
+    (
+        "multiplayer",
+        "Multiplayer (experimental)",
+        "sixm multiplayer: downloaded on the first start, then Home (keyboard) or RB + Up (pad) opens its servers, LB + Right the chat, RB + Down the players. Off: the game as always.",
+        &[("off", "Off"), ("on", "On")],
+    ),
+    (
+        "coop",
+        "Co-op with a friend",
+        "Host for a friend: a server starts with the game and its invite code is copied to the clipboard and written to play\\coop-invite.txt. Rejoin: joins the last invite code given in the launcher. Turns multiplayer on.",
+        &[("off", "Off"), ("host", "Host for a friend"), ("rejoin", "Rejoin last friend")],
+    ),
+];
+
+/// `LARP_NS_MULTIPLAYER` (on): the "Multiplayer" section, read by the launch
+/// script at the next start, never by this layer; the launcher's switch
+/// (`LARP_NATIVE_MODS`, `LARP_COOP`) wins over it. Off: no such section.
+fn multiplayer_section() -> String {
+    let mut rows = String::new();
+    for (key, label, about, choices) in MULTIPLAYER_ROWS {
+        let help = format!("{about} Takes effect at the next start. The launcher's own switch wins over it.");
+        let mut list = String::from("        <choice value=\"default\" label=\"Default\" />\n");
+        for (value, text) in choices {
+            list.push_str(&format!("        <choice value=\"{value}\" label=\"{}\" />\n", escape(text)));
+        }
+        rows.push_str(&format!(
+            "      <row label=\"{}\" help=\"{}\" mode=\"restart\" file=\"settings\" key=\"{key}\" kind=\"choice\" default=\"default\" default-label=\"Default\">\n{list}      </row>\n",
+            escape(label),
+            escape(cut(&help, MAX_HELP)),
+        ));
+    }
+    format!("    <section label=\"Multiplayer\">\n{rows}    </section>\n")
+}
+
+fn xml_with(data_dir: Option<&Path>, multiplayer: bool) -> String {
     let data_dir = data_dir
         .and_then(|d| d.to_str())
         .map(|d| format!(" data-dir=\"{}\"", escape(d)))
@@ -126,6 +167,9 @@ pub(crate) fn xml(data_dir: Option<&Path>) -> String {
         if !rows.is_empty() {
             out.push_str(&format!("    <section label=\"{label}\">\n{rows}    </section>\n"));
         }
+    }
+    if multiplayer {
+        out.push_str(&multiplayer_section());
     }
     out.push_str("  </tab>\n</native-settings>\n");
     out
@@ -163,6 +207,25 @@ mod tests {
             assert!(r.contains(&format!("<choice value=\"{}\"", c.text)));
         }
         assert!(help(s).len() <= MAX_HELP);
+    }
+
+    #[test]
+    fn the_multiplayer_section_is_its_switchs() {
+        let on = xml_with(None, true);
+        let off = xml_with(None, false);
+        assert!(on.contains("<section label=\"Multiplayer\">"));
+        assert!(!off.contains("Multiplayer"));
+        for key in super::super::LAUNCH_KEYS {
+            assert_eq!(on.matches(&format!(" key=\"{key}\"")).count(), 1, "{key}");
+            assert!(!SETTINGS.iter().any(|s| s.key == key), "{key} is an option of the layer too");
+        }
+        for (key, _, _, choices) in MULTIPLAYER_ROWS {
+            assert!(plain_key(key));
+            assert!(choices.iter().all(|(v, _)| plain_value(v)));
+        }
+        assert!(on.contains("<choice value=\"host\" label=\"Host for a friend\" />"));
+        assert_eq!(on.matches("<row ").count(), on.matches("</row>").count());
+        assert_eq!(on.matches("<section ").count(), on.matches("</section>").count());
     }
 
     #[test]

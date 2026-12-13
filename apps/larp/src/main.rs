@@ -189,9 +189,12 @@ enum Command {
         /// Return at once when nothing changed since the last precompile.
         #[arg(long)]
         if_needed: bool,
-        /// Threads (default: every logical processor).
+        /// Threads (default: every logical processor, held to the memory's cap unless `LARP_PRECOMPILE_MEMORY_CAP=0`).
         #[arg(long)]
         jobs: Option<usize>,
+        /// Progress as lines on stdout (`progress <done>/<total> <phase> <seconds left>`), for the launcher.
+        #[arg(long)]
+        progress: bool,
     },
 }
 
@@ -267,7 +270,7 @@ fn main() -> Result<()> {
         Command::ZipLogs => ziplogs::run(),
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
-        Command::Precompile { paths, used_only, if_needed, jobs } => precompile::run(paths, used_only, if_needed, jobs),
+        Command::Precompile { paths, used_only, if_needed, jobs, progress } => precompile::run(paths, used_only, if_needed, jobs, progress),
     }
 }
 
