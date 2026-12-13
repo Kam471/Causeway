@@ -44,6 +44,38 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
 7. The first person key moves from F8 to F12 while mods are on (`larp_hle` gameinput). A key set by
    hand in `LARP_FIRST_PERSON_KEY` is kept.
 
+## In the game
+
+With native-settings (see `LARP_NS_XML`), the pause menu's Settings screen has a Causeway tab.
+Besides the layer's options it shows:
+
+- **Quick actions** (`LARP_NS_ACTIONS`): Next start (Normal, Safe mode, Back to tested setup: the
+  launcher reads `next_start` from `settings.ini` at the next Play, does it once and sets it back),
+  Performance panel (Off, Small, Full), Make a support zip (logs and settings, never saves, into
+  `play\support`).
+- **Multiplayer** (`LARP_NS_MULTIPLAYER`): the two rows above, and while hosting the invite code, a
+  Copy invite code row, and the ready check.
+- **Controls** (`LARP_NS_ACTIONS`): the keys and pad buttons of this build, sixm's too when
+  multiplayer is on.
+
+native-settings only writes `settings.ini`. `LARP_NS_LIVE` has the layer look at the file once a
+second, so the performance panel, the support zip and the copy act at once; each action row is
+set back to "Not now" after.
+
+Notices (`LARP_NOTICES`) show at the bottom of the screen for a few seconds: controller
+disconnected (`LARP_PAD_LOST_NOTICE`, until it is back; the game is not paused), friend joined or
+left on the host (`LARP_COOP_TOASTS`, read from the co-op server's log), support zip saved, invite
+code copied. Holding L3 + R3 for a second steps the performance panel like F9 (`LARP_PERF_PAD`).
+
+## Files the launcher reads
+
+| File (in `play`) | Written by | What |
+|---|---|---|
+| `coop-status.txt` | script, then the layer | hosting: "server up, your game is loading", then "ready" once the host's game is in; joining: "joining ..."; or why not (other build, no server) |
+| `coop-ready.txt` | script | the ready check: build tag, sixm, SDL3.dll for a DualSense, firewall (hosting) |
+| `coop-invite.txt` | script | the host's invite code |
+| `coop-crash.txt` | `launch.ps1` | `time=`, `exit=`, `coop=host` or `join`, when a co-op game ended with an error: the launcher offers a rejoin for 15 minutes |
+
 ## On a pad
 
 sixm reads the pad itself, including a DualSense through the layer's `SDL3.dll`, and holds it
@@ -62,6 +94,12 @@ story: you see each other, but missions are not shared.
 | `LARP_NATIVE_MODS` | off | `1` turns it on |
 | `LARP_COOP` | off | `host`, `rejoin`, or an invite code (`sixm-xxxx-xxxx-xxxx-tttt`) or `host:port` |
 | `LARP_NS_MULTIPLAYER` | on | the Multiplayer rows on the game's Settings screen (with native-settings) |
+| `LARP_NS_ACTIONS` | on | the Quick actions and Controls rows there |
+| `LARP_NS_LIVE` | on | those rows act within a second |
+| `LARP_NOTICES` | on | notices at the bottom of the screen |
+| `LARP_PAD_LOST_NOTICE` | on | the controller disconnected notice |
+| `LARP_PERF_PAD` | on | L3 + R3 held for the performance panel |
+| `LARP_COOP_TOASTS` | on | friend joined or left, and the ready line, on the host |
 | `LARP_MODS` | `bin\mods` | the mods folder (`LARP_MODS_DIR` is read too). Not in the script |
 
 - A DLL whose name starts with `_` or `.` is skipped: rename one to park it.
