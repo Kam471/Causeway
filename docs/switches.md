@@ -163,3 +163,24 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 | `LARP_LONG_FRAME_MS` | long frame log | a line for each frame longer than this. 0 = off | on: 250 |
 | `LARP_CACHE_DIR` | shader cache folder | where the shader and pipeline cache is | on: Join-Path $here 'cache' |
 | `LARP_DATA_DIR` | saves and settings folder | where saves and settings are | on: Join-Path $here 'data' |
+
+## measured for v1.1.0 (launch.ps1 only, no launcher row yet)
+
+Set in the package's `launch.ps1` from A/B runs on one PC (RTX 5070 Ti, i7-14700KF, 5120x1440,
+base fps before frame generation, 12-10 to 12-13). Change the value to try the other side.
+
+| Switch | In launch.ps1 | Why |
+|---|---|---|
+| `LARP_LAND_SPLIT` | on: 1 | 37.5 / 36.8 vs 33.6-37.9 fps: not worse |
+| `LARP_SCOPED_COPY_BARRIER` | on: 1 | with land split: not worse |
+| `LARP_PATCH_INSERTQ` | on: 1 | 31.6 vs 30.7-33.3 fps, no crash |
+| `LARP_BCPACK_AVX2` | on: 1 | the same texture bytes as the scalar decoder, faster |
+| `LARP_SL_BUFFERS` | on: 2 | 35.3 vs 33.2 fps, latency 44 vs 49 ms |
+| `LARP_SUBMIT_AHEAD` | off: 0 | no gain (33.4 vs 33.3); stutter felt in play |
+| `LARP_JOIN_WAKE` | off: 0 | 31.6 on vs 33.6 off, latency 51 vs 48 ms |
+| `LARP_BARRIER_MERGE`, `LARP_RT_BUILD_BARRIERS` | off: 0 | 31.6 on vs 33.6 off together |
+| `LARP_VODKA_*` (11 switches of waves 5-8) | off: 0 | 33.7 on vs 34.5 off as a group, worse 99th percentile |
+| `LARP_TARGETED_BARRIERS` | off: 0 | the game closed ~18 s after every start; off in the layer too (opt-in with 1) |
+| `LARP_BY_HASH_DIR` | `bin\by-hash` when present | the shader-fix lists the release zip ships |
+| `LARP_VISE` | layer default (on when `bin\vise` exists) | 34.8 on vs 32.9 off (4+4 runs); `0` turns it off |
+| `LARP_FAST_FP` | layer default (on) | 35.0 on vs 35.4 off: within noise |
