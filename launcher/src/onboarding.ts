@@ -35,8 +35,8 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'welcome to causeway',
     body: [
       'causeway starts the game with your choices.',
-      'your choices go into a copy of the daily script, so the daily setup is never changed.',
-      'back to daily undoes everything.',
+      'your choices go into a copy of the usual script, so the usual setup is never changed.',
+      'back to usual undoes everything.',
     ],
     art: ['play', 'copy', 'revert'],
     nav: 'play',
@@ -69,7 +69,7 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'recommended for your pc',
     body: [
       'causeway looked at your graphics card and screen and proposes a few settings.',
-      'apply changes only the run copy. back to daily undoes it.',
+      'apply changes only the run copy. back to usual undoes it.',
     ],
     art: ['chip', 'bolt', 'check'],
     nav: 'setup',

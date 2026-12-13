@@ -396,15 +396,15 @@ pub fn online_set_nick(nick: String) -> Reply<OnlineView> {
 }
 
 #[tauri::command(async)]
-pub fn online_heartbeat(me: Me) -> Reply<()> {
+pub fn online_heartbeat(me: Me) -> Reply<serde_json::Value> {
     reply((|| -> Result<_> {
         let s = {
             let _g = FILE.lock().unwrap();
             load()
         };
         let (id, secret) = creds(&s)?;
-        call("PUT", "/v1/me", Some((id.as_str(), secret.as_str())), Some(serde_json::to_string(&me)?))?;
-        Ok(())
+        // the reply may carry a `friends` summary (newer worker); an old worker's {"ok":true} is passed on as is
+        call("PUT", "/v1/me", Some((id.as_str(), secret.as_str())), Some(serde_json::to_string(&me)?))
     })())
 }
 

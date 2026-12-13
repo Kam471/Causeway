@@ -296,6 +296,12 @@ fn backup_saves(app: State<'_, App>) -> Reply<String> {
     reply(rig::backup_saves(&app.paths, "manual"))
 }
 
+/// "copy a backup to...": the newest backup folder, copied into a folder the player picked
+#[tauri::command(async)]
+fn copy_backup_to(app: State<'_, App>, dest: String) -> Reply<String> {
+    reply(rig::copy_newest_backup_to(&app.paths, std::path::Path::new(&dest)))
+}
+
 #[tauri::command(async)]
 fn pc_checks(app: State<'_, App>) -> Vec<pcsetup::Check> {
     pcsetup::run_checks(&app.paths)
@@ -745,6 +751,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // an installed causeway has the scheme from its setup; a dev build registers itself
             #[cfg(debug_assertions)]
@@ -783,6 +790,7 @@ fn main() {
             cache_info,
             saves_info,
             backup_saves,
+            copy_backup_to,
             close_game,
             achievements,
             achievement_icons,

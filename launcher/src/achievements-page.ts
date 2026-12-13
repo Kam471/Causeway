@@ -90,6 +90,8 @@ let filter: Filter = 'all'
 let showHidden = false
 let view: View = 'cards'
 let sort: Sort = 'recent'
+/** the "more" menu stays open over the redraws its own controls cause */
+let moreOpen = false
 /** the card that holds the tab stop, and the control to focus after the next draw (set by what the user just did) */
 let navId = ''
 let wantFocus: string | null = null
@@ -325,8 +327,15 @@ function tabStop(a: Achievement, first: string): string {
   return padPresent || a.id === first ? '0' : '-1'
 }
 
+/** true when the game reports this entry: one of the known game ids, or an id the user linked to it */
+function gameLinked(id: string): boolean {
+  return Object.values(GAME_IDS).includes(id) || Object.values(doc.links).includes(id)
+}
+
 function markSwitch(a: Achievement, u: Unlock | undefined): string {
   if (a.mythic) return ''
+  // an unlock read from the game is the game's word: no switch to undo it by hand
+  if (u && u.source === 'auto' && gameLinked(a.id)) return ''
   return `<label class="ach-mark" title="${u ? 'unmark it' : 'mark it unlocked yourself'}"><span>mark</span><span class="switch"><input type="checkbox" tabindex="-1" data-ach-mark="${esc(a.id)}"${u ? ' checked' : ''}><span class="switch-track"></span></span></label>`
 }
 
@@ -438,9 +447,14 @@ export function renderAchievements(): string {
       <div class="ach-toolbar">
         <div class="segmented" role="group" aria-label="view">${pill('view', 'cards')}${pill('view', 'checklist')}</div>
         <div class="segmented" role="group" aria-label="filter">${pill('filter', 'all')}${pill('filter', 'unlocked')}${pill('filter', 'locked')}</div>
-        <div class="segmented" role="group" aria-label="sort">${pill('sort', 'recent')}${pill('sort', 'locked first')}${pill('sort', 'gamerscore')}</div>
-        <label class="ach-mark"><span>pictures</span><span class="switch"><input type="checkbox" data-ach-pictures="1"${picturesOn() ? ' checked' : ''}><span class="switch-track"></span></span></label>
-        <label class="ach-mark"><span>show hidden</span><span class="switch"><input type="checkbox" data-ach-hidden="1"${showHidden ? ' checked' : ''}><span class="switch-track"></span></span></label>
+        <details class="ach-more" data-ach-more="1"${moreOpen ? ' open' : ''}>
+          <summary class="btn sm ghost">more</summary>
+          <div class="ach-more-menu">
+            <div class="segmented" role="group" aria-label="sort">${pill('sort', 'recent')}${pill('sort', 'locked first')}${pill('sort', 'gamerscore')}</div>
+            <label class="ach-mark"><span>pictures</span><span class="switch"><input type="checkbox" data-ach-pictures="1"${picturesOn() ? ' checked' : ''}><span class="switch-track"></span></span></label>
+            <label class="ach-mark"><span>show hidden</span><span class="switch"><input type="checkbox" data-ach-hidden="1"${showHidden ? ' checked' : ''}><span class="switch-track"></span></span></label>
+          </div>
+        </details>
       </div>
       ${body}
     </div>`
@@ -551,6 +565,14 @@ function toggleCard(item: HTMLElement): void {
 }
 
 if (typeof document !== 'undefined') {
+  // toggle does not bubble: listen in the capture phase
+  document.addEventListener(
+    'toggle',
+    e => {
+      if (e.target instanceof HTMLDetailsElement && e.target.dataset.achMore) moreOpen = e.target.open
+    },
+    true,
+  )
   document.addEventListener('keydown', e => {
     const item = e.target instanceof HTMLElement && e.target.classList.contains('ach-nav') ? e.target : null
     if (!item || e.altKey || e.ctrlKey || e.metaKey) return

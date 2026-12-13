@@ -13,6 +13,7 @@ import {
   HEARTBEAT_MS,
   NOTIFY_KINDS,
   diffFriends,
+  listFromHeartbeat,
   feedWhen,
   mergeFeed,
   readFeed,
@@ -83,6 +84,10 @@ let feed: FeedItem[] = (() => {
 function took(next: FriendsList): void {
   const items = diffFriends(list, next, Date.now())
   list = next
+  announce(items)
+}
+
+function announce(items: FeedItem[]): void {
   if (!items.length) return
   feed = mergeFeed(feed, items)
   try {
@@ -96,18 +101,6 @@ function took(next: FriendsList): void {
   if (!document.hidden && document.hasFocus()) return
   for (const x of items.filter(i => NOTIFY_KINDS.includes(i.kind)).slice(0, 3)) {
     void invoke('notify', { title: 'causeway', body: x.text }).catch(() => {})
-  }
-}
-
-/** the list alone, for the notifications while the page is not shown: on the heartbeat's beat */
-async function loadQuiet(): Promise<void> {
-  if (!view?.enabled || !view.configured) return
-  lastList = Date.now()
-  try {
-    took(await invoke<FriendsList>('online_friends'))
-    listError = ''
-  } catch {
-    // the next beat tries again
   }
 }
 
@@ -140,6 +133,8 @@ let lastMe: MeFields | null = null
 let lastRunning: boolean | null = null
 let lastBeat = 0
 let lastList = 0
+/** the last heartbeat summary, the base for the notifications while the page is not shown */
+let quiet: FriendsList | null = null
 let started = false
 /** saves friends sent here and the ones sent from here */
 let saves: SaveInbox | null = null
@@ -233,14 +228,28 @@ async function beat(): Promise<void> {
   lastBeat = Date.now()
   try {
     const me = await meNow()
-    await invoke('online_heartbeat', { me })
+    const reply = await invoke<unknown>('online_heartbeat', { me })
     lastMe = me
+    heard(reply)
   } catch {
     // a missed heartbeat only shows as offline after 3 minutes; the next one tries again
   }
 }
 
-/** every 5 s: a heartbeat when the game starts or stops, every 60 s otherwise, and the list while shown */
+/** the heartbeat's reply feeds the notifications; no summary (an old worker) means none */
+function heard(reply: unknown): void {
+  if (!notifyOn() || hooks?.shown()) {
+    quiet = null
+    return
+  }
+  const next = listFromHeartbeat(reply)
+  if (!next) return
+  const items = diffFriends(quiet, next, Date.now())
+  quiet = next
+  announce(items)
+}
+
+/** every 5 s: a heartbeat when the game starts or stops, every 60 s otherwise (its reply feeds the notifications), and the list while shown */
 function tick(): void {
   if (!hooks || !view?.enabled) return
   const running = hooks.running()
@@ -248,7 +257,6 @@ function tick(): void {
   lastRunning = running
   if (changed || Date.now() - lastBeat >= HEARTBEAT_MS) void beat()
   if (hooks.shown() && Date.now() - lastList >= LIST_MS && !busy) void loadList()
-  else if (!hooks.shown() && notifyOn() && Date.now() - lastList >= HEARTBEAT_MS && !busy) void loadQuiet()
 }
 
 /* ---- server calls ---- */
@@ -761,7 +769,7 @@ async function onClick(event: MouseEvent): Promise<void> {
         rememberPartner(f)
         setNote(`set to join ${f.nick}. press play.`)
       } else {
-        setNote('could not set co-op. is it in the daily launcher?', true)
+        setNote('could not set co-op. is it in the usual launcher?', true)
       }
       redraw()
       break
@@ -878,7 +886,7 @@ export async function joinFriend(code: string): Promise<{ ok: boolean; text: str
   if (!f || !hooks || !f.coop_invite) return { ok: false, text: 'that friend is not hosting now' }
   if (hooks.running()) return { ok: false, text: 'close the game first' }
   if (await hooks.join(f.coop_invite)) rememberPartner(f)
-  else return { ok: false, text: 'could not set co-op. is it in the daily launcher?' }
+  else return { ok: false, text: 'could not set co-op. is it in the usual launcher?' }
   return { ok: true, text: `set to join ${f.nick}. press play.` }
 }
 

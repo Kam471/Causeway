@@ -79,8 +79,8 @@ function inner(): string {
   const more = detectedMore(d)
   const head = `<p class="cw-auto-found">${esc(detectedText(d))}</p>${more ? `<p class="cw-ro">${esc(more)}</p>` : ''}`
   if (phase === 'applied') {
-    const cap = appliedCap ? ` the frame cap is ${appliedCap} now; back to daily does not change it.` : ''
-    return `${head}<p class="cw-auto-ok">applied to the run copy. back to daily undoes it.${esc(cap)}</p>`
+    const cap = appliedCap ? ` the frame cap is ${appliedCap} now; back to usual does not change it.` : ''
+    return `${head}<p class="cw-auto-ok">applied to the run copy. back to usual undoes it.${esc(cap)}</p>`
   }
   const p = plan()!
   const notes = pickNotes(d)
@@ -98,7 +98,7 @@ function inner(): string {
   const none = !p.rows.length
   return `${head}${list}<ul class="cw-auto-notes">${notes}</ul>
     <div class="cw-auto-actions">
-      <button type="button" class="btn sm primary" data-cw-auto="apply"${lock || none || applying ? ' disabled' : ''} title="${lock ? 'close the game first' : 'changes the run copy, never the daily script'}">apply</button>
+      <button type="button" class="btn sm primary" data-cw-auto="apply"${lock || none || applying ? ' disabled' : ''} title="${lock ? 'close the game first' : 'changes the run copy, never the usual script'}">apply</button>
       <button type="button" class="btn sm ghost" data-cw-auto="keep"${applying ? ' disabled' : ''}>keep mine</button>
     </div>
     ${lock ? '<p class="cw-ro">close the game first.</p>' : ''}`

@@ -15,6 +15,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { open as pickFolder } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
@@ -212,7 +213,7 @@ const SPEED_OPS: Record<Exclude<SpeedId, 'daily'>, Op[]> = {
 
 const SPEED_STOPS: { id: SpeedId; label: string; hint: string; icon: string }[] = [
   { id: 'faster', label: 'faster', hint: 'more frames, a softer picture', icon: icons.bolt },
-  { id: 'daily', label: 'daily', hint: 'the tested everyday setup', icon: icons.road },
+  { id: 'daily', label: 'usual', hint: 'the tested everyday setup', icon: icons.road },
   { id: 'prettier', label: 'prettier', hint: 'sharper shadows, fewer frames', icon: icons.gem },
 ]
 
@@ -425,10 +426,10 @@ type Fact = { text: string; tone?: 'ok' | 'warn' | 'danger'; tip?: string }
 
 /** a run in plain words; the exit code is not in the log, the way it ended is */
 const CAUSE_TIPS: Record<string, string> = {
-  'the graphics driver reset (a gpu crash)': 'try a lower render scale or frame cap, or go back to daily. a fresh gpu driver can help too.',
-  'it ran out of memory': 'close other apps, or go back to daily: some experiments use more memory.',
-  'the game layer stopped on an internal error (a panic)': 'open the console on this run for the line. going back to daily usually avoids it.',
-  'the game crashed (access violation)': 'go back to daily, or roll back the exe in settings if it keeps happening.',
+  'the graphics driver reset (a gpu crash)': 'try a lower render scale or frame cap, or go back to usual. a fresh gpu driver can help too.',
+  'it ran out of memory': 'close other apps, or go back to usual: some experiments use more memory.',
+  'the game layer stopped on an internal error (a panic)': 'open the console on this run for the line. going back to usual usually avoids it.',
+  'the game crashed (access violation)': 'go back to usual, or roll back the exe in settings if it keeps happening.',
 }
 
 function runFacts(r: Run): Fact[] {
@@ -856,7 +857,7 @@ async function launch(safe = false, rejoin = false): Promise<void> {
       start === 'safe'
         ? 'safe start: series s, no frame generation, fast ray tracing, this time only. saves backed up.'
         : start === 'tested'
-          ? 'tested start: the daily script as it is, without your choices, this time only.'
+          ? 'tested start: the usual script as it is, without your choices, this time only.'
         : prepared === 'cancelled'
           ? 'started without finished shaders: expect stutter while the game makes what is missing.'
           : 'saves backed up, game started in its own console window. this window steps aside.',
@@ -987,13 +988,13 @@ function pageMeta(): string {
     case 'friends':
       return friendsMeta()
     case 'play':
-      if (snap.error) return 'the daily launcher script was not found, so there is nothing to start yet.'
+      if (snap.error) return 'the usual launcher script was not found, so there is nothing to start yet.'
       if (running()) return 'close the game to change these.'
       return ''
     case 'switches':
       return `${snap.switches.length} switches in launch-200-fix.ps1. hover a row, or change it, for what it costs.`
     case 'profiles':
-      return 'named sets of choices, and the exact lines your launch changes in the daily script.'
+      return 'named sets of choices, and the exact lines your launch changes in the usual script.'
     case 'console':
       return consoleMeta()
     case 'setup':
@@ -1043,7 +1044,7 @@ function updateChrome(): void {
     text.title = ''
     if (!snap) {
       dot.classList.add('warn')
-      text.textContent = 'reading the daily script...'
+      text.textContent = 'reading the usual script...'
     } else if (snap.error) {
       dot.classList.add('danger')
       text.textContent = 'launch-200-fix.ps1 not found'
@@ -1060,7 +1061,7 @@ function updateChrome(): void {
       dot.classList.add('ok')
       // the number of changes is said once, in the strip on the home
       text.textContent = preparing ? 'preparing shaders...' : 'ready to play'
-      text.title = changeCount() ? `differs from daily:\n${changeNames().join('\n')}` : ''
+      text.title = changeCount() ? `differs from usual:\n${changeNames().join('\n')}` : ''
     }
   }
 
@@ -1151,7 +1152,7 @@ function toggle(attr: string, checked: boolean, disabled: boolean, id = ''): str
 
 /** a row of the home. `info` names a switch: its label then opens the details view */
 function quickRow(label: string, hint: string, control: string, opts: { dim?: boolean; tip?: string; mod?: boolean; warn?: boolean; info?: string } = {}): string {
-  const mod = `<span class="cw-mod" title="changed from daily"></span>`
+  const mod = `<span class="cw-mod" title="changed from usual"></span>`
   const head = opts.info && sw(opts.info)
     ? `<button type="button" class="quick-label cw-label-btn" data-info="${esc(opts.info)}" title="what this does">${esc(label)}${mod}</button>`
     : `<span class="quick-label">${esc(label)}${mod}</span>`
@@ -1165,7 +1166,7 @@ function quickRow(label: string, hint: string, control: string, opts: { dim?: bo
     </div>`
 }
 
-const ABSENT = 'not in the daily launcher right now'
+const ABSENT = 'not in the usual launcher right now'
 
 /** a pill that turns one switch on or off; several pills of a row may be on at once */
 /** the plain reading of a switch: the table, the script comment, or a "not measured" one */
@@ -1190,7 +1191,7 @@ function impactTags(im: Impact): string {
 }
 
 /** what the script says of every switch it has no note for: said once on the page, not on each row */
-const BOILERPLATE_WHY = ['as the daily script has it.', 'no note in the daily script.']
+const BOILERPLATE_WHY = ['as the usual script has it.', 'no note in the usual script.']
 
 /** the tags as a line under a switch; shown when the row is changed, risky, hovered or focused */
 function impactHtml(im: Impact): string {
@@ -1236,7 +1237,7 @@ function fgRowHtml(plain = false): string {
   const current = fgOn ? 'streamline' : 'ngx'
   const absent = !hasGen && !hasDir
   const hint = absent
-    ? 'not in the daily launcher right now'
+    ? 'not in the usual launcher right now'
     : plain
       ? fgOn
         ? 'the newer way to add in-between frames'
@@ -1358,7 +1359,7 @@ function shaderRow(plain: boolean): string {
 function seriesRow(): string {
   return quickRow(
     'console',
-    'which xbox the game sees. daily is series x',
+    'which xbox the game sees. usual is series x',
     segmented('series', snap?.seriesS ? 's' : 'x', [['s', 'series s'], ['x', 'series x']], running()),
     { mod: !!snap?.seriesS },
   )
@@ -1518,7 +1519,7 @@ function multiplayerCardHtml(): string {
     rows.push(
       quickRow(
         'play',
-        !coop ? 'co-op is not in the daily launcher yet' : shown === 'alone' ? 'just you, no co-op' : shown === 'host' ? 'friends join your game' : 'join a friend who hosts',
+        !coop ? 'co-op is not in the usual launcher yet' : shown === 'alone' ? 'just you, no co-op' : shown === 'host' ? 'friends join your game' : 'join a friend who hosts',
         segmented('coop', shown, [['alone', 'play alone'], ['host', 'host'], ['join', 'join']], lock || !coop),
         { mod: !!coop?.overridden, dim: !coop },
       ),
@@ -1643,22 +1644,22 @@ function dailyBarHtml(plain: boolean): string {
   const all = changeNames()
   const shown = all.slice(0, 3)
   const text = !n
-    ? 'you are on the tested daily setup'
+    ? 'you are on your usual setup'
     : n === 1
-      ? 'one thing differs from daily'
-      : `<b>${n}</b> things differ from daily`
+      ? 'one thing differs from usual'
+      : `<b>${n}</b> things differ from usual`
   const names = n
     ? `<span class="cw-changes-list" title="${esc(all.join('\n'))}">${shown.map(t => `<code>${esc(t)}</code>`).join('')}${
         all.length > shown.length ? `<span class="cw-ro">+${all.length - shown.length} more</span>` : ''
       }</span>`
     : ''
   return `
-    <section class="cw-daily${n ? ' has-changes' : ''}" aria-label="daily setup">
+    <section class="cw-daily${n ? ' has-changes' : ''}" aria-label="usual setup">
       <div class="cw-daily-copy"><span class="cw-daily-text">${text}</span>${names}</div>
       <div class="cw-daily-actions">
         ${plain || !n ? '' : `<button type="button" class="link-btn" data-tab="profiles" title="the exact lines your launch changes">see the diff</button>`}
         ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${live ? ' disabled' : ''} title="puts back the choices from before the last change">${icons.revert}<span>undo last change</span></button>` : ''}
-        <button type="button" class="btn sm cw-daily-btn" data-action="back-to-daily"${n && !live ? '' : ' disabled'} title="${live ? 'close the game first' : 'puts every choice back'}">${icons.revert}<span>back to daily</span></button>
+        <button type="button" class="btn sm cw-daily-btn" data-action="back-to-daily"${n && !live ? '' : ' disabled'} title="${live ? 'close the game first' : 'puts every choice back'}">${icons.revert}<span>back to usual</span></button>
       </div>
     </section>`
 }
@@ -2100,8 +2101,8 @@ function switchRowHtml(s: SwitchView): string {
         <div class="setting-label-row">
           <label class="setting-label" for="${esc(id)}">${esc(f.label)}</label>
           ${chips}
-          <span class="mod-dot" title="changed from daily"></span>
-          ${s.overridden ? `<span class="cw-was">daily: ${esc(dailyText(s, f))}</span>` : ''}
+          <span class="mod-dot" title="changed from usual"></span>
+          ${s.overridden ? `<span class="cw-was">usual: ${esc(dailyText(s, f))}</span>` : ''}
           <button type="button" class="cw-info-link" data-info="${esc(s.name)}">details</button>
           <button type="button" class="cw-info-link" data-action="sw-open" data-name="${esc(s.name)}" aria-expanded="${openRows.has(s.name)}">${openRows.has(s.name) ? 'less' : 'more'}</button>
         </div>
@@ -2113,7 +2114,7 @@ function switchRowHtml(s: SwitchView): string {
       </div>
       <div class="setting-control-cell">
         <button type="button" class="btn sm icon-only ghost revert-btn" data-reset="${esc(s.name)}"
-          title="back to daily" aria-label="reset ${esc(f.label)}"${lock ? ' disabled' : ''}>${icons.revert}</button>
+          title="back to usual" aria-label="reset ${esc(f.label)}"${lock ? ' disabled' : ''}>${icons.revert}</button>
         ${featureControl(s, f, id, lock)}
       </div>
     </div>`
@@ -2247,7 +2248,7 @@ function switchListHtml(): string {
       newOnly && !words.length && !changedOnly
         ? 'no new switches in the script right now.'
         : changedOnly && !words.length
-        ? 'nothing changed from daily. every switch is as the script has it.'
+        ? 'nothing changed from usual. every switch is as the script has it.'
         : `no switch matches "${esc(switchSearch.trim())}". try a word from its name or its description.`
     }</div>`
   }
@@ -2264,7 +2265,7 @@ function switchListHtml(): string {
           <span class="cw-group-chevron">${icons.chevron}</span>
           <span class="cw-group-title">${g.label}</span>
           <span class="cw-group-hint">${g.hint}</span>
-          ${changed ? `<span class="nav-pill" title="changed from daily">${changed}</span>` : ''}
+          ${changed ? `<span class="nav-pill" title="changed from usual">${changed}</span>` : ''}
           <span class="cw-group-count">${mine.length}</span>
         </button>
         ${open ? `<div class="flat-rows">${mine.map(r => switchRowHtml(r.s)).join('')}</div>` : ''}
@@ -2290,7 +2291,7 @@ function renderSwitches(): string {
           </button>
           <button type="button" class="filter-pill" data-action="new-only" aria-pressed="${newOnly}" title="only the switches added to the script lately"><span>new</span></button>
           <button type="button" class="filter-pill" data-action="toggle-grouped" aria-pressed="${grouped}" title="group the switches by what they are for"><span>grouped</span></button>
-          <button type="button" class="btn sm ghost" id="switches-reset" data-action="reset-all"${n && !running() ? '' : ' disabled'}>${icons.revert}<span>back to daily</span></button>
+          <button type="button" class="btn sm ghost" id="switches-reset" data-action="reset-all"${n && !running() ? '' : ' disabled'}>${icons.revert}<span>back to usual</span></button>
         </div>
       </div>
       <div id="switch-list">${switchListHtml()}</div>
@@ -2314,7 +2315,7 @@ const PROFILE_IDEAS = ['fps', 'pretty', 'debug']
 let pendingDelete = ''
 
 function profileDesc(p: { count: number; missing: number; seriesS: boolean; intro: boolean }): string {
-  const parts = [p.count ? `${plural(p.count, 'switch', 'switches')} changed` : 'the daily launcher as it is']
+  const parts = [p.count ? `${plural(p.count, 'switch', 'switches')} changed` : 'the usual launcher as it is']
   if (p.seriesS) parts.push('as a series s')
   if (p.intro) parts.push('with the intro')
   if (p.missing) parts.push(`${p.missing} not in the script now, left out`)
@@ -2323,12 +2324,12 @@ function profileDesc(p: { count: number; missing: number; seriesS: boolean; intr
 
 function diffHtml(): string {
   if (!snap) return ''
-  if (!diffLines) return `<div class="empty-state">comparing with the daily script...</div>`
+  if (!diffLines) return `<div class="empty-state">comparing with the usual script...</div>`
   const flags: [string, string][] = []
   if (snap.seriesS) flags.push(['-SeriesS', 'the game sees an xbox series s'])
   if (snap.intro) flags.push(['-Intro', 'keeps the intro video'])
   if (!diffLines.length && !flags.length) {
-    return `<div class="empty-state cw-same">${icons.check}<span>your launch is the daily script, line for line.</span></div>`
+    return `<div class="empty-state cw-same">${icons.check}<span>your launch is the usual script, line for line.</span></div>`
   }
   const rows = diffLines
     .map(
@@ -2361,7 +2362,7 @@ function diffCountText(): string {
 }
 
 function diffText(): string {
-  const out: string[] = ['--- launch-200-fix.ps1 (daily)', '+++ _launcher-run.ps1 (your launch)']
+  const out: string[] = ['--- launch-200-fix.ps1 (usual)', '+++ _launcher-run.ps1 (your launch)']
   for (const d of diffLines ?? []) out.push(`@@ line ${d.line} @@`, `- ${d.before}`, `+ ${d.after}`)
   if (snap?.seriesS) out.push('+ args: -SeriesS')
   if (snap?.intro) out.push('+ args: -Intro')
@@ -2411,10 +2412,10 @@ function renderProfiles(): string {
       </div>
       <div class="adv-section">
         <div class="cw-section-row">
-          <h3 class="adv-section-title">your launch vs the daily script</h3>
+          <h3 class="adv-section-title">your launch vs the usual script</h3>
           <span class="cw-ro" id="diff-count">${diffCountText()}</span>
           <button type="button" class="btn sm ghost" data-action="copy-diff"${any ? '' : ' disabled'}>${icons.copy}<span>copy</span></button>
-          <button type="button" class="btn sm ghost" data-action="back-to-daily"${any && !lock ? '' : ' disabled'}>${icons.revert}<span>back to daily</span></button>
+          <button type="button" class="btn sm ghost" data-action="back-to-daily"${any && !lock ? '' : ' disabled'}>${icons.revert}<span>back to usual</span></button>
         </div>
         <div id="diff-host">${diffHtml()}</div>
       </div>
@@ -2850,7 +2851,7 @@ const KEYS: [string, string][] = [
   ['ctrl + k', 'find a switch'],
   ['ctrl + f', 'search the log'],
   ['f8 / shift + f8', 'next or previous error in the log'],
-  ['f5', 'read the daily script and the logs again'],
+  ['f5', 'read the usual script and the logs again'],
   ['esc', 'clear a search, close a drawer'],
 ]
 
@@ -2872,7 +2873,7 @@ function bytesText(n: number): string {
 function cacheText(): string {
   if (cacheLoading) return 'counting the files...'
   if (!cacheInfo) return 'not measured yet.'
-  if (!cacheInfo.path) return 'the daily script names no cache folder.'
+  if (!cacheInfo.path) return 'the usual script names no cache folder.'
   if (!cacheInfo.exists) return `${cacheInfo.path} is not there yet. the first start makes it.`
   return `${cacheInfo.path} · ${cacheInfo.files.toLocaleString()} files · ${bytesText(cacheInfo.bytes)}. read only here.`
 }
@@ -3003,17 +3004,17 @@ async function pcApplyAll(): Promise<void> {
 /* crash help: an exit code in, what it means and what to try out. the list of codes and their
  * meanings follows ignition's CrashHelp.cs (zro-zro-zro-zro/Ignition, MIT); the fixes are written for this pc. */
 const CRASH_CODES: { codes: number[]; what: string; fix: string }[] = [
-  { codes: [0x887a0005, 0x887a0006, 0x887a0007], what: 'the graphics card stopped responding (a gpu reset).', fix: 'raise the nvidia shader heap above, go back to daily, or lower the frame cap.' },
-  { codes: [0xc0000005], what: 'access violation: the game or a driver read memory it may not.', fix: 'go back to daily. if it keeps happening, roll back the exe in settings.' },
-  { codes: [0xc0000409], what: 'the game stopped itself (a safety check or an abort).', fix: 'go back to daily and send the log to the rig side.' },
-  { codes: [0x80000003], what: 'an assertion in the game.', fix: 'go back to daily. the log has the line.' },
+  { codes: [0x887a0005, 0x887a0006, 0x887a0007], what: 'the graphics card stopped responding (a gpu reset).', fix: 'raise the nvidia shader heap above, go back to usual, or lower the frame cap.' },
+  { codes: [0xc0000005], what: 'access violation: the game or a driver read memory it may not.', fix: 'go back to usual. if it keeps happening, roll back the exe in settings.' },
+  { codes: [0xc0000409], what: 'the game stopped itself (a safety check or an abort).', fix: 'go back to usual and send the log to the rig side.' },
+  { codes: [0x80000003], what: 'an assertion in the game.', fix: 'go back to usual. the log has the line.' },
   { codes: [0xc000001d], what: 'the processor lacks an instruction the game layer needs.', fix: 'it needs a cpu with avx2.' },
   { codes: [0xc0000135, 0xc0000142], what: 'a dll is missing or failed to start.', fix: 'roll back the exe, or install the latest visual c++ redistributable (x64) and restart windows.' },
   { codes: [0xc0000017, 0x8007000e, 0xc000012d], what: 'out of memory.', fix: 'keep the pagefile system managed, close browsers, or play as a series s.' },
-  { codes: [0xc00000fd, 0xc0000374], what: 'stack overflow or heap damage inside the game.', fix: 'go back to daily. some experiments cause it.' },
+  { codes: [0xc00000fd, 0xc0000374], what: 'stack overflow or heap damage inside the game.', fix: 'go back to usual. some experiments cause it.' },
   { codes: [0xe06d7363], what: 'an unhandled c++ error, usually in the graphics driver.', fix: 'update the graphics driver, then let the shader cache rebuild once.' },
   { codes: [0xffffffff, 0x40010004, 0xc000013a], what: 'the game was ended from outside (task manager or its console closed).', fix: 'not a crash. close it with close game next time, so its shaders are kept.' },
-  { codes: [0x887a0001, 0x887a0004, 0x80070057], what: 'direct3d refused a call.', fix: 'update the graphics driver and go back to daily.' },
+  { codes: [0x887a0001, 0x887a0004, 0x80070057], what: 'direct3d refused a call.', fix: 'update the graphics driver and go back to usual.' },
 ]
 
 /** seconds played over the kept runs, or null while there is nothing to show */
@@ -3564,7 +3565,7 @@ async function handleLink(url: string): Promise<void> {
     return
   }
   if (!sw('LARP_COOP')) {
-    setNotice('co-op is not in the daily launcher yet, so a join link can not be used.', true)
+    setNotice('co-op is not in the usual launcher yet, so a join link can not be used.', true)
     return
   }
   if (running()) {
@@ -3711,6 +3712,7 @@ function renderSettings(): string {
             'save backups',
             `<span id="pc-saves">${esc(savesText())}</span>`,
             `<button type="button" class="btn sm" data-action="backup-saves">${icons.copy}<span>back up now</span></button>
+             <button type="button" class="btn sm" data-action="copy-backup-to" title="copies the newest backup into a folder you pick">${icons.copy}<span>copy a backup to...</span></button>
              <button type="button" class="btn sm" data-open="backups">${icons.folder}<span>open</span></button>`,
           )}
           <div id="save-list">${saveListHtml()}</div>
@@ -3766,7 +3768,7 @@ function renderSettings(): string {
         <div class="flat-rows">
           ${pathRow('play folder', p.play, 'play')}
           ${pathRow('log', p.log, 'logs')}
-          ${pathRow('daily script', p.src)}
+          ${pathRow('usual script', p.src)}
           ${pathRow('run copy', `${p.run}, written at each start`)}
           ${pathRow('choices', p.state)}
         </div>
@@ -3980,7 +3982,7 @@ function tourReadyHtml(): string {
   const rows: [string, string, string][] = [
     [icons.chip, 'build', snap.build],
     [icons.bolt, 'graphics card', gpu ? gpuShort(gpu) : 'shows after the first start'],
-    [icons.toggles, 'setup', n ? plural(n, 'change') + ' from daily' : 'daily, as tested'],
+    [icons.toggles, 'setup', n ? plural(n, 'change') + ' from usual' : 'usual, as tested'],
   ]
   return `<dl class="cw-tour-ready">${rows
     .map(([icon, k, v]) => `<div class="cw-tour-ready-row"><dt>${icon}<span>${esc(k)}</span></dt><dd>${esc(v)}</dd></div>`)
@@ -4219,7 +4221,7 @@ function drawInfoDrawer(): void {
       <h3 class="cw-info-h">in detail</h3>
       <p class="cw-info-detail">${esc(im.detail)}</p>
       <dl class="cw-info-state">
-        <dt>daily</dt><dd>${esc(dailyText(s, f))}</dd>
+        <dt>usual</dt><dd>${esc(dailyText(s, f))}</dd>
         <dt>now</dt><dd>${esc(stateText(s, f, s.eff))}${s.overridden ? ' <span class="cw-was">changed</span>' : ''}</dd>
       </dl>
       <h3 class="cw-info-h">for the curious</h3>
@@ -4518,7 +4520,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'back-to-daily':
       await apply('back_to_daily', {})
-      if (!changeCount()) setNotice('back on the daily setup. nothing is changed now.')
+      if (!changeCount()) setNotice('back on the usual setup. nothing is changed now.')
       break
     case 'save-profile': {
       const name = (el<HTMLInputElement>('profile-name')?.value ?? profileDraft).trim()
@@ -4608,6 +4610,21 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         btn.disabled = false
       }
       await loadSaves()
+      break
+    }
+    case 'copy-backup-to': {
+      btn.disabled = true
+      try {
+        const dest = await pickFolder({ directory: true, multiple: false, title: 'copy the newest backup to' })
+        if (typeof dest === 'string') {
+          const name = await invoke<string>('copy_backup_to', { dest })
+          setNotice(`backup ${name} copied to ${dest}`)
+        }
+      } catch (error) {
+        setNotice(`could not copy the backup: ${error}`, true)
+      } finally {
+        btn.disabled = false
+      }
       break
     }
     case 'changed-only':
@@ -5362,7 +5379,7 @@ function navItemHtml(t: { id: Tab; label: string; icon: string }): string {
                 ${t.icon}
                 <span class="nav-label">${t.label}</span>
                 <span class="nav-meta">
-                  ${t.id === 'switches' ? '<span class="nav-pill" id="nav-badge-switches" title="changed from daily" hidden>0</span>' : ''}
+                  ${t.id === 'switches' ? '<span class="nav-pill" id="nav-badge-switches" title="changed from usual" hidden>0</span>' : ''}
                   ${t.id === 'setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
                   ${t.id === 'console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
                 </span>
