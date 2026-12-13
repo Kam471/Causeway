@@ -55,6 +55,7 @@ macro_rules! assert_layout {
 }
 
 mod achievements;
+mod presence;
 pub mod coop;
 mod host;
 pub mod firstperson;

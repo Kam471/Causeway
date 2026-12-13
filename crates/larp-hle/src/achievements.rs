@@ -79,7 +79,7 @@ pub(crate) fn is_update(method: &str, url: &str) -> bool {
 
 /// A JSON value, as much of it as the update body needs.
 #[derive(Debug)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool,
     /// The value, and whether it was written as a whole number.
@@ -91,7 +91,7 @@ enum Json {
 
 impl Json {
     /// An object's first value for `key`.
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
@@ -101,7 +101,7 @@ impl Json {
 
 /// Strict JSON (RFC 8259) of a whole text; None for anything malformed,
 /// trailing, or nested deeper than [`MAX_DEPTH`].
-fn parse_json(text: &str) -> Option<Json> {
+pub(crate) fn parse_json(text: &str) -> Option<Json> {
     let mut p = Parser {
         b: text.as_bytes(),
         i: 0,

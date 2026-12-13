@@ -49,10 +49,10 @@ const cpuOff = (what: string, who: string): Impact => ({
 
 export const IMPACT: Record<string, Impact> = {
   LARP_MENU: {
-    fps: 'no change', risk: 'safe', why: 'on by default in the build.',
+    fps: 'no change', risk: 'safe', why: 'off by default since 1.1.1.',
     speed: 'meh', picture: 'good', pictureText: 'same',
-    simple: 'the old larp menu on f10. turn it off once the game settings tab works.',
-    detail: 'the old in-game menu on f10. off when the game settings tab works. from kit 7b (larp-duelsense, rdtg native-settings with vise), on the rig build. on by default; a "0" line turns it off. type-checked, not yet tried on the pc.',
+    simple: 'the old menu on f10. off: the causeway tab in the game settings is the menu.',
+    detail: 'the old in-game menu on f10. off by default since 1.1.1, at the owner\'s ask: the causeway tab in the game settings screen is the one menu. "1" brings it back.',
   },
   LARP_SETTINGS_REREAD: {
     fps: 'no change', risk: 'safe', why: 'on by default in the build.',

@@ -72,17 +72,17 @@ fn stick_release() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_F10_STICK_RELEASE"))
 }
 
-/// `LARP_MENU` (default on; `0`/`off` = F10 does nothing and the overlay
-/// is never shown, for a player who uses the
-/// settings inside the game's own Settings screen instead, `LARP_VISE` with
-/// native-settings): the key then goes to the title as any other key. The
+/// `LARP_MENU` (off unless `1`, since v1.1.1: the Causeway tab of the game's
+/// own Settings screen, `LARP_VISE` with native-settings, is the menu; `1`
+/// brings back the old overlay on F10). Off, F10 goes to the title as any
+/// other key. The
 /// settings file, the first-person key and every option keep working.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = larp_core::switch_on("LARP_MENU");
+        let on = std::env::var("LARP_MENU").is_ok_and(|v| v.trim() == "1");
         if !on {
-            tracing::info!("settings menu: off (LARP_MENU=0), F10 does nothing; the settings file still applies");
+            tracing::info!("settings menu: off (the game's Settings screen has the Causeway tab; LARP_MENU=1 brings back F10); the settings file still applies");
         }
         on
     })

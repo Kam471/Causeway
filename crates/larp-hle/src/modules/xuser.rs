@@ -243,6 +243,14 @@ extern "system" fn token_async(
         crate::achievements::noted_update(body);
     } else if crate::achievements::enabled() && crate::achievements::is_endpoint(&url) {
         tracing::debug!(method, body_size, "achievements: update not read");
+    } else if crate::presence::enabled()
+        && crate::presence::is_endpoint(&url)
+        && !body.is_null()
+        && (1..=crate::presence::MAX_BODY).contains(&body_size)
+    {
+        // SAFETY: as above: the title's body, read only, only here.
+        let body = unsafe { std::slice::from_raw_parts(body.cast::<u8>(), body_size) };
+        crate::presence::noted(body);
     }
     xasync::finished(block, (&raw const TOKEN).cast(), FAILED_TO_GET_TOKEN)
 }

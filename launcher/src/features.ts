@@ -263,7 +263,7 @@ export const META: Record<string, Meta> = {
   LARP_PS_SLOT_KEEP: ['dualsense keeps its slot', 'input', 'keeps the slot and rumble when another pad drops', INV],
   LARP_XG_TILING_NULL: ['tiling query guard', 'performance', 'crash hardening for a tiling query', INV],
   // kit 7b: on in the build, a "0" line turns them off
-  LARP_MENU: ['f10 overlay', 'game', 'the old in-game menu on f10. off when the game settings tab works', INV],
+  LARP_MENU: ['f10 overlay', 'game', 'the old in-game menu on f10. off: the causeway tab in the game settings is the menu', B],
   LARP_SETTINGS_REREAD: ['keep game screen changes', 'game', 'settings changed in the game screen are not overwritten', INV],
   LARP_VISE: ['plugin host (vise)', 'game', 'loads vise from bin\\vise when its files are there', INV],
   LARP_NS_XML: ['causeway settings tab', 'game', 'a causeway tab in the game settings screen', INV],

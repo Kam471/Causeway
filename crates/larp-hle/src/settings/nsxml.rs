@@ -68,7 +68,7 @@ fn help(s: &Setting) -> String {
     // Written to the file by the game's screen: read by the layer at the next start.
     help.push_str(match s.when {
         When::Start(_) => " Takes effect at the next start.",
-        When::Now | When::Reset => " Takes effect at the next start (F10 changes it at once).",
+        When::Now | When::Reset => " Takes effect at the next start.",
     });
     if let Some(var) = s.env {
         help.push_str(&format!(" Default keeps the launcher's value ({var}); any other choice here wins over it at the next start."));
@@ -266,7 +266,6 @@ fn extra_sections(x: &Extras) -> String {
     if x.actions {
         let first_person = x.first_person.clone().unwrap_or_else(|| (if x.mods_on { "F12" } else { "F8" }).to_owned());
         let mut lines: Vec<(&str, String)> = vec![
-            ("Causeway settings", "F10, or this tab".to_owned()),
             ("Performance panel", "F9, or hold L3 + R3".to_owned()),
             ("First person", first_person),
         ];
