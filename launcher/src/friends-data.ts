@@ -277,6 +277,35 @@ export function diffFriends(prev: FriendsList | null, next: FriendsList, now: nu
   return out
 }
 
+/** what the heartbeat reply (PUT /v1/me) may carry: a compact friends summary. An older worker sends only {ok} */
+export interface HeartbeatReply {
+  friends?: { code: string; nick: string; status: Presence; hosting: boolean; story: number; achievements: number }[]
+  requests?: Pending[]
+}
+
+/** the heartbeat reply as a friends list for diffFriends, or null when it has no summary (old worker: no notifications) */
+export function listFromHeartbeat(reply: unknown): FriendsList | null {
+  const r = reply as HeartbeatReply | null
+  if (!r || typeof r !== 'object' || !Array.isArray(r.friends)) return null
+  const friends: FriendCard[] = r.friends
+    .filter(f => f && typeof f.code === 'string' && typeof f.nick === 'string')
+    .map(f => ({
+      code: f.code,
+      nick: f.nick,
+      online: f.status !== 'offline',
+      status: f.status === 'launcher' || f.status === 'playing' ? f.status : 'offline',
+      story_percent: Number(f.story) || 0,
+      mission: '',
+      achievements_unlocked: Number(f.achievements) || 0,
+      gamerscore: 0,
+      causeway_build: '',
+      game_build: '',
+      coop_invite: f.hosting ? '1' : '',
+    }))
+  const incoming = Array.isArray(r.requests) ? r.requests.filter(x => x && typeof x.code === 'string' && typeof x.nick === 'string') : []
+  return { friends, incoming, outgoing: [] }
+}
+
 /** the stored feed, whatever was stored */
 export function readFeed(raw: string | null): FeedItem[] {
   try {

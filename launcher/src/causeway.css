@@ -3669,3 +3669,35 @@ input[type='range'] {
   outline-width: 5px;
   outline-offset: 3px;
 }
+
+/* achievements: sort, pictures and show hidden live in a small "more" menu */
+.ach-more {
+  position: relative;
+  margin-left: auto;
+}
+.ach-more > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.ach-more > summary::-webkit-details-marker {
+  display: none;
+}
+.ach-more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  min-width: 220px;
+  background: var(--bg-elevated, var(--bg));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.ach-toolbar .ach-more-menu .ach-mark {
+  margin-left: 0;
+}

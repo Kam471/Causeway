@@ -533,6 +533,42 @@ pub fn backup_saves(paths: &Paths, tag: &str) -> Result<String> {
     Ok(name)
 }
 
+/// Copies the newest finished backup folder into `dest` (a folder the player picked), as `dest\<name>`.
+/// Reads only the backups; play\data and the backups stay as they are. Returns the folder name.
+pub fn copy_newest_backup_to(paths: &Paths, dest: &Path) -> Result<String> {
+    if !dest.is_dir() {
+        bail!("{} is not a folder", dest.display());
+    }
+    let root = backups_dir(paths);
+    let (_, name) = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
+        .filter(|(_, n)| !n.ends_with(".partial"))
+        .max()
+        .ok_or_else(|| anyhow::anyhow!("there is no backup yet. back up now first"))?;
+    // never into the saves or the backups themselves
+    let inside = |dir: &Path| match (dest.canonicalize(), dir.canonicalize()) {
+        (Ok(d), Ok(r)) => d.starts_with(r),
+        _ => false,
+    };
+    if inside(&saves_dir(paths)) || inside(&root) {
+        bail!("pick a folder outside the saves and the backups");
+    }
+    let mut target = name.clone();
+    let mut n = 1;
+    while dest.join(&target).exists() {
+        n += 1;
+        target = format!("{name}-{n}");
+    }
+    let partial = dest.join(format!("{target}.partial"));
+    copy_tree(&root.join(&name), &partial)?;
+    fs::rename(&partial, dest.join(&target)).context("naming the finished copy")?;
+    Ok(target)
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SavesInfo {
     pub path: String,
@@ -1217,6 +1253,27 @@ mod tests {
         assert_eq!(fs::read(saves_dir(&paths).join("slot").join("save.bin")).unwrap(), b"abc");
         assert_eq!(fs::read(backups_dir(&paths).join(&kept).join("slot").join("save.bin")).unwrap(), b"new");
         assert!(restore_saves(&paths, "..\\data").is_err());
+    }
+
+    #[test]
+    fn newest_backup_copies_to_a_picked_folder_only_outside_the_saves() {
+        let root = std::env::temp_dir().join(format!("causeway-test-copyto-{}-{}", std::process::id(), nanos(Some(SystemTime::now()))));
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(saves_dir(&paths).join("slot")).unwrap();
+        fs::write(saves_dir(&paths).join("slot").join("save.bin"), b"abc").unwrap();
+        let dest = root.join("usb");
+        fs::create_dir_all(&dest).unwrap();
+        assert!(copy_newest_backup_to(&paths, &dest).is_err(), "no backup yet");
+        let name = backup_saves(&paths, "manual").unwrap();
+        let got = copy_newest_backup_to(&paths, &dest).unwrap();
+        assert_eq!(got, name);
+        assert_eq!(fs::read(dest.join(&got).join("slot").join("save.bin")).unwrap(), b"abc");
+        let again = copy_newest_backup_to(&paths, &dest).unwrap();
+        assert_ne!(again, got, "an existing copy is never overwritten");
+        assert!(copy_newest_backup_to(&paths, &saves_dir(&paths)).is_err());
+        assert!(copy_newest_backup_to(&paths, &backups_dir(&paths)).is_err());
+        assert!(copy_newest_backup_to(&paths, &root.join("missing")).is_err());
+        assert_eq!(fs::read(saves_dir(&paths).join("slot").join("save.bin")).unwrap(), b"abc");
     }
 
     #[test]

@@ -12,6 +12,8 @@ import {
   cleanCode,
   cleanNick,
   compareRows,
+  diffFriends,
+  listFromHeartbeat,
   inviteToShare,
   plainOnlineError,
   presenceDot,
@@ -160,4 +162,24 @@ test('save confirm and result words', () => {
   assert.match(usedText(used, 'bob'), /took the place of your sarc0015/)
   assert.match(usedText({ ...used, replaced: false }, 'bob'), /other saves are as they were/)
   for (const t of [inboxLine(save(), 0), sendConfirmText(null, 'x'), usedText(used, 'bob')]) assert.doesNotMatch(t, /[–—]/)
+})
+
+test('an old worker reply has no summary, so no notifications', () => {
+  assert.equal(listFromHeartbeat({ ok: true }), null)
+  assert.equal(listFromHeartbeat(null), null)
+})
+
+test('the heartbeat summary notifies like the friends list did', () => {
+  const sum = (status: string, hosting: boolean, story = 10, achievements = 1) => ({
+    ok: true,
+    friends: [{ code: 'ABCDEFGH', nick: 'bob', status, hosting, story, achievements }],
+    requests: [],
+  })
+  const a = listFromHeartbeat(sum('offline', false))!
+  const b = listFromHeartbeat(sum('playing', true, 20, 3))!
+  assert.equal(diffFriends(null, a, 1).length, 0)
+  const kinds = diffFriends(a, b, 1).map(x => x.kind).sort()
+  assert.deepEqual(kinds, ['ach', 'host', 'online', 'story'])
+  const withReq = { ...sum('offline', false), requests: [{ code: 'JKLMNPQR', nick: 'eve' }] }
+  assert.deepEqual(diffFriends(a, listFromHeartbeat(withReq)!, 1).map(x => x.kind), ['request'])
 })

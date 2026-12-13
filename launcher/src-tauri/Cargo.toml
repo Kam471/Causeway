@@ -1,6 +1,6 @@
 [package]
 name = "causeway"
-version = "1.1.0"
+version = "1.1.1"
 description = "causeway, a launcher for the daily launch-200-fix.ps1 (a modified version of the vodka launcher)"
 license = "GPL-3.0-or-later"
 edition = "2024"
@@ -23,6 +23,7 @@ tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # windows notifications for friends
 tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
 # the self-update check and the add-on downloads: https only, rustls, no gzip, no cookies
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # unpacking add-on zips (deflate only)

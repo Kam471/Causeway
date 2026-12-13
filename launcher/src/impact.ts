@@ -514,7 +514,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'on: about -6% fps', lag: 'on: 51 vs 48 ms', risk: 'watch', why: 'off: slower here.',
     speed: 'bad', ...SAME,
     simple: 'a thread wake up tweak that made the game a bit slower here.',
-    detail: 'changes how waiting job threads wake. crashed in ab-1224; fixed in ab-1225. 12-11: 31.6 on vs 33.6 off base fps, 51 vs 48 ms lag. the build has it on, so the daily script turns it off with 0.',
+    detail: 'changes how waiting job threads wake. crashed in ab-1224; fixed in ab-1225. 12-11: 31.6 on vs 33.6 off base fps, 51 vs 48 ms lag. the build has it on, so the usual script turns it off with 0.',
   },
   LARP_FEED_DIRECT: {
     fps: 'about -17% fps', risk: 'watch', why: 'off: slower here.',
@@ -646,7 +646,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: '+15% fps', risk: 'safe', why: 'k: faster model on rtx 50. m is a touch sharper.',
     speed: 'good', picture: 'meh', pictureText: 'a touch softer',
     simple: 'picks a faster dlss upscaler model: more frames for a slightly softer picture.',
-    detail: 'switches the DLSS upscaler from model M to model K, which NVIDIA lists as cheaper on RTX 50 cards. a/b with 2+2 runs: 34.2 vs 29.7 base fps (+15%). model M is a touch sharper. K is the daily pick because the gain is large and the difference is small.',
+    detail: 'switches the DLSS upscaler from model M to model K, which NVIDIA lists as cheaper on RTX 50 cards. a/b with 2+2 runs: 34.2 vs 29.7 base fps (+15%). model M is a touch sharper. K is the usual pick because the gain is large and the difference is small.',
   },
   LARP_UPSCALER: {
     fps: 'about the same', risk: 'safe', why: 'off by default: cleaner rt reflections at almost no cost, try it.',
@@ -658,13 +658,13 @@ export const IMPACT: Record<string, Impact> = {
     fps: '4x: about 138 shown', lag: 'a little more than 2x', risk: 'safe', why: '4x: tested with no resets on this card.',
     speed: 'good', picture: 'meh', pictureText: 'generated frames',
     simple: 'adds generated frames between real ones so motion looks much smoother.',
-    detail: 'frame generation shows 2, 3 or 4 frames for each frame the game draws; 4x needs an RTX 50 card. bot run on 12-10: 4 frames shown per game frame, 0 resets, base fps 34.5 vs 35.9 at 2x, so about 138 shown on the 240 Hz screen. generated frames can show small artifacts in fast motion and add a little lag. 4x is the daily pick; remove the line to choose in the f10 menu.',
+    detail: 'frame generation shows 2, 3 or 4 frames for each frame the game draws; 4x needs an RTX 50 card. bot run on 12-10: 4 frames shown per game frame, 0 resets, base fps 34.5 vs 35.9 at 2x, so about 138 shown on the 240 Hz screen. generated frames can show small artifacts in fast motion and add a little lag. 4x is the usual pick; remove the line to choose in the f10 menu.',
   },
   LARP_REFLEX_SLEEP: {
     fps: 'skip: +9% fps', lag: 'skip: 92 ms vs 50 ms', risk: 'safe', why: 'on: low input lag matters more than 9%.',
     speed: 'good', ...SAME,
     simple: 'skipping the reflex wait gives a few more frames, but the controls feel slower.',
-    detail: 'NVIDIA Reflex makes the cpu wait so frames do not queue up, which keeps input lag low. skipping that wait measured +9% fps, but input lag went from 50 ms to 92 ms. the daily setup keeps the wait on, because that lag is easy to feel.',
+    detail: 'NVIDIA Reflex makes the cpu wait so frames do not queue up, which keeps input lag low. skipping that wait measured +9% fps, but input lag went from 50 ms to 92 ms. the usual setup keeps the wait on, because that lag is easy to feel.',
   },
   LARP_DRAW_SCRATCH: cpuOff('reuses each list\'s draw staging buffers', 'thanos-larp'),
   LARP_CONST_WORDS: cpuOff('keeps root constants up to 16 words inline', 'thanos-larp'),
@@ -682,7 +682,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: '4 gb: about 25 freezes', risk: 'watch', why: '0: reserving memory made it worse.',
     speed: 'bad', ...SAME,
     simple: 'holds back graphics card memory. here that caused freezes, so it is set to 0.',
-    detail: 'reserves part of the graphics card memory up front. a 4 GB reserve made it worse on this pc: 15.7 GB used and about 25 freezes. the daily value is 0, which means off.',
+    detail: 'reserves part of the graphics card memory up front. a 4 GB reserve made it worse on this pc: 15.7 GB used and about 25 freezes. the usual value is 0, which means off.',
   },
   LARP_AUDIO_BUFFER_MS: {
     risk: 'safe', why: '100: 60 ms crackled in heavy scenes.',
@@ -1295,11 +1295,11 @@ export function impactFromNote(note: string): Impact | undefined {
   return {
     fps,
     risk: crash ? 'risky' : off ? 'watch' : 'safe',
-    why: crash ? 'crashed in tests.' : off ? 'off for now.' : 'from the daily script.',
+    why: crash ? 'crashed in tests.' : off ? 'off for now.' : 'from the usual script.',
     speed: loss ? 'bad' : gain ? 'good' : 'meh',
     picture: pic,
     pictureText: pic === 'good' ? 'same' : 'may change',
-    simple: (crash ? 'this crashed the game in tests. leave it off.' : `a tweak from the daily script: ${fps}.`).toLowerCase(),
+    simple: (crash ? 'this crashed the game in tests. leave it off.' : `a tweak from the usual script: ${fps}.`).toLowerCase(),
     detail: cleanNote(note),
   }
 }
@@ -1327,12 +1327,12 @@ function guess(name: string, note: string, hint: string): Impact {
   return {
     fps: 'not measured',
     risk: /experimental|picture risk|stutter/.test(n) ? 'watch' : 'safe',
-    why: clean ? 'as the daily script has it.' : 'no note in the daily script.',
+    why: clean ? 'as the usual script has it.' : 'no note in the usual script.',
     speed: 'meh',
     picture: pic ? 'meh' : 'good',
     pictureText: pic ? 'may change' : 'same',
     simple: plain || (first ? `${first.replace(/[.\s]+$/, '').toLowerCase()}.` : `sets ${name.replace(/^LARP_/, '').toLowerCase().replace(/_/g, ' ')}.`),
-    detail: clean ? `${clean} not measured.` : 'the daily script has no comment for this switch. not measured.',
+    detail: clean ? `${clean} not measured.` : 'the usual script has no comment for this switch. not measured.',
   }
 }
 
