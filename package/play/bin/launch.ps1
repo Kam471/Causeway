@@ -42,6 +42,30 @@ Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:LARP_CARD_WAIT_WATCH = "1"  # log long card waits (logging only)
 $env:LARP_CARD_RESERVE_MB = "0"  # a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
 $env:LARP_ALIAS_SHARE = "1"  # pack the title's alias-pool copies (0 = off if surfaces look wrong)
+# --- v1.1.0: measured on an RTX 5070 Ti, 12-10 to 12-13 (base fps; =0 / delete the line to change) ---
+$env:LARP_LAND_SPLIT = "1"  # ON 12-10: 37.5 / 36.8 vs 33.6-37.9 base fps (not worse)
+$env:LARP_SCOPED_COPY_BARRIER = "1"  # ON 12-10: with land-split: not worse
+$env:LARP_PATCH_INSERTQ = "1"  # ON 12-10: 31.6 vs 30.7-33.3 base fps, 2 sites native, no crash
+$env:LARP_BCPACK_AVX2 = "1"  # ON 12-10: byte-identical texture decode on AVX2; 3 runs, no crash, picture clean
+$env:LARP_SL_BUFFERS = "2"  # ON 12-11: 35.3 vs 33.2 base fps, 44 vs 49 ms, p99 31.6 vs 33.5 ms: better
+$env:LARP_SUBMIT_AHEAD = "0"  # OFF 12-11: 33.4 off vs 33.3 on base fps, no gain; owner felt stutter with it on
+$env:LARP_JOIN_WAKE = "0"  # OFF 12-11: 31.6 on vs 33.6 off base fps, 51 vs 48 ms: worse
+$env:LARP_BARRIER_MERGE = "0"  # OFF 12-11 (with RT_BUILD_BARRIERS): 31.6 on vs 33.6 off base fps, 51 vs 49 ms: worse
+$env:LARP_RT_BUILD_BARRIERS = "0"  # OFF 12-11 (with BARRIER_MERGE): see above
+$env:LARP_VODKA_HOSTED_LOCKFREE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_STAGE_QUICK = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_ARENA_CACHE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_VAS_SKIP = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_SCRATCH_WORDS = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_BYTE_VIEWS = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_VBIB_DEDUP = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_AVX2_COPY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_MIPS_WAVE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_MIPS_TRIM_ONCE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_VODKA_SKIP_USED_BY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+$env:LARP_TARGETED_BARRIERS = "0"  # OFF 12-13 (kit 6, LarpRTX): on, the game closed ~18 s after start (host command list would not close); off in code too
+if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
+# --- end v1.1.0 ---
 $env:LARP_KEPT_MIPS_MB = "2048"  # cap the kept mip cache at 2 GiB (sized for a 16 GB card); 0 = no cap
 $env:LARP_STALL_S = "5"  # stall reports at 5 s and every thread's stack at 15 s
 $env:LARP_LONG_FRAME_MS = "250"  # a line for each frame over 250 ms (0 = off)
