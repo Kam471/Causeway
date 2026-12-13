@@ -7,6 +7,7 @@
 import { invoke } from '@tauri-apps/api/core'
 
 import { ACHIEVEMENTS } from './achievements'
+import { OFFLINE_TEXT, STAYING_TEXT, STAY_OFFLINE_KEY, friendsMayConnect, isUnreachable } from './offline-data'
 import {
   ACH_KEY,
   FEED_KEY,
@@ -136,6 +137,17 @@ let lastList = 0
 /** the last heartbeat summary, the base for the notifications while the page is not shown */
 let quiet: FriendsList | null = null
 let started = false
+/** the server did not answer (no network): the page says so once, calmly, and tries again */
+let unreachable = false
+
+/** stay offline (settings): no friends traffic at all */
+function offlineMode(): boolean {
+  try {
+    return !friendsMayConnect(localStorage.getItem(STAY_OFFLINE_KEY))
+  } catch {
+    return false
+  }
+}
 /** saves friends sent here and the ones sent from here */
 let saves: SaveInbox | null = null
 /** what "send my save" sends, read when the button is first pressed */
@@ -224,15 +236,17 @@ async function meNow(): Promise<MeFields> {
 }
 
 async function beat(): Promise<void> {
-  if (!view?.enabled || !view.configured) return
+  if (!view?.enabled || !view.configured || offlineMode()) return
   lastBeat = Date.now()
   try {
     const me = await meNow()
     const reply = await invoke<unknown>('online_heartbeat', { me })
     lastMe = me
+    unreachable = false
     heard(reply)
-  } catch {
+  } catch (e) {
     // a missed heartbeat only shows as offline after 3 minutes; the next one tries again
+    if (isUnreachable(e)) unreachable = true
   }
 }
 
@@ -251,7 +265,7 @@ function heard(reply: unknown): void {
 
 /** every 5 s: a heartbeat when the game starts or stops, every 60 s otherwise (its reply feeds the notifications), and the list while shown */
 function tick(): void {
-  if (!hooks || !view?.enabled) return
+  if (!hooks || !view?.enabled || offlineMode()) return
   const running = hooks.running()
   const changed = lastRunning !== null && running !== lastRunning
   lastRunning = running
@@ -272,14 +286,18 @@ async function loadView(): Promise<void> {
 }
 
 async function loadList(): Promise<void> {
-  if (!view?.enabled || !view.configured) return
+  if (!view?.enabled || !view.configured || offlineMode()) return
   lastList = Date.now()
   try {
     took(await invoke<FriendsList>('online_friends'))
     listError = ''
+    unreachable = false
     if (compareCode && !list?.friends.some(f => f.code === compareCode)) compareCode = ''
   } catch (e) {
-    listError = plainOnlineError(e)
+    if (isUnreachable(e)) {
+      unreachable = true
+      listError = ''
+    } else listError = plainOnlineError(e)
   }
   try {
     saves = await invoke<SaveInbox>('online_save_inbox')
@@ -292,14 +310,15 @@ async function loadList(): Promise<void> {
 
 /** runs one action with the page marked busy, then reads the list again */
 async function act(fn: () => Promise<void>): Promise<void> {
-  if (busy) return
+  if (busy || offlineMode()) return
   busy = true
   setNote('')
   redraw()
   try {
     await fn()
   } catch (e) {
-    setNote(plainOnlineError(e), true)
+    if (isUnreachable(e)) unreachable = true
+    else setNote(plainOnlineError(e), true)
   }
   busy = false
   await loadList()
@@ -600,7 +619,9 @@ function onHtml(): string {
 export function friendsHtml(): string {
   const n = note ? `<p class="cw-fr-note${note.error ? ' is-error' : ''}" role="status">${esc(note.text)}</p>` : ''
   let body: string
-  if (viewError) body = `<p class="cw-fr-empty cw-fr-err">${esc(viewError)}</p>`
+  if (offlineMode() && view?.enabled) body = `<p class="cw-fr-empty">${esc(STAYING_TEXT)}</p>`
+  else if (unreachable && view?.enabled) body = `<p class="cw-fr-empty">${esc(OFFLINE_TEXT)}</p>`
+  else if (viewError) body = `<p class="cw-fr-empty cw-fr-err">${esc(viewError)}</p>`
   else if (!view) body = '<p class="cw-fr-empty">reading...</p>'
   else body = view.enabled ? onHtml() : offHtml()
   return `<div class="settings-shell cw-friends" id="cw-friends">${n}${body}</div>`
@@ -608,6 +629,8 @@ export function friendsHtml(): string {
 
 export function friendsMeta(): string {
   if (!view?.enabled) return 'see what your friends play, compare progress and join their co-op.'
+  if (offlineMode()) return 'paused. stay offline is on.'
+  if (unreachable) return OFFLINE_TEXT
   const friends = list?.friends ?? []
   const playing = friends.filter(f => f.status === 'playing').length
   const inc = list?.incoming.length ?? 0
@@ -657,6 +680,10 @@ export function friendsShown(): void {
 async function onClick(event: MouseEvent): Promise<void> {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-fr]')
   if (!button || button.disabled || !button.closest('#cw-friends, #cw-mp')) return
+  if (offlineMode()) {
+    redraw()
+    return
+  }
   const what = button.dataset.fr!
   const code = button.dataset.code ?? ''
   const key = what === 'remove' ? `remove:${code}` : what === 'send-save' || what === 'coop-send' ? `send:${code}` : what
@@ -868,6 +895,14 @@ export function initFriends(h: FriendsHooks): void {
   document.addEventListener('click', e => void onClick(e))
   document.addEventListener('input', onInput)
   document.addEventListener('keydown', onKey)
+  window.addEventListener('causeway-offline', () => {
+    unreachable = false
+    if (!offlineMode() && view?.enabled) {
+      void beat()
+      void loadList()
+    }
+    redraw()
+  })
   void (async () => {
     await loadView()
     lastRunning = h.running()

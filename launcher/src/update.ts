@@ -8,6 +8,7 @@ import { listen } from '@tauri-apps/api/event'
 
 import { UPDATE_AUTO_KEY, UPDATE_LAST_KEY, formatSize, percent, plainError, shouldAutoCheck } from './addons-data'
 import type { UpdateInfo } from './addons-data'
+import { STAY_OFFLINE_KEY, stayOffline } from './offline-data'
 
 type Phase = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing'
 
@@ -20,6 +21,26 @@ let dismissed = false
 
 function esc(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!)
+}
+
+function offline(): boolean {
+  try {
+    return stayOffline(localStorage.getItem(STAY_OFFLINE_KEY))
+  } catch {
+    return false
+  }
+}
+
+let onInfo: (() => void) | null = null
+
+/** main.ts: called when a check brought the release (the home shows its first notes line) */
+export function onUpdateInfo(fn: () => void): void {
+  onInfo = fn
+}
+
+/** the first line of the latest release's notes, "" when the check has not run or the release has none */
+export function releaseNotesLine(): string {
+  return info?.notesLine ?? ''
 }
 
 function auto(): boolean {
@@ -66,6 +87,15 @@ function rowInner(): string {
         ${statusLine()}
       </div>
       <div class="setting-control-cell">${actionHtml()}</div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">stay offline</span></div>
+        <p class="setting-desc">on: causeway sends nothing to the friends server and never checks for updates. everything else works.</p>
+      </div>
+      <div class="setting-control-cell">
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="offline"${offline() ? ' checked' : ''}> <span>${offline() ? 'on' : 'off'}</span></label>
+      </div>
     </div>
     <div class="setting-row">
       <div class="setting-info">
@@ -120,6 +150,13 @@ function redraw(): void {
 
 async function check(manual: boolean): Promise<void> {
   if (phase !== 'idle') return
+  if (offline()) {
+    if (manual) {
+      error = 'stay offline is on. turn it off to check'
+      redraw()
+    }
+    return
+  }
   phase = 'checking'
   error = ''
   redraw()
@@ -132,6 +169,7 @@ async function check(manual: boolean): Promise<void> {
   } finally {
     phase = 'idle'
     redraw()
+    onInfo?.()
   }
 }
 
@@ -179,6 +217,13 @@ function onClick(event: MouseEvent): void {
   const el = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-cw-update]')
   if (!el) return
   const what = el.dataset.cwUpdate
+  if (what === 'offline') {
+    localStorage.setItem(STAY_OFFLINE_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    error = ''
+    redraw()
+    window.dispatchEvent(new CustomEvent('causeway-offline'))
+    return
+  }
   if (what === 'auto') {
     localStorage.setItem(UPDATE_AUTO_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     redraw()
@@ -206,7 +251,7 @@ export function initUpdate(): void {
     redraw()
   }).catch(() => {})
   redraw()
-  if (shouldAutoCheck(localStorage.getItem(UPDATE_AUTO_KEY), localStorage.getItem(UPDATE_LAST_KEY), Date.now())) {
+  if (shouldAutoCheck(localStorage.getItem(UPDATE_AUTO_KEY), localStorage.getItem(UPDATE_LAST_KEY), Date.now(), localStorage.getItem(STAY_OFFLINE_KEY))) {
     window.setTimeout(() => void check(false), 4000)
   }
 }

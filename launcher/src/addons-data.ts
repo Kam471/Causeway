@@ -34,6 +34,8 @@ export interface UpdateInfo {
   setupName: string
   setupSize: number
   note: string | null
+  /** the first line of the release notes, when the release has some */
+  notesLine?: string | null
 }
 
 export const UPDATE_AUTO_KEY = 'causeway.update.auto'
@@ -73,9 +75,9 @@ export function missingNeeded(list: Addon[]): Addon[] {
   return list.filter(a => a.needed && canInstall(a))
 }
 
-/** the automatic check: on unless turned off, at most once a day */
-export function shouldAutoCheck(auto: string | null, last: string | null, now: number): boolean {
-  if (auto === '0') return false
+/** the automatic check: on unless turned off or stay offline is on, at most once a day */
+export function shouldAutoCheck(auto: string | null, last: string | null, now: number, offline: string | null = null): boolean {
+  if (offline === '1' || auto === '0') return false
   const at = Number(last)
   if (!last || !Number.isFinite(at)) return true
   return now - at >= DAY_MS || at > now

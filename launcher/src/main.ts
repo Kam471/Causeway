@@ -45,7 +45,11 @@ import { icons } from './icons'
 import { ONBOARD_KEY, TOUR_STEPS, tourStep } from './onboarding'
 // game files, add-ons and the self-update keep their own state and clicks (src/addons.ts, src/update.ts)
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons } from './addons'
-import { initUpdate, updateAvailable, updateRowHtml } from './update'
+import { initUpdate, onUpdateInfo, releaseNotesLine, updateAvailable, updateRowHtml } from './update'
+import { newsSub } from './offline-data'
+import { discordRowHtml, initDiscord } from './discord'
+import { encodeSetup, readSetup, setupEntries } from './setupcode'
+import type { SetupRead } from './setupcode'
 import { SOUNDS_KEY, soundsOn } from './sounds'
 import {
   EtaSmoother,
@@ -271,6 +275,9 @@ let historyLines: LogLine[] = []
 let historyLoading = false
 let logSearch = ''
 let profileDraft = ''
+/** share setup: the pasted code and what it would change, until confirmed or cancelled */
+let setupDraft = ''
+let setupPreview: SetupRead | null = null
 /** the intro card shown, -1 when the intro is closed */
 let tourIndex = -1
 let tourReturn: HTMLElement | null = null
@@ -1717,9 +1724,10 @@ function tilesHtml(): string {
       : card('data-tab="friends"', friendsIcon, 'friends', friendsMeta())
   // what's new
   const ln = lastNews()
-  const sub = ln && ln.build === snap?.build && ln.oldBuild
+  const buildSub = ln && ln.build === snap?.build && ln.oldBuild
     ? `build ${ln.build}, was ${ln.oldBuild}${ln.added ? ` · ${plural(ln.added, 'new switch', 'new switches')}` : ''}`
     : `build ${snap?.build ?? ''} · causeway ${snap?.version ?? ''}`
+  const sub = newsSub(buildSub, releaseNotesLine())
   const whatsNew = card('data-action="news-reopen"', icons.chip, "what's new", sub)
   const next = nextAchievement()
   const ach = next ? card('data-tab="achievements"', icons.trophy, 'next achievement', `${next.name.toLowerCase()} · ${next.percent}%`) : ''
@@ -2369,6 +2377,46 @@ function diffText(): string {
   return out.join('\n') + '\n'
 }
 
+/** share a setup: copy the code of this launcher's changed switches, or paste one, look, then apply */
+function setupShareHtml(lock: boolean): string {
+  let preview = ''
+  const r = setupPreview
+  if (r && !r.ok) {
+    preview = `<p class="cw-note cw-warn">${esc(r.error)}</p>`
+  } else if (r) {
+    const lines = r.changes.map(
+      c => `<li><span class="cw-setup-name">${esc(c.label)}</span> <span class="cw-ro">was ${esc(c.from)}, now ${esc(c.to)}</span></li>`,
+    )
+    const extra = [
+      r.same ? `${r.same} already the same` : '',
+      r.missing.length ? `not in your script, skipped: ${esc(r.missing.join(', '))}` : '',
+    ].filter(Boolean)
+    preview = `
+      <div class="cw-setup-preview">
+        ${r.changes.length ? `<ul class="cw-setup-list">${lines.join('')}</ul>` : '<p class="cw-note">nothing to change. you already have these.</p>'}
+        ${extra.length ? `<p class="cw-note">${extra.join(' · ')}</p>` : ''}
+        <div class="cw-section-row">
+          <button type="button" class="btn sm primary" data-action="apply-setup"${r.changes.length && !lock ? '' : ' disabled'} title="${lock ? 'close the game first' : 'make these changes'}">apply ${r.changes.length ? plural(r.changes.length, 'change') : ''}</button>
+          <button type="button" class="btn sm ghost" data-action="cancel-setup">cancel</button>
+        </div>
+      </div>`
+  }
+  return `
+      <div class="adv-section">
+        <h3 class="adv-section-title">share a setup</h3>
+        <div class="flat-rows">
+          ${settingRow('copy setup code', 'your changed switches as one short code. no paths and no friend data. a friend pastes it to see what it changes.', `<button type="button" class="btn sm" data-action="copy-setup"${overrides().length ? '' : ' disabled'}>${icons.copy}<span>copy setup code</span></button>`)}
+          ${settingRow(
+            'paste setup code',
+            'you see every change first. nothing is applied until you confirm.',
+            `<input type="text" class="input" id="setup-code" value="${esc(setupDraft)}" placeholder="cw1...." autocomplete="off" spellcheck="false" aria-label="setup code">
+             <button type="button" class="btn sm" data-action="read-setup">preview</button>`,
+          )}
+        </div>
+        ${preview}
+      </div>`
+}
+
 function renderProfiles(): string {
   if (!snap) return `<div class="empty-state">reading launch-200-fix.ps1...</div>`
   const lock = running()
@@ -2419,6 +2467,7 @@ function renderProfiles(): string {
         </div>
         <div id="diff-host">${diffHtml()}</div>
       </div>
+      ${setupShareHtml(lock)}
       <div class="adv-section">
         <h3 class="adv-section-title">compare two setups</h3>
         <p class="cw-note">save each setup as a profile. play the same stretch for a few minutes with one, close the game, then with the other.
@@ -3804,6 +3853,7 @@ function renderSettings(): string {
             '',
           )}
           ${updateRowHtml()}
+          ${discordRowHtml()}
           ${settingRow('support report', 'launcher, build, graphics card, the last session, the pc checks and the end of the log. you see it before you copy it.', `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>copy support report</span></button>`)}
         </div>
       </div>
@@ -4543,6 +4593,43 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       window.setTimeout(() => (btn.innerHTML = prev), 1400)
       break
     }
+    case 'copy-setup': {
+      if (!snap) break
+      const { entries, left } = setupEntries(snap.switches)
+      await navigator.clipboard.writeText(encodeSetup(entries))
+      const prev = btn.innerHTML
+      btn.innerHTML = `${icons.check}<span>copied</span>`
+      window.setTimeout(() => (btn.innerHTML = prev), 1400)
+      setNotice(left ? `copied ${plural(Object.keys(entries).length, 'switch', 'switches')}. ${left} left out (folders and friend data are never shared).` : `copied ${plural(Object.keys(entries).length, 'switch', 'switches')}.`)
+      break
+    }
+    case 'read-setup': {
+      const text = el<HTMLInputElement>('setup-code')?.value ?? setupDraft
+      setupDraft = text
+      setupPreview = snap ? readSetup(text, snap.switches) : null
+      redrawPreservingFocus()
+      break
+    }
+    case 'cancel-setup':
+      setupDraft = ''
+      setupPreview = null
+      redrawPreservingFocus()
+      break
+    case 'apply-setup': {
+      if (!snap || running() || !setupPreview?.ok) break
+      // read again against the switches as they are now, then apply only what it still changes
+      const again = readSetup(setupDraft, snap.switches)
+      setupDraft = ''
+      setupPreview = null
+      if (!again.ok) {
+        setNotice(again.error, true)
+        redrawPreservingFocus()
+        break
+      }
+      await setSwitches(again.changes.map(c => c.op))
+      setNotice(`applied ${plural(again.changes.length, 'change')}.`)
+      break
+    }
     case 'copy-diff': {
       await navigator.clipboard.writeText(diffText())
       const prev = btn.innerHTML
@@ -5183,6 +5270,8 @@ function wireEvents(): void {
       if (out) out.textContent = crashLookup(t.value)
     } else if (t.id === 'profile-name') {
       profileDraft = t.value
+    } else if (t.id === 'setup-code') {
+      setupDraft = t.value
     } else if (t.id === 'coop-code') {
       coopDraft = t.value
       if (t.value.trim() && !coopCode(t.value)) t.setAttribute('aria-invalid', 'true')
@@ -5558,6 +5647,10 @@ async function main(): Promise<void> {
   maybeShowNews()
   initAddons()
   initUpdate()
+  initDiscord(running)
+  onUpdateInfo(() => {
+    if (tab === 'play' && !busy) redrawPreservingFocus()
+  })
   void loadSaves()
   void loadCoopCrash()
   void listen<{ line: string }>('precompile-line', e => onPrepLine(e.payload.line)).catch(() => {})

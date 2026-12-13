@@ -91,6 +91,22 @@ pub struct UpdateInfo {
     pub sums_url: String,
     /// one plain line when there is nothing to offer and why, for settings > about
     pub note: Option<String>,
+    /// the first line of the release notes, when the release has some
+    pub notes_line: Option<String>,
+}
+
+/// The first line of a release body with text in it: markdown marks and links dropped, 120 characters at most.
+pub fn first_notes_line(body: &str) -> Option<String> {
+    body.lines().find_map(|raw| {
+        let t = raw.trim().trim_start_matches(['#', '-', '*', '>']).trim();
+        let t = t.replace(['*', '`'], "");
+        let t = t.trim();
+        // a bare rule, a table row or an html comment is not a sentence
+        if t.is_empty() || t.starts_with("<!--") || t.starts_with('|') || t.chars().all(|c| matches!(c, '-' | '=' | '_' | ' ')) {
+            return None;
+        }
+        Some(t.chars().take(120).collect::<String>())
+    })
 }
 
 /// Reads a release json (the `releases/latest` answer) against the running version.
@@ -113,6 +129,7 @@ pub fn read_release(release: &serde_json::Value, current: &str) -> UpdateInfo {
         setup_size: 0,
         sums_url: String::new(),
         note: None,
+        notes_line: release["body"].as_str().and_then(first_notes_line),
     };
     let Some(setup) = setup else {
         info.note = Some("the latest release has no launcher setup".to_owned());
@@ -263,6 +280,19 @@ mod tests {
         let r = release("title-data", &["something.zip"]);
         let i = read_release(&r, "0.1.0");
         assert!(!i.available && i.note.is_some());
+    }
+
+    #[test]
+    fn the_first_notes_line_is_plain() {
+        assert_eq!(first_notes_line("## What's new\n- more"), Some("What's new".to_owned()));
+        assert_eq!(first_notes_line("\n\n---\n**Friends** now `sync`.\nrest"), Some("Friends now sync.".to_owned()));
+        assert_eq!(first_notes_line("<!-- x -->\n  \n"), None);
+        assert_eq!(first_notes_line(""), None);
+        assert_eq!(first_notes_line(&"a".repeat(300)).map(|t| t.chars().count()), Some(120));
+        let mut r = release("v0.2.0", &["Causeway_0.2.0_x64-setup.exe", "SHA256SUMS"]);
+        assert_eq!(read_release(&r, "0.1.0").notes_line, None);
+        r["body"] = serde_json::json!("Faster friends list\nmore");
+        assert_eq!(read_release(&r, "0.1.0").notes_line.as_deref(), Some("Faster friends list"));
     }
 
     #[test]
