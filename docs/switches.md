@@ -141,8 +141,9 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 | `LARP_PHOTO` | photo mode | saves pngs to pictures\\larp photos | off |
 | `LARP_EXIT_GAME` | exit game in the pause menu | adds the entry to the pause menu | on: 1 |
 | `LARP_OWNED` | add-ons you own | store ids with commas between. the log names the ones asked for | off |
-| `LARP_NATIVE_MODS` | experimental multiplayer | sixm, fetched on first start. home in game: servers. first person on f12 | off |
-| `LARP_COOP` | co-op with a friend | host to host for a friend (code copied for you), or paste their invite code | off |
+| `LARP_NATIVE_MODS` | experimental multiplayer | sixm, fetched on first start. home in game: servers. first person on f12. unset: the game's Settings screen (Causeway tab, Multiplayer) decides | off |
+| `LARP_COOP` | co-op with a friend | host, paste a friend's invite code, or rejoin. other builds: update first | off |
+| `LARP_NS_MULTIPLAYER` | multiplayer in game settings | multiplayer rows on the game settings screen (causeway tab, native-settings) | on |
 | `LARP_MODS` | mods folder | where native mods are. empty = mods beside larp.exe | not there (bin\mods) |
 
 ## diagnostics

@@ -1,6 +1,7 @@
-# Experimental multiplayer and co-op with a friend. Run by launch.ps1 when LARP_NATIVE_MODS is 1
-# or LARP_COOP is set; nothing else calls it. Returns the co-op server's process when it started
-# one (launch.ps1 stops it when the game ends), else nothing.
+# Experimental multiplayer and co-op with a friend. Run by launch.ps1 at each start; returns at
+# once, changing nothing, unless LARP_NATIVE_MODS is 1, LARP_COOP is set, or the game's Settings
+# screen (Causeway tab, Multiplayer rows) asks for it. Returns the co-op server's process when it
+# started one (launch.ps1 stops it when the game ends), else nothing.
 #
 # sixm (https://github.com/traidy2222/sixm, GPL-3.0-or-later) is downloaded from its own release
 # page on the first start, checked against the SHA-256 below and unpacked with its licence files.
@@ -11,6 +12,10 @@
 #                   play\coop-server), copies its invite code to the clipboard and writes it to
 #                   play\coop-invite.txt, and joins it once the game's world is up.
 #   sixm-xxxx-...   a friend's invite code (or host:port): the game joins it once the world is up.
+#                   Kept in play\coop-friend.txt for "rejoin".
+#   rejoin          the last friend's code given here.
+# The launcher's switches win; when it leaves them unset, the "multiplayer" (on, off) and "coop"
+# (host, rejoin, off) lines of the game's settings.ini decide (its Settings screen writes them).
 # Any failure is a warning: the game still starts, without multiplayer.
 param([Parameter(Mandatory)][string]$Bin, [string]$Title)
 
@@ -20,6 +25,35 @@ $modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = '32420A86825FA9151E0CCBC7000CE3
 $serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '8AC9C12CBE439552E5E7283217FA7EE03BB3778BAC6276C874FCA12AA008C07E' }
 
 $play = Split-Path -Parent $Bin
+
+# A line of the game's settings.ini (the newest under LARP_DATA_DIR), '' when there is none.
+function Get-GameRow([string]$key) {
+    if (-not $env:LARP_DATA_DIR -or -not (Test-Path -LiteralPath $env:LARP_DATA_DIR)) { return '' }
+    $ini = Get-ChildItem -LiteralPath $env:LARP_DATA_DIR -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'settings.ini') -ErrorAction SilentlyContinue } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $ini) { return '' }
+    foreach ($line in Get-Content -LiteralPath $ini.FullName -ErrorAction SilentlyContinue) {
+        if ($line -match "^\s*$key\s*=\s*([^#;]*)") { return $Matches[1].Trim().ToLowerInvariant() }
+    }
+    ''
+}
+
+# What is asked: the launcher's switches first, then the game's Settings screen.
+$coop = "$env:LARP_COOP".Trim()
+if (-not $coop) {
+    $row = Get-GameRow 'coop'
+    if ($row -eq 'host' -or $row -eq 'rejoin') { $coop = $row; Write-Host "co-op: $row (set in the game's Settings screen)" }
+}
+if ($coop -eq '0' -or $coop -eq 'off') { $coop = '' }
+if ($coop -match '^sixm-') { $coop = $coop.ToLowerInvariant() }
+$wanted = switch ("$env:LARP_NATIVE_MODS".Trim()) {
+    '1' { $true }
+    '' { (Get-GameRow 'multiplayer') -eq 'on' }
+    default { $false }
+}
+if (-not $wanted -and -not $coop) { return }
+
 $mods = if ($env:LARP_MODS) { $env:LARP_MODS } else { Join-Path $Bin 'mods' }
 # The layer loads this folder; sixm's host looks for its client here too.
 $env:LARP_MODS = $mods
@@ -59,11 +93,23 @@ function Get-InviteCode([string]$fingerprint) {
     "sixm-$($c.Substring(0, 4))-$($c.Substring(4, 4))-$($c.Substring(8, 4))"
 }
 
+# Both builds as one short tag, added to the invite code so a friend's start can tell a different
+# build before joining: the layer's larp.exe (its SHA-256) and the game's exe (its version and
+# size; it is too big to hash at each start). Computed on this PC, never stored in Causeway.
+function Get-BuildTag {
+    $layer = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Bin 'larp.exe')).Hash
+    $game = if ($Title -and (Test-Path -LiteralPath $Title)) { $g = Get-Item -LiteralPath $Title; "$($g.VersionInfo.FileVersion)|$($g.Length)" } else { 'none' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hex = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("causeway-coop|$layer|$game")) | ForEach-Object { $_.ToString('x2') })
+    (Get-InviteCode $hex).Substring(5, 4)
+}
+
 # The server sixm joins once the game's world is up (its own "join the last server").
 function Set-SixmJoin([string]$to) {
     New-Item -ItemType Directory -Force $sixmData | Out-Null
     Set-Content -LiteralPath (Join-Path $sixmData 'last-server.txt') -Value $to -NoNewline -Encoding ASCII
     Remove-Item -LiteralPath (Join-Path $sixmData 'no-autojoin.txt') -ErrorAction SilentlyContinue
+    Set-Content -LiteralPath (Join-Path $play 'coop-joined.txt') -Value $to -NoNewline -Encoding ASCII
 }
 
 # 1. sixm in the mods folder.
@@ -96,11 +142,47 @@ try {
 }
 Write-Host 'multiplayer: in the game, Home opens the server browser, F8 the sixm console, T the chat'
 
-# 3. Co-op.
-$coop = "$env:LARP_COOP".Trim()
-if (-not $coop -or $coop -eq '0' -or $coop -eq 'off') { return }
+# 3. Co-op. What this script last had sixm join is noted, so a start that asks for no co-op (or
+# is stopped below) does not join it again; a server picked in sixm's own browser is left alone.
+$joined = Join-Path $play 'coop-joined.txt'
+$friend = Join-Path $play 'coop-friend.txt'
+if (Test-Path -LiteralPath $joined) {
+    try {
+        $last = Join-Path $sixmData 'last-server.txt'
+        if ((Test-Path -LiteralPath $last) -and (Get-Content -LiteralPath $last -Raw).Trim() -eq (Get-Content -LiteralPath $joined -Raw).Trim()) {
+            Remove-Item -LiteralPath $last -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $joined -ErrorAction SilentlyContinue
+    } catch { }
+}
+if (-not $coop) { return }
+if ($coop -eq 'rejoin') {
+    $coop = if (Test-Path -LiteralPath $friend) { (Get-Content -LiteralPath $friend -Raw).Trim() } else { '' }
+    if (-not $coop) {
+        Write-Warning "co-op: no friend's invite code to rejoin yet. Paste one in the launcher once."
+        return
+    }
+}
 if ($coop -ne 'host') {
+    $given = $coop
+    # A Causeway invite code ends in the host's build tag: a different build is stopped here, with
+    # the reason, rather than joining into a broken session.
+    if ($coop -match '^(sixm-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})-([0-9a-z]{4})$') {
+        $code = $Matches[1]; $theirs = $Matches[2]
+        try { $ours = Get-BuildTag } catch { $ours = $null }
+        if ($ours -and $theirs -ne $ours) {
+            $why = "co-op: your friend is on a different build (theirs $theirs, yours $ours). Both of you need the same Causeway release and the same game version: update first, then join."
+            Set-Content -LiteralPath (Join-Path $play 'coop-status.txt') -Value $why -Encoding ASCII
+            Write-Warning $why
+            return
+        }
+        $coop = $code
+    } elseif ($coop -match '^sixm-') {
+        Write-Host 'co-op: an invite code without a build tag (from sixm itself): the builds are not checked'
+    }
+    Remove-Item -LiteralPath (Join-Path $play 'coop-status.txt') -ErrorAction SilentlyContinue
     Set-SixmJoin $coop
+    try { Set-Content -LiteralPath $friend -Value $given -NoNewline -Encoding ASCII } catch { }
     Write-Host "co-op: joining $coop once the world is up"
     return
 }
@@ -144,6 +226,7 @@ try {
     $null = $line -match 'sixm-server on \S*:(\d+) .*certificate sha256 ([0-9a-f]+)'
     $port = $Matches[1]
     $invite = Get-InviteCode $Matches[2]
+    try { $invite = "$invite-$(Get-BuildTag)" } catch { Write-Warning "co-op: invite code without a build tag: $($_.Exception.Message)" }
     Set-Content -LiteralPath (Join-Path $play 'coop-invite.txt') -Value $invite -Encoding ASCII
     try { Set-Clipboard -Value $invite } catch { }
     Set-SixmJoin "127.0.0.1:$port"

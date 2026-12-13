@@ -159,7 +159,7 @@ $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides whil
 # $env:LARP_NATIVE_MODS = "1"  # ab-1229: experimental multiplayer (sixm, GPL-3.0): downloaded into bin\mods on the first start, Home in the game opens its server browser, F8 its console, first person moves to F12. off = as always
 # $env:LARP_COOP = "host"  # ab-1229: co-op with a friend (turns on experimental multiplayer): host = host for a friend, the invite code is copied for you; or a friend's invite code to join theirs
 $coopServer = $null
-if ($env:LARP_NATIVE_MODS -eq '1' -or $env:LARP_COOP) { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }
+if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }  # does nothing unless the switches above or the game's Settings screen ask for multiplayer
 
 $logs = Join-Path $here 'logs'
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
