@@ -6,6 +6,7 @@
 mod achicons;
 mod autoset;
 mod deps;
+mod discord;
 mod gamefiles;
 mod model;
 mod net;
@@ -830,6 +831,8 @@ fn main() {
             online::online_friends,
             online::online_friend,
             online::online_story,
+            discord::discord_available,
+            discord::discord_status,
             online::online_save_preview,
             online::online_save_send,
             online::online_save_inbox,

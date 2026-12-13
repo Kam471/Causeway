@@ -86,3 +86,8 @@
 
 .cw-update-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; }
 .cw-addon-sub { padding-left: 18px; }
+
+/* share a setup: the preview of a pasted code */
+.cw-setup-preview { padding: 8px 0 0; }
+.cw-setup-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.cw-setup-name { font-weight: 600; }
