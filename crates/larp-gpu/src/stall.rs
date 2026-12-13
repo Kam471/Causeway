@@ -253,7 +253,13 @@ fn parse_stall_s(value: Option<&str>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_stall_s;
+    use super::{parse_stall_s, stacks_at};
+
+    #[test]
+    fn stacks_come_at_the_first_report_unless_off() {
+        assert_eq!(stacks_at(true), 1);
+        assert_eq!(stacks_at(false), 2);
+    }
 
     #[test]
     fn parse_stall_s_reads_a_padded_number_and_defaults_to_20() {
@@ -264,6 +270,21 @@ mod tests {
         assert_eq!(parse_stall_s(Some("soon")), 20);
         assert_eq!(parse_stall_s(Some("-1")), 20);
     }
+}
+
+/// The report (1 first, 2 second) at which the stacks are dumped.
+fn stacks_at(early: bool) -> i32 {
+    if early { 1 } else { 2 }
+}
+
+/// `LARP_STALL_STACKS_EARLY`: on unless `0`, `off` or `false`.
+fn stacks_early() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_STALL_STACKS_EARLY")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
+        crate::said_switch("LARP_STALL_STACKS_EARLY", on, "stalls: every thread's stack at the first report")
+    })
 }
 
 /// Starts the thread that watches for stalls, once.
@@ -293,8 +314,11 @@ pub(crate) fn start() {
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
                     said += 1;
                     say(&format!("no frame begun for {s} s (frame {frame})"));
-                    if said == 2 {
-                        stacks("still no frame");
+                    // `LARP_STALL_STACKS_EARLY` (default on, from vodka 968eb93, #122): the
+                    // stacks come at the first report, before a 30 s title watchdog can
+                    // end the process; off, at the second as before.
+                    if said == stacks_at(stacks_early()) {
+                        stacks(if said == 1 { "no frame begun" } else { "still no frame" });
                     }
                 }
             }

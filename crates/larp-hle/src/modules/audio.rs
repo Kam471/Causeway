@@ -570,6 +570,8 @@ use larp_formats::xma;
 
 struct Tuning {
     priority: bool,
+    /// `LARP_AUDIO_MMCSS` ([`title_audio_work`]).
+    mmcss: bool,
     lead_ms: u32,
     hold_ms: u32,
     refill: bool,
@@ -581,6 +583,11 @@ struct Tuning {
 /// A switch that is on unless set to `0`.
 fn on_unless_0(value: Option<&str>) -> bool {
     value.is_none_or(|v| v.trim() != "0")
+}
+
+/// A switch that is on unless set to `0` or `off`.
+fn on_unless_off(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0" && !v.trim().eq_ignore_ascii_case("off"))
 }
 
 /// `LARP_AUDIO_GAIN`'s value: 1 when unset or not a number, else within 0.25..=4.
@@ -624,6 +631,7 @@ fn tuning() -> &'static Tuning {
         let var = |name: &str| std::env::var(name).ok();
         let tuning = Tuning {
             priority: on_unless_0(var("LARP_AUDIO_PRIORITY").as_deref()),
+            mmcss: on_unless_off(var("LARP_AUDIO_MMCSS").as_deref()),
             lead_ms: parse_ms(var("LARP_AUDIO_BUFFER_MS").as_deref(), 60, 500),
             hold_ms: parse_ms(var("LARP_XMA_HOLD_MS").as_deref(), 50, 1000),
             refill: on_unless_0(var("LARP_XMA_REFILL").as_deref()),
@@ -632,12 +640,13 @@ fn tuning() -> &'static Tuning {
         };
         tracing::info!(
             priority = tuning.priority,
+            mmcss = tuning.mmcss,
             buffer_ms = tuning.lead_ms,
             hold_ms = tuning.hold_ms,
             refill = tuning.refill,
             gain = tuning.gain.unwrap_or(1.0),
             reverb = tuning.reverb,
-            "audio switches (LARP_AUDIO_PRIORITY, LARP_AUDIO_BUFFER_MS, LARP_XMA_HOLD_MS, LARP_XMA_REFILL, \
+            "audio switches (LARP_AUDIO_PRIORITY, LARP_AUDIO_MMCSS, LARP_AUDIO_BUFFER_MS, LARP_XMA_HOLD_MS, LARP_XMA_REFILL, \
              LARP_AUDIO_GAIN, LARP_AUDIO_REVERB)"
         );
         tuning
@@ -648,20 +657,10 @@ fn tuning() -> &'static Tuning {
 /// critical, then the "Pro Audio" multimedia class. What took effect.
 #[cfg(windows)]
 fn raise_for_audio() -> &'static str {
-    use windows_sys::Win32::System::Threading::{
-        AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-    };
-    let name: Vec<u16> = "Pro Audio".encode_utf16().chain([0]).collect();
-    let mut index = 0u32;
-    // SAFETY: settings of the calling thread; `name` is NUL-terminated and
-    // outlives the call. The class handle lives as long as the thread.
-    let (critical, mmcss) = unsafe {
-        (
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0,
-            !AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index).is_null(),
-        )
-    };
-    match (mmcss, critical) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+    // SAFETY: a setting of the calling thread.
+    let critical = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0 };
+    match (pro_audio(), critical) {
         (true, _) => "Pro Audio (MMCSS)",
         (false, true) => "time critical (MMCSS refused)",
         (false, false) => "normal (raising refused)",
@@ -671,6 +670,57 @@ fn raise_for_audio() -> &'static str {
 #[cfg(not(windows))]
 fn raise_for_audio() -> &'static str {
     "normal"
+}
+
+/// The calling thread joins the "Pro Audio" multimedia class (MMCSS): whether it did.
+#[cfg(windows)]
+fn pro_audio() -> bool {
+    use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+    let name: Vec<u16> = "Pro Audio".encode_utf16().chain([0]).collect();
+    let mut index = 0u32;
+    // SAFETY: a setting of the calling thread; `name` is NUL-terminated and
+    // outlives the call. The class handle lives as long as the thread.
+    unsafe { !AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index).is_null() }
+}
+
+#[cfg(not(windows))]
+fn pro_audio() -> bool {
+    false
+}
+
+/// Called where the title's audio threads do audio-rate work in our code (an
+/// Opus packet, a DSP command, an XMA read command: each has a block to fill
+/// every few ms). A thread's first call: unless it is one of the frame
+/// threads (`placement::frame_thread_now`: main, render, recording, submit,
+/// the job pools, where `LARP_RECORD_SIDE` sorts them), it joins "Pro Audio"
+/// (MMCSS), as our XMA decoder does, so busy game threads and frame
+/// generation's presenting never set its mixing aside (heard as split-second
+/// dropouts); `LARP_AUDIO_MMCSS=0` leaves it as the title set it.
+/// (DILIH larp-dilih 1.3; its per-gap counting and minute line are not in this port.)
+pub(crate) fn title_audio_work() {
+    thread_local! {
+        static SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if tuning().mmcss && !SEEN.replace(true) && !super::placement::frame_thread_now() {
+        join_title_audio();
+    }
+}
+
+/// [`title_audio_work`]'s first call on a title audio thread.
+fn join_title_audio() {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static TRIED: AtomicU32 = AtomicU32::new(0);
+    // shortcut: at most 8 threads join (the title has 3 audio threads); sort by entry if more ever call.
+    if TRIED.fetch_add(1, Relaxed) >= 8 {
+        return;
+    }
+    let joined = pro_audio();
+    #[cfg(windows)]
+    // SAFETY: a plain query of the calling thread.
+    let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    #[cfg(not(windows))]
+    let thread = 0u32;
+    tracing::info!(thread, joined, "a title audio thread joins the Pro Audio multimedia class (LARP_AUDIO_MMCSS)");
 }
 
 const ENABLE_XMA: u32 = 5;
@@ -1557,7 +1607,10 @@ fn xma_command(command: u32, word: impl Fn(usize) -> Option<u32>) -> bool {
                 }
             }
         }
-        ADVANCE_XMA_READ => xma.advance_read(word(0).unwrap_or(u32::MAX), word(1).unwrap_or(0)),
+        ADVANCE_XMA_READ => {
+            title_audio_work();
+            xma.advance_read(word(0).unwrap_or(u32::MAX), word(1).unwrap_or(0));
+        }
         _ => return false,
     }
     true
@@ -1800,6 +1853,14 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mmcss_switch_is_on_unless_zero_or_off() {
+        assert!(on_unless_off(None));
+        assert!(on_unless_off(Some("1")));
+        assert!(!on_unless_off(Some("0")));
+        assert!(!on_unless_off(Some(" OFF ")));
+    }
 
     #[test]
     fn heap_range_check_rejects_overflow_and_out_of_bounds() {

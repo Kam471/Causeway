@@ -506,7 +506,9 @@ fn available_streamline() -> Result<u32, String> {
     // what it says in DLSS_MOST. One until then, so the menu never calls it
     // from its own thread while the present thread is inside Streamline.
     let said = DLSS_MOST.load(Relaxed);
-    Ok(if said == 0 { 1 } else { said.clamp(1, MOST_GENERATED) })
+    let most = if said == 0 { 1 } else { said.clamp(1, MOST_GENERATED) };
+    // A count Streamline refused is not offered again (LARP_SL_STEPDOWN).
+    Ok(crate::streamline::stepped_down_max().map_or(most, |cap| most.min(cap)))
 }
 
 /// The layer's own generator needs only the frame's inputs, which come with
@@ -1995,9 +1997,68 @@ static SL_EACH: AtomicU32 = AtomicU32::new(0);
 static SL_EARLIER: Mutex<Option<View>> = Mutex::new(None);
 static SL_SIDE: Mutex<Option<Presenting>> = Mutex::new(None);
 
+/// Whether the last present was made with DLSS-G on: Streamline's state is
+/// of the present before, so the first after one without is not read.
+static SL_GIVEN_LAST: AtomicBool = AtomicBool::new(false);
+/// Streamline's presents seen for generated frames, said when they stop and
+/// start ([`crate::fgresume`]).
+static SL_WATCH: Mutex<crate::fgresume::Watch> = Mutex::new(crate::fgresume::Watch::new());
+/// Presents in a row DLSS-G on showed one frame, and the times it was
+/// switched off for it, since it last showed more (or, with
+/// `LARP_FG_RESUME`, since the last map or pause).
+static SL_STUCK: AtomicU32 = AtomicU32::new(0);
+static SL_TRIES: AtomicU32 = AtomicU32::new(0);
+
+/// A present through Streamline: `None` with generated frames, else why
+/// not; `world` where the title drew its world for it. Says what changed.
+/// (DILIH larp-dilih 1.3, `fgresume`.)
+fn sl_watch(why: Option<crate::fgresume::Why>, world: bool) {
+    use crate::fgresume::{Said, Why};
+    let mut watch = held(&SL_WATCH);
+    let renew = || {
+        if crate::fgresume::on() {
+            SL_STUCK.store(0, Relaxed);
+            SL_TRIES.store(0, Relaxed);
+        }
+    };
+    match watch.see(Instant::now(), why, world) {
+        Said::Nothing => {}
+        Said::Paused(why) => {
+            if why == Why::NoWorld {
+                renew();
+            }
+            tracing::info!("DLSS frame generation: paused ({}); the title's frames are presented as they are", why.says());
+        }
+        Said::Resumed { after, presents } => {
+            renew();
+            tracing::info!(
+                "DLSS frame generation: resumed after {:.1} s ({presents} presents without generated frames)",
+                after.as_secs_f64()
+            );
+        }
+        Said::StillOff { why, world } => {
+            let [no_world, no_camera, read_back, failed, refused, no_state, one_frame] = watch.counts();
+            tracing::warn!(
+                no_world,
+                no_camera,
+                read_back,
+                failed,
+                refused,
+                no_state,
+                one_frame,
+                "DLSS frame generation: still off after {:.0} s of world frames ({}); presents without generated \
+                 frames by reason since it last generated",
+                world.as_secs_f64(),
+                why.says()
+            );
+        }
+    }
+}
+
 /// Streamline's frame generation off, its resources kept.
 fn streamline_off() {
     crate::streamline::dlssg(false, 1);
+    SL_GIVEN_LAST.store(false, Relaxed);
     SL_EACH.store(0, Relaxed);
     GENERATED_EACH.store(0, Relaxed);
     RUNNING.store(0, Relaxed);
@@ -2085,21 +2146,26 @@ fn streamline_frame(
     }
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let inputs = held(&SUBMITTED).take();
+    // The title drew its world for this present: it dispatched its upscaler.
+    let world = inputs.is_some();
     let frame = crate::reflex::presenting_frame();
     let mut earlier = held(&SL_EARLIER);
-    let off = |earlier: &mut Option<View>, counter: &AtomicU64| {
+    use crate::fgresume::Why;
+    let off = |earlier: &mut Option<View>, counter: &AtomicU64, why: Why| {
         counter.fetch_add(1, Relaxed);
         *earlier = None;
         crate::streamline::dlssg(false, count);
+        SL_GIVEN_LAST.store(false, Relaxed);
+        sl_watch(Some(why), world);
         false
     };
     if plain {
-        return off(&mut earlier, &STEPPED_ASIDE);
+        return off(&mut earlier, &STEPPED_ASIDE, Why::ReadBack);
     }
-    let Some(inputs) = inputs else { return off(&mut earlier, &NO_INPUTS) };
+    let Some(inputs) = inputs else { return off(&mut earlier, &NO_INPUTS, Why::NoWorld) };
     crate::streamline::set_frame(window, format.0 as u32, crate::host::buffers(), inputs.render);
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, inputs.planes, inputs.fov, inputs.depth_inverted)) else {
-        return off(&mut earlier, &NO_CAMERA);
+        return off(&mut earlier, &NO_CAMERA, Why::NoCamera);
     };
     if frame == 0 {
         // No Reflex marker carries this present: its constants would
@@ -2108,7 +2174,7 @@ fn streamline_frame(
         if !SAID.swap(true, Relaxed) {
             tracing::warn!("DLSS frame generation: a present without a Reflex frame; such frames are not generated to (said once)");
         }
-        return off(&mut earlier, &FAILED[Generator::Dlss.index()]);
+        return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed);
     }
     let reset = inputs.reset || earlier.is_none();
     let before = earlier.unwrap_or(view);
@@ -2141,13 +2207,13 @@ fn streamline_frame(
     constants.reset = u8::from(reset);
     constants.motion_vectors_jittered = u8::from(inputs.vectors_jittered);
     if !crate::streamline::set_constants(frame, &constants) {
-        return off(&mut earlier, &FAILED[Generator::Dlss.index()]);
+        return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed);
     }
     let mut side = held(&SL_SIDE);
     if side.is_none() {
         *side = Presenting::new(host, swap_chain, (window, format));
     }
-    let Some(p) = side.as_mut() else { return off(&mut earlier, &FAILED[Generator::Dlss.index()]) };
+    let Some(p) = side.as_mut() else { return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed) };
     // The HUD-less colour, at the back buffer's size: the title's picture
     // before its interface planes and our panel go over it (a copy where it
     // has the window's size, drawn stretched where not). With it DLSS-G
@@ -2206,18 +2272,29 @@ fn streamline_frame(
     });
     p.retire(Box::new((hudless.clone(), inputs.copies.clone())));
     if !ran || !tagged {
-        return off(&mut earlier, &FAILED[Generator::Dlss.index()]);
+        return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed);
     }
     crate::streamline::dlssg(true, count);
     *earlier = Some(view);
+    // The state read below is of the present before this one: of none of
+    // DLSS-G's where that was made without it (`LARP_FG_RESUME`).
+    let resume = crate::fgresume::on();
+    let lagging = !SL_GIVEN_LAST.swap(true, Relaxed) && resume;
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[Generator::Dlss.index()].fetch_add(u64::from(count), Relaxed);
     // How DLSS-G stands (as of the last present), each frame: a change of
     // status is said at once, the rest every ten seconds or so. As Darner
     // does: on, asked for 2 or more, yet showing one frame a present for
     // SL_STUCK_AFTER presents in a row, it is switched off (on again at the
-    // next frame), at most SL_STUCK_TRIES times until it shows more again.
-    if let Some((status, presented, most)) = crate::streamline::dlssg_state() {
+    // next frame), at most SL_STUCK_TRIES times until it shows more again
+    // (with `LARP_FG_RESUME`: then every ten times that, and counted anew
+    // after each map or pause).
+    let state = crate::streamline::dlssg_state();
+    let (set_result, state_result) = crate::streamline::dlssg_results();
+    if state.is_none() && !lagging {
+        sl_watch(Some(Why::NoState(state_result)), true);
+    }
+    if let Some((status, presented, most)) = state {
         // The panel's shown rate (F9) counts the frames Streamline added to the last present.
         crate::overlay::perf::presented_more(u64::from(presented.saturating_sub(1)));
         // What the menu offers and a count asked for is held to.
@@ -2230,21 +2307,34 @@ fn streamline_frame(
                  2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 GetCurrentBackBufferIndex not called)"
             );
         }
-        static STUCK: AtomicU32 = AtomicU32::new(0);
-        static TRIES: AtomicU32 = AtomicU32::new(0);
+        // The first present after one made without DLSS-G: its state is of that one.
+        if lagging {
+            return false;
+        }
+        sl_watch(
+            match (presented >= 2, set_result) {
+                (true, _) => None,
+                (false, 0) => Some(Why::OneFrame),
+                (false, r) => Some(Why::Refused(r)),
+            },
+            true,
+        );
         // GIMZZY: each switch off and on of the generator stalls the game for seconds (4.3 s seen), and
         // one that shows a single frame a present (a card capped at 2x, the unlocker not taking) stays
         // so: wait much longer (about 10 s) and try once only, not three times over and over.
+        // With `LARP_FG_RESUME` the tries come again after every map or pause, and after the
+        // first, once every ten times the wait (DILIH larp-dilih 1.3's retries, on this rig's longer wait).
         const SL_STUCK_AFTER: u32 = 600;
         const SL_STUCK_TRIES: u32 = 1;
+        let tries = SL_TRIES.load(Relaxed);
         if presented >= 2 {
-            STUCK.store(0, Relaxed);
-            TRIES.store(0, Relaxed);
-        } else if TRIES.load(Relaxed) < SL_STUCK_TRIES {
-            let stuck = STUCK.fetch_add(1, Relaxed) + 1;
-            if stuck >= SL_STUCK_AFTER {
-                STUCK.store(0, Relaxed);
-                let tries = TRIES.fetch_add(1, Relaxed) + 1;
+            SL_STUCK.store(0, Relaxed);
+            SL_TRIES.store(0, Relaxed);
+        } else if tries < SL_STUCK_TRIES || resume {
+            let stuck = SL_STUCK.fetch_add(1, Relaxed) + 1;
+            if stuck >= if tries < SL_STUCK_TRIES { SL_STUCK_AFTER } else { SL_STUCK_AFTER * 10 } {
+                SL_STUCK.store(0, Relaxed);
+                let tries = SL_TRIES.fetch_add(1, Relaxed) + 1;
                 if hdr10 {
                     static SAID_HDR: AtomicBool = AtomicBool::new(false);
                     if !SAID_HDR.swap(true, Relaxed) {
@@ -2252,8 +2342,9 @@ fn streamline_frame(
                     }
                 }
                 crate::streamline::dlssg(false, count);
+                SL_GIVEN_LAST.store(false, Relaxed);
                 tracing::warn!(
-                    presents = SL_STUCK_AFTER,
+                    presents = stuck,
                     tries,
                     status = format_args!("{status:#x}"),
                     "DLSS frame generation: showed one frame a present that long; switched off to be \

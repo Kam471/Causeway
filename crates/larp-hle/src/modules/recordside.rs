@@ -305,6 +305,14 @@ pub(super) fn register(thread: *mut c_void, class: Class, detail: usize, creatio
     }
 }
 
+/// Whether the calling thread is sorted into a frame class ([`Class::frame`]);
+/// false where it is not sorted (`LARP_RECORD_SIDE` unset). For `LARP_AUDIO_MMCSS`
+/// (DILIH larp-dilih 1.3).
+pub(super) fn frame_thread_now() -> bool {
+    let id = host!("kernel32.dll", "GetCurrentThreadId": extern "system" fn() -> u32)();
+    THREADS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.get(&id)).is_some_and(|k| k.class.frame())
+}
+
 /// Threads sorted as unrecognised so far.
 fn unrecognised_count() -> u64 {
     CLASSES.iter().filter(|c| c.unrecognised()).map(|&c| SEEN[c as usize].load(Relaxed)).sum()

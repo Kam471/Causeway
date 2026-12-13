@@ -810,6 +810,18 @@ fn log_memory() {
         mb(own[3]),
         own[7],
     );
+    // The views' table's trim (`LARP_VIEWS_TABLE_TRIM`).
+    let trim = crate::descriptor::table_counts();
+    tracing::debug!(
+        "memory, views' table (LARP_VIEWS_TABLE_TRIM {}): {} entries freed as their resource was released, {} views without a resource aged out ({} kept a round more as in use), {} pages of free entries given back ({:.1} MB a page; {} made again)",
+        if crate::descriptor::table_trim() { "on" } else { "off" },
+        trim[0],
+        trim[1],
+        trim[2],
+        trim[3],
+        mb(crate::descriptor::table_page_bytes()),
+        trim[4],
+    );
     // Round 2: what the view table still holds and what goes around it,
     // what host lists cost, the card's share that is the layer's own or
     // the title's no more, and which big blocks are ours.

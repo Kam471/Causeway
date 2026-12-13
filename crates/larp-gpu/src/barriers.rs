@@ -1390,6 +1390,112 @@ fn subsuming() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_BARRIER_SUBSUME").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// Whether a `Barrier` call's global barriers are merged and pruned
+/// ([`merge_globals`]): on unless `LARP_BARRIER_MERGE` is `0` or `off`, read once.
+fn merging() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_BARRIER_MERGE", crate::switch_on("LARP_BARRIER_MERGE"), "barriers: same-sync globals merged, covered ones dropped"))
+}
+
+/// The sync bits a sync value names, with the groups that stand for several
+/// expanded (DRAW: the draw stages; ALL_SHADING: the vertex, pixel and
+/// compute stages). Not every stage a group covers is listed: a cover that is
+/// not seen only keeps a barrier.
+fn expand_sync(s: u32) -> u32 {
+    let mut bits = s;
+    if s & 0x2 != 0 {
+        bits |= 0x4 | 0x8 | 0x10 | 0x20 | 0x40;
+    }
+    if s & SYNC_ALL_SHADING != 0 {
+        bits |= 0x8 | 0x10 | SYNC_COMPUTE_SHADING;
+    }
+    bits
+}
+
+/// Whether sync `a` covers every stage of sync `b` (ALL covers any).
+fn sync_covers_wide(a: u32, b: u32) -> bool {
+    a & SYNC_ALL != 0 || {
+        let eb = expand_sync(b);
+        expand_sync(a) & eb == eb
+    }
+}
+
+/// [`Global::subsumes`], with the sync groups expanded ([`expand_sync`]).
+fn subsumes_wide(a: Global, b: Global) -> bool {
+    let access_covers = |x: u32, y: u32| x == ACCESS_COMMON || (y != ACCESS_COMMON && y & !x == 0);
+    sync_covers_wide(a.sync[0], b.sync[0])
+        && sync_covers_wide(a.sync[1], b.sync[1])
+        && access_covers(a.access[0], b.access[0])
+        && access_covers(a.access[1], b.access[1])
+}
+
+/// The union of two accesses of one side, or `None` where either is
+/// NO_ACCESS (which names none, and is no global barrier's).
+fn merge_access(a: u32, b: u32) -> Option<u32> {
+    if a == ACCESS_NO_ACCESS || b == ACCESS_NO_ACCESS {
+        return None;
+    }
+    Some(if a == ACCESS_COMMON || b == ACCESS_COMMON { ACCESS_COMMON } else { a | b })
+}
+
+/// Merges, in one `Barrier` call, the global barriers of the same syncs into
+/// one of the union of their accesses (when D3D12 still takes the pair:
+/// [`Global::global_takes`]), then drops those another's syncs and accesses cover
+/// ([`subsumes_wide`]). The call's barriers order nothing of each other, so
+/// this removes no edge; a merged pair may name an access pair neither had
+/// (more is ordered, never less). Collapses to `[FULL]` where FULL is in it.
+/// Ported from OceanDrive 58d4718 (SpaYco), with the access cover of
+/// [`Global::subsumes`] in place of its looser one (a specific access does not
+/// cover COMMON).
+fn merge_globals(kept: &mut Vec<Global>) {
+    if kept.len() <= 1 {
+        return;
+    }
+    if kept.contains(&FULL) {
+        kept.clear();
+        kept.push(FULL);
+        return;
+    }
+    let mut merged: Vec<Global> = Vec::with_capacity(kept.len());
+    for &g in kept.iter() {
+        let mut combined = false;
+        for prev in &mut merged {
+            if prev.sync == g.sync
+                && let (Some(a0), Some(a1)) =
+                    (merge_access(prev.access[0], g.access[0]), merge_access(prev.access[1], g.access[1]))
+            {
+                let candidate = Global { sync: prev.sync, access: [a0, a1] };
+                if candidate.global_takes() {
+                    *prev = candidate;
+                    combined = true;
+                    break;
+                }
+            }
+        }
+        if !combined {
+            merged.push(g);
+        }
+    }
+    kept.clear();
+    for (i, &g) in merged.iter().enumerate() {
+        let covered = merged
+            .iter()
+            .enumerate()
+            .any(|(j, &other)| i != j && subsumes_wide(other, g) && !(subsumes_wide(g, other) && i < j));
+        if !covered {
+            kept.push(g);
+        }
+    }
+}
+
+impl Read {
+    /// [`merge_globals`] on the kept barriers (run after [`Self::host_access`]).
+    fn merge_globals(&mut self) {
+        merge_globals(&mut self.kept);
+        self.orders_indirect = self.kept.iter().any(|g| g.orders_indirect());
+    }
+}
+
 /// A title call `(count, groups)` on `list`: read, and recorded as one
 /// `Barrier` call of its buffer entries as global barriers (those
 /// ordering execute-indirect widened for the clamp's read,
@@ -1408,6 +1514,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         read.host_access();
         if subsuming() {
             read.coalesce_globals();
+        }
+        if merging() {
+            read.merge_globals();
         }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
@@ -2039,6 +2148,57 @@ mod tests {
         r3.host_access();
         assert_eq!(r3.kept, vec![FULL]);
         assert!(r3.orders_indirect);
+    }
+
+    #[test]
+    fn merge_globals_merges_same_sync_and_prunes_subsumed_safely() {
+        let cs = SYNC_COMPUTE_SHADING;
+        let g1 = Global { sync: [cs, cs], access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE] };
+        let g2 = Global { sync: [cs, cs], access: [ACCESS_SHADER_RESOURCE, ACCESS_COPY_SOURCE] };
+        let g3 = Global {
+            sync: [SYNC_ALL_SHADING, SYNC_ALL_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let no_acc = Global { sync: [cs, cs], access: [ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE] };
+        let incompatible =
+            Global { sync: [cs, cs], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_DEPTH_STENCIL_WRITE] };
+
+        // Same-sync compatible accesses merge into one barrier.
+        let mut mergeable = vec![g1, g2];
+        merge_globals(&mut mergeable);
+        assert_eq!(
+            mergeable,
+            vec![Global {
+                sync: [cs, cs],
+                access: [ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
+            }]
+        );
+
+        // NO_ACCESS and a pair D3D12 would refuse are kept apart.
+        let mut preserve = vec![g1, no_acc, incompatible];
+        merge_globals(&mut preserve);
+        assert_eq!(preserve, vec![g1, no_acc, incompatible]);
+
+        // A wider sync with the same accesses covers the narrower entry.
+        let mut subsumed = vec![g1, g3];
+        merge_globals(&mut subsumed);
+        assert_eq!(subsumed, vec![g3]);
+
+        // Exact duplicates collapse to one, in the title's order.
+        let mut twice = vec![g1, g2, g1];
+        merge_globals(&mut twice);
+        assert_eq!(twice.len(), 1);
+
+        // FULL wins.
+        let mut full = vec![g1, FULL, g2];
+        merge_globals(&mut full);
+        assert_eq!(full, vec![FULL]);
+
+        // A specific access never covers COMMON.
+        let any = Global { sync: [cs, cs], access: [ACCESS_COMMON, ACCESS_COMMON] };
+        let mut common = vec![g3, any];
+        merge_globals(&mut common);
+        assert_eq!(common.len(), 2);
     }
 
     #[test]

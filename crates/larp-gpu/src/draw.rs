@@ -532,6 +532,10 @@ pub(crate) struct State {
     /// at whatever slot with no fill, and its list stands while nothing
     /// wrote into it.
     persistent: crate::host::FastMap<u32, Box<Built>>,
+    /// (`LARP_CPU_WAVE1`, vodka 8d16ed3) The lists of persistent tables
+    /// with an index below [`PERSISTENT_FAST`], by index with no map
+    /// lookup; the others stay in [`State::persistent`].
+    persistent_fast: Vec<Option<Box<Built>>>,
     /// Recycled [`Built`] allocations for [`State::persistent`], capped so
     /// idle lists do not retain per-table scratch buffers indefinitely.
     built_pool: Vec<Box<Built>>,
@@ -546,6 +550,10 @@ pub(crate) struct State {
     /// slot that reads zeros for null constant views
     /// ([`State::null_constants`]).
     list_views: crate::host::FastMap<(usize, usize), u32>,
+    /// (`LARP_CPU_WAVE1`) The last [`State::list_views`] entry a draw used,
+    /// (heap, chunk, slot): a draw's lists mostly lie in the chunk the
+    /// draw before it used. Chunk 0: none.
+    last_list_view: (usize, usize, u32),
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
     /// The blocks the list handed out to the title (`list.rs`,
@@ -751,8 +759,25 @@ impl Asker {
     }
 }
 
+/// Persistent tables whose lists [`State::persistent_fast`] holds by index.
+const PERSISTENT_FAST: usize = 256;
+
 /// Slots of a [`Memo`].
 const MEMO_SLOTS: usize = 64;
+
+/// Buffer spans a [`Memo`] keeps, the one used last first
+/// (`LARP_CPU_WAVE1`, vodka 8d16ed3).
+const MEMO_SPANS: usize = 8;
+
+/// The span of asks one title buffer's copy answers
+/// (`crate::shadow::find_with_span`): `[address, address + len)` with
+/// `from <= address < until` and `address + len <= end`.
+struct MemoSpan {
+    from: u64,
+    until: u64,
+    end: u64,
+    shadow: std::sync::Arc<crate::shadow::Shadow>,
+}
 
 /// The host copies `crate::shadow::find` gave a list's draws, by (address,
 /// length), one per slot by a hash of the two (a later answer takes the
@@ -767,6 +792,10 @@ const MEMO_SLOTS: usize = 64;
 /// it).
 #[derive(Default)]
 struct Memo {
+    /// (`LARP_CPU_WAVE1`) Buffer spans, the one used last first: an ask at
+    /// any offset inside one is answered with no hash or lookup. Emptied
+    /// with the slots.
+    spans: Vec<MemoSpan>,
     slots: Vec<Option<(u64, u64, std::sync::Arc<crate::shadow::Shadow>)>>,
     /// Slots that hold an answer.
     filled: usize,
@@ -777,6 +806,7 @@ struct Memo {
 
 impl Memo {
     fn clear(&mut self) {
+        self.spans.clear();
         if self.filled > 0 {
             self.slots.iter_mut().for_each(|s| *s = None);
             self.filled = 0;
@@ -821,6 +851,33 @@ impl Memo {
             self.seq = seq;
             self.frame = frame;
         }
+        let spans = crate::perf_flags::cpu_wave1();
+        if spans && !crate::pieces::holds(address, len) {
+            let end = address.saturating_add(len.max(1));
+            if let Some(k) = self.spans.iter().position(|r| r.from <= address && address < r.until && end <= r.end) {
+                if k != 0 {
+                    self.spans[..=k].rotate_right(1);
+                }
+                let shadow = &self.spans[0].shadow;
+                #[cfg(feature = "diagnostics")]
+                {
+                    drawstat::add(drawstat::RESOLVED_MEMO, 1);
+                    let fresh = crate::shadow::find(address, len);
+                    resolved_check::compare(
+                        asker.words(),
+                        "the draw state's memo spans",
+                        address,
+                        len,
+                        self.seq,
+                        None,
+                        Some((shadow, address, len)),
+                        fresh.as_ref().map(|f| (f, address, len)),
+                    );
+                }
+                shadow.used_again();
+                return Some(shadow.clone());
+            }
+        }
         if self.slots.is_empty() {
             self.slots.resize_with(MEMO_SLOTS, || None);
         }
@@ -856,7 +913,21 @@ impl Memo {
             },
             1,
         );
-        let found = crate::shadow::find(address, len);
+        let found = if spans {
+            let (found, from, until, end) = crate::shadow::find_with_span(address, len)?;
+            // A whole buffer's span (more than the ask's own address): kept
+            // first, in the place of the oldest when all are taken.
+            if until > address.saturating_add(1) {
+                if self.spans.len() == MEMO_SPANS {
+                    self.spans.pop();
+                }
+                self.spans.insert(0, MemoSpan { from, until, end, shadow: found.clone() });
+                return Some(found);
+            }
+            Some(found)
+        } else {
+            crate::shadow::find(address, len)
+        };
         if let Some(shadow) = &found {
             if self.slots[i].is_none() {
                 self.filled += 1;
@@ -1053,7 +1124,7 @@ impl State {
         // The lists name the slots given back: built again at their next
         // bind (the tables stay described).
         self.table_slots.iter_mut().flatten().for_each(|s| s.built.reuse());
-        for (_, mut b) in self.persistent.drain() {
+        for mut b in self.persistent.drain().map(|(_, b)| b).chain(self.persistent_fast.iter_mut().filter_map(Option::take)) {
             b.reuse();
             if self.built_pool.len() < BUILT_POOL_MOST {
                 self.built_pool.push(b);
@@ -1062,6 +1133,7 @@ impl State {
         crate::host::Reuse::reuse(&mut self.persistent);
         self.singles.1.clear();
         self.list_views.clear();
+        self.last_list_view = (0, 0, 0);
         self.tables_gone = true;
     }
 }
@@ -1648,11 +1720,11 @@ fn entries_in(heap: &crate::descriptor::Heap, table: u64) -> u32 {
 /// kept.
 fn piece_constants(list: &HostList, address: u64, size: u32) -> Option<Constants> {
     let Some(from) = crate::pieces::readable_unwritten(address, u64::from(size), crate::pieces::Reader::Constants) else {
-        crate::host::CARD_CONSTANTS[10].fetch_add(1, Ordering::Relaxed);
+        count_card_constants(Some(10));
         return None;
     };
     let Some((buffer, offset, _, to)) = list.scratch_view(u64::from(size)) else {
-        crate::host::CARD_CONSTANTS[11].fetch_add(1, Ordering::Relaxed);
+        count_card_constants(Some(11));
         return None;
     };
     // SAFETY: `size` bytes of the list's scratch memory, which it holds
@@ -1702,7 +1774,7 @@ fn table_constants(
     {
         if let Some(units) = host.heap_view(address, size) {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
-            crate::host::CONSTANTS_IN_PLACE.fetch_add(1, Ordering::Relaxed);
+            count_card_constants(None);
             #[cfg(feature = "diagnostics")]
             drawstat::add(drawstat::CONSTANTS_OFF_256, u64::from(!address.is_multiple_of(256)));
             return Some(Constants::InHeap(units));
@@ -1732,25 +1804,25 @@ fn table_constants(
         let gpu = shadow.gpu(address);
         let reason = if !gpu.is_multiple_of(256) {
             if address.is_multiple_of(256) {
-                crate::host::CARD_CONSTANTS[7].fetch_add(1, Ordering::Relaxed);
+                count_card_constants(Some(7));
             }
             // Inside a piece: its system copy's bytes, read on the CPU with
             // no copy on the card where no program writes the piece
             // ([`piece_constants`]).
             if shadow.pieces_buffer() {
-                crate::host::CARD_CONSTANTS[8].fetch_add(1, Ordering::Relaxed);
+                count_card_constants(Some(8));
                 if let Some(at) = piece_constants(list, address, size) {
-                    crate::host::CARD_CONSTANTS[9].fetch_add(1, Ordering::Relaxed);
+                    count_card_constants(Some(9));
                     return Some(at);
                 }
             }
-            crate::host::CARD_CONSTANTS[which + 1].fetch_add(1, Ordering::Relaxed);
+            count_card_constants(Some(which + 1));
             "not on 256 bytes of the host buffer"
         } else if shadow.room(address) < u64::from(size).next_multiple_of(256) {
-            crate::host::CARD_CONSTANTS[which + 2].fetch_add(1, Ordering::Relaxed);
+            count_card_constants(Some(which + 2));
             "no room for the view in the host buffer"
         } else if let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256)) {
-            crate::host::CARD_CONSTANTS[which].fetch_add(1, Ordering::Relaxed);
+            count_card_constants(Some(which));
             return Some(Constants::At(shadow.buffer.clone(), offset));
         } else {
             "not on 256 bytes of the host buffer's own bytes"
@@ -1805,12 +1877,68 @@ fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
         .map_or_else(|| "?".to_owned(), |s| s.shader.hash.to_string())
 }
 
-/// Draws recorded on the host GPU since the last frame line.
-static DRAWN: AtomicU64 = AtomicU64::new(0);
+/// Draws and dispatches run on the host, counted in shards of their own
+/// line each (`LARP_CPU_WAVE2`, vodka 45c0aaf): the recording threads each
+/// count in theirs instead of all writing one line at every draw. With the
+/// switch off every thread counts in the first.
+#[repr(align(128))]
+struct RunCounts {
+    drawn: AtomicU64,
+    dispatched: AtomicU64,
+}
+
+/// Shards of [`RunCounts`].
+const RUN_COUNT_SHARDS: usize = 16;
+
+static RUN_COUNTS: [RunCounts; RUN_COUNT_SHARDS] =
+    [const { RunCounts { drawn: AtomicU64::new(0), dispatched: AtomicU64::new(0) } }; RUN_COUNT_SHARDS];
+
+/// The calling thread's shard of [`RUN_COUNTS`].
+fn run_counts() -> &'static RunCounts {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        static SHARD: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    }
+    let shard = SHARD.with(|c| {
+        if c.get() == usize::MAX {
+            let n = if crate::perf_flags::cpu_wave2() { NEXT.fetch_add(1, Ordering::Relaxed) } else { 0 };
+            c.set(n % RUN_COUNT_SHARDS);
+        }
+        c.get()
+    });
+    &RUN_COUNTS[shard]
+}
+
+/// Counts a draw run on the host.
+fn count_drawn() {
+    run_counts().drawn.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts a dispatch run on the host.
+fn count_dispatched() {
+    run_counts().dispatched.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
-    DRAWN.load(Ordering::Relaxed)
+    RUN_COUNTS.iter().map(|c| c.drawn.load(Ordering::Relaxed)).sum()
+}
+
+/// Counts constant views of `crate::host`'s [`crate::host::CARD_CONSTANTS`]
+/// (and [`crate::host::CONSTANTS_IN_PLACE`] at `None`), which only the
+/// meter's debug lines read: with `LARP_CPU_WAVE2` (vodka 45c0aaf) not
+/// counted while those lines are off.
+fn count_card_constants(which: Option<usize>) {
+    if crate::perf_flags::cpu_wave2()
+        && !cfg!(feature = "diagnostics")
+        && !tracing::enabled!(target: "larp_gpu::host::meter", tracing::Level::DEBUG)
+    {
+        return;
+    }
+    match which {
+        Some(i) => crate::host::CARD_CONSTANTS[i].fetch_add(1, Ordering::Relaxed),
+        None => crate::host::CONSTANTS_IN_PLACE.fetch_add(1, Ordering::Relaxed),
+    };
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -2060,10 +2188,8 @@ fn dropped(pipeline: usize) {
 }
 
 /// Dispatches run on the host so far.
-static DISPATCHED: AtomicU64 = AtomicU64::new(0);
-
 pub(crate) fn dispatched() -> u64 {
-    DISPATCHED.load(Ordering::Relaxed)
+    RUN_COUNTS.iter().map(|c| c.dispatched.load(Ordering::Relaxed)).sum()
 }
 
 /// The host address of a root constant buffer view: its buffer's host
@@ -2093,7 +2219,7 @@ fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Optio
     if shadow.owned() {
         shadow.refresh(list, address, len, ask);
         if let Some(gpu) = list.card_constants(&shadow, address, len) {
-            crate::host::CARD_CONSTANTS[6].fetch_add(1, Ordering::Relaxed);
+            count_card_constants(Some(6));
             return Some(gpu);
         }
         crate::regions::refused(crate::regions::Refused::Constants, address as usize, len as usize);
@@ -2600,10 +2726,12 @@ impl State {
             root_uav_slots,
             table_slots,
             persistent,
+            persistent_fast,
             built_pool,
             lent,
             singles,
             list_views,
+            last_list_view,
             tables_gone,
             upload_blocks,
             part,
@@ -2668,7 +2796,7 @@ impl State {
             b.idle = b.idle.saturating_add(1);
         }
         built_pool.retain(|b| b.idle < IDLE_RESETS);
-        for (_, mut b) in persistent.drain() {
+        for mut b in persistent.drain().map(|(_, b)| b).chain(persistent_fast.iter_mut().filter_map(Option::take)) {
             b.reuse();
             if built_pool.len() < BUILT_POOL_MOST {
                 built_pool.push(b);
@@ -2681,6 +2809,7 @@ impl State {
         singles.0 = 0;
         singles.1.reuse();
         list_views.reuse();
+        *last_list_view = (0, 0, 0);
         *tables_gone = false;
         upload_blocks.reuse();
         *part = 0;
@@ -4566,7 +4695,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        count_dispatched();
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -5394,7 +5523,7 @@ impl State {
                     self.cells_after(list, cells);
                     #[cfg(feature = "diagnostics")]
                     self.note_views(list, false, None);
-                    DRAWN.fetch_add(1, Ordering::Relaxed);
+                    count_drawn();
                     true
                 }
                 None => false,
@@ -5655,13 +5784,49 @@ impl State {
                 }
                 &selected[..]
             };
+            let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
+            // (`LARP_CPU_WAVE3`, vodka 6ccc959) A list that stands, under the
+            // counts it was walked under, with no work owed, read whole by the
+            // stage with no twin and no bytes' slot shown as a view: what
+            // `stand` would leave as it is, placed where it lies with no
+            // lend and put back of the list.
+            if crate::perf_flags::cpu_wave3()
+                && !cfg!(feature = "diagnostics")
+                && table_plan.half_dwords.is_empty()
+                && let Some(built) = self.built_opt(compute, at)
+                && built.made
+                && built.part == self.part
+                && built.list == list.id()
+                && built.live == self.live.serial()
+                && built.heap == heap_key
+                && built.writes
+                    == match described {
+                        Described::Persistent(i) => crate::tablefill::writes(i),
+                        _ => 0,
+                    }
+                && built.counts == now
+                && built.owed == 0
+                && built.found.is_empty()
+                && reach as usize <= built.words.len()
+                && (built.bytes.is_empty() || !(table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0)))
+            {
+                crate::tablefill::add(crate::tablefill::N::Found, 1);
+                crate::tablefill::add(crate::tablefill::N::Skipped, 1);
+                starts.push(Placed {
+                    slot,
+                    source: Source::Table(at),
+                    len: built.words.len(),
+                    chunk: built.chunk,
+                    offset: built.offset,
+                });
+                continue;
+            }
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
             let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
             self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
             stood?;
-            let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
             // The entries at which the shader is shown the unsigned twin of
             // a 16-bit float or signed view (`crate::halves`).
             let reuse_scratch = crate::perf_flags::draw_scratch();
@@ -5822,8 +5987,17 @@ impl State {
                 crate::shows::listed(list_words, |slot| host.cpu(slot).ptr, || program_of(self.pipeline, t));
             }
         }
-        let view = match self.list_views.get(&(heap_key, target)) {
-            Some(&view) if starts.iter().all(|p| p.chunk == target) => view,
+        let last = self.last_list_view;
+        let view = match (last.0 == heap_key && last.1 == target && target != 0)
+            .then_some(last.2)
+            .or_else(|| self.list_views.get(&(heap_key, target)).copied())
+        {
+            Some(view) if starts.iter().all(|p| p.chunk == target) => {
+                if crate::perf_flags::cpu_wave1() {
+                    self.last_list_view = (heap_key, target, view);
+                }
+                view
+            }
             _ => {
                 once!("draw: dropped, a stage's table lists could not be put in one scratch chunk");
                 return None;
@@ -6241,8 +6415,26 @@ impl State {
             At::Slot(slot) => &mut self.table_slots[usize::from(compute)][usize::from(slot)].built,
             At::Persistent(i) => {
                 let pool = &mut self.built_pool;
+                if crate::perf_flags::cpu_wave1() && (i as usize) < PERSISTENT_FAST {
+                    let i = i as usize;
+                    if self.persistent_fast.len() <= i {
+                        self.persistent_fast.resize_with(i + 1, || None);
+                    }
+                    return self.persistent_fast[i].get_or_insert_with(|| pool.pop().unwrap_or_default());
+                }
                 self.persistent.entry(i).or_insert_with(|| pool.pop().unwrap_or_default())
             }
+        }
+    }
+
+    /// The list at `at` if [`State::built_mut`] has made it, with none made.
+    fn built_opt(&self, compute: bool, at: At) -> Option<&Built> {
+        match at {
+            At::Slot(slot) => self.table_slots[usize::from(compute)].get(usize::from(slot)).map(|s| &*s.built),
+            At::Persistent(i) => match self.persistent_fast.get(i as usize) {
+                Some(Some(b)) => Some(b),
+                _ => self.persistent.get(&i).map(|b| &**b),
+            },
         }
     }
 
@@ -6250,7 +6442,10 @@ impl State {
     fn built_ref(&self, compute: bool, at: At) -> &Built {
         match at {
             At::Slot(slot) => &self.table_slots[usize::from(compute)][usize::from(slot)].built,
-            At::Persistent(i) => &self.persistent[&i],
+            At::Persistent(i) => match self.persistent_fast.get(i as usize) {
+                Some(Some(b)) => b,
+                _ => &self.persistent[&i],
+            },
         }
     }
 
@@ -6784,7 +6979,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn();
             self.after_composite(list);
         }
         self.queried(list, ran);
@@ -6972,7 +7167,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn();
             self.after_composite(list);
         }
         self.queried(list, ran);
@@ -7216,9 +7411,9 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            count_dispatched();
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn();
         }
         true
     }

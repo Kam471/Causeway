@@ -4449,6 +4449,33 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
     copy
 }
 
+/// [`find`], with the span of asks the same copy answers while the table
+/// is as it is: `(copy, from, until, end)`, any ask `[a, a + l)` with
+/// `from <= a < until` and `a + l <= end` (`LARP_CPU_WAVE1`, vodka 8d16ed3:
+/// `crate::draw`'s memo answers later offsets inside the buffer without a
+/// lookup). The span is that of the registered title buffer, not a buffer
+/// object, whose copy the ask found ([`holding_span`], as a thread's kept
+/// answer has it); else the ask's own address alone.
+#[track_caller]
+pub(crate) fn find_with_span(address: u64, len: u64) -> Option<(Arc<Shadow>, u64, u64, u64)> {
+    let end = address.checked_add(len.max(1))?;
+    let copy = find(address, len)?;
+    // A piece's address: its piece's copy, asked about alone.
+    if crate::pieces::holds(address, len) {
+        return Some((copy, address, address.saturating_add(1), end));
+    }
+    let span = {
+        let map = buffers();
+        holding_span(&map, address, end).and_then(|(key, from, until)| {
+            let entry = &map[&key];
+            (entry.object.is_none() && entry.shadow.as_ref().is_some_and(|s| Arc::ptr_eq(s, &copy)))
+                .then_some((from, until, entry.end))
+        })
+    };
+    let (from, until, end) = span.unwrap_or((address, address.saturating_add(1), end));
+    Some((copy, from, until, end))
+}
+
 /// [`find`], with the copy as the calling thread has it ([`Found`]): for an
 /// ask that uses the copy and lets it go.
 #[track_caller]
@@ -5696,6 +5723,7 @@ mod take_stored_tests {
         }
     }
 }
+
 
 #[cfg(test)]
 mod retire_tests {

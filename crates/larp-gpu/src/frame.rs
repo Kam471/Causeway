@@ -58,6 +58,11 @@ fn sleep_then_spin(wait: Duration) {
         std::thread::sleep(wait);
         return;
     };
+    // `LARP_SHORT_SPIN` (on): sleep to 0.25 ms short and yield the rest, not spin the margin.
+    if crate::perf_flags::short_spin() {
+        crate::perf_flags::wait_until(deadline);
+        return;
+    }
     let coarse = wait.saturating_sub(margin);
     if !coarse.is_zero() {
         std::thread::sleep(coarse);

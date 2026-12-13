@@ -38,7 +38,7 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
@@ -53,6 +53,10 @@ const FEATURE_DLSS_G: u32 = 1000;
 
 /// `PreferenceFlags`.
 const DISABLE_CL_STATE_TRACKING: u64 = 1 << 0;
+/// `PreferenceFlags::eDisableDebugText`: no on-screen debug text. Bit 1 as
+/// the other forks' bindings and the SDK's enum order have it; the SDK header
+/// itself is not in this tree, so this is not proven here.
+const DISABLE_DEBUG_TEXT: u64 = 1 << 1;
 const USE_MANUAL_HOOKING: u64 = 1 << 2;
 /// Needed for slSetTagForFrame (tags by frame token); without it every tag is refused.
 const USE_FRAME_BASED_RESOURCE_TAGGING: u64 = 1 << 7;
@@ -360,6 +364,17 @@ struct Api {
 unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
 
+/// `slInit`'s preference flags; `debug_text_off` adds [`DISABLE_DEBUG_TEXT`].
+fn preference_flags(debug_text_off: bool) -> u64 {
+    let base = USE_MANUAL_HOOKING | DISABLE_CL_STATE_TRACKING | USE_FRAME_BASED_RESOURCE_TAGGING;
+    if debug_text_off { base | DISABLE_DEBUG_TEXT } else { base }
+}
+
+/// A port's switch: on unless the variable is `0` or `off`.
+fn env_switch(name: &str) -> bool {
+    !std::env::var(name).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 
 /// Whether Streamline is set up: the swap chain is its proxy, Reflex goes
@@ -500,7 +515,11 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
         release_callback: std::ptr::null(),
         log_message_callback: Some(log_message),
         // No over-the-air updates: only the signed files in the folder.
-        flags: USE_MANUAL_HOOKING | DISABLE_CL_STATE_TRACKING | USE_FRAME_BASED_RESOURCE_TAGGING,
+        flags: preference_flags(crate::said_switch(
+            "LARP_SL_DISABLE_DEBUG_TEXT",
+            env_switch("LARP_SL_DISABLE_DEBUG_TEXT"),
+            "Streamline: debug text off",
+        )),
         features_to_load: features.as_ptr(),
         num_features_to_load: features.len() as u32,
         application_id: 0,
@@ -884,48 +903,98 @@ pub(crate) fn set_frame(window: [u32; 2], format: u32, back_buffers: u32, render
 /// frames generated.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
 
+/// The highest `num_frames_to_generate` Streamline accepted after refusing a
+/// higher one (0: none refused). Kept so a card or driver capped below the
+/// asked count is not asked again on every present (vodka v0.5.2).
+static STEPPED_DOWN_MAX: AtomicU32 = AtomicU32::new(0);
+
+/// `LARP_SL_STEPDOWN` (default on; `0`/`off` gives the old behaviour: a
+/// refused count is asked again each present, no step-down).
+fn step_down_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_SL_STEPDOWN", env_switch("LARP_SL_STEPDOWN"), "Streamline: a refused DLSS-G count steps down"))
+}
+
+/// The frame count Streamline has stepped down to, if it did.
+pub(crate) fn stepped_down_max() -> Option<u32> {
+    let cap = STEPPED_DOWN_MAX.load(Relaxed);
+    (step_down_enabled() && cap > 0).then_some(cap)
+}
+
+/// `count` held to a remembered step-down `cap` (0: none) when `on`.
+fn capped_count(on: bool, count: u32, cap: u32) -> u32 {
+    if on && cap > 0 { count.min(cap) } else { count }
+}
+
 /// DLSS-G on (`count` frames generated to each of the title's) or off,
 /// for the presents after this; given only where it changes. Its resources
-/// are kept while it is off, so it comes back without a stall.
+/// are kept while it is off, so it comes back without a stall. When Streamline
+/// refuses a count above 1, the next lower is tried and the one it takes is
+/// remembered ([`stepped_down_max`]).
 pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     let Some(api) = api() else { return false };
+    let stepping = step_down_enabled();
+    let requested = count;
+    let count = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
     let key = 1 + u32::from(on) * 8 + count;
     if GIVEN.load(Relaxed) == key {
         return true;
     }
     let frame = FRAME.get().copied();
-    let options = DlssgOptions {
-        base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
-        mode: u32::from(on),
-        num_frames_to_generate: count.max(1),
-        flags: RETAIN_RESOURCES_WHEN_OFF,
-        dynamic_res_width: 0,
-        dynamic_res_height: 0,
-        num_back_buffers: frame.map_or(0, |f| f.back_buffers),
-        mvec_depth_width: frame.map_or(0, |f| f.render[0]),
-        mvec_depth_height: frame.map_or(0, |f| f.render[1]),
-        color_width: frame.map_or(0, |f| f.window[0]),
-        color_height: frame.map_or(0, |f| f.window[1]),
-        color_buffer_format: frame.map_or(0, |f| f.format),
-        mvec_buffer_format: 0,
-        depth_buffer_format: 0,
-        hudless_buffer_format: 0,
-        ui_buffer_format: 0,
-        on_error_callback: std::ptr::null(),
-        reserved15: 2,
-        queue_parallelism_mode: 0,
-        enable_user_interface_recomposition: 0,
-        dynamic_target_frame_rate: 0.0,
-    };
     let viewport = viewport();
-    // SAFETY: options of the SDK's layout, alive for the call.
-    let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
-    said("slDLSSGSetOptions", result);
-    if result == 0 {
-        GIVEN.store(key, Relaxed);
-        tracing::debug!(on, count, "Streamline: DLSS-G options given");
+    let mut count = count;
+    loop {
+        let options = DlssgOptions {
+            base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
+            mode: u32::from(on),
+            num_frames_to_generate: count.max(1),
+            flags: RETAIN_RESOURCES_WHEN_OFF,
+            dynamic_res_width: 0,
+            dynamic_res_height: 0,
+            num_back_buffers: frame.map_or(0, |f| f.back_buffers),
+            mvec_depth_width: frame.map_or(0, |f| f.render[0]),
+            mvec_depth_height: frame.map_or(0, |f| f.render[1]),
+            color_width: frame.map_or(0, |f| f.window[0]),
+            color_height: frame.map_or(0, |f| f.window[1]),
+            color_buffer_format: frame.map_or(0, |f| f.format),
+            mvec_buffer_format: 0,
+            depth_buffer_format: 0,
+            hudless_buffer_format: 0,
+            ui_buffer_format: 0,
+            on_error_callback: std::ptr::null(),
+            reserved15: 2,
+            queue_parallelism_mode: 0,
+            enable_user_interface_recomposition: 0,
+            dynamic_target_frame_rate: 0.0,
+        };
+        // SAFETY: options of the SDK's layout, alive for the call.
+        let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
+        SET_RESULT.store(result, Relaxed);
+        if result == 0 {
+            if stepping && on && count < requested {
+                STEPPED_DOWN_MAX.store(count, Relaxed);
+                tracing::info!(requested, active = count, "Streamline: stepped DLSS-G generated frames down to what it accepts");
+            }
+            GIVEN.store(1 + u32::from(on) * 8 + count, Relaxed);
+            tracing::debug!(on, count, "Streamline: DLSS-G options given");
+            return true;
+        }
+        if stepping && on && count > 1 {
+            count -= 1;
+            continue;
+        }
+        said("slDLSSGSetOptions", result);
+        return false;
     }
-    result == 0
+}
+
+/// The results of the last `slDLSSGSetOptions` and `slDLSSGGetState` (0:
+/// success): why DLSS-G shows no generated frames (`crate::fgresume`).
+static SET_RESULT: AtomicI32 = AtomicI32::new(0);
+static STATE_RESULT: AtomicI32 = AtomicI32::new(0);
+
+pub(crate) fn dlssg_results() -> (i32, i32) {
+    (SET_RESULT.load(Relaxed), STATE_RESULT.load(Relaxed))
 }
 
 /// DLSS-G's state: its status bits (`DLSSGStatus`, 0 fine), the frames it
@@ -950,5 +1019,29 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
     // SAFETY: a state of the SDK's layout for it to write; no options.
     let result = unsafe { (api.dlssg_get_state)(&viewport, &mut state, std::ptr::null()) };
     said("slDLSSGGetState", result);
-    (result == 0).then_some((state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max))
+    STATE_RESULT.store(result, Relaxed);
+    // Out of memory is a warning: the state is still written (its most is
+    // never 0 when it is), and without it every present looks like one frame.
+    let filled = result == crate::fgresume::OUT_OF_VRAM && state.num_frames_to_generate_max != 0 && crate::fgresume::on();
+    (result == 0 || filled).then_some((state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max))
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn debug_text_flag_is_added_only_when_asked() {
+        assert_eq!(preference_flags(false) & DISABLE_DEBUG_TEXT, 0);
+        assert_eq!(preference_flags(true) & DISABLE_DEBUG_TEXT, DISABLE_DEBUG_TEXT);
+        assert_eq!(preference_flags(true) & !DISABLE_DEBUG_TEXT, preference_flags(false));
+    }
+
+    #[test]
+    fn step_down_cap_applies_only_when_on() {
+        assert_eq!(capped_count(true, 3, 0), 3);
+        assert_eq!(capped_count(true, 3, 1), 1);
+        assert_eq!(capped_count(true, 1, 2), 1);
+        assert_eq!(capped_count(false, 3, 1), 3);
+    }
 }

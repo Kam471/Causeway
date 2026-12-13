@@ -55,6 +55,7 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+mod fgresume;
 mod gbuffer;
 mod rrdecode;
 pub mod ffx;
@@ -215,8 +216,18 @@ pub use watch::{
     title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
 };
 
-/// A switch that is on unless its variable is `0` (the DILIH ports' `LARP_*`
+/// A switch that is on unless its variable is `0` or `off` (the DILIH ports' `LARP_*`
 /// switches, on by default).
 pub(crate) fn switch_on(name: &str) -> bool {
-    std::env::var(name).map_or(true, |v| v.trim() != "0")
+    std::env::var(name).map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+}
+
+/// A port's switch, read once by its caller: says whether it is on.
+pub(crate) fn said_switch(name: &str, on: bool, what: &str) -> bool {
+    if on {
+        tracing::info!("{what}: on by default ({name}=0 turns it off)");
+    } else {
+        tracing::info!("{what}: off ({name}=0)");
+    }
+    on
 }

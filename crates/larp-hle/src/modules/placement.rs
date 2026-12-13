@@ -412,6 +412,13 @@ extern "system" fn title_start(start: *mut c_void) -> u32 {
     start(parameter)
 }
 
+/// Whether the calling thread is one of the frame threads `recordside` sorted
+/// (the title's main, render, recording, submit and job threads, the layer's
+/// frame threads); false where it is not sorted (`LARP_RECORD_SIDE` unset).
+pub(crate) fn frame_thread_now() -> bool {
+    recordside::frame_thread_now()
+}
+
 /// [`title_thread`] for a thread of the layer's that does a frame's work
 /// (`larp_gpu::on_frame_thread`).
 fn frame_thread() {

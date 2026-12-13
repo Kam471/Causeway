@@ -3505,7 +3505,20 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // race on shared scratch or BVH memory. Disjoint builds emit zero extra barriers.
         let mut active_scratch: Vec<(u64, u64)> = Vec::new();
         let mut active_dest: Vec<(u64, u64)> = Vec::new();
+        // Levels built since the last barrier (`LARP_RT_BUILD_BARRIERS`, ported from jaxe's hazard barriers).
+        let mut levels = Levels::default();
+        let level_barriers = level_barriers();
         for ((desc, _, slot), &(at, need, dest_size)) in descs.iter_mut().zip(&scratch_at) {
+            if level_barriers {
+                let top = desc.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+                if levels.needs_barrier(top) {
+                    l4.ResourceBarrier(&[uav_barrier()]);
+                    active_scratch.clear();
+                    active_dest.clear();
+                    levels = Levels::default();
+                }
+                levels.note(top);
+            }
             let s_addr = match at {
                 Ok(title) => title,
                 Err(offset) => base + offset,
@@ -3797,6 +3810,40 @@ fn count_instances(described: &[[u32; 16]], table: &[u64], offsets: &[u32]) {
 #[inline]
 fn ranges_overlap((a0, a1): (u64, u64), (b0, b1): (u64, u64)) -> bool {
     a0 < b1 && b0 < a1
+}
+
+/// The levels of the builds of a call since the last barrier between them. D3D12 may run builds
+/// with no barrier between them at once: a top level reads the bottom levels it names, and a bottom
+/// level after a top level may be one of them, written while it is read. The structures a top
+/// level names are not matched: any change of level since the last barrier counts (one barrier in
+/// a call that builds its bottom levels first). Ported from jaxe's `hazard` (Top and Bottom kinds);
+/// the destination and scratch kinds are [`batch_needs_barrier`].
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Levels {
+    bottom: bool,
+    top: bool,
+}
+
+impl Levels {
+    /// Whether a build of level `top` needs a barrier after the builds noted so far.
+    fn needs_barrier(self, top: bool) -> bool {
+        if top { self.bottom } else { self.top }
+    }
+
+    fn note(&mut self, top: bool) {
+        if top {
+            self.top = true;
+        } else {
+            self.bottom = true;
+        }
+    }
+}
+
+/// `LARP_RT_BUILD_BARRIERS=0` (or `off`) leaves out the barriers between the builds of a call that
+/// change level; on by default.
+fn level_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_RT_BUILD_BARRIERS", crate::switch_on("LARP_RT_BUILD_BARRIERS"), "ray tracing: barriers between builds that change level"))
 }
 
 /// Returns `true` when the next acceleration-structure build in a batch overlaps any scratch or
@@ -5493,6 +5540,21 @@ mod pre_copy_uav_tests {
 
 #[cfg(test)]
 mod build_batch_tests {
+    #[test]
+    fn levels_need_a_barrier_only_on_a_change_of_level() {
+        use super::Levels;
+        let mut l = Levels::default();
+        assert!(!l.needs_barrier(false));
+        assert!(!l.needs_barrier(true));
+        l.note(false);
+        assert!(!l.needs_barrier(false));
+        assert!(l.needs_barrier(true));
+        l = Levels::default();
+        l.note(true);
+        assert!(!l.needs_barrier(true));
+        assert!(l.needs_barrier(false));
+    }
+
     #[test]
     fn batch_needs_barrier_only_on_scratch_or_dest_overlap() {
         use super::batch_needs_barrier;

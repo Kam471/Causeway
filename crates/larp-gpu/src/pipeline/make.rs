@@ -1938,6 +1938,9 @@ fn worker_count() -> usize {
     let env_val = std::env::var("LARP_PRELOAD_THREADS")
         .or_else(|_| std::env::var("LARP_PRELOAD_CPU"))
         .ok();
+    // `LARP_PIPELINE_WORKERS=<n>` (1..=24; from vodka 5120b1b): a plain count, used only
+    // where `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU` gave none.
+    let env_val = env_val.or_else(|| pipeline_workers_override(std::env::var("LARP_PIPELINE_WORKERS").ok().as_deref()));
     let workers = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("low") => (logical / 4).max(1),
         Some("medium" | "med") => (logical / 2).max(2),
@@ -1948,6 +1951,66 @@ fn worker_count() -> usize {
     };
     tracing::info!(workers, "host pipeline workers: started");
     workers
+}
+
+/// `LARP_PIPELINE_WORKERS`'s value as a worker count (1..=24) in text, or `None`.
+fn pipeline_workers_override(value: Option<&str>) -> Option<String> {
+    value?.trim().parse::<usize>().ok().map(|n| n.clamp(1, 24).to_string())
+}
+
+/// `LARP_COMMIT_THROTTLE` (default on; `0`/`off` gives the old behaviour): see
+/// [`wait_for_commit_headroom`].
+fn commit_throttle_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_COMMIT_THROTTLE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        crate::said_switch("LARP_COMMIT_THROTTLE", on, "pipelines: bulk compile pauses under 4 GiB commit headroom")
+    })
+}
+
+/// Whether the bulk compile throttle is (or stays) engaged at `avail` bytes of
+/// commit headroom: starts below 4 GiB, ends above 6 GiB (vodka 5120b1b, #129).
+fn commit_throttled(was: bool, avail: u64) -> bool {
+    const LOW_BYTES: u64 = 4 << 30;
+    const RESUME_BYTES: u64 = 6 << 30;
+    if was { avail < RESUME_BYTES } else { avail < LOW_BYTES }
+}
+
+/// Bulk compile (menu hold) keeps every worker busy; on a PC with many cores and
+/// little commit headroom that can exhaust Windows' commit charge. A worker past
+/// the first two waits here while headroom is below 4 GiB, until it is above 6 GiB.
+fn wait_for_commit_headroom(worker: usize) {
+    const SAMPLE_STRIDE: u64 = 16;
+    static CHECKS: AtomicU64 = AtomicU64::new(0);
+    static THROTTLED: AtomicBool = AtomicBool::new(false);
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if worker < 2 || !commit_throttle_enabled() {
+        return;
+    }
+    let already = THROTTLED.load(Ordering::Relaxed);
+    if !already && !CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
+        return;
+    }
+    let Some(mut avail) = SystemCommit::sample().map(|c| c.headroom()) else { return };
+    if !commit_throttled(already, avail) {
+        return;
+    }
+    THROTTLED.store(true, Ordering::Relaxed);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            avail_mb = avail >> 20,
+            "host pipeline workers: low Windows commit headroom; throttling bulk compile to 2 workers until memory drains"
+        );
+    }
+    while commit_throttled(true, avail) {
+        std::thread::sleep(Duration::from_millis(100));
+        match SystemCommit::sample() {
+            Some(c) => avail = c.headroom(),
+            None => break,
+        }
+    }
+    THROTTLED.store(false, Ordering::Relaxed);
 }
 
 /// The pipeline workers' stack size, if not the default (2 MiB).
@@ -2115,6 +2178,9 @@ fn workers() -> bool {
                                 let _ = SetThreadPriority(GetCurrentThread(), priority);
                             }
                         }
+                        if holding {
+                            wait_for_commit_headroom(i);
+                        }
                         let asked = Instant::now();
                         let p = next(i);
                         let began = Instant::now();
@@ -2232,6 +2298,23 @@ fn preload_done(made: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_throttle_has_hysteresis() {
+        assert!(!commit_throttled(false, 5 << 30));
+        assert!(commit_throttled(false, 3 << 30));
+        assert!(commit_throttled(true, 5 << 30));
+        assert!(!commit_throttled(true, 7 << 30));
+    }
+
+    #[test]
+    fn pipeline_workers_override_is_clamped_and_optional() {
+        assert_eq!(pipeline_workers_override(None), None);
+        assert_eq!(pipeline_workers_override(Some("x")), None);
+        assert_eq!(pipeline_workers_override(Some(" 6 ")).as_deref(), Some("6"));
+        assert_eq!(pipeline_workers_override(Some("0")).as_deref(), Some("1"));
+        assert_eq!(pipeline_workers_override(Some("99")).as_deref(), Some("24"));
+    }
 
     #[test]
     fn commit_headroom_saturates_at_zero() {

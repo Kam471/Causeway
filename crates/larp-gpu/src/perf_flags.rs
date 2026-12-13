@@ -205,6 +205,62 @@ pub(crate) fn draw_fast() -> bool {
     })
 }
 
+/// VODKA wave 1 (vodka 8d16ed3), on unless `LARP_CPU_WAVE1=0`: a hash tag
+/// in each placed-view shape index entry (a probe past another shape is
+/// rejected without reading its page), a 2-way per-thread shape cache, buffer
+/// spans in the draw state's memo (any offset inside the same buffer is
+/// answered without `crate::shadow::find`), and persistent table lists by
+/// index instead of through a map.
+#[inline]
+pub(crate) fn cpu_wave1() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on_with_info(
+        &ON,
+        "LARP_CPU_WAVE1",
+        "perf: VODKA wave 1 on: tagged shape index, 2-way shape cache, memo buffer spans, direct persistent tables (LARP_CPU_WAVE1=0 turns it off)",
+    )
+}
+
+/// VODKA wave 2 (vodka 45c0aaf), on unless `LARP_CPU_WAVE2=0`: draws and
+/// dispatches counted in per-thread shards of their own cache line, and the
+/// constant-view counters only the host meter's debug lines read left
+/// uncounted while those lines are off.
+#[inline]
+pub(crate) fn cpu_wave2() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on_with_info(
+        &ON,
+        "LARP_CPU_WAVE2",
+        "perf: VODKA wave 2 on: sharded draw/dispatch counters, debug-only constant-view counters (LARP_CPU_WAVE2=0 turns it off)",
+    )
+}
+
+/// VODKA wave 3 (vodka 6ccc959), on unless `LARP_CPU_WAVE3=0`: a bind of a
+/// standing table list with nothing owed, read whole with no twin or bytes'
+/// view, is placed where the list lies with no lend of the list and no call
+/// of `stand` (release builds; diagnostics builds keep the full path).
+#[inline]
+pub(crate) fn cpu_wave3() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on_with_info(
+        &ON,
+        "LARP_CPU_WAVE3",
+        "perf: VODKA wave 3 on: standing table lists placed with no stand walk (LARP_CPU_WAVE3=0 turns it off)",
+    )
+}
+
+/// An on-unless-`0` switch that writes one info line when it is on (and
+/// nothing when it is off).
+fn on_with_info(cell: &OnceLock<bool>, var: &str, line: &'static str) -> bool {
+    *cell.get_or_init(|| {
+        let on = flag_on(std::env::var_os(var).as_deref());
+        if on {
+            tracing::info!("{line}");
+        }
+        on
+    })
+}
+
 /// Counts a call taken on the fast path; says the total at each power of two.
 pub(crate) fn note_fast() {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -214,10 +270,55 @@ pub(crate) fn note_fast() {
     }
 }
 
+/// `LARP_SHORT_SPIN` (on; `=0` the waits as before): a paced wait with a spin tail
+/// ([`crate::frame`]'s `LARP_FRAME_SPIN`) sleeps to [`SHORT_TAIL`] short of its time and
+/// yields the processor for the rest ([`wait_until`]), instead of spinning the last
+/// part: a spin before every wait is a processor taken from the title's threads (its
+/// audio among them) on a busy CPU. From DILIH larp-dilih 1.3 (`perf_flags`).
+pub(crate) fn short_spin() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_SHORT_SPIN", "paced waits sleep to 0.25 ms short, then yield")
+}
+
+/// What [`wait_until`] does not sleep of a wait: std's sleep is a
+/// high-resolution waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`,
+/// Rust 1.75 on), which wakes within about this.
+pub(crate) const SHORT_TAIL: std::time::Duration = std::time::Duration::from_micros(250);
+
+/// How much of a wait with `left` to go [`wait_until`] sleeps.
+fn sleep_part(left: std::time::Duration) -> std::time::Duration {
+    left.saturating_sub(SHORT_TAIL)
+}
+
+/// Sleeps to [`SHORT_TAIL`] short of `due`, then yields until it: a thread
+/// ready on this processor runs in the tail where a spin held it.
+pub(crate) fn wait_until(due: std::time::Instant) {
+    let sleep = sleep_part(due.saturating_duration_since(std::time::Instant::now()));
+    if !sleep.is_zero() {
+        std::thread::sleep(sleep);
+    }
+    while std::time::Instant::now() < due {
+        std::thread::yield_now();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{flag_on, opt_in_on};
     use std::ffi::OsStr;
+
+    #[test]
+    fn wait_until_sleeps_all_but_the_tail() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert_eq!(super::sleep_part(ms(3)), Duration::from_micros(2750));
+        // Inside the tail (or past the time): no sleep, only yields.
+        assert_eq!(super::sleep_part(Duration::from_micros(200)), Duration::ZERO);
+        assert_eq!(super::sleep_part(Duration::ZERO), Duration::ZERO);
+        let due = std::time::Instant::now() + ms(3);
+        super::wait_until(due);
+        assert!(std::time::Instant::now() >= due);
+    }
 
     #[test]
     fn unset_or_other_values_leave_the_optimization_on() {

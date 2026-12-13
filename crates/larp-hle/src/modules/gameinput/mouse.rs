@@ -69,6 +69,9 @@ static RAW_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static WHEEL_INVERT: AtomicBool = AtomicBool::new(false);
+/// `wheel_radial_panels` / `LARP_WHEEL_RADIAL_PANELS`: scrolling the wheel while the radial wheel is
+/// open steps its panels (LB / RB) instead of sending D-pad Left / Right. On unless `0` / `off`.
+static WHEEL_RADIAL_PANELS: AtomicBool = AtomicBool::new(true);
 
 const MB_LEFT: u32 = 1 << 0;
 const MB_RIGHT: u32 = 1 << 1;
@@ -121,6 +124,28 @@ fn parse_ini(text: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// The `wheel_radial_panels` choice (ported from larpcity e27c3b6, where it is opt-in; here on
+/// unless `0`, `off`, `false` or `no`): the controls.ini value over the environment's.
+fn parse_wheel_radial_panels(ini: Option<&str>, env: Option<&str>) -> bool {
+    match ini.or(env).map(|v| v.trim().to_ascii_lowercase()) {
+        None => true,
+        Some(v) => !matches!(v.as_str(), "0" | "off" | "false" | "no"),
+    }
+}
+
+/// Maps accumulated mouse-wheel notches to pad buttons: D-pad Left / Right, or LB / RB while the
+/// radial wheel is open with `radial_panels` (larpcity e27c3b6).
+fn wheel_scroll_buttons(wheel: i32, wheel_open: bool, radial_panels: bool) -> u32 {
+    let panels = wheel_open && radial_panels;
+    if wheel > 0 {
+        if panels { LEFT_SHOULDER } else { LEFT }
+    } else if wheel < 0 {
+        if panels { RIGHT_SHOULDER } else { RIGHT }
+    } else {
+        0
+    }
+}
+
 fn load_config() -> &'static Bindings {
     static CONFIG: OnceLock<Bindings> = OnceLock::new();
     CONFIG.get_or_init(|| {
@@ -163,6 +188,15 @@ fn load_config() -> &'static Bindings {
         let wheel_inv = custom.get("wheel_invert").map_or_else(
             || env("WHEEL_SCROLL_INVERT").is_ok_and(|v| v.trim() == "1"),
             |v| truthy(v),
+        );
+        let wheel_radial = parse_wheel_radial_panels(
+            custom.get("wheel_radial_panels").map(String::as_str),
+            env("WHEEL_RADIAL_PANELS").ok().as_deref(),
+        );
+        WHEEL_RADIAL_PANELS.store(wheel_radial, Ordering::Relaxed);
+        tracing::info!(
+            on = wheel_radial,
+            "mouse: the wheel steps the radial wheel's panels (on by default; LARP_WHEEL_RADIAL_PANELS=0 or wheel_radial_panels=0 turns it off)"
         );
         SENS_BITS.store(sens.to_bits(), Ordering::Relaxed);
         INVERT_Y.store(invert_y, Ordering::Relaxed);
@@ -499,11 +533,11 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     }
 
     let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
-    if wheel > 0 {
-        buttons |= LEFT;
-    } else if wheel < 0 {
-        buttons |= RIGHT;
-    }
+    // (the radial wheel is looked up only when the wheel moved and the switch is on)
+    let panels = wheel != 0
+        && WHEEL_RADIAL_PANELS.load(Ordering::Relaxed)
+        && crate::mouselook::radial_wheel_active();
+    buttons |= wheel_scroll_buttons(wheel, panels, true);
 
     let left_trigger = if mb & MB_RIGHT != 0 {
         1.0
@@ -552,8 +586,35 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 mod tests {
     use super::{
         MENU_CAP_F10_PENDING, MENU_CAP_IDLE, MENU_CAP_OPEN, MenuCapture, menu_capture_step,
-        parse_ini, parse_vk,
+        parse_ini, parse_vk, parse_wheel_radial_panels, wheel_scroll_buttons,
     };
+    use super::{LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER};
+
+    #[test]
+    fn wheel_scroll_steps_radial_panels_when_enabled_and_wheel_open() {
+        // Off, or the wheel shut: D-pad Left / Right.
+        assert_eq!(wheel_scroll_buttons(1, false, false), LEFT);
+        assert_eq!(wheel_scroll_buttons(-1, false, false), RIGHT);
+        assert_eq!(wheel_scroll_buttons(1, true, false), LEFT);
+        assert_eq!(wheel_scroll_buttons(-1, true, false), RIGHT);
+        assert_eq!(wheel_scroll_buttons(0, true, true), 0);
+        assert_eq!(wheel_scroll_buttons(1, false, true), LEFT);
+        assert_eq!(wheel_scroll_buttons(-1, false, true), RIGHT);
+        // On and open: LB / RB.
+        assert_eq!(wheel_scroll_buttons(1, true, true), LEFT_SHOULDER);
+        assert_eq!(wheel_scroll_buttons(-1, true, true), RIGHT_SHOULDER);
+    }
+
+    #[test]
+    fn wheel_radial_panels_is_on_unless_turned_off() {
+        assert!(parse_wheel_radial_panels(None, None));
+        assert!(!parse_wheel_radial_panels(None, Some("0")));
+        assert!(!parse_wheel_radial_panels(None, Some("off")));
+        assert!(parse_wheel_radial_panels(None, Some("1")));
+        // controls.ini wins over the environment.
+        assert!(!parse_wheel_radial_panels(Some("0"), Some("1")));
+        assert!(parse_wheel_radial_panels(Some("1"), Some("0")));
+    }
 
     #[test]
     fn ini_lines_and_keys() {
