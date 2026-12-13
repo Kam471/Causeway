@@ -10451,7 +10451,17 @@ impl Host {
         // console's GPU reads them when the list runs.
         // Each object goes up once a submission however many of its lists used it: every
         // upload lands ahead of all of them and reads the same title memory.
-        let mut sent_objects = std::collections::HashSet::new();
+        thread_local! {
+            static SENT_OBJECTS: std::cell::RefCell<FastSet<usize>> =
+                std::cell::RefCell::new(FastSet::default());
+        }
+        // `LARP_DRAW_FAST`: the set is kept between submissions (cleared, not rebuilt).
+        let mut sent_objects = if crate::perf_flags::draw_fast() {
+            SENT_OBJECTS.take()
+        } else {
+            FastSet::default()
+        };
+        sent_objects.clear();
         for l in runs.iter() {
             // Diagnostics: the list's uses of textures against the title's
             // barriers, in the order of submission.
@@ -10459,7 +10469,7 @@ impl Host {
             crate::barriers::submitted(l);
             let used = l.take_open_uses();
             for object in used.iter().filter(|o| o.in_class()) {
-                if !sent_objects.insert(std::sync::Arc::as_ptr(object)) {
+                if !sent_objects.insert(std::sync::Arc::as_ptr(object) as usize) {
                     continue;
                 }
                 crate::bufobj::lock_event(object);
@@ -10471,6 +10481,10 @@ impl Host {
             if !used.is_empty() {
                 crate::bufobj::submitting(used);
             }
+        }
+        if crate::perf_flags::draw_fast() {
+            sent_objects.clear();
+            SENT_OBJECTS.set(sent_objects);
         }
         #[cfg(feature = "diagnostics")]
         crate::bufobj::check::sweep();
@@ -12323,7 +12337,9 @@ impl HostList {
     /// atomics, at least two in a row for every clamp; in mapped memory on
     /// a card of its own each of them crosses the bus.
     fn make_card_budget(&self) -> Option<ID3D12Resource> {
-        self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
+        if !crate::perf_flags::draw_fast() {
+            self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
+        }
         let buffer = host()?.uav_buffer(Pool::Bind, 256)?;
         name(&buffer, || "indirect budget".to_owned());
         Some(buffer)
@@ -12333,8 +12349,17 @@ impl HostList {
     /// copy of the budget: common, written as a copy, then left for
     /// unordered access until the list closes ([`HostList::card_budget_out`]).
     fn zero_card_budget(&self, card: &ID3D12Resource) {
-        let Ok(list2) = self.list.cast::<ID3D12GraphicsCommandList2>() else {
-            return;
+        // `LARP_DRAW_FAST`: the cached List7 (which inherits List2) instead of a cast.
+        let cast;
+        let list2: &ID3D12GraphicsCommandList2 = if crate::perf_flags::draw_fast() {
+            crate::perf_flags::note_fast();
+            &self.list7
+        } else {
+            let Ok(l2) = self.list.cast::<ID3D12GraphicsCommandList2>() else {
+                return;
+            };
+            cast = l2;
+            &cast
         };
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
@@ -12523,6 +12548,38 @@ impl HostList {
     #[cfg(feature = "diagnostics")]
     pub(crate) fn holds_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
         self.deferred().copies_held.contains_key(&(std::sync::Arc::as_ptr(shadow) as usize))
+    }
+
+    /// Keeps two objects alive until the list is reset under one lock
+    /// (`LARP_DRAW_FAST`; jaxe's `keep_pair`): the pipeline and its root
+    /// signature at a change of pipeline. Same recent-keep cache as [`HostList::keep`].
+    pub(crate) fn keep_pair(&self, first: &impl Interface, second: &impl Interface) {
+        let (a, b) = (first.as_raw() as usize, second.as_raw() as usize);
+        let at = |raw: usize| ((raw >> 5) ^ (raw >> 11)) & (KEPT_LATELY - 1);
+        let seen = |raw: usize| raw == 0 || self.kept_lately[at(raw)].load(Ordering::Relaxed) == raw;
+        if seen(a) && seen(b) {
+            return;
+        }
+        {
+            let mut deferred = self.deferred();
+            if a != 0
+                && deferred.kept_ids.insert(a)
+                && let Ok(object) = first.cast::<windows::core::IUnknown>()
+            {
+                deferred.kept.push(object);
+            }
+            if b != 0
+                && deferred.kept_ids.insert(b)
+                && let Ok(object) = second.cast::<windows::core::IUnknown>()
+            {
+                deferred.kept.push(object);
+            }
+        }
+        for raw in [a, b] {
+            if raw != 0 {
+                self.kept_lately[at(raw)].store(raw, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Keeps `object` alive until the list is reset.
@@ -14935,13 +14992,33 @@ impl Host {
     /// The heap is counted in `pool` (`crate::hostmem`).
     #[track_caller]
     pub(crate) fn uav_buffer_in_heap(&self, pool: Pool, size: u64, lead: u64) -> Option<(ID3D12Resource, ID3D12Heap)> {
+        self.uav_buffer_in_heap_of(pool, size, lead, D3D12_HEAP_TYPE_DEFAULT)
+    }
+
+    /// Whether the host has GPU upload heaps (card memory the CPU maps; a
+    /// large BAR), as `crate::hostcaps` found.
+    pub(crate) fn gpu_upload_supported(&self) -> bool {
+        crate::hostcaps::of(&self.device).upload_heaps
+    }
+
+    /// [`Host::uav_buffer_in_heap`] with the heap of type `kind`:
+    /// `D3D12_HEAP_TYPE_GPU_UPLOAD` for the direct feed (`LARP_FEED_DIRECT`,
+    /// jaxe 64eb9a0), whose buffer the CPU maps and writes.
+    #[track_caller]
+    pub(crate) fn uav_buffer_in_heap_of(
+        &self,
+        pool: Pool,
+        size: u64,
+        lead: u64,
+        kind: D3D12_HEAP_TYPE,
+    ) -> Option<(ID3D12Resource, ID3D12Heap)> {
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: lead.saturating_add(size).max(1),
             Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_DEFAULT,
+                Type: kind,
                 ..Default::default()
             },
             Alignment: 0,

@@ -180,6 +180,60 @@ pub unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Resul
     unsafe { write_code(entry, &jump) }
 }
 
+/// [`hook_entry`] for a site inside a function, where the stack is not where
+/// a function entry has it: the thunk ([`before_thunk_aligned`]) aligns the
+/// stack itself before calling `before`, whatever its alignment at `site`.
+/// `bytes` are whole position-independent instructions at `site`, at least 5
+/// bytes. [`Regs::ret`] is then the qword on top of the title's stack, not a
+/// return address: leave it alone.
+///
+/// # Safety
+/// `site` is mapped title code that no thread runs yet, and no code jumps
+/// into the middle of `bytes`.
+pub unsafe fn hook_site(site: usize, bytes: &[u8], before: Before) -> Result<()> {
+    if bytes.len() < 5 {
+        bail!("{} bytes have no room for a jump", bytes.len());
+    }
+    // SAFETY: the caller's mapped code.
+    let found = unsafe { std::slice::from_raw_parts(site as *const u8, bytes.len()) };
+    if found != bytes {
+        bail!("bytes at {site:#x} are {found:02x?}, expected {bytes:02x?}");
+    }
+    let thunk = place(site, &before_thunk_aligned(before as usize, bytes, site + bytes.len()))?;
+    let mut jump = vec![0xE9];
+    jump.extend(rel32(site + 5, thunk)?);
+    jump.resize(bytes.len(), 0x90);
+    // SAFETY: the caller's promise.
+    unsafe { write_code(site, &jump) }
+}
+
+/// [`before_thunk`] that aligns the stack to 16 bytes itself (`rbp` keeps
+/// where it was), for sites whose stack alignment is not a function entry's.
+fn before_thunk_aligned(before: usize, replaced: &[u8], resume: usize) -> Vec<u8> {
+    let mut c = vec![0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53];
+    c.push(0x55); // push rbp
+    c.extend([0x48, 0x89, 0xE5]); // mov rbp, rsp
+    c.extend([0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
+    c.extend([0x48, 0x81, 0xEC, 0x80, 0, 0, 0]); // sub rsp, 0x80: shadow space + xmm0-5
+    for x in 0..6u8 {
+        c.extend([0xF3, 0x0F, 0x7F, 0x44 | x << 3, 0x24, 0x20 + 0x10 * x]); // movdqu [rsp+..], xmmN
+    }
+    c.extend([0x48, 0x8D, 0x4D, 0x08]); // lea rcx, [rbp+8]: the saved registers
+    c.extend([0x48, 0xB8]);
+    c.extend((before as u64).to_le_bytes()); // mov rax, before
+    c.extend([0xFF, 0xD0]); // call rax
+    for x in 0..6u8 {
+        c.extend([0xF3, 0x0F, 0x6F, 0x44 | x << 3, 0x24, 0x20 + 0x10 * x]); // movdqu xmmN, [rsp+..]
+    }
+    c.extend([0x48, 0x89, 0xEC]); // mov rsp, rbp
+    c.push(0x5D); // pop rbp
+    c.extend([0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58, 0x9D]);
+    c.extend(replaced);
+    c.extend([0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
+    c.extend((resume as u64).to_le_bytes());
+    c
+}
+
 /// Writes `new` over the code at `at` if the bytes there are `expected`
 /// (refuses, changing nothing, otherwise; the error names what is there).
 ///

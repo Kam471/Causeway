@@ -180,9 +180,43 @@ pub(crate) fn texture_due_index() -> bool {
     env_bool(&ON, "LARP_TEXTURE_DUE_INDEX", "texture due index (when cheaper than the scan)")
 }
 
+/// Whether a value turns an opt-in flag on: only `1`, `on` or `true`
+/// (any case, trimmed). Unset, `0` and anything else leave it off.
+fn opt_in_on(value: Option<&std::ffi::OsStr>) -> bool {
+    value.and_then(|v| v.to_str()).map(str::trim).is_some_and(|v| {
+        v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
+    })
+}
+
+/// Opt-in recording and submission fast paths (`LARP_DRAW_FAST=1`, off by
+/// default): calls the cached `HostList::list7` directly instead of
+/// per-call COM `QueryInterface` casts, keeps a pipeline and its root
+/// signature under one lock, and reuses the per-submission `sent_objects`
+/// set. Ported from jaxe's `JAXE_DRAW_FAST` (GPL-3.0, jaxe v2026.12.08.4).
+#[inline]
+pub(crate) fn draw_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = opt_in_on(std::env::var_os("LARP_DRAW_FAST").as_deref());
+        if on {
+            tracing::info!("gpu: cached list7 calls, paired keeps, and reused submit set enabled (LARP_DRAW_FAST)");
+        }
+        on
+    })
+}
+
+/// Counts a call taken on the fast path; says the total at each power of two.
+pub(crate) fn note_fast() {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n.is_power_of_two() {
+        tracing::info!(taken = n, "gpu: LARP_DRAW_FAST calls taken on the fast path");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::flag_on;
+    use super::{flag_on, opt_in_on};
     use std::ffi::OsStr;
 
     #[test]
@@ -191,6 +225,17 @@ mod tests {
         assert!(flag_on(Some(OsStr::new("1"))));
         assert!(flag_on(Some(OsStr::new("on"))));
         assert!(flag_on(Some(OsStr::new(""))));
+    }
+
+    #[test]
+    fn opt_in_is_off_unless_asked() {
+        assert!(!opt_in_on(None));
+        for v in ["", "0", "off", "no", "2", "yes"] {
+            assert!(!opt_in_on(Some(OsStr::new(v))), "{v:?}");
+        }
+        for v in ["1", " 1 ", "on", "ON", "true", "TRUE", "1\r\n"] {
+            assert!(opt_in_on(Some(OsStr::new(v))), "{v:?}");
+        }
     }
 
     #[test]

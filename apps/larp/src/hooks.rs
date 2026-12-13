@@ -2654,3 +2654,199 @@ pub fn speech(blake3_hex: &str, base: usize) {
         }
     }
 }
+
+// --- LarpCeption SysDependency user-space futex (LARP_JOB_FUTEX=1) ---
+
+// The build it knows, the wake and wait sites and their bytes: title data (`larp_title`).
+larp_title::items!("apps-larp-src-hooks");
+static SYSDEP_BASE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SYSDEP_WAKE: AtomicUsize = AtomicUsize::new(0);
+// Counters for the 10 s info line: wakes issued, waits satisfied by the spin,
+// waits that went to `WaitOnAddress`, and of those the ones that hit the 50 ms
+// timeout (a missed wake shows up there).
+static FUTEX_WAKES: AtomicUsize = AtomicUsize::new(0);
+static FUTEX_SPIN_HITS: AtomicUsize = AtomicUsize::new(0);
+static FUTEX_SLEEPS: AtomicUsize = AtomicUsize::new(0);
+static FUTEX_TIMEOUTS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(windows)]
+#[link(name = "api-ms-win-core-synch-l1-2-0", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn WaitOnAddress(
+        address: *const std::ffi::c_void,
+        compare_address: *const std::ffi::c_void,
+        address_size: usize,
+        dw_milliseconds: u32,
+    ) -> i32;
+    fn WakeByAddressSingle(address: *const std::ffi::c_void);
+}
+
+fn job_futex_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_JOB_FUTEX").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "true" | "yes")
+        )
+    })
+}
+
+#[cfg(windows)]
+extern "system" fn sysdep_wake_workers(pool: usize, mut count: i32) {
+    if !job_futex_enabled() || pool == 0 {
+        let orig: extern "system" fn(usize, i32) =
+            unsafe { std::mem::transmute(ORIG_SYSDEP_WAKE.load(Ordering::Acquire)) };
+        orig(pool, count);
+        return;
+    }
+    // SAFETY: `pool` is the engine's `SysDependency` worker pool struct.
+    unsafe {
+        let n = ((pool + 0x14) as *const u32).read() as usize;
+        if n == 0 {
+            return;
+        }
+        let slots = (pool as *const usize).read();
+        if slots == 0 {
+            return;
+        }
+        if count > n as i32 {
+            count = n as i32;
+        }
+        for i in 0..n {
+            let awake = &*((slots + i * 0x40 + 0x10) as *const std::sync::atomic::AtomicU32);
+            count -= awake.load(Ordering::Acquire) as i32;
+        }
+        if count <= 0 {
+            return;
+        }
+        for i in 0..n {
+            let awake = &*((slots + i * 0x40 + 0x10) as *const std::sync::atomic::AtomicU32);
+            if awake.load(Ordering::Relaxed) == 0
+                && awake
+                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::Relaxed)
+                    .is_ok()
+            {
+                WakeByAddressSingle((awake as *const std::sync::atomic::AtomicU32).cast());
+                FUTEX_WAKES.fetch_add(1, Ordering::Relaxed);
+                count -= 1;
+                if count <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+extern "system" fn sysdep_worker_wait(slot: usize) {
+    if !job_futex_enabled() {
+        let base = SYSDEP_BASE.load(Ordering::Relaxed);
+        unsafe {
+            let ev = ((slot + 0x18) as *const usize).read();
+            let wait_fn: extern "system" fn(usize) = std::mem::transmute(base + SYSDEP_EVENT_WAIT);
+            wait_fn(ev);
+        }
+        return;
+    }
+    unsafe {
+        let awake = &*((slot + 0x10) as *const std::sync::atomic::AtomicU32);
+        for _ in 0..16 {
+            if awake.load(Ordering::Acquire) != 0 {
+                FUTEX_SPIN_HITS.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            std::hint::spin_loop();
+        }
+        let zero: u32 = 0;
+        FUTEX_SLEEPS.fetch_add(1, Ordering::Relaxed);
+        let ok = WaitOnAddress(
+            (awake as *const std::sync::atomic::AtomicU32).cast(),
+            (&zero as *const u32).cast(),
+            4,
+            50,
+        );
+        // ERROR_TIMEOUT (1460): nobody woke this worker within 50 ms.
+        if ok == 0 && std::io::Error::last_os_error().raw_os_error() == Some(1460) {
+            FUTEX_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Replaces `SysDependency` job-worker kernel event sleep/wake with user-space
+/// spin + `WaitOnAddress` / `WakeByAddressSingle` when `LARP_JOB_FUTEX=1`
+///.
+#[cfg(windows)]
+pub fn sysdep_futex(blake3_hex: &str, base: usize) {
+    if !job_futex_enabled() {
+        return;
+    }
+    if !blake3_hex.eq_ignore_ascii_case(SYSDEP_KNOWN_BLAKE3) {
+        tracing::info!("SysDependency futex (LARP_JOB_FUTEX=1): not the title build it knows; nothing placed");
+        return;
+    }
+    SYSDEP_BASE.store(base, Ordering::Release);
+    // Both sites must match before either is placed: a wake without the matching wait (or the reverse) would lose wakes.
+    // SAFETY: inside the mapped title image.
+    let (wake_now, wait_now) = unsafe {
+        (
+            std::slice::from_raw_parts((base + SYSDEP_WAKE) as *const u8, SYSDEP_WAKE_ENTRY.len()),
+            std::slice::from_raw_parts((base + SYSDEP_WAIT_SITE) as *const u8, SYSDEP_WAIT_OLD.len()),
+        )
+    };
+    if wake_now != SYSDEP_WAKE_ENTRY || wait_now != SYSDEP_WAIT_OLD {
+        tracing::info!("SysDependency futex (LARP_JOB_FUTEX=1): wake or wait bytes did not match; nothing placed");
+        return;
+    }
+    let mut stub = vec![0x48, 0x89, 0xF1, 0xFF, 0x25, 0, 0, 0, 0];
+    stub.extend((sysdep_worker_wait as *const () as usize as u64).to_le_bytes());
+    unsafe {
+        if let Err(e) = larp_loader::detour(
+            base + SYSDEP_WAKE,
+            &SYSDEP_WAKE_ENTRY,
+            &[],
+            sysdep_wake_workers as *const () as usize,
+            &ORIG_SYSDEP_WAKE,
+        ) {
+            tracing::info!("SysDependency futex: wake bytes did not match or detour failed ({e}); nothing placed");
+            return;
+        }
+        if let Err(e) = larp_loader::call_stub(base + SYSDEP_WAIT_SITE, &SYSDEP_WAIT_OLD, &stub) {
+            tracing::info!("SysDependency futex: wait bytes did not match or stub failed ({e}); wake detour stays, wait is the title's");
+            return;
+        }
+    }
+    tracing::info!("SysDependency futex: installed (LARP_JOB_FUTEX=1)");
+    futex_stats_thread();
+}
+
+/// One info line every 10 s with the counters since the last line; no work on
+/// the title's threads.
+#[cfg(windows)]
+fn futex_stats_thread() {
+    let spawned = std::thread::Builder::new().name("job-futex-stats".into()).spawn(|| {
+        let mut last = [0usize; 4];
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            let now = [
+                FUTEX_WAKES.load(Ordering::Relaxed),
+                FUTEX_SPIN_HITS.load(Ordering::Relaxed),
+                FUTEX_SLEEPS.load(Ordering::Relaxed),
+                FUTEX_TIMEOUTS.load(Ordering::Relaxed),
+            ];
+            tracing::info!(
+                "SysDependency futex (10 s): {} wakes, {} waits satisfied by spin, {} slept, {} timed out at 50 ms",
+                now[0] - last[0],
+                now[1] - last[1],
+                now[2] - last[2],
+                now[3] - last[3],
+            );
+            last = now;
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("SysDependency futex: stats thread not started: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn sysdep_futex(_blake3_hex: &str, _base: usize) {}

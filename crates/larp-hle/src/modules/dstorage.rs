@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 use larp_formats::bcpack::{self, Tables};
@@ -1395,7 +1395,16 @@ fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRES
 /// `tables`, else zlib. Returns the bytes it produced.
 fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     match tables {
-        Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
+        Some(tables) => stats::timed(Phase::Unpack, || match fast_bcpack() {
+            Some(fast) => {
+                let r = larp_formats::bcpack_fast::decode(bc, source, out, fast);
+                if r.is_ok() {
+                    note_fast_bcpack(out.len());
+                }
+                r
+            }
+            None => bcpack::decode(bc, source, out, tables),
+        })
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
         None => {
@@ -1456,6 +1465,43 @@ fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
             }
         }
     })
+}
+
+/// bandaid (`LARP_BCPACK_AVX2=1`, off by default; credit: bandaid 98502da, whose AVX2 lanes are DropItLikeItsHot
+/// e4d8ad75c's, GPL-3.0): BCPack decoded by `larp_formats::bcpack_fast`, a copy of `bcpack`'s decoder whose lanes run
+/// on AVX2 where the processor has them (else its scalar lanes), byte for byte `bcpack`'s output (its tests). Its
+/// tables are read once; none with the switch off, or, with a warning, if they do not parse (then `bcpack` decodes).
+fn fast_bcpack() -> Option<&'static larp_formats::bcpack_fast::Tables> {
+    static TABLES: OnceLock<Option<larp_formats::bcpack_fast::Tables>> = OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            if !std::env::var("LARP_BCPACK_AVX2").is_ok_and(|v| v.trim() == "1") {
+                return None;
+            }
+            match larp_formats::bcpack_fast::Tables::builtin() {
+                Ok(t) => {
+                    let lanes = if std::is_x86_feature_detected!("avx2") { "avx2" } else { "scalar" };
+                    tracing::info!(lanes, "dstorage: BCPack decoded by the fast copy of the decoder (LARP_BCPACK_AVX2=1)");
+                    Some(t)
+                }
+                Err(e) => {
+                    tracing::warn!("dstorage: LARP_BCPACK_AVX2=1, but its tables do not parse ({e}): the usual decoder");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// Counts a texture decoded by the fast copy and logs at each power of two.
+fn note_fast_bcpack(bytes: usize) {
+    static TEXTURES: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    let total = BYTES.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64;
+    let n = TEXTURES.fetch_add(1, Ordering::Relaxed) + 1;
+    if n.is_power_of_two() {
+        tracing::info!(textures = n, mb = total >> 20, "dstorage: BCPack decoded by the fast copy so far");
+    }
 }
 
 /// The BCPack format's constant tables, parsed once for the process. If

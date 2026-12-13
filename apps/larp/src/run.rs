@@ -250,9 +250,15 @@ pub fn run(
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
     larp_hle::mouselook::install_for(&hash, image.base());
+    // Order matters: join wake (when ported) byte-verifies the wake-workers function first; the futex detour goes in after.
+    crate::hooks::sysdep_futex(&hash, image.base());
     // SAFETY: the mapped image, before any title thread runs.
     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
     larp_hle::native_actions::install_for(&hash, image.base());
+    // Task-graph join wake (`LARP_JOIN_WAKE=1|report|all`; unset or `0`: nothing placed).
+    // From GimzzyLarp V4 via rickestrickster's larp-rr v1.0.4; byte-verifies its 8 sites first.
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { larp_hle::joinwake::install(&hash, image.base()) };
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
     crate::hooks::reflex(&hash, image.base());

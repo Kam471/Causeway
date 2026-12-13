@@ -3588,8 +3588,13 @@ impl State {
             self.host_pipeline = p.pso.as_raw() as usize;
             list.used_pipeline(&p.name);
             // The title may release the pipeline before it submits the list.
-            list.keep(&p.pso);
-            list.keep(&p.root);
+            if crate::perf_flags::draw_fast() {
+                list.keep_pair(&p.pso, &p.root);
+                crate::perf_flags::note_fast();
+            } else {
+                list.keep(&p.pso);
+                list.keep(&p.root);
+            }
         }
         for stage in &p.stages {
             let t = stage.translated();
@@ -5359,9 +5364,18 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        let ran = self.prepare_for(list, false, true)
-            && match list.list.cast::<ID3D12GraphicsCommandList6>() {
-                Ok(l6) => {
+        let ran = self.prepare_for(list, false, true) && {
+            // `LARP_DRAW_FAST`: the cached List7 (which inherits List6) instead of a cast.
+            let cast;
+            let l6: Option<&ID3D12GraphicsCommandList6> = if crate::perf_flags::draw_fast() {
+                crate::perf_flags::note_fast();
+                Some(&list.list7)
+            } else {
+                cast = list.list.cast::<ID3D12GraphicsCommandList6>().ok();
+                cast.as_ref()
+            };
+            match l6 {
+                Some(l6) => {
                     #[cfg(feature = "diagnostics")]
                     list.note_op(|| self.op_text(format!("mesh {x}"), false));
                     #[cfg(not(feature = "diagnostics"))]
@@ -5383,8 +5397,9 @@ impl State {
                     DRAWN.fetch_add(1, Ordering::Relaxed);
                     true
                 }
-                Err(_) => false,
-            };
+                None => false,
+            }
+        };
         self.queried(list, ran);
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -7864,9 +7879,14 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
     crate::capture::op(std::ptr::from_ref(list) as usize, || {
         format!("DEPTH BOUNDS {min}..{max}")
     });
-    if crate::host::host().is_some_and(|h| h.depth_bounds())
-        && let Ok(l1) = list.list.cast::<ID3D12GraphicsCommandList1>()
-    {
+    if !crate::host::host().is_some_and(|h| h.depth_bounds()) {
+        return;
+    }
+    if crate::perf_flags::draw_fast() {
+        crate::perf_flags::note_fast();
+        // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List1) on a device with depth bounds.
+        unsafe { list.list7.OMSetDepthBounds(min, max) };
+    } else if let Ok(l1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
         // SAFETY: an open list on a device that supports depth bounds.
         unsafe { l1.OMSetDepthBounds(min, max) };
     }
