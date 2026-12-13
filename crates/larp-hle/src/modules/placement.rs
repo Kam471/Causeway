@@ -234,7 +234,7 @@ fn better() -> Option<u64> {
 }
 
 /// What `LARP_CORES` asks for (the module's text).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Fast,
     Title,
@@ -506,6 +506,55 @@ pub extern "system" fn CreateThread(
     thread
 }
 
+/// `LARP_AFFINITY_MODES` (default on, `0`/`off` restores): `SetThreadAffinityMask` is handled
+/// in every placement mode (a console mask is dropped in `fast` and `free`, translated in
+/// `title`, and the answer is the mask the thread already has). Source larp-city 1a5c5002
+/// (ExzoTikStyle), GPL-3.0. Read once.
+fn affinity_modes_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_AFFINITY_MODES"))
+}
+
+fn place_affinity_mask(mode: Mode, mask: usize, place_title: impl FnOnce(u64) -> Placed) -> Placed {
+    if mask == 0 {
+        return Placed::AsItIs;
+    }
+    match mode {
+        Mode::Title => place_title(mask as u64),
+        Mode::Fast | Mode::Free => Placed::Dropped,
+    }
+}
+
+fn apply_affinity_mask(
+    thread: *mut c_void,
+    mask: usize,
+    action: Placed,
+    set: impl FnOnce(*mut c_void, usize) -> usize,
+    current: impl FnOnce(*mut c_void) -> usize,
+    note: impl FnOnce(u64, Option<u64>, bool),
+) -> usize {
+    match action {
+        Placed::AsItIs => set(thread, mask),
+        Placed::Host(host_mask) => {
+            let previous = set(thread, host_mask as usize);
+            note(mask as u64, Some(host_mask), previous != 0);
+            previous
+        }
+        Placed::Dropped => {
+            note(mask as u64, None, true);
+            current(thread)
+        }
+    }
+}
+
+/// The mask `thread` currently runs on, as `SetThreadAffinityMask` would have returned had it
+/// changed it (`0` if `thread` is not a valid thread handle).
+fn current_thread_mask(thread: *mut c_void) -> usize {
+    let get = host!("kernel32.dll", "GetThreadGroupAffinity": extern "system" fn(*mut c_void, *mut GroupAffinity) -> i32);
+    let mut previous = GroupAffinity { mask: 0, group: 0, reserved: [0; 3] };
+    if get(thread, &mut previous) == 0 { 0 } else { previous.mask }
+}
+
 /// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the
 /// module's text; the answer is the mask the thread is taken to have, the
 /// better cores); in the other modes the host's call as it is.
@@ -513,6 +562,19 @@ pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -
     static SAID: std::sync::Once = std::sync::Once::new();
     if recordside::on() {
         recordside::title_affinity(thread);
+    }
+    if affinity_modes_on() {
+        let action = place_affinity_mask(mode(), mask, placed);
+        return apply_affinity_mask(
+            thread,
+            mask,
+            action,
+            |thread, mask| {
+                host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize)(thread, mask)
+            },
+            current_thread_mask,
+            said,
+        );
     }
     match bound_to() {
         Some(bound) => {
@@ -561,6 +623,7 @@ fn listed(mask: u64) -> String {
 
 /// What the layer does with a mask the title places a thread with, in
 /// [`Mode::Title`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Placed {
     /// A mask of console processors: these host processors.
     Host(u64),
@@ -793,5 +856,46 @@ mod tests {
         assert_eq!(seen[0] & FTZ_DAZ, FTZ_DAZ, "mxcsr {:#x}", seen[0]);
         assert_eq!(seen[1], 0, "the denormal was kept");
         host!("kernel32.dll", "CloseHandle": extern "system" fn(*mut c_void) -> i32)(thread);
+    }
+
+    #[test]
+    fn affinity_mask_dropped_in_fast_and_free_title_translates_zero_passes() {
+        let slot = 0u8;
+        let thread = (&raw const slot).cast_mut().cast::<c_void>();
+        for mode in [Mode::Fast, Mode::Free] {
+            let action = place_affinity_mask(mode, 1 << 4, |_| unreachable!("only Title translates"));
+            assert_eq!(action, Placed::Dropped);
+            let mut noted = None;
+            let returned = apply_affinity_mask(
+                thread,
+                1 << 4,
+                action,
+                |_, _| panic!("must not pass the mask on"),
+                |_| 0x303c03,
+                |asked, host, done| noted = Some((asked, host, done)),
+            );
+            assert_eq!(returned, 0x303c03);
+            assert_eq!(noted, Some((1 << 4, None, true)));
+        }
+        for mode in [Mode::Fast, Mode::Title, Mode::Free] {
+            assert_eq!(place_affinity_mask(mode, 0, |_| unreachable!()), Placed::AsItIs);
+        }
+        let translated = place_affinity_mask(Mode::Title, 1 << 2, |asked| {
+            assert_eq!(asked, 1 << 2);
+            Placed::Host(0x30)
+        });
+        let mut forwarded = None;
+        let returned = apply_affinity_mask(
+            thread,
+            1 << 2,
+            translated,
+            |t, m| {
+                forwarded = Some((t, m));
+                0xffff
+            },
+            |_| panic!("a translated mask does not ask the current one"),
+            |_, _, _| {},
+        );
+        assert_eq!((forwarded, returned), (Some((thread, 0x30)), 0xffff));
     }
 }

@@ -44,8 +44,8 @@ pub fn use_shader_cache(dir: std::path::PathBuf) {
 }
 
 pub use larp_gpu::pipeline::{
-    configure_drawn_pipeline_residency, configure_graphics_pipeline_residency, save_pipeline_cache, stacks_at_stall,
-    wait_until_all_made,
+    configure_drawn_pipeline_residency, configure_graphics_pipeline_residency, render_phases_hooked, save_pipeline_cache,
+    stacks_at_stall, wait_until_all_made,
 };
 /// Our own compiled shaders in place of translations, for the run's start and the offline
 /// translator.

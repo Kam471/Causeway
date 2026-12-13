@@ -1937,6 +1937,18 @@ fn count_dispatched() {
     run_counts().dispatched.fetch_add(1, Ordering::Relaxed);
 }
 
+/// A draw that reads no vertex slot and no index buffer (a full-screen
+/// triangle from vertex ids): `input_buffers` has nothing to do for it.
+fn slotless_draw(slots: u32, indexed: bool) -> bool {
+    slots == 0 && !indexed
+}
+
+/// `LARP_SLOTLESS_DRAW` (default on; `0` or `off` restores the old path).
+fn slotless_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_SLOTLESS_DRAW", "vertex-less draws skip the input buffer pass")
+}
+
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
     RUN_COUNTS.iter().map(|c| c.drawn.load(Ordering::Relaxed)).sum()
@@ -3565,6 +3577,12 @@ impl State {
     /// nothing. False if the index buffer has no host copy (the draw is
     /// dropped).
     fn input_buffers(&mut self, list: &HostList, slots: u32, indexed: bool) -> bool {
+        // `LARP_SLOTLESS_DRAW`: a draw whose layout reads no vertex slot and has
+        // no index buffer has nothing to bind or note; the recorded views stand
+        // for the next draw that reads some (mothercore a59c696).
+        if slotless_draw(slots, indexed) && slotless_on() {
+            return true;
+        }
         let l = &list.list;
         // Before the finds: a change they do not see moves the count after.
         let at = (list.refresh_key(), crate::descriptor::stage::seq(), crate::frame::current());
@@ -8227,6 +8245,14 @@ fn skip_plain_used_by() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draw_with_no_slot_and_no_index_is_slotless() {
+        assert!(slotless_draw(0, false));
+        assert!(!slotless_draw(0, true));
+        assert!(!slotless_draw(1, false));
+        assert!(!slotless_draw(0b101, true));
+    }
 
     /// Valid draws keep the exact products the unchecked code computed:
     /// `rects * 3 * stride` (vertices) and `rects * 6 * stride` (scratch).

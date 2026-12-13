@@ -33,6 +33,7 @@ use crate::{HleExport, HleModule};
 
 pub(crate) mod menumouse;
 pub(crate) mod mnk;
+mod drop_pause;
 mod mouse;
 mod padcursor;
 mod padwatch;
@@ -1069,6 +1070,7 @@ struct Slot {
 }
 
 struct State {
+    drop_pause: drop_pause::DropPause,
     slots: [Slot; DEVICES],
     callbacks: Vec<Registration>,
     /// Asynchronous enumerations, delivered by the next poll.
@@ -1126,6 +1128,7 @@ impl Hub {
             rumble_state: Mutex::new((0, false)),
             source: Mutex::new(source),
             state: Mutex::new(State {
+                drop_pause: Default::default(),
                 slots: Default::default(),
                 callbacks: Vec::new(),
                 pending: Vec::new(),
@@ -1230,7 +1233,8 @@ impl Hub {
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let (pad, keys) = held_at_menu(menu_input(merged(&pads), photo_keys(perf_key(keys))));
-        let events = self.state().poll(&self.devices, pad, keys);
+        let blocked = mnk::MENU_OPEN.load(Ordering::Relaxed) || larp_gpu::pipeline::holding_input();
+        let events = self.state().poll(&self.devices, pad, keys, present, blocked);
         stats::polled();
         self.deliver(events);
     }
@@ -1273,7 +1277,7 @@ impl Hub {
 impl State {
     /// A poll's state for the two devices: `pad` the host's pads joined,
     /// `keys` the keyboard's.
-    fn poll(&mut self, devices: &[Device; DEVICES], pad: PadState, keys: Vec<KeyState>) -> Vec<Event> {
+    fn poll(&mut self, devices: &[Device; DEVICES], pad: PadState, keys: Vec<KeyState>, any_pad: bool, blocked: bool) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
         // The keyboard's and mouse's presses on the pad: from bindings.ini
@@ -1294,7 +1298,12 @@ impl State {
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
             note_input(LastInput::KeyboardMouse);
         }
-        self.update(devices, PAD, Some(Value::Pad(with_keys(pad, &typed))), now, &mut events);
+        // While the pad in use is gone, no stand-in: the title shows its own "controller
+        // disconnected" screen (`LARP_PAD_DROP_PAUSE`).
+        let held_back = drop_pause::on()
+            && self.drop_pause.poll(drop_pause::Seen { any_pad, last: last_input(), blocked });
+        let pad_value = (!held_back).then(|| Value::Pad(with_keys(pad, &typed)));
+        self.update(devices, PAD, pad_value, now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
     }

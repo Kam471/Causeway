@@ -121,6 +121,18 @@ const RUNTIME_ONLY_INPUT: [&str; 7] = [
 /// identity as before.
 const RUNTIME_ONLY_ALIAS: [&str; 1] = ["LARP_ALIAS_SHARE"];
 
+/// Nor do `LARP_FG_MIDFRAME` (where a generated picture is inserted: present timing only) and
+/// `LARP_SHADER_SAVE` (shader dump output only) (larpcity 22e84b85 Yahia Kemari and 485281ae
+/// mihalij, GPL-3.0). `LARP_WARM_MANIFEST_KNOBS` (on unless `0` or `off`); off leaves them in the
+/// identity as before.
+const RUNTIME_ONLY_KNOBS: [&str; 2] = ["LARP_FG_MIDFRAME", "LARP_SHADER_SAVE"];
+
+/// Whether [`RUNTIME_ONLY_KNOBS`] is left out of the identity.
+fn knobs_left_out() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_WARM_MANIFEST_KNOBS"))
+}
+
 /// Whether [`RUNTIME_ONLY_ALIAS`] is left out of the identity.
 fn alias_left_out() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -607,6 +619,7 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !(inputs_left_out() && RUNTIME_ONLY_INPUT.contains(&key.as_str()))
         && !(alias_left_out() && RUNTIME_ONLY_ALIAS.contains(&key.as_str()))
+        && !(knobs_left_out() && RUNTIME_ONLY_KNOBS.contains(&key.as_str()))
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -772,6 +785,10 @@ mod tests {
         }
         for knob in RUNTIME_ONLY_ALIAS {
             assert!(!affects_blobs(OsStr::new(knob)) || !alias_left_out(), "{knob}");
+            assert!(!RUNTIME_ONLY.contains(&knob), "{knob} is listed twice");
+        }
+        for knob in RUNTIME_ONLY_KNOBS {
+            assert!(!affects_blobs(OsStr::new(knob)) || !knobs_left_out(), "{knob}");
             assert!(!RUNTIME_ONLY.contains(&knob), "{knob} is listed twice");
         }
         for place in PLACES {
