@@ -389,3 +389,8 @@ lc-qol (source: larpcity = larpcity/larp, GPL-3.0, range 712074e..origin/HEAD). 
   Run `cargo test --workspace` once without `LARP_TITLE_DATA` before a release.
 - The pad script (`LARP_INPUT_SCRIPT`) reaches the game's Settings screen with: menu, down x5, A, then
   right shoulder x8 for the Causeway tab (allow 4 s per tab change).
+
+## Ports 12-14 (kit 8)
+
+- `LARP_TIMER_RES` (default on, `0` or `off` off): asks the kernel for a 0.5 ms timer through `NtSetTimerResolution`, on top of the 1 ms `timeBeginPeriod`, so short title sleeps wake without a 1.5 to 2 ms overshoot. Source: motherforge/mothercore a59c696 (author motherforge). GPL-3.0.
+- `LARP_SLOTLESS_DRAW` (default on, `0` or `off` off): a draw whose layout reads no vertex slot and has no index buffer skips the vertex and index buffer pass; the recorded views stay for the next draw that reads some. Source: motherforge/mothercore a59c696 (author motherforge). GPL-3.0.

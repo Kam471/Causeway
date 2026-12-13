@@ -291,6 +291,50 @@ pub fn use_console_timers() {
     unsafe {
         timeBeginPeriod(1);
     }
+    // `LARP_TIMER_RES` (on; `0` or `off` leaves the 1 ms of `timeBeginPeriod`
+    // alone): asks the kernel for 0.5 ms through `NtSetTimerResolution`, so a
+    // short title sleep wakes without a 1.5 to 2 ms overshoot. From
+    // motherforge/mothercore a59c696 (`use_console_timers`).
+    if timer_res_on(std::env::var("LARP_TIMER_RES").ok().as_deref()) {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let ntdll: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+        // SAFETY: `ntdll.dll` is mapped in every Win32 process; the name is NUL-terminated.
+        let module = unsafe { GetModuleHandleW(ntdll.as_ptr()) };
+        if !module.is_null() {
+            // SAFETY: a NUL-terminated export name of a loaded module.
+            if let Some(raw) = unsafe { GetProcAddress(module, c"NtSetTimerResolution".as_ptr().cast()) } {
+                // `NTSTATUS NtSetTimerResolution(ULONG wanted_100ns, BOOLEAN set, PULONG current)`.
+                type SetRes = unsafe extern "system" fn(u32, u8, *mut u32) -> i32;
+                // SAFETY: the export's documented signature.
+                let set_res: SetRes = unsafe { std::mem::transmute(raw) };
+                let mut now = 0u32;
+                // SAFETY: `now` outlives the call.
+                let status = unsafe { set_res(5000, 1, &mut now) };
+                tracing::info!(status, now_100ns = now, "process: timer resolution asked for 0.5 ms (LARP_TIMER_RES)");
+            }
+        }
+    }
+}
+
+/// Whether `LARP_TIMER_RES` leaves the 0.5 ms request on: unset, or anything
+/// but `0`, `off` or `false`.
+fn timer_res_on(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+#[cfg(test)]
+mod timer_res_tests {
+    use super::timer_res_on;
+
+    #[test]
+    fn on_unless_turned_off() {
+        assert!(timer_res_on(None));
+        assert!(timer_res_on(Some("1")));
+        assert!(timer_res_on(Some("")));
+        for off in ["0", "off", "OFF", " false "] {
+            assert!(!timer_res_on(Some(off)), "{off:?}");
+        }
+    }
 }
 
 #[cfg(test)]
