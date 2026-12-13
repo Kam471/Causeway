@@ -31,9 +31,9 @@
 //! The decoding, the bit-field arithmetic and the loop's arithmetic touch no
 //! Windows interface; the rest is compiled for Windows only.
 //!
-//! With `LARP_PATCH_INSERTQ=1`, `insertq` with immediates is not emulated past
-//! its first execution at a site: it becomes a call to native code
-//! ([`insertq_thunk`]; from larpcity d540178). Off by default.
+//! `insertq` with immediates is not emulated past its first execution at a
+//! site: it becomes a call to native code ([`insertq_thunk`]; from larpcity
+//! d540178 and db509d5). On by default; `LARP_PATCH_INSERTQ=0` turns it off.
 
 mod insertq_thunk;
 

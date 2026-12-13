@@ -4180,6 +4180,18 @@ impl Deferred {
 /// measured: how large lists' containers grow.
 pub(crate) const KEEP_BYTES: usize = 256 << 10;
 
+/// `LARP_VODKA_MIPS_WAVE` (VODKA 0208882; default on, `0`/`off` runs the
+/// mip handles' copies op by op as before): finds the textures of
+/// `Host::mips_send` by address and batches runs of copies that need no two
+/// states of one texture into one barrier call. Read once.
+fn mips_wave() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_VODKA_MIPS_WAVE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
 /// The per-list maps' and sets' hasher: their keys are pointers,
 /// addresses and small numbers the layer makes, each mixed once
 /// (`crate::descriptor::stage::KeyHasher`) in place of SipHash.
@@ -7856,6 +7868,27 @@ impl Host {
             seen.push(Seen { hosted: hosted.clone(), texture, state });
             Some(seen.len() - 1)
         }
+        // The same by the copy's address, in one step (`LARP_VODKA_MIPS_WAVE`).
+        fn find_at(
+            seen: &mut Vec<Seen>,
+            seen_idx: &mut FastMap<usize, usize>,
+            hosted: &std::sync::Arc<Hosted>,
+        ) -> Option<usize> {
+            let key = std::sync::Arc::as_ptr(hosted) as usize;
+            if let Some(&i) = seen_idx.get(&key) {
+                return Some(i);
+            }
+            let texture = hosted.texture(crate::texevents::Maker::Drain)?.clone();
+            let state = if hosted.ready() { hosted.rest() } else { D3D12_RESOURCE_STATE_COPY_DEST };
+            let i = seen.len();
+            seen.push(Seen { hosted: hosted.clone(), texture, state });
+            seen_idx.insert(key, i);
+            Some(i)
+        }
+        enum Resolved {
+            Upload { op: usize, into: usize },
+            Copy { op: usize, from: usize, into: usize },
+        }
         fn move_to(seen: &mut [Seen], i: usize, state: D3D12_RESOURCE_STATES, barriers: &mut Vec<D3D12_RESOURCE_BARRIER>) {
             if seen[i].state != state {
                 barriers.push(transition(&seen[i].texture, seen[i].state, state));
@@ -7871,13 +7904,134 @@ impl Host {
         let mut seen: Vec<Seen> = Vec::new();
         let mut shows = Vec::new();
         let mut buffers = Vec::new();
+        let wave = mips_wave();
+        let mut seen_idx: FastMap<usize, usize> = FastMap::default();
+        let mut resolved: Vec<Resolved> = Vec::new();
+        if wave {
+            resolved.reserve(ops.len());
+            for (op_idx, op) in ops.iter().enumerate() {
+                match op {
+                    Op::Upload { into, buffer, .. } => {
+                        buffers.push(buffer.clone());
+                        if let Some(i) = find_at(&mut seen, &mut seen_idx, into) {
+                            resolved.push(Resolved::Upload { op: op_idx, into: i });
+                        }
+                    }
+                    Op::Copy { from, into, .. } => {
+                        if let (Some(f), Some(i)) = (find_at(&mut seen, &mut seen_idx, from), find_at(&mut seen, &mut seen_idx, into)) {
+                            resolved.push(Resolved::Copy { op: op_idx, from: f, into: i });
+                        }
+                    }
+                    Op::Shows { handle, hosted } => {
+                        let _ = find_at(&mut seen, &mut seen_idx, hosted);
+                        shows.push((*handle, hosted.clone()));
+                    }
+                }
+            }
+        }
         // SAFETY: the list's last submission finished; live textures and
         // upload buffers (retired below, held until then), footprints and
         // subresources inside them.
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
                 let mut barriers = Vec::new();
-                for op in &ops {
+                if wave {
+                    // Runs of ops that need no two states of one texture
+                    // share one barrier call (VODKA 0208882).
+                    let mut wave_state: Vec<Option<D3D12_RESOURCE_STATES>> = vec![None; seen.len()];
+                    let mut wave_touched: Vec<usize> = Vec::new();
+                    let mut wave_ops: Vec<&Resolved> = Vec::new();
+                    let flush = |seen: &mut [Seen],
+                                 wave_state: &mut [Option<D3D12_RESOURCE_STATES>],
+                                 wave_touched: &mut Vec<usize>,
+                                 wave_ops: &mut Vec<&Resolved>,
+                                 barriers: &mut Vec<D3D12_RESOURCE_BARRIER>| {
+                        if wave_ops.is_empty() {
+                            return;
+                        }
+                        for idx in wave_touched.drain(..) {
+                            if let Some(want) = wave_state[idx].take() {
+                                move_to(seen, idx, want, barriers);
+                            }
+                        }
+                        if !barriers.is_empty() {
+                            list.ResourceBarrier(barriers);
+                            barriers.clear();
+                        }
+                        for rop in wave_ops.drain(..) {
+                            match *rop {
+                                Resolved::Upload { op, into } => {
+                                    if let Op::Upload { buffer, copies, .. } = &ops[op] {
+                                        for &(subresource, footprint) in copies {
+                                            let to = D3D12_TEXTURE_COPY_LOCATION {
+                                                pResource: std::mem::transmute_copy(&seen[into].texture),
+                                                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+                                            };
+                                            let from = D3D12_TEXTURE_COPY_LOCATION {
+                                                pResource: std::mem::transmute_copy(buffer),
+                                                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                                            };
+                                            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                                        }
+                                    }
+                                }
+                                Resolved::Copy { op, from: f, into: i } => {
+                                    if let Op::Copy { subresources, .. } = &ops[op] {
+                                        for &(source, destination) in subresources {
+                                            let to = D3D12_TEXTURE_COPY_LOCATION {
+                                                pResource: std::mem::transmute_copy(&seen[i].texture),
+                                                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: destination },
+                                            };
+                                            let from = D3D12_TEXTURE_COPY_LOCATION {
+                                                pResource: std::mem::transmute_copy(&seen[f].texture),
+                                                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: source },
+                                            };
+                                            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    for rop in &resolved {
+                        match *rop {
+                            Resolved::Upload { into, .. } => {
+                                if wave_state[into].is_some_and(|s| s != D3D12_RESOURCE_STATE_COPY_DEST) {
+                                    flush(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
+                                }
+                                if wave_state[into].is_none() {
+                                    wave_state[into] = Some(D3D12_RESOURCE_STATE_COPY_DEST);
+                                    wave_touched.push(into);
+                                }
+                            }
+                            Resolved::Copy { from, into, .. } => {
+                                let conflict = from == into
+                                    || wave_state[from].is_some_and(|s| s != D3D12_RESOURCE_STATE_COPY_SOURCE)
+                                    || wave_state[into].is_some_and(|s| s != D3D12_RESOURCE_STATE_COPY_DEST);
+                                if conflict {
+                                    flush(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
+                                }
+                                if from != into {
+                                    if wave_state[from].is_none() {
+                                        wave_state[from] = Some(D3D12_RESOURCE_STATE_COPY_SOURCE);
+                                        wave_touched.push(from);
+                                    }
+                                    if wave_state[into].is_none() {
+                                        wave_state[into] = Some(D3D12_RESOURCE_STATE_COPY_DEST);
+                                        wave_touched.push(into);
+                                    }
+                                }
+                            }
+                        }
+                        wave_ops.push(rop);
+                    }
+                    flush(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
+                }
+                for op in ops.iter().filter(|_| !wave) {
                     match op {
                         Op::Upload { into, buffer, copies } => {
                             buffers.push(buffer.clone());
@@ -12203,7 +12357,7 @@ impl HostList {
     /// `len` bytes of upload memory (256-byte aligned) until the list is
     /// reset: the host GPU address and the CPU pointer.
     pub(crate) fn scratch(&self, len: u64) -> Option<(u64, *mut u8)> {
-        self.scratch_at(len, false).map(|(_, gpu, data)| (gpu, data))
+        self.scratch_at(len, false, 256).map(|(_, gpu, data)| (gpu, data))
     }
 
     /// As [`Self::scratch`], for a view of the bytes: the buffer they are
@@ -12219,7 +12373,20 @@ impl HostList {
     /// takes a count of its own (`InterfaceRef::to_owned`).
     #[allow(clippy::type_complexity)]
     pub(crate) fn scratch_view(&self, len: u64) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
-        let (place, gpu, data) = self.scratch_at(len, true)?;
+        let (place, gpu, data) = self.scratch_at(len, true, 256)?;
+        let (buffer, offset) = place?;
+        Some((buffer, offset, gpu, data))
+    }
+
+    /// As [`Self::scratch_view`], for `words` raw `u32` words of a table list read
+    /// through a whole-chunk raw view: taken on 16 bytes in place of 256 (a list of a
+    /// few words cost 256 bytes, so a bind's lists filled chunks sooner)
+    /// (`LARP_VODKA_SCRATCH_WORDS`, default on; `0`/`off` takes 256 as before).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn scratch_words(&self, words: usize) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
+        static COMPACT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let align = if *COMPACT.get_or_init(|| crate::portswitch::env_on("LARP_VODKA_SCRATCH_WORDS")) { 16 } else { 256 };
+        let (place, gpu, data) = self.scratch_at(words as u64 * 4, true, align)?;
         let (buffer, offset) = place?;
         Some((buffer, offset, gpu, data))
     }
@@ -12227,7 +12394,7 @@ impl HostList {
     /// [`Self::scratch`]; with `place`, also the buffer, lent as
     /// [`Self::scratch_view`] says, and the offset in it.
     #[allow(clippy::type_complexity)]
-    fn scratch_at(&self, len: u64, place: bool) -> Option<(Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64)>, u64, *mut u8)> {
+    fn scratch_at(&self, len: u64, place: bool, align: u64) -> Option<(Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64)>, u64, *mut u8)> {
         // SAFETY: a buffer the list holds until its reset or release, which
         // a recording call that borrows the list does not see happen
         // ([`Self::scratch_view`]).
@@ -12236,9 +12403,9 @@ impl HostList {
         };
         let host = host()?;
         let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
-        let len = len.max(1).next_multiple_of(256);
+        let len = len.max(1).next_multiple_of(align);
         if len > SCRATCH_CHUNK {
-            let (buffer, data) = scratch_buffer(host, len)?;
+            let (buffer, data) = scratch_buffer(host, len.next_multiple_of(256))?;
             name(&buffer, || format!("list scratch {len:#x}"));
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -12248,8 +12415,11 @@ impl HostList {
         }
         // The chunk in use while `len` fits in what is left of it, else the
         // next one (a list's first chunk may be a small one).
-        while s.current < s.chunks.len() && s.used + len > s.chunks[s.current].1 {
+        // (Up to `align` first: a 256-byte take after a 16-byte one starts on its 256.)
+        let mut at = s.used.next_multiple_of(align);
+        while s.current < s.chunks.len() && at + len > s.chunks[s.current].1 {
             (s.current, s.used) = (s.current + 1, 0);
+            at = 0;
         }
         if s.current == s.chunks.len() {
             let size = if s.chunks.is_empty() && len <= SCRATCH_FIRST {
@@ -12260,10 +12430,10 @@ impl HostList {
             let chunk = take_chunk(host, size)?;
             s.chunks.push((chunk, size));
             s.used = 0;
+            at = 0;
         }
         let (data, gpu) = (s.chunks[s.current].0.data, s.chunks[s.current].0.gpu);
-        let at = s.used;
-        s.used += len;
+        s.used = at + len;
         let place = place.then(|| (lent(&s.chunks[s.current].0.buffer), at));
         Some((place, gpu + at, (data + at as usize) as *mut u8))
     }

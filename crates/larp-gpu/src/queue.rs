@@ -332,6 +332,114 @@ fn submit_cut(this: This, lists: &[This]) {
     release_held(false, Releaser::Queue);
 }
 
+/// `LARP_SUBMIT_AHEAD` (`crate::submitahead`): a title submission whose lists' host sides were
+/// taken on the title's thread ([`Ahead::take`]), for the layer's thread to send ([`Ahead::run`])
+/// as [`submit_cut`] would have at the call: the heap pass's own list first if a list asked for it
+/// (`crate::heapahead`); the lists before the first one cut at a memory-value wait at once if the
+/// queue holds nothing, else in one part with what follows them up to the first wait, as
+/// `detach_parts` of the whole submission gave them; the rest part by part behind its waits. What
+/// is read of the title's lists is read at the call (the title may reset them once it returns);
+/// whether the queue holds anything is read on the layer's thread, which runs the title's queue
+/// calls in their order. (Ported from DropItLikeItsHot c39a535, adapted to this tree's
+/// `submit_cut`: no split or merge of parts.)
+pub(crate) struct Ahead {
+    queue: usize,
+    to: usize,
+    own: Option<crate::list::Detached>,
+    head: Option<(Vec<crate::list::Detached>, Vec<usize>)>,
+    tail: crate::list::Parts,
+    lists: usize,
+}
+
+// SAFETY: host lists taken from the title's (free-threaded D3D12 objects; the held paths already
+// hand them to other threads) and a queue the title keeps until its release, which waits for this
+// to have run (`crate::submitahead::drain`).
+unsafe impl Send for Ahead {}
+
+impl Ahead {
+    /// Takes the host sides of the title's `lists` for queue `this` (on the title's thread).
+    fn take(this: This, lists: &[This]) -> Ahead {
+        // `crate::heapahead`: the pass made ahead, taken at the call as before.
+        let own = crate::heapahead::before(lists);
+        let cut = lists.iter().position(|&l| crate::list::cut_list(l)).unwrap_or(lists.len());
+        #[cfg(feature = "diagnostics")]
+        crate::capture::op(this as usize, || {
+            let named: Vec<String> = lists
+                .iter()
+                .map(|&l| match crate::list::host_list(l) {
+                    Some(h) => format!("{:#x}", std::ptr::from_ref(h) as usize),
+                    None => format!("title {l:?}"),
+                })
+                .collect();
+            format!(
+                "SUBMIT queue kind {:?} lists {named:?} (submit ahead: the first {cut} run at once if the queue holds nothing)",
+                Some(queue(this).kind)
+            )
+        });
+        let head = (cut > 0).then(|| crate::list::detach(&lists[..cut]));
+        let tail = if cut < lists.len() { crate::list::detach_parts(&lists[cut..]) } else { Vec::new() };
+        Ahead { queue: this as usize, to: crate::queues::for_kind(queue(this).kind), own, head, tail, lists: lists.len() }
+    }
+
+    /// The title's lists of the call.
+    pub(crate) fn lists(&self) -> usize {
+        self.lists
+    }
+
+    /// Sends it (on the layer's thread, in the order of the title's queue calls).
+    pub(crate) fn run(self) {
+        let this = self.queue as This;
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
+        if let Some(list) = self.own {
+            send_ahead(this, list);
+        }
+        let mut tail = self.tail;
+        if lock(&queue(this).held).is_empty() {
+            if let Some((taken, order)) = self.head {
+                host.execute_late(taken, order, self.to, [0; 2]);
+            }
+        } else if let Some(head) = self.head {
+            join_head(&mut tail, head);
+        }
+        if !tail.is_empty() {
+            {
+                let mut held = lock(&queue(this).held);
+                for (waits, taken, order) in tail {
+                    held.extend(waits.into_iter().map(Held::Value));
+                    held.push(Held::Run(taken, order, [0; 2]));
+                }
+            }
+            let mut waiting = lock(&WAITING);
+            if !waiting.contains(&(this as usize)) {
+                waiting.push(this as usize);
+            }
+        }
+        // What ran may be what another queue waits for, and what was just
+        // given to the queue may be free to run already.
+        release_held(false, Releaser::Queue);
+    }
+}
+
+/// A queue that holds something takes a whole submission part by part ([`submit_cut`]): the lists
+/// before the first cut one go in the first part, with the cut list's commands before its first
+/// wait. `head` (those lists, taken whole) is put back so: in front of `tail`'s first part if
+/// that has no waits, else as a part of its own ahead of it.
+fn join_head<T>(tail: &mut Vec<(Vec<crate::list::ValueWait>, Vec<T>, Vec<usize>)>, head: (Vec<T>, Vec<usize>)) {
+    let (mut taken, mut order) = head;
+    match tail.first_mut() {
+        Some((waits, more, more_order)) if waits.is_empty() => {
+            let base = taken.len();
+            order.extend(more_order.iter().map(|i| base + i));
+            taken.append(more);
+            (*more, *more_order) = (taken, order);
+        }
+        _ => tail.insert(0, (Vec::new(), taken, order)),
+    }
+}
+
 /// Adds `what()` to what the queue holds, if it holds anything (it waits
 /// for a fence): whether it was added.
 fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
@@ -690,6 +798,8 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 extern "system" fn release(this: This) -> u32 {
     let mut held_releasing = false;
     let count = object::release_boxed_held::<Queue, _>(this, || {
+        // `LARP_SUBMIT_AHEAD`: the title's calls on the queue have run before it goes.
+        crate::submitahead::drain(crate::submitahead::Drain::Release);
         let one = releasing(Releaser::Queue);
         held_releasing = true;
         let mut waiting = lock(&WAITING);
@@ -723,6 +833,16 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             lists.iter().flat_map(|&l| crate::list::host_parts(l)),
         );
         if !this.is_null() {
+            // `LARP_SUBMIT_AHEAD`: the lists' host sides taken here, the rest on the layer's thread.
+            if crate::submitahead::on() {
+                let began = std::time::Instant::now();
+                let ahead = Ahead::take(this, lists);
+                // An upscaler dispatch among them is the one the next present's frame generation
+                // goes by (as in `submit_cut`); the present waits for this submission first.
+                crate::dlssfg::submitted(lists);
+                crate::submitahead::push_lists(ahead, began);
+                return;
+            }
             // `crate::heapahead`: the frame's pass over the heap's buffer views, made ahead in a list
             // of its own, goes first in the title's order when one of these lists asked for it.
             if let Some(ahead) = crate::heapahead::before(lists) {
@@ -731,6 +851,8 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             submit_cut(this, lists);
             return;
         }
+        // `LARP_SUBMIT_AHEAD`: a submission on no queue runs after the calls given before it.
+        crate::submitahead::drain(crate::submitahead::Drain::Other);
         let kept = hold(this, || {
             let (taken, order) = crate::list::detach(lists);
             Held::Run(taken, order, [0; 2])
@@ -815,6 +937,19 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    // `LARP_SUBMIT_AHEAD`: behind the title's calls the layer's thread has not run yet (the fence
+    // kept alive by a reference of the call's own until it has run).
+    if crate::submitahead::busy() {
+        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
+        crate::submitahead::push_call(move || {
+            let _ = signal_now(queue as This, fence.as_this(), value);
+        });
+        return S_OK;
+    }
+    signal_now(this, fence, value)
+}
+/// [`signal`] past its counts: on the title's thread, or on `LARP_SUBMIT_AHEAD`'s in its order.
+fn signal_now(this: This, fence: This, value: u64) -> HRESULT {
     // A queue that waits signals after what it holds.
     if hold(this, || Held::Signal(crate::fence::FenceRef::retain(fence), value)) {
         return S_OK;
@@ -840,6 +975,17 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    if !this.is_null() && crate::submitahead::busy() {
+        // `LARP_SUBMIT_AHEAD`: behind the title's calls the layer's thread has not run yet.
+        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
+        crate::submitahead::push_call(move || wait_now(queue as This, fence.as_this(), value));
+        return S_OK;
+    }
+    wait_now(this, fence, value);
+    S_OK
+}
+/// [`wait`] past its counts: on the title's thread, or on `LARP_SUBMIT_AHEAD`'s in its order.
+fn wait_now(this: This, fence: This, value: u64) {
     if !this.is_null() {
         let now = crate::fence::value(fence);
         // Whether the title uses this at all (the first calls).
@@ -882,7 +1028,6 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
         }
     }
     let _ = (this, value);
-    S_OK
 }
 /// Ticks per second of GPU timestamps (see [`Written::GpuTimestamp`]).
 extern "system" fn timestamp_frequency(_: This, out: *mut u64) -> HRESULT {
@@ -1033,6 +1178,9 @@ extern "system" fn present(
     larp_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    // `LARP_SUBMIT_AHEAD`: the frame's calls have run before it is shown (the present, its Reflex
+    // markers and frame generation stay behind them, in the title's order).
+    crate::submitahead::drain(crate::submitahead::Drain::Present);
     // `crate::heapahead`: the pass over the heap's buffer views for the frame that begins.
     crate::heapahead::kick();
     #[cfg(feature = "diagnostics")]
@@ -1187,6 +1335,8 @@ fn blinks(frame: u64, resource: This, shown: Option<bool>) {
 /// warning on every exit. The submissions sent to the card are settled so
 /// the queue is idle, as a suspended one is; arguments are not read.
 extern "system" fn suspend(_: This) -> HRESULT {
+    // `LARP_SUBMIT_AHEAD`: the calls given before it have been sent, so the settle covers them.
+    crate::submitahead::drain(crate::submitahead::Drain::Other);
     crate::host::settle_for_suspend();
     S_OK
 }
@@ -1324,5 +1474,34 @@ mod tests {
         assert_eq!(newer[0xb8 / 8], suspend as *const ());
         assert_eq!(newer[0xc0 / 8], resume as *const ());
         assert_eq!(resume(std::ptr::null_mut()), S_OK);
+    }
+
+    /// `LARP_SUBMIT_AHEAD` with a queue that holds something: the lists before the first cut one
+    /// go in one part with what follows them up to the first wait, as `detach_parts` of the whole
+    /// submission gave them; ahead of a part that begins with a wait they are a part of their own.
+    #[test]
+    fn the_head_joins_the_first_part_unless_it_waits() {
+        use crate::list::ValueWait;
+        let wait = || ValueWait::equal_at(0, 1);
+        // Head of 2 host lists run in order [1, 0]; the first part [10, 11] runs [0, 1].
+        let mut tail = vec![(Vec::new(), vec![10, 11], vec![0, 1]), (vec![wait()], vec![12], vec![0])];
+        join_head(&mut tail, (vec![1, 2], vec![1, 0]));
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].1, [1, 2, 10, 11]);
+        assert_eq!(tail[0].2, [1, 0, 2, 3]);
+        assert!(tail[0].0.is_empty());
+        assert_eq!(tail[1].1, [12]);
+        // The first part waits: the head goes ahead of it.
+        let mut tail = vec![(vec![wait()], vec![12], vec![0])];
+        join_head(&mut tail, (vec![1], vec![0]));
+        assert_eq!(tail.len(), 2);
+        assert!(tail[0].0.is_empty());
+        assert_eq!((tail[0].1.clone(), tail[0].2.clone()), (vec![1], vec![0]));
+        assert_eq!(tail[1].0.len(), 1);
+        // Nothing cut: the head is the one part.
+        let mut tail: Vec<(Vec<ValueWait>, Vec<u32>, Vec<usize>)> = Vec::new();
+        join_head(&mut tail, (vec![1, 2], vec![0, 1]));
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].1, [1, 2]);
     }
 }

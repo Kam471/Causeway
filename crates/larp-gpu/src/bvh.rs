@@ -30,6 +30,14 @@ pub(crate) fn hooked() -> bool {
     HOOKED.load(Ordering::Relaxed)
 }
 
+/// Whether title reads here go in place first and the arena's vtable entries are
+/// kept (`LARP_VODKA_ARENA_CACHE`, default on; `0`/`off` reads through the kernel
+/// every time, as before).
+fn arena_cache_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_VODKA_ARENA_CACHE"))
+}
+
 /// Reads a `T` of title memory at `at` (any title address); None if it is
 /// not readable.
 fn read<T: Copy + Default>(at: u64) -> Option<T> {
@@ -37,6 +45,11 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
         return None;
     }
     let mut v = T::default();
+    // The vectored-handler copy in place first (no kernel transition per read),
+    // `LARP_VODKA_ARENA_CACHE`; a fault falls through to the kernel read below.
+    if arena_cache_on() && crate::safecopy::copy_known(at as *const u8, (&raw mut v).cast::<u8>(), size_of::<T>()) {
+        return Some(v);
+    }
     // SAFETY: `v` is plain data of that many bytes.
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
     crate::host::read_into(at as *const u8, bytes).then_some(v)
@@ -201,8 +214,31 @@ pub fn arena_at(global: usize, failures: Option<usize>) {
 /// The title's arena object and its vtable entry at `slot`; `None` without one (not known for
 /// this build, none made yet, or after the device's end).
 fn arena_entry(slot: u64) -> Option<(u64, u64)> {
+    // The vtable entries callers asked for, kept for the arena object they were
+    // read from (`LARP_VODKA_ARENA_CACHE`). Under one lock so an arena, a slot and
+    // its entry are never mixed from two writers; few slots are ever asked for.
+    static CACHE: std::sync::Mutex<(u64, [(u64, u64); 4])> = std::sync::Mutex::new((0, [(0, 0); 4]));
     let global = ARENA.load(Ordering::Acquire) as u64;
     let arena = read::<u64>(global).filter(|&a| a != 0)?;
+    if arena_cache_on() {
+        {
+            let c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if c.0 == arena
+                && let Some(&(_, entry)) = c.1.iter().find(|&&(s, e)| e != 0 && s == slot)
+            {
+                return Some((arena, entry));
+            }
+        }
+        let entry = read::<u64>(read::<u64>(arena)? + slot).filter(|&f| f != 0)?;
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if c.0 != arena {
+            *c = (arena, [(0, 0); 4]);
+        }
+        if let Some(free) = c.1.iter_mut().find(|p| p.1 == 0) {
+            *free = (slot, entry);
+        }
+        return Some((arena, entry));
+    }
     let entry = read::<u64>(read::<u64>(arena)? + slot).filter(|&f| f != 0)?;
     Some((arena, entry))
 }

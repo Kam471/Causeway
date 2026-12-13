@@ -1844,7 +1844,22 @@ pub(crate) fn kept_bytes() -> u64 {
 
 /// The store's look at the card's memory once a submission
 /// (`Host::mips_send`).
+///
+/// `LARP_VODKA_MIPS_TRIM_ONCE` (VODKA 0208882; default on, `0`/`off` looks
+/// at every submission as before): at most once a frame, so the split
+/// submissions of one frame do not each take the `MIPS` lock for it.
 pub(crate) fn submission() {
+    static ONCE_A_FRAME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static LAST_TRIM_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+    if *ONCE_A_FRAME.get_or_init(|| {
+        !std::env::var("LARP_VODKA_MIPS_TRIM_ONCE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    }) {
+        let frame = crate::frame::current();
+        if LAST_TRIM_FRAME.load(Relaxed) == frame || LAST_TRIM_FRAME.swap(frame, Relaxed) == frame {
+            return;
+        }
+    }
     with_mips(|m| m.store.trim());
 }
 

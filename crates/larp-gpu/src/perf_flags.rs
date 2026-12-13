@@ -24,6 +24,16 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
 }
 
 #[inline]
+pub(crate) fn card_dirty_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_CARD_DIRTY_FAST",
+        "card_dirty answers lock-free when nothing changed; watch scans reuse a buffer",
+    )
+}
+
+#[inline]
 pub(crate) fn fast_heap_tables() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "LARP_FAST_HEAP_TABLES", "fast heap table cache")
@@ -300,6 +310,23 @@ pub(crate) fn wait_until(due: std::time::Instant) {
     while std::time::Instant::now() < due {
         std::thread::yield_now();
     }
+}
+
+/// Whether a fed-heap bytes entry's view is made once per list and found
+/// again by its record words (`LARP_VODKA_BYTE_VIEWS`; source: vodka 2d1dc51).
+#[inline]
+pub(crate) fn vodka_byte_views() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_VODKA_BYTE_VIEWS", "bytes-entry view cache per list")
+}
+
+/// Whether setting the same vertex or index buffer view again leaves the
+/// host list's recording as it stands (`LARP_VODKA_VBIB_DEDUP`; source:
+/// vodka 2d1dc51).
+#[inline]
+pub(crate) fn vodka_vbib_dedup() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_VODKA_VBIB_DEDUP", "vertex and index buffer set dedup")
 }
 
 #[cfg(test)]

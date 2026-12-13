@@ -1237,6 +1237,23 @@ pub(crate) struct Quick {
     pub(crate) carried: bool,
 }
 
+/// Whether [`quick`] tests the entry place first and [`carried_words`] uses the
+/// inline mixer (`LARP_VODKA_STAGE_QUICK`, default on; `0`/`off` is the old code).
+fn quick_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_VODKA_STAGE_QUICK"))
+}
+
+/// The check word of a carried record from its three mixed words: an inline
+/// 64-bit mixer (the form `LARP_VODKA_STAGE_QUICK` selects).
+#[inline(always)]
+fn check_word(w0: u64, w1: u64, w2: u64) -> u32 {
+    let mut h = w0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ w1.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB) ^ w2;
+    h = (h ^ (h >> 27)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ((h ^ (h >> 31)) >> 32) as u32 | 1
+}
+
 /// The slot of the view record `r` names, if a kept view of the table
 /// answers for it or it carries the slot of a view of per-frame memory
 /// whose set still has it: one load each. (A bind whose list named the
@@ -1251,6 +1268,26 @@ pub(crate) fn quick(r: &Record) -> Option<Quick> {
                 texture: flags & TEXTURE != 0,
                 carried: false,
             })
+        }
+        PLACED | MIP if quick_fast() => {
+            // An entry's record is told by its place word; test that first (a
+            // slot's record never has it, so the other lookups are skipped).
+            if r.carried[3] == ENTRY {
+                let (i, generation) = carried_entry(r)?;
+                let key = PLACED_TABLE.made(i)?.key.load(Acquire);
+                let flags = (key >> 32) as u32;
+                return answers(key, generation).then_some(Quick {
+                    index: key as u32,
+                    texture: flags & TEXTURE != 0,
+                    carried: false,
+                });
+            }
+            if r.generation >> KIND_SHIFT == PLACED
+                && let Some(c) = carried(r)
+            {
+                return Some(Quick { index: c.index, texture: false, carried: true });
+            }
+            None
         }
         PLACED | MIP => {
             if r.generation >> KIND_SHIFT == PLACED
@@ -1285,6 +1322,12 @@ struct Carried {
 /// them all with the record's own.
 fn carried_words(r: &Record, c: &Carried) -> [u32; 5] {
     let words = [c.slot, c.serial as u32, (c.serial >> 32) as u32, c.position];
+    if quick_fast() {
+        let w0 = u64::from(r.generation) << 32 | u64::from(r.i);
+        let w1 = u64::from(words[0]) | u64::from(words[1]) << 32;
+        let w2 = u64::from(words[2]) | u64::from(words[3]) << 32;
+        return [words[0], words[1], words[2], words[3], check_word(w0, w1, w2)];
+    }
     let mut h = KeyHasher::default();
     h.write_u64(u64::from(r.generation) << 32 | u64::from(r.i));
     h.write_u64(u64::from(words[0]) | u64::from(words[1]) << 32);
@@ -2722,4 +2765,25 @@ pub(crate) fn line(frames: f64) {
         per(N::EndedSets.into()),
     );
     ways::line(frames);
+}
+
+#[cfg(test)]
+mod check_word_tests {
+    use super::check_word;
+
+    #[test]
+    fn never_zero_so_it_reads_as_carried() {
+        for i in 0..1000u64 {
+            assert_ne!(check_word(i, i.rotate_left(7), !i), 0);
+        }
+    }
+
+    #[test]
+    fn depends_on_every_word() {
+        let base = check_word(1, 2, 3);
+        assert_eq!(base, check_word(1, 2, 3));
+        assert_ne!(base, check_word(9, 2, 3));
+        assert_ne!(base, check_word(1, 9, 3));
+        assert_ne!(base, check_word(1, 2, 9));
+    }
 }

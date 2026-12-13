@@ -125,7 +125,7 @@ enum Root {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VertexView {
     address: u64,
     size: u32,
@@ -133,11 +133,23 @@ pub(crate) struct VertexView {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct IndexView {
     address: u64,
     size: u32,
     format: u32,
+}
+
+/// Sets `views` into the slots from `start`; whether any slot changed.
+fn set_vertex_slots(slots: &mut [VertexView], start: usize, views: &[VertexView]) -> bool {
+    let mut changed = false;
+    for (i, v) in views.iter().enumerate() {
+        if let Some(slot) = slots.get_mut(start + i) {
+            changed |= *slot != *v;
+            *slot = *v;
+        }
+    }
+    changed
 }
 
 /// What a depth view does with its texture ([`depth_state`]): writes it
@@ -554,6 +566,11 @@ pub(crate) struct State {
     /// (heap, chunk, slot): a draw's lists mostly lie in the chunk the
     /// draw before it used. Chunk 0: none.
     last_list_view: (usize, usize, u32),
+    /// Per list, the single slot a fed-heap `bytes` entry's view was made in
+    /// ([`State::view_entry`], `LARP_VODKA_BYTE_VIEWS`), by `(heap_key, the
+    /// handle's record words, kind)`: the same record in the same list is
+    /// the same view, so its slot and held resource are made once.
+    byte_views: crate::host::FastMap<(usize, [u64; 4], u8), u32>,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
     /// The blocks the list handed out to the title (`list.rs`,
@@ -1134,6 +1151,7 @@ impl State {
         self.singles.1.clear();
         self.list_views.clear();
         self.last_list_view = (0, 0, 0);
+        self.byte_views.clear();
         self.tables_gone = true;
     }
 }
@@ -2732,6 +2750,7 @@ impl State {
             singles,
             list_views,
             last_list_view,
+            byte_views,
             tables_gone,
             upload_blocks,
             part,
@@ -2810,6 +2829,7 @@ impl State {
         singles.1.reuse();
         list_views.reuse();
         *last_list_view = (0, 0, 0);
+        byte_views.reuse();
         *tables_gone = false;
         upload_blocks.reuse();
         *part = 0;
@@ -3062,24 +3082,32 @@ impl State {
     }
 
     pub(crate) fn set_vertex_buffers(&mut self, start: u32, views: &[VertexView]) {
-        self.input_vertex = None;
-        for (i, v) in views.iter().enumerate() {
-            if let Some(slot) = self.vertex.get_mut(start as usize + i) {
-                *slot = *v;
-            }
+        let changed = set_vertex_slots(&mut self.vertex, start as usize, views);
+        if changed || !crate::perf_flags::vodka_vbib_dedup() {
+            self.input_vertex = None;
         }
     }
 
     pub(crate) fn clear_vertex_buffers(&mut self, start: u32, count: u32) {
-        self.input_vertex = None;
+        let mut changed = false;
+        let zero = VertexView::default();
         for slot in self.vertex.iter_mut().skip(start as usize).take(count as usize) {
-            *slot = VertexView::default();
+            changed |= *slot != zero;
+            *slot = zero;
+        }
+        if changed || !crate::perf_flags::vodka_vbib_dedup() {
+            self.input_vertex = None;
         }
     }
 
     pub(crate) fn set_index_buffer(&mut self, view: Option<&IndexView>) {
-        self.input_index = None;
-        self.index = view.copied().unwrap_or_default();
+        let next = view.copied().unwrap_or_default();
+        // `LARP_VODKA_VBIB_DEDUP`: the same view again leaves the recording
+        // as it stands (its key still moves when what it rests on moves).
+        if self.index != next || !crate::perf_flags::vodka_vbib_dedup() {
+            self.input_index = None;
+        }
+        self.index = next;
     }
 
     /// Render targets and depth, set on the host list at once.
@@ -3524,10 +3552,14 @@ impl State {
         let index_key = (at.0, at.1, at.2, 0);
         let vertex_stands = self.input_vertex == Some(vertex_key);
         let index_stands = !indexed || self.input_index == Some(index_key);
-        // What stands: its copies' use noted.
+        // What stands: its copies' use noted. A copy of no buffer object has
+        // had its use stamped by the find that gave it (`Memo::find`) and has
+        // no write lock to track, so `used_by` has nothing left to do for it
+        // (`LARP_VODKA_SKIP_USED_BY`, VODKA 9ac7af7; `0`/`off` notes all).
+        let skip_plain = skip_plain_used_by();
         for (index, shadow, address, len) in &self.input_copies {
             let (stands, who) = if *index { (indexed && index_stands, Who::Index) } else { (vertex_stands, Who::Vertex) };
-            if stands {
+            if stands && (!skip_plain || cfg!(feature = "diagnostics") || shadow.uploaded()) {
                 shadow.used_by(list, *address, *len, Ask::sized(who, *len));
             }
         }
@@ -6463,8 +6495,8 @@ impl State {
         n: usize,
     ) -> Option<(usize, u64, *mut u32)> {
         // (The chunk's buffer is lent for this call, not counted: the list
-        // holds the chunk until its reset, `HostList::scratch_view`.)
-        let Some((buffer, offset, _, to)) = list.scratch_view(n as u64 * 4) else {
+        // holds the chunk until its reset, `HostList::scratch_words`.)
+        let Some((buffer, offset, _, to)) = list.scratch_words(n) else {
             once!("draw: dropped, no scratch memory for a stage's table lists");
             return None;
         };
@@ -6765,12 +6797,31 @@ impl State {
         let Some(view) = crate::descriptor::view(handle) else {
             return Some(host.title_null());
         };
+        // `LARP_VODKA_BYTE_VIEWS`: the record's view made in a slot of this
+        // list already is shown there again; the use itself is still made
+        // readable (`readable`) each time.
+        let key = crate::perf_flags::vodka_byte_views().then(|| {
+            let kind_tag = match kind {
+                ResourceType::Srv => 0u8,
+                ResourceType::Uav => 1,
+                ResourceType::Cbv => 2,
+                _ => 3,
+            };
+            (heap_key, crate::descriptor::record_words(handle), kind_tag)
+        });
+        if let Some(&index) = key.as_ref().and_then(|k| self.byte_views.get(k)) {
+            readable(list, kind, &view, None);
+            return Some(index);
+        }
         let index = self.single(heap_key, host)?;
         if let Some(resource) = host.make_held(index, &view) {
             self.held.push(HeldResource(resource));
         }
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
+        if let Some(key) = key {
+            self.byte_views.insert(key, index);
+        }
         Some(index)
     }
 
@@ -8087,6 +8138,16 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
     }
 }
 
+/// `LARP_VODKA_SKIP_USED_BY` (VODKA 9ac7af7; default on, `0`/`off` restores
+/// the `used_by` call for every standing vertex and index copy). Read once.
+fn skip_plain_used_by() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_VODKA_SKIP_USED_BY")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8113,6 +8174,22 @@ mod tests {
     /// `rects = u32::MAX / 3`, `stride = u32::MAX`: `rects * 6 * stride`
     /// wrapped to a wrong small u64 before, a tiny scratch buffer for a huge
     /// draw; the helper must refuse instead.
+    #[test]
+    fn vertex_slot_sets_report_only_real_changes() {
+        let a = VertexView { address: 0x1000, size: 64, stride: 16 };
+        let b = VertexView { address: 0x2000, size: 64, stride: 16 };
+        let mut slots = [VertexView::default(); 4];
+        assert!(set_vertex_slots(&mut slots, 1, &[a, b]));
+        assert!(!set_vertex_slots(&mut slots, 1, &[a, b]));
+        assert!(set_vertex_slots(&mut slots, 1, &[a, a]));
+        // Past the slots: ignored, not a change.
+        assert!(!set_vertex_slots(&mut slots, 4, &[a]));
+        // [a, a] from slot 1 filled slots 1 and 2; slot 3 was never set.
+        assert_eq!(slots[2], a);
+        assert_eq!(slots[3], VertexView::default());
+        assert_ne!(IndexView { address: 1, size: 2, format: 3 }, IndexView::default());
+    }
+
     #[test]
     fn rects_scratch_len_refuses_overflow() {
         let rects = u64::from(u32::MAX) / 3;

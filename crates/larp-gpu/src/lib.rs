@@ -31,6 +31,7 @@ mod posfetch;
 mod made;
 mod heaps;
 mod heapahead;
+mod submitahead;
 mod sparse;
 pub mod cardmem;
 mod hostmem;
@@ -118,6 +119,7 @@ pub mod sharpen;
 mod postfx;
 mod memory;
 mod shadow;
+mod portswitch;
 mod safecopy;
 mod staging;
 #[cfg(feature = "diagnostics")]

@@ -95,8 +95,117 @@ fn fresh(found: Vec<(usize, usize)>, done: &[usize]) -> Vec<(usize, usize)> {
     found.into_iter().filter(|v| !done.contains(&v.0)).collect()
 }
 
+/// Whether the address-space walk jumps over whole allocations
+/// (`LARP_VODKA_VAS_SKIP`, default on; `0`/`off` steps through every region, as before).
+fn skip_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_VODKA_VAS_SKIP"))
+}
+
+const PAGE: usize = 4096;
+/// A view of the driver's cache is at least this long; shorter mappings are not asked for a name.
+const MIN_CACHE_REGION: usize = 4 << 20;
+
+fn query(at: usize) -> Option<windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION> {
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    // SAFETY: plain data filled in by the query.
+    let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out pointer of the right size.
+    (unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } != 0).then_some(m)
+}
+
+/// The end of the allocation `alloc_base` that contains `from`, in a number of
+/// `VirtualQuery` calls that grows with the log of its regions (doubling steps,
+/// then a binary search), where walking region by region takes one a region.
+/// (Method after skuza-oss/vodka abd2817.)
+fn skip_allocation(alloc_base: usize, from: usize) -> usize {
+    let mut lo = from;
+    let mut step = 64usize << 10;
+    let mut hi: Option<usize> = None;
+    while let Some(probe) = lo.checked_add(step) {
+        if let Some(m) = query(probe)
+            && m.AllocationBase as usize == alloc_base
+        {
+            lo = (m.BaseAddress as usize).saturating_add(m.RegionSize);
+            step = step.saturating_mul(2).min(1usize << 30);
+        } else {
+            hi = Some(probe);
+            break;
+        }
+    }
+    let Some(mut hi) = hi else {
+        return lo;
+    };
+    while lo < hi {
+        let aligned = (lo + (hi - lo) / 2) & !(PAGE - 1);
+        if aligned <= lo {
+            if let Some(m) = query(lo)
+                && m.AllocationBase as usize == alloc_base
+            {
+                lo = (m.BaseAddress as usize).saturating_add(m.RegionSize);
+            }
+            break;
+        }
+        if let Some(m) = query(aligned)
+            && m.AllocationBase as usize == alloc_base
+        {
+            lo = (m.BaseAddress as usize).saturating_add(m.RegionSize);
+        } else {
+            hi = aligned;
+        }
+    }
+    lo
+}
+
 /// The views of the driver's shader cache in the process: base and length.
 fn find() -> Vec<(usize, usize)> {
+    if skip_on() { find_skipping() } else { find_walking() }
+}
+
+/// [`find`] stepping over each allocation whole ([`skip_allocation`]), and
+/// sleeping 1 ms every 128 steps so the walk does not hold the address-space
+/// lock against the title's threads.
+fn find_skipping() -> Vec<(usize, usize)> {
+    use windows_sys::Win32::System::Memory::MEM_MAPPED;
+    use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut views = Vec::new();
+    let mut at = 0usize;
+    let mut name = [0u16; 1024];
+    let mut steps = 0u32;
+    while let Some(m) = query(at) {
+        let base = m.BaseAddress as usize;
+        let alloc = m.AllocationBase as usize;
+        let mut next = base.checked_add(m.RegionSize);
+        if alloc != 0 {
+            let end = skip_allocation(alloc, base.saturating_add(m.RegionSize));
+            if m.Type == MEM_MAPPED && alloc == base && end.saturating_sub(base) >= MIN_CACHE_REGION {
+                // SAFETY: our own process; `name` holds that many characters.
+                let n = unsafe {
+                    K32GetMappedFileNameW(GetCurrentProcess(), base as *const _, name.as_mut_ptr(), name.len() as u32)
+                };
+                if n > 0 && is_driver_cache(&String::from_utf16_lossy(&name[..n as usize])) {
+                    views.push((base, end - base));
+                }
+            }
+            if end > base {
+                next = Some(end);
+            }
+        }
+        steps = steps.wrapping_add(1);
+        if steps.is_multiple_of(128) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        match next {
+            Some(n) if n > at => at = n,
+            _ => break,
+        }
+    }
+    views
+}
+
+/// [`find`] as it was: region by region.
+fn find_walking() -> Vec<(usize, usize)> {
     use windows_sys::Win32::System::Memory::{MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery};
     use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;

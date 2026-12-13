@@ -187,6 +187,7 @@ impl Meter {
         super::objects_line();
         crate::heapfeed::line(frames);
         crate::heapahead::report(frames);
+        crate::submitahead::line(frames);
         copy_line(frames);
         presents_ahead_line();
         crate::shadow::back_line(frames);

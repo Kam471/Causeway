@@ -2456,6 +2456,12 @@ pub(crate) struct ValueWait {
 }
 
 impl ValueWait {
+    /// A wait for the 8 bytes at `address` to equal `reference` (tests).
+    #[cfg(test)]
+    pub(crate) fn equal_at(address: u64, reference: u64) -> ValueWait {
+        ValueWait { address, comparison: 3, reference, mask: None }
+    }
+
     /// Whether the memory holds what is waited for now.
     /// shortcut: the comparison codes are taken to be the comparison
     /// functions' (1 never .. 8 always, value against reference); one not

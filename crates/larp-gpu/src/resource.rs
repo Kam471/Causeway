@@ -1199,6 +1199,9 @@ struct Hosted {
     /// The host copy (and twin) once made. Taken out again only when the
     /// title releases the resource.
     made: std::sync::Mutex<Option<Made>>,
+    /// A write-once mirror of `made` for lock-free reads (`LARP_VODKA_HOSTED_LOCKFREE`;
+    /// only read when that is on). Set whenever `made` is set.
+    made_once: std::sync::OnceLock<Made>,
     /// The layout (a `D3D12_BARRIER_LAYOUT`; for a creation with a legacy
     /// state, the layout of that state) and clear value the title created
     /// the texture with.
@@ -1535,7 +1538,18 @@ pub(crate) fn host_waits(this: This) -> bool {
     let r = resource(this);
     r.desc.dimension != BUFFER
         && !r.host.refused.load(std::sync::atomic::Ordering::Relaxed)
-        && r.host.made.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        && if hosted_lockfree() && r.host.made_once.get().is_some() {
+            false
+        } else {
+            r.host.made.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        }
+}
+
+/// Whether the host copy is read lock-free once made (`LARP_VODKA_HOSTED_LOCKFREE`,
+/// default on; `0`/`off` takes the lock on every read, as before).
+fn hosted_lockfree() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_VODKA_HOSTED_LOCKFREE"))
 }
 
 /// The host side of title texture `this`: made now if it is not there and
@@ -1545,6 +1559,12 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     let r = resource(this);
     if r.desc.dimension == BUFFER {
         return None;
+    }
+    // Made already: a clone from the write-once mirror, with no lock.
+    if hosted_lockfree()
+        && let Some(m) = r.host.made_once.get()
+    {
+        return Some(m.clone());
     }
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
     if made.is_none() {
@@ -1612,6 +1632,9 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         // So is one the host writes that the title wrote by a lock.
         if r.host.evented.load(Relaxed) || r.host.locked.load(Relaxed) {
             crate::texevents::object_made(this, &host);
+        }
+        if hosted_lockfree() {
+            let _ = r.host.made_once.set((host.clone(), twin.clone()));
         }
         *made = Some((host, twin));
         // Slots the title wrote with views of it while it had no host copy
@@ -2134,7 +2157,13 @@ pub(crate) fn host_copy_fed(this: This) -> Option<bool> {
     if this.is_null() {
         return None;
     }
-    resource(this).host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.fed())
+    let r = resource(this);
+    if hosted_lockfree()
+        && let Some((h, _)) = r.host.made_once.get()
+    {
+        return Some(h.fed());
+    }
+    r.host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.fed())
 }
 
 /// A title texture's host copy if it is made, without making it.
@@ -2470,6 +2499,7 @@ fn new_resource(
         backing,
         host: Hosted {
             made: std::sync::Mutex::new(None),
+            made_once: std::sync::OnceLock::new(),
             layout,
             // SAFETY: the title passes a whole clear value (the format,
             // then color or depth and stencil: 5 words) or null.
@@ -2815,6 +2845,7 @@ fn at_handle(handle: u64, desc: ResourceDesc, layout: u32, clear: *const c_void,
     };
     let mut resource = new_resource(desc, DEFAULT, 0, Backing::Handle(handle), COMMON, clear, &[]);
     let host = std::sync::Arc::new(HostTexture::at_handle(texture, rest));
+    let _ = resource.host.made_once.set((host.clone(), None));
     *resource.host.made.get_mut().unwrap_or_else(|e| e.into_inner()) = Some((host, None));
     resource.host.host_written.store(true, std::sync::atomic::Ordering::Relaxed);
     // (Refused, the object is dropped here, and names the handle no more.)
