@@ -2976,7 +2976,6 @@ mod upload_row_tests {
                     Depth: 2,
                     ..Default::default()
                 },
-                ..Default::default()
             };
             let parts = [(5, footprint(256 + offset)), (1, footprint(offset))];
             for width in [31, 32, 49, 64, 81] {
