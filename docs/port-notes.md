@@ -389,3 +389,10 @@ lc-qol (source: larpcity = larpcity/larp, GPL-3.0, range 712074e..origin/HEAD). 
   Run `cargo test --workspace` once without `LARP_TITLE_DATA` before a release.
 - The pad script (`LARP_INPUT_SCRIPT`) reaches the game's Settings screen with: menu, down x5, A, then
   right shoulder x8 for the Causeway tab (allow 4 s per tab change).
+
+## Ports 12-14 (kit 8)
+
+- `LARP_KEEP_WORLD_LOAD` (default on, upstream's name, `0`/`off` restores the old behaviour of no keep): the pipelines the title creates while its world loads (after the menu's hold, before its render phases) are made and kept, as many as Windows commit headroom allows (256 under 8 GiB, 512 from 8 GiB, 1024 from 16 GiB, none below the 4 GiB floor), instead of being made again at their first draws. Needs the render-phase detour to be placed. Source larpcity 41ad4993 (Dr.Jumbled, co-author vanya890) on e18ef2aad (morphberry), GPL-3.0.
+- `LARP_MIPS_MAKE_AHEAD` (default on, `0`/`off` restores): a mip handle's host texture is made on its own thread (`larp-mips-ahead`) when a copy into it is queued, not by the submitting thread's drain. Source larpcity 3bb6c427 (Dr.Jumbled), GPL-3.0; the drain-line diagnostics of that commit are not ported.
+- `LARP_MIPS_UPLOAD_STREAM` (default on, `0`/`off` restores): an unsent mip level is read from write-combined upload memory with aligned AVX2 streaming loads. Source larpcity fad4e5d2 (vanya890, co-author ows), GPL-3.0.
+- `LARP_WARM_MANIFEST_KNOBS` (default on, `0`/`off` restores): `LARP_FG_MIDFRAME` and `LARP_SHADER_SAVE` no longer change the warm manifest's identity. Source larpcity 22e84b85 (Yahia Kemari) and 485281ae (mihalij), GPL-3.0.
