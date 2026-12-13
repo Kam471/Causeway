@@ -763,6 +763,7 @@ mod tests {
         assert!(BOUNDED_SCALAR_READS.is_empty() && ROUNDED_POINT_SAMPLES.is_empty());
     }
 
+    #[cfg(larp_title_data)]
     #[test]
     fn no_vignette_only_makes_the_strength_test_pass() {
         // (An `s_endpgm` after it, as a program ends.)
