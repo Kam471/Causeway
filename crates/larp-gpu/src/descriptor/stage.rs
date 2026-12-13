@@ -2267,15 +2267,67 @@ impl Mine {
 
 /// The title released a resource whose views were table entries
 /// (`super::forget`): entry `i`'s view of `generation` answers no more.
-/// Called with the view table locked.
-pub(crate) fn forgot(i: u32, generation: u32) {
+/// Called with the view table locked; returns whether entry `i`'s page exists so the caller can
+/// retire any kept view after dropping `VIEWS`.
+pub(crate) fn forgot(i: u32, generation: u32) -> bool {
     count(N::Releases);
-    if let Some(e) = entry_made(i) {
-        let key = e.key.load(Acquire);
-        if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
-            moved_now();
-            count(N::Cleared);
-        }
+    let Some(e) = entry_made(i) else {
+        return false;
+    };
+    clear_released_key(e, generation);
+    true
+}
+
+/// Clears entry `e`'s published key if it still answers `generation`.
+fn clear_released_key(e: &Entry, generation: u32) {
+    let key = e.key.load(Acquire);
+    if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
+        moved_now();
+        count(N::Cleared);
+    }
+}
+
+/// `LARP_VIEW_RETIRE` (default on, `0`/`off` restores): the views of a released resource are
+/// retired once the table locks are dropped (not under them, and not left to the sweep), before
+/// the resource's host copy is let go. Source larp-city 3384f9f0 (ExzoTikStyle), GPL-3.0. Read once.
+pub(crate) fn retire_on_release() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_VIEW_RETIRE", crate::switch_on("LARP_VIEW_RETIRE"), "retiring staged views on release"))
+}
+
+/// Retires table entry `i`'s kept view for `generation` after `VIEWS` has been dropped. Rechecks
+/// the held generation under `e.kept` so a reused slot of a newer generation is preserved.
+fn forgot_in(table: &Table, ranged: &Mutex<Option<Ranged<u32, u32>>>, i: u32, generation: u32) -> Option<Ended> {
+    let e = table.made(i)?;
+    let mut held = e.kept.lock().unwrap_or_else(|e| e.into_inner());
+    if (held.as_ref()?.key >> 32) as u32 != generation {
+        return None;
+    }
+    clear_released_key(e, generation);
+    e.used.store(0, Relaxed);
+    // Its key cleared, then its place: it answers no more, and ends.
+    e.view.store(std::ptr::null_mut(), Release);
+    let kept = held.take()?;
+    if kept.range.is_some()
+        && let Some(ranged) = ranged.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        ranged.remove(i);
+    }
+    Some(Ended::Kept(kept))
+}
+
+/// Retires any kept views for `(entry, generation)` pairs collected while `VIEWS` was held,
+/// through [`retire_all`], once `VIEWS` has been dropped.
+pub(crate) fn retire_released(entries: &[(u32, u32)]) {
+    if entries.is_empty() {
+        return;
+    }
+    let retired: Vec<Ended> = entries
+        .iter()
+        .filter_map(|&(i, generation)| forgot_in(&TABLE, &RANGED, i, generation))
+        .collect();
+    if !retired.is_empty() {
+        retire_all(retired);
     }
 }
 
