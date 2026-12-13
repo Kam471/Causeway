@@ -392,8 +392,10 @@ export const META: Record<string, Meta> = {
   LARP_EXIT_GAME: ['exit game in the pause menu', 'game', 'adds the entry to the pause menu', B],
   LARP_OWNED: ['add-ons you own', 'game', 'store ids with commas between. the log names the ones asked for', { kind: 'text', unset: 'none' }],
   // experimental multiplayer (Causeway docs/multiplayer.md): off = as always
-  LARP_NATIVE_MODS: ['experimental multiplayer', 'game', 'sixm, fetched on first start. home in game: servers. first person on f12', B],
+  LARP_NATIVE_MODS: ['experimental multiplayer', 'game', 'sixm underneath, run by causeway: invites here and on the causeway tab', B],
   LARP_COOP: ['co-op with a friend', 'game', 'host, paste a friend\'s invite code, or rejoin. other builds: update first', { kind: 'text', unset: 'off' }],
+  LARP_COOP_NAME: ['your name in co-op', 'game', 'what friends see. 3 to 16 letters or digits. empty: a Player number', { kind: 'text', unset: 'random' }],
+  LARP_SIXM_UI: ['sixm as it comes', 'game', 'its own server browser, console, keys and updates. off: causeway runs it', B],
   LARP_NS_MULTIPLAYER: ['multiplayer in game settings', 'game', 'multiplayer rows on the game settings screen (causeway tab, native-settings)', B],
   LARP_MODS: ['mods folder', 'game', 'where native mods are. empty = mods beside larp.exe', PATH],
 
@@ -576,6 +578,13 @@ export function coopCode(text: string): string | null {
   const t = text.trim()
   if (!t || t.length > 200 || /[\s"'`$]/.test(t) || t.toLowerCase() === 'host') return null
   return t
+}
+
+/** a co-op name as typed: trimmed, 3 to 16 letters, digits, spaces, _ or -, starting and ending
+ * with a letter or digit (the check multiplayer.ps1 makes). null when it is not usable */
+export function coopName(text: string): string | null {
+  const t = text.trim()
+  return /^[A-Za-z0-9][A-Za-z0-9 _-]{1,14}[A-Za-z0-9]$/.test(t) ? t : null
 }
 
 /** the co-op mode the LARP_COOP value stands for: unset is play alone */

@@ -771,14 +771,26 @@ export const IMPACT: Record<string, Impact> = {
   LARP_NATIVE_MODS: {
     fps: 'not measured', risk: 'watch', why: 'off: experimental, not tried on this pc yet.',
     speed: 'meh', ...SAME,
-    simple: 'experimental multiplayer: loads the sixm mod so you can play with friends.',
-    detail: 'loads sixm, the community multiplayer mod, from the mods folder. it is fetched from its own release page on the first start with this on, then updates itself. home in game opens the servers, and first person moves to f12. off by default: experimental, no game was run with it on this layer yet. off = the game starts as always.',
+    simple: 'experimental multiplayer: play with a friend, with the sixm mod running underneath.',
+    detail: 'loads sixm, the community multiplayer mod, from the mods folder. the pinned version is fetched on the first start and put back if it changes, so everyone runs the same one. causeway runs it: its server browser and console stay closed (insert and end open them if you need them), it does not ask for a name, and you invite or join from here or from the causeway tab of the game settings. t opens chat, n is talk, first person stays on f8. sixm still shows its own short note when the game starts. off by default: experimental, no game was run with it on this layer yet. off = the game starts as always.',
   },
   LARP_COOP: {
     fps: 'not measured', risk: 'watch', why: 'off: experimental, not tried on this pc yet.',
     speed: 'meh', ...SAME,
     simple: 'co-op with a friend: host a game, or join one with their invite code.',
     detail: 'host starts a hidden sixm server, puts its invite code on the clipboard and in play\\coop-invite.txt, then joins it. a friend\'s invite code joins their game instead. turns on experimental multiplayer by itself. off by default: experimental, and missions are not shared.',
+  },
+  LARP_COOP_NAME: {
+    fps: 'no change', risk: 'safe', why: 'not set: a Player number, picked once and kept.',
+    speed: 'meh', ...SAME,
+    simple: 'the name your friends see in co-op.',
+    detail: 'written to sixm before the game starts, so sixm never stops to ask for one. 3 to 16 letters, digits, spaces, _ or -, starting and ending with a letter or digit. empty keeps the name you had, or picks a Player number once.',
+  },
+  LARP_SIXM_UI: {
+    fps: 'no change', risk: 'watch', why: 'off: causeway runs sixm and keeps its own screens closed.',
+    speed: 'meh', ...SAME,
+    simple: 'shows sixm as it comes: its own server browser, console, keys and updates.',
+    detail: 'for players who want sixm itself. on: its browser opens on start and on home, its console is on f8, it updates itself (the next start with this off puts the pinned one back), and first person moves to f12 again. off: causeway runs it underneath.',
   },
   LARP_MODS: {
     fps: 'no change', risk: 'watch', why: 'not set: the mods beside the game are used.',

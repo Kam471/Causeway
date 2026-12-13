@@ -14,6 +14,7 @@ import {
   choiceOp,
   choicesOf,
   coopCode,
+  coopName,
   coopMode,
   easyShaderOptions,
   featureOf,
@@ -489,6 +490,17 @@ test('the invite code field: trimmed, one word, no quotes, at most 200 character
     assert.equal(coopCode(bad), null, JSON.stringify(bad))
   }
   assert.equal(coopCode('x'.repeat(200)), 'x'.repeat(200))
+})
+
+test('the co-op name field: what multiplayer.ps1 takes, so sixm never asks', () => {
+  assert.equal(coopName('  Kam 471 '), 'Kam 471')
+  assert.equal(coopName('a_b-c'), 'a_b-c')
+  for (const bad of ['', 'ab', '_abc', 'abc-', 'x'.repeat(17), 'a"b"c', 'tab\tname', 'n\u00e4me']) {
+    assert.equal(coopName(bad), null, JSON.stringify(bad))
+  }
+  assert.equal(coopName('x'.repeat(16)), 'x'.repeat(16))
+  assert.deepEqual(META.LARP_COOP_NAME[3], { kind: 'text', unset: 'random' })
+  assert.deepEqual(META.LARP_SIXM_UI[3], { kind: 'bool' })
 })
 
 const LIVE = 'C:\\GTA6\\play\\bin\\launch-200-fix.ps1'

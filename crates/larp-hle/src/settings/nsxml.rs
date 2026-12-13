@@ -116,6 +116,7 @@ pub(crate) fn xml(data_dir: Option<&Path>) -> String {
         invite: env("LARP_COOP_INVITE"),
         ready: env("LARP_COOP_READY"),
         first_person: env("LARP_FIRST_PERSON_KEY"),
+        sixm_ui: env("LARP_SIXM_UI").as_deref() == Some("1"),
     };
     xml_with(data_dir, &extras)
 }
@@ -138,6 +139,11 @@ pub(crate) struct Extras {
     pub ready: Option<String>,
     /// `LARP_FIRST_PERSON_KEY`, if set.
     pub first_person: Option<String>,
+    /// `LARP_SIXM_UI=1`: sixm as it comes, its server browser and console
+    /// on the keys the launch script seeds for it (Home, F8). Off: Causeway
+    /// runs sixm underneath, and only its chat, players, ride along, spawn
+    /// and talk keys are shown.
+    pub sixm_ui: bool,
 }
 
 /// A row: a choice written to `settings.ini`, or a line to read.
@@ -218,7 +224,7 @@ fn extra_sections(x: &Extras) -> String {
             Extra::Choice {
                 key: "multiplayer",
                 label: "Multiplayer (experimental)",
-                about: "sixm multiplayer: downloaded on the first start, then Home (keyboard) or RB + Up (pad) opens its servers. Off: the game as always. Takes effect at the next start; the launcher's own switch wins over it.",
+                about: "Play with a friend: invite or join here or in the launcher. The multiplayer add-on is downloaded on the first start. Off: the game as always. Takes effect at the next start; the launcher's own switch wins over it.",
                 choices: &[("off", "Off"), ("on", "On")],
                 default_label: "Launcher decides",
             },
@@ -264,13 +270,15 @@ fn extra_sections(x: &Extras) -> String {
         ];
         if x.mods_on {
             lines.extend([
-                ("Servers (sixm)", "Home, or RB + Up".to_owned()),
-                ("Chat (sixm)", "T, or LB + Right".to_owned()),
-                ("Players (sixm)", "RB + Down".to_owned()),
-                ("Ride along (sixm)", "H, or RB + Right".to_owned()),
-                ("Talk (sixm)", "hold N".to_owned()),
-                ("sixm console", "F8".to_owned()),
+                ("Chat", "T, or LB + Right".to_owned()),
+                ("Players", "RB + Down".to_owned()),
+                ("Ride along", "H, or RB + Right".to_owned()),
+                ("Spawn a car", "F3, or LB + Left".to_owned()),
+                ("Talk", "hold N".to_owned()),
             ]);
+            if x.sixm_ui {
+                lines.extend([("Servers (sixm)", "Home, or RB + Up".to_owned()), ("sixm console", "F8".to_owned())]);
+            }
         }
         let rows: Vec<Extra> = lines
             .iter()
@@ -359,7 +367,7 @@ mod tests {
 
     #[test]
     fn every_written_key_is_a_known_extra() {
-        let x = Extras { multiplayer: true, actions: true, mods_on: true, invite: Some("sixm-abcd-efgh-jkmn-8092".into()), ready: Some("build=8092;firewall=allowed".into()), first_person: None };
+        let x = Extras { multiplayer: true, actions: true, mods_on: true, invite: Some("sixm-abcd-efgh-jkmn-8092".into()), ready: Some("build=8092;firewall=allowed".into()), first_person: None, sixm_ui: false };
         let text = xml_with(None, &x);
         for key in super::super::extras::KEYS {
             assert_eq!(text.matches(&format!(" key=\"{key}\"")).count(), 1, "{key}");
@@ -368,7 +376,11 @@ mod tests {
         }
         assert!(text.contains("default-label=\"sixm-abcd-efgh-jkmn-8092\""));
         assert!(text.contains("label=\"Ready check: firewall\"") && text.contains("default-label=\"allowed\""));
-        assert!(text.contains("label=\"Servers (sixm)\"") && text.contains("default-label=\"F12\""));
+        // Causeway runs sixm: its chat and the rest show, its browser and console do not.
+        assert!(text.contains("label=\"Chat\"") && text.contains("default-label=\"F12\""));
+        assert!(!text.contains("(sixm)") && !text.contains("sixm console") && !text.contains("sixm multiplayer"));
+        let as_comes = xml_with(None, &Extras { sixm_ui: true, ..x });
+        assert!(as_comes.contains("label=\"Servers (sixm)\"") && as_comes.contains("label=\"sixm console\""));
         // A read-only row has no key or choices; a choice row has two or more.
         for row in text.split("<row ").skip(1) {
             let head = row.split('>').next().unwrap_or_default();

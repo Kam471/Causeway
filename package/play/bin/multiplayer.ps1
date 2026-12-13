@@ -22,6 +22,11 @@ param([Parameter(Mandatory)][string]$Bin, [string]$Title)
 $release = 'p11.190'
 $base = "https://github.com/traidy2222/sixm/releases/download/$release"
 $modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = '32420A86825FA9151E0CCBC7000CE3E06A297B479EC9D6F971F8855B5740DAFF' }
+# The files in the mod zip, so every Causeway player runs the very same sixm (its own updater is
+# off under Causeway, see step 2).
+$modFiles = @{ 'sixm.dll' = 'B2363B6F45CD77DD4C9FA29A8966288D23F11936A54A8845963C4A39783495D6'; 'sixm_host.dll' = '81E47F66D50EB629772073F2DE5E5704331162DBF5328DAA3737FDF233141543' }
+# LARP_SIXM_UI=1: sixm as it comes (its browser, console keys, updates); unset: sixm stays underneath.
+$sixmUi = "$env:LARP_SIXM_UI".Trim() -eq '1'
 $serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '8AC9C12CBE439552E5E7283217FA7EE03BB3778BAC6276C874FCA12AA008C07E' }
 
 $play = Split-Path -Parent $Bin
@@ -112,8 +117,16 @@ function Set-SixmJoin([string]$to) {
     Set-Content -LiteralPath (Join-Path $play 'coop-joined.txt') -Value $to -NoNewline -Encoding ASCII
 }
 
-# 1. sixm in the mods folder.
+# 1. sixm in the mods folder: the pinned files, unless the player asked for sixm as it comes.
 $ready = (Test-Path (Join-Path $mods 'sixm_host.dll')) -and (Test-Path (Join-Path $mods 'sixm.dll'))
+if ($ready -and -not $sixmUi) {
+    foreach ($f in $modFiles.Keys) {
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $mods $f)).Hash -ne $modFiles[$f]) {
+            Write-Host "multiplayer: $f is not the pinned one (sixm updated itself); putting back $release"
+            $ready = $false
+        }
+    }
+}
 if (-not $ready) {
     $work = New-WorkFolder
     try {
@@ -130,17 +143,67 @@ if (-not $ready) {
 }
 if (-not $ready) { return }
 
-# 2. Keys: the server browser on Home and the console on F8, clear of the layer's F7, F9, F10 and
-# F11 (first person moves to F12 while mods are on). Only when the player has none of their own.
+# 2. sixm underneath: Causeway's launcher and the game's Causeway tab do the inviting and joining,
+# so nothing of sixm's opens by itself. Its browser does not open on start (no-browser.txt), it
+# does not update itself (no-update.txt: everyone keeps the pinned build), its browser and console
+# move to Insert and End with no pad button (F8 stays first person), and the player has a name, so
+# sixm never stops to ask for one. Chat (T, LB + Right), players (RB + Down), ride along (H,
+# RB + Right) and talk (N) stay. A bindings file the player made in sixm is kept.
+# LARP_SIXM_UI=1 leaves all of sixm's own as it comes.
+function Set-CausewayProfile {
+    New-Item -ItemType Directory -Force $sixmData | Out-Null
+    foreach ($f in 'no-browser.txt', 'no-update.txt') {
+        Set-Content -LiteralPath (Join-Path $sixmData $f) -Value 'causeway' -Encoding ASCII
+    }
+    # The key file an earlier Causeway seeded (Home and F8) goes.
+    $keys = Join-Path $sixmData 'keys.txt'
+    if ((Test-Path -LiteralPath $keys) -and (Get-Content -LiteralPath $keys -Raw).Trim() -eq "menu=Home`r`nconsole=F8") { Remove-Item -LiteralPath $keys }
+    $bindings = Join-Path $sixmData 'bindings.json'
+    $ours = (Test-Path -LiteralPath $bindings) -and (Get-Content -LiteralPath $bindings -Raw) -match '"causeway"'
+    if ($ours -or -not (Test-Path -LiteralPath $bindings)) {
+        # sixm's 18 actions: key (Windows key code) and pad button bits, as its own defaults but
+        # the browser on Insert and the console on End, neither on the pad.
+        $rows = @(
+            @('menu', 0x2D, 0), @('console', 0x23, 0), @('ride', 0x48, 0xA00), @('spawn', 0x72, 0x500),
+            @('chat', 0x54, 0x600), @('command_chat', 0xBF, 0), @('roster', 0xC0, 0x880), @('talk', 0x4E, 0),
+            @('up', 0x26, 0x40), @('down', 0x28, 0x80), @('left', 0x25, 0x100), @('right', 0x27, 0x200),
+            @('accept', 0x0D, 0x4), @('back', 0x1B, 0x8), @('secondary', 0x52, 0x10), @('tertiary', 0x4D, 0x20),
+            @('page_up', 0x21, 0x400), @('page_down', 0x22, 0x800)
+        ) | ForEach-Object { '{"id":"' + $_[0] + '","key":' + $_[1] + ',"pad":' + $_[2] + '}' }
+        Set-Content -LiteralPath $bindings -Encoding ASCII -Value ('{"layout":3,"causeway":true,"rows":[' + ($rows -join ',') + ']}')
+    }
+    # The name friends see: LARP_COOP_NAME, else the one sixm has, else Player-<4 digits>, once.
+    $nameFile = Join-Path $sixmData 'name.txt'
+    $name = "$env:LARP_COOP_NAME".Trim()
+    if ($name -and $name -notmatch '^[A-Za-z0-9][A-Za-z0-9 _-]{1,14}[A-Za-z0-9]$') {
+        Write-Warning "co-op: name '$name' not used: 3 to 16 letters, digits, spaces, _ or -, starting and ending with a letter or digit"
+        $name = ''
+    }
+    $had = if (Test-Path -LiteralPath $nameFile) { (Get-Content -LiteralPath $nameFile -Raw).Trim() } else { '' }
+    if (-not $name -and ($had -eq '' -or $had -eq 'player' -or $had -eq 'unnamed')) { $name = 'Player-' + (Get-Random -Minimum 1000 -Maximum 10000) }
+    if ($name -and $name -ne $had) { Set-Content -LiteralPath $nameFile -Value $name -NoNewline -Encoding ASCII }
+    # sixm's console is off F8 now: first person stays there.
+    if (-not $env:LARP_FIRST_PERSON_KEY) { $env:LARP_FIRST_PERSON_KEY = 'F8' }
+}
 try {
-    if (-not (Test-Path (Join-Path $sixmData 'bindings.json')) -and -not (Test-Path (Join-Path $sixmData 'keys.txt'))) {
-        New-Item -ItemType Directory -Force $sixmData | Out-Null
-        Set-Content -LiteralPath (Join-Path $sixmData 'keys.txt') -Value "menu=Home`r`nconsole=F8" -Encoding ASCII
+    if ($sixmUi) {
+        foreach ($f in 'no-browser.txt', 'no-update.txt', 'bindings.json') {
+            $path = Join-Path $sixmData $f
+            if ((Test-Path -LiteralPath $path) -and (Get-Content -LiteralPath $path -Raw) -match '^\s*causeway\s*$|"causeway"') { Remove-Item -LiteralPath $path }
+        }
+        # Its browser and console off the layer's F9 and F10, as before Causeway ran it: Home and F8.
+        if (-not (Test-Path (Join-Path $sixmData 'bindings.json')) -and -not (Test-Path (Join-Path $sixmData 'keys.txt'))) {
+            New-Item -ItemType Directory -Force $sixmData | Out-Null
+            Set-Content -LiteralPath (Join-Path $sixmData 'keys.txt') -Value "menu=Home`r`nconsole=F8" -Encoding ASCII
+        }
+        Write-Host 'multiplayer: sixm as it comes (LARP_SIXM_UI=1): Home its server browser, F8 its console, first person F12'
+    } else {
+        Set-CausewayProfile
+        Write-Host 'multiplayer: on, run by Causeway. invites in the launcher, rows on the game Settings screen (Causeway tab). T chat, N talk'
     }
 } catch {
-    Write-Warning "multiplayer: sixm keys not set: $($_.Exception.Message)"
+    Write-Warning "multiplayer: sixm settings not written: $($_.Exception.Message)"
 }
-Write-Host 'multiplayer: in the game, Home opens the server browser, F8 the sixm console, T the chat'
 
 # The game's status line for the launcher (play\coop-status.txt), and the layer's notices.
 $statusFile = Join-Path $play 'coop-status.txt'
