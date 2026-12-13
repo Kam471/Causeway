@@ -17,7 +17,7 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 | GIMZZY build of larp | GIMZZY | GPL-3.0-or-later, with a 7(b) attribution term ([COPYRIGHT-GIMZZY.txt](COPYRIGHT-GIMZZY.txt)) | The layer tree this repository starts from: audio, 1440p, water and shadow fixes, Streamline frame generation, fullscreen, keyboard layout, drive mode. No public repository; the source came with the build |
 | [Darner](https://git.gtahub.st/TrustNo1/Darner) | TrustNo1 and contributors | GPL-3.0 | Streamline frame generation, mouse look, mouse buttons and key prompts (through GIMZZY), the keyboard and mouse bindings, map and menu hooks, the PS5 haptics path |
 | [VODKA](https://github.com/skuza-oss/vodka) | skuza and contributors | GPL-3.0-or-later | The launcher's base (window shell, themes, icons, Tauri layout, PC setup checks); in the layer: live button prompts, held CPU clocks, frame-wait spin, HDR metadata, depth pipeline wait, arena keep, pager backoff, one call for helper lists |
-| [DropItLikeItsHot](https://github.com/RicerBoy/DropItLikeItsHot) (DILIH) | RicerBoy and contributors | GPL-3.0 | Ray tracing preset (`LARP_RT_PRESET=fast`), exit game in the pause menu, pad hides the cursor, photo mode, trigger strength, monitor pick, first person, audio gain and reverb |
+| [DropItLikeItsHot](https://github.com/RicerBoy/DropItLikeItsHot) (DILIH) | RicerBoy and contributors | GPL-3.0 | Ray tracing preset (`LARP_RT_PRESET=fast`), write-combined page keep, mesh shader exact counts, shader loop and join clean-up, exit game in the pause menu, pad hides the cursor, photo mode, trigger strength, monitor pick, first person, audio gain and reverb |
 | [Delusion](https://github.com/DelusionalWizard/Delusion) and [DelusionFix](https://github.com/DelusionalWizard/DelusionFix) | DelusionalWizard | GPL-3.0-or-later | View-finish guard, Reflex sleep skip, range-allocator lock, `v_interp_p2_f16` fix |
 | [bandaid](https://github.com/dasidk/bandaid) | dasidk and contributors | GPL-3.0 | Mesh pipeline warm-up (`LARP_MESH_WARM`) |
 | [LarpCeption](https://github.com/larpalpatin/LarpCeption) | larpalpatin | GPL-3.0 | Mip textures made on the DirectStorage worker (`LARP_MIPS_PRECREATE`) |
@@ -28,6 +28,10 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 | [larp-weather-fix](https://github.com/sov87/larp-weather-fix) | sov87 | GPL-3.0 | Weather and seasons move again (`LARP_WEATHER_FIX`, through DILIH) |
 | [Larp-Universal-Rain-Fix](https://github.com/KetcappDev/Larp-Universal-Rain-Fix) | KetcappDev | MIT | Rainy weather types given a preset that rains (`LARP_RAIN_FIX`) |
 | larp-xmem | DekompileDisDih (Linux and AMD upstream: [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)) | GPL-3.0 | Shader wait budget for the newest frame; launcher start choices |
+| [clancy-larp](https://github.com/ka1qux/clancy-larp) | ka1qux | GPL-3.0 | Buffer-copy and streaming read fixes, barrier ranges that no longer wrap, unset constant views read zeros, vertex and index views cut to the host copy, recording thread priority |
+| [LarpRTX](https://github.com/cixxwastaken/larp-rtx) | cixxwastaken, whysoparasocial, Lakanya | GPL-3.0 | Targeted barriers around the layer's own copies, memory windows kept clear of buffers the card took |
+| [funk-larp](https://github.com/funkyraptorzz/funk-larp) | finn | GPL-3.0 | Heap feed fast path, mimalloc for the layer's own allocations (`LARP_HEAP`) |
+| [larp-duelsense](https://github.com/iPrintScreen/larp-duelsense) | iPrintScreen | GPL-3.0 | DualSense native HID: retried rumble and trigger writes, the player LED |
 | [XCL](https://github.com/ivall/xcl) | ivall and contributors | GPL-2.0-only | Reference only: how the title behaves under another layer. No code copied |
 
 ## Ideas only, no code copied
@@ -39,10 +43,22 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 | [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) | outcome | none stated | The idea of a HUD shaped for 32:9 screens |
 | [rickestrickster/larp](https://github.com/rickestrickster/larp) | rickestrickster | GPL-3.0 | Research: join wake, record-set guard, buffer counts for frame generation |
 | [jaxe](https://git.gtahub.st/MrEikka/jaxe) | MrEikka | GPL-3.0 | Research: direct heap feed, barrier dedup |
+| [furrVI-launcher](https://github.com/furrVIco/furrVI-launcher), [Kira-Launcher](https://github.com/realBritakee/Kira-Launcher), [GotTwoApples](https://github.com/TideOPL/GotTwoApples), [Meritline](https://github.com/iamdopamine/Meritline), [SumoNoir-Achievements](https://github.com/Sumo1433/SumoNoir-Achievements) | furrVIco, realBritakee, TideOPL, iamdopamine, Sumo1433 | GPL-3.0 (no licence stated counts as GPL-3.0 under the community rule) | Launcher ideas: onboarding, co-op invite flow, achievements |
 | [hotscarlett](https://git.disroot.org/HotDaduska/hotscarlett) | HotDaduska | GPL-3.0 | Research only |
 | [Parakeet](https://github.com/lowtidev/Parakeet) | lowtidev | GPL-3.0 | Research only |
 | [dualsense-ps5-parity](https://github.com/Chris346logo/dualsense-ps5-parity) | Chris346logo | GPL-3.0 | A checklist for DualSense features against the PS5 |
 | [SandBar](https://github.com/SandBar-developer/VIctory-SandBar), [foxhound](https://github.com/readmet3xt-lab/foxhound) | SandBar-developer, readmet3xt-lab | GPL-3.0 | The earlier Causeway (before 2026-12-09) was built on SandBar; its history is still in this repository |
+
+## Add-ons the launcher can fetch
+
+Not in this repository and not in the download. The launcher fetches them from their makers when
+you turn on the switch that needs them, and each keeps its own licence.
+
+| Project | By | Licence | What it does in Causeway |
+|---|---|---|---|
+| [sixm](https://github.com/traidy2222/sixm) | traidy2222 | GPL-3.0 | Experimental co-op with a friend: shared world, cars, traffic, radio, time and weather |
+| [native-settings](https://git.gtahub.st/rdtg/native-settings) | Julian (rdtg) | GPL-3.0 | Causeway's settings inside the game's own Settings screen |
+| [VISE](https://github.com/letilav0/VISE) | letilav0 | MIT | The loader native-settings runs in |
 
 ## Tools and runtime files
 

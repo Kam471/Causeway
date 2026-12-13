@@ -7,6 +7,21 @@ body:
       value: |
         Search the open issues first; if yours is there, add your log to it instead.
         Never attach game files, gameplay videos, or links to where to get the game.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options:
+        - Installer or updates
+        - Launcher
+        - Crash or freeze
+        - Picture
+        - Frame rate or stutter
+        - Controls (pad, keyboard, mouse)
+        - Co-op (experimental)
+        - Something else
+    validations:
+      required: true
   - type: textarea
     id: what
     attributes:

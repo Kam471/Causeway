@@ -3,36 +3,55 @@
 You need your own copy of the title's Xbox Series build, version 1.0.2.1 (the folder that holds
 `game_scarlett_master.exe`). Nothing from the game comes with Causeway.
 
+## The installer (recommended)
+
+1. Download `Causeway_<version>_x64-setup.exe` from the newest
+   [release](https://github.com/Kam471/Causeway/releases/latest).
+2. Run it. It installs the launcher to `C:\Program Files\Causeway` and adds a Start menu
+   shortcut. The installer is not code-signed, so Windows SmartScreen may say the publisher is
+   unknown: choose *More info*, then *Run anyway*. You can check the file against the release's
+   `SHA256SUMS` first.
+3. Open Causeway from the Start menu. The intro asks for:
+   - a **play folder**: the game build, saves, logs and the shader cache go here, so pick a drive
+     with a few GB free;
+   - your **game folder**: the one that holds `game_scarlett_master.exe`.
+4. Press play. The first start builds every shader before the first frame: this takes a while,
+   once per version.
+
+The launcher checks this repository's releases and updates itself and the game build, verifying
+each download against `SHA256SUMS`. Your play folder, saves and settings are kept across updates.
+
+## The zip (no installer)
+
+Each release also has the game build as a zip, for people who would rather not install anything.
+
+1. Unzip anywhere with a few GB free.
+2. Run `play\configure.cmd` and paste the folder that holds `game_scarlett_master.exe`.
+3. Start `Causeway.cmd`. If you moved `causeway.exe` out of its folder, the launcher asks for the
+   Causeway folder on its first start.
+
+The zip does not update itself: download the next release and unzip it over the old one.
+
 ## Folder layout
 
 ```
-Causeway\
-  Causeway.cmd                 opens the launcher
-  launcher\causeway.exe        the launcher
+<play folder>\
+  launcher.json                your launcher settings
   play\
     configure.cmd              names your game folder (writes play\game-dir.txt)
     series-x.cmd, series-s.cmd start the game without the launcher
     options.ini                frame-rate cap and stream budget
     bin\launch.ps1             the switches (the launcher shows them; edit by hand if you like)
     bin\larp.exe               the layer
-  game\                        optional: put the game here, or anywhere else
+    data\                      saves and settings
+    logs\                      play.log and friends
+    cache\                     the shader cache
+  backups\                     save backups taken before each start
 ```
-
-The launcher and the game keep everything inside this folder: the shader cache in `play\cache`,
-saves and settings in `play\data`, logs in `play\logs`, save backups in `backups`.
-
-## First start
-
-1. Unzip anywhere with a few GB free (the shader cache grows to a few GB).
-2. Run `play\configure.cmd` and paste the folder that holds `game_scarlett_master.exe`.
-3. Start `Causeway.cmd`. If you moved `causeway.exe` out of its folder, the launcher asks for the
-   Causeway folder on its first start.
-4. Press play. The first start builds every shader before the first frame: this takes a while,
-   once per version.
 
 ## Optional files
 
-These are not in the zip; each comes from its maker under its own licence. Put them in `play\bin`:
+These are not included; each comes from its maker under its own licence. Put them in `play\bin`:
 
 - **DLSS**: NVIDIA's `nvngx_dlss.dll` (and `nvngx_dlssg.dll` for frame generation) in `play\bin\dlss`.
 - **Streamline frame generation**: NVIDIA Streamline's runtime files in `play\bin\streamline`.
@@ -43,7 +62,7 @@ These are not in the zip; each comes from its maker under its own licence. Put t
 ## About the download
 
 A release built without the title data has the hooks and shader fixes that need it turned off;
-the release notes say which kind each zip is. Builds you make yourself with `LARP_TITLE_DATA`
+the release notes say which kind each one is. Builds you make yourself with `LARP_TITLE_DATA`
 have everything.
 
 ## Problems
@@ -51,3 +70,11 @@ have everything.
 Open the launcher's console page for the log, or `play\logs\play.log`. When asking for help, say
 your GPU, driver, Windows version and the release, and attach the log. Check it first for your
 Windows user name.
+
+| It says | Try |
+|---|---|
+| Windows protected your PC | *More info*, then *Run anyway* (the installer is not code-signed) |
+| The first start sits on a black screen | It is building shaders; the console page shows progress. Once per version |
+| Stutters in the first minutes | Shaders still warming; it settles. The PC setup page checks the NVIDIA shader heap |
+| Game folder not found | Point the launcher at the folder that holds `game_scarlett_master.exe` itself |
+| Crashes on start | The launcher's crash help names the exit code and the usual fix |
