@@ -296,6 +296,15 @@ test('the table: every entry has a group that exists and short lowercase words',
   }
 })
 
+test('multiplayer groundwork: the mods switch is a plain on/off and the folder a path', () => {
+  assert.deepEqual(META.LARP_NATIVE_MODS[3], { kind: 'bool' })
+  assert.equal(META.LARP_NATIVE_MODS[1], 'game')
+  assert.deepEqual(META.LARP_MODS[3], { kind: 'path' })
+  // hidden for now: the package script has no line for either, so the launcher lists neither
+  const script = readFileSync(new URL('../../package/play/bin/launch.ps1', import.meta.url), 'utf8')
+  assert.ok(!/LARP_NATIVE_MODS|LARP_MODS\b/.test(script))
+})
+
 // set CAUSEWAY_LIVE_SCRIPT to a daily script to check it against the table; unset: skipped
 const LIVE = process.env.CAUSEWAY_LIVE_SCRIPT ?? ''
 test('the daily script on this machine: every switch is in the table', { skip: (!LIVE || !existsSync(LIVE)) && 'CAUSEWAY_LIVE_SCRIPT not set to an existing script' }, () => {

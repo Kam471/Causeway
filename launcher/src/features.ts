@@ -207,6 +207,9 @@ export const META: Record<string, Meta> = {
   LARP_PHOTO: ['photo mode', 'game', 'saves pngs to pictures\\larp photos', INV],
   LARP_EXIT_GAME: ['exit game in the pause menu', 'game', 'adds the entry to the pause menu', B],
   LARP_OWNED: ['add-ons you own', 'game', 'store ids with commas between. the log names the ones asked for', { kind: 'text', unset: 'none' }],
+  // multiplayer groundwork (hidden: no line in the package script yet, docs/multiplayer.md)
+  LARP_NATIVE_MODS: ['native mods', 'game', 'loads every dll in the mods folder. multiplayer mods need it', B],
+  LARP_MODS: ['mods folder', 'game', 'where native mods are. empty = mods beside larp.exe', PATH],
 
   // diagnostics and folders
   LARP_LOG: ['log detail', 'diagnostics', 'what goes into play.log', { kind: 'text' }],

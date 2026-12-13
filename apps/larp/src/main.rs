@@ -12,6 +12,7 @@ mod heap_events;
 mod hooks;
 mod inspect;
 mod mips;
+mod mods;
 mod pieces;
 mod precompile;
 mod run;

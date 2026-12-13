@@ -141,6 +141,8 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 | `LARP_PHOTO` | photo mode | saves pngs to pictures\\larp photos | off |
 | `LARP_EXIT_GAME` | exit game in the pause menu | adds the entry to the pause menu | on: 1 |
 | `LARP_OWNED` | add-ons you own | store ids with commas between. the log names the ones asked for | off |
+| `LARP_NATIVE_MODS` | native mods | loads every dll in the mods folder. multiplayer mods need it | not there (hidden, [multiplayer.md](multiplayer.md)) |
+| `LARP_MODS` | mods folder | where native mods are. empty = mods beside larp.exe | not there (hidden) |
 
 ## diagnostics
 
