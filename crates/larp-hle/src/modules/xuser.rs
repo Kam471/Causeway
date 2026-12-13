@@ -230,6 +230,7 @@ extern "system" fn token_async(
     let method = text(method).unwrap_or_default();
     let url = text(url).unwrap_or_default();
     tracing::debug!(url, "token and signature: offline");
+    note_service(&method, &url);
     // An achievements progress update carries the progress in its body
     // (`crate::achievements`); the reply to the title stays the same.
     if crate::achievements::enabled()
@@ -343,3 +344,25 @@ static DEVICE_VTABLE: Methods<6> = Methods([
     register as *const (),        // 0x20 device association changed
     unregister as *const (),      // 0x28
 ]);
+
+/// Each service the title asks a token for, logged once at info: the method, host
+/// and the path with its user, ids and numbers replaced, so a log shows which
+/// Xbox services the title would use (presence, achievements, ...) without any id.
+fn note_service(method: &str, url: &str) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let shape: Vec<String> = path
+        .split('/')
+        .map(|p| {
+            if p.is_empty() || p.chars().all(|c| c.is_ascii_alphabetic()) { p.to_owned() } else { "*".to_owned() }
+        })
+        .collect();
+    let key = format!("{method} {} {}", host.to_ascii_lowercase(), shape.join("/"));
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() < 64 && !seen.contains(&key) {
+        tracing::info!("xbox service asked for: {key}");
+        seen.push(key);
+    }
+}
