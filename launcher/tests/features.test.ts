@@ -296,13 +296,17 @@ test('the table: every entry has a group that exists and short lowercase words',
   }
 })
 
-test('multiplayer groundwork: the mods switch is a plain on/off and the folder a path', () => {
+test('experimental multiplayer: one on/off switch, off in the package script', () => {
   assert.deepEqual(META.LARP_NATIVE_MODS[3], { kind: 'bool' })
   assert.equal(META.LARP_NATIVE_MODS[1], 'game')
   assert.deepEqual(META.LARP_MODS[3], { kind: 'path' })
-  // hidden for now: the package script has no line for either, so the launcher lists neither
   const script = readFileSync(new URL('../../package/play/bin/launch.ps1', import.meta.url), 'utf8')
-  assert.ok(!/LARP_NATIVE_MODS|LARP_MODS\b/.test(script))
+  const sw = parse(script).find(s => s.name === 'LARP_NATIVE_MODS')
+  assert.ok(sw, 'the script has the line')
+  assert.equal(boolOn({ kind: 'bool' }, sw.def), false, 'off by default: the game starts as always')
+  assert.deepEqual(boolOp('LARP_NATIVE_MODS', { kind: 'bool' }, true), { name: 'LARP_NATIVE_MODS', on: true, val: '"1"' })
+  // the folder line stays out: the default (bin\mods) is what the download fills
+  assert.ok(!/\$env:LARP_MODS\b/.test(script))
 })
 
 // set CAUSEWAY_LIVE_SCRIPT to a daily script to check it against the table; unset: skipped

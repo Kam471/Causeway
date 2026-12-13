@@ -103,6 +103,7 @@ const QUICK: Record<string, QuickToggle[]> = {
   world: [
     { name: 'LARP_WEATHER_FIX', label: 'weather', hint: 'weather and seasons move again' },
     { name: 'LARP_RAIN_FIX', label: 'rain', hint: 'rainy weather really rains' },
+    { name: 'LARP_NATIVE_MODS', label: 'multiplayer', hint: 'experimental. sixm, fetched on first start. f8 in game opens the servers' },
   ],
   picture: [
     { name: 'LARP_HDR', label: 'hdr', hint: 'hdr10 output, for an hdr screen with hdr turned on in windows' },

@@ -155,6 +155,10 @@ $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides whil
 # $env:LARP_AUDIO_REVERB = "0"  # ab-1215 (DILIH): 0 turns the game's reverb off
 # $env:LARP_PIPELINE_BUDGET_NEWEST = "1"  # ab-1215 (larp-xmem): the per-frame shader wait budget belongs to the newest frame
 
+# --- ab-1229: experimental multiplayer ---
+# $env:LARP_NATIVE_MODS = "1"  # ab-1229: experimental multiplayer (sixm, GPL-3.0): downloaded into bin\mods on the first start, F8 in the game opens its server browser, first person moves to F12. off = as always
+if ($env:LARP_NATIVE_MODS -eq '1') { & (Join-Path $bin 'multiplayer.ps1') -Bin $bin }
+
 $logs = Join-Path $here 'logs'
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
 $log = Join-Path $logs 'play.log'

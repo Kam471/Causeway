@@ -85,9 +85,14 @@ pub(crate) fn load() {
             Err(code) => println!("mods           {name} not loaded (error {code})"),
         }
     }
-    // A mod's own keys can clash with the layer's (the first person key is F8 unless set).
-    if std::env::var("LARP_FIRST_PERSON_KEY").ok().is_none_or(|k| k.trim().eq_ignore_ascii_case("F8")) {
-        println!("mods           first person is on F8: set LARP_FIRST_PERSON_KEY if a mod uses F8");
+    // The multiplayer mod opens its server browser on F8: with mods on, an unset first person
+    // key is F12 (`larp_hle` gameinput); one set to F8 by hand stays and clashes.
+    match std::env::var("LARP_FIRST_PERSON_KEY").ok() {
+        None => println!("mods           first person key moved to F12 (mods use F8)"),
+        Some(k) if k.trim().eq_ignore_ascii_case("F8") => {
+            println!("mods           first person is on F8 by LARP_FIRST_PERSON_KEY: a mod's F8 clashes");
+        }
+        Some(_) => {}
     }
 }
 
