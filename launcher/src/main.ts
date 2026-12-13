@@ -25,6 +25,7 @@ import {
   choiceOp,
   choicesOf,
   coopCode,
+  coopName,
   coopMode,
   easyShaderOptions,
   featureOf,
@@ -1497,6 +1498,8 @@ let coopJoinPicked = false
 /** the join field holds text that is no usable code */
 let coopBad = false
 let coopDraft = ''
+/** the name field holds text that is no usable name */
+let coopNameBad = false
 /** the line in play\coop-status.txt: "update first" when a friend runs another build (null: none) */
 let coopStatus: string | null = null
 
@@ -1525,6 +1528,18 @@ function multiplayerCardHtml(): string {
     ),
   ]
   if (on) {
+    const name = sw('LARP_COOP_NAME')
+    if (name) {
+      const val = name.eff.on ? unq(name.eff.val) : ''
+      rows.push(
+        quickRow(
+          'your name',
+          coopNameBad ? '3 to 16 letters or digits, spaces, _ or - inside' : 'what friends see in the game',
+          `<input type="text" class="input cw-val" id="coop-name" maxlength="16" value="${esc(val)}" placeholder="a Player number" spellcheck="false" autocomplete="off"${coopNameBad ? ' aria-invalid="true"' : ''}${lock ? ' disabled' : ''}>`,
+          { mod: name.overridden, warn: coopNameBad },
+        ),
+      )
+    }
     rows.push(
       quickRow(
         'play',
@@ -1564,7 +1579,7 @@ function multiplayerCardHtml(): string {
         <h2 class="section-title">multiplayer</h2>
       </div>
       <div class="quick-grid">${rows.join('')}</div>
-      <small class="quick-hint cw-mp-note">experimental. home in game opens the servers.</small>
+      <small class="quick-hint cw-mp-note">experimental. sixm runs underneath: invite here or on the game's causeway tab. t chat, n talk.</small>
     </section>`
 }
 
@@ -1606,6 +1621,7 @@ async function setMultiplayer(on: boolean): Promise<void> {
   if (!on) {
     coopJoinPicked = false
     coopBad = false
+    coopNameBad = false
     if (sw('LARP_COOP')?.eff.on) ops.push({ name: 'LARP_COOP', on: false })
   }
   await setSwitches(ops)
@@ -1624,6 +1640,26 @@ async function setCoop(mode: string): Promise<void> {
   } else {
     redrawPreservingFocus()
   }
+}
+
+/** the name field, when it is left or enter is pressed: a usable name is saved, empty goes back to
+ * a Player number, anything else is marked */
+async function setCoopName(text: string): Promise<void> {
+  if (!sw('LARP_COOP_NAME') || running()) return
+  if (!text.trim()) {
+    coopNameBad = false
+    if (sw('LARP_COOP_NAME')!.eff.on) await setSwitches([{ name: 'LARP_COOP_NAME', on: false }])
+    else redrawPreservingFocus()
+    return
+  }
+  const name = coopName(text)
+  coopNameBad = !name
+  if (!name) {
+    redrawPreservingFocus()
+    return
+  }
+  const op = textOp('LARP_COOP_NAME', { kind: 'text', unset: 'random' }, name)
+  if (op) await setSwitches([op])
 }
 
 /** the join field, when it is left or enter is pressed: a usable code is saved, else it is marked */
@@ -5204,6 +5240,8 @@ function wireEvents(): void {
       if (!running()) void setMultiplayer(checked)
     } else if (t.id === 'coop-code') {
       void setCoopCode(t.value)
+    } else if (t.id === 'coop-name') {
+      void setCoopName(t.value)
     } else if (d.easy === 'weather') {
       void setSwitches(['LARP_WEATHER_FIX', 'LARP_RAIN_FIX'].filter(n => sw(n)).map(name => ({ name, on: checked })))
     } else if (d.feat) {
@@ -5274,6 +5312,9 @@ function wireEvents(): void {
       profileDraft = t.value
     } else if (t.id === 'setup-code') {
       setupDraft = t.value
+    } else if (t.id === 'coop-name') {
+      if (t.value.trim() && !coopName(t.value)) t.setAttribute('aria-invalid', 'true')
+      else t.removeAttribute('aria-invalid')
     } else if (t.id === 'coop-code') {
       coopDraft = t.value
       if (t.value.trim() && !coopCode(t.value)) t.setAttribute('aria-invalid', 'true')

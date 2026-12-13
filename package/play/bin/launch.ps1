@@ -180,7 +180,9 @@ $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides whil
 # $env:LARP_PIPELINE_BUDGET_NEWEST = "1"  # ab-1215 (larp-xmem): the per-frame shader wait budget belongs to the newest frame
 
 # --- ab-1229: experimental multiplayer ---
-# $env:LARP_NATIVE_MODS = "1"  # ab-1229: experimental multiplayer (sixm, GPL-3.0): downloaded into bin\mods on the first start, Home in the game opens its server browser, F8 its console, first person moves to F12. off = as always
+# $env:LARP_NATIVE_MODS = "1"  # ab-1229: experimental multiplayer (sixm, GPL-3.0) underneath, run by Causeway: the pinned sixm goes into bin\mods on the first start, its browser and console stay closed (Insert, End), first person stays on F8. off = as always
+# $env:LARP_COOP_NAME = "Player"  # co-op: the name friends see (3 to 16 letters or digits). not set: the name you had, else a Player number
+# $env:LARP_SIXM_UI = "1"  # co-op: sixm as it comes (its own browser, keys and updates) instead of run by Causeway
 # $env:LARP_COOP = "host"  # ab-1229: co-op with a friend (turns on experimental multiplayer): host = host for a friend, the invite code is copied for you; or a friend's invite code to join theirs
 $coopServer = $null
 if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }  # does nothing unless the switches above or the game's Settings screen ask for multiplayer

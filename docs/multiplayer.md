@@ -19,9 +19,21 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
 
 1. `launch.ps1` runs `multiplayer.ps1`. If `bin\mods` has no `sixm_host.dll` and `sixm.dll`, it
    downloads sixm's mod zip (pinned to `p11.190`, about 9 MB) from sixm's own GitHub release,
-   checks its SHA-256 and unpacks it with its licence files. After that sixm updates itself.
-2. sixm's keys are set to Home (server browser) and F8 (console) when the player has none of their
-   own yet (`%LOCALAPPDATA%\larp\mods-data\sixm\keys.txt`). T is chat, N push to talk.
+   checks its SHA-256 and unpacks it with its licence files. If `sixm.dll` or `sixm_host.dll`
+   later differs from the pinned build (sixm updated itself), the pinned one is put back, so
+   everyone in a co-op game runs the same sixm.
+2. sixm runs underneath, Causeway runs it (unless `LARP_SIXM_UI=1`). In
+   `%LOCALAPPDATA%\larp\mods-data\sixm` the script writes `no-browser.txt` (its server browser
+   does not open on start), `no-update.txt` (it does not update itself), a `bindings.json` that
+   moves its server browser to Insert and its console to End with no pad button (sixm's defaults
+   are F8 and F9, the layer's keys), and `name.txt` (`LARP_COOP_NAME`, else the name it had, else
+   `Player-<4 digits>` once), so sixm never stops to ask for a name. Its chat (T, LB + Right),
+   player list (RB + Down), ride along (H, RB + Right), spawn (F3, LB + Left) and talk (N) stay.
+   A `bindings.json` the player saved in sixm's own menu is kept. First person stays on F8.
+   What is left of sixm's own on screen: its short "sixm is loaded" note at the start, and its
+   chat and join messages.
+   `LARP_SIXM_UI=1` takes Causeway's files out again (sixm as it comes: browser on start and on
+   Home, console on F8, updates) and first person moves to F12.
 3. `LARP_COOP=host`: sixm's server (`sixm-server-p11.zip`, same release, pinned and checked) goes
    into `play\coop-server` once, with a `server.toml` for friends by invite code, at most 4
    players, not listed. It starts hidden; its invite code is copied to the clipboard, printed in
@@ -41,8 +53,9 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
    for a mod API host and is left to its host (from a copy, so sixm's updater can write over it),
    unless its name ends in `_host`: so `sixm_host.dll` is loaded and `sixm.dll` is not.
    `sixm_host.dll` then finds the title, hooks its script update and runs `sixm.dll` itself.
-7. The first person key moves from F8 to F12 while mods are on (`larp_hle` gameinput). A key set by
-   hand in `LARP_FIRST_PERSON_KEY` is kept.
+7. The first person key moves from F8 to F12 while mods are on (`larp_hle` gameinput), unless
+   `LARP_FIRST_PERSON_KEY` is set: step 2 sets it to F8, since sixm is off F8. A key set by hand
+   is kept.
 
 ## In the game
 
@@ -55,8 +68,8 @@ Besides the layer's options it shows:
   `play\support`).
 - **Multiplayer** (`LARP_NS_MULTIPLAYER`): the two rows above, and while hosting the invite code, a
   Copy invite code row, and the ready check.
-- **Controls** (`LARP_NS_ACTIONS`): the keys and pad buttons of this build, sixm's too when
-  multiplayer is on.
+- **Controls** (`LARP_NS_ACTIONS`): the keys and pad buttons of this build, chat, players, ride
+  along and talk too when multiplayer is on.
 
 native-settings only writes `settings.ini`. `LARP_NS_LIVE` has the layer look at the file once a
 second, so the performance panel, the support zip and the copy act at once; each action row is
@@ -79,20 +92,22 @@ code copied. Holding L3 + R3 for a second steps the performance panel like F9 (`
 ## On a pad
 
 sixm reads the pad itself, including a DualSense through the layer's `SDL3.dll`, and holds it
-(and the keyboard and mouse) from the game while its menus or chat are open. Its pad shortcuts:
-RB + Up server browser, LB + Right chat, RB + Down player list, RB + Right ride along, LB + Left
+(and the keyboard and mouse) from the game while its menus or chat are open. Its pad shortcuts,
+as Causeway sets them: LB + Right chat, RB + Down player list, RB + Right ride along, LB + Left
 spawn; then the d-pad, A and B in its menus, LB and RB for pages. Typing a chat message needs a
 keyboard. Without `SDL3.dll` the layer reads a DualSense straight from HID, which sixm does not
 see: keep `SDL3.dll` in `bin` for co-op on a DualSense.
 
 What sixm syncs in free roam: players, cars and passengers (H rides along), traffic, car radio,
-time of day, weather, outfits, voice. Story mode (`story on` in its console) is each player's own
+time of day, weather, outfits, voice. Story mode (`story on` in its console, End) is each player's own
 story: you see each other, but missions are not shared.
 
 | Switch | Default | What |
 |---|---|---|
 | `LARP_NATIVE_MODS` | off | `1` turns it on |
 | `LARP_COOP` | off | `host`, `rejoin`, or an invite code (`sixm-xxxx-xxxx-xxxx-tttt`) or `host:port` |
+| `LARP_COOP_NAME` | not set | the name friends see (3 to 16 letters, digits, spaces, `_`, `-`) |
+| `LARP_SIXM_UI` | off | `1`: sixm as it comes (its browser on start, its keys, its updates) |
 | `LARP_NS_MULTIPLAYER` | on | the Multiplayer rows on the game's Settings screen (with native-settings) |
 | `LARP_NS_ACTIONS` | on | the Quick actions and Controls rows there |
 | `LARP_NS_LIVE` | on | those rows act within a second |
