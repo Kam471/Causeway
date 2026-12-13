@@ -207,6 +207,17 @@ export const META: Record<string, Meta> = {
   LARP_PHOTO: ['photo mode', 'game', 'saves pngs to pictures\\larp photos', INV],
   LARP_EXIT_GAME: ['exit game in the pause menu', 'game', 'adds the entry to the pause menu', B],
   LARP_OWNED: ['add-ons you own', 'game', 'store ids with commas between. the log names the ones asked for', { kind: 'text', unset: 'none' }],
+  // experimental multiplayer (docs/multiplayer.md): off = as always
+  LARP_NATIVE_MODS: ['experimental multiplayer', 'game', 'sixm, fetched on first start. home in game: servers. first person on f12', B],
+  LARP_COOP: ['co-op with a friend', 'game', 'host, paste a friend\'s invite code, or rejoin. other builds: update first', { kind: 'text', unset: 'off' }],
+  LARP_NOTICES: ['on-screen notices', 'game', 'short notes at the bottom: controller lost, friend joined, zip saved', B],
+  LARP_NS_ACTIONS: ['quick actions in game settings', 'game', 'next start, perf panel, support zip and controls rows on the causeway tab', B],
+  LARP_NS_LIVE: ['game settings rows act at once', 'game', 'perf panel, support zip and copy invite act within a second, not next start', B],
+  LARP_PAD_LOST_NOTICE: ['controller lost notice', 'input', 'says so on screen when the controller in use disconnects. no pause', B],
+  LARP_PERF_PAD: ['perf panel on a pad', 'input', 'hold l3 + r3 for a second to step the performance panel, like f9', B],
+  LARP_COOP_TOASTS: ['co-op join notices', 'game', 'host sees friend joined or left, and coop-status says when it is ready', B],
+  LARP_NS_MULTIPLAYER: ['multiplayer in game settings', 'game', 'multiplayer rows on the game settings screen (causeway tab, native-settings)', B],
+  LARP_MODS: ['mods folder', 'game', 'where native mods are. empty = mods beside larp.exe', PATH],
 
   // diagnostics and folders
   LARP_LOG: ['log detail', 'diagnostics', 'what goes into play.log', { kind: 'text' }],

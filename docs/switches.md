@@ -121,6 +121,8 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 | `LARP_STICK_DRAG` | mouse moves the sticks in puzzles | hold r or mouse5 (right stick) or mouse4 (left stick) and move the mouse | on: 1 |
 | `LARP_MAP_MOUSE` | map mouse | wheel = the wheel zooms the map and the mouse stays captured | on: wheel |
 | `LARP_FIRST_PERSON_KEY` | first person key | the key that toggles first person. empty = f8. off disables it | off |
+| `LARP_PAD_LOST_NOTICE` | controller lost notice | says so on screen when the controller in use disconnects. no pause | on |
+| `LARP_PERF_PAD` | perf panel on a pad | hold l3 + r3 for a second to step the performance panel, like f9 | on |
 
 ## audio
 
@@ -141,6 +143,14 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 | `LARP_PHOTO` | photo mode | saves pngs to pictures\\larp photos | off |
 | `LARP_EXIT_GAME` | exit game in the pause menu | adds the entry to the pause menu | on: 1 |
 | `LARP_OWNED` | add-ons you own | store ids with commas between. the log names the ones asked for | off |
+| `LARP_NATIVE_MODS` | experimental multiplayer | sixm, fetched on first start. home in game: servers. first person on f12. unset: the game's Settings screen (Causeway tab, Multiplayer) decides | off |
+| `LARP_COOP` | co-op with a friend | host, paste a friend's invite code, or rejoin. other builds: update first | off |
+| `LARP_NOTICES` | on-screen notices | short notes at the bottom: controller lost, friend joined, zip saved | on |
+| `LARP_NS_ACTIONS` | quick actions in game settings | next start, perf panel, support zip and controls rows on the causeway tab | on |
+| `LARP_NS_LIVE` | game settings rows act at once | perf panel, support zip and copy invite act within a second, not next start | on |
+| `LARP_COOP_TOASTS` | co-op join notices | host sees friend joined or left, and coop-status says when it is ready | on |
+| `LARP_NS_MULTIPLAYER` | multiplayer in game settings | multiplayer rows on the game settings screen (causeway tab, native-settings) | on |
+| `LARP_MODS` | mods folder | where native mods are. empty = mods beside larp.exe | not there (bin\mods) |
 
 ## diagnostics
 

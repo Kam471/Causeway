@@ -155,6 +155,12 @@ $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides whil
 # $env:LARP_AUDIO_REVERB = "0"  # ab-1215 (DILIH): 0 turns the game's reverb off
 # $env:LARP_PIPELINE_BUDGET_NEWEST = "1"  # ab-1215 (larp-xmem): the per-frame shader wait budget belongs to the newest frame
 
+# --- ab-1229: experimental multiplayer ---
+# $env:LARP_NATIVE_MODS = "1"  # ab-1229: experimental multiplayer (sixm, GPL-3.0): downloaded into bin\mods on the first start, Home in the game opens its server browser, F8 its console, first person moves to F12. off = as always
+# $env:LARP_COOP = "host"  # ab-1229: co-op with a friend (turns on experimental multiplayer): host = host for a friend, the invite code is copied for you; or a friend's invite code to join theirs
+$coopServer = $null
+if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }  # does nothing unless the switches above or the game's Settings screen ask for multiplayer
+
 $logs = Join-Path $here 'logs'
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
 $log = Join-Path $logs 'play.log'
@@ -173,6 +179,8 @@ $p = Start-Process -FilePath (Join-Path $bin 'larp.exe') -ArgumentList $args_ -N
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 $null = $p.Handle
 $p.WaitForExit()
+if ($coopServer) { Stop-Process -Id $coopServer.Id -Force -ErrorAction SilentlyContinue }  # the co-op server ends with the game
+if ($env:LARP_COOP_MODE -and $p.ExitCode -ne 0) { Set-Content -LiteralPath (Join-Path $here 'coop-crash.txt') -Encoding ASCII -Value @("time=$((Get-Date).ToUniversalTime().ToString('o'))", "exit=$($p.ExitCode)", "coop=$env:LARP_COOP_MODE") }  # the launcher offers a rejoin for 15 minutes
 Get-Content "$log.err" | Add-Content $log
 Remove-Item -LiteralPath "$log.err"
 Write-Host "exit $($p.ExitCode)"
