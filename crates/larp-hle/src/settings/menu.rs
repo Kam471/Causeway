@@ -65,13 +65,24 @@ pub(crate) struct Swallow {
     deadline: Instant,
 }
 
+/// `LARP_F10_STICK_RELEASE` (default on): a stick held toward a direction as F10
+/// closes no longer extends the swallow once the closing button is let go.
+fn stick_release() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_F10_STICK_RELEASE"))
+}
+
 impl Swallow {
     pub(crate) fn start(actions: u32, pad_buttons: u32, raw_vks: &[u8], now: Instant) -> Self {
         Self { actions, pad_buttons, vks: raw_vks.to_vec(), deadline: now + SWALLOW_MAX }
     }
 
     fn any_held(&self, held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
-        held & self.actions != 0
+        // Directions also come from the analog stick; physical D-pad buttons and
+        // arrow keys are tracked by their own bits and key codes (larpcity
+        // 9b63489, Altroo). `LARP_F10_STICK_RELEASE=0` keeps the old test.
+        let actions = if stick_release() { self.actions & !DIRECTIONS } else { self.actions };
+        held & actions != 0
             || pad_buttons & self.pad_buttons != 0
             || self.vks.iter().any(|vk| raw_vks.contains(vk))
     }
@@ -1040,6 +1051,19 @@ fn show_classic(s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stick direction on both sides of the close does not extend the swallow
+    /// (larpcity 9b63489); a real arrow key still does.
+    #[test]
+    fn stick_direction_does_not_extend_the_swallow() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+        let stick = Swallow::start(LEFT, 0, &[], t0);
+        assert!(!stick.active(LEFT, 0, &[], t1));
+        let arrow = Swallow::start(LEFT, 0, &[0x25], t0);
+        assert!(arrow.active(LEFT, 0, &[0x25], t1));
+        assert!(!arrow.active(LEFT, 0, &[], t1));
+    }
 
     /// Live prompts as `apps/larp` reads `LARP_PROMPTS`.
     #[test]

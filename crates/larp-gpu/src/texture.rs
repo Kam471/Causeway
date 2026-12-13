@@ -157,8 +157,28 @@ enum AliasPlan {
     Through(Through),
 }
 
+/// A cached copy plan with the two descriptions it was made for (written texture, view's
+/// texture), so a plan is not reused for textures that changed shape at that address.
+type Cached = (D3D12_RESOURCE_DESC, D3D12_RESOURCE_DESC, Arc<AliasPlan>);
+
 /// The copy plans of [`alias`], by the placed view's texture.
-static THROUGH: Mutex<Option<HashMap<usize, Arc<AliasPlan>>>> = Mutex::new(None);
+static THROUGH: Mutex<Option<HashMap<usize, Cached>>> = Mutex::new(None);
+
+/// `LARP_ALIAS_REVALIDATE` (on unless `0` or `off`): a cached plan is checked against the
+/// current descriptions of the two textures and rebuilt when they changed. Off keeps a plan
+/// for the view's life, as before.
+fn revalidate() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_ALIAS_REVALIDATE"))
+}
+
+/// Since the start: plans rebuilt because their textures changed.
+static THROUGH_STALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a plan made for `cached` still fits `now`, pure (the two descriptions compare whole).
+fn plan_fits(cached: &(D3D12_RESOURCE_DESC, D3D12_RESOURCE_DESC), now: &(D3D12_RESOURCE_DESC, D3D12_RESOURCE_DESC)) -> bool {
+    cached.0 == now.0 && cached.1 == now.1
+}
 
 /// Brings `placed`, the texture of a view the title placed in the memory
 /// of `source` in another format (`crate::resource::alias_of`), up to date
@@ -185,11 +205,28 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     let plan = {
         let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
         let map = map.get_or_insert_with(HashMap::new);
+        // SAFETY: live textures.
+        let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
+        if revalidate()
+            && map
+                .get(&(placed as usize))
+                .is_some_and(|c| !plan_fits(&(c.0, c.1), &(of_from, of_to)))
+        {
+            map.remove(&(placed as usize));
+            let n = THROUGH_STALE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n <= 8 || n.is_power_of_two() {
+                tracing::debug!(
+                    times = n,
+                    view = ?placed,
+                    texture = ?source,
+                    formats_now = ?(of_from.Format.0, of_to.Format.0),
+                    "alias copies: a cached plan no longer matches its textures; rebuilding"
+                );
+            }
+        }
         match map.get(&(placed as usize)) {
-            Some(plan) => plan.clone(),
+            Some(cached) => cached.2.clone(),
             None => {
-                // SAFETY: live textures.
-                let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
                 if alias_direct() && copy_resource_compatible(&of_from, &of_to) {
                     tracing::debug!(
                         view = ?placed,
@@ -201,7 +238,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                         "alias copies: the view is copied straight from the texture the host writes (LARP_ALIAS_DIRECT)"
                     );
                     let plan = Arc::new(AliasPlan::Direct);
-                    map.insert(placed as usize, plan.clone());
+                    map.insert(placed as usize, (of_from, of_to, plan.clone()));
                     plan
                 } else {
                     // Levels times layers (a volume's slices are one part).
@@ -277,7 +314,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                         buffer,
                         parts: of_written.into_iter().zip(of_read).collect(),
                     }));
-                    map.insert(placed as usize, plan.clone());
+                    map.insert(placed as usize, (of_from, of_to, plan.clone()));
                     plan
                 }
             }
@@ -724,5 +761,38 @@ mod direct_copy_tests {
         // A format in no family here copies as before.
         assert_eq!(typeless_family(DXGI_FORMAT_R9G9B9E5_SHAREDEXP), None);
         assert_eq!(typeless_family(DXGI_FORMAT_R11G11B10_FLOAT), None);
+    }
+}
+
+#[cfg(test)]
+mod alias_revalidate_tests {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    use super::plan_fits;
+
+    fn texture(format: DXGI_FORMAT, levels: u16, layers: u16, width: u64) -> D3D12_RESOURCE_DESC {
+        D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: width,
+            Height: 256,
+            DepthOrArraySize: layers,
+            MipLevels: levels,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        }
+    }
+
+    /// A plan fits only the two descriptions it was made for: format, levels, layers, size.
+    #[test]
+    fn a_plan_is_rebuilt_when_either_texture_changes() {
+        let w = texture(DXGI_FORMAT_R32_UINT, 3, 1, 256);
+        let r = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 3, 1, 256);
+        assert!(plan_fits(&(w, r), &(w, r)));
+        assert!(!plan_fits(&(w, r), &(texture(DXGI_FORMAT_R16G16_FLOAT, 3, 1, 256), r)));
+        assert!(!plan_fits(&(w, r), &(texture(DXGI_FORMAT_R32_UINT, 2, 1, 256), r)));
+        assert!(!plan_fits(&(w, r), &(w, texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 3, 256))));
+        assert!(!plan_fits(&(w, r), &(texture(DXGI_FORMAT_R32_UINT, 3, 1, 128), r)));
     }
 }

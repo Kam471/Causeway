@@ -1,6 +1,7 @@
 //! Where the user's files live: each from its environment variable, else
 //! the default.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -23,7 +24,6 @@ pub struct Config {
 impl Config {
     /// Loads configuration from the environment.
     pub fn load() -> Result<Self> {
-        let env_path = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         let cache_dir = env_path("LARP_CACHE_DIR").map_or_else(|| default_dir("cache"), Ok)?;
         let data_dir = env_path("LARP_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
         Ok(Config { game_dir: env_path("LARP_GAME_DIR"), cache_dir, data_dir })
@@ -55,4 +55,46 @@ fn default_dir(name: &str) -> Result<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
     Ok(base.join("larp").join(name))
+}
+
+/// `LARP_FOLDER_UNQUOTE` (default on, `0`/`off` = a folder variable is taken as
+/// it stands, only empty meaning unset).
+fn unquote_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch_on("LARP_FOLDER_UNQUOTE"))
+}
+
+/// `value` with the spaces and quotes cmd keeps (`set LARP_CACHE_DIR="D:\my
+/// cache"`) taken off.
+fn unquoted(value: &str) -> &str {
+    value.trim().trim_matches('"').trim()
+}
+
+/// An environment value as a path: surrounding spaces and quotes go; a value
+/// that is no Unicode is taken as it is. Empty after that, as unset.
+pub fn env_path_value(v: &OsStr) -> Option<PathBuf> {
+    if !unquote_on() {
+        return if v.is_empty() { None } else { Some(PathBuf::from(v)) };
+    }
+    let v = v.to_str().map_or(v, |s| OsStr::new(unquoted(s)));
+    if v.is_empty() { None } else { Some(PathBuf::from(v)) }
+}
+
+/// The path variable `name` as [`Config::load`] reads it: `None` when unset or
+/// empty once its spaces and quotes are gone. Source: larpcity c2ee263
+/// and dde8d86 (BeegSchmooze).
+pub fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).and_then(|v| env_path_value(&v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_and_spaces_come_off_a_folder_value() {
+        assert_eq!(unquoted(r#" "D:\my cache" "#), r"D:\my cache");
+        assert_eq!(unquoted(r"D:\plain"), r"D:\plain");
+        assert_eq!(unquoted(r#""""#), "");
+    }
 }

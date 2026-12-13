@@ -161,6 +161,59 @@ fn inline_f16(c: u8) -> u32 {
     ][usize::from(c - 240)]
 }
 
+/// The bits of inline constant `c` as a 64-bit operand reads it: the integers
+/// (128..=208) sign-extended, the floats (240..=248) as doubles, not as the f32
+/// bits a 32-bit operand reads (`s_mov_b64 s[0:1], 1.0` sets s1 to 0x3FF00000;
+/// LLVM's `getInlineImmVal64`). The hardware's 1/(2 pi) is one below the nearest double.
+/// Source larpcity 2d9f0628, author Yahia Kemari.
+fn inline64(c: u8) -> Option<u64> {
+    const FLOATS: [u64; 9] = [
+        0x3FE0_0000_0000_0000,
+        0xBFE0_0000_0000_0000,
+        0x3FF0_0000_0000_0000,
+        0xBFF0_0000_0000_0000,
+        0x4000_0000_0000_0000,
+        0xC000_0000_0000_0000,
+        0x4010_0000_0000_0000,
+        0xC010_0000_0000_0000,
+        0x3FC4_5F30_6DC9_C882,
+    ];
+    match c {
+        128..=208 => crate::resource::inline(c).map(|x| i64::from(x as i32) as u64),
+        240..=248 => Some(FLOATS[usize::from(c - 240)]),
+        _ => None,
+    }
+}
+
+/// [`inline64`] with `LARP_INLINE_F64_BITS=0` reading the floats the old way (None).
+fn inline64_wanted(c: u8) -> Option<u64> {
+    if (240..=248).contains(&c) && !super::port_on!("LARP_INLINE_F64_BITS") {
+        return None;
+    }
+    inline64(c)
+}
+
+#[cfg(test)]
+mod inline64_tests {
+    use super::inline64;
+
+    #[test]
+    fn inline_doubles_are_the_hardware_bits() {
+        let doubles = [0.5f64, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0];
+        for (c, d) in (240u8..).zip(doubles) {
+            assert_eq!(inline64(c), Some(d.to_bits()), "inline {c}");
+        }
+        // 1/(2 pi) cut short, not rounded (LLVM's value).
+        assert_eq!(inline64(248), Some(0x3FC4_5F30_6DC9_C882));
+        let nearest = (1.0 / std::f64::consts::TAU).to_bits();
+        assert_eq!(inline64(248).map(|b| b + 1), Some(nearest));
+        assert_eq!(inline64(128), Some(0));
+        assert_eq!(inline64(192), Some(64));
+        assert_eq!(inline64(208), Some(u64::MAX - 15));
+        assert_eq!(inline64(255), None);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Numeric {
     Unorm,
@@ -418,6 +471,9 @@ struct Lower<'a> {
     /// Vertex and mesh outputs holding 16-bit values: row, whether two per
     /// dword, and the row packed after it.
     half_outputs: HashMap<u8, (bool, Option<u8>)>,
+    /// DXIL signature element of each hardware color export ([`color_outputs`]); none with
+    /// `LARP_COMPACT_EXPORTS` off, or outside a pixel program.
+    color_outputs: Option<[Option<usize>; 8]>,
     /// How lane masks become data.
     mask_data: MaskData,
     /// The instruction being lowered may read lane masks as data.
@@ -1071,6 +1127,9 @@ fn need(block: usize) {
 /// run (no lane branch can have split the arriving lanes); loop-carried values never do.
 pub(super) fn lane_uniform(p: &Program, st: &Structured, all: &[bool]) -> HashSet<Value> {
     let is_mask = |v: Value| st.masks.contains_key(&v) || st.highs.contains_key(&v);
+    // `LARP_LANE_UNIFORM_IMPLICIT`: implicit destination reads, `v_div_fmas`, a multi-dword
+    // scalar's every dword, and the special reads count (larpcity ddeceb8c, egemego).
+    let strict = super::port_on!("LARP_LANE_UNIFORM_IMPLICIT");
     let mut same: HashSet<Value> = HashSet::new();
     for b in crate::ir::reverse_postorder(&p.blocks) {
         let block = &p.blocks[b];
@@ -1088,9 +1147,19 @@ pub(super) fn lane_uniform(p: &Program, st: &Structured, all: &[bool]) -> HashSe
                         && v.sdwa.is_none()
                         && !name.starts_with("v_mbcnt")
                         && !name.starts_with("v_cmpx")
+                        && !(strict && name.starts_with("v_div_fmas"))
                         && !name.contains("lane") =>
                 {
-                    v.src.clone()
+                    let reads_dst = strict
+                        && (matches!(
+                            name,
+                            "v_fmac_f32" | "v_mac_f32" | "v_fmac_f16" | "v_mac_f16" | "v_swap_b32" | "v_swap_b16"
+                        ) || name.starts_with("v_dot"));
+                    let mut ops = v.src.clone();
+                    if reads_dst && let Some(dst) = v.dst {
+                        ops.push(dst);
+                    }
+                    ops
                 }
                 _ => continue,
             };
@@ -1105,9 +1174,15 @@ pub(super) fn lane_uniform(p: &Program, st: &Structured, all: &[bool]) -> HashSe
                     !read.is_empty() && read.iter().all(|x| same.contains(x))
                 }
                 // a scalar is one value; a lane mask is not, unless a compare of such values made it
+                Operand::Scalar { code, dwords } if code != NULL && strict => {
+                    (code..code.saturating_add(dwords))
+                        .all(|c| inst.read(Reg::S(c)).is_none_or(|x| !is_mask(x) || same.contains(&x)))
+                }
                 Operand::Scalar { code, .. } if code != NULL => {
                     inst.read(Reg::S(code)).is_none_or(|x| !is_mask(x) || same.contains(&x))
                 }
+                // VCCZ/EXECZ/SCC/LDS_DIRECT and interpolation attributes are not lane-uniform.
+                Operand::Const(251..=254) | Operand::Attr { .. } if strict => false,
                 _ => true,
             });
             if alike {
@@ -1780,6 +1855,132 @@ fn input_packs(io: &StageIo, inputs: &[SigElement]) -> Vec<(u8, Option<u8>)> {
         .collect()
 }
 
+/// The DXIL signature element for each hardware color export, or none (the row numbered as
+/// the export's target) with `LARP_COMPACT_EXPORTS` off. The full-width patches can number the
+/// exports densely across the nonzero `CB_SHADER_MASK` nibbles, so a program that writes
+/// `mrt0`, `mrt1` for the enabled rows 0 and 2 must reach signature rows 0 and 2: a pixel
+/// program whose exports went to the wrong rows turned the mirror makeup's face dark and
+/// glossy (larpcity #3259, fixed by iPixzl in dc07002 and 5c82d45). Decided for the whole
+/// program: a compact slot can itself be a valid row.
+///
+/// The compact mapping is taken only when the exports cover exactly `mrt0..mrtN-1` for the N
+/// enabled rows. A program that exports a strict subset of its enabled rows (the mask enables
+/// rows 0 and 2 but only `mrt0` is written) keeps the direct mapping: such slots fit either
+/// numbering, and the direct one is what every program used before.
+fn color_outputs(io: &StageIo, outputs: &[SigElement], exports: &[Export]) -> Option<[Option<usize>; 8]> {
+    if !super::compact_exports() {
+        return None;
+    }
+    color_outputs_of(io, outputs, exports)
+}
+
+fn color_outputs_of(io: &StageIo, outputs: &[SigElement], exports: &[Export]) -> Option<[Option<usize>; 8]> {
+    let StageIo::Ps { cb_shader_mask, .. } = io else {
+        return None;
+    };
+    // The mask is 0 where the stage data had none to read: then nothing is known.
+    if *cb_shader_mask == 0 {
+        return None;
+    }
+    let mut direct = [None; 8];
+    for (id, output) in outputs.iter().enumerate() {
+        if output.kind == 16 && let Some(row @ 0..=7) = output.row {
+            direct[row as usize].get_or_insert(id);
+        }
+    }
+    let mut compact = [None; 8];
+    let mut count = 0;
+    for (row, id) in direct.iter().enumerate() {
+        if (cb_shader_mask >> (4 * row)) & 0xf != 0 {
+            let Some(id) = *id else { return Some(direct) };
+            compact[count] = Some(id);
+            count += 1;
+        }
+    }
+    let mut slots = 0u16;
+    for export in exports {
+        if let Target::Color(n @ 0..=7) = export.target {
+            slots |= 1 << n;
+        }
+    }
+    Some(if slots == (1 << count) - 1 { compact } else { direct })
+}
+
+#[cfg(test)]
+mod color_output_tests {
+    use super::*;
+
+    fn routes(rows: &[u32], cb_shader_mask: u32, slots: &[u8]) -> [Option<usize>; 8] {
+        let stage = StageIo::Ps {
+            inputs: vec![],
+            input_addr: 0,
+            db_shader_control: 0,
+            cb_shader_mask,
+            patches: vec![],
+        };
+        // A non-color element first, so an element ID cannot be mistaken for a row.
+        let output = |kind, row: Option<u32>| SigElement {
+            name: String::new(),
+            index: row.unwrap_or(0),
+            kind,
+            comp: 9,
+            interp: 0,
+            row,
+            col: 0,
+            cols: 4,
+            usage: 0,
+            half: false,
+        };
+        let outputs: Vec<_> = std::iter::once(output(17, None))
+            .chain(rows.iter().map(|&row| output(16, Some(row))))
+            .collect();
+        let exports: Vec<_> = slots
+            .iter()
+            .copied()
+            .map(Target::Color)
+            .chain([Target::Depth, Target::Null])
+            .map(|target| Export { site: (0, 0), target, values: [None; 4], compressed: false, done: false })
+            .collect();
+        color_outputs_of(&stage, &outputs, &exports).expect("a pixel program with a mask")
+    }
+
+    #[test]
+    fn compact_and_direct_exports_for_every_target_mask() {
+        for mask in 1u16..256 {
+            // The signature and instruction order reversed: only the hardware slot number and
+            // the logical target's row decide.
+            let rows: Vec<u32> = (0..8).rev().filter(|r| mask & (1 << r) != 0).collect();
+            let channels = rows.iter().fold(0, |m, r| m | (0x5 << (4 * r)));
+            let count = rows.len();
+            let dense: Vec<_> = (0..count as u8).rev().collect();
+            let direct: Vec<_> = rows.iter().map(|&row| row as u8).collect();
+            let compact_routes = routes(&rows, channels, &dense);
+            let direct_routes = routes(&rows, channels, &direct);
+            for (n, &row) in rows.iter().rev().enumerate() {
+                assert_eq!(compact_routes[n], Some(count - n), "compact {mask:#x}");
+                assert_eq!(direct_routes[row as usize], Some(count - n), "direct {mask:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_exports_keep_direct_rows() {
+        let rows = [0, 2, 4];
+        for (mask, slots) in [(0xf0f0f, &[0, 2][..]), (0xf000f0f, &[0, 1, 2])] {
+            let map = routes(&rows, mask, slots);
+            assert_eq!(map, [Some(1), None, Some(2), None, Some(3), None, None, None]);
+        }
+        // A dual-source program exposes two output semantics for one blended attachment.
+        assert_eq!(&routes(&[0, 1], 0xf, &[0, 1])[..2], &[Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn repeated_exports_and_declared_but_disabled_rows() {
+        let map = routes(&[0, 1, 2, 3, 4], 0xf0f0f, &[2, 0, 1, 2]);
+        assert_eq!(&map[..3], &[Some(1), Some(3), Some(5)]);
+    }
+}
+
 /// Vertex or mesh outputs of 16-bit values (see [`Lower::half_outputs`]):
 /// a packed row's partner is the next 16-bit row of the signature that no
 /// output entry names, taken in row order.
@@ -2110,6 +2311,31 @@ fn is_type_neutral_passthrough(u: &Inst, regs: &[Reg]) -> bool {
                 })
         }
         _ => false,
+    }
+}
+
+/// Whether the console's immediate sampler with words 0 and 2 (`SQ_IMG_SAMP_WORD0-3`) takes a
+/// point sample by rounding its scaled coordinate, from one level: its truncation bit (word 0,
+/// bit 27) clear, point magnification and minification (word 2, bits 20-23), and a point mip
+/// filter or none (word 2, bits 26-27): a linear one blends two levels, and the move is sized
+/// for one. (larpcity a905289.)
+fn point_rounds(word0: u32, word2: u32) -> bool {
+    word0 & (1 << 27) == 0 && word2 >> 20 & 0xF == 0 && word2 >> 26 & 3 <= 1
+}
+
+#[cfg(test)]
+mod point_round_tests {
+    use super::point_rounds;
+
+    #[test]
+    fn only_rounding_point_samplers_move() {
+        let clamp = 2 | 2 << 3 | 2 << 6;
+        assert!(point_rounds(clamp, 0));
+        assert!(point_rounds(clamp, 1 << 26), "a point mip filter");
+        assert!(!point_rounds(clamp | 1 << 27, 0), "truncating sampler");
+        assert!(!point_rounds(clamp, 1 << 20), "linear magnification");
+        assert!(!point_rounds(clamp, 1 << 22), "linear minification");
+        assert!(!point_rounds(clamp, 2 << 26), "linear mip filter");
     }
 }
 
@@ -2594,6 +2820,7 @@ impl<'a> Lower<'a> {
             flat: None,
             no_barrier,
             half_outputs: half_outputs(&x.native.io, &x.outputs),
+            color_outputs: color_outputs(&x.native.io, &x.outputs, &x.io.exports),
             mask_data: match x.native.stage {
                 HwStage::Cs => MaskData::Console,
                 HwStage::Ps | HwStage::Vs => MaskData::Host,
@@ -7601,6 +7828,10 @@ impl<'a> Lower<'a> {
                     let v = inst.read(Reg::S(code + h)).ok_or("an unread operand")?;
                     l.i32_of(v)
                 }
+                Some(&Operand::Const(k)) if inline64_wanted(k).is_some() => {
+                    let x = inline64_wanted(k).expect("checked");
+                    Ok(l.s.m.i32((x >> (32 * u32::from(h))) as u32))
+                }
                 Some(op) if h == 0 => l.operand(inst, op),
                 Some(Operand::Const(k)) => {
                     let x = crate::resource::inline(*k).ok_or("a special operand")?;
@@ -8197,6 +8428,15 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         if matches!(kind, Some(u) if u.kind == ResourceType::Srv) {
+            // The console's range check gives zero for the bytes past the title's view; the
+            // whole-heap form of a table entry (`BYTES_IN_HEAP`) keeps the view's start but not
+            // its end. For the programs `by_hash::BOUNDED_SCALAR_READS` names (larpcity 94e80c2,
+            // `LARP_BOUNDED_SCALAR_READS`), a read at an offset the code computes takes its entry
+            // as a slot alone: the host binds a raw view with the title's bounds and D3D12 gives
+            // zero past it. A read at a fixed offset keeps the heap form.
+            if super::by_hash::current_lowering().bounded_scalar_reads && !matches!(addr, V::Const(_)) {
+                self.note_slot(src);
+            }
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift`).
             let shift = self.view_shift(src)?;
@@ -10148,11 +10388,14 @@ impl<'a> Lower<'a> {
             }
         }
         if let Some((rows, banks)) = masks {
-            // Row (16 lanes) and bank (4 lanes of a row) write masks.
+            // Row (16 lanes, 0..3 across the 64-lane console wave) and bank (4 lanes of a row)
+            // write masks. With `LARP_DPP_ROW_MASK_CONSOLE` the console lane is used, so lanes
+            // 32..63 on wave32 test row_mask bits 2..3 (larpcity ddeceb8c, egemego).
+            let clane = if super::port_on!("LARP_DPP_ROW_MASK_CONSOLE") { self.console_lane() } else { lane };
             let (four, two, three) = (k(self, 4), k(self, 2), k(self, 3));
-            let ri = self.s.m.bin(c, Bin::LShr, lane, four);
+            let ri = self.s.m.bin(c, Bin::LShr, clane, four);
             let ri = self.s.m.bin(c, Bin::And, ri, three);
-            let bi = self.s.m.bin(c, Bin::LShr, lane, two);
+            let bi = self.s.m.bin(c, Bin::LShr, clane, two);
             let bi = self.s.m.bin(c, Bin::And, bi, three);
             let (rm, bm) = (k(self, u32::from(rows)), k(self, u32::from(banks)));
             let rb = self.s.m.bin(c, Bin::LShr, rm, ri);
@@ -11084,11 +11327,23 @@ impl<'a> Lower<'a> {
                         let (lo_has, hi_has) = self.exchange_halves(c, has);
                         let (lo, hi) = self.exchange_halves(c, mine);
                         let z = self.s.m.i32(0);
-                        let in_lo = self.s.m.cmp(c, pred::NE, lo_has, z);
-                        let in_hi = self.s.m.cmp(c, pred::NE, hi_has, z);
-                        // neither half has a lane in EXEC: the console reads lane 0
-                        let hi = self.s.m.select(c, in_hi, hi, lo);
-                        self.s.m.select(c, in_lo, lo, hi)
+                        if super::port_on!("LARP_READFIRSTLANE_ONE_SELECT") {
+                            // The upper half's lane only when the lower half has none; with
+                            // neither half in EXEC the console reads lane 0 (`lo`). One select
+                            // on one condition: the nested `in_lo ? lo : (in_hi ? hi : lo)`
+                            // returned `hi` when both were false on an NVIDIA driver, although
+                            // the DXIL is correct (larpcity ca056094, vanya890).
+                            let lo_none = self.s.m.cmp(c, pred::EQ, lo_has, z);
+                            let in_hi = self.s.m.cmp(c, pred::NE, hi_has, z);
+                            let use_hi = self.s.m.bin(c, Bin::And, in_hi, lo_none);
+                            self.s.m.select(c, use_hi, hi, lo)
+                        } else {
+                            let in_lo = self.s.m.cmp(c, pred::NE, lo_has, z);
+                            let in_hi = self.s.m.cmp(c, pred::NE, hi_has, z);
+                            // neither half has a lane in EXEC: the console reads lane 0
+                            let hi = self.s.m.select(c, in_hi, hi, lo);
+                            self.s.m.select(c, in_lo, lo, hi)
+                        }
                     }
                 } else {
                     mine
@@ -11125,9 +11380,13 @@ impl<'a> Lower<'a> {
             Operand::Scalar { code, .. } if code != NULL => {
                 pair(self, Reg::S(code), Reg::S(code + 1))
             }
-            Operand::Const(k @ 128..=208) => {
-                let x = crate::resource::inline(k).ok_or("a special operand")?;
-                Ok(self.s.m.int_const(i64t, i64::from(x as i32)))
+            Operand::Const(k) if (128..=208).contains(&k) || inline64_wanted(k).is_some() => {
+                let x = if (128..=208).contains(&k) {
+                    i64::from(crate::resource::inline(k).ok_or("a special operand")? as i32)
+                } else {
+                    inline64_wanted(k).expect("checked") as i64
+                };
+                Ok(self.s.m.int_const(i64t, x))
             }
             _ => {
                 // Literals and the null register: zero-extended.
@@ -11170,7 +11429,7 @@ impl<'a> Lower<'a> {
                     -4.0,
                     1.0 / std::f64::consts::TAU,
                 ];
-                let bits = INLINE_F64[(c - 240) as usize].to_bits();
+                let bits = inline64_wanted(c).unwrap_or_else(|| INLINE_F64[(c - 240) as usize].to_bits());
                 (self.s.m.i32(bits as u32), self.s.m.i32((bits >> 32) as u32))
             }
             // GFX10 places a 32-bit literal in the high 32 bits of a 64-bit float operand.
@@ -11315,6 +11574,18 @@ impl<'a> Lower<'a> {
     /// op_sel (or an SDWA word select) picks the high half; inline float
     /// constants are f16 values here.
     fn half_src(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
+        self.half_of(inst, k, false)
+    }
+
+    /// [`Self::half_src`] of a 16-bit integer operation: an inline float constant is the
+    /// f32's bits, as for packed integer operations, so 1.0 reads 0x0000, or 0x3F80 with
+    /// op_sel. `LARP_INT16_INLINE_F32=0` reads it as the f16 value, as before (larpcity
+    /// 1b239079, s3lverd).
+    fn half_int_src(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
+        self.half_of(inst, k, super::port_on!("LARP_INT16_INLINE_F32"))
+    }
+
+    fn half_of(&mut self, inst: &Inst, k: usize, int: bool) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
         };
@@ -11330,6 +11601,7 @@ impl<'a> Lower<'a> {
         }
         let x = match self.src0 {
             Some(x) if k == 0 => x,
+            _ if int => self.operand(inst, &op)?,
             _ => self.f16_operand(inst, &op)?,
         };
         let c = self.cur;
@@ -11563,7 +11835,7 @@ impl<'a> Lower<'a> {
         if float1.contains(&name) {
             let r = match name {
                 "v_cvt_f16_u16" | "v_cvt_f16_i16" => {
-                    let mut x = self.half_src(inst, 0)?;
+                    let mut x = self.half_int_src(inst, 0)?;
                     let op = if name == "v_cvt_f16_i16" {
                         let k16 = self.s.m.i32(16);
                         let t = self.s.m.bin(c, Bin::Shl, x, k16);
@@ -11640,7 +11912,7 @@ impl<'a> Lower<'a> {
             return Err("modifiers on a 16-bit integer operation");
         }
         let r = {
-            let (mut a, mut b) = (self.half_src(inst, 0)?, self.half_src(inst, 1)?);
+            let (mut a, mut b) = (self.half_int_src(inst, 0)?, self.half_int_src(inst, 1)?);
             let k16 = self.s.m.i32(16);
             let sext = |l: &mut Self, x: V| {
                 let t = l.s.m.bin(c, Bin::Shl, x, k16);
@@ -12402,7 +12674,7 @@ impl<'a> Lower<'a> {
             }
             "u32" | "i32" | "u16" | "i16" => {
                 let (a, b) = if ty.ends_with("16") {
-                    let (mut a, mut b) = (self.half_src(inst, 0)?, self.half_src(inst, 1)?);
+                    let (mut a, mut b) = (self.half_int_src(inst, 0)?, self.half_int_src(inst, 1)?);
                     if ty == "i16" {
                         let k16 = self.s.m.i32(16);
                         for x in [&mut a, &mut b] {
@@ -13212,6 +13484,71 @@ impl<'a> Lower<'a> {
                         let k26 = self.s.m.i32(26);
                         os[k] = self.s.m.bin(c, Bin::AShr, t, k26);
                     }
+                }
+            }
+            // A point sampler of the console with its truncation bit clear (word 0, bit 27) rounds
+            // the scaled coordinate to nearest-even on a 1/256 grid of a texel, then drops the
+            // fraction; the host's (D3D's) truncates. So a coordinate up to 1/512 of a texel below
+            // an edge reads the texel after the edge there and the one before it here, and on
+            // NVIDIA so does u = n * (1 / w) a few ULPs above an edge: the sun shadow's min/max
+            // mips are read at such corners, and its tile classifier called 16x16 tiles of lit
+            // ground shadowed. For the programs `by_hash::ROUNDED_POINT_SAMPLES` names
+            // (`LARP_ROUNDED_POINT_SAMPLES`; larpcity 332aebd..ac74f01, aptenstudio) the
+            // coordinates move up by half that step, 1/512 of a texel of the level the host
+            // reads: rounding, then truncating. Unnormalised coordinates, implicit levels,
+            // gathers and samplers from the heap or chosen by control flow still truncate.
+            if op == 62
+                && !*unorm
+                && kind != 5
+                && super::by_hash::current_lowering().rounded_points
+                && let Source::Constant(w) = ss
+                && let [w0, w1, w2, w3, ..] = w[..]
+                && point_rounds(w0, w2)
+            {
+                let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
+                let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+                let zero = self.s.m.i32(0);
+                let sampler = super::StaticSampler::from_words([w0, w1, w2, w3]);
+                // The level the host's sampler reads: the named one (0 for `_lz`) plus the
+                // sampler's bias, within the sampler's levels, rounded half up (D3D's point mip
+                // filter), within the view's. Level 0, with nothing to compute, when the
+                // sampler's levels are 0 to 0 or for `_lz` with no bias up and no least level
+                // above 0.
+                let named_level = name == "image_sample_l";
+                let mip = if sampler.max_lod == 0.0 && sampler.min_lod == 0.0
+                    || !named_level && sampler.mip_lod_bias <= 0.0 && sampler.min_lod == 0.0
+                {
+                    zero
+                } else {
+                    let bias = self.s.m.f32(sampler.mip_lod_bias.to_bits());
+                    let biased = if named_level {
+                        let lod = addr_packed(self, coord_base, coords)?;
+                        let lod = to_float(self, lod);
+                        self.s.m.bin(c, Bin::Add, lod, bias)
+                    } else {
+                        bias
+                    };
+                    let hi = self.s.m.f32(sampler.max_lod.to_bits());
+                    let lo = self.s.m.f32(sampler.min_lod.to_bits());
+                    let lod = self.binary(36, biased, hi); // min
+                    let lod = self.binary(35, lod, lo); // max
+                    let half = self.s.m.f32(0.5f32.to_bits());
+                    let lod = self.s.m.bin(c, Bin::Add, lod, half);
+                    // The sampler's bounds are nonnegative, so conversion floors the level.
+                    let mip = self.s.m.cast(c, Cast::FpToUi, lod, i32t);
+                    let base = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, zero]);
+                    let levels = self.s.m.extract(c, base, 3);
+                    let one = self.s.m.i32(1);
+                    let last = self.s.m.bin(c, Bin::Sub, levels, one);
+                    self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[mip, last]) // UMin
+                };
+                let d = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
+                let step = self.s.m.f32((1.0f32 / 512.0).to_bits());
+                for (k, slot) in cs.iter_mut().enumerate().take(spatial) {
+                    let n = self.s.m.extract(c, d, k as u32);
+                    let n = self.s.m.cast(c, Cast::UiToFp, n, f32t);
+                    let by = self.s.m.bin(c, Bin::SDiv, step, n);
+                    *slot = self.s.m.bin(c, Bin::Add, *slot, by);
                 }
             }
             let mut args = vec![h, sh];
@@ -14218,6 +14555,10 @@ impl<'a> Lower<'a> {
                 break;
             }
             let found = match e.target {
+                Target::Color(n) if self.color_outputs.is_some() => self
+                    .color_outputs
+                    .and_then(|map| map.get(usize::from(n)).copied().flatten())
+                    .map(|id| (id, ch)),
                 Target::Color(n) => outputs
                     .iter()
                     .position(|o| o.kind == 16 && o.row == Some(u32::from(n)))

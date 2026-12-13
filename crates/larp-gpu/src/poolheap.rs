@@ -301,6 +301,10 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         size: u64,
         alignment: u64,
         heap: usize,
+        /// The member's console byte span, and its sub-range of each console page it touches
+        /// (page, from, to), for `LARP_ALIAS_OVERLAP_LIMIT`.
+        bytes: u64,
+        spans: Vec<([usize; 2], usize, usize)>,
     }
     let one_heap = crate::hostcaps::of(&host.device).heap_tier >= D3D12_RESOURCE_HEAP_TIER_2.0;
     let mut ones: Vec<One> = Vec::new();
@@ -332,7 +336,21 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
                 info.Alignment.max(castable.map_or(0, |c| c.1)).max(PAGE as u64),
             )
         };
-        ones.push(One { address, desc: m.desc, size, alignment, heap: if one_heap { 0 } else { kind(&m.desc) } });
+        let first = pages.partition_point(|p| p.0 < address & !(PAGE - 1));
+        let spans = pages[first..]
+            .iter()
+            .take_while(|p| p.0 < m.end)
+            .map(|p| (p.1, address.max(p.0) - p.0, m.end.min(p.0 + PAGE) - p.0))
+            .collect();
+        ones.push(One {
+            address,
+            desc: m.desc,
+            size,
+            alignment,
+            heap: if one_heap { 0 } else { kind(&m.desc) },
+            bytes: (m.end - address) as u64,
+            spans,
+        });
     }
     let mut shares: Vec<Vec<bool>> = vec![vec![false; ones.len()]; ones.len()];
     for there in by_page.values() {
@@ -342,9 +360,43 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             }
         }
     }
+    // `LARP_ALIAS_OVERLAP_LIMIT` (vodka v0.5.3, #215): two members that share a console page
+    // usually overlap on only part of their bytes, and the title reads retained bytes from the
+    // part that does not overlap, even across an UNDEFINED barrier. Host overlap of any size
+    // overwrote those bytes (bright red, blue and purple outlines along water edges and
+    // silhouettes over water). With the switch the host overlap of a pair is at most their
+    // common console bytes scaled to host size.
+    let limit_overlap = alias_overlap_limit();
+    let common: Vec<Vec<u64>> = if limit_overlap {
+        let mut on_page: HashMap<[usize; 2], Vec<(usize, usize, usize)>> = HashMap::new();
+        for (i, one) in ones.iter().enumerate() {
+            for &(page, lo, hi) in &one.spans {
+                on_page.entry(page).or_default().push((i, lo, hi));
+            }
+        }
+        let mut c = vec![vec![0u64; ones.len()]; ones.len()];
+        for there in on_page.values() {
+            for &(i, a0, a1) in there {
+                for &(j, b0, b1) in there {
+                    if i != j && a1.min(b1) > a0.max(b0) {
+                        c[i][j] += (a1.min(b1) - a0.max(b0)) as u64;
+                    }
+                }
+            }
+        }
+        c
+    } else {
+        Vec::new()
+    };
+    let allow = |i: usize, j: usize| -> u64 {
+        if !limit_overlap {
+            return u64::MAX;
+        }
+        allowed_overlap(common[i][j], ones[i].bytes, ones[i].size, ones[j].bytes, ones[j].size)
+    };
     // Largest first, each at the lowest offset (0, or the end of one
     // placed) where everything placed that it would overlap shares a page
-    // with it.
+    // with it, by no more than the common-byte limit above.
     let mut order: Vec<usize> = (0..ones.len()).collect();
     order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
     let heaps_n = if one_heap { 1 } else { 3 };
@@ -357,7 +409,13 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         let at = ends[one.heap]
             .iter()
             .map(|&end| end.next_multiple_of(one.alignment))
-            .find(|&at| there.iter().all(|&(from, to, j)| to <= at || from >= at + one.size || shares[i][j]))
+            .find(|&at| {
+                there.iter().all(|&(from, to, j)| {
+                    to <= at
+                        || from >= at + one.size
+                        || (shares[i][j] && to.min(at + one.size) - from.max(at) <= allow(i, j))
+                })
+            })
             .unwrap_or(0);
         offsets[i] = at;
         there.push((at, at + one.size, i));
@@ -477,4 +535,39 @@ pub(crate) fn report() {
         c[BUSY],
         c[NO_HEAP],
     );
+}
+
+/// `LARP_ALIAS_OVERLAP_LIMIT` (unset or anything but `0`/`off` is on): alias pool members that share
+/// a console page overlap on the host by no more than their common console bytes, scaled to host
+/// size (vodka v0.5.3, #215). `0` or `off`: any overlap of members that share a page, as before.
+fn alias_overlap_limit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_ALIAS_OVERLAP_LIMIT")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        tracing::info!(on, "alias pool: common-byte overlap limit (LARP_ALIAS_OVERLAP_LIMIT)");
+        on
+    })
+}
+
+/// The most host bytes two alias pool members that share `common` console bytes may overlap: the
+/// common bytes scaled to each member's host size, the smaller of the two.
+fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b: u64) -> u64 {
+    let scaled = |bytes: u64, size: u64| (common.min(bytes) as u128 * size as u128 / bytes.max(1) as u128) as u64;
+    scaled(bytes_a, size_a).min(scaled(bytes_b, size_b))
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::allowed_overlap;
+
+    #[test]
+    fn allowed_overlap_scales_common_console_bytes_to_host_size() {
+        // 1 MiB shared out of a 4 MiB (host 4 MiB) and a 2 MiB (host 3 MiB) member: min(1 MiB, 1.5 MiB).
+        assert_eq!(allowed_overlap(1 << 20, 4 << 20, 4 << 20, 2 << 20, 3 << 20), 1 << 20);
+        // No common bytes allows no host overlap even where the pages touch.
+        assert_eq!(allowed_overlap(0, 4 << 20, 4 << 20, 2 << 20, 2 << 20), 0);
+        // Full overlap caps at the smaller member's host size.
+        assert_eq!(allowed_overlap(2 << 20, 4 << 20, 4 << 20, 2 << 20, 2 << 20), 2 << 20);
+    }
 }

@@ -349,7 +349,12 @@ fn make() -> windows::core::Result<Clamp> {
 }
 
 fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
-    make_from(device, SOURCE)
+    make_from(device, &source_for(split()))
+}
+
+/// The clamp's source for `split` parts of a dispatch.
+fn source_for(split: u32) -> String {
+    SOURCE.replacen("static const uint SPLIT = 2;", &format!("static const uint SPLIT = {split};"), 1)
 }
 
 /// The clamp compiled from `source`.
@@ -446,14 +451,29 @@ fn validate_layout(
 
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
 /// and the bytes between them.
-pub(crate) const SPLIT: u32 = 2;
+///
+/// Four parts (`LARP_INDIRECT_SPLIT4`, on; `0` or `off` restores two) hold
+/// the final gather at every render size the layer gives: 8 groups for each
+/// 16x16 tile are 115,200 at 2560x1440, 153,920 at 2960x1664 and 259,200 at
+/// 3840x2160. A record over what the parts hold (131,070 for two) runs its
+/// first 65,535 groups alone, and the tiles after them keep what they showed
+/// before.
+pub(crate) fn split() -> u32 {
+    static SPLIT_PARTS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SPLIT_PARTS.get_or_init(|| parts_for(crate::portswitch::env_on("LARP_INDIRECT_SPLIT4")))
+}
+
+/// The parts of a split dispatch with the switch `on` or off.
+const fn parts_for(on: bool) -> u32 {
+    if on { 4 } else { 2 }
+}
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
 
 /// Records, in `list`, the non-destructive clamp of the record at `src` of
 /// one dispatch that a program with a group base runs
 /// (`larp_shader::emit::USER_GROUP_BASE`), one of [`OVER`], into a
-/// device-local scratch buffer ([`record_clamp_at`]): [`SPLIT`]
+/// device-local scratch buffer ([`record_clamp_at`]): [`split`]
 /// records follow each
 /// other in the scratch buffer, of which the first has the first [`PART`]
 /// groups in x and the next the ones after (empty if there are none). The
@@ -465,7 +485,7 @@ pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Optio
     let spec = (2, 12, 1);
     validate_layout(spec, src.1, None)?;
     let (c, budget) = (clamp()?, list.budget()?);
-    let bytes = u64::from(SPLIT) * PART_BYTES;
+    let bytes = u64::from(split()) * PART_BYTES;
     let (dst, at) = list.indirect_slot(bytes)?;
     clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
 }
@@ -723,5 +743,27 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
             l.SetComputeRootUnorderedAccessView(3, dst_gpu);
             l.Dispatch(records.div_ceil(64), 1, 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    #[test]
+    fn four_parts_hold_the_final_gather_at_3840x2160_and_two_do_not() {
+        let groups = |w: u32, h: u32| w.div_ceil(16) * h.div_ceil(16) * 8;
+        assert_eq!(groups(2560, 1440), 115_200);
+        assert_eq!(groups(3840, 2160), 259_200);
+        assert!(groups(3840, 2160) <= parts_for(true) * PART);
+        assert!(groups(3840, 2160) > parts_for(false) * PART);
+        assert!(groups(2560, 1440) <= parts_for(false) * PART);
+    }
+
+    #[test]
+    fn the_source_carries_the_number_of_parts() {
+        assert!(source_for(4).contains("static const uint SPLIT = 4;"));
+        assert!(source_for(2).contains("static const uint SPLIT = 2;"));
+        assert_eq!(source_for(2), SOURCE);
     }
 }

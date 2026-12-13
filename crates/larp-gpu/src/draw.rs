@@ -7437,7 +7437,7 @@ impl State {
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
             if let Some(((param, dword), signature)) = &parts {
-                for part in 0..crate::indirect::SPLIT {
+                for part in 0..crate::indirect::split() {
                     list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
                     list.list.ExecuteIndirect(signature, 1, &bounded, at, None, 0);

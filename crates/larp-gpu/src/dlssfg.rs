@@ -2267,7 +2267,10 @@ fn streamline_frame(
                 state: PICTURE_REST.0 as u32,
                 extent: extent(window[0], window[1]),
             }),
-            extent(window[0], window[1]),
+            picture_in(
+                if picture_extent_on() { crate::planes::aspect_viewport(window) } else { None },
+                window,
+            ),
         );
     });
     p.retire(Box::new((hudless.clone(), inputs.copies.clone())));
@@ -2539,4 +2542,59 @@ pub(crate) fn report(frames: f64) {
         FEATURES.load(Relaxed),
         COPIES_MADE.load(Relaxed),
     );
+}
+
+fn picture_extent_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_SL_PICTURE_EXTENT"))
+}
+
+/// Where the picture is in a back buffer of `size`: the part `bars` (the
+/// window's aspect viewport, [`crate::planes::aspect_viewport`]) covers, or
+/// all of it where there are no bars. Told to Streamline as the back
+/// buffer's extent so DLSS-G lays depth and motion vectors over the picture
+/// and not over the bars (`LARP_SL_PICTURE_EXTENT`, on).
+fn picture_in(bars: Option<windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT>, size: [u32; 2]) -> crate::streamline::Extent {
+    let Some(v) = bars else {
+        return crate::streamline::Extent { top: 0, left: 0, width: size[0], height: size[1] };
+    };
+    // The pixels whose centres are inside the viewport.
+    let edge = |x: f32| (x - 0.5).ceil().max(0.0) as u32;
+    let (left, top) = (edge(v.TopLeftX), edge(v.TopLeftY));
+    crate::streamline::Extent {
+        top,
+        left,
+        width: edge(v.TopLeftX + v.Width).saturating_sub(left),
+        height: edge(v.TopLeftY + v.Height).saturating_sub(top),
+    }
+}
+
+#[cfg(test)]
+mod picture_extent_tests {
+    use super::*;
+
+    use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
+
+    fn vp(x: f32, y: f32, w: f32, h: f32) -> D3D12_VIEWPORT {
+        D3D12_VIEWPORT { TopLeftX: x, TopLeftY: y, Width: w, Height: h, MinDepth: 0.0, MaxDepth: 1.0 }
+    }
+
+    #[test]
+    fn a_barred_picture_is_its_part_of_the_back_buffer() {
+        let w = 2560.0 * (2560.0 / 1440.0) / (3440.0 / 1440.0);
+        let e = picture_in(Some(vp((2560.0 - w) / 2.0, 0.0, w, 1440.0)), [2560, 1440]);
+        assert_eq!((e.top, e.height), (0, 1440));
+        assert!(e.width == 1905 || e.width == 1906);
+        assert!(e.left.abs_diff(2560 - e.left - e.width) <= 1);
+        let e = picture_in(Some(vp(0.0, 72.0, 2560.0, 1296.0)), [2560, 1440]);
+        assert_eq!((e.top, e.left, e.width, e.height), (72, 0, 2560, 1296));
+    }
+
+    #[test]
+    fn no_bars_is_the_whole_buffer() {
+        let e = picture_in(None, [5120, 1440]);
+        assert_eq!((e.top, e.left, e.width, e.height), (0, 0, 5120, 1440));
+        let e = picture_in(Some(vp(0.0, 0.0, 5120.0, 1440.0)), [5120, 1440]);
+        assert_eq!((e.top, e.left, e.width, e.height), (0, 0, 5120, 1440));
+    }
 }

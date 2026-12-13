@@ -172,8 +172,33 @@ pub fn loop_limit() -> u32 {
 pub fn loop_report() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("LARP_LOOP_REPORT").is_some_and(|v| v != "0")
+        cfg!(feature = "diagnostics") && loop_report_enabled(std::env::var_os("LARP_LOOP_REPORT").as_deref())
     })
+}
+
+/// Whether `LARP_LOOP_REPORT`'s value enables the report: any set value other than `0` once
+/// its surrounding whitespace is gone (cmd keeps it: `set LARP_LOOP_REPORT=0 && ...` stores
+/// `"0 "`). A value that is not text enables, as any other set value does; unset does not.
+/// Source larpcity f8e92431 (shader part), author RedactedMule.
+fn loop_report_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v.to_str().is_none_or(|s| s.trim() != "0"))
+}
+
+#[cfg(test)]
+mod loop_report_tests {
+    use super::loop_report_enabled;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn loop_report_is_disabled_only_by_trimmed_zero() {
+        assert!(!loop_report_enabled(None), "unset");
+        for value in ["0", "0 ", " 0", " 0\r"] {
+            assert!(!loop_report_enabled(Some(OsStr::new(value))), "{value:?}");
+        }
+        for value in ["1", "", "00", "0 0", "off"] {
+            assert!(loop_report_enabled(Some(OsStr::new(value))), "{value:?}");
+        }
+    }
 }
 
 /// `LARP_LDS_BOUNDS`: whether an LDS access outside the shared memory the program's header
@@ -255,6 +280,11 @@ pub fn set_host_vendor(id: u32) {
     HOST_VENDOR.store(id, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether the host GPU is NVIDIA (PCI vendor 0x10DE).
+pub(crate) fn host_nvidia() -> bool {
+    HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed) == 0x10DE
+}
+
 /// Whether this host's graphics stages add the host's zero to their user-data rows
 /// ([`USER_ZERO`] says why): on an NVIDIA card with `LARP_NV_USER_ZERO=1`; unset or `0`
 /// keeps the named rows (the old translation). Part of the translation: the shader cache
@@ -271,6 +301,22 @@ pub fn nv_user_zero() -> bool {
             on
         })
 }
+
+/// Whether a port's switch is on: unset is on; `0` or `off` restores the old translation.
+/// Callers cache the answer in a `OnceLock`; every such switch is in [`crate::SWITCHES`], so
+/// the shader cache keys on it.
+pub(crate) fn port_switch(name: &str) -> bool {
+    !matches!(std::env::var(name).ok().as_deref().map(str::trim), Some("0" | "off" | "OFF" | "Off"))
+}
+
+/// A port switch read once per process.
+macro_rules! port_on {
+    ($name:literal) => {{
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| $crate::emit::port_switch($name))
+    }};
+}
+pub(crate) use port_on;
 
 // larp-fast-key-begin
 /// The host float fast-paths NVIDIA's compiler takes (`LARP_HOST_FLOAT`): bit 0 a maximum or
@@ -497,6 +543,22 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
 }
 
 // larp-fast-key-begin
+/// `LARP_COMPACT_EXPORTS`: a pixel program's color exports are routed to the signature rows of
+/// the enabled render targets (`CB_SHADER_MASK`) when the title numbers them densely, instead
+/// of by the export's own slot number ([`lower`]'s `color_outputs`). On unless set to `0` or
+/// `off`. Part of the translation: the shader cache keys on it ([`crate::SWITCHES`]). Ported
+/// from larpcity dc07002 and 5c82d45 (iPixzl).
+pub fn compact_exports() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !matches!(std::env::var("LARP_COMPACT_EXPORTS").ok().as_deref().map(str::trim), Some("0" | "off" | "OFF"));
+        if !on {
+            tracing::info!("LARP_COMPACT_EXPORTS=0: color exports are routed by their slot number, as before");
+        }
+        on
+    })
+}
+
 /// `LARP_SHADER_FAST`: f32 binary ops carry the LLVM `fast` flags in the
 /// DXIL bitcode (the driver's compiler may then fuse and use reciprocal
 /// approximations), outside the strict-output and non-finite cones in
@@ -1269,6 +1331,83 @@ fn widen(
     widen_with(c, native, p, per_lane_resources, Vec::new())
 }
 
+/// The refusal text of [`BARRIER_IN_WIDE`].
+const BARRIER_IN_WIDE_WHAT: &str =
+    "a group barrier in a wave-wide branch in a thread group of several console waves";
+
+/// What [`widen`] stops with for a group barrier in a widened branch's region in a thread group
+/// of several console waves.
+const BARRIER_IN_WIDE: ShaderError = ShaderError::Unsupported {
+    offset: 0,
+    what: BARRIER_IN_WIDE_WHAT,
+};
+
+/// Whether a group barrier (`s_barrier`) is in a widened branch's region or its loop header
+/// reached again from that region. With an indirect exit, any group barrier is considered guarded.
+fn barrier_in_wide(
+    p: &ir::Program,
+    st: &structure::Structured,
+    wide: &std::collections::HashSet<usize>,
+) -> bool {
+    let barrier = |blk: &ir::Block| blk.insts.iter().any(|i| i.name() == "s_barrier");
+    if !port_on!("LARP_WIDEN_BARRIER_REFUSE") || wide.is_empty() || !p.blocks.iter().any(barrier) {
+        return false;
+    }
+    let Some(regions) = lower::branch_regions(st, true) else {
+        return true;
+    };
+    let can_reach = |starts: &[usize], target: usize| -> bool {
+        let mut seen = vec![false; st.exits.len()];
+        let mut stack = Vec::new();
+        for &from in starts {
+            match st.exits.get(from) {
+                Some(&structure::LaneExit::Jump(t)) => stack.push(t),
+                Some(&structure::LaneExit::Branch { taken, not_taken, .. }) => {
+                    stack.push(taken);
+                    stack.push(not_taken);
+                }
+                Some(&structure::LaneExit::Indirect) => return true,
+                _ => {}
+            }
+        }
+        while let Some(u) = stack.pop() {
+            if u == target {
+                return true;
+            }
+            if u >= seen.len() {
+                return true;
+            }
+            if seen[u] {
+                continue;
+            }
+            seen[u] = true;
+            match st.exits[u] {
+                structure::LaneExit::Jump(t) => stack.push(t),
+                structure::LaneExit::Branch { taken, not_taken, .. } => {
+                    stack.push(taken);
+                    stack.push(not_taken);
+                }
+                structure::LaneExit::Indirect => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+    regions.into_iter().filter(|(b, _)| wide.contains(b)).any(|(d, region)| {
+        region
+            .iter()
+            .enumerate()
+            .any(|(blk, &inside)| inside && p.blocks.get(blk).is_some_and(barrier))
+            || (p.blocks.get(d).is_some_and(barrier)
+                && (region.get(d).copied().unwrap_or(true) || {
+                    let starts: Vec<usize> = (0..st.exits.len())
+                        .filter(|&b| b == d || region.get(b).copied().unwrap_or(true))
+                        .collect();
+                    can_reach(&starts, d)
+                }))
+    })
+}
+
 fn widen_with(
     c: &Container,
     native: &NativeProgram,
@@ -1286,6 +1425,12 @@ fn widen_with(
         crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64 => {}
         _ => return Err(NOT),
     }
+    // (a thread group of several console waves: a group barrier in a widened branch's region
+    // is refused, `LARP_WIDEN_BARRIER_REFUSE`)
+    let several_waves = match native.io {
+        crate::native::StageIo::Cs(cs) => cs.threads.iter().product::<u32>() > if native.wave64 { 64 } else { 32 },
+        _ => false,
+    };
     let mut wide: std::collections::HashSet<usize> = initial_wide.into_iter().collect();
     let per_lane = if per_lane_resources {
         let st = structure::structure(p)?;
@@ -1304,6 +1449,9 @@ fn widen_with(
                 &tracked
             }
         };
+        if several_waves && barrier_in_wide(p, &st, &wide) {
+            return Err(BARRIER_IN_WIDE);
+        }
         lower::take_needs();
         let r = emit_program(c, native, p, &st, &io, res);
         let needs = lower::take_needs();

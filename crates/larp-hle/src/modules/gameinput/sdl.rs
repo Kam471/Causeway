@@ -247,8 +247,8 @@ impl Api {
     /// `SDL3.dll` from `LARP_SDL_PATH`'s folder or the executable's, and its
     /// path.
     fn load() -> Result<(Api, Extras, PathBuf), String> {
-        let folder = match std::env::var_os("LARP_SDL_PATH").filter(|p| !p.is_empty()) {
-            Some(folder) => PathBuf::from(folder),
+        let folder = match larp_core::config::env_path("LARP_SDL_PATH") {
+            Some(folder) => folder,
             None => std::env::current_exe()
                 .map_err(|e| format!("no SDL3.dll: the executable's folder is not known ({e})"))?
                 .parent()
@@ -772,6 +772,11 @@ impl Thread<'_> {
             }
             let now = Instant::now();
             let mut state = raw.state();
+            // A DualSense trigger stops a few percent short of its end (the HID path's
+            // 95% rule, larpcity 088add1, `LARP_DS_FULL_PRESS`).
+            if pad.dualsense && playstation::full_press_on() {
+                playstation::full_press_short_of_end(&mut state);
+            }
             if let Some((buttons, until)) = pad.pulse {
                 if now < until {
                     state.buttons |= buttons;

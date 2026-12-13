@@ -125,6 +125,12 @@ fn build() -> &'static [u8; 32] { // larp-fast-build
     })
 }
 
+/// This translator's key ([`build`]): what the pipeline warm manifest keeps as the translation's
+/// identity (`crate::pipeline` `manifest`).
+pub(crate) fn translator_key() -> [u8; 32] {
+    *build()
+}
+
 /// This translator's key ([`build`]) as hex: what a precompile filled the
 /// cache for, to be the same as the run's.
 pub(crate) fn key_hex() -> String {

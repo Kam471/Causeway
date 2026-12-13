@@ -13,3 +13,13 @@ pub mod policy;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};
+
+/// A port switch that is on unless its variable is `0` or `off` (trimmed,
+/// case-insensitive). Read the variable once and keep the answer (`OnceLock`)
+/// where the call is hot.
+pub fn switch_on(name: &str) -> bool {
+    std::env::var(name).map_or(true, |v| {
+        let v = v.trim();
+        v != "0" && !v.eq_ignore_ascii_case("off")
+    })
+}

@@ -233,6 +233,11 @@ pub(crate) fn save_created() {
         Some(Err(e)) => tracing::warn!(error = %e, "pipeline creations: the list for the next start is not saved"),
         _ => {}
     }
+    match super::manifest::flush() {
+        Some(Ok(entries)) => tracing::debug!(entries, "pipeline warm manifest: saved for the next start"),
+        Some(Err(e)) => tracing::warn!(error = %e, "pipeline warm manifest: not saved"),
+        None => {}
+    }
 }
 
 /// The option of vkd3d-proton's `VKD3D_CONFIG` that has it keep compiled
@@ -386,6 +391,28 @@ thread_local! {
     /// This thread makes a pipeline only for its blob ([`unless_on_disk`]),
     /// and whether [`pipeline`] passed one over because it had one.
     static WARMING: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+    /// The name of the pipeline [`pipeline`] was last asked for on this
+    /// thread ([`take_last_name`]).
+    static LAST_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The name on disk of the pipeline [`pipeline`] was last asked for on this
+/// thread, made, loaded or passed over, taken (so `None` until it is asked
+/// for another): what `super::manifest` keeps against a title pipeline's key.
+pub(crate) fn take_last_name() -> Option<String> {
+    LAST_NAME.with(|name| name.borrow_mut().take())
+}
+
+/// The folder this run's blobs are kept in: `None` without a cache folder or
+/// with blobs kept in process.
+pub(crate) fn entries_dir() -> Option<&'static Path> {
+    store()?.entries.as_deref()
+}
+
+/// Whether the blob named `name` is queued for the writer or on disk
+/// ([`Store::on_disk`]): what [`unless_on_disk`] passes a pipeline over for.
+pub(crate) fn on_disk(name: &str) -> bool {
+    store().is_some_and(|store| store.on_disk(name))
 }
 
 /// `make`'s result and whether it was passed over: with `warming`, a
@@ -538,9 +565,10 @@ fn pipeline_in<T>(
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<T>,
     cached_blob: impl FnOnce(&T) -> windows::core::Result<Arc<[u8]>>,
 ) -> windows::core::Result<T> {
+    LAST_NAME.with(|last| *last.borrow_mut() = Some(name.to_owned()));
     if WARMING.get().0 && kind != "compute" && store.is_some_and(|store| store.on_disk(name)) {
+        // (Counted in `PASSED_OVER` by `super::make`, once the pipeline is released unmade.)
         WARMING.set((true, true));
-        PASSED_OVER.fetch_add(1, Relaxed);
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
     }
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);

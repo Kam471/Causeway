@@ -101,7 +101,7 @@ impl Title {
             id: id.unwrap_or(0),
             store_id: get("Game/StoreId").unwrap_or_default().to_owned(),
             storage: PathBuf::new(),
-            storage_bytes: storage_mb.unwrap_or(0) << 20,
+            storage_bytes: storage_bytes(storage_mb.unwrap_or(0)),
         }
     }
 
@@ -116,6 +116,16 @@ impl Title {
     pub fn settings_file(&self) -> PathBuf {
         self.storage.with_file_name("settings.ini")
     }
+}
+
+/// `LARP_MANIFEST_SIZE_SAT` (default on): `SizeMB` times a MiB saturates
+/// instead of wrapping to a tiny quota. Source: larpcity 1c272a7d (turnip).
+fn storage_bytes(mb: u64) -> u64 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| larp_core::switch_on("LARP_MANIFEST_SIZE_SAT")) {
+        return mb << 20;
+    }
+    mb.checked_mul(1_u64 << 20).unwrap_or(!((1_u64 << 20) - 1))
 }
 
 /// Each element of an XML text as its path from the root (`Game/TitleId`)
@@ -274,5 +284,20 @@ pub fn use_console_timers() {
     // SAFETY: process-wide timer resolution request.
     unsafe {
         timeBeginPeriod(1);
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn storage_mb_overflow_saturates() {
+        const MAX_ALIGNED: u64 = 0xffff_ffff_fff0_0000;
+        assert_eq!(storage_bytes(2048), 2048 << 20);
+        assert_eq!(storage_bytes(0), 0);
+        assert_eq!(storage_bytes((1 << 44) - 1), MAX_ALIGNED);
+        assert_eq!(storage_bytes(1 << 44), MAX_ALIGNED);
+        assert_eq!(storage_bytes(u64::MAX), MAX_ALIGNED);
     }
 }

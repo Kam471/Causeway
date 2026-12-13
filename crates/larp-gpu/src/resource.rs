@@ -853,6 +853,96 @@ pub(crate) struct ResourceDesc1 {
 }
 const _: () = assert!(size_of::<ResourceDesc1>() == 72);
 
+/// The newer description as D3D12 lays it out (`D3D12_RESOURCE_DESC1`): the plain description's
+/// fields, then the sampler feedback mip region (width, height, depth) in what is the plain
+/// one's tail padding, 64 bytes in all. [`ResourceDesc1`], the plain description followed by the
+/// region, is 72, so the descriptions past the first of an array were read 8 bytes per index
+/// late (`LARP_RESOURCE_DESC1`).
+#[repr(C)]
+pub(crate) struct ResourceDesc1Array {
+    dimension: u32,
+    alignment: u64,
+    width: u64,
+    height: u32,
+    depth_or_array_size: u16,
+    mip_levels: u16,
+    format: u32,
+    sample_count: u32,
+    sample_quality: u32,
+    layout: u32,
+    flags: u32,
+    mip_region: [u32; 3],
+}
+const _: () = {
+    use std::mem::{align_of, offset_of};
+    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC1;
+    assert!(size_of::<ResourceDesc1Array>() == 64);
+    assert!(size_of::<ResourceDesc1Array>() == size_of::<D3D12_RESOURCE_DESC1>());
+    assert!(align_of::<ResourceDesc1Array>() == align_of::<D3D12_RESOURCE_DESC1>());
+    assert!(offset_of!(ResourceDesc1Array, width) == offset_of!(D3D12_RESOURCE_DESC1, Width));
+    assert!(offset_of!(ResourceDesc1Array, format) == offset_of!(D3D12_RESOURCE_DESC1, Format));
+    assert!(offset_of!(ResourceDesc1Array, flags) == offset_of!(D3D12_RESOURCE_DESC1, Flags));
+    assert!(offset_of!(ResourceDesc1Array, mip_region) == offset_of!(D3D12_RESOURCE_DESC1, SamplerFeedbackMipRegion));
+};
+
+impl ResourceDesc1Array {
+    /// The plain description it holds (the mip region left out, as before).
+    fn as_desc(&self) -> ResourceDesc {
+        ResourceDesc {
+            dimension: self.dimension,
+            alignment: self.alignment,
+            width: self.width,
+            height: self.height,
+            depth_or_array_size: self.depth_or_array_size,
+            mip_levels: self.mip_levels,
+            format: self.format,
+            sample_count: self.sample_count,
+            sample_quality: self.sample_quality,
+            layout: self.layout,
+            flags: self.flags,
+        }
+    }
+}
+
+#[cfg(test)]
+mod desc1_array_tests {
+    use super::*;
+
+    #[test]
+    fn desc1_array_is_64_bytes_and_maps_its_fields() {
+        assert_eq!(size_of::<ResourceDesc1Array>(), 64);
+        let d = ResourceDesc1Array {
+            dimension: 3,
+            alignment: 65536,
+            width: 1024,
+            height: 512,
+            depth_or_array_size: 6,
+            mip_levels: 11,
+            format: 28,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0,
+            flags: 8,
+            mip_region: [1, 2, 3],
+        };
+        let p = d.as_desc();
+        assert_eq!((p.width, p.height, p.mip_levels, p.format, p.flags), (1024, 512, 11, 28, 8));
+    }
+}
+
+/// `LARP_RESOURCE_DESC1` (unset or anything but `0`/`off`: on; SomeRandomGame 4f515f8): the
+/// descriptions of `GetResourceAllocationInfo2` are read as the 64 bytes each is
+/// ([`ResourceDesc1Array`]). `0` or `off`: 72 bytes each, as before.
+fn desc1_layout_fixed() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_RESOURCE_DESC1")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        tracing::info!(on, "resource allocation info: descriptions read as 64 bytes each (LARP_RESOURCE_DESC1; 0 for 72)");
+        on
+    })
+}
+
 /// Where one resource goes in [`allocation_info2`]'s placement.
 #[repr(C)]
 pub(crate) struct AllocationInfo1 {
@@ -871,18 +961,24 @@ pub(crate) extern "system" fn allocation_info2(
     descs: *const ResourceDesc1,
     each: *mut AllocationInfo1,
 ) -> *mut AllocationInfo {
-    let descs = if descs.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: the title passes `count` descriptions.
-        unsafe { std::slice::from_raw_parts(descs, count as usize) }
-    };
-    let total = place(descs.iter().map(|d| &d.desc), |i, info| {
+    let put = |i: usize, info: AllocationInfo1| {
         if !each.is_null() {
             // SAFETY: the title passes room for `count` entries.
             unsafe { each.add(i).write(info) };
         }
-    });
+    };
+    let total = if descs.is_null() {
+        place(std::iter::empty(), put)
+    } else if desc1_layout_fixed() {
+        // SAFETY: the title passes `count` descriptions of D3D12's layout.
+        let descs = unsafe { std::slice::from_raw_parts(descs.cast::<ResourceDesc1Array>(), count as usize) };
+        let plain: Vec<ResourceDesc> = descs.iter().map(ResourceDesc1Array::as_desc).collect();
+        place(plain.iter(), put)
+    } else {
+        // SAFETY: the title passes `count` descriptions.
+        let descs = unsafe { std::slice::from_raw_parts(descs, count as usize) };
+        place(descs.iter().map(|d| &d.desc), put)
+    };
     // SAFETY: the caller passes room for the value.
     unsafe { out.write(total) };
     out

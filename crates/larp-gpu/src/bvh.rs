@@ -19,6 +19,14 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// `LARP_BVH_GUARD` (on unless `0` or `off`): the prebuild hook answers zero sizes when no
+/// console prebuild was bound, and an empty packed index buffer is sized with nothing placed
+/// furthest. Off is the old behaviour.
+fn guard_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_BVH_GUARD"))
+}
+
 /// Set once the four are in place (see [`hooked`]).
 static HOOKED: AtomicBool = AtomicBool::new(false);
 
@@ -97,7 +105,8 @@ fn packed_indices_len(d0: u32, d1: u32, records: &[u8]) -> u64 {
         let y = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
         furthest = furthest.max(u64::from(((x << 2) & 0x1_0000) | (y & 0xFFFF)));
     }
-    if records.is_empty() {
+    // Guarded: an empty buffer (no blocks, no triangle dwords) has nothing placed furthest.
+    if records.is_empty() && (!guard_on() || blocks > 0 || d1 > 0) {
         furthest = 0x1FFFF;
     }
     indices + 2 * furthest + 256 + 4
@@ -123,6 +132,15 @@ pub(crate) fn structure_view(view: &crate::descriptor::View) -> Option<u64> {
     (at != 0).then_some(at)
 }
 
+/// Writes the 24-byte prebuild answer to the title's `info` out-parameter when it gave one;
+/// a null `info` writes nothing.
+fn write_info(info: *mut u8, sizes: [u64; 3]) {
+    if !info.is_null() {
+        // SAFETY: the title's out-parameter, 24 bytes it gave for the answer.
+        unsafe { info.cast::<[u64; 3]>().write_unaligned(sizes) };
+    }
+}
+
 /// In place of `XboxBvhBuilder::GetRaytracingAccelerationStructurePrebuildInfo(inputs,
 /// stream, info)`: `info` (result, scratch and update scratch sizes, 24 bytes) is the host's
 /// answer for the D3D12 inputs at `inputs` (`crate::rt`), or without host ray tracing the
@@ -130,16 +148,20 @@ pub(crate) fn structure_view(view: &crate::descriptor::View) -> Option<u64> {
 pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u8, info: *mut u8) {
     let _zone = larp_tracy::zone!("ray tracing: the title asks a structure's sizes");
     match crate::rt::prebuild(inputs as u64, stream as u64) {
-        Some(sizes) if !info.is_null() => {
-            // SAFETY: the title's out-parameter, 24 bytes it gave for the answer.
-            unsafe { info.cast::<[u64; 3]>().write_unaligned(sizes) };
-        }
-        Some(_) => {}
+        Some(sizes) => write_info(info, sizes),
         None => {
+            let addr = CONSOLE_PREBUILD.load(Ordering::Acquire);
+            if addr == 0 && guard_on() {
+                // Nothing bound (a call between detour placement and `now_hooked`, or a
+                // partial install): a null address must not become a function pointer.
+                // Answer zero sizes instead of leaving the caller's bytes.
+                write_info(info, [0; 3]);
+                return;
+            }
             // SAFETY: the DLL's function as the title's import was bound (set before any call
             // reaches this hook), called as the title calls it.
             let console: extern "system" fn(usize, *const u8, *const u8, *mut u8) =
-                unsafe { std::mem::transmute(CONSOLE_PREBUILD.load(Ordering::Acquire)) };
+                unsafe { std::mem::transmute(addr) };
             console(this, inputs, stream, info);
         }
     }
@@ -353,7 +375,7 @@ pub(crate) fn timing_line(by: &[(String, (u64, u64, u64))], frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::packed_indices_len;
+    use super::{packed_indices_len, write_info};
 
     /// A 16-byte block record: `x` and `y` as the loaders read them.
     fn record(x: u32, y: u32) -> [u8; 16] {
@@ -395,5 +417,26 @@ mod tests {
         let expected = 12 + 16 * u64::from(blocks) + 4 * u64::from(d1) + 2 * 0xFFFF + 256 + 4;
         assert_eq!(expected, 251342);
         assert_eq!(packed_indices_len(blocks, d1, &records), expected);
+    }
+
+    #[test]
+    fn write_info_writes_sizes_and_tolerates_null() {
+        let mut buf = [0xFFu8; 24];
+        write_info(buf.as_mut_ptr(), [0; 3]);
+        assert_eq!(buf, [0u8; 24]);
+        write_info(buf.as_mut_ptr(), [7, 8, 9]);
+        // SAFETY: buf is a live 24-byte buffer.
+        let words = unsafe { buf.as_ptr().cast::<[u64; 3]>().read_unaligned() };
+        assert_eq!(words, [7, 8, 9]);
+        write_info(std::ptr::null_mut(), [7, 8, 9]);
+    }
+
+    /// An empty buffer places nothing furthest; blocks or triangle dwords whose records could
+    /// not be read keep the format's maximum.
+    #[test]
+    fn packed_indices_len_of_an_empty_buffer_places_nothing_furthest() {
+        assert_eq!(packed_indices_len(0, 0, &[]), 12 + 256 + 4);
+        assert_eq!(packed_indices_len(1, 0, &[]), 12 + 16 + 2 * 0x1FFFF + 256 + 4);
+        assert_eq!(packed_indices_len(0, 5, &[]), 12 + 4 * 5 + 2 * 0x1FFFF + 256 + 4);
     }
 }

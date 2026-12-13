@@ -109,10 +109,26 @@ fn write_zip(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
 /// The folder holding `logs\` and `data\`: beside `LARP_DATA_DIR` when the
 /// launcher set it, else `%APPDATA%\GimzzyLarp`.
 fn home_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("LARP_DATA_DIR") {
+    if let Some(d) = larp_core::config::env_path("LARP_DATA_DIR") {
         return Path::new(&d).parent().map(Path::to_path_buf);
     }
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("GimzzyLarp"))
+}
+
+/// The folders under the data folder (one per title).
+fn titled_dirs(data: &Path) -> Vec<PathBuf> {
+    fs::read_dir(data)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+        .unwrap_or_default()
+}
+
+/// The controls file the explicit variable names, else the first of the title
+/// folders' `controls.ini` that is a file.
+fn extra_controls(explicit: Option<PathBuf>, title_dirs: Vec<PathBuf>) -> Option<PathBuf> {
+    explicit
+        .into_iter()
+        .chain(title_dirs.into_iter().map(|d| d.join("controls.ini")))
+        .find(|p| p.is_file())
 }
 
 pub fn run() -> Result<()> {
@@ -155,8 +171,21 @@ pub fn run() -> Result<()> {
         }
     }
 
+    // 2b. The controls file larp reads (`LARP_CONTROLS_INI`, else the data
+    // folder's `<title>\controls.ini`) when it is not one of the above
+    // (larpcity fe9cba6, BeegSchmooze). `LARP_ZIPLOGS_CONTROLS=0` skips it.
+    if larp_core::switch_on("LARP_ZIPLOGS_CONTROLS") {
+        let data = larp_core::config::env_path("LARP_DATA_DIR").unwrap_or_else(|| home.join("data"));
+        let (explicit, title_dirs) = (larp_core::config::env_path("LARP_CONTROLS_INI"), titled_dirs(&data));
+        if !(root.join("controls.ini").is_file() || bin_dir.join("controls.ini").is_file())
+            && let Some(p) = extra_controls(explicit, title_dirs)
+        {
+            add_file("controls.ini".to_owned(), &p);
+        }
+    }
+
     // 3. data\<title>\crashes.log and settings.ini only (never the saves)
-    let data_dir = std::env::var_os("LARP_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| home.join("data"));
+    let data_dir = larp_core::config::env_path("LARP_DATA_DIR").unwrap_or_else(|| home.join("data"));
     if let Ok(rd) = fs::read_dir(&data_dir) {
         for ent in rd.flatten() {
             let sub = ent.path();
@@ -187,4 +216,23 @@ pub fn run() -> Result<()> {
     let kb = fs::metadata(&zip_path).map_or(0, |m| m.len()).div_ceil(1024);
     println!("Logs zipped ({kb} KB, Windows username stripped): {}", zip_path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod controls_tests {
+    use super::extra_controls;
+
+    #[test]
+    fn the_named_controls_file_comes_first_then_a_title_folder_s() {
+        let root = std::env::temp_dir().join(format!("larp-zip-controls-{}", std::process::id()));
+        let title = root.join("T1");
+        std::fs::create_dir_all(&title).unwrap();
+        assert_eq!(extra_controls(None, vec![title.clone()]), None);
+        std::fs::write(title.join("controls.ini"), "a").unwrap();
+        assert_eq!(extra_controls(None, vec![title.clone()]), Some(title.join("controls.ini")));
+        let named = root.join("mine.ini");
+        std::fs::write(&named, "b").unwrap();
+        assert_eq!(extra_controls(Some(named.clone()), vec![title]), Some(named));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -184,16 +184,62 @@ impl Pending {
         let guarded = keep_drawn || keep_quad;
         let keep_resident = always_keep || guarded;
         let warming = self.needs_blob_only(keep_resident);
-        let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
-        if passed {
-            if self.release_if_unasked(keep_resident) {
-                let (lock, done) = &DONE;
-                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-                done.notify_all();
-                return;
-            }
-            made = host();
+        // A pipeline made only for its blob, whose blob the warm manifest
+        // names and is on disk, is passed over without being described
+        // (`super::manifest`, `LARP_WARM_MANIFEST`): no translation, no root
+        // signature.
+        let expected = if warming { super::manifest::expected(&self.key) } else { None };
+        let decision = super::manifest::warm_decision(
+            super::manifest::mode(),
+            warming,
+            expected.is_some(),
+            expected.as_deref().is_some_and(super::blobs::on_disk),
+        );
+        let skip = decision == super::manifest::Warm::Skip;
+        let warmed = warm_or_make(
+            skip,
+            || {
+                forget_described();
+                let (made, passed) = super::blobs::unless_on_disk(warming, host);
+                let name = super::blobs::take_last_name();
+                let checked = match (decision, expected.as_deref()) {
+                    (super::manifest::Warm::Verify, Some(expected)) => {
+                        super::manifest::verified(&self.key, expected, name.as_deref())
+                    }
+                    _ => true,
+                };
+                if made.is_some() || passed {
+                    super::manifest::note(&self.key, name, super::samplers::take_run_own());
+                } else if !checked {
+                    super::manifest::forget(&self.key);
+                }
+                (made, passed)
+            },
+            || self.release_if_unasked(keep_resident),
+            || {
+                forget_described();
+                let made = host();
+                if made.is_some() {
+                    let name = super::blobs::take_last_name();
+                    super::manifest::note(&self.key, name, super::samplers::take_run_own());
+                }
+                made
+            },
+        );
+        // Passed over and released: only now is it not made.
+        let (passed_over, skipped) = passed_over_counted(skip, warmed.is_none());
+        if passed_over {
+            super::blobs::PASSED_OVER.fetch_add(1, Ordering::Relaxed);
         }
+        if skipped {
+            super::manifest::SKIPPED.fetch_add(1, Ordering::Relaxed);
+        }
+        let Some(made) = warmed else {
+            let (lock, done) = &DONE;
+            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+            done.notify_all();
+            return;
+        };
         // bandaid (`LARP_MESH_WARM=1`, off by default): a mesh pipeline made in play on a pipeline
         // worker, and kept, is drawn with once into a list that never runs, so that the driver's
         // compile of it happens here and not at its first draw in a frame ([`warm_mesh`]).
@@ -380,6 +426,10 @@ const LOW_COMMIT_HEADROOM_BYTES: u64 = 8 << 30;
 /// Stop retaining additional previously-drawn graphics pipelines once Windows
 /// commit headroom drops below 4 GiB so 16-32 GiB PCs cannot OOM.
 const DRAWN_LOW_COMMIT_HEADROOM_BYTES: u64 = 4 << 30;
+/// Resume that retention once the headroom is back to 6 GiB or more: 2 GiB
+/// above the floor, so a reading near it does not switch the pause on and
+/// off every sample.
+const DRAWN_RESUME_COMMIT_HEADROOM_BYTES: u64 = 6 << 30;
 const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
 const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -439,25 +489,82 @@ fn retain_built_graphics(guarded: bool, builds: &AtomicU64, low: &AtomicBool, re
     !low.load(Ordering::Relaxed)
 }
 
-/// Pauses retention of newly drawn graphics pipelines once, if Windows
-/// commit headroom has fallen below the floor. Already resident ones stay.
+/// Whether the drawn-pipeline commit guard resumes (`LARP_COMMIT_GUARD_RESUME`,
+/// on; `0` or `off` restores a pause that lasts the rest of the run).
+fn commit_guard_resumes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_COMMIT_GUARD_RESUME"))
+}
+
+/// Whether the drawn-pipeline retention is paused after a reading of
+/// `headroom_bytes`, given whether it was (`paused`): it pauses below the
+/// floor, and resumes only from [`DRAWN_RESUME_COMMIT_HEADROOM_BYTES`] up.
+fn drawn_commit_paused(paused: bool, headroom_bytes: u64) -> bool {
+    match paused {
+        true => headroom_bytes < DRAWN_RESUME_COMMIT_HEADROOM_BYTES,
+        false => drawn_commit_headroom_low(headroom_bytes),
+    }
+}
+
+/// Whether the progress thread samples the system commit: for the warnings
+/// of full graphics retention, for drawn-pipeline retention's guard, and
+/// while the guard is paused whatever the settings (a quad mask variant's
+/// worker pauses it with both off, and only a sample resumes it).
+fn commit_sample_wanted(keep_graphics: bool, keep_drawn: bool, paused: bool) -> bool {
+    keep_graphics || keep_drawn || paused
+}
+
+/// Serializes [`refresh_drawn_commit_guard`] and the progress thread's
+/// sample, so an older reading cannot clear a newer pause.
+static GUARD_REFRESH: Mutex<()> = Mutex::new(());
+
+/// Pauses retention of newly drawn graphics pipelines if Windows commit
+/// headroom has fallen below the floor, and (with the resume switch on)
+/// resumes it once the headroom is back ([`drawn_commit_paused`]). Already
+/// resident ones stay.
 fn refresh_drawn_commit_guard() {
-    if DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
+    if !commit_guard_resumes() && DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
         return;
     }
+    let _one = GUARD_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(commit) = SystemCommit::sample() {
-        if drawn_commit_headroom_low(commit.headroom()) {
-            DRAWN_COMMIT_LOW.store(true, Ordering::Relaxed);
-            if !DRAWN_COMMIT_WARNED.swap(true, Ordering::Relaxed) {
-                tracing::warn!(
-                    used_mib = commit.used >> 20,
-                    limit_mib = commit.limit >> 20,
-                    headroom_mib = commit.headroom() >> 20,
-                    floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
-                    "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline retention to avoid OOM"
-                );
+        apply_drawn_commit_guard(&commit);
+    }
+}
+
+/// The pause or resume [`drawn_commit_paused`] gives for `commit`, said in
+/// the log when it changes. Called with [`GUARD_REFRESH`] held.
+fn apply_drawn_commit_guard(commit: &SystemCommit) {
+    let was = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
+    let paused = if commit_guard_resumes() {
+        drawn_commit_paused(was, commit.headroom())
+    } else {
+        was || drawn_commit_headroom_low(commit.headroom())
+    };
+    if paused == was {
+        return;
+    }
+    DRAWN_COMMIT_LOW.store(paused, Ordering::Relaxed);
+    if paused && !DRAWN_COMMIT_WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            used_mib = commit.used >> 20,
+            limit_mib = commit.limit >> 20,
+            headroom_mib = commit.headroom() >> 20,
+            floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
+            "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline retention to avoid OOM"
+        );
+    } else {
+        tracing::info!(
+            used_mib = commit.used >> 20,
+            limit_mib = commit.limit >> 20,
+            headroom_mib = commit.headroom() >> 20,
+            "pipelines: drawn-pipeline retention {}",
+            if paused {
+                "paused again (Windows commit headroom below 4 GiB)"
+            } else {
+                "resumed (Windows commit headroom back to 6 GiB or more)"
             }
-        }
+        );
     }
 }
 
@@ -482,6 +589,49 @@ fn drawn_before(key: &str) -> bool {
 /// and Windows commit headroom not yet below the floor.
 fn drawn_residency_allowed(enabled: bool, commit_low: bool) -> bool {
     enabled && !commit_low
+}
+
+/// The host pipeline [`Pending::make`] ends with for a pipeline, or `None`
+/// if it was passed over for its blob and released ([`Pending::release_if_unasked`]).
+///
+/// `skip`: the warm manifest passes it over (`super::manifest::Warm::Skip`)
+/// without describing it; otherwise `describe` makes it, loads it or passes
+/// it over for its blob on disk (`super::blobs::unless_on_disk`), returning
+/// what it made and whether it passed it over. Passed over either way, it is
+/// released only if nothing asked for it meanwhile: the warming decision was
+/// taken before (`Pending::needs_blob_only`), and a draw that asked since
+/// then, under the queue's lock, makes `release` refuse, so the pipeline is
+/// made here (`host`) rather than left unmade for a draw waiting for it.
+fn warm_or_make<T>(
+    skip: bool,
+    describe: impl FnOnce() -> (Option<T>, bool),
+    release: impl FnOnce() -> bool,
+    host: impl FnOnce() -> Option<T>,
+) -> Option<Option<T>> {
+    let (made, passed) = if skip { (None, true) } else { describe() };
+    if !passed {
+        return Some(made);
+    }
+    if release() {
+        return None;
+    }
+    Some(host())
+}
+
+/// Which counters a pipeline [`warm_or_make`] passed over adds to:
+/// `super::blobs::PASSED_OVER`, and `super::manifest::SKIPPED` when the warm
+/// manifest passed it over (`skip`). Neither unless it was `released`: one a
+/// draw asked for meanwhile is made after all, and is counted as made.
+fn passed_over_counted(skip: bool, released: bool) -> (bool, bool) {
+    (released, released && skip)
+}
+
+/// Forgets what this thread's last description left for the warm manifest
+/// (`super::blobs::take_last_name`, `super::samplers::take_run_own`), before
+/// [`Pending::make`] describes a pipeline: what it notes is that pipeline's.
+fn forget_described() {
+    let _ = super::blobs::take_last_name();
+    let _ = super::samplers::take_run_own();
 }
 
 /// Whether a quad mask variant is kept resident once made: yes, unless the
@@ -530,6 +680,8 @@ pub fn configure_drawn_pipeline_residency(keep: bool) {
 struct SystemCommit {
     used: u64,
     limit: u64,
+    /// Physical memory not in use (`PhysicalAvailable`), for [`ram_throttled`].
+    phys_free: u64,
 }
 
 impl SystemCommit {
@@ -547,6 +699,7 @@ impl SystemCommit {
         Some(Self {
             used: (info.CommitTotal as u64).saturating_mul(info.PageSize as u64),
             limit: (info.CommitLimit as u64).saturating_mul(info.PageSize as u64),
+            phys_free: (info.PhysicalAvailable as u64).saturating_mul(info.PageSize as u64),
         })
     }
 
@@ -1378,6 +1531,9 @@ fn listed() {
             LISTED_QUEUED.store(true, Ordering::Relaxed);
             return;
         }
+        // Before any listed pipeline is queued: those it names with a blob on
+        // disk are passed over undescribed (`Pending::make`).
+        super::manifest::load();
         let bytes = super::created::container_bytes();
         let mut stored = super::created::ListedShaders::new(&bytes);
         let with_variant = super::created::keys(super::created::QUAD);
@@ -1566,6 +1722,18 @@ fn finished() {
     }
 }
 
+/// `LARP_HIDE_PIPELINE_BANNER=1` (off unless `1`, `on`, `true` or `yes`; vodka v0.5.5, #223): the
+/// "Compiling pipelines" banner across the top of the picture is not shown; holding the title at
+/// its menu and the background compiling go on as before. Read once.
+fn hide_pipeline_banner() -> bool {
+    static HIDE: OnceLock<bool> = OnceLock::new();
+    *HIDE.get_or_init(|| parse_hide_banner(std::env::var("LARP_HIDE_PIPELINE_BANNER").ok().as_deref()))
+}
+
+fn parse_hide_banner(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
 /// Starts the thread that shows the queue's progress across the top of
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty (while the title is held, and
@@ -1584,10 +1752,15 @@ fn progress() {
         let mut commit_warning_active = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            if (keep_graphics_pipelines() || keep_drawn_pipelines_enabled())
-                && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
+            let resumes = commit_guard_resumes();
+            if (if resumes {
+                commit_sample_wanted(keep_graphics_pipelines(), keep_drawn_pipelines_enabled(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed))
+            } else {
+                keep_graphics_pipelines() || keep_drawn_pipelines_enabled()
+            }) && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
             {
                 last_commit_sample = Instant::now();
+                let _one = GUARD_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(commit) = SystemCommit::sample() {
                     if keep_graphics_pipelines() {
                         let low = commit.headroom() < LOW_COMMIT_HEADROOM_BYTES;
@@ -1596,8 +1769,14 @@ fn progress() {
                         }
                         commit_warning_active = low;
                     }
-                    if keep_drawn_pipelines_enabled() && drawn_commit_headroom_low(commit.headroom()) {
-                        refresh_drawn_commit_guard();
+                    if resumes {
+                        // Every sample, not only a low one: a pause ends once
+                        // the headroom is back.
+                        if keep_drawn_pipelines_enabled() || DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
+                            apply_drawn_commit_guard(&commit);
+                        }
+                    } else if keep_drawn_pipelines_enabled() && drawn_commit_headroom_low(commit.headroom()) {
+                        apply_drawn_commit_guard(&commit);
                     }
                 }
             }
@@ -1616,7 +1795,12 @@ fn progress() {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     HOLD.store(false, Ordering::Relaxed);
-                    tracing::info!(made, "pipelines: every queued one is made, the title gets its input");
+                    tracing::info!(
+                        made,
+                        skipped_with_blob = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+                        manifest_skipped = super::manifest::SKIPPED.load(Ordering::Relaxed),
+                        "pipelines: every queued one is made, the title gets its input"
+                    );
                     if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()) {
                         preload_done(made);
                     }
@@ -1631,7 +1815,7 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
+            if !hide_pipeline_banner() && (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
                 shown = Some((made, of));
                 crate::overlay::show_at_top(progress_panel(made, of));
             }
@@ -1977,9 +2161,30 @@ fn commit_throttled(was: bool, avail: u64) -> bool {
     if was { avail < RESUME_BYTES } else { avail < LOW_BYTES }
 }
 
+/// `LARP_RAM_GUARD` (default on; `0`/`off` gives the old behaviour): the bulk compile throttle
+/// ([`wait_for_commit_headroom`]) also holds the extra workers while free physical memory is low,
+/// not only the commit headroom. With many workers on a 32 GB PC the commit can look healthy while
+/// physical memory runs out and the page file thrashes (vodka v0.5.4, #239).
+fn ram_guard_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_RAM_GUARD")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Whether the throttle is (or stays) engaged at `phys_free` bytes of free physical memory:
+/// starts below 2 GiB, ends above 3 GiB (vodka v0.5.4's levels). Never with the guard off.
+fn ram_throttled(guard: bool, was: bool, phys_free: u64) -> bool {
+    const LOW_BYTES: u64 = 2 << 30;
+    const RESUME_BYTES: u64 = 3 << 30;
+    guard && if was { phys_free < RESUME_BYTES } else { phys_free < LOW_BYTES }
+}
+
 /// Bulk compile (menu hold) keeps every worker busy; on a PC with many cores and
 /// little commit headroom that can exhaust Windows' commit charge. A worker past
-/// the first two waits here while headroom is below 4 GiB, until it is above 6 GiB.
+/// the first two waits here while headroom is below 4 GiB, until it is above 6 GiB
+/// (and, with `LARP_RAM_GUARD`, while free physical memory is below 2 GiB, until it is above 3 GiB).
 fn wait_for_commit_headroom(worker: usize) {
     const SAMPLE_STRIDE: u64 = 16;
     static CHECKS: AtomicU64 = AtomicU64::new(0);
@@ -1992,21 +2197,28 @@ fn wait_for_commit_headroom(worker: usize) {
     if !already && !CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
         return;
     }
-    let Some(mut avail) = SystemCommit::sample().map(|c| c.headroom()) else { return };
-    if !commit_throttled(already, avail) {
+    let guard = ram_guard_enabled();
+    let Some(mut sample) = SystemCommit::sample() else { return };
+    let mut avail = sample.headroom();
+    if !commit_throttled(already, avail) && !ram_throttled(guard, already, sample.phys_free) {
         return;
     }
     THROTTLED.store(true, Ordering::Relaxed);
     if !WARNED.swap(true, Ordering::Relaxed) {
         tracing::warn!(
             avail_mb = avail >> 20,
-            "host pipeline workers: low Windows commit headroom; throttling bulk compile to 2 workers until memory drains"
+            phys_free_mb = sample.phys_free >> 20,
+            ram_guard = guard,
+            "host pipeline workers: low Windows commit headroom or free memory; throttling bulk compile to 2 workers until memory drains"
         );
     }
-    while commit_throttled(true, avail) {
+    while commit_throttled(true, avail) || ram_throttled(guard, true, sample.phys_free) {
         std::thread::sleep(Duration::from_millis(100));
         match SystemCommit::sample() {
-            Some(c) => avail = c.headroom(),
+            Some(c) => {
+                avail = c.headroom();
+                sample = c;
+            }
             None => break,
         }
     }
@@ -2225,6 +2437,7 @@ fn say_drained() {
             kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
             released_unasked = RELEASED.load(Ordering::Relaxed),
             not_made_blob_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+            not_described_manifest = super::manifest::SKIPPED.load(Ordering::Relaxed),
             lasting_waits_kept = KEPT[0].load(Ordering::Relaxed),
             lasting_waits_lost = KEPT[1].load(Ordering::Relaxed),
             lasting_wait_ms = KEPT_MS.load(Ordering::Relaxed),
@@ -2308,6 +2521,48 @@ mod tests {
     }
 
     #[test]
+    fn ram_guard_has_hysteresis_and_is_off_when_asked() {
+        assert!(!ram_throttled(true, false, 2500 << 20));
+        assert!(ram_throttled(true, false, 1 << 30));
+        assert!(ram_throttled(true, true, 2500 << 20));
+        assert!(!ram_throttled(true, true, 4 << 30));
+        assert!(!ram_throttled(false, false, 0));
+        assert!(!ram_throttled(false, true, 0));
+    }
+
+    #[test]
+    fn a_pipeline_the_manifest_passes_over_is_made_if_a_draw_asks_meanwhile() {
+        use super::super::manifest::{Mode, Warm, warm_decision};
+        let skip = warm_decision(Mode::On, true, true, true) == Warm::Skip;
+        assert!(skip);
+        // Released: not made, and counted as passed over by the manifest.
+        let released = warm_or_make(skip, || -> (Option<u8>, bool) { panic!("not described") }, || true, || Some(1));
+        assert_eq!(released, None);
+        assert_eq!(passed_over_counted(skip, released.is_none()), (true, true));
+        // A draw asked meanwhile: made after all, and counted as made.
+        let made = warm_or_make(skip, || -> (Option<u8>, bool) { panic!("not described") }, || false, || Some(7));
+        assert_eq!(made, Some(Some(7)));
+        assert_eq!(passed_over_counted(skip, made.is_none()), (false, false));
+        // Described, and passed over for its blob on disk without the manifest: no manifest count.
+        let described = warm_or_make(false, || (None, true), || true, || Some(1));
+        assert_eq!(described, None);
+        assert_eq!(passed_over_counted(false, described.is_none()), (true, false));
+        // Described and made: no release is asked.
+        let made = warm_or_make(false, || (Some(3u8), false), || panic!("kept"), || None);
+        assert_eq!(made, Some(Some(3)));
+    }
+
+    #[test]
+    fn hide_banner_is_opt_in() {
+        assert!(!parse_hide_banner(None));
+        assert!(!parse_hide_banner(Some("0")));
+        assert!(!parse_hide_banner(Some("")));
+        assert!(parse_hide_banner(Some("1")));
+        assert!(parse_hide_banner(Some(" On ")));
+        assert!(parse_hide_banner(Some("TRUE")));
+    }
+
+    #[test]
     fn pipeline_workers_override_is_clamped_and_optional() {
         assert_eq!(pipeline_workers_override(None), None);
         assert_eq!(pipeline_workers_override(Some("x")), None);
@@ -2318,7 +2573,7 @@ mod tests {
 
     #[test]
     fn commit_headroom_saturates_at_zero() {
-        let commit = SystemCommit { used: 60 << 30, limit: 64 << 30 };
+        let commit = SystemCommit { used: 60 << 30, limit: 64 << 30, phys_free: 8 << 30 };
         assert_eq!(commit.headroom(), 4 << 30);
         let over_limit = SystemCommit { used: 65 << 30, ..commit };
         assert_eq!(over_limit.headroom(), 0);
@@ -2613,5 +2868,31 @@ mod tests {
         // And the newer frame starts again with a whole budget.
         run_with_frame_budget(&spent, budget, false, 11, |left| waits.push(left));
         assert_eq!(waits[2], budget);
+    }
+}
+
+#[cfg(test)]
+mod commit_guard_resume_tests {
+    use super::{commit_sample_wanted, drawn_commit_paused};
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn pause_band_pauses_below_4_and_resumes_from_6_gib() {
+        assert!(!drawn_commit_paused(false, 4 * GIB));
+        assert!(drawn_commit_paused(false, 4 * GIB - 1));
+        assert!(drawn_commit_paused(true, 5 * GIB));
+        assert!(drawn_commit_paused(true, 6 * GIB - 1));
+        assert!(!drawn_commit_paused(true, 6 * GIB));
+        // a reading inside the band does not flip either way
+        assert!(!drawn_commit_paused(false, 5 * GIB));
+    }
+
+    #[test]
+    fn a_paused_guard_is_sampled_whatever_the_settings() {
+        assert!(commit_sample_wanted(false, false, true));
+        assert!(!commit_sample_wanted(false, false, false));
+        assert!(commit_sample_wanted(true, false, false));
+        assert!(commit_sample_wanted(false, true, false));
     }
 }

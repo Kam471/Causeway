@@ -4,7 +4,8 @@
 //! (`files`).
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use super::xasync::{self, AsyncBlock, E_ABORT};
 use super::xgameruntime::{
@@ -84,6 +85,49 @@ pub struct SpaceInfo {
     pub total: u64,
 }
 
+/// `LARP_STORAGE_USAGE_ERR` (default on): a usage that cannot be read fails
+/// the space query and prompt instead of counting as zero. Source: larpcity
+/// 944f5b59 (liam-mcelhaney122). `LARP_STORAGE_PROMPT_WRITABLE` (default on):
+/// the prompt grants only what is writable now. Source: larpcity b86ec277.
+fn usage_err() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_STORAGE_USAGE_ERR"))
+}
+
+fn prompt_writable() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_STORAGE_PROMPT_WRITABLE"))
+}
+
+/// Bytes under `dir`, or the first path that could not be read: an
+/// unreadable entry must not shrink the usage and overstate the quota left.
+/// An entry below `dir` that is gone when it is read counts as none.
+fn used_bytes_strict(dir: &Path) -> Result<u64, (PathBuf, io::Error)> {
+    let at_dir = |error| (dir.to_owned(), error);
+    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let mut used = 0u64;
+    for entry in std::fs::read_dir(dir).map_err(at_dir)? {
+        let entry = entry.map_err(at_dir)?;
+        let path = entry.path();
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if gone(&error) => continue,
+            Err(error) => return Err((path, error)),
+        };
+        let size = if metadata.is_dir() {
+            match used_bytes_strict(&path) {
+                Ok(size) => size,
+                Err((failed, error)) if failed == path && gone(&error) => 0,
+                Err(failed) => return Err(failed),
+            }
+        } else {
+            metadata.len()
+        };
+        used = used.saturating_add(size);
+    }
+    Ok(used)
+}
+
 fn used_bytes(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -119,21 +163,40 @@ pub(crate) fn disk_free(dir: &Path) -> u64 {
     u64::MAX
 }
 
-fn space() -> SpaceInfo {
+fn space() -> Result<SpaceInfo, HRESULT> {
     let title = runtime::title();
-    let used = used_bytes(&title.storage);
+    let used = if usage_err() {
+        used_bytes_strict(&title.storage).map_err(|(path, error)| {
+            tracing::warn!(path = %path.display(), %error, "could not read persistent storage usage");
+            E_FAIL
+        })?
+    } else {
+        used_bytes(&title.storage)
+    };
     let free = title.storage_bytes.saturating_sub(used);
-    SpaceInfo {
+    Ok(SpaceInfo {
         // Writable now: the quota's rest, as far as the host disk allows.
         available_free: free.min(disk_free(&title.storage)),
         total_free: free,
         used,
         total: title.storage_bytes,
-    }
+    })
 }
 
 extern "system" fn space_info(_: This, out: *mut SpaceInfo) -> HRESULT {
-    put(out, space())
+    if !usage_err() {
+        return match space() {
+            Ok(info) => put(out, info),
+            Err(hr) => hr,
+        };
+    }
+    if out.is_null() {
+        return xasync::E_INVALIDARG;
+    }
+    match space() {
+        Ok(info) => put(out, info),
+        Err(hr) => hr,
+    }
 }
 
 /// Tells our prompts apart from other calls on the same block.
@@ -141,12 +204,19 @@ static PROMPT: u8 = 0;
 
 /// There is nobody to ask: granted when the quota has room, else declined.
 extern "system" fn prompt_for_space(_: This, bytes: u64, block: *mut AsyncBlock) -> HRESULT {
-    let hr = if bytes <= space().total_free {
-        S_OK
-    } else {
-        E_ABORT
-    };
-    xasync::finished(block, (&raw const PROMPT).cast(), hr)
+    xasync::finished(block, (&raw const PROMPT).cast(), answer(bytes, space()))
+}
+
+/// A usage that could not be read fails the prompt rather than granting it;
+/// only bytes writable now are granted.
+fn answer(bytes: u64, space: Result<SpaceInfo, HRESULT>) -> HRESULT {
+    match space {
+        Ok(info) => {
+            let room = if prompt_writable() { info.available_free } else { info.total_free };
+            if bytes <= room { S_OK } else { E_ABORT }
+        }
+        Err(hr) => hr,
+    }
 }
 
 extern "system" fn prompt_result(_: This, block: *mut AsyncBlock) -> HRESULT {
@@ -164,3 +234,38 @@ static VTABLE: Methods<8> = Methods([
     prompt_for_space as *const (), // 0x30
     prompt_result as *const (),    // 0x38
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("larp-storage-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn strict_usage_sums_nested_and_reports_a_missing_root() {
+        let dir = scratch("nested");
+        let nested = dir.join("saves").join("slot");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(dir.join("index"), b"abc").unwrap();
+        std::fs::write(nested.join("data"), b"12345").unwrap();
+        assert_eq!(used_bytes_strict(&dir).unwrap(), 8);
+        let missing = dir.join("missing");
+        let (path, error) = used_bytes_strict(&missing).unwrap_err();
+        assert_eq!(path, missing);
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_space_prompt_requires_writable_bytes_and_unreadable_usage_fails() {
+        let info = SpaceInfo { available_free: 10, total_free: 100, used: 20, total: 120 };
+        assert_eq!(answer(10, Ok(info)), S_OK);
+        assert_eq!(answer(11, Ok(info)), E_ABORT);
+        assert_eq!(answer(0, Err(E_FAIL)), E_FAIL);
+    }
+}

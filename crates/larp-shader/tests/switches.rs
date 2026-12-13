@@ -17,6 +17,10 @@ const NOT_IN_KEY: &[(&str, &str)] = &[
         "read by by_hash.rs for one program's strength test (per-program, not a translation lever)",
     ),
     (
+        "LARP_BY_HASH_DIR",
+        "names the folder of local rule lists (emit/by_hash.rs `local`): what a list holds enters the digest of each program it names (`rules_for`), so the key follows the entries",
+    ),
+    (
         "LARP_WARP",
         "host/test only: wave size for a host built by emit/host.rs, not a translation lever",
     ),

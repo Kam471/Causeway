@@ -1121,6 +1121,31 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
     })
 }
 
+/// How far a DualSense trigger has to travel to read as fully pressed: 95%.
+///
+/// The Xbox build's input checks ask for a press of very nearly 1.0 in
+/// places, and a DualSense trigger often stops a few percent short of its
+/// end (wear, unit to unit, further under resistance). Source: larpcity
+/// 088add1 (hlriffel). `LARP_DS_FULL_PRESS=0` leaves the readings as they come.
+#[cfg(any(windows, test))]
+const FULL_PRESS: f32 = 0.95;
+
+/// Rescales both triggers so that [`FULL_PRESS`] of their travel reads as
+/// 1.0, keeping the pull proportional below it.
+#[cfg(any(windows, test))]
+pub(super) fn full_press_short_of_end(state: &mut PadState) {
+    let stretch = |value: f32| (value / FULL_PRESS).min(1.0);
+    state.left_trigger = stretch(state.left_trigger);
+    state.right_trigger = stretch(state.right_trigger);
+}
+
+/// `LARP_DS_FULL_PRESS` (default on, `0`/`off` = off).
+#[cfg(any(windows, test))]
+pub(super) fn full_press_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DS_FULL_PRESS"))
+}
+
 /// The Bluetooth address in a pairing feature report (0x09, the address at
 /// 1..7 on both transports), `None` when it is too short or all zeros.
 fn mac(pairing: &[u8]) -> Option<[u8; 6]> {
@@ -1300,6 +1325,48 @@ pub(super) fn mode() -> Mode {
 #[cfg(windows)]
 pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
+}
+
+/// `LARP_PS_SLOT_KEEP` (default on; `0` or `off` = a HID pad takes the slot
+/// by its place among the empty ones, as before): a native PlayStation pad
+/// keeps its slot, and so its rumble, when a pad in a lower slot goes away.
+/// Source: larpcity ab5927c5 (YoshiNb).
+pub(super) fn slot_keep() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_PS_SLOT_KEEP"))
+}
+
+/// Read every XInput slot first: a takeover must release its HID owner before
+/// even the lowest vacant slot tries to claim that device in this poll.
+#[cfg(any(windows, test))]
+pub(super) fn read_xinput_slots<T>(
+    mut read: impl FnMut(usize) -> Option<T>,
+    mut release_hid: impl FnMut(usize),
+) -> [Option<T>; super::PADS] {
+    std::array::from_fn(|slot| {
+        let state = read(slot);
+        if state.is_some() {
+            release_hid(slot);
+        }
+        state
+    })
+}
+
+/// Keep the device already routed to this slot, or take an unclaimed HID pad.
+#[cfg(any(windows, test))]
+pub(super) fn hid_for_slot(
+    slot: usize,
+    pads: &[(u64, PadState)],
+    owner: impl Fn(usize) -> u64,
+) -> Option<(u64, PadState)> {
+    if pads.is_empty() {
+        return None;
+    }
+    let current = owner(slot);
+    pads.iter()
+        .find(|(id, _)| *id == current)
+        .or_else(|| pads.iter().find(|(id, _)| !(0..super::PADS).any(|i| owner(i) == *id)))
+        .copied()
 }
 
 /// The PlayStation pad a HID device path names by its vendor and product
@@ -1973,6 +2040,9 @@ mod host {
                 Some(None)
             } else {
                 parse(kind, report, bluetooth).map(|mut state| {
+                    if kind == Sony::DualSense && super::full_press_on() {
+                        super::full_press_short_of_end(&mut state);
+                    }
                     if touchpad_mode != super::super::touchpad::TouchpadMode::Off {
                         let packets = super::super::touchpad::parse_report(kind, report, bluetooth);
                         let (create_held, click_held) = raw_clicks(kind, report, bluetooth);
@@ -2173,6 +2243,67 @@ mod host {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_hid_slots_keep_rumble_owners_when_a_lower_slot_disconnects() {
+        use super::super::{PADS, PadState};
+        use super::hid_for_slot;
+        let mut owners = [u64::MAX; PADS];
+        let a = PadState { buttons: 1, ..PadState::default() };
+        let b = PadState { buttons: 2, ..PadState::default() };
+        let poll = |owners: &mut [u64; PADS], pads: &[(u64, PadState)]| {
+            for slot in 1..owners.len() {
+                owners[slot] = hid_for_slot(slot, pads, |i| owners[i]).map_or(u64::MAX, |(id, _)| id);
+            }
+            *owners
+        };
+        assert_eq!(poll(&mut owners, &[(7, a), (8, b)]), [u64::MAX, 7, 8, u64::MAX]);
+        assert_eq!(poll(&mut owners, &[(8, b)]), [u64::MAX, u64::MAX, 8, u64::MAX]);
+        assert_eq!(poll(&mut owners, &[(8, b), (9, a)]), [u64::MAX, 9, 8, u64::MAX]);
+        assert_eq!(poll(&mut owners, &[(9, a), (8, b)]), [u64::MAX, 9, 8, u64::MAX]);
+    }
+
+    #[test]
+    fn an_xinput_takeover_releases_its_hid_owner_first() {
+        use super::super::{PADS, PadState};
+        use super::{hid_for_slot, read_xinput_slots};
+        let mut owners = [u64::MAX, 7, 8, 9];
+        let pressed = PadState { buttons: 1, ..PadState::default() };
+        let other = PadState::default();
+        let pads = [(7, other), (8, other), (9, pressed)];
+        let xinput = read_xinput_slots(|slot| (slot == 3).then_some(other), |slot| owners[slot] = u64::MAX);
+        let readings: [Option<PadState>; PADS] = std::array::from_fn(|slot| {
+            xinput[slot].or_else(|| {
+                let (id, state) = hid_for_slot(slot, &pads, |i| owners[i])?;
+                owners[slot] = id;
+                Some(state)
+            })
+        });
+        assert_eq!(readings[0].map(|p| p.buttons), Some(1));
+        assert_eq!(owners, [9, 7, 8, u64::MAX]);
+    }
+
+    /// A trigger that stops a few percent short of its end reads as fully
+    /// pressed, and the pull stays proportional below that (larpcity 088add1).
+    #[test]
+    fn a_trigger_reads_full_a_little_before_its_end() {
+        use super::super::PadState;
+        use super::full_press_short_of_end;
+        let read = |left: u8, right: u8| {
+            let mut state = PadState {
+                left_trigger: f32::from(left) / 255.0,
+                right_trigger: f32::from(right) / 255.0,
+                ..PadState::default()
+            };
+            full_press_short_of_end(&mut state);
+            (state.left_trigger, state.right_trigger)
+        };
+        assert_eq!(read(243, 255), (1.0, 1.0));
+        assert_eq!(read(249, 243), (1.0, 1.0));
+        let (short, rest) = read(242, 0);
+        assert!(short < 1.0 && (short - 242.0 / 255.0 / 0.95).abs() < 1e-6, "{short}");
+        assert_eq!(rest, 0.0);
+    }
+
     /// An effect the title keeps on one trigger leaves the other trigger
     /// to `SetRumble`'s level; a trigger with an effect of its own keeps it.
     #[test]

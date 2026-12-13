@@ -272,7 +272,7 @@ pub(super) fn idle_lds_reads(c: &Container) -> bool {
 }
 
 fn idle_lds_reads_of(h: u64) -> bool {
-    IDLE_LDS_READS.contains(&h)
+    IDLE_LDS_READS.contains(&h) || (local::on(local::Kind::IdleLds) && local::list(local::Kind::IdleLds).contains(&h))
 }
 
 /// Programs that are one console wave per group and keep wave-uniform data in VGPRs: the
@@ -338,6 +338,98 @@ const ORDERED_VIEWS: &[u64] = larp_title::expr!("crates-larp-shader-src-emit-by_
 /// the driver refuses: with the entries.
 const EXCHANGED_ADDS: &[u64] = larp_title::expr!("crates-larp-shader-src-emit-by_hash-exchanged_adds");
 
+/// Programs whose scalar buffer reads of a table's SRV at an offset the code computes keep the
+/// title's view bounds (`Lower::smem`). Only the local list of that name (`local`) holds
+/// entries; see there.
+const BOUNDED_SCALAR_READS: &[u64] = &[];
+
+/// Programs whose point samples through an immediate sampler that rounds move their coordinates
+/// up by half the console's grid step (`lower`, `point_rounds`). Only the local list of that
+/// name (`local`) holds entries; see there.
+const ROUNDED_POINT_SAMPLES: &[u64] = &[];
+
+/// Rule lists whose entries are kept on the owner's PC, not in git (the program hashes are game
+/// data): `$LARP_BY_HASH_DIR/<name>.txt`, one 16-digit hex hash per line, `#` starts a comment.
+/// Without the variable, or without the file, a list is empty and the program translates as it
+/// did. Each list has a switch (default on; `0` or `off` ignores the file). A hash a list names
+/// changes the program's rules digest ([`rules_for`]), so its translation is kept anew; no
+/// other program's key moves.
+mod local {
+    use std::sync::OnceLock;
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Kind {
+        IdleLds,
+        BoundedScalar,
+        RoundedPoints,
+        LanePairsNvidia,
+    }
+
+    impl Kind {
+        fn file(self) -> &'static str {
+            match self {
+                Kind::IdleLds => "idle_lds_reads.txt",
+                Kind::BoundedScalar => "bounded_scalar_reads.txt",
+                Kind::RoundedPoints => "rounded_point_samples.txt",
+                Kind::LanePairsNvidia => "lane_pairs_nvidia.txt",
+            }
+        }
+
+        fn switch(self) -> &'static str {
+            match self {
+                Kind::IdleLds => "LARP_IDLE_LDS_LOCAL",
+                Kind::BoundedScalar => "LARP_BOUNDED_SCALAR_READS",
+                Kind::RoundedPoints => "LARP_ROUNDED_POINT_SAMPLES",
+                Kind::LanePairsNvidia => "LARP_LANE_PAIRS_NVIDIA",
+            }
+        }
+    }
+
+    /// Whether the list's switch is on: unset, or anything but `0` / `off`.
+    pub(super) fn on(kind: Kind) -> bool {
+        static CELLS: [OnceLock<bool>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        *CELLS[kind as usize].get_or_init(|| {
+            let v = std::env::var(kind.switch()).ok();
+            !matches!(v.as_deref().map(str::trim), Some("0") | Some("off") | Some("OFF"))
+        })
+    }
+
+    /// The hashes of a list's file (empty when there is none).
+    pub(super) fn list(kind: Kind) -> &'static [u64] {
+        static CELLS: [OnceLock<Vec<u64>>; 4] =
+            [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        CELLS[kind as usize].get_or_init(|| {
+            let Some(dir) = std::env::var_os("LARP_BY_HASH_DIR") else {
+                return Vec::new();
+            };
+            match std::fs::read_to_string(std::path::Path::new(&dir).join(kind.file())) {
+                Ok(text) => parse(&text),
+                Err(_) => Vec::new(),
+            }
+        })
+    }
+
+    /// One hash per line: 16 hex digits, an optional `0x` before them; `#` starts a comment;
+    /// a line that is anything else is ignored.
+    pub(super) fn parse(text: &str) -> Vec<u64> {
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let word = line.split('#').next().unwrap_or("").trim();
+            let word = word.strip_prefix("0x").unwrap_or(word);
+            if word.len() == 16 && let Ok(h) = u64::from_str_radix(word, 16) && !out.contains(&h) {
+                out.push(h);
+            }
+        }
+        out
+    }
+}
+
+/// Whether `h` is on the list: the compiled entries, or the local file's while the list's
+/// switch is on.
+fn listed(table: &[u64], kind: local::Kind, h: u64) -> bool {
+    table.contains(&h) || (local::on(kind) && local::list(kind).contains(&h))
+}
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -357,6 +449,10 @@ pub(super) struct Lowering {
     pub ordered_views: bool,
     /// [`EXCHANGED_ADDS`].
     pub exchanged_adds: bool,
+    /// [`BOUNDED_SCALAR_READS`].
+    pub bounded_scalar_reads: bool,
+    /// [`ROUNDED_POINT_SAMPLES`].
+    pub rounded_points: bool,
 }
 
 /// The lowering details of the program in `c`.
@@ -374,6 +470,8 @@ fn lowering_of(h: u64) -> Lowering {
         own_barriers: OWN_BARRIERS.iter().find(|e| e.0 == h).map(|e| e.1),
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
+        bounded_scalar_reads: listed(BOUNDED_SCALAR_READS, local::Kind::BoundedScalar, h),
+        rounded_points: listed(ROUNDED_POINT_SAMPLES, local::Kind::RoundedPoints, h),
     }
 }
 
@@ -389,6 +487,8 @@ thread_local! {
             own_barriers: None,
             ordered_views: false,
             exchanged_adds: false,
+            bounded_scalar_reads: false,
+            rounded_points: false,
         }) };
 }
 
@@ -457,7 +557,33 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
 }
 
 fn rule_of(h: u64) -> Option<Rule> {
+    let nvidia_pairs = super::host_nvidia() && listed(&[], local::Kind::LanePairsNvidia, h);
+    rule_for_host(h, nvidia_pairs)
+}
+
+/// `LARP_LANE_PAIRS_NVIDIA`: a program named in `$LARP_BY_HASH_DIR/lane_pairs_nvidia.txt`
+/// (the tiled shadow program that picks its filter for the whole console wave) takes lane
+/// pairs on an NVIDIA host, so both halves make that decision together; if lane pairs
+/// refuse it the usual fallback applies. No file, no effect. Source larpcity 28560643,
+/// author Christopher Pearce (there keyed by a hash in the code; here by the local list).
+/// `nvidia_pairs`: the host is NVIDIA and the list names the program.
+fn rule_for_host(h: u64, nvidia_pairs: bool) -> Option<Rule> {
+    if nvidia_pairs {
+        return Some(Rule::LanePairs);
+    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
+}
+
+#[cfg(test)]
+mod lane_pairs_nvidia_tests {
+    use super::{Rule, rule_for_host};
+
+    #[test]
+    fn a_listed_program_pairs_on_nvidia_only() {
+        let h = 0x1234_5678_9abc_def0;
+        assert_eq!(rule_for_host(h, true), Some(Rule::LanePairs));
+        assert_eq!(rule_for_host(h, false), None);
+    }
 }
 
 /// [`rules_for`] of a program no table names.
@@ -522,8 +648,18 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     // the lowering lists
     let l = lowering_of(h);
     if l != Lowering::default() {
-        let Lowering { alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds } =
-            l;
+        let Lowering {
+            alike,
+            halves,
+            batch,
+            counted,
+            chosen_samplers,
+            own_barriers,
+            ordered_views,
+            exchanged_adds,
+            bounded_scalar_reads,
+            rounded_points,
+        } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
             f.bool(on);
@@ -537,6 +673,13 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         }
         f.bool(ordered_views);
         f.bool(exchanged_adds);
+        // (fed only when on, so the keys of the programs listed before stay as they were)
+        if bounded_scalar_reads {
+            f.u64(9);
+        }
+        if rounded_points {
+            f.u64(10);
+        }
         any = true;
     }
     if idle_lds_reads_of(h) {
@@ -607,6 +750,19 @@ mod tests {
     /// compare that always sets SCC, in a program no [`CODE`] entry touches.
     // Counts the real entries: the stubs have none.
     #[cfg(larp_title_data)]
+    #[test]
+    fn local_lists_read_one_hash_a_line() {
+        let text = "# a comment\n0123456789abcdef # tail\n0xFEDCBA9876543210\nnot a hash\n12345\n0123456789abcdef\n";
+        assert_eq!(local::parse(text), vec![0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210]);
+        assert!(local::parse("").is_empty());
+    }
+
+    /// The compiled lists hold no entries: the programs' hashes live in the owner's local files.
+    #[test]
+    fn local_only_lists_are_empty_in_the_source() {
+        assert!(BOUNDED_SCALAR_READS.is_empty() && ROUNDED_POINT_SAMPLES.is_empty());
+    }
+
     #[test]
     fn no_vignette_only_makes_the_strength_test_pass() {
         // (An `s_endpgm` after it, as a program ends.)

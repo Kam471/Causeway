@@ -42,6 +42,7 @@ pub mod native_actions;
 pub mod vehicle;
 mod registry;
 pub mod rainrange;
+pub(crate) mod rawmotion;
 /// `LARP_RECSET_GUARD=1|report` (unset or `0`: nothing placed): the title's
 /// 16-bit record-set overflow guard (LarpCeption v1.2.0-rea-super2, GPL-3.0).
 pub mod recguard;

@@ -104,8 +104,7 @@ static INVERT_Y: AtomicBool = AtomicBool::new(false);
 /// on foot slows (or speeds) the look by the player's `LARP_ADS_SENS`.
 static LOOK_SCALE_BITS: AtomicU32 = AtomicU32::new(0);
 static CAPTURED: AtomicBool = AtomicBool::new(false);
-static RAW_DX: AtomicI32 = AtomicI32::new(0);
-static RAW_DY: AtomicI32 = AtomicI32::new(0);
+static RAW: crate::rawmotion::RawMotion = crate::rawmotion::RawMotion::new();
 /// Raw counts routed to a virtual right stick instead of the camera
 /// ([`set_stick_routed`]): the minigame the title is in needs a stick.
 static STICK_DX: AtomicI32 = AtomicI32::new(0);
@@ -285,8 +284,7 @@ fn take_delta(block: usize, engine_ms: u32) -> (i32, i32) {
         || map_wheel_now()
         || now.saturating_sub(last) > stale
     {
-        RAW_DX.store(0, Ordering::Relaxed);
-        RAW_DY.store(0, Ordering::Relaxed);
+        RAW.clear();
         return (0, 0);
     }
     let mut latch = LATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -295,8 +293,7 @@ fn take_delta(block: usize, engine_ms: u32) -> (i32, i32) {
     if shares_look(block, last_block, engine_ms, last_engine, elapsed, swipe_fix()) {
         return (last_dx, last_dy);
     }
-    let dx = RAW_DX.swap(0, Ordering::AcqRel);
-    let dy = RAW_DY.swap(0, Ordering::AcqRel);
+    let (dx, dy) = RAW.take();
     *latch = (block, now, engine_ms, dx, dy);
     (dx, dy)
 }
@@ -357,8 +354,7 @@ pub fn set_captured(hwnd: *mut std::ffi::c_void, on: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClientRect};
     let was = CAPTURED.swap(on, Ordering::Relaxed);
     if !on {
-        RAW_DX.store(0, Ordering::Relaxed);
-        RAW_DY.store(0, Ordering::Relaxed);
+        RAW.clear();
         STICK_DX.store(0, Ordering::Relaxed);
         STICK_DY.store(0, Ordering::Relaxed);
         if was {
@@ -562,8 +558,7 @@ fn raw_input(lparam: isize) {
             STICK_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
             STICK_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
         } else {
-            RAW_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
-            RAW_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
+            RAW.add(mouse.lLastX, mouse.lLastY);
         }
     }
 }

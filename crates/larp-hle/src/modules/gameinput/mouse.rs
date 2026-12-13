@@ -51,8 +51,7 @@ fn mnk_enabled() -> bool {
     controls_mode() != ControlsMode::Pad
 }
 
-static RAW_DX: AtomicI32 = AtomicI32::new(0);
-static RAW_DY: AtomicI32 = AtomicI32::new(0);
+static RAW: crate::rawmotion::RawMotion = crate::rawmotion::RawMotion::new();
 static WHEEL_ACCUM: AtomicI32 = AtomicI32::new(0);
 static MOUSE_BUTTONS: AtomicU32 = AtomicU32::new(0);
 static CAPTURED: AtomicBool = AtomicBool::new(false);
@@ -153,7 +152,7 @@ fn load_config() -> &'static Bindings {
         if let Ok(exe) = std::env::current_exe() {
             // `LARP_CONTROLS_INI` (the path the gamingwithhomie launcher templates set) first.
             let candidates = [
-                std::env::var_os("LARP_CONTROLS_INI").map(std::path::PathBuf::from),
+                larp_core::config::env_path("LARP_CONTROLS_INI"),
                 exe.parent()
                     .and_then(|p| p.parent())
                     .map(|r| r.join("controls.ini")),
@@ -318,8 +317,7 @@ fn set_capture(hwnd: *mut c_void, capture: bool) {
             ClipCursor(std::ptr::null());
             while ShowCursor(1) < 0 {}
             MOUSE_BUTTONS.store(0, Ordering::Relaxed);
-            RAW_DX.store(0, Ordering::Relaxed);
-            RAW_DY.store(0, Ordering::Relaxed);
+            RAW.clear();
             tracing::debug!("mouse: released");
         }
     }
@@ -488,8 +486,7 @@ pub(super) fn handle_window_message(
                         if m.lLastX.saturating_abs().saturating_add(m.lLastY.saturating_abs()) >= 4 {
                             super::note_input(super::LastInput::KeyboardMouse);
                         }
-                        RAW_DX.fetch_add(m.lLastX, Ordering::Relaxed);
-                        RAW_DY.fetch_add(m.lLastY, Ordering::Relaxed);
+                        RAW.add(m.lLastX, m.lLastY);
                     }
                 }
             }
@@ -550,8 +547,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         on(cfg.right_trigger_vk)
     };
 
-    let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
-    let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
+    let (pending_dx, pending_dy) = RAW.take();
+    let dx = pending_dx as f32;
+    let dy = pending_dy as f32;
     let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)).max(0.05);
     // Raw mouse counts per poll to [-1, 1] stick deflection.
     let scale = 0.045 * sens;

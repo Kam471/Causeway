@@ -351,6 +351,18 @@ pub extern "system" fn XMemIsToolsMemAvailable() -> BOOL {
 
 const PAGE: usize = 64 << 10;
 
+/// `LARP_XMEM_MAP_OVERFLOW` (default on): a physical mapping whose page count
+/// times the page size, or whose end, overflows is refused (null) instead of
+/// wrapping. Source: larpcity 6d3cdb61 (Assaf112).
+fn physical_mapping_end(base: usize, n: usize) -> Option<usize> {
+    n.checked_mul(PAGE).and_then(|size| base.checked_add(size))
+}
+
+fn map_overflow_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_XMEM_MAP_OVERFLOW"))
+}
+
 /// A section, and which of its pages are committed (a bit each, in order;
 /// `commit`; all of them from the start in a section committed whole): once
 /// committed through any view, a page is committed for all.
@@ -726,6 +738,9 @@ pub extern "system" fn XMemMapPhysicalPages(
     pages: *const usize,
 ) -> *mut c_void {
     let base = address as usize;
+    if map_overflow_check() && physical_mapping_end(base, n).is_none() {
+        return std::ptr::null_mut();
+    }
     #[cfg(feature = "diagnostics")]
     count_change(n, !pages.is_null());
     let mut physical = physical();
@@ -1451,5 +1466,19 @@ pub(crate) fn module() -> HleModule {
             hle_export!(XMemGetWorkingSetStatistics),
             hle_export!(XMemTransferMemory),
         ],
+    }
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    #[test]
+    fn physical_mapping_end_rejects_overflow_and_accepts_the_top() {
+        assert_eq!(physical_mapping_end(0, usize::MAX), None);
+        assert_eq!(physical_mapping_end(usize::MAX - PAGE + 1, 2), None);
+        let base = usize::MAX - 2 * PAGE;
+        assert_eq!(physical_mapping_end(base, 2), Some(usize::MAX));
+        assert_eq!(physical_mapping_end(base, 3), None);
     }
 }

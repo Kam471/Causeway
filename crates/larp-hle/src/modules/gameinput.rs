@@ -2010,8 +2010,27 @@ mod host {
     /// Native PlayStation HID pad IDs currently assigned to each slot.
     static PS_SLOT_IDS: [AtomicU64; PADS] = [const { AtomicU64::new(u64::MAX) }; PADS];
 
+    /// One slot's XInput state, or none (and the slot marked gone) when the
+    /// read fails.
+    fn xinput_state(slot: usize, packets: &mut Packets) -> Option<XINPUT_STATE> {
+        if CONNECTED[slot].load(Ordering::Relaxed) {
+            let mut state = XINPUT_STATE::default();
+            let asked = Instant::now();
+            // SAFETY: room for the state.
+            let failed = unsafe { XInputGetState(slot as u32, &mut state) } != 0;
+            stats::get_state(asked.elapsed(), !failed);
+            if !failed {
+                return Some(state);
+            }
+            CONNECTED[slot].store(false, Ordering::Relaxed);
+            packets.gone(slot);
+        }
+        None
+    }
+
     #[derive(Default)]
     pub(super) struct Host {
+        xinput: [Option<XINPUT_STATE>; PADS],
         packets: Packets,
         ps_cache: Vec<(u64, PadState)>,
     }
@@ -2038,32 +2057,47 @@ mod host {
                     super::playstation::pads()
                 };
             }
-            if CONNECTED[slot].load(Ordering::Relaxed) {
-                let mut state = XINPUT_STATE::default();
-                let asked = Instant::now();
-                // SAFETY: room for the state.
-                let failed = unsafe { XInputGetState(slot as u32, &mut state) } != 0;
-                stats::get_state(asked.elapsed(), !failed);
-                if !failed {
+            let keep = super::playstation::slot_keep();
+            if slot == 0 && keep {
+                // Every XInput slot first: a takeover releases its HID owner
+                // before a vacant slot tries to claim that device this poll.
+                self.xinput = super::playstation::read_xinput_slots(
+                    |i| xinput_state(i, &mut self.packets),
+                    |i| PS_SLOT_IDS[i].store(u64::MAX, Ordering::Relaxed),
+                );
+            }
+            let state = if keep {
+                self.xinput[slot]
+            } else {
+                let state = xinput_state(slot, &mut self.packets);
+                if state.is_some() {
                     PS_SLOT_IDS[slot].store(u64::MAX, Ordering::Relaxed);
-                    let down = u32::from(state.Gamepad.wButtons)
-                        | (u32::from(state.Gamepad.bLeftTrigger >= TRIGGER_DOWN) << 16)
-                        | (u32::from(state.Gamepad.bRightTrigger >= TRIGGER_DOWN) << 17);
-                    let pad = convert(&state.Gamepad);
-                    self.packets.read(slot, state.dwPacketNumber, down, &pad);
-                    if pad.pressed() {
-                        note_input(LastInput::Pad);
-                    }
-                    return Some(pad);
                 }
-                CONNECTED[slot].store(false, Ordering::Relaxed);
-                self.packets.gone(slot);
+                state
+            };
+            if let Some(state) = state {
+                let down = u32::from(state.Gamepad.wButtons)
+                    | (u32::from(state.Gamepad.bLeftTrigger >= TRIGGER_DOWN) << 16)
+                    | (u32::from(state.Gamepad.bRightTrigger >= TRIGGER_DOWN) << 17);
+                let pad = convert(&state.Gamepad);
+                self.packets.read(slot, state.dwPacketNumber, down, &pad);
+                if pad.pressed() {
+                    note_input(LastInput::Pad);
+                }
+                return Some(pad);
             }
             // Fall back to native PlayStation HID pads (DualSense / DualShock 4) in empty slots.
-            let empty_before = (0..slot)
-                .filter(|&i| !CONNECTED[i].load(Ordering::Relaxed))
-                .count();
-            if let Some(&(ps_id, ps_pad)) = self.ps_cache.get(empty_before) {
+            let hid = if keep {
+                super::playstation::hid_for_slot(slot, &self.ps_cache, |i| {
+                    PS_SLOT_IDS[i].load(Ordering::Relaxed)
+                })
+            } else {
+                let empty_before = (0..slot)
+                    .filter(|&i| !CONNECTED[i].load(Ordering::Relaxed))
+                    .count();
+                self.ps_cache.get(empty_before).copied()
+            };
+            if let Some((ps_id, ps_pad)) = hid {
                 PS_SLOT_IDS[slot].store(ps_id, Ordering::Relaxed);
                 if ps_pad.pressed() {
                     note_input(LastInput::PlayStationPad);

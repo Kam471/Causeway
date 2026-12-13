@@ -32,7 +32,7 @@ pub enum UiMode {
 }
 
 /// Drag past this (squared pixels) before the map pans.
-const DRAG_THRESHOLD_SQ: i32 = 16;
+const DRAG_THRESHOLD_SQ: i64 = 16;
 /// How long a click's button is pressed.
 const PULSE: Duration = Duration::from_millis(80);
 /// A wheel notch on a menu: pressed this long, then let go this long.
@@ -149,6 +149,18 @@ struct Held {
     dragged: bool,
 }
 
+/// The squared distance of a press from its origin. Signed 16-bit client
+/// coordinates can be 65,535 pixels apart, which overflows `i32` squared
+/// (larpcity ce0419e, Altroo). `LARP_MAP_DRAG_WIDE=0`: the old `i32` sum.
+fn drag_distance_sq(dx: i32, dy: i32) -> i64 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| larp_core::switch_on("LARP_MAP_DRAG_WIDE")) {
+        i64::from(dx).pow(2) + i64::from(dy).pow(2)
+    } else {
+        i64::from(dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)))
+    }
+}
+
 impl Held {
     fn press(&mut self, at: (i32, i32), norm: [f32; 2]) {
         *self = Held { down: true, origin: at, last: at, origin_norm: norm, last_norm: norm, dragged: false };
@@ -163,7 +175,7 @@ impl Held {
             (self.last, self.last_norm)
         } else {
             let (dx, dy) = (at.0 - self.origin.0, at.1 - self.origin.1);
-            if dx * dx + dy * dy < DRAG_THRESHOLD_SQ {
+            if drag_distance_sq(dx, dy) < DRAG_THRESHOLD_SQ {
                 return None;
             }
             self.dragged = true;
@@ -405,4 +417,17 @@ pub(super) fn pad(mode: UiMode, buttons_held: u32) -> PadState {
         }
     }
     pad
+}
+
+#[cfg(test)]
+mod drag_distance_tests {
+    use super::{DRAG_THRESHOLD_SQ, drag_distance_sq};
+
+    #[test]
+    fn a_press_65535_pixels_away_is_past_the_threshold() {
+        let (lo, hi) = (i32::from(i16::MIN), i32::from(i16::MAX));
+        assert!(drag_distance_sq(hi - lo, hi - lo) >= DRAG_THRESHOLD_SQ);
+        assert_eq!(drag_distance_sq(3, 4), 25);
+        assert!(drag_distance_sq(1, 1) < DRAG_THRESHOLD_SQ);
+    }
 }

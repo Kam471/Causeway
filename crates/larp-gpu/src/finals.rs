@@ -106,6 +106,50 @@ fn overlapping(map: &BTreeMap<usize, Arc<Final>>, from: usize, to: usize) -> Vec
     v
 }
 
+/// Whether `refresh` evicts stale held entries only inside the range asked
+/// (a binary search against the sorted finals), takes one final without a
+/// `Vec`, and marks its uploads under one lock (`LARP_FINALS_FAST`, on; `0`
+/// or `off` restores the scan of the whole held map and a mark per upload).
+fn fast_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_FINALS_FAST"))
+}
+
+/// Inline storage for a single overlapping final range (the steady-state
+/// case in [`refresh`]), so a refresh that meets one allocates no `Vec`.
+enum SmallFinals {
+    One(Arc<Final>),
+    Many(Vec<Arc<Final>>),
+}
+
+impl SmallFinals {
+    #[inline]
+    fn as_slice(&self) -> &[Arc<Final>] {
+        match self {
+            SmallFinals::One(f) => std::slice::from_ref(f),
+            SmallFinals::Many(v) => v.as_slice(),
+        }
+    }
+}
+
+/// Like [`overlapping`], with no allocation when 0 or 1 range overlaps.
+fn overlapping_small(map: &BTreeMap<usize, Arc<Final>>, from: usize, to: usize) -> Option<SmallFinals> {
+    if from >= to {
+        return None;
+    }
+    let mut iter = map.range(..to).rev().take_while(|(_, f)| f.end > from);
+    let first = iter.next()?.1.clone();
+    let Some((_, second)) = iter.next() else {
+        return Some(SmallFinals::One(first));
+    };
+    let mut v = Vec::with_capacity(4);
+    v.push(first);
+    v.push(second.clone());
+    v.extend(iter.map(|(_, f)| f.clone()));
+    v.reverse();
+    Some(SmallFinals::Many(v))
+}
+
 /// Whether the byte at `at` lies in a final range of `class`.
 pub(crate) fn in_class(class: Class, at: usize) -> bool {
     touches(at, at + 1) && overlapping(&finals(), at, at + 1).iter().any(|f| f.class == class)
@@ -321,6 +365,28 @@ impl Held {
         *parts = joined;
     }
 
+    /// [`Self::mark`] for each of `uploaded` under one lock.
+    fn mark_batch(&self, uploaded: &[(usize, usize, &Arc<Final>)]) {
+        let mut held = self.lock();
+        for &(a, b, f) in uploaded {
+            let entry = held.entry(f.start).or_insert_with(|| (f.generation, Vec::new()));
+            if entry.0 != f.generation {
+                continue;
+            }
+            let parts = &mut entry.1;
+            parts.push((a, b));
+            parts.sort_unstable();
+            let mut joined: Vec<(usize, usize)> = Vec::with_capacity(parts.len());
+            for &(x, y) in parts.iter() {
+                match joined.last_mut() {
+                    Some(last) if x <= last.1 => last.1 = last.1.max(y),
+                    _ => joined.push((x, y)),
+                }
+            }
+            *parts = joined;
+        }
+    }
+
     /// Diagnostics: how many bytes of `[a, b)` of `f` the copy holds at
     /// `f`'s generation.
     #[cfg(feature = "diagnostics")]
@@ -389,10 +455,17 @@ pub(crate) fn refresh(
     if !touches(from, to) {
         return None;
     }
-    let finals = overlapping(&finals(), from, to);
-    if finals.is_empty() {
-        return None;
-    }
+    let fast = fast_on();
+    let found = if fast {
+        overlapping_small(&finals(), from, to)?
+    } else {
+        let v = overlapping(&finals(), from, to);
+        if v.is_empty() {
+            return None;
+        }
+        SmallFinals::Many(v)
+    };
+    let finals = found.as_slice();
     let mut plain = Vec::new();
     let mut upload: Vec<(usize, usize, &Arc<Final>)> = Vec::new();
     #[cfg(feature = "diagnostics")]
@@ -402,12 +475,29 @@ pub(crate) fn refresh(
     {
         let mut h = held.lock();
         // Entries of ranges no longer final, inside what is asked: gone.
-        h.retain(|&start, (generation, _)| {
-            !(from <= start && start < to)
-                || finals.iter().any(|f| f.start == start && f.generation == *generation)
-        });
+        if fast {
+            // Scoped to `from..to`, by binary search against the sorted
+            // finals, not a scan of the whole map.
+            let stale: Vec<usize> = h
+                .range(from..to)
+                .filter(|&(&start, &(generation, _))| {
+                    !finals
+                        .binary_search_by_key(&start, |f| f.start)
+                        .is_ok_and(|idx| finals[idx].generation == generation)
+                })
+                .map(|(&start, _)| start)
+                .collect();
+            for start in stale {
+                h.remove(&start);
+            }
+        } else {
+            h.retain(|&start, (generation, _)| {
+                !(from <= start && start < to)
+                    || finals.iter().any(|f| f.start == start && f.generation == *generation)
+            });
+        }
         let mut at = from;
-        for f in &finals {
+        for f in finals {
             let (a, b) = (f.start.max(from), f.end.min(to));
             if at < a {
                 plain.push((at, a));
@@ -435,18 +525,23 @@ pub(crate) fn refresh(
     let mut copied = 0;
     for &(a, b, f) in &upload {
         copied += copy(a, b);
-        held.mark(f, a, b);
+        if !fast {
+            held.mark(f, a, b);
+        }
         #[cfg(feature = "diagnostics")]
         {
             counts::uploaded(f.class, path, b - a);
             check::taken(f);
         }
     }
+    if fast && !upload.is_empty() {
+        held.mark_batch(&upload);
+    }
     #[cfg(feature = "diagnostics")]
     {
         let nothing_else = upload.is_empty() && plain.is_empty();
         let mut met = [false; CLASSES];
-        for f in &finals {
+        for f in finals {
             met[f.class as usize] = true;
         }
         for class in [Class::Streamed, Class::WcHeap] {
@@ -786,4 +881,40 @@ pub(crate) mod check {
 pub(crate) fn report(frames: f64) {
     crate::streamed::report(frames);
     crate::wcheap::report(frames);
+}
+
+#[cfg(test)]
+mod fast_tests {
+    use super::*;
+
+    #[test]
+    fn small_overlap_matches_overlapping_and_refresh_marks_in_batch() {
+        let base = 0x7_0000_0000usize;
+        end(base, base + 0x2_0000, Ended::Released);
+        make(Class::WcHeap, base + 0x1000, base + 0x3000, base, "t1");
+        make(Class::WcHeap, base + 0x5000, base + 0x7000, base, "t2");
+        {
+            let map = finals();
+            let starts = |v: &[Arc<Final>]| v.iter().map(|f| f.start).collect::<Vec<_>>();
+            assert!(overlapping_small(&map, base + 0x3000, base + 0x5000).is_none());
+            let one = overlapping_small(&map, base, base + 0x2000).unwrap();
+            assert!(matches!(one, SmallFinals::One(_)));
+            assert_eq!(starts(one.as_slice()), vec![base + 0x1000]);
+            let both = overlapping_small(&map, base, base + 0x8000).unwrap();
+            assert_eq!(starts(both.as_slice()), starts(&overlapping(&map, base, base + 0x8000)));
+        }
+        let held = Held::default();
+        let mut copied = Vec::new();
+        let (_, bytes) = refresh(&held, base, base + 0x8000, Path::Refresh, |a, b| {
+            copied.push((a, b));
+            b - a
+        })
+        .unwrap();
+        assert_eq!(bytes, 0x4000);
+        assert_eq!(copied, vec![(base + 0x1000, base + 0x3000), (base + 0x5000, base + 0x7000)]);
+        let (_, again) =
+            refresh(&held, base, base + 0x8000, Path::Refresh, |_, _| panic!("already held")).unwrap();
+        assert_eq!(again, 0);
+        end(base, base + 0x2_0000, Ended::Released);
+    }
 }

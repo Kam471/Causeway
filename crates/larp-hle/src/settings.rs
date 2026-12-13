@@ -902,6 +902,11 @@ pub unsafe fn applying(block: *mut u8) {
             // The cap the title runs at, for the opt-in Reflex frame limiter
             // (LARP_REFLEX_LIMIT; from Delusion, CNF's port).
             larp_gpu::reflex::set_frame_cap(held.unwrap_or(was));
+            // The frame clock follows a cap changed in F10 at once (larpcity 8a3e171).
+            {
+                let cap = held.unwrap_or(was);
+                larp_gpu::frame::set_cap(if cap.is_finite() && cap > 0.0 { cap.min(1000.0) as u32 } else { 0 });
+            }
         }
         match held {
             None => o.title = Some(was),

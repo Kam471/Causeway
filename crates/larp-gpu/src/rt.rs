@@ -238,7 +238,7 @@ fn make_ready() -> Option<Ready> {
     }
     let device = host.device.cast::<ID3D12Device5>().ok()?;
     let decode = pass(&host.device, "packed indices", DECODE, &DECODE_ROOT)?;
-    let positions = pass(&host.device, "quantised positions", POSITIONS, &DECODE_ROOT)?;
+    let positions = pass(&host.device, "quantised positions", POSITIONS, &POSITIONS_ROOT)?;
     let size = pool_bytes();
     let Some(copies) = make_copies(&host.device, size) else {
         tracing::warn!(
@@ -249,10 +249,22 @@ fn make_ready() -> Option<Ready> {
     };
     tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
     let dwords = COUNTS_DWORDS;
-    let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, u64::from(dwords) * 4)?;
+    // Only diagnostics builds read the counts on the CPU (every 5 s); others
+    // bind the buffer as a root UAV and nothing else, so it can sit in the
+    // card's own memory, where the shaders' atomic adds do not cross the
+    // bus (`LARP_RT_COUNTS_VRAM`, on; `0` or `off` keeps it in system memory).
+    #[cfg(not(feature = "diagnostics"))]
+    let (counts, data) = match counts_heap_for(false, crate::portswitch::env_on("LARP_RT_COUNTS_VRAM")) {
+        CountsHeap::DeviceLocal => (host.uav_buffer(crate::hostmem::Pool::RayTracing, COUNTS_BYTES)?, std::ptr::null_mut()),
+        CountsHeap::CpuShared => host.shared_buffer(crate::hostmem::Pool::RayTracing, COUNTS_BYTES)?,
+    };
+    #[cfg(feature = "diagnostics")]
+    let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, COUNTS_BYTES)?;
     crate::host::name(&counts, || "host ray tracing counts".into());
-    // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
+    if !data.is_null() {
+        // SAFETY: the mapping of a buffer of that many bytes.
+        unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
+    }
     let empty = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
@@ -316,6 +328,22 @@ const _: () = assert!(COUNT_DWORDS <= POSITION_COUNTS_AT);
 
 /// Dwords of the counts buffer.
 const COUNTS_DWORDS: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+
+/// Byte size of the counts buffer.
+const COUNTS_BYTES: u64 = (COUNTS_DWORDS as u64) * 4;
+
+/// Where the counts buffer lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CountsHeap {
+    DeviceLocal,
+    CpuShared,
+}
+
+/// Device-local only where nothing reads the counts on the CPU (not in
+/// diagnostics builds) and the switch is on.
+const fn counts_heap_for(diagnostics: bool, vram: bool) -> CountsHeap {
+    if diagnostics || !vram { CountsHeap::CpuShared } else { CountsHeap::DeviceLocal }
+}
 
 // ---- the pool ----
 
@@ -2029,7 +2057,7 @@ struct Job {
     /// Bottom level: the geometry descriptions (host addresses).
     geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
     /// Bottom level: packed index buffers to decode (geometry, source, triangles, corner swap).
-    decodes: Vec<(usize, (u64, u64), u32, bool)>,
+    decodes: Vec<(usize, (u64, u64), u32, bool, u32)>,
     /// Bottom level: quantised positions (vertex format 16) to decode (geometry, source of the
     /// header and vertices, vertices, stride).
     positions: Vec<(usize, (u64, u64), u32, u32)>,
@@ -2464,8 +2492,8 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
     for i in 0..u64::from(count.min(MOST_GEOMETRIES)) {
         match geometry(at + i * 56, &mut copies) {
             Ok((g, decode, positions, transform, seen)) => {
-                if let Some((source, triangles, swap)) = decode {
-                    job.decodes.push((job.geometries.len(), source, triangles, swap));
+                if let Some((source, triangles, swap, ib_bytes)) = decode {
+                    job.decodes.push((job.geometries.len(), source, triangles, swap, ib_bytes));
                 }
                 if let Some((source, stride)) = positions {
                     // SAFETY: triangle descriptions (`geometry` makes only those).
@@ -2788,7 +2816,7 @@ fn geometry(
 ) -> Result<
     (
         D3D12_RAYTRACING_GEOMETRY_DESC,
-        Option<((u64, u64), u32, bool)>,
+        Option<((u64, u64), u32, bool, u32)>,
         Option<((u64, u64), u32)>,
         Option<(u64, [u32; 12])>,
         Seen,
@@ -2862,12 +2890,19 @@ fn geometry(
             if len == 0 {
                 return Err(Refusal::Unreadable);
             }
+            // The copy's length in bytes, for the decode pass's bounds (a length that cannot be
+            // one dword-aligned read past its end is refused with the switch on).
+            let ib_bytes = if decode_bounds() {
+                u32::try_from(len).ok().filter(|&n| n <= u32::MAX - 16).ok_or(Refusal::Unreadable)?
+            } else {
+                u32::MAX
+            };
             let gpu = copy_of(ib, len)?;
             if gpu % 4 != 0 {
                 return Err(Refusal::Alignment);
             }
             // (the decoded buffer's address is set when it is made)
-            (0, Some(((gpu & !15, gpu & 15), indices / 3, swap)))
+            (0, Some(((gpu & !15, gpu & 15), indices / 3, swap, ib_bytes)))
         }
     };
     // SAFETY: triangle descriptions (`describe` makes only those).
@@ -3036,12 +3071,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             ready.decode.bind(l);
         }
         for job in &mut jobs {
-            for &(g, (source, bias), triangles, swap) in &job.decodes {
+            for &(g, (source, bias), triangles, swap, ib_bytes) in &job.decodes {
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
                     let limit = if sane_inputs() { job.geometries[g].Anonymous.Triangles.VertexCount } else { 0 };
-        let constants = [triangles, u32::from(swap), bias as u32, limit];
-                    l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+                    // The buffer's byte length bounds the shader's reads; u32::MAX is "unchecked" (switch off).
+                    let bytes = if decode_bounds() { ib_bytes } else { u32::MAX };
+                    let constants = [triangles, u32::from(swap), bias as u32, limit, bytes];
+                    l.list.SetComputeRoot32BitConstants(0, 5, constants.as_ptr().cast(), 0);
                     l.list.SetComputeRootShaderResourceView(1, source);
                     l.list.SetComputeRootUnorderedAccessView(2, base + at);
                     l.list.Dispatch(triangles.div_ceil(2).div_ceil(64).max(1), 1, 1);
@@ -3981,7 +4018,8 @@ struct RootShape {
     uavs: u32,
 }
 
-const DECODE_ROOT: RootShape = RootShape { constants: 4, srvs: 1, uavs: 1 };
+const DECODE_ROOT: RootShape = RootShape { constants: 5, srvs: 1, uavs: 1 };
+const POSITIONS_ROOT: RootShape = RootShape { constants: 4, srvs: 1, uavs: 1 };
 /// [`INSTANCES`]: the copies' offsets beside the table (t2), the instance array (u2).
 const INSTANCES_ROOT: RootShape = RootShape { constants: 4, srvs: 3, uavs: 3 };
 const TRIANGLES_ROOT: RootShape = RootShape { constants: 16, srvs: 3, uavs: 1 };
@@ -4056,7 +4094,7 @@ fn decoded_indices(triangles: u32) -> u64 {
 /// past the triangle dwords is 0 0 0. `swap`: corners 0 and 2 change places (the geometry's
 /// stride bit 15).
 const DECODE: &str = r"
-cbuffer C : register(b0) { uint triangles; uint swap; uint bias; uint limit; };
+cbuffer C : register(b0) { uint triangles; uint swap; uint bias; uint limit; uint ib_bytes; };
 ByteAddressBuffer ib : register(t0);
 RWByteAddressBuffer outb : register(u0);
 uint u16at(uint o) {
@@ -4064,16 +4102,23 @@ uint u16at(uint o) {
     uint w = ib.Load(a & ~3u);
     return (w >> ((a & 2u) * 8u)) & 0xFFFFu;
 }
-uint3 corners(uint t, uint first, uint words) {
+uint3 corners(uint t, uint first, uint words, uint blocks, uint at) {
     if (t >= triangles || t >= words) return uint3(0u, 0u, 0u);
     uint tri = ib.Load(bias + first + 4u * t);
-    uint2 rec = ib.Load2(bias + 12u + 16u * (tri >> 21));
+    bool bounded = ib_bytes != 0xFFFFFFFFu;
+    uint id = tri >> 21;
+    if (bounded && id >= blocks) return uint3(0u, 0u, 0u);
+    uint2 rec = ib.Load2(bias + 12u + 16u * id);
     uint base = (((rec.x >> 14) & 1u) << 16) | (rec.y & 0xFFFFu);
-    uint at = first + 4u * words;
     uint c0 = tri & 0x7Fu;
     uint c1 = (tri >> 7) & 0x7Fu;
     uint c2 = (tri >> 14) & 0x7Fu;
     if (swap != 0u) { uint c = c0; c0 = c2; c2 = c; }
+    if (bounded) {
+        uint max_off = 2u * (base + max(c0, max(c1, c2)));
+        uint stream_bytes = ib_bytes - at;
+        if (stream_bytes < 4u || (max_off & ~3u) > stream_bytes - 4u) return uint3(0u, 0u, 0u);
+    }
     return uint3(u16at(at + 2u * (base + c0)), u16at(at + 2u * (base + c1)), u16at(at + 2u * (base + c2)));
 }
 [numthreads(64, 1, 1)]
@@ -4083,8 +4128,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint blocks = ib.Load(bias) & 0x1FFFFu;
     uint words = ib.Load(bias + 4u);
     uint first = 12u + 16u * blocks;
-    uint3 a = corners(2u * p, first, words);
-    uint3 b = corners(2u * p + 1u, first, words);
+    uint at = first + 4u * words;
+    if (ib_bytes != 0xFFFFFFFFu && (first > ib_bytes || words > ((ib_bytes - first) >> 2))) {
+        outb.Store3(12u * p, uint3(0u, 0u, 0u));
+        return;
+    }
+    uint3 a = corners(2u * p, first, words, blocks, at);
+    uint3 b = corners(2u * p + 1u, first, words, blocks, at);
     if (limit != 0u) {
         if (a.x >= limit || a.y >= limit || a.z >= limit) a = uint3(0u, 0u, 0u);
         if (b.x >= limit || b.y >= limit || b.z >= limit) b = uint3(0u, 0u, 0u);
@@ -4092,6 +4142,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     outb.Store3(12u * p, uint3(a.x | (a.y << 16), a.z | (b.x << 16), b.y | (b.z << 16)));
 }
 ";
+
+/// `LARP_RT_DECODE_BOUNDS` (on unless `0` or `off`): [`DECODE`] also keeps its reads inside the
+/// packed index buffer's copy (block id, triangle dwords, 16-bit stream). Off passes
+/// `u32::MAX` as the length, which turns those checks off.
+fn decode_bounds() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_RT_DECODE_BOUNDS"))
+}
 
 fn sane_inputs() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -5635,5 +5693,20 @@ mod build_batch_tests {
         let tlas_sig_11 = geom_signature(true, 11, &[]);
         assert!(update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_10));
         assert!(!update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_11));
+    }
+}
+
+#[cfg(test)]
+mod counts_heap_tests {
+    use super::{COUNT_DWORDS, COUNTS_BYTES, COUNTS_DWORDS, CountsHeap, counts_heap_for};
+
+    #[test]
+    fn counts_live_in_vram_only_without_diagnostics_and_with_the_switch() {
+        assert_eq!(counts_heap_for(false, true), CountsHeap::DeviceLocal);
+        assert_eq!(counts_heap_for(false, false), CountsHeap::CpuShared);
+        assert_eq!(counts_heap_for(true, true), CountsHeap::CpuShared);
+        assert_eq!(counts_heap_for(true, false), CountsHeap::CpuShared);
+        assert_eq!(COUNTS_BYTES, u64::from(COUNTS_DWORDS) * 4);
+        assert!(COUNTS_BYTES >= u64::from(COUNT_DWORDS) * 4);
     }
 }

@@ -141,8 +141,9 @@ fn inst_key_hash(insts: &[Inst], types: &[TypeDef], i: u32) -> Option<u64> {
             v.hash(&mut h);
         }
         Op::Cmp(p, a, b) => {
+            let (p, a, b) = canonical_cmp(*p, *a, *b);
             h.add(2);
-            h.add(u64::from(*p));
+            h.add(u64::from(p));
             a.hash(&mut h);
             b.hash(&mut h);
         }
@@ -201,7 +202,9 @@ fn inst_key_eq(insts: &[Inst], types: &[TypeDef], a_idx: u32, b_idx: u32) -> boo
             x1 == x2 && y1 == y2
         }
         (Op::Cast(op1, v1), Op::Cast(op2, v2)) => op1 == op2 && ia.ty == ib.ty && v1 == v2,
-        (Op::Cmp(p1, x1, y1), Op::Cmp(p2, x2, y2)) => p1 == p2 && x1 == x2 && y1 == y2,
+        (Op::Cmp(p1, x1, y1), Op::Cmp(p2, x2, y2)) => {
+            canonical_cmp(*p1, *x1, *y1) == canonical_cmp(*p2, *x2, *y2)
+        }
         (Op::Select(c1, t1, f1), Op::Select(c2, t2, f2)) => c1 == c2 && t1 == t2 && f1 == f2,
         (Op::Extract(x1, n1), Op::Extract(x2, n2)) => x1 == x2 && n1 == n2,
         (Op::Call(f1, args1), Op::Call(f2, args2)) => f1 == f2 && args1 == args2,
@@ -407,6 +410,30 @@ fn write_kind(f: &Func) -> WriteKind {
         WriteKind::ResourceMemory
     } else {
         WriteKind::All
+    }
+}
+
+/// Canonical `(pred, a, b)` for comparison equivalence: symmetric predicates order operands
+/// `a <= b`, and greater-than predicates flip to less-than by swapping `(a, b)`. Keeps the
+/// NaN meaning of every float predicate. `LARP_OPT_CANON_CMP=0` leaves a comparison as
+/// written. Source larpcity 5a5ff148, author ExzoTikStyle.
+fn canonical_cmp(p: u8, a: V, b: V) -> (u8, V, V) {
+    if !crate::emit::port_on!("LARP_OPT_CANON_CMP") {
+        return (p, a, b);
+    }
+    match p {
+        pred::EQ | pred::NE | pred::OEQ | pred::UEQ | pred::ONE | pred::UNE | pred::ORD | pred::UNO => {
+            if b < a { (p, b, a) } else { (p, a, b) }
+        }
+        pred::IUGT => (pred::IULT, b, a),
+        pred::IUGE => (pred::IULE, b, a),
+        pred::SGT => (pred::SLT, b, a),
+        pred::SGE => (pred::SLE, b, a),
+        pred::OGT => (pred::OLT, b, a),
+        pred::OGE => (pred::OLE, b, a),
+        pred::UGT => (pred::ULT, b, a),
+        pred::UGE => (pred::ULE, b, a),
+        _ => (p, a, b),
     }
 }
 
@@ -1015,7 +1042,8 @@ impl Module {
             }
             // The opposite comparison of the same operands.
             Op::Cmp(p, a, b) => {
-                let key = (opposite(p), a, b);
+                let (np, na, nb) = canonical_cmp(opposite(p), a, b);
+                let key = (np, na, nb);
                 if let std::collections::hash_map::Entry::Vacant(e) = facts.compares.entry(key) {
                     e.insert(!holds);
                     facts.compares_undo.push(key);
@@ -1689,7 +1717,7 @@ impl Module {
                 });
                 if !facts.compares.is_empty()
                     && let Op::Cmp(p, x, y) = self.insts[i as usize].op
-                    && let Some(&holds) = facts.compares.get(&(p, x, y))
+                    && let Some(&holds) = facts.compares.get(&canonical_cmp(p, x, y))
                 {
                     repl[i as usize] = Some(if holds { yes } else { no });
                     changed = true;
@@ -2057,6 +2085,21 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn flipped_and_swapped_comparisons_have_one_canonical_form() {
+        let (a, b) = (V::Inst(1), V::Inst(2));
+        assert_eq!(canonical_cmp(pred::IUGT, a, b), canonical_cmp(pred::IULT, b, a));
+        assert_eq!(canonical_cmp(pred::OGE, a, b), canonical_cmp(pred::OLE, b, a));
+        assert_eq!(canonical_cmp(pred::UGT, a, b), canonical_cmp(pred::ULT, b, a));
+        assert_eq!(canonical_cmp(pred::EQ, b, a), canonical_cmp(pred::EQ, a, b));
+        assert_eq!(canonical_cmp(pred::UNO, b, a), canonical_cmp(pred::UNO, a, b));
+        // ordered and unordered stay apart; so do the strict and the loose
+        assert_ne!(canonical_cmp(pred::OGT, a, b), canonical_cmp(pred::UGT, a, b));
+        assert_ne!(canonical_cmp(pred::IUGT, a, b), canonical_cmp(pred::IUGE, a, b));
+        // a predicate that does not commute keeps its order
+        assert_ne!(canonical_cmp(pred::IULT, a, b), canonical_cmp(pred::IULT, b, a));
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     enum RefKey {

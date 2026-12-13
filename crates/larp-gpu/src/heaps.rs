@@ -120,15 +120,18 @@ struct Pool {
     heaps: Vec<Option<Heap>>,
     /// Said once: no more heaps of this kind can be made.
     refused: bool,
+    /// `LARP_HEAP_RETRY`: out of memory making a heap of this kind: no new heap of it is
+    /// tried until this time (buffers are committed meanwhile); `refused` stays false.
+    cool_until: Option<std::time::Instant>,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
 static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
+    Pool { heaps: Vec::new(), refused: false, cool_until: None },
+    Pool { heaps: Vec::new(), refused: false, cool_until: None },
+    Pool { heaps: Vec::new(), refused: false, cool_until: None },
+    Pool { heaps: Vec::new(), refused: false, cool_until: None },
 ]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
@@ -137,6 +140,28 @@ static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `LARP_HEAP_RETRY` (on unless `0` or `off`): a heap creation that fails out of memory
+/// pauses new heaps of that kind for [`HEAP_RETRY_DELAY`] and tries again after, where
+/// any failure used to disable heaps of the kind for the rest of the run (every buffer of it
+/// then committed). Other failures still disable. Off is the old rule.
+fn heap_retry() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_HEAP_RETRY"))
+}
+
+/// How long out of memory pauses the making of a kind's heaps.
+const HEAP_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether a failed creation (`error`) pauses the kind instead of refusing it for good.
+fn pauses(error: Option<HRESULT>, on: bool) -> bool {
+    on && error == Some(HRESULT(crate::object::E_OUTOFMEMORY))
+}
+
+/// Whether the kind's pause (from [`Pool::cool_until`]) holds at `now`.
+fn cooling(until: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    until.is_some_and(|t| now < t)
 }
 
 /// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
@@ -161,6 +186,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         Cut::Got(got) => return Some(got),
         Cut::Refused => return None,
         Cut::Short => {}
+    }
+    if heap_retry() && cooling(pools()[kind as usize].cool_until, std::time::Instant::now()) {
+        return None;
     }
     // `LARP_HEAP_AHEAD=1`: one making of a kind's heap at a time. A take
     // short of room while another thread (or the worker) makes one waits
@@ -201,10 +229,20 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         ahead_made_on_demand(kind, began.elapsed().as_nanos() as u64);
         make_span(kind, frame);
     }
-    let Some(heap) = made.ok().and(heap) else {
+    let Some(heap) = made.as_ref().ok().and(heap) else {
+        let error = made.err().map(|e| e.code());
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
-        if !pool.refused {
+        if pauses(error, heap_retry()) {
+            let first = pool.cool_until.is_none();
+            pool.cool_until = Some(std::time::Instant::now() + HEAP_RETRY_DELAY);
+            if first {
+                tracing::warn!(
+                    kind = kind as usize,
+                    "out of memory making a heap for placed buffers: heaps of this kind are paused for a second at a time, buffers are committed meanwhile (LARP_HEAP_RETRY)"
+                );
+            }
+        } else if !pool.refused {
             pool.refused = true;
             tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
         }
@@ -233,6 +271,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             pool.heaps.len() - 1
         }
     };
+    if pool.cool_until.take().is_some() {
+        tracing::info!(kind = kind as usize, "heaps of placed buffers are made again (LARP_HEAP_RETRY)");
+    }
     note_held(pool, kind);
     Some((heap, number, 0))
 }
@@ -944,7 +985,7 @@ fn ahead_make(kind: Kind) -> bool {
     {
         let pools = pools();
         let pool = &pools[kind as usize];
-        if pool.refused {
+        if pool.refused || (heap_retry() && cooling(pool.cool_until, std::time::Instant::now())) {
             return false;
         }
         // The last heap made ahead gone again soon after: released while
@@ -1332,6 +1373,23 @@ fn give_back_part(exit: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_memory_pauses_and_other_failures_refuse() {
+        let oom = Some(HRESULT(crate::object::E_OUTOFMEMORY));
+        assert!(pauses(oom, true));
+        assert!(!pauses(oom, false));
+        assert!(!pauses(Some(HRESULT(crate::object::E_INVALIDARG)), true));
+        assert!(!pauses(None, true));
+    }
+
+    #[test]
+    fn a_pause_holds_until_its_time() {
+        let now = std::time::Instant::now();
+        assert!(!cooling(None, now));
+        assert!(cooling(Some(now + HEAP_RETRY_DELAY), now));
+        assert!(!cooling(Some(now + HEAP_RETRY_DELAY), now + HEAP_RETRY_DELAY));
+    }
 
     const MB: u64 = 1 << 20;
 

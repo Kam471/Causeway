@@ -130,9 +130,39 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
         name.extend((place as u32).to_le_bytes());
         if TITLE.get(place) != Some(&w) {
             name.extend(run().to_le_bytes());
+            RUN_OWN.set(true);
         }
     }
     name
+}
+
+thread_local! {
+    /// A name [`places`] made on this thread since [`take_run_own`] holds
+    /// this run's own number.
+    static RUN_OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a name [`places`] made on this thread since the last call holds
+/// this run's own number: its blob is never read in a later run, which must
+/// not pass the pipeline over for it (`super::manifest`).
+pub(crate) fn take_run_own() -> bool {
+    RUN_OWN.replace(false)
+}
+
+/// What [`places`] puts in this run's names, for the identity of the
+/// pipelines' warm manifest (`super::manifest`): nothing where the order does
+/// not matter, the places of [`TITLE`] when [`prime`] made it whole, or this
+/// run's own places when it refused one or a sampler is not in the list.
+pub(crate) fn identity() -> &'static [u8] {
+    let Some(made) = MADE.get() else {
+        return b"unordered";
+    };
+    let made = made.lock().unwrap_or_else(|e| e.into_inner());
+    if made.samplers.starts_with(&TITLE) {
+        b"title places"
+    } else {
+        b"this run's places"
+    }
 }
 
 /// A number of this run's own.

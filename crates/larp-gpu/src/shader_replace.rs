@@ -257,6 +257,63 @@ fn files() -> &'static HashMap<(String, &'static str), File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
+/// A deterministic digest of every active shader replacement (bytes, `.views`, and
+/// `.interface`; the 6.10 variants as well when position fetch is asked for), for the pipeline
+/// warm manifest (`pipeline::manifest`). From vodka 8c65543's `identity`, adapted to this
+/// folder's files.
+pub(crate) fn identity() -> [u8; 32] {
+    fn add(hash: &mut blake3::Hasher, files: &HashMap<(String, &'static str), File>) {
+        let mut keys: Vec<&(String, &'static str)> = files.keys().collect();
+        keys.sort_unstable();
+        hash.update(&(keys.len() as u64).to_le_bytes());
+        for key in keys {
+            let file = &files[key];
+            hash.update(&(key.0.len() as u64).to_le_bytes());
+            hash.update(key.0.as_bytes());
+            hash.update(&(key.1.len() as u64).to_le_bytes());
+            hash.update(key.1.as_bytes());
+            hash.update(&(file.bytes.len() as u64).to_le_bytes());
+            hash.update(&file.bytes);
+            hash.update(&[u8::from(file.heap)]);
+            hash.update(&(file.views.len() as u64).to_le_bytes());
+            for v in &file.views {
+                hash.update(&[v.k, v.slot]);
+                hash.update(&v.dword.to_le_bytes());
+                hash.update(&[u8::from(v.positions)]);
+            }
+            match &file.interface {
+                Some(iface) => {
+                    hash.update(&[1, u8::from(iface.group_base.is_some()), u8::from(iface.strides)]);
+                    hash.update(&iface.group_base.unwrap_or(0).to_le_bytes());
+                    hash.update(&(iface.samplers.len() as u64).to_le_bytes());
+                    for (words, compare) in &iface.samplers {
+                        for w in words {
+                            hash.update(&w.to_le_bytes());
+                        }
+                        hash.update(&[u8::from(*compare)]);
+                    }
+                }
+                None => {
+                    hash.update(&[0]);
+                }
+            }
+        }
+    }
+    let mut hash = blake3::Hasher::new();
+    match FOLDER.get() {
+        Some(Ok(files)) => add(&mut hash, files),
+        _ => {
+            hash.update(b"no shader replacements");
+        }
+    }
+    // The 6.10 variants take the folder's place while position fetch is on.
+    hash.update(&[u8::from(crate::posfetch::asked()), u8::from(crate::posfetch::on())]);
+    if let Some(variants) = VARIANTS.get() {
+        add(&mut hash, variants);
+    }
+    *hash.finalize().as_bytes()
+}
+
 /// The replacements' folder: `LARP_SHADER_REPLACE` when set (and not
 /// [`switched_off`]), else the
 /// first that exists of `<executable's folder>\shader-replace` and

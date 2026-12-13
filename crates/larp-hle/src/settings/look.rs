@@ -533,6 +533,8 @@ struct View {
     tabs: Vec<String>,
     tab: usize,
     lines: Vec<Line>,
+    /// The list's offset kept from the last picture (`LARP_MENU_KEEP_SCROLL`); `None` = worked out afresh.
+    scroll: Option<f32>,
     picked: usize,
     help_title: String,
     help_text: String,
@@ -591,6 +593,49 @@ fn label(def: &larp_game::settings::Setting) -> String {
 
 fn about(def: &larp_game::settings::Setting) -> String {
     larp_core::i18n::lookup(&format!("setting.{}.about", def.key)).unwrap_or(def.about).to_owned()
+}
+
+const LIST_TOP: f32 = 171.0;
+const LIST_BOTTOM: f32 = 850.0;
+
+/// Where each line of the list sits (top, bottom) before scrolling, and where the list ends.
+fn list_bounds(lines: &[Line]) -> (Vec<(f32, f32)>, f32) {
+    let mut ys = Vec::with_capacity(lines.len());
+    let mut y = LIST_TOP;
+    for (i, l) in lines.iter().enumerate() {
+        if matches!(l, Line::Heading(_)) && i > 0 {
+            y += 30.0;
+        }
+        ys.push((y, y + 68.0));
+        y += 68.0;
+    }
+    (ys, y)
+}
+
+/// The list's offset that keeps the offset of the last picture while the
+/// picked row (with its heading) stays inside the window, so moving back up
+/// moves the highlight, not the list. Source: larpcity b485fb5 (Altroo).
+fn kept_scroll(lines: &[Line], picked: usize, previous: f32) -> f32 {
+    let (ys, end_y) = list_bounds(lines);
+    let mut scroll = previous.clamp(0.0, (end_y - LIST_BOTTOM).max(0.0));
+    if let Some(&(start, end)) = ys.get(picked) {
+        let start = if picked > 0 && matches!(lines[picked - 1], Line::Heading(_)) { ys[picked - 1].0 } else { start };
+        scroll = scroll.max(end - LIST_BOTTOM).min(start - LIST_TOP).max(0.0);
+    }
+    scroll
+}
+
+/// `LARP_MENU_KEEP_SCROLL` (default on, `0`/`off` = the old rule: the picked row
+/// is pushed to the top when moving up).
+fn keep_scroll_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MENU_KEEP_SCROLL"))
+}
+
+/// The offset of each tab's list at its last picture.
+fn scrolls() -> std::sync::MutexGuard<'static, Vec<f32>> {
+    static SCROLLS: std::sync::Mutex<Vec<f32>> = std::sync::Mutex::new(Vec::new());
+    SCROLLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn view(s: &State) -> View {
@@ -801,12 +846,22 @@ fn view(s: &State) -> View {
         None if pending_any => Some(t("look.pending_restart").to_owned()),
         None => None,
     };
+    let scroll = keep_scroll_on().then(|| {
+        let mut kept = scrolls();
+        if kept.len() < tabs.len() {
+            kept.resize(tabs.len(), 0.0);
+        }
+        let now = kept_scroll(&lines, picked, kept[tab]);
+        kept[tab] = now;
+        now
+    });
     View {
         chinese,
         title: t("look.title").to_owned(),
         tabs: tabs.iter().map(|tab| upper(t(tab.name), chinese)).collect(),
         tab,
         lines,
+        scroll,
         picked,
         help_title: upper(&help_title, chinese),
         help_text,
@@ -830,6 +885,7 @@ fn view(s: &State) -> View {
 
 fn empty_view(chinese: bool) -> View {
     View {
+        scroll: None,
         chinese,
         title: t("look.title").to_owned(),
         tabs: Vec::new(),
@@ -1342,6 +1398,13 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
     x
 }
 
+/// `LARP_MENU_TAB_SOLID` (default on, `0`/`off` = as before): the tab shown is
+/// painted solid on a see-through menu. Source: larpcity 8065ceb (Magn-coder).
+fn tab_solid() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MENU_TAB_SOLID"))
+}
+
 /// The picture of `v` for an output `w` x `h`; where it put what the mouse
 /// can point at is kept for [`mouse`].
 fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
@@ -1426,7 +1489,7 @@ fn paint_hits(v: &View, w: u32, h: u32) -> Option<((u32, u32, Vec<[u8; 4]>), Hit
         let active = i == v.tab;
         let (hh, s) = (ty1 - ty0, slant);
         // Both sides lean as "/": the bottom further left than the top.
-        c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, !active, |px, py| {
+        c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, tab_solid() || !active, |px, py| {
             let off = s * ((py - ty0) / hh - 0.5);
             (x0 - off - px).max(px - (x1 - off)).max(ty0 - py).max(py - ty1)
         });
@@ -1473,29 +1536,25 @@ fn paint_hits(v: &View, w: u32, h: u32) -> Option<((u32, u32, Vec<[u8; 4]>), Hit
     }
 
     // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it.
-    let (top, bottom): (f32, f32) = (171.0, 850.0);
-    let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
-    let mut y = top;
-    for (i, l) in v.lines.iter().enumerate() {
-        if matches!(l, Line::Heading(_)) && i > 0 {
-            y += 30.0;
+    let (top, bottom): (f32, f32) = (LIST_TOP, LIST_BOTTOM);
+    let (ys, content_end) = list_bounds(&v.lines);
+    let scroll = match v.scroll {
+        Some(kept) => kept,
+        None => {
+            let mut scroll: f32 = 0.0;
+            if let Some(&(_, end)) = ys.get(v.picked) {
+                let at = v.picked;
+                let first = if at > 0 && matches!(v.lines[at - 1], Line::Heading(_)) { at - 1 } else { at };
+                if end > bottom {
+                    scroll = end - bottom;
+                }
+                if ys[first].0 - scroll < top {
+                    scroll = ys[first].0 - top;
+                }
+            }
+            scroll.clamp(0.0, (content_end - bottom).max(0.0))
         }
-        ys.push((y, y + 68.0));
-        y += 68.0;
-    }
-    let content_end = y;
-    let mut scroll: f32 = 0.0;
-    if let Some(&(_, end)) = ys.get(v.picked) {
-        let at = v.picked;
-        let first = if at > 0 && matches!(v.lines[at - 1], Line::Heading(_)) { at - 1 } else { at };
-        if end > bottom {
-            scroll = end - bottom;
-        }
-        if ys[first].0 - scroll < top {
-            scroll = ys[first].0 - top;
-        }
-    }
-    scroll = scroll.clamp(0.0, (content_end - bottom).max(0.0));
+    };
     let (lx0, lx1) = LIST_X;
     let arrow_right = ARROW_RIGHT;
     let yes_no = (t("menu.choice.on"), t("menu.choice.off"));
@@ -1666,6 +1725,7 @@ mod tests {
             pending: true,
         };
         View {
+            scroll: None,
             chinese: false,
             title: "LARP SETTINGS".into(),
             tabs: (0..3).map(|i| format!("TAB NUMBER {i}")).collect(),
@@ -1686,6 +1746,30 @@ mod tests {
                 buttons: vec![("TAB".into(), 'T'), ("SELECT".into(), 'A'), ("BACK".into(), 'B')],
             },
         }
+    }
+
+    /// Moving up from the bottom moves the highlight, not the list, and a
+    /// heading stays with its first row (larpcity b485fb5).
+    #[test]
+    fn moving_up_keeps_the_list_in_place() {
+        let row = || Line::Row {
+            label: "o".into(),
+            value: "b".into(),
+            values: vec!["a".into(), "b".into()],
+            control: Control::Choice,
+            dim: false,
+            pending: false,
+        };
+        let mut lines: Vec<Line> = (0..24).map(|_| row()).collect();
+        let last = kept_scroll(&lines, 23, 0.0);
+        let (ys, _) = list_bounds(&lines);
+        assert_eq!(ys[23].1 - last, LIST_BOTTOM);
+        assert_eq!(kept_scroll(&lines, 22, last), last);
+        assert_eq!(kept_scroll(&lines, 0, last), 0.0);
+        lines[9] = Line::Heading("section".into());
+        let up = kept_scroll(&lines, 10, kept_scroll(&lines, 23, 0.0));
+        let (ys, _) = list_bounds(&lines);
+        assert_eq!(ys[9].0 - up, LIST_TOP);
     }
 
     #[test]

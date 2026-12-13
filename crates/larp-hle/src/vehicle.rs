@@ -72,7 +72,7 @@ fn configured_mode() -> AutoCenterMode {
     let mut from_ini = None;
     if let Ok(exe) = std::env::current_exe() {
         let candidates = [
-            std::env::var_os("LARP_CONTROLS_INI").map(std::path::PathBuf::from),
+            larp_core::config::env_path("LARP_CONTROLS_INI"),
             exe.parent().and_then(|p| p.parent()).map(|r| r.join("controls.ini")),
             exe.parent().map(|p| p.join("controls.ini")),
         ];

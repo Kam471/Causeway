@@ -40,6 +40,8 @@
 //! - A long report continues on lines indented two spaces; no line much
 //!   past 200 characters.
 
+use std::io::Write;
+
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -82,18 +84,36 @@ pub fn init() {
 /// target named `info `), and an empty value is as unset (the filter reads
 /// it as no level at all, not even errors).
 fn filter(larp: Option<String>, rust: Option<String>) -> EnvFilter {
-    [larp, rust]
+    filter_to(larp, rust, &mut std::io::stderr())
+}
+
+/// [`filter`], with the warning for an unparseable value going to `warn`
+/// (`LARP_LOG_WARN=0`: none, as before). Write errors are ignored so a closed
+/// stderr (a GUI launch without a console) never turns a bad value into a
+/// panic. Source: larpcity 67c88ea (GPL-3.0).
+fn filter_to(larp: Option<String>, rust: Option<String>, warn: &mut impl Write) -> EnvFilter {
+    let Some(v) = [larp, rust]
         .into_iter()
         .flatten()
         .map(|v| v.trim().to_owned())
         .find(|v| !v.is_empty())
-        .and_then(|v| EnvFilter::try_new(v).ok())
-        .unwrap_or_else(|| EnvFilter::new(DEFAULT))
+    else {
+        return EnvFilter::new(DEFAULT);
+    };
+    EnvFilter::try_new(&v).unwrap_or_else(|_| {
+        if crate::switch_on("LARP_LOG_WARN") {
+            let _ = writeln!(
+                warn,
+                "larp: LARP_LOG/RUST_LOG value {v:?} could not be parsed; using the default filter"
+            );
+        }
+        EnvFilter::new(DEFAULT)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT, filter};
+    use super::{DEFAULT, filter, filter_to};
     use tracing_subscriber::filter::LevelFilter;
 
     fn read(larp: Option<&str>, rust: Option<&str>) -> String {
@@ -128,5 +148,18 @@ mod tests {
         assert_eq!(read(Some("warn"), Some("trace")), "warn");
         assert_eq!(read(None, Some("trace")), "trace");
         assert_eq!(read(None, None), DEFAULT);
+    }
+
+    #[test]
+    fn an_unparseable_value_warns_and_falls_back_to_default() {
+        let mut buf = Vec::new();
+        let f = filter_to(Some("larp_gpu=trac".to_owned()), None, &mut buf);
+        assert_eq!(f.to_string(), DEFAULT);
+        let warning = String::from_utf8(buf).expect("UTF-8 warning");
+        assert!(warning.contains("\"larp_gpu=trac\""));
+        assert!(warning.contains("default filter"));
+        let mut buf = Vec::new();
+        let _ = filter_to(Some("warn".to_owned()), None, &mut buf);
+        assert!(buf.is_empty());
     }
 }

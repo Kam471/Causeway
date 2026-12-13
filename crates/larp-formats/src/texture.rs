@@ -264,6 +264,21 @@ const BLOCK_256_2D: [[u32; 2]; 5] = [[16, 16], [16, 8], [8, 8], [8, 4], [4, 4]];
 const BLOCK_256_3D: [[u32; 3]; 5] = [[8, 4, 8], [4, 4, 8], [4, 4, 4], [4, 2, 4], [2, 2, 4]];
 const BLOCK_1K_3D: [[u32; 3]; 5] = [[16, 8, 8], [8, 8, 8], [8, 8, 4], [8, 4, 4], [4, 4, 4]];
 
+/// `LARP_THICK_SLABS` (on unless `0` or `off`): a thick 3D texture stores every depth slab's whole
+/// mip chain together, slab `s` at `s * sliceSize * blockSlices + macroBlockOffset`, as addrlib
+/// does, and a mip enters the tail by width, height and mip count only. Off is the older packing
+/// (each mip's slabs together), which reads every slab past the first from the wrong place (the
+/// clouds). Read once.
+fn thick_slabs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_THICK_SLABS").map_or(true, |v| {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        })
+    })
+}
+
 impl Layout {
     pub fn new(desc: &Desc) -> Result<Layout, Error> {
         let d = *desc;
@@ -335,6 +350,9 @@ impl Layout {
         let bpe = u64::from(d.element_bytes);
         let block_bytes = 1u64 << block_log2;
         let thick = d.dimension == Dimension::Tex3d && (d.swizzle.standard() || d.swizzle.display());
+        // `LARP_THICK_SLABS=0`: the older packing of a thick volume (each mip's slabs together,
+        // the whole volume one slice). See [`thick_slabs`].
+        let legacy = thick && !thick_slabs();
         let block = if thick {
             // ComputeThickBlockDimension
             let amp = (block_log2 - 10) / 3;
@@ -386,7 +404,7 @@ impl Layout {
             });
             slice_size = u64::from(pitch)
                 * u64::from(rows)
-                * if thick { u64::from(slices) } else { 1 }
+                * if thick && legacy { u64::from(slices) } else { 1 }
                 * bpe
                 * u64::from(d.samples);
         } else {
@@ -423,13 +441,15 @@ impl Layout {
             let mut sizes = vec![];
             for i in 0..d.mips {
                 let (w, h) = padded(i);
+                // IsInMipTail: width, height and mip count only, also for thick layouts (a deep
+                // tail mip spans several slabs), unless `legacy`.
                 if w <= fixed[0]
                     && h <= fixed[1]
-                    && (!thick || mip_depth(i) <= fixed[2])
+                    && (!legacy || mip_depth(i) <= fixed[2])
                     && d.mips - i <= max_in_tail
                 {
                     first_tail_mip = i;
-                    slice_size += if thick {
+                    slice_size += if legacy {
                         block_bytes
                     } else {
                         block_bytes / u64::from(block[2])
@@ -441,8 +461,13 @@ impl Layout {
                 let depth = mip_depth(i).next_multiple_of(block[2]);
                 let one = u64::from(pitch) * u64::from(rows) * bpe;
                 let mip_bytes = one * u64::from(depth);
-                slice_size += if thick { mip_bytes } else { one };
-                sizes.push(if thick { mip_bytes } else { one });
+                // mipSliceSize: one slab of this mip (`legacy`: all the mip's slabs).
+                slice_size += if legacy { mip_bytes } else { one };
+                sizes.push(if legacy {
+                    mip_bytes
+                } else {
+                    one * u64::from(block[2])
+                });
                 mips.push(Mip {
                     width: width(i),
                     height: height(i),
@@ -523,10 +548,12 @@ impl Layout {
         }
         // Thick 3D layouts pack each mip's own slabs contiguously, so `slice_size`
         // and `size` already cover the entire 3D chain (one logical slice).
-        let (slices, slice_size) = if thick {
+        // Otherwise (addrlib, `sliceSize * blockSlices` per slab) each depth slab stores the
+        // whole chain, and `Mip::offset` is addrlib's `macroBlockOffset`.
+        let (slices, slice_size) = if legacy {
             (1, slice_size)
         } else {
-            (slices / block[2], slice_size)
+            (slices / block[2], slice_size * u64::from(block[2]))
         };
         Layout {
             desc: d,
@@ -587,7 +614,7 @@ impl Layout {
             });
         }
         let (slice, z) = self.split(z);
-        let base = if self.thick {
+        let base = if self.thick && !thick_slabs() {
             let slab = u64::from(m.pitch)
                 * u64::from(m.rows)
                 * u64::from(self.block[2])
@@ -775,7 +802,7 @@ impl Layout {
                 * n as u64;
             for z in 0..depth {
                 let (s, inner) = self.split(first + z);
-                let base = if self.thick {
+                let base = if self.thick && !thick_slabs() {
                     m.offset + u64::from(s) * slab
                 } else {
                     u64::from(s) * self.slice_size + m.offset
@@ -999,14 +1026,13 @@ mod tests {
         assert!(l.thick);
         assert_eq!(l.block, [32, 32, 16]);
         assert_eq!(l.first_tail_mip, 3);
-        // Expected per-mip byte sizes:
-        // mip 2 (32x32x16): 64 KB at 64 KB
-        // mip 1 (64x64x32): 512 KB at 128 KB
-        // mip 0 (128x128x64): 4096 KB at 640 KB; total = 4736 KB
+        // Each 16-slice slab holds the whole chain: the tail block (64 KiB), then one slab of
+        // mip 2 (32x32: 64 KiB), mip 1 (64x64: 256 KiB) and mip 0 (128x128: 1 MiB). Four slabs.
         assert_eq!(l.mips[2].offset, 64 * 1024);
         assert_eq!(l.mips[1].offset, 128 * 1024);
-        assert_eq!(l.mips[0].offset, 640 * 1024);
-        assert_eq!(l.size, 4736 * 1024);
+        assert_eq!(l.mips[0].offset, 384 * 1024);
+        assert_eq!(l.slice_size, 1408 * 1024);
+        assert_eq!(l.size, 4 * 1408 * 1024);
 
         // Verify distinct offsets and valid tail base offset matching Layout::offset.
         let mut ranges: Vec<(u64, u64)> = Vec::new();
@@ -1016,9 +1042,11 @@ mod tests {
             if let Some(t) = m.tail {
                 assert_eq!(u64::from(t.offset), l.offset(mip, 0, 0, 0).unwrap());
             } else {
-                let end = m.offset
-                    + u64::from(m.pitch) * u64::from(m.rows) * u64::from(m.depth_pitch) * 4;
-                ranges.push((m.offset, end));
+                let slab = u64::from(m.pitch) * u64::from(m.rows) * 16 * 4;
+                for s in 0..u64::from(m.depth_pitch / 16) {
+                    let start = s * l.slice_size + m.offset;
+                    ranges.push((start, start + slab));
+                }
             }
             let row_pitch = m.width as usize * 4;
             let depth_pitch = m.height as usize * row_pitch;
@@ -1040,27 +1068,68 @@ mod tests {
         assert!(ranges.iter().all(|&(start, _)| start >= l.alignment));
     }
 
-    #[test]
-    fn thick_3d_tall_depth_does_not_enter_tail_too_early() {
-        // 16x16x64 with block [32, 32, 16]: width/height fit in tail_max [16, 32, 16],
-        // but depth=64 > fixed[2]=16 at mip 0 and depth=32 > 16 at mip 1.
-        // Only mip 2 (4x4x16) and smaller can enter the tail.
+    /// A thick 3D RGBA8 `SW_64KB_S` volume; `mips` 0 is the full chain.
+    fn thick_rgba8(width: u32, height: u32, depth: u32, mips: u32) -> Layout {
         let tex = Texture::new(&TextureDesc {
             dimension: Dimension::Tex3d,
-            width: 16,
-            height: 16,
-            depth_or_array: 64,
-            mips: 0,
+            width,
+            height,
+            depth_or_array: depth,
+            mips,
             format: 28,
             samples: 1,
             swizzle: Swizzle(9),
         })
         .unwrap();
-        let l = &tex.planes[0].layout;
+        let l = tex.planes[0].layout.clone();
+        assert!(l.thick);
+        assert_eq!(l.block, [32, 32, 16]);
+        l
+    }
+
+    #[test]
+    fn thick_3d_slabs_repeat_the_whole_chain_like_addrlib() {
+        // 64x64x32 has two 16-slice slabs; a slab's chain is 16 KiB (mip 0) + 4 KiB (mip 1)
+        // + 64 KiB / 16 (tail) a slice, 0x6000, so 0x60000 a slab.
+        let l = thick_rgba8(64, 64, 32, 0);
         assert_eq!(l.first_tail_mip, 2);
-        assert!(l.mips[0].tail.is_none());
-        assert!(l.mips[1].tail.is_none());
-        assert!(l.mips[2].tail.is_some());
+        assert_eq!(l.slices, 2);
+        assert_eq!(l.slice_size, 0x60000);
+        assert_eq!(l.size, 0xC0000);
+        assert_eq!(l.mips[1].offset, 0x10000);
+        assert_eq!(l.mips[0].offset, 0x20000);
+        assert_eq!(l.offset(0, 0, 0, 0).unwrap(), 0x20000);
+        assert_eq!(l.offset(0, 0, 0, 16).unwrap(), 0x80000);
+        assert_eq!(l.offset(1, 0, 0, 0).unwrap(), 0x10000);
+        let tail = l.mips[2].tail.unwrap();
+        assert_eq!(l.offset(2, 0, 0, 0).unwrap(), u64::from(tail.offset));
+    }
+
+    #[test]
+    fn thick_3d_partial_and_shallow_volumes_take_whole_slabs() {
+        let l = thick_rgba8(64, 64, 17, 0);
+        assert_eq!((l.first_tail_mip, l.slices, l.slice_size, l.size), (2, 2, 0x60000, 0xC0000));
+        assert_eq!(l.offset(0, 0, 0, 16).unwrap(), 0x80000);
+        assert_eq!(l.offset(0, 0, 0, 17), Err(Error::Invalid));
+        let l = thick_rgba8(64, 64, 17, 1);
+        assert_eq!((l.slices, l.slice_size, l.size), (2, 0x40000, 0x80000));
+        let l = thick_rgba8(64, 64, 8, 0);
+        assert_eq!((l.slices, l.slice_size, l.size), (1, 0x60000, 0x60000));
+        let l = thick_rgba8(64, 64, 8, 1);
+        assert_eq!((l.slices, l.slice_size, l.size), (1, 0x40000, 0x40000));
+    }
+
+    #[test]
+    fn thick_3d_deep_tail_repeats_in_every_slab() {
+        // The tail test looks at width and height only: a 16x16x64 volume is all tail, and each
+        // of its four slabs holds a tail block.
+        let l = thick_rgba8(16, 16, 64, 0);
+        assert_eq!((l.first_tail_mip, l.slices, l.slice_size, l.size), (0, 4, 0x10000, 0x40000));
+        let first = l.offset(0, 0, 0, 0).unwrap();
+        assert!(first < 0x10000);
+        for s in 1..4u32 {
+            assert_eq!(l.offset(0, 0, 0, 16 * s).unwrap(), first + 0x10000 * u64::from(s));
+        }
     }
 
     #[test]

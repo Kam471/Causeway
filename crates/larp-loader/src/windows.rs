@@ -187,10 +187,40 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
     if std::fs::File::open(path).is_ok_and(|file| same_image(file, bytes)) {
         return Ok(());
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
-    Ok(())
+    if !larp_core::switch_on("LARP_IMAGE_TMP_UNIQUE") {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
+        return Ok(());
+    }
+    publish(path, bytes)
+}
+
+/// `<file-name>.<pid>.tmp` next to `path`: two launches never share a staging
+/// file. Source: larpcity 4e2e51ad (turnip), `LARP_IMAGE_TMP_UNIQUE`.
+fn staging_path(path: &Path, pid: u32) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    path.with_file_name(format!("{}.{pid}.tmp", name.unwrap_or_default()))
+}
+
+/// Stages `bytes` in [`staging_path`] and renames it over `path`; the staging
+/// file goes on any failure, and a destination that already holds exactly
+/// `bytes` (another launch published it and has it mapped) is accepted.
+fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = staging_path(path, std::process::id());
+    let written = std::fs::write(&tmp, bytes)
+        .with_context(|| format!("writing {}", tmp.display()))
+        .and_then(|()| {
+            std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))
+        });
+    let Err(error) = written else {
+        return Ok(());
+    };
+    let _ = std::fs::remove_file(&tmp);
+    if std::fs::File::open(path).is_ok_and(|file| same_image(file, bytes)) {
+        return Ok(());
+    }
+    Err(error)
 }
 
 /// Compare the cached image without allocating another executable-sized buffer.
@@ -654,5 +684,30 @@ mod image_cache_tests {
         for fail_at in [0, 100, 65_536, 65_540, expected.len()] {
             assert!(!same_image(ShortReader::failing_at(&expected, fail_at), &expected));
         }
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::{publish, staging_path};
+    use std::path::Path;
+
+    #[test]
+    fn staging_name_is_per_process_and_keeps_the_whole_file_name() {
+        let a = staging_path(Path::new("c:/x/image.dll"), 7);
+        let b = staging_path(Path::new("c:/x/image.exe"), 7);
+        assert_ne!(a, b);
+        assert_eq!(a.file_name().unwrap(), "image.dll.7.tmp");
+    }
+
+    #[test]
+    fn publish_leaves_no_staging_file() {
+        let dir = std::env::temp_dir().join(format!("larp-publish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("image.dll");
+        publish(&image, b"abc").unwrap();
+        assert_eq!(std::fs::read(&image).unwrap(), b"abc");
+        assert!(!staging_path(&image, std::process::id()).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 use larp_formats::bcpack::{self, Tables};
@@ -232,14 +232,24 @@ extern "system" fn create_queue(
     )
 }
 
+/// The staging override in MiB clamped to 16..512, parsed at `u128` so a
+/// value past `u64` clamps like a huge one instead of falling to the default
+/// (`LARP_DSTORAGE_STAGING_CLAMP`, default on). Source: larpcity 2e1e2055
+/// (RedactedMule).
+fn staging_mb(value: &str, wide: bool) -> Option<u64> {
+    let value = value.trim();
+    let mb = if wide { value.parse::<u128>().ok()?.min(u128::from(u64::MAX)) as u64 } else { value.parse::<u64>().ok()? };
+    Some(mb.clamp(16, 512))
+}
+
 fn staging_override() -> Option<u64> {
     static BYTES: OnceLock<Option<u64>> = OnceLock::new();
     *BYTES.get_or_init(|| {
         std::env::var("LARP_DSTORAGE_STAGING_MB")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_STAGING_MB"))
             .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|mb| mb.clamp(16, 512) << 20)
+            .and_then(|s| staging_mb(&s, larp_core::switch_on("LARP_DSTORAGE_STAGING_CLAMP")))
+            .map(|mb| mb << 20)
     })
 }
 
@@ -457,6 +467,9 @@ struct Scheduler {
     work: Condvar,
     /// A request finished (for full queues and `close`).
     finished: Condvar,
+    /// Workers that started; zero when every spawn failed, so
+    /// [`scheduler`] reports none instead of queueing work no worker runs.
+    workers_started: AtomicUsize,
 }
 
 /// Priority weights per class (low, normal, high and real-time), as the
@@ -603,6 +616,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
+                workers_started: AtomicUsize::new(0),
             })
         })
         .as_ref()?;
@@ -625,11 +639,23 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
+        scheduler.workers_started.store(started, Ordering::Release);
         tracing::debug!(workers = started, "dstorage: workers");
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
-    Some(scheduler)
+    available(scheduler)
+}
+
+/// The scheduler itself once a worker runs; none when none started, so
+/// requests fail instead of waiting on `finished` for a worker that never ran.
+fn available(scheduler: &'static Scheduler) -> Option<&'static Scheduler> {
+    // `LARP_DSTORAGE_WORKERS_CHECK=0`: the scheduler is handed out whatever the spawns did.
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_WORKERS_CHECK")) {
+        return Some(scheduler);
+    }
+    (scheduler.workers_started.load(Ordering::Acquire) > 0).then_some(scheduler)
 }
 
 impl Scheduler {
@@ -657,14 +683,35 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
+/// `LARP_DSTORAGE_NORMAL` (default on; `0`/`off`/`false`/`no` gives the old below-normal priority):
+/// the decompression workers run at normal priority. Below normal, a busy CPU can starve them and
+/// world streaming (and audio fed by it) falls behind (vodka v0.5.3, #185).
+fn dstorage_normal() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_DSTORAGE_NORMAL")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        tracing::info!(on, "DirectStorage workers run at normal priority (LARP_DSTORAGE_NORMAL; 0 for below normal)");
+        on
+    })
+}
+
+/// The thread priority of a decompression worker.
+#[cfg(windows)]
+fn worker_priority(normal: bool) -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+    if normal { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL }
+}
+
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
     #[cfg(windows)]
-    // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
+    // SAFETY: pseudo-handle is valid for the current thread; below the title's threads
+    // (`LARP_DSTORAGE_NORMAL=0`), or at normal priority (default, vodka v0.5.3, #185).
     unsafe {
         windows_sys::Win32::System::Threading::SetThreadPriority(
             windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+            worker_priority(dstorage_normal()),
         );
     }
     let mut lanes = scheduler.lock();
@@ -1254,9 +1301,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         // Opening title pages before file I/O leaves them exposed throughout
         // the disk wait, and reports a write even if no bytes could be read.
         let bytes = if options & MEMORY_SOURCE == 0 {
-            let mut data = vec![0; size];
-            read_into(request, &mut data).map_err(|hr| fail(hr, "reading the plain source"))?;
-            Some(data)
+            Some(read_file_bytes(request).map_err(|hr| fail(hr, "reading the plain source"))?)
         } else { None };
         return stats::timed(Phase::Write, || {
             into_destination(request, into, size, |out| {
@@ -1537,9 +1582,32 @@ fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
         return Ok(Cow::Borrowed(bytes));
     }
+    Ok(Cow::Owned(read_file_bytes(request)?))
+}
+
+/// Whether `[offset, offset + len)` lies inside a file of `file_len` bytes.
+fn range_fits(offset: u64, len: u32, file_len: u64) -> bool {
+    offset.checked_add(u64::from(len)).is_some_and(|end| end <= file_len)
+}
+
+/// `LARP_DSTORAGE_READ_RANGE` (default on): the range of a file read is
+/// checked against the file's length before its size is allocated, so a
+/// request past the end fails with END_OF_FILE without spending the size it
+/// asked for (up to 4 GiB). Source: larpcity 9344c6e9 (Yahiake).
+fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let size = request.source_size as usize;
+    if size != 0 && *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_READ_RANGE")) {
+        // SAFETY: a file object we created; the title keeps it open.
+        let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+        let file_len = state.file.metadata().map_err(|error| from_win32(&error))?.len();
+        if !range_fits(request.offset, request.source_size, file_len) {
+            return Err(END_OF_FILE);
+        }
+    }
     let mut bytes = vec![0; size];
     read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    Ok(bytes)
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
@@ -1652,7 +1720,30 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod queue_tests {
+    #[test]
+    fn a_file_range_past_the_end_does_not_fit() {
+        assert!(range_fits(1, 4, 5));
+        assert!(!range_fits(2, u32::MAX, 5));
+        assert!(!range_fits(u64::MAX, 1, u64::MAX));
+    }
+
+    #[test]
+    fn a_staging_size_past_u64_clamps() {
+        assert_eq!(staging_mb(" 100 ", true), Some(100));
+        assert_eq!(staging_mb("15", true), Some(16));
+        assert_eq!(staging_mb("18446744073709551616", true), Some(512));
+        assert_eq!(staging_mb("18446744073709551616", false), None);
+        assert_eq!(staging_mb("-5", true), None);
+    }
+
     use super::*;
+
+    #[test]
+    fn worker_priority_is_normal_unless_asked_otherwise() {
+        use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+        assert_eq!(worker_priority(true), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(false), THREAD_PRIORITY_BELOW_NORMAL);
+    }
 
     /// The queue's table has spare slots past the 2020 ones, each its own
     /// logging stub, so a newer method never jumps past the table.
@@ -1742,6 +1833,27 @@ mod queue_tests {
         assert_eq!(dstorage_workers_for(None, 12), 8);
         assert_eq!(dstorage_workers_for(Some(32), 4), 4);
         assert_eq!(dstorage_workers_for(Some(16), 0), 1);
+    }
+
+    #[test]
+    fn scheduler_is_none_when_no_worker_started() {
+        // Pure construction: the started count is a field, so no spawn
+        // failure needs staging; `available` is the decision `scheduler` makes.
+        let with_workers = |started| {
+            Box::leak(Box::new(Scheduler {
+                lanes: Mutex::new(test_lanes(32 << 20)),
+                work: Condvar::new(),
+                finished: Condvar::new(),
+                workers_started: AtomicUsize::new(started),
+            }))
+        };
+        let none: &'static Scheduler = with_workers(0);
+        assert!(available(none).is_none());
+        let some: &'static Scheduler = with_workers(1);
+        assert!(std::ptr::eq(
+            available(some).expect("a worker started"),
+            some
+        ));
     }
 
     fn test_lanes(staging: u64) -> Lanes {
