@@ -170,14 +170,24 @@ static RESERVED: AtomicUsize = AtomicUsize::new(0);
 /// never a prebuilt structure's title address, nor an address the title would rebase as one
 /// of its windows'.
 pub(crate) fn meets_window(at: u64, len: u64) -> bool {
-    let (base, size) = (ARENA[0].load(Relaxed) as u64, RESERVED.load(Relaxed) as u64);
-    size != 0 && at < base + size && base < at.saturating_add(len.max(1))
+    // Acquire pairs with the Release stores in `open` and `clear_arena` so `ARENA[0]` is visible.
+    let size = RESERVED.load(Ordering::Acquire) as u64;
+    let base = ARENA[0].load(Relaxed) as u64;
+    let Some(end) = base.checked_add(size) else {
+        return false;
+    };
+    size != 0 && at < end && base < at.saturating_add(len.max(1))
 }
 
 /// Whether `[at, at + len)` lies in the arena (none before [`open`]).
 pub(crate) fn in_arena(at: usize, len: usize) -> bool {
-    let (base, size) = (ARENA[0].load(Relaxed), ARENA[1].load(Relaxed));
-    size != 0 && at >= base && at.checked_add(len).is_some_and(|end| end <= base + size)
+    // Acquire pairs with the Release stores in `open` and `clear_arena` so `ARENA[0]` is visible.
+    let size = ARENA[1].load(Ordering::Acquire);
+    let base = ARENA[0].load(Relaxed);
+    let Some(end) = base.checked_add(size) else {
+        return false;
+    };
+    size != 0 && at >= base && at.checked_add(len).is_some_and(|range_end| range_end <= end)
 }
 
 /// The front end replaced the pager's entry points; `title` is where the
@@ -252,18 +262,63 @@ fn lower_budget() {
     );
 }
 
+/// Whole 64 KiB pages for a non-empty arena reservation that fits `u32` page indices.
+fn arena_pages(len: usize) -> Option<u32> {
+    let pages = u32::try_from(len / PAGE).ok()?;
+    (pages > 0).then_some(pages)
+}
+
+fn clear_arena() {
+    // Release pairs with Acquire loads of `RESERVED` and `ARENA[1]` in window/arena queries.
+    RESERVED.store(0, Ordering::Release);
+    ARENA[1].store(0, Ordering::Release);
+    ARENA[0].store(0, Relaxed);
+    *state() = None;
+}
+
 /// The arena `[base, base + len)` was reserved (in place of
 /// `xmem_pager_init`): hand-outs come from it from now on.
+/// `LARP_PAGER_HARDEN` (default on, `0`/`off` restores): an arena that is empty, wraps the address
+/// space or exceeds the page-index range stays closed; a map whose chunk estimates overflow, a
+/// zero or oversized block and a block that overflows 64 KiB rounding are refused (not wrapped).
+/// The other arithmetic in the pager is saturating or checked either way and gives the same
+/// answers for sane values. Source larp-city 308ebaca (ExzoTikStyle), GPL-3.0. Read once.
+fn harden() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_PAGER_HARDEN", crate::switch_on("LARP_PAGER_HARDEN"), "pager bounds hardening"))
+}
+
 pub fn open(base: usize, len: usize) {
-    let pages = (len / PAGE) as u32;
-    RESERVED.store(len, Relaxed);
+    if !harden() {
+        let pages = (len / PAGE) as u32;
+        RESERVED.store(len, Relaxed);
+        ARENA[0].store(base, Relaxed);
+        ARENA[1].store(pages as usize * PAGE, Relaxed);
+        *state() = Some(State::new(base, pages));
+        lower_budget();
+        crate::rt::window_opened(base as u64, len as u64);
+        return;
+    }
+    let Some(pages) = base.checked_add(len).and_then(|_| arena_pages(len)) else {
+        tracing::error!(
+            base = format_args!("{base:#x}"),
+            len = format_args!("{len:#x}"),
+            "streamed memory: the pager arena is empty, exceeds the address space, or exceeds the page limit; it stays closed"
+        );
+        clear_arena();
+        return;
+    };
+    let arena_len = (pages as usize).saturating_mul(PAGE);
+    // Publish `ARENA[0]` before the lengths so Acquire readers of `ARENA[1]` or
+    // `RESERVED` see the matching base.
     ARENA[0].store(base, Relaxed);
-    ARENA[1].store(pages as usize * PAGE, Relaxed);
+    ARENA[1].store(arena_len, Ordering::Release);
+    RESERVED.store(len, Ordering::Release);
     *state() = Some(State::new(base, pages));
     lower_budget();
     tracing::debug!(
         base = format_args!("{base:#x}"),
-        len = format_args!("{:#x}", pages as usize * PAGE),
+        len = format_args!("{arena_len:#x}"),
         "streamed memory: the layer's allocator serves the pager's hand-outs from this arena (both of the pager's \
          windows)"
     );
@@ -274,6 +329,7 @@ pub fn open(base: usize, len: usize) {
 /// The arena of `len` bytes could not be reserved: the pager's windows
 /// stay unset (said).
 pub fn not_reserved(len: usize) {
+    clear_arena();
     tracing::error!(
         len = format_args!("{len:#x}"),
         "streamed memory: the arena could not be reserved; the pager's windows stay unset"
@@ -409,6 +465,9 @@ impl Buddy {
 
     /// A block of 2^`order` pages: the lowest free one that fits.
     fn take(&mut self, order: usize) -> Option<u32> {
+        if order > MAX_ORDER {
+            return None;
+        }
         let (mut k, at) =
             (order..=MAX_ORDER).filter_map(|k| Some((k, *self.free[k].first()?))).min_by_key(|&(_, at)| at)?;
         self.free[k].remove(&at);
@@ -420,6 +479,9 @@ impl Buddy {
     }
 
     fn give(&mut self, mut at: u32, mut order: usize) {
+        if order > MAX_ORDER {
+            return;
+        }
         while order < MAX_ORDER {
             let buddy = at ^ (1 << order);
             if !self.free[order].remove(&buddy) {
@@ -433,14 +495,21 @@ impl Buddy {
 }
 
 /// The order of the block for `bytes`: the power of two of pages that holds
-/// them.
+/// them (`MAX_ORDER + 1` when it exceeds `MAX_ORDER`).
 fn order_for(bytes: u64) -> usize {
     let pages = bytes.div_ceil(PAGE as u64).max(1);
-    pages.next_power_of_two().trailing_zeros() as usize
+    pages
+        .checked_next_power_of_two()
+        .map_or(MAX_ORDER + 1, |p| (p.trailing_zeros() as usize).min(MAX_ORDER + 1))
+}
+
+/// Rounds `bytes` up to a 64 KiB multiple, or `None` on `u64` overflow.
+fn round64k_checked(bytes: u64) -> Option<u64> {
+    bytes.checked_add(0xFFFF).map(|n| n & !0xFFFF)
 }
 
 fn round64k(bytes: u64) -> u64 {
-    bytes.wrapping_add(0xFFFF) & !0xFFFF
+    round64k_checked(bytes).unwrap_or(!0xFFFF)
 }
 
 struct State {
@@ -586,13 +655,13 @@ impl State {
     }
 
     fn address(&self, page: u32) -> usize {
-        self.base + page as usize * PAGE
+        self.base.saturating_add((page as usize).saturating_mul(PAGE))
     }
 
     /// The arena page of `address`, if it lies in the arena.
     fn page_of(&self, address: usize) -> Option<u32> {
         let off = address.checked_sub(self.base)?;
-        let page = (off / PAGE) as u32;
+        let page = u32::try_from(off / PAGE).ok()?;
         (page < self.pages).then_some(page)
     }
 
@@ -606,7 +675,9 @@ impl State {
     fn written_at(base: usize, page: u32, order: usize) -> bool {
         let Some(f) = IN_FLIGHT.get() else { return false };
         let started = std::time::Instant::now();
-        let written = f(base + page as usize * PAGE, PAGE << order);
+        let at = base.saturating_add((page as usize).saturating_mul(PAGE));
+        let len = u32::try_from(order).ok().and_then(|o| PAGE.checked_shl(o)).unwrap_or(usize::MAX);
+        let written = f(at, len);
         add(IN_FLIGHT_ASKS, 1);
         add(IN_FLIGHT_NS, started.elapsed().as_nanos() as u64);
         written
@@ -652,7 +723,12 @@ impl State {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages committed");
         let started = std::time::Instant::now();
-        let (at, len) = (self.address(page), pages as usize * PAGE);
+        let Some(len) = (pages as usize).checked_mul(PAGE).filter(|&n| n != 0) else {
+            return false;
+        };
+        let Some(at) = (page as usize).checked_mul(PAGE).and_then(|off| self.base.checked_add(off)) else {
+            return false;
+        };
         // SAFETY: inside the arena's reservation, which is ours.
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
         add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
@@ -676,7 +752,12 @@ impl State {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
         let started = std::time::Instant::now();
-        let (at, len) = (base + page as usize * PAGE, pages as usize * PAGE);
+        let Some(len) = (pages as usize).checked_mul(PAGE).filter(|&n| n != 0) else {
+            return;
+        };
+        let Some(at) = (page as usize).checked_mul(PAGE).and_then(|off| base.checked_add(off)) else {
+            return;
+        };
         // SAFETY: pages of the arena's reservation that nothing is handed
         // out in and no storage read writes (`give`, `settle`).
         let done = unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } != 0;
@@ -698,19 +779,36 @@ impl State {
     /// (a multiple of 64 KiB).
     fn block(&mut self, bytes: u64, kind: Kind) -> Option<usize> {
         let order = order_for(bytes);
+        let rounded = if harden() {
+            if bytes == 0 || order > MAX_ORDER {
+                add(REFUSED_ROOM, 1);
+                return None;
+            }
+            let Some(rounded) = round64k_checked(bytes) else {
+                add(REFUSED_ROOM, 1);
+                return None;
+            };
+            rounded
+        } else {
+            round64k(bytes)
+        };
         self.settle();
         let Some(page) = self.buddy.take(order) else {
             add(REFUSED_ROOM, 1);
             return None;
         };
-        let committed = (round64k(bytes) / PAGE as u64) as u32;
+        let Some(committed) = u32::try_from(rounded / PAGE as u64).ok().or_else(|| (!harden()).then(|| (rounded / PAGE as u64) as u32)) else {
+            self.buddy.give(page, order);
+            add(REFUSED_ROOM, 1);
+            return None;
+        };
         if !self.commit(page, committed) {
             self.buddy.give(page, order);
             add(REFUSED_ROOM, 1);
             return None;
         }
         self.blocks.insert(page, Block { order: order as u8, kind, committed });
-        self.counted += round64k(bytes);
+        self.counted = self.counted.saturating_add(rounded);
         Some(self.address(page))
     }
 
@@ -722,7 +820,9 @@ impl State {
             breach(format_args!("{what}: {address:#x}+{bytes:#x} is no block handed out; nothing is given back"));
             return None;
         };
-        if b.kind != kind || (PAGE << b.order) < round64k(bytes) as usize {
+        if b.kind != kind
+            || round64k_checked(bytes).is_none_or(|rounded| rounded == 0 || ((PAGE as u64) << b.order) < rounded)
+        {
             breach(format_args!(
                 "{what}: {address:#x}+{bytes:#x} does not match the block handed out there ({:?}, {:#x} bytes); \
                  nothing is given back",
@@ -801,8 +901,8 @@ impl State {
             add(REFUSED_ROOM, 1);
             return None;
         }
-        t.set_used(t.used() + PAGE as u64);
-        self.counted += PAGE as u64;
+        t.set_used(t.used().saturating_add(PAGE as u64));
+        self.counted = self.counted.saturating_add(PAGE as u64);
         self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16 });
         add(SMALL_PAGES, 1);
         Some(self.address(page))
@@ -819,13 +919,16 @@ impl State {
             breach(format_args!("{what}: {address:#x} is outside the arena; nothing is given back"));
             return FreedSlots::default();
         };
-        let slot = ((address - self.address(page)) / SLOT) as u32;
-        if n == 0 || slot + n > 16 || address % SLOT != 0 {
+        let slot = address
+            .checked_sub(self.address(page))
+            .and_then(|off| u32::try_from(off / SLOT).ok());
+        if n == 0 || address % SLOT != 0 || slot.is_none_or(|s| s.checked_add(n).is_none_or(|end| end > 16)) {
             breach(format_args!(
                 "{what}: {n} slots from {address:#x} do not lie in one small page; nothing is given back"
             ));
             return FreedSlots::default();
         }
+        let slot = slot.expect("slot verified above");
         if !self.small.contains_key(&page) {
             match self.blocks.get(&page) {
                 Some(b) if b.order == 0 => {
@@ -865,7 +968,7 @@ impl State {
         self.index(page, self.small[&page], false);
         self.small.remove(&page);
         self.give(page, 0, 1);
-        t.set_used(t.used().wrapping_sub(PAGE as u64));
+        t.set_used(t.used().saturating_sub(PAGE as u64));
         self.counted = self.counted.saturating_sub(PAGE as u64);
         add(SMALL_EMPTIED, 1);
         // The title's pager unmaps it for both processors.
@@ -1208,16 +1311,44 @@ unsafe fn alloc_map_under(t: &Locked, map: *mut u8) -> Result<(), RefusalKind> {
     // slots of the small chunks (4 KiB each, summed in 32 bits) by the 64
     // KiB pages they would fill together.
     let (mut slots, mut blocks) = (0u32, 0u64);
+    let hard = harden();
     for i in 0..count {
         let s = size(i);
         if s.wrapping_add(4095) < 0x10000 {
-            slots = slots.wrapping_add((s.wrapping_add(4095) & 0xF000) as u32);
+            let add_slots = (s.wrapping_add(4095) & 0xF000) as u32;
+            if hard {
+                let Some(next) = slots.checked_add(add_slots) else {
+                    breach(format_args!("a resource map's small-page estimate overflows; it is refused"));
+                    return Err(RefusalKind::Budget);
+                };
+                slots = next;
+            } else {
+                slots = slots.wrapping_add(add_slots);
+            }
+        } else if hard {
+            let Some(next) = round64k_checked(s).and_then(|r| blocks.checked_add(r)) else {
+                breach(format_args!("a resource map's block estimate overflows; it is refused"));
+                return Err(RefusalKind::Budget);
+            };
+            blocks = next;
         } else {
             blocks = blocks.wrapping_add(round64k(s));
         }
     }
-    let total = blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000));
-    if t.used().wrapping_add(total) > t.budget() {
+    let total = if hard {
+        let Some(total) = slots
+            .checked_add(0xFFFF)
+            .and_then(|r| blocks.checked_add(u64::from(r & 0xFFFF_0000)))
+        else {
+            breach(format_args!("a resource map's total estimate overflows; it is refused"));
+            return Err(RefusalKind::Budget);
+        };
+        total
+    } else {
+        blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000))
+    };
+    let over = if hard { t.used().checked_add(total).is_none_or(|need| need > t.budget()) } else { t.used().wrapping_add(total) > t.budget() };
+    if over {
         t.starve();
         add(REFUSED_BUDGET, 1);
         return Err(RefusalKind::Budget);
@@ -1263,7 +1394,7 @@ unsafe fn alloc_map_under(t: &Locked, map: *mut u8) -> Result<(), RefusalKind> {
         let s = size(i);
         let gpu = i >= virtuals;
         if s >= BIG {
-            t.set_used(t.used().wrapping_add(round64k(s)));
+            t.set_used(t.used().saturating_add(round64k(s)));
             add(if gpu { BLOCKS_GPU } else { BLOCKS_CPU }, 1);
         } else {
             add(if gpu { SLOTS_GPU } else { SLOTS_CPU }, 1);
@@ -1279,7 +1410,8 @@ unsafe fn alloc_map_under(t: &Locked, map: *mut u8) -> Result<(), RefusalKind> {
 /// The slots of a small chunk of `size` bytes; a chunk of no bytes takes
 /// one, so that its address is its own.
 fn slots_for(size: u64) -> u32 {
-    (size.wrapping_add(4095) >> 12).clamp(1, 16) as u32
+    size.checked_add(4095)
+        .map_or(16, |rounded| (rounded >> 12).clamp(1, 16) as u32)
 }
 
 /// In place of `xmem_pager_free_resource_map(cmds, map)`: the map's chunks
@@ -1330,11 +1462,14 @@ pub unsafe fn free_map(map: *mut u8) {
             add(if gpu { FREED_SLOTS_GPU } else { FREED_SLOTS_CPU }, 1);
             continue;
         }
-        let bytes = round64k(size);
+        let Some(bytes) = round64k_checked(size) else {
+            breach(format_args!("a map's chunk {at:#x}+{size:#x} has an overflowing size; nothing is given back"));
+            continue;
+        };
         if st.unblock(at, bytes, if gpu { Kind::Gpu } else { Kind::Cpu }, "a map's chunk").is_none() {
             continue;
         }
-        t.set_used(t.used().wrapping_sub(bytes));
+        t.set_used(t.used().saturating_sub(bytes));
         add(if gpu { FREED_GPU } else { FREED_CPU }, 1);
         if gpu {
             crate::texevents::unmapped(at, bytes as usize);
@@ -1360,7 +1495,10 @@ pub unsafe fn free_map(map: *mut u8) {
 fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlots {
     add(TRIMS, 1);
     let keep = (u64::from(kept) << 12).wrapping_add(0xFFFF) & 0x1FFF_0000;
-    let gone = (size.wrapping_add(4095) & !0xFFFF).wrapping_sub(keep);
+    let gone = size
+        .checked_add(4095)
+        .map(|rounded| rounded & !0xFFFF)
+        .and_then(|rounded| rounded.checked_sub(keep));
     if size >= BIG {
         let Some(page) = st.page_of(at).filter(|&p| st.address(p) == at) else {
             breach(format_args!("a trim of {at:#x}+{size:#x}, which is no block; nothing is given back"));
@@ -1370,7 +1508,7 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
             breach(format_args!("a trim of {at:#x}+{size:#x}, which is no block; nothing is given back"));
             return FreedSlots::default();
         };
-        if b.order != 0 || gone != 0 {
+        if b.order != 0 || gone != Some(0) {
             // The title's trim writer trims chunks of at most 64 KiB, which
             // are one page.
             breach(format_args!(
@@ -1381,7 +1519,11 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
             return FreedSlots::default();
         }
         if kept & 0xF != 0 {
-            return st.unslot(t, at + (usize::from(kept) << 12), 16 - u32::from(kept & 0xF), "a trim");
+            let Some(trim_at) = at.checked_add(usize::from(kept) << 12) else {
+                breach(format_args!("a trim address overflows; the kept slots are not changed"));
+                return FreedSlots::default();
+            };
+            return st.unslot(t, trim_at, 16 - u32::from(kept & 0xF), "a trim");
         }
         return FreedSlots::default();
     }
@@ -1389,7 +1531,7 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
     // bytes the title's own arithmetic would also give back a range of
     // pages that is not there (its 64 KiB rounding of the size is 0 and of
     // the kept slots is not).
-    if gone != 0 {
+    if gone != Some(0) {
         breach(format_args!(
             "a trim of the small chunk {at:#x}+{size:#x} to {kept} slots, which the title's release would mishandle; \
              its slots past those go back"
@@ -1397,7 +1539,11 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
     }
     let n = slots_for(size);
     if u32::from(kept) < n {
-        return st.unslot(t, at + (usize::from(kept) << 12), n - u32::from(kept), "a trim of a small chunk");
+        let Some(trim_at) = at.checked_add(usize::from(kept) << 12) else {
+            breach(format_args!("a small-trim address overflows; its kept slots are not changed"));
+            return FreedSlots::default();
+        };
+        return st.unslot(t, trim_at, n - u32::from(kept), "a trim of a small chunk");
     }
     FreedSlots::default()
 }
@@ -1797,5 +1943,18 @@ mod backoff_tests {
         let waited = waiter.join();
         assert!(waited < Duration::from_secs(1), "a free should wake a parked thread at once (waited {waited:?})");
         assert_all_waiters_zero();
+    }
+
+    #[test]
+    fn rounding_and_orders_do_not_wrap() {
+        use crate::pager::{MAX_ORDER, PAGE, arena_pages, order_for, round64k, round64k_checked};
+        assert_eq!(round64k_checked(1), Some(0x10000));
+        assert_eq!(round64k_checked(u64::MAX), None);
+        assert_eq!(round64k(u64::MAX), !0xFFFF);
+        assert_eq!(order_for(1), 0);
+        assert_eq!(order_for(u64::MAX), MAX_ORDER + 1);
+        assert_eq!(arena_pages(0), None);
+        assert_eq!(arena_pages(PAGE), Some(1));
+        assert_eq!(arena_pages(usize::MAX), None);
     }
 }

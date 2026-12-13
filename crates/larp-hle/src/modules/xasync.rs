@@ -523,6 +523,9 @@ struct Call {
     identity: usize,
     done: Mutex<bool>,
     finished: Condvar,
+    /// Set while a completed call left behind (result never fetched) is retired because
+    /// the title began a new call on the zeroed block at its address (`LARP_XASYNC_REUSE`).
+    retiring: std::sync::atomic::AtomicBool,
 }
 
 impl Call {
@@ -563,6 +566,30 @@ fn status(block: *mut AsyncBlock) -> HRESULT {
     words(block).0.load(Ordering::Acquire) as u32 as i32
 }
 
+/// `LARP_XASYNC_REUSE` (default on, `0`/`off` restores): a title may begin a call on a zeroed
+/// block whose earlier completed call was never fetched; the old call is retired (its
+/// `OP_CLEANUP` runs) instead of failing `XAsyncBegin` with `E_INVALIDARG` for good.
+/// Source larp-city 2f1f584c (ExzoTikStyle), GPL-3.0. Read once.
+fn reuse_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_XASYNC_REUSE"))
+}
+
+/// Whether the block's system area is all zero, as in a freshly initialized `AsyncBlock`.
+/// A completed call still awaiting `XAsyncGetResult` keeps a non-zero result size.
+fn zeroed(block: *mut AsyncBlock) -> bool {
+    // SAFETY: `block` is a valid non-null `AsyncBlock`; `internal` is 4 `usize`-aligned words.
+    unsafe {
+        let internal = std::ptr::addr_of!((*block).internal).cast::<AtomicUsize>();
+        (0..4).all(|i| (*internal.add(i)).load(Ordering::Acquire) == 0)
+    }
+}
+
+/// Whether the call filed at `block` is being retired for a reused block.
+fn retiring(block: *mut AsyncBlock) -> bool {
+    reuse_on() && call(block).is_some_and(|c| c.retiring.load(Ordering::Acquire))
+}
+
 fn release(block: *mut AsyncBlock) {
     // Unlocked before the provider runs: it may call back into us.
     let removed = lock(&CALLS).remove(&(block as usize));
@@ -590,16 +617,41 @@ pub fn XAsyncBegin(
         identity: identity as usize,
         done: Mutex::new(false),
         finished: Condvar::new(),
+        retiring: std::sync::atomic::AtomicBool::new(false),
     });
-    {
-        let mut calls = lock(&CALLS);
-        if calls.contains_key(&(block as usize)) {
-            return E_INVALIDARG;
-        }
+    let file = |calls: &mut HashMap<usize, Arc<Call>>| {
         let (status, size) = words(block);
         status.store(E_PENDING as u32 as usize, Ordering::Release);
         size.store(0, Ordering::Release);
         calls.insert(block as usize, call.clone());
+    };
+    let left_behind = {
+        let mut calls = lock(&CALLS);
+        match calls.get(&(block as usize)) {
+            None => {
+                file(&mut calls);
+                None
+            }
+            // A completed call left behind with an unfetched result stays reserved in
+            // `CALLS` (`retiring`) until `OP_CLEANUP` returns outside the lock, so nothing
+            // disturbs the slot before the new call is filed.
+            Some(prev) => {
+                if !(reuse_on()
+                    && *lock(&prev.done)
+                    && !prev.retiring.load(Ordering::Acquire)
+                    && zeroed(block))
+                {
+                    return E_INVALIDARG;
+                }
+                prev.retiring.store(true, Ordering::Release);
+                Some(Arc::clone(prev))
+            }
+        }
+    };
+    if let Some(prev) = left_behind {
+        prev.provider(OP_CLEANUP, block, 0, std::ptr::null_mut());
+        let mut calls = lock(&CALLS);
+        file(&mut calls);
     }
     // A failed begin fails the call, so the completion routine still runs.
     let hr = call.provider(OP_BEGIN, block, 0, std::ptr::null_mut());
@@ -623,7 +675,7 @@ pub fn XAsyncSchedule(block: *mut AsyncBlock, delay_ms: u32) -> HRESULT {
             XAsyncComplete(block, hr, 0);
         }
     }
-    if block.is_null() || call(block).is_none() {
+    if block.is_null() || call(block).is_none() || retiring(block) {
         return E_INVALIDARG;
     }
     // SAFETY: a block in flight is valid.
@@ -697,6 +749,9 @@ pub fn XAsyncGetStatus(block: *mut AsyncBlock, wait: bool) -> HRESULT {
     if block.is_null() {
         return E_INVALIDARG;
     }
+    if retiring(block) {
+        return E_ILLEGAL_METHOD_CALL;
+    }
     if wait && let Some(call) = call(block) {
         let done = lock(&call.done);
         drop(call.finished.wait_while(done, |d| !*d));
@@ -707,6 +762,9 @@ pub fn XAsyncGetStatus(block: *mut AsyncBlock, wait: bool) -> HRESULT {
 pub fn XAsyncGetResultSize(block: *mut AsyncBlock, out: *mut usize) -> HRESULT {
     if block.is_null() || out.is_null() {
         return E_INVALIDARG;
+    }
+    if retiring(block) {
+        return E_ILLEGAL_METHOD_CALL;
     }
     let hr = status(block);
     // Any nonnegative completion carries a result, not just S_OK: S_FALSE
@@ -737,6 +795,9 @@ pub fn XAsyncGetResult(
 ) -> HRESULT {
     if block.is_null() {
         return E_INVALIDARG;
+    }
+    if retiring(block) {
+        return E_ILLEGAL_METHOD_CALL;
     }
     let hr = status(block);
     let size = words(block).1.load(Ordering::Acquire);
@@ -1342,5 +1403,33 @@ mod tests {
         XAsyncComplete(&mut *block, S_OK, 0);
         assert_eq!(XAsyncGetStatus(&mut *block, false), S_OK);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn zeroed_block_at_left_behind_result_address_begins_new_call() {
+        extern "system" fn left_provider(op: u32, data: *const ProviderData) -> HRESULT {
+            // SAFETY: the runtime passes a valid `ProviderData`.
+            let data = unsafe { &*data };
+            if op == OP_BEGIN {
+                XAsyncComplete(data.block, S_OK, 1);
+            }
+            S_OK
+        }
+        let q = manual_queue();
+        let fresh = || AsyncBlock { queue: q, context: std::ptr::null_mut(), callback: None, internal: [0; 4] };
+        let id = 0x1eusize as *const c_void;
+        let mut block = Box::new(fresh());
+        let at = std::ptr::addr_of_mut!(*block);
+        assert_eq!(XAsyncBegin(&mut *block, std::ptr::null_mut(), id, std::ptr::null(), Some(left_provider)), S_OK);
+        // An un-zeroed block holding an unfetched result stays filed.
+        assert_eq!(
+            XAsyncBegin(&mut *block, std::ptr::null_mut(), id, std::ptr::null(), Some(left_provider)),
+            E_INVALIDARG
+        );
+        // A freshly zeroed block at the same address retires the old call.
+        *block = fresh();
+        assert!(zeroed(at));
+        assert_eq!(XAsyncBegin(&mut *block, std::ptr::null_mut(), id, std::ptr::null(), Some(left_provider)), S_OK);
+        lock(&CALLS).remove(&(at as usize));
     }
 }

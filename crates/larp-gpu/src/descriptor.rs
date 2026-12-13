@@ -1742,6 +1742,12 @@ pub(crate) fn entry_at(handle: u64) -> Option<u32> {
     (tag == VIEW_TAG && generation >> KIND_SHIFT == 0).then_some(i)
 }
 
+/// Whether a released resource's staged views are retired before its host copy is taken
+/// (`LARP_VIEW_RETIRE`).
+pub(crate) fn retire_before_host_copy() -> bool {
+    stage::retire_on_release()
+}
+
 /// The title released `resource`: the views naming it go stale.
 pub(crate) fn forget(resource: usize) {
     WAITING
@@ -1755,6 +1761,7 @@ pub(crate) fn forget(resource: usize) {
     // Under the views' lock, after the generation is changed: a record read
     // after a count names no view this release ended at or before it.
     let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut staged = Vec::new();
     for i in entries {
         let (hash, view, generation) = {
             // Entries freed through a view's other resource may be free, or
@@ -1784,7 +1791,16 @@ pub(crate) fn forget(resource: usize) {
         ended.push_back((ENDED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, i));
         // Under the lock: a staged view made of the entry after this asks
         // for its generation and finds the new one.
-        stage::forgot(i, generation);
+        if stage::forgot(i, generation) {
+            staged.push((i, generation));
+        }
+    }
+    // `take_kept` may hold `e.kept` while locking `VIEWS` in `view_at`, so the entries' views
+    // are retired after dropping both locks.
+    if stage::retire_on_release() {
+        drop(ended);
+        drop(views);
+        stage::retire_released(&staged);
     }
 }
 
