@@ -2,7 +2,7 @@
 //! and the log. Paths follow gimzzy-launcher.ps1.
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -422,6 +422,176 @@ pub struct IniShadows {
     /// "<mtime_nanos>:<len>" of the file the rows were read from
     pub stamp: String,
     pub rows: Vec<IniShadow>,
+    /// keys this launcher does not know (read-only audit, see IniAudit)
+    pub unknown_keys: Vec<String>,
+    /// non-default risky [untested] texture/VRAM keys, canonical (new) spelling
+    pub risky_untested: Vec<String>,
+    /// recognised non-Picture keys set to a non-default value
+    pub untested_count: usize,
+}
+
+/// Picture-page keys of crates/larp-game/src/settings.rs (Page::Picture), pinned by
+/// known_keys_mirror_settings_rs. Duplicated here because the launcher workspace has no
+/// larp-game dependency; the drift test is the honest keeper, like row_vars_mirror_launch_ps1.
+pub const KNOWN_PICTURE: &[&str] = &[
+    "resolution", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
+    "frame_generator", "frame_warp", "fullscreen", "mfg_unlocker", "keyboard_prompts", "ds_lightbar",
+    "ds_haptics", "haptics_gain", "ds_trigger_rumble", "pad_rumble", "vehicle_camera", "ray_tracing",
+    "graphics", "reflex", "texture_detail", "first_person", "first_person_fov", "exposure",
+    "ultrawide_hud", "exit_game", "pad_hides_cursor", "scaling_mode", "taa", "motion_blur",
+    "motion_blur_limit", "motion_blur_scale", "gamma", "sync_interval",
+];
+
+/// Untested-page keys of the same file (its untested("...") calls), pinned by the drift test.
+/// Causeway spellings are the old names: this build has no RENAMED_KEYS of its own.
+pub const KNOWN_UNTESTED: &[&str] = &[
+    "desired_fps", "directional_shadow_quality", "global_illumination_quality", "graphics_quality_preset",
+    "lighting_quality", "local_shadow_quality", "mirror_quality", "particle_quality", "reflection_quality",
+    "subsurface_scatter_quality", "tessellation", "texture_quality", "volumetrics_quality", "water_quality",
+    "async_compute_enabled", "alpha_transmission", "bvh_quality", "damage_models_enabled", "decal_quality",
+    "decoration_resolution_shift", "deepsurface_quality", "directional_screen_space_shadow_quality",
+    "fur_display_quality", "grass_lod", "hair_gpu_memory_budget", "hair_simulation_quality", "lod_scale",
+    "tex_lod_scale_global", "tex_lod_scale_mat_high", "tex_lod_scale_mat_med", "tex_lod_scale_mat_low",
+    "tex_lod_scale_buildings", "tex_lod_scale_objects", "tex_lod_scale_hd", "tex_lod_scale_orphan_hd",
+    "tex_lod_scale_lod", "tex_lod_scale_slod1", "tex_lod_scale_slod2", "tex_lod_scale_slod3",
+    "tex_lod_scale_slod4", "small_cull_threshold", "max_tex_upgrades_per_frame", "texture_streaming_quality",
+    "lens_flares_screen_res_div_exponent", "ped_max_texture_quality", "ped_prop_max_texture_quality",
+    "pom_quality", "rt_directional_shadows", "rt_local_shadows", "rt_lod_light_shadows", "rt_dynamic_shadows",
+    "shadow_alpha_shadow_quality", "shadow_alpha_tinted_shadows", "shadow_grass_shadows", "shadow_long_shadows",
+    "shadow_particle_shadows", "shadow_soft_shadows", "sharpen_intensity", "ssro_sample_count",
+    "transfer_queues_enabled", "tree_quality", "tree_tessellation_enabled", "imposter_quality",
+    "vehicle_lod_bias", "vehicle_max_texture_quality", "vehicle_hd_count", "volumetrics_lighting_quality",
+    "volumetrics_raymarch_resolution_unclamped", "water_lighting_quality", "water_reflection_res_x",
+    "water_reflection_res_y", "water_reflection_ssr", "water_simulation_quality", "water_surface_wave_sim_quality",
+    "water_tessellation_quality", "weapon_max_texture_quality", "world_height_shadow_quality", "map_msaa",
+    "vrs_enabled", "timecycle_quality", "manual_mip_bias",
+];
+
+/// Legend's renamed keys (old, current), translated onto Causeway spellings: a key is recognised
+/// on either side and its canonical form is the current (new) spelling (from Legend cce8ac1
+/// settings guard). Pinned by the drift test: every old side is a Causeway untested key.
+pub const RENAMED_OLD_TO_NEW: &[(&str, &str)] = &[
+    ("lod_scale", "object_detail_distance"),
+    ("tex_lod_scale_global", "texture_distance_all"),
+    ("tex_lod_scale_mat_high", "texture_distance_high_mat"),
+    ("tex_lod_scale_mat_med", "texture_distance_medium_mat"),
+    ("tex_lod_scale_mat_low", "texture_distance_low_mat"),
+    ("tex_lod_scale_buildings", "texture_distance_buildings"),
+    ("tex_lod_scale_objects", "texture_distance_objects"),
+    ("tex_lod_scale_hd", "texture_distance_hd_models"),
+    ("tex_lod_scale_orphan_hd", "texture_distance_lone_hd"),
+    ("tex_lod_scale_lod", "texture_distance_distant"),
+    ("tex_lod_scale_slod1", "texture_distance_far_1"),
+    ("tex_lod_scale_slod2", "texture_distance_far_2"),
+    ("tex_lod_scale_slod3", "texture_distance_far_3"),
+    ("tex_lod_scale_slod4", "texture_distance_far_4"),
+    ("max_tex_upgrades_per_frame", "texture_upgrades_a_frame"),
+    ("decoration_resolution_shift", "decoration_texture_shift"),
+    ("manual_mip_bias", "texture_level_bias"),
+    ("ped_max_texture_quality", "people_texture_limit"),
+    ("ped_prop_max_texture_quality", "people_props_texture_limit"),
+    ("vehicle_max_texture_quality", "vehicle_texture_limit"),
+    ("weapon_max_texture_quality", "weapon_texture_limit"),
+];
+
+/// Keys the layer or launcher owns in settings.ini: recognised everywhere, never counted and
+/// never flagged. The six extras of crates/larp-hle/src/settings/extras.rs, Legend's [layer]
+/// keys (allowlisting only suppresses a notice; this launcher never writes them), the
+/// machine-budget keys excluded from settings share (share.rs), and the title-owned words
+/// language and volume (each its own entry so deleting one is a one-line change).
+pub const LAUNCHER_OWNED: &[&str] = &[
+    "multiplayer", "coop", "next_start", "perf_panel", "support_zip", "copy_invite",
+    "pipeline_cache_dir", "keep_graphics_pipelines", "audio_buffer", "audio_reverb",
+    "stream_budget", "card_budget", "language", "volume",
+];
+
+/// Canonical (new) spellings of the risky [untested] keys (from Legend cce8ac1 settings guard):
+/// texture/VRAM overrides that can destabilise an 8 GB card. The texture_distance_* prefix is
+/// the other half of the rule (see ini_audit_in).
+pub const RISKY_UNTESTED_CANONICAL: &[&str] = &[
+    "people_texture_limit", "people_props_texture_limit", "vehicle_texture_limit", "weapon_texture_limit",
+    "texture_quality", "texture_streaming_quality", "texture_level_bias", "texture_upgrades_a_frame",
+    "decoration_texture_shift", "deepsurface_quality", "hair_gpu_memory_budget", "bvh_quality",
+    "rt_dynamic_shadows", "rt_local_shadows", "rt_directional_shadows", "rt_lod_light_shadows",
+    "vehicle_hd_count",
+];
+
+/// Read-only audit of settings.ini against the known-key tables: what this launcher does not
+/// know, and which risky [untested] overrides ride along. Pure: it writes nothing, ever.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IniAudit {
+    pub unknown_keys: Vec<String>,
+    /// non-default risky keys, canonical (new) spelling
+    pub risky_untested: Vec<String>,
+    /// all recognised non-Picture keys set to a non-default value
+    pub untested_count: usize,
+}
+
+impl IniAudit {
+    /// Unknown keys on any card, risky overrides only where the caller says the card is small
+    /// (the VRAM gate lives in the frontend, never in a snapshot), or a bulk dump of overrides.
+    #[allow(dead_code)] // the snapshot carries the fields; the frontend applies this gate with its cached VRAM reading
+    pub fn needs_attention(&self, low_vram: bool) -> bool {
+        !self.unknown_keys.is_empty() || (low_vram && !self.risky_untested.is_empty()) || self.untested_count >= 10
+    }
+}
+
+/// The canonical (new) spelling of a key, lowercased: an old renamed key maps to its new name.
+fn canonical_key(lower_key: &str) -> String {
+    RENAMED_OLD_TO_NEW
+        .iter()
+        .find(|(old, _)| *old == lower_key)
+        .map(|(_, new)| (*new).to_owned())
+        .unwrap_or_else(|| lower_key.to_owned())
+}
+
+/// Whether a canonical key is one of the risky texture/VRAM overrides.
+fn is_risky_canonical(canonical: &str) -> bool {
+    canonical.starts_with("texture_distance_") || RISKY_UNTESTED_CANONICAL.contains(&canonical)
+}
+
+/// Pure, section-blind scan (same parsing as ini_shadows_in): case-insensitive keys, last
+/// occurrence wins (a trailing "default" clears a flag), quotes and trailing comments forgiven.
+/// Picture-page and launcher-owned keys never count; a key is recognised on either side of
+/// RENAMED_OLD_TO_NEW.
+pub fn ini_audit_in(text: &str) -> IniAudit {
+    // canonical lowercased key -> (as written, non-default?)
+    let mut seen: Vec<(String, String, bool)> = Vec::new();
+    for line in model::split_lines(text) {
+        let Some(a) = parse_row_assignment(&line) else { continue };
+        let lower = a.key.to_ascii_lowercase();
+        let canonical = canonical_key(&lower);
+        let val = unquote_trim(a.raw_value);
+        let non_default = !val.is_empty() && !val.eq_ignore_ascii_case("default");
+        match seen.iter_mut().find(|(c, _, _)| *c == canonical) {
+            Some(slot) => {
+                slot.1 = a.key.to_owned();
+                slot.2 = non_default;
+            }
+            None => seen.push((canonical, a.key.to_owned(), non_default)),
+        }
+    }
+    let mut audit = IniAudit::default();
+    for (canonical, written, non_default) in &seen {
+        if LAUNCHER_OWNED.contains(&canonical.as_str()) {
+            continue;
+        }
+        let is_untested = KNOWN_UNTESTED.contains(&canonical.as_str())
+            || RENAMED_OLD_TO_NEW.iter().any(|(old, new)| new == canonical && KNOWN_UNTESTED.contains(old));
+        let is_picture = KNOWN_PICTURE.contains(&canonical.as_str());
+        if !is_untested && !is_picture {
+            audit.unknown_keys.push(written.to_owned());
+            continue;
+        }
+        if is_picture || !non_default {
+            continue;
+        }
+        audit.untested_count += 1;
+        if is_risky_canonical(canonical) {
+            audit.risky_untested.push(canonical.to_owned());
+        }
+    }
+    audit
 }
 
 /// One `key = value` assignment of a settings.ini line: the key as written and the byte span of
@@ -556,7 +726,10 @@ pub fn ini_shadows(paths: &Paths, daily: &Daily, state: &State) -> IniShadows {
     let Some(ini) = game_settings_ini(paths) else { return IniShadows::default() };
     let path = ini.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let stamp = fs::metadata(&ini).map(|m| ini_stamp(&m)).unwrap_or_default();
-    let Ok(text) = fs::read_to_string(&ini) else { return IniShadows { path, stamp, rows: Vec::new() } };
+    let Ok(text) = fs::read_to_string(&ini) else {
+        return IniShadows { path, stamp, rows: Vec::new(), unknown_keys: Vec::new(), risky_untested: Vec::new(), untested_count: 0 };
+    };
+    let audit = ini_audit_in(&text);
     let rows = ini_shadows_in(&text)
         .into_iter()
         .filter_map(|(row, ini_value)| {
@@ -565,7 +738,7 @@ pub fn ini_shadows(paths: &Paths, daily: &Daily, state: &State) -> IniShadows {
             Some(IniShadow { row, var, ini_value, launcher_val })
         })
         .collect();
-    IniShadows { path, stamp, rows }
+    IniShadows { path, stamp, rows, unknown_keys: audit.unknown_keys, risky_untested: audit.risky_untested, untested_count: audit.untested_count }
 }
 
 /// One-click reconcile: every row of settings.ini that overrides a launcher switch goes back to
@@ -1786,6 +1959,214 @@ pub fn read_run(paths: &Paths, name: &str) -> Result<Vec<String>> {
     Ok(lines)
 }
 
+/* ---- one-file redacted logs export (see deep-dive-13 spec, item 3) ---- */
+
+static USER_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|:*?]+"#).unwrap());
+static SIXM_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bsixm-[A-Za-z0-9-]+").unwrap());
+static CODE_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b").unwrap());
+static COOP_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(LARP_COOP\s*=\s*)["']?([^"'\s]+)["']?"#).unwrap());
+
+/// Every (case-insensitive) occurrence of needle replaced by replacement.
+fn replace_exact_ci(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return text.to_owned();
+    }
+    let hay = text.to_ascii_lowercase();
+    let ned = needle.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    while let Some(rel) = hay[pos..].find(&ned) {
+        let at = pos + rel;
+        out.push_str(&text[pos..at]);
+        out.push_str(replacement);
+        pos = at + ned.len();
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// Defence-in-depth scrub for the export zip, applied in Rust to every entry on top of the
+/// frontend redact(): the exact profile path becomes %USERPROFILE% (either slash), any
+/// Users\<name> path becomes <you> (port of the frontend scrubUser), each secret (length >= 3,
+/// longest first) becomes <hidden>, and anything shaped like a friend code, a co-op invite or
+/// a non-host LARP_COOP value becomes <hidden>. Secrets are never written anywhere else and
+/// never appear in an error from the export.
+pub fn scrub_for_export_with_profile(text: &str, secrets: &[String], profile: &str) -> String {
+    let mut out = text.to_owned();
+    if !profile.trim().is_empty() {
+        out = replace_exact_ci(&out, profile, "%USERPROFILE%");
+        let swapped = profile.replace('\\', "/");
+        if swapped != profile {
+            out = replace_exact_ci(&out, &swapped, "%USERPROFILE%");
+        }
+    }
+    out = USER_RX.replace_all(&out, "$1<you>").into_owned();
+    let mut dedup: Vec<String> = Vec::new();
+    for s in secrets.iter().map(|x| x.trim()).filter(|x| x.chars().count() >= 3) {
+        if !dedup.iter().any(|d| d == s) {
+            dedup.push(s.to_owned());
+        }
+    }
+    dedup.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for s in &dedup {
+        out = out.replace(s.as_str(), "<hidden>");
+    }
+    out = SIXM_RX.replace_all(&out, "<hidden>").into_owned();
+    out = CODE_RX.replace_all(&out, "<hidden>").into_owned();
+    out = COOP_RX
+        .replace_all(&out, |caps: &regex::Captures| {
+            let head = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let val = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+            if val.eq_ignore_ascii_case("host") {
+                caps[0].to_owned()
+            } else {
+                format!("{head}<hidden>")
+            }
+        })
+        .into_owned();
+    out
+}
+
+/// scrub_for_export_with_profile with this PC's USERPROFILE as the exact profile path.
+#[allow(dead_code)] // the export path uses the _with_profile seam directly
+pub fn scrub_for_export(text: &str, secrets: &[String]) -> String {
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    scrub_for_export_with_profile(text, secrets, &profile)
+}
+
+/// What the frontend hands the export: already-redacted texts plus the secret list. The secrets
+/// travel only in this call: they are never written to disk and never echoed in an error.
+#[derive(Clone, Debug, Default)]
+pub struct ExportLogInput {
+    pub run_name: String,
+    pub support_text: String,
+    pub pc_text: String,
+    pub log_text: String,
+    pub secrets: Vec<String>,
+}
+
+/// The export zip's README entry (static lines; the log entry carries the chosen run's name).
+fn export_readme(stamp: &str, log_entry: &str) -> String {
+    format!(
+        "Causeway export zip\nMade: {stamp}\n\nSend this one file. Its entries:\n\
+         README.txt - this note\n\
+         support-report.txt - the support report (launcher version, build, checks, last run)\n\
+         {log_entry} - the chosen run log, colour codes removed\n\
+         settings.ini - the game's settings.ini as it stands (or a note when it could not be read)\n\
+         pc.txt - this PC as the launcher reads it, and the layer exe's size and SHA-256 (no exe bytes)\n\n\
+         User names, nicknames, friend codes and invite codes are removed. The originals were not changed.\n"
+    )
+}
+
+/// The pc.txt line Rust appends: the layer exe's name, size, mtime and SHA-256 (hash only,
+/// never its bytes), with the settings note when settings.ini could not be read.
+fn exe_export_line(paths: &Paths, settings_read: bool) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    match (fs::metadata(&paths.exe), sha256(&paths.exe)) {
+        (Ok(meta), Ok(hash)) => {
+            let when = meta
+                .modified()
+                .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_else(|_| "unknown".to_owned());
+            let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+            lines.push(format!("Layer exe: {} {} bytes, modified {when}, sha256 {hex}", paths.exe_name(), meta.len()));
+        }
+        _ => lines.push(format!(
+            "Layer exe: {} could not be read (size and hash only; no exe bytes are in this zip)",
+            paths.exe_name()
+        )),
+    }
+    if !settings_read {
+        lines.push("settings.ini: could not be read, so its entry says so instead of holding a copy".to_owned());
+    }
+    lines.join("\n")
+}
+
+const MAX_EXPORT_BYTES: u64 = 48 * 1024 * 1024;
+
+/// export_logs_zip with a fixed stamp and profile (the seam its tests drive). The zip holds
+/// exactly five entries (README.txt, support-report.txt, the chosen run log, settings.ini,
+/// pc.txt) and is written beside itself as .part, synced, then renamed into play\logs; on any
+/// error the .part is removed and no final file appears. An existing zip is never truncated.
+fn export_logs_inner(paths: &Paths, input: &ExportLogInput, stamp: &str, profile: &str) -> Result<PathBuf> {
+    let Some(files) = run_files(paths, &input.run_name) else {
+        bail!("That run log is not there, nothing was made");
+    };
+    if !files.iter().any(|f| f.is_file()) {
+        bail!("That run log is not there, nothing was made");
+    }
+    let log_entry = if input.run_name.eq_ignore_ascii_case("play.log") {
+        "play.log".to_owned()
+    } else {
+        input.run_name.clone()
+    };
+    let (settings_raw, settings_read) = match game_settings_ini(paths).and_then(|p| fs::read_to_string(p).ok()) {
+        Some(t) => (t, true),
+        None => (
+            "settings.ini could not be read (none found or unreadable), so there is no copy of it here.\n".to_owned(),
+            false,
+        ),
+    };
+    let exe_line = exe_export_line(paths, settings_read);
+    let pc_raw = if input.pc_text.is_empty() {
+        format!("pc.txt\n{exe_line}\n")
+    } else if input.pc_text.ends_with('\n') {
+        format!("{}{exe_line}\n", input.pc_text)
+    } else {
+        format!("{}\n{exe_line}\n", input.pc_text)
+    };
+    let scrub = |t: &str| scrub_for_export_with_profile(t, &input.secrets, profile);
+    let entries: Vec<(String, String)> = vec![
+        ("README.txt".to_owned(), export_readme(stamp, &log_entry)),
+        ("support-report.txt".to_owned(), scrub(&input.support_text)),
+        (log_entry, scrub(&input.log_text)),
+        ("settings.ini".to_owned(), scrub(&settings_raw)),
+        ("pc.txt".to_owned(), scrub(&pc_raw)),
+    ];
+    let total: u64 = entries.iter().map(|(_, t)| t.len() as u64).sum();
+    if total > MAX_EXPORT_BYTES {
+        bail!("That export is over 48 MB, so nothing was made");
+    }
+    fs::create_dir_all(&paths.logs).context("Making play\\logs")?;
+    let base = format!("causeway-export-{stamp}.zip");
+    let mut dest = paths.logs.join(&base);
+    let mut n = 1;
+    while dest.exists() {
+        n += 1;
+        dest = paths.logs.join(format!("causeway-export-{stamp}-{n}.zip"));
+    }
+    let part = state_sibling(&dest, ".part");
+    let written = (|| -> Result<()> {
+        let file = fs::File::create(&part).context("Writing the export zip")?;
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let mut zw = zip::ZipWriter::new(file);
+        for (name, text) in &entries {
+            zw.start_file(name.as_str(), opts).with_context(|| format!("Writing the {name} entry"))?;
+            zw.write_all(text.as_bytes()).with_context(|| format!("Writing the {name} entry"))?;
+        }
+        let file = zw.finish().context("Finishing the export zip")?;
+        file.sync_all().context("Writing the export zip")?;
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    fs::rename(&part, &dest).context("Renaming the export zip")?;
+    Ok(dest)
+}
+
+/// The export zip, stamped now, with this PC's USERPROFILE as the exact profile path.
+pub fn export_logs_zip(paths: &Paths, input: &ExportLogInput) -> Result<PathBuf> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    export_logs_inner(paths, input, &stamp, &std::env::var("USERPROFILE").unwrap_or_default())
+}
+
+/// export_logs_zip with a fixed stamp (tests; scratch dirs only).
+#[allow(dead_code)] // test seam: fixed stamps for the scratch-dir tests
+pub fn export_logs_zip_at(paths: &Paths, input: &ExportLogInput, stamp: &str) -> Result<PathBuf> {
+    export_logs_inner(paths, input, stamp, &std::env::var("USERPROFILE").unwrap_or_default())
+}
 /// A shader pack folder under play\shader-packs that the picker offers although the daily script
 /// has no line for it: `safe-guess` and the `grp-<group>` test packs. Read only.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -2061,6 +2442,196 @@ mod tests {
         assert_eq!(from_script, ours, "ROW_VARS mirrors launch.ps1's $rowVars");
     }
 
+    #[test]
+    fn ini_audit_clean_file_is_silent() {
+        let text = "[picture]\nresolution = 3840x2160\nupscaler = dlss\n[untested]\nwater_quality = default\nnext_start = safe\nvolume = 3\nlanguage = en\n";
+        let a = ini_audit_in(text);
+        assert_eq!(a, IniAudit::default(), "{a:?}");
+        assert!(!a.needs_attention(true) && !a.needs_attention(false));
+    }
+
+    #[test]
+    fn ini_audit_flags_foreign_and_risky_keys_in_either_spelling() {
+        let text = "[picture]\nupscaler = dlss\nweather_fix = on\nfog_mode = 2\n[untested]\nped_max_texture_quality = ultra\ntex_lod_scale_lod = 0\ngrass_lod = 1\n";
+        let a = ini_audit_in(text);
+        assert_eq!(a.unknown_keys, vec!["weather_fix", "fog_mode"]);
+        assert_eq!(a.risky_untested, vec!["people_texture_limit", "texture_distance_distant"]);
+        assert_eq!(a.untested_count, 3);
+        assert!(a.needs_attention(false), "unknown keys flag on any card");
+        let risky_only = ini_audit_in("people_texture_limit = ultra\ntexture_distance_distant = 0\n");
+        assert!(risky_only.unknown_keys.is_empty() && risky_only.untested_count == 2);
+        assert!(risky_only.needs_attention(true) && !risky_only.needs_attention(false));
+    }
+
+    #[test]
+    fn ini_audit_last_wins_owned_and_forgiving_forms() {
+        // last occurrence wins: back to default clears the flag
+        let cleared = ini_audit_in("people_texture_limit = ultra\npeople_texture_limit = default\n");
+        assert!(cleared.risky_untested.is_empty() && cleared.untested_count == 0, "{cleared:?}");
+        // launcher-owned keys are never flagged, whatever they hold
+        let owned = ini_audit_in("coop = host\npipeline_cache_dir = C:\\x\nsupport_zip = default\nmultiplayer = on\nstream_budget = 4000\n");
+        assert_eq!(owned, IniAudit::default(), "{owned:?}");
+        // BOM, quotes, spacing, trailing comments and case are forgiven
+        let forgiving = ini_audit_in("\u{feff}PED_MAX_TEXTURE_QUALITY = \"Ultra\" ; note\nGrass_Lod = 1 # x\n");
+        assert_eq!(forgiving.risky_untested, vec!["people_texture_limit"]);
+        assert_eq!(forgiving.untested_count, 2);
+        assert!(forgiving.unknown_keys.is_empty());
+        // duplicates in either spelling share one canonical slot, last wins
+        let dup = ini_audit_in("ped_max_texture_quality = ultra\npeople_texture_limit = default\n");
+        assert!(dup.risky_untested.is_empty() && dup.untested_count == 0, "{dup:?}");
+    }
+
+    #[test]
+    fn ini_audit_bulk_untested_flags_on_any_card() {
+        let keys = ["grass_lod", "water_quality", "tree_quality", "pom_quality", "decal_quality", "fur_display_quality", "tessellation", "particle_quality", "mirror_quality", "lighting_quality"];
+        let text = keys.iter().map(|k| format!("{k} = 1\n")).collect::<String>();
+        let a = ini_audit_in(&text);
+        assert_eq!(a.untested_count, 10);
+        assert!(a.risky_untested.is_empty());
+        assert!(a.needs_attention(false), "a bulk dump flags even when the card is big");
+    }
+
+    #[test]
+    fn known_keys_mirror_settings_rs() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/larp-game/src/settings.rs");
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let pic_rx = Regex::new(r#"key:\s*"([^"]+)",\s*\n\s*page:\s*Page::Picture"#).unwrap();
+        let mut picture: Vec<&str> = pic_rx.captures_iter(&text).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
+        picture.sort();
+        picture.dedup();
+        let mut ours_pic: Vec<&str> = KNOWN_PICTURE.to_vec();
+        ours_pic.sort();
+        assert_eq!(picture, ours_pic, "KNOWN_PICTURE mirrors settings.rs Page::Picture keys");
+        let unt_rx = Regex::new(r#"untested\("([^"]+)""#).unwrap();
+        let mut untested: Vec<&str> = unt_rx.captures_iter(&text).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
+        untested.sort();
+        untested.dedup();
+        let mut ours_unt: Vec<&str> = KNOWN_UNTESTED.to_vec();
+        ours_unt.sort();
+        assert_eq!(untested, ours_unt, "KNOWN_UNTESTED mirrors settings.rs untested keys");
+        // Legend's rename pairs: every old side is a Causeway key, every new side is not.
+        assert_eq!(RENAMED_OLD_TO_NEW.len(), 21);
+        for (old, new) in RENAMED_OLD_TO_NEW {
+            assert!(KNOWN_UNTESTED.contains(old), "{old} is a Causeway untested key");
+            assert!(!KNOWN_UNTESTED.contains(new) && !KNOWN_PICTURE.contains(new), "{new} is not a Causeway key");
+        }
+        // Every risky canonical key is a Causeway untested key or the new side of a rename.
+        for key in RISKY_UNTESTED_CANONICAL {
+            assert!(
+                KNOWN_UNTESTED.contains(key) || RENAMED_OLD_TO_NEW.iter().any(|(_, n)| n == key),
+                "{key} is risky but unknown to Causeway"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_for_export_hides_secrets_codes_and_profiles() {
+        let secrets = vec!["sunny-secret".to_owned(), "ab".to_owned()];
+        let text = "cache D:\\Profiles\\alex\\pso and C:\\Users\\alex\\x sixm-7k3q-h9dm K7QM-4RTX sunny-secret ab $env:LARP_COOP = \"zzz999\" $env:LARP_COOP = \"host\"";
+        let out = scrub_for_export_with_profile(text, &secrets, r"D:\Profiles\alex");
+        assert!(out.contains("%USERPROFILE%"), "{out}");
+        assert!(out.contains(r"C:\Users\<you>\x"), "{out}");
+        assert!(!out.contains("alex") && !out.contains("sunny-secret") && !out.contains("7k3q") && !out.contains("K7QM") && !out.contains("zzz999"), "{out}");
+        assert!(out.contains(r#"$env:LARP_COOP = "host""#), "{out}");
+    }
+
+    fn export_scratch(tag: &str, with_settings: bool) -> (PathBuf, Paths, ExportLogInput, String) {
+        let root = scratch(tag);
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(paths.logs.parent().unwrap()).unwrap();
+        fs::create_dir_all(&paths.logs).unwrap();
+        fs::create_dir_all(paths.bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(&paths.bin).unwrap();
+        fs::write(&paths.exe, b"fake layer exe bytes").unwrap();
+        fs::write(paths.logs.join("play-20261214-101500.log"), b"a log line\n").unwrap();
+        if with_settings {
+            let title = paths.play.join("data").join("Title");
+            fs::create_dir_all(&title).unwrap();
+            fs::write(
+                title.join("settings.ini"),
+                "pipeline_cache_dir = C:\\Users\\alex\\cache\npeople_texture_limit = sixm-7k3q-h9dm\ncoop = sunny-secret\n",
+            )
+            .unwrap();
+        }
+        let input = ExportLogInput {
+            run_name: "play-20261214-101500.log".to_owned(),
+            support_text: "report for sunny-secret\n".to_owned(),
+            pc_text: "pc sunny-secret\n".to_owned(),
+            log_text: "log sixm-7k3q-h9dm\n".to_owned(),
+            secrets: vec!["sunny-secret".to_owned()],
+        };
+        (root, paths, input, "20261214-101500".to_owned())
+    }
+
+    fn zip_entries(path: &Path) -> Vec<(String, String)> {
+        let bytes = fs::read(path).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut out = Vec::new();
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).unwrap();
+            let mut s = String::new();
+            f.read_to_string(&mut s).unwrap();
+            out.push((f.name().to_owned(), s));
+        }
+        out
+    }
+
+    #[test]
+    fn export_zip_has_exactly_five_scrubbed_entries() {
+        let (root, paths, input, stamp) = export_scratch("export-zip", true);
+        let dest = export_logs_inner(&paths, &input, &stamp, r"C:\Users\alex").unwrap();
+        assert!(dest.is_file());
+        assert_eq!(dest.file_name().unwrap().to_string_lossy(), format!("causeway-export-{stamp}.zip"));
+        let entries = zip_entries(&dest);
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["README.txt", "support-report.txt", "play-20261214-101500.log", "settings.ini", "pc.txt"]);
+        let settings = &entries[3].1;
+        assert!(!settings.contains("alex") && !settings.contains("sunny-secret") && !settings.contains("7k3q"), "{settings}");
+        assert!(settings.contains("%USERPROFILE%"), "{settings}");
+        let pc = &entries[4].1;
+        let hex: String = sha256(&paths.exe).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(pc.contains(&hex) && pc.contains("bytes"), "{pc}");
+        assert!(!pc.contains("fake layer exe bytes") && !pc.contains("sunny-secret"), "{pc}");
+        // no .part left behind
+        let leftovers: Vec<_> = fs::read_dir(&paths.logs).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn export_zip_missing_settings_still_has_five_entries_and_missing_log_makes_nothing() {
+        let (root, paths, input, stamp) = export_scratch("export-noni", false);
+        let dest = export_logs_inner(&paths, &input, &stamp, "").unwrap();
+        let entries = zip_entries(&dest);
+        assert_eq!(entries.len(), 5);
+        assert!(entries[3].1.contains("could not be read"), "{}", entries[3].1);
+        assert!(entries[4].1.contains("settings.ini: could not be read"), "{}", entries[4].1);
+        let _ = fs::remove_dir_all(root);
+
+        let (root, paths, mut input, stamp) = export_scratch("export-nolog", true);
+        input.run_name = "play-20260101-000000.log".to_owned();
+        let err = export_logs_inner(&paths, &input, &stamp, "").unwrap_err();
+        assert!(format!("{err:#}").contains("That run log is not there, nothing was made"), "{err:#}");
+        assert!(!input.secrets.iter().any(|s| format!("{err:#}").contains(s.as_str())), "errors never echo a secret");
+        let made: Vec<_> = fs::read_dir(&paths.logs).unwrap().flatten().filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("causeway-export-")
+        }).collect();
+        assert!(made.is_empty(), "no zip or .part after a refusal: {made:?}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn export_zip_never_truncates_an_existing_zip() {
+        let (root, paths, input, stamp) = export_scratch("export-collide", true);
+        let existing = paths.logs.join(format!("causeway-export-{stamp}.zip"));
+        fs::write(&existing, b"keep me").unwrap();
+        let dest = export_logs_inner(&paths, &input, &stamp, "").unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+        assert_eq!(dest.file_name().unwrap().to_string_lossy(), format!("causeway-export-{stamp}-2.zip"));
+        assert!(dest.is_file() && dest != existing);
+        let _ = fs::remove_dir_all(root);
+    }
     #[test]
     fn reset_ini_rows_backs_up_and_refuses_stale_stamp() {
         let root = scratch("ini-reset");

@@ -372,6 +372,24 @@ fn read_run(app: State<'_, App>, name: String) -> Reply<Vec<String>> {
     reply(rig::read_run(&app.paths, &name))
 }
 
+/// One redacted export zip in play\logs (README, support report, the chosen run log,
+/// settings.ini, pc.txt). The texts arrive already redacted by the frontend; the Rust side
+/// scrubs again and owns the file writes. Returns the zip's file name only.
+#[tauri::command(async)]
+fn export_logs(
+    app: State<'_, App>,
+    run_name: String,
+    support_text: String,
+    pc_text: String,
+    log_text: String,
+    secrets: Vec<String>,
+) -> Reply<String> {
+    let input = rig::ExportLogInput { run_name, support_text, pc_text, log_text, secrets };
+    reply(rig::export_logs_zip(&app.paths, &input).map(|p| {
+        p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }))
+}
+
 #[tauri::command(async)]
 fn cache_info(app: State<'_, App>) -> rig::CacheInfo {
     rig::cache_info(&app.paths)
@@ -1137,6 +1155,7 @@ fn main() {
             diff,
             runs,
             read_run,
+            export_logs,
             startup,
             cache_info,
             cache_card,

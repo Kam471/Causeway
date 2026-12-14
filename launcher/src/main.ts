@@ -67,13 +67,17 @@ import {
   readPrepMode,
   statusChip,
   supportReport,
+  iniAuditLines,
+  exportPcText,
   twoCrashes,
   pcCounts,
   pcFixState,
   fgLogIssue,
   fgNextIssue,
 } from './wins.ts'
-import type { PcCounts, PcFixResult, PrepProgress } from './wins.ts'
+import type { PcCounts, PcFixResult, PrepProgress, ReportInput } from './wins.ts'
+import { vramGb } from './autoset-pick'
+import type { Detected } from './autoset-pick'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
 import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reofferHtml } from './autoset'
 import type { TourAction } from './onboarding'
@@ -1565,6 +1569,31 @@ let coopStatus: string | null = null
 /** the co-op warning of the home, outside the closed settings so it is seen */
 const COOP_WARN_DISMISS_KEY = 'causeway.coopWarnDismissed'
 const INI_WARN_DISMISS_KEY = 'causeway.iniWarnDismissed'
+const INI_AUDIT_DISMISS_KEY = 'causeway.iniAuditDismissed'
+
+/** cached autoset_detect for the ini audit's VRAM gate: one lazy read, only when the snapshot
+ * has risky overrides; unknown/failed reads fail open (no risky line) */
+let iniAuditDetected: Detected | null = null
+let iniAuditDetectTried = false
+
+function iniAuditLowVram(): boolean {
+  return !!iniAuditDetected && iniAuditDetected.gpu.vramMb > 0 && vramGb(iniAuditDetected) <= 8
+}
+
+function kickIniAuditDetect(): void {
+  if (iniAuditDetected || iniAuditDetectTried) return
+  iniAuditDetectTried = true
+  queueMicrotask(() => {
+    void (async () => {
+      try {
+        iniAuditDetected = await invoke<Detected>('autoset_detect')
+      } catch {
+        iniAuditDetected = null
+      }
+      redrawPreservingFocus()
+    })()
+  })
+}
 
 function coopWarnHtml(): string {
   const on = !!sw('LARP_NATIVE_MODS') && boolOn({ kind: 'bool' }, sw('LARP_NATIVE_MODS')!.eff)
@@ -1572,18 +1601,34 @@ function coopWarnHtml(): string {
   return `<div class="cw-coop-warn" id="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Co-op:</b> ${esc(coopStatus)} <button type="button" class="btn sm ghost" data-action="coop-dismiss" title="Hide this notice until the co-op status changes">${icons.close}<span>Dismiss</span></button></span></div>`
 }
 
-/** the settings.ini rows that win over the launcher's switches, on the Play page with a one-click reset */
+
+/** the settings.ini rows that win over the launcher's switches, on the Play page with a one-click reset,
+ * plus the read-only audit line (unknown/risky keys) with its own dismiss; the audit never writes */
 function iniShadowHtml(): string {
   const s = snap?.iniShadows
-  if (!s || !s.rows.length) return '<div id="cw-ini-shadow" hidden></div>'
-  const labelOf = (r: { var: string; row: string }): string => {
-    const view = sw(r.var)
-    return view ? featureOf(view).label : r.var
+  if (!s) return '<div id="cw-ini-shadow" hidden></div>'
+  const audit = { unknownKeys: s.unknownKeys ?? [], riskyUntested: s.riskyUntested ?? [], untestedCount: s.untestedCount ?? 0 }
+  if (audit.riskyUntested.length) kickIniAuditDetect()
+  const auditLines = iniAuditLines(audit, iniAuditLowVram(), iniAuditDetected ? vramGb(iniAuditDetected) : 8)
+  const stampKey = `${s.path}|${s.stamp}`
+  const showShadows = !!s.rows.length && store(INI_WARN_DISMISS_KEY) !== stampKey
+  const showAudit = !!auditLines.length && store(INI_AUDIT_DISMISS_KEY) !== stampKey
+  if (!showShadows && !showAudit) return '<div id="cw-ini-shadow" hidden></div>'
+  const parts: string[] = []
+  if (showShadows) {
+    const labelOf = (r: { var: string; row: string }): string => {
+      const view = sw(r.var)
+      return view ? featureOf(view).label : r.var
+    }
+    const names = s.rows.map(labelOf).join(', ')
+    const details = s.rows.map(r => `${r.var}: ${r.iniValue} (launcher: ${r.launcherVal ? showVal(r.launcherVal) : 'not set'})`).join('; ')
+    parts.push(`<span><b>Game settings win:</b> in the game settings you set ${esc(names)} — ${esc(details)}. <button type="button" class="btn sm" data-action="ini-reset"${running() ? ' disabled title="Close the game first"' : ''}>${icons.revert}<span>Use launcher values</span></button> <button type="button" class="btn sm ghost" data-action="ini-dismiss" title="Hide this notice until the game settings change">${icons.close}<span>Dismiss</span></button></span>`)
   }
-  const names = s.rows.map(labelOf).join(', ')
-  const details = s.rows.map(r => `${r.var}: ${r.iniValue} (launcher: ${r.launcherVal ? showVal(r.launcherVal) : 'not set'})`).join('; ')
-  if (store(INI_WARN_DISMISS_KEY) === `${s.path}|${s.stamp}`) return '<div id="cw-ini-shadow" hidden></div>'
-  return `<div class="cw-coop-warn" id="cw-ini-shadow" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Game settings win:</b> in the game settings you set ${esc(names)} — ${esc(details)}. <button type="button" class="btn sm" data-action="ini-reset"${running() ? ' disabled title="Close the game first"' : ''}>${icons.revert}<span>Use launcher values</span></button> <button type="button" class="btn sm ghost" data-action="ini-dismiss" title="Hide this notice until the game settings change">${icons.close}<span>Dismiss</span></button></span></div>`
+  if (showAudit) {
+    const full = [...audit.unknownKeys, ...audit.riskyUntested].join(', ')
+    parts.push(`<span title="${esc(full)}">${auditLines.map(l => esc(l)).join('<br>')} <button type="button" class="btn sm ghost" data-action="ini-audit-dismiss" title="Hide this notice until the game settings change">${icons.close}<span>Dismiss</span></button></span>`)
+  }
+  return `<div class="cw-coop-warn" id="cw-ini-shadow" role="status"><span class="dot warn" aria-hidden="true"></span>${parts.join('<br>')}</div>`
 }
 
 /** the multiplayer card; nothing when the daily script has no LARP_NATIVE_MODS line */
@@ -2815,6 +2860,7 @@ function renderConsole(): string {
           <button type="button" class="filter-pill" id="toggle-autoscroll" data-action="toggle-autoscroll" aria-pressed="${autoScroll}" title="Stay at the newest line"><span>Follow</span></button>
           <button type="button" class="btn sm" data-action="copy-logs" title="Copy the lines shown">${icons.copy}<span>Copy</span></button>
           <button type="button" class="btn sm" data-action="open-logs" title="Open play\\logs">${icons.folder}<span>Logs</span></button>
+          <button type="button" class="btn sm" data-action="export-logs" title="One zip to send: the support report, this run's log, settings.ini and pc.txt. User names and codes are removed.">Export zip</button>
         </div>
       </div>
       <div class="cw-run-strip cw-last" id="run-strip">${runStripHtml()}</div>
@@ -3979,24 +4025,37 @@ function askSheet(title: string, text: string, okLabel: string): Promise<boolean
 
 let ramMb: number | null = null
 
-/** the support report, shown first; copy puts it on the clipboard */
-async function openReport(): Promise<void> {
+
+/** the secrets the report and the export zip leave out (names, friend codes, invite codes) */
+function reportSecrets(): string[] {
+  return [...friendSecrets(), ...(coopInvite ? [coopInvite] : []), ...(sw('LARP_COOP') ? [unq(sw('LARP_COOP')!.eff.val)].filter(v => v && v.toLowerCase() !== 'host') : [])]
+}
+
+/** this PC from autoset_detect, cached (also feeds the ini audit's VRAM gate); null when unread */
+async function gatherDetected(): Promise<Detected | null> {
+  if (iniAuditDetected) {
+    if (ramMb === null) ramMb = iniAuditDetected.ramMb
+    return iniAuditDetected
+  }
+  try {
+    const d = await invoke<Detected>('autoset_detect')
+    iniAuditDetected = d
+    if (ramMb === null) ramMb = d.ramMb
+    return d
+  } catch {
+    return null
+  }
+}
+
+/** the support report's input, shared by the sheet and the export zip so they never drift */
+async function gatherReportInput(log: string[]): Promise<ReportInput> {
   if (!runsLoaded) await loadRuns()
   if (ramMb === null) {
-    try {
-      ramMb = (await invoke<{ ramMb: number }>('autoset_detect')).ramMb
-    } catch {
-      ramMb = 0
-    }
-  }
-  let log: string[] = []
-  try {
-    log = (await invoke<string[]>('read_run', { name: 'play.log' })).slice(-20)
-  } catch {
-    log = []
+    await gatherDetected()
+    if (ramMb === null) ramMb = 0
   }
   const r = runs[0]
-  const text = supportReport({
+  return {
     version: snap?.version ?? '',
     build: snap?.build ?? '',
     gpu: runs.map(x => x.summary.gpu).find(Boolean) ?? '',
@@ -4005,14 +4064,84 @@ async function openReport(): Promise<void> {
     checks: pcChecks?.map(c => ({ title: c.title, tone: c.tone, detail: c.detail })) ?? null,
     log,
     now: new Date().toISOString().slice(0, 16).replace('T', ' '),
-    secrets: [...friendSecrets(), ...(coopInvite ? [coopInvite] : []), ...(sw('LARP_COOP') ? [unq(sw('LARP_COOP')!.eff.val)].filter(v => v && v.toLowerCase() !== 'host') : [])],
-  })
+    secrets: reportSecrets(),
+  }
+}
+
+/** the support report, shown first; copy puts it on the clipboard */
+async function openReport(): Promise<void> {
+  let log: string[] = []
+  try {
+    log = (await invoke<string[]>('read_run', { name: 'play.log' })).slice(-20)
+  } catch {
+    log = []
+  }
+  const text = supportReport(await gatherReportInput(log))
   openSheet(
     'Support report',
     `<p class="cw-news-sub">This is all it holds. Your user name, nickname, friend codes and invite codes are taken out. Nothing is sent: you paste it yourself.</p>
      <pre class="cw-report" id="report-text" tabindex="0">${esc(text)}</pre>`,
     `<button type="button" class="btn sm" data-action="sheet-close">Close</button><button type="button" class="btn sm primary" data-action="report-copy">${icons.copy}<span>Copy</span></button>`,
   )
+}
+
+/** one redacted zip in play\logs: the support report, the chosen run's log, settings.ini and
+ * pc.txt (the Rust side owns the file writes and scrubs again). No preview sheet in v1: the
+ * button's title and the notice name exactly what is inside. */
+async function exportLogsZip(): Promise<void> {
+  if (!runsLoaded) await loadRuns()
+  const run = selectedRun() ?? runs[0]
+  const runName = run?.name ?? 'play.log'
+  let logLines: string[]
+  try {
+    logLines = await invoke<string[]>('read_run', { name: runName })
+  } catch (e) {
+    setNotice(e, true)
+    return
+  }
+  let reportLog: string[] = []
+  try {
+    reportLog = (await invoke<string[]>('read_run', { name: 'play.log' })).slice(-20)
+  } catch {
+    reportLog = []
+  }
+  const input = await gatherReportInput(reportLog)
+  const detected = await gatherDetected()
+  const s = snap?.iniShadows
+  const pcText = exportPcText({
+    now: input.now,
+    version: input.version,
+    build: input.build,
+    gpu: input.gpu,
+    detected,
+    checks: input.checks,
+    lastRun: run
+      ? {
+          label: runWhen(run),
+          cleanEnd: run.summary.cleanEnd,
+          cause: run.summary.cause,
+          firstError: run.summary.firstError,
+          warns: run.summary.warns,
+          errors: run.summary.errors,
+          freezes: run.summary.freezes,
+          fps: run.summary.fps,
+        }
+      : null,
+    iniAudit: { unknown: s?.unknownKeys?.length ?? 0, risky: s?.riskyUntested?.length ?? 0, untested: s?.untestedCount ?? 0 },
+    secrets: input.secrets ?? [],
+  })
+  try {
+    const file = await invoke<string>('export_logs', {
+      runName,
+      supportText: supportReport(input),
+      pcText,
+      logText: logLines.join('\n'),
+      secrets: input.secrets ?? [],
+    })
+    setNotice(`Export zip made in play\\logs: ${file} — send that one file`)
+  } catch (e) {
+    setNotice(e, true)
+  }
 }
 
 /* ---- causeway:// links: add a friend, or join a friend's co-op ---- */
@@ -5109,6 +5238,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       redrawPreservingFocus()
       break
     }
+    case 'ini-audit-dismiss': {
+      const s = snap?.iniShadows
+      if (s) storeSet(INI_AUDIT_DISMISS_KEY, `${s.path}|${s.stamp}`)
+      redrawPreservingFocus()
+      break
+    }
     case 'coop-dismiss': {
       if (coopStatus) storeSet(COOP_WARN_DISMISS_KEY, coopStatus)
       redrawPreservingFocus()
@@ -5458,6 +5593,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     }
     case 'open-logs':
       await invoke('open_folder', { which: 'logs' })
+      break
+    case 'export-logs':
+      await exportLogsZip()
       break
     case 'folders':
       foldersOpen = !foldersOpen
