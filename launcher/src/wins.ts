@@ -58,15 +58,23 @@ export function twoCrashes(runs: RunLike[]): boolean {
 
 /* ---- the support report ---- */
 
-/** C:\Users\<name>\... becomes C:\Users\<you>\... (either slash, any drive, any case) */
-export function scrubUser(text: string): string {
-  return text.replace(/([A-Za-z]:[\\/]+Users[\\/]+)(?!<you>)[^\\/\s"'<>|:*?]+/gi, '$1<you>')
+/** C:\Users\<name>\... becomes C:\Users\<you>\... (either slash, any drive, any case).
+ * A given exact profile path (either slash) becomes %USERPROFILE% first, which also covers
+ * profiles outside C:\Users. */
+export function scrubUser(text: string, profile = ''): string {
+  let out = text
+  if (profile) {
+    out = out.split(profile).join('%USERPROFILE%')
+    const swapped = profile.replace(/\\/g, '/')
+    if (swapped !== profile) out = out.split(swapped).join('%USERPROFILE%')
+  }
+  return out.replace(/([A-Za-z]:[\\/]+Users[\\/]+)(?!<you>)[^\\/\s"'<>|:*?]+/gi, '$1<you>')
 }
 
 /** the report leaves out names and codes: each secret (nickname, friend codes, invite codes) and
  * anything shaped like a friend code (XXXX-XXXX) or a co-op invite (sixm-...) becomes <hidden> */
-export function redact(text: string, secrets: string[]): string {
-  let out = scrubUser(text)
+export function redact(text: string, secrets: string[], profile = ''): string {
+  let out = scrubUser(text, profile)
   for (const s of [...new Set(secrets.map(x => x.trim()).filter(x => x.length >= 3))].sort((a, b) => b.length - a.length)) {
     out = out.split(s).join('<hidden>')
   }
@@ -87,6 +95,8 @@ export interface ReportInput {
   now: string
   /** nickname, friend codes, invite codes: left out of the report */
   secrets?: string[]
+  /** the exact profile path, when known: becomes %USERPROFILE% */
+  profile?: string
 }
 
 export function supportReport(i: ReportInput): string {
@@ -111,7 +121,114 @@ export function supportReport(i: ReportInput): string {
   out.push('')
   out.push(`Last ${i.log.length} lines of play.log:`)
   for (const l of i.log) out.push(`  ${l}`)
-  return redact(out.join('\n'), i.secrets ?? []) + '\n'
+  return redact(out.join('\n'), i.secrets ?? [], i.profile ?? '') + '\n'
+}
+/* ---- settings.ini audit lines (the snapshot's iniShadows half, beside the report) ---- */
+
+export interface IniAuditLike {
+  unknownKeys?: string[]
+  riskyUntested?: string[]
+  untestedCount?: number
+}
+
+/** first 8 key names, then (+n more); the caller puts the full list in a title attribute */
+function previewKeys(keys: string[]): string {
+  const shown = keys.slice(0, 8)
+  return shown.join(', ') + (keys.length > shown.length ? ` (+${keys.length - shown.length} more)` : '')
+}
+
+/** the audit's lines for the Play banner, or [] when it needs no attention. lowVram is the
+ * VRAM half only (vramGb <= 8): unknown/0 fail open, so a risky line waits for a real reading. */
+export function iniAuditLines(audit: IniAuditLike | undefined | null, lowVram: boolean, gb = 8): string[] {
+  if (!audit) return []
+  const unknown = audit.unknownKeys ?? []
+  const risky = audit.riskyUntested ?? []
+  const count = audit.untestedCount ?? 0
+  const lines: string[] = []
+  if (unknown.length) {
+    lines.push(`settings.ini also has keys this launcher does not know (${unknown.length}): ${previewKeys(unknown)} — they may come from another build's settings. Nothing was changed.`)
+  }
+  if (lowVram && risky.length) {
+    lines.push(`${risky.length} risky texture/video-memory settings for this ${gb} GB card: ${previewKeys(risky)} — may cause stutter or flicker. Nothing was changed.`)
+  }
+  if (count >= 10 && !lines.length) {
+    lines.push(`settings.ini has ${count} non-default [untested] settings — that looks like a copied profile from another build. Nothing was changed.`)
+  }
+  return lines
+}
+
+/** the same lines as one string ("" when clean), for the report sheet and tests */
+export function iniAuditSummary(audit: IniAuditLike | undefined | null, lowVram: boolean, gb = 8): string {
+  return iniAuditLines(audit, lowVram, gb).join('\n')
+}
+
+/* ---- pc.txt for the export zip (built only from data the launcher already has) ---- */
+
+export interface ExportPcInput {
+  now: string
+  version: string
+  build: string
+  gpu: string
+  detected: {
+    gpu: { name: string; vendor: string; vramMb: number; series: string }
+    cores: number
+    threads: number
+    ramMb: number
+    width: number
+    height: number
+    refresh: number
+  } | null
+  checks: { title: string; tone: string; detail: string }[] | null
+  lastRun: {
+    label: string
+    cleanEnd: boolean
+    cause: string
+    firstError: string
+    warns: number
+    errors: number
+    freezes: number
+    fps: number | null
+  } | null
+  iniAudit?: { unknown: number; risky: number; untested: number }
+  secrets?: string[]
+  profile?: string
+}
+
+/** pc.txt for the export zip: existing data only (no new probes). The Rust side appends the
+ * layer exe's size/mtime/SHA-256 line and scrubs again; secrets leave here too. */
+export function exportPcText(i: ExportPcInput): string {
+  const out: string[] = ['Causeway PC', `Made: ${i.now}`, '']
+  out.push(`Launcher: Causeway ${i.version}`)
+  out.push(`Installed build: ${i.build || 'Unknown'}`)
+  out.push(`GPU and driver: ${i.gpu || 'Not in the logs yet'}`)
+  if (i.detected) {
+    const d = i.detected
+    out.push(`Detected GPU: ${d.gpu.name || 'Unknown'} (${d.gpu.vendor || 'unknown'}${d.gpu.series ? `, ${d.gpu.series}` : ''}, ${d.gpu.vramMb} MB VRAM)`)
+    out.push(`CPU: ${d.cores} cores, ${d.threads} threads`)
+    out.push(`RAM: ${d.ramMb} MB`)
+    out.push(`Screen: ${d.width || '?'}x${d.height || '?'}${d.refresh ? ` @ ${d.refresh} Hz` : ''}`)
+  } else {
+    out.push('Detected PC: not read')
+  }
+  out.push('')
+  out.push('PC checks:')
+  if (!i.checks) out.push('  Not checked yet')
+  else for (const c of i.checks) out.push(`  ${c.tone} ${c.title}: ${c.detail}`)
+  out.push('')
+  if (i.lastRun) {
+    const r = i.lastRun
+    const how = r.cleanEnd ? 'Closed cleanly' : r.cause ? `Ended: ${r.cause}` : 'Ended without the game closing it (crash or killed)'
+    out.push(`Last run (${r.label}): ${how}`)
+    if (r.firstError) out.push(`First error: ${r.firstError}`)
+    out.push(`Warnings: ${r.warns}, errors: ${r.errors}, freezes: ${r.freezes}, fps: ${r.fps === null ? 'unknown' : Math.round(r.fps)}`)
+  } else {
+    out.push('Last run: none in the logs')
+  }
+  if (i.iniAudit) {
+    out.push('')
+    out.push(`settings.ini audit: ${i.iniAudit.unknown} unknown keys, ${i.iniAudit.risky} risky overrides, ${i.iniAudit.untested} non-default [untested] settings (counts only)`)
+  }
+  return redact(out.join('\n'), i.secrets ?? [], i.profile ?? '') + '\n'
 }
 
 /* ---- causeway:// links ---- */

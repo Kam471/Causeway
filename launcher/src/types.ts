@@ -79,6 +79,12 @@ export interface IniShadows {
   /** "<mtime_nanos>:<len>" of the file the rows were read from */
   stamp: string
   rows: IniShadow[]
+  /** keys this launcher does not know (read-only audit; may be absent from older snapshots) */
+  unknownKeys?: string[]
+  /** non-default risky [untested] texture/VRAM keys, canonical spelling */
+  riskyUntested?: string[]
+  /** recognised non-Picture keys set to a non-default value */
+  untestedCount?: number
 }
 
 export interface Snapshot {

@@ -183,3 +183,13 @@ and the add-on downloads the user starts. Every download is checked against a pi
 - **VODKA 0.7.1** by skuza and contributors (https://github.com/skuza-oss/vodka, GPL-3.0-or-later): the ideas of
   the save import from another install, the shader prepare counters, the live frame time next to fps and the
   update history with a step back. Written anew in Rust and TypeScript.
+
+## settings.ini audit and one-file logs export
+
+- **Legend v0.3.2** (GPL-3.0-or-later, `apps/legend-launcher/src/settings_ini.rs`): the read-only
+  settings.ini audit idea, its risky texture/VRAM key list and renamed-key pairs, translated onto
+  causeway's current settings keys and written anew in `src-tauri/src/rig.rs` (`ini_audit_in`).
+  The audit writes nothing; no cleanup is offered for audited keys.
+- **CNF 1.0.11** (GPL-3.0-or-later, `scripts/export-log.ps1`): the one-file redacted logs export
+  idea (one zip, user name scrubbed, written via a `.part` then renamed), written anew as the
+  launcher's `export_logs` command with causeway's own support report and PC checks.

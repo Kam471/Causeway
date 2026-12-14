@@ -18,6 +18,9 @@ import {
   rollbackFor,
   roundMinutes,
   scrubUser,
+  iniAuditLines,
+  iniAuditSummary,
+  exportPcText,
   statusChip,
   supportReport,
   twoCrashes,
@@ -178,6 +181,49 @@ test('the report hides names, codes and invites', () => {
   assert.match(r, /LARP_COOP = "host"/)
 })
 
+test('settings.ini audit lines: unknown, risky gated on VRAM, bulk', () => {
+  assert.equal(iniAuditSummary({ unknownKeys: [], riskyUntested: [], untestedCount: 0 }, true), '')
+  assert.equal(iniAuditSummary(null, true), '')
+  // unknown keys show on any card
+  const unk = iniAuditSummary({ unknownKeys: ['fog_mode', 'weather_fix'], riskyUntested: [], untestedCount: 0 }, false)
+  assert.match(unk, /keys this launcher does not know \(2\): fog_mode, weather_fix/)
+  assert.match(unk, /Nothing was changed/)
+  // risky lines wait for the VRAM half of the low-tier gate (off and unknown fail open)
+  const risky = { unknownKeys: [], riskyUntested: ['people_texture_limit'], untestedCount: 1 }
+  assert.equal(iniAuditSummary(risky, false), '')
+  assert.match(iniAuditSummary(risky, true), /1 risky texture\/video-memory settings for this 8 GB card: people_texture_limit/)
+  assert.match(iniAuditSummary({ ...risky, riskyUntested: ['people_texture_limit', 'texture_distance_distant'] }, true, 6), /for this 6 GB card/)
+  // a bulk dump flags even on a big card, when nothing else shows
+  assert.match(iniAuditSummary({ unknownKeys: [], riskyUntested: [], untestedCount: 12 }, false), /12 non-default \[untested\] settings/)
+  assert.deepEqual(iniAuditLines({ unknownKeys: [], riskyUntested: [], untestedCount: 3 }, true), [])
+})
+
+test('export pc text: existing data only, secrets and profile scrubbed', () => {
+  const pc = exportPcText({
+    now: '2026-12-14 10:15',
+    version: '1.4.3',
+    build: 'ab-9999',
+    gpu: 'rtx 5070 ti · driver 591.44 · 16 gb',
+    detected: {
+      gpu: { name: 'NVIDIA GeForce RTX 5070 Ti', vendor: 'nvidia', vramMb: 16303, series: 'rtx50' },
+      cores: 8, threads: 16, ramMb: 32768, width: 3840, height: 2160, refresh: 144,
+    },
+    checks: [{ title: 'pagefile', tone: 'warn', detail: 'small for C:\\Users\\alex' }],
+    lastRun: { label: 'latest', cleanEnd: false, cause: 'the graphics driver reset', firstError: 'boom sunny-secret', warns: 2, errors: 1, freezes: 3, fps: 87.6 },
+    iniAudit: { unknown: 2, risky: 1, untested: 4 },
+    secrets: ['sunny-secret'],
+    profile: String.raw`D:\Profiles\alex`,
+  })
+  assert.match(pc, /Detected GPU: NVIDIA GeForce RTX 5070 Ti \(nvidia, rtx50, 16303 MB VRAM\)/)
+  assert.match(pc, /CPU: 8 cores, 16 threads/)
+  assert.match(pc, /RAM: 32768 MB/)
+  assert.match(pc, /Screen: 3840x2160 @ 144 Hz/)
+  assert.match(pc, /warn pagefile: small for C:\\Users\\<you>/)
+  assert.match(pc, /Warnings: 2, errors: 1, freezes: 3, fps: 88/)
+  assert.match(pc, /settings\.ini audit: 2 unknown keys, 1 risky overrides, 4 non-default/)
+  assert.doesNotMatch(pc, /sunny-secret|alex/)
+  assert.equal(scrubUser(String.raw`cache D:\Profiles\alex\pso`, String.raw`D:\Profiles\alex`), String.raw`cache %USERPROFILE%\pso`)
+})
 test('pc setup: recommended and optional counts, and what waits for a restart', () => {
   type C = { id: string; tone: 'ok' | 'warn' | 'bad' | 'info'; fix: string | null; reboot: boolean }
   const checks: C[] = [
