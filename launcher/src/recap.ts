@@ -1,7 +1,7 @@
 // Last-session recap: pure formatting and plain-language hints over the backend's typed recap
 // (src-tauri/src/recap.rs). No DOM and no Tauri here, so node --test can check it.
 
-import { scrubUser } from './wins.ts'
+import { redact } from './wins.ts'
 
 /** the backend's last-session recap, field for field (serde camelCase) */
 export interface SessionRecap {
@@ -189,8 +189,10 @@ export function recapFixes(r: SessionRecap): RecapFix[] {
   return fixes
 }
 
-/** the copy/export summary: plain lines, user paths scrubbed, no log dump */
-export function recapSummaryText(r: SessionRecap): string {
+/** the copy/export summary: plain lines through the same redaction as Copy history
+ * (user paths, listed secrets, invite- and friend-code-shaped tokens), no log dump.
+ * The first-error line is free-form log text, so scrubUser alone was not enough. */
+export function recapSummaryText(r: SessionRecap, secrets: string[] = []): string {
   if (!r.exists) return 'Last session: no readable session log yet.'
   const out: string[] = ['Last session recap']
   out.push(`When: ${formatWhen(r.started) || 'unknown'} · ${formatDuration(r.seconds)} · ${r.outcome === 'clean' ? 'closed cleanly' : r.outcome}`)
@@ -221,5 +223,5 @@ export function recapSummaryText(r: SessionRecap): string {
     out.push('Worth knowing:')
     for (const h of hints) out.push(`- ${h.text}`)
   }
-  return scrubUser(out.join('\n')) + '\n'
+  return redact(out.join('\n'), secrets) + '\n'
 }

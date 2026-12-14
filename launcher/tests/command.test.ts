@@ -9,6 +9,7 @@ import {
   commandWords,
   isPaletteShortcut,
   moveSelection,
+  paletteCurrentValue,
   paletteMayOpen,
   scoreCommand,
   searchCommands,
@@ -121,6 +122,22 @@ test('only Ctrl or Cmd with K (no alt) opens the palette', () => {
   assert.ok(!isPaletteShortcut({ key: 'k', ctrlKey: true, altKey: true }))
   assert.ok(!isPaletteShortcut({ key: 'x', ctrlKey: true }))
   assert.ok(!isPaletteShortcut({ key: 'f', ctrlKey: true }))
+})
+
+test('sensitive switch values are masked in the palette index', () => {
+  assert.equal(paletteCurrentValue('LARP_COOP', 'sixm-abcd-efgh-ijkl-mnop', true), 'set')
+  assert.equal(paletteCurrentValue('LARP_COOP_NAME', 'BuddyPal', true), 'set')
+  // unset switches keep their plain unset wording, and ordinary switches are untouched
+  assert.equal(paletteCurrentValue('LARP_COOP', 'Off', false), 'Off')
+  assert.equal(paletteCurrentValue('LARP_HDR', 'HDR10', true), 'HDR10')
+  // and the masked value is what the index carries, in subtitle and keywords alike
+  const masked = buildCommandIndex(
+    [{ name: 'LARP_COOP', label: 'Co-op with a friend', hint: 'host or join', section: 'Game', currentValue: paletteCurrentValue('LARP_COOP', 'sixm-abcd-efgh', true) }],
+    [],
+  )
+  const item = masked.find(i => i.switchName === 'LARP_COOP')!
+  assert.ok(item.subtitle.includes('set'))
+  assert.ok(!item.subtitle.includes('sixm') && !item.keywords.includes('sixm-abcd'))
 })
 
 test('the palette does not open over a sheet, the news, prep or the intro', () => {

@@ -254,6 +254,10 @@ pub struct CoopInputs<'a> {
     pub ready: Option<&'a str>,
     pub friend: Option<&'a str>,
     pub server_log: Option<&'a str>,
+    /// True only when the file pass proved the server log belongs to the current session
+    /// (its mtime is consistent with the newest status/invite file). A stale log left by
+    /// an earlier host session stays false, so its counts are never credited.
+    pub server_log_current: bool,
     pub crash_age_secs: Option<u64>,
     pub when_fallback: &'a str,
 }
@@ -267,21 +271,29 @@ pub fn summarize(i: CoopInputs<'_>) -> CoopRecap {
     let crash = i.crash.map(parse_crash).filter(|c| !c.time.is_empty() || c.exit_code.is_some() || !c.mode.is_empty());
     let (status_kind, status_blocked) = i.status.map(classify_status).unwrap_or(("", false));
     let ready = i.ready.map(parse_ready).unwrap_or_default();
-    let server = i.server_log.map(parse_server_log).unwrap_or_default();
     let has_invite = present(i.invite);
     let has_friend_code = present(i.friend);
+    // multiplayer.ps1 deletes server.log only in its host branch, so a join launch (or a
+    // solo launch) leaves the previous host session's log in place. It counts only when
+    // the file pass proved it current AND a session file corroborates this session:
+    // on its own it creates neither a session nor a host mode.
+    let corroborated = present(i.status) || has_invite || crash.is_some();
+    let server = if i.server_log_current && corroborated {
+        i.server_log.map(parse_server_log).unwrap_or_default()
+    } else {
+        ServerCounts::default()
+    };
 
-    let exists = present(i.status)
-        || crash.is_some()
-        || has_invite
-        || present(i.ready)
-        || server.lines > 0;
+    let exists = present(i.status) || crash.is_some() || has_invite || present(i.ready);
 
     let mode = if let Some(c) = &crash && !c.mode.is_empty() {
         c.mode.clone()
+    } else if status_kind == "joining" {
+        // a real join outranks any server-derived host inference
+        "join".to_owned()
     } else if status_kind == "ready" || status_kind == "hosting" || has_invite || server.listening || server.joins > 0 {
         "host".to_owned()
-    } else if status_kind == "joining" || has_friend_code {
+    } else if has_friend_code {
         "join".to_owned()
     } else {
         "off".to_owned()
@@ -314,8 +326,9 @@ pub fn summarize(i: CoopInputs<'_>) -> CoopRecap {
         when,
         crash_exit_code: crash.as_ref().and_then(|c| c.exit_code),
         crash_age_secs: if crash.is_some() { i.crash_age_secs } else { None },
+        // an unknown age (a crash mtime in the future) earns no window, not a full one
         rejoin_seconds_left: if crash.is_some() {
-            Some(REJOIN_WINDOW_SECS.saturating_sub(i.crash_age_secs.unwrap_or(0)))
+            i.crash_age_secs.map(|a| REJOIN_WINDOW_SECS.saturating_sub(a))
         } else {
             None
         },
@@ -384,6 +397,18 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+/// Is a server log's mtime consistent with the newest session file? A current host log is
+/// deleted and recreated at launch, so it is never materially older than the status/invite
+/// files of its own session; a stale log from an earlier host session is. The 5 s allowance
+/// covers a quiet host whose log written at start slightly precedes its invite file.
+const SERVER_LOG_GRACE_SECS: u64 = 5;
+fn server_log_is_current(server: SystemTime, session: SystemTime) -> bool {
+    match session.duration_since(server) {
+        Ok(older) => older.as_secs() <= SERVER_LOG_GRACE_SECS,
+        Err(_) => true,
+    }
+}
+
 fn stamp(t: SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%dT%H:%M:%S").to_string()
 }
@@ -406,21 +431,37 @@ pub fn recap(paths: &Paths) -> CoopRecap {
     let friend = read_small(&friend_p);
     let server_log = read_tail(&server_p);
 
+    // a crash mtime in the future (clock skew, a copied file) gives no age, not age zero
     let crash_age_secs = if crash.is_some() {
-        Some(
-            modified(&crash_p)
-                .and_then(|t| t.elapsed().ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-        )
+        modified(&crash_p)
+            .and_then(|t| t.elapsed().ok())
+            .map(|d| d.as_secs())
     } else {
         None
     };
-    let newest = [(&status_p, &status), (&invite_p, &invite), (&crash_p, &crash), (&ready_p, &ready), (&server_p, &server_log)]
+    let session_newest = [(&status_p, &status), (&invite_p, &invite), (&crash_p, &crash), (&ready_p, &ready)]
         .iter()
         .filter(|(_, text)| text.is_some())
         .filter_map(|(p, _)| modified(p))
         .max();
+    // the freshness gate is the newest status/invite file (a host recreates server.log
+    // after the ready check and before the invite, then writes through the session);
+    // crash/ready files only stand in when neither status nor invite is there
+    let gate_newest = [(&status_p, &status), (&invite_p, &invite)]
+        .iter()
+        .filter(|(_, text)| text.is_some())
+        .filter_map(|(p, _)| modified(p))
+        .max()
+        .or(session_newest);
+    let server_log_current = server_log.is_some()
+        && matches!((modified(&server_p), gate_newest), (Some(sm), Some(gate)) if server_log_is_current(sm, gate));
+    // when falls back to the newest file that is actually credited: a stale server log
+    // must not lend its mtime to a session it does not describe
+    let newest = if server_log_current {
+        session_newest.max(modified(&server_p))
+    } else {
+        session_newest
+    };
     let when_fallback = newest.map(stamp).unwrap_or_default();
 
     summarize(CoopInputs {
@@ -430,6 +471,7 @@ pub fn recap(paths: &Paths) -> CoopRecap {
         ready: ready.as_deref(),
         friend: friend.as_deref(),
         server_log: server_log.as_deref(),
+        server_log_current,
         crash_age_secs,
         when_fallback: &when_fallback,
     })
@@ -447,6 +489,7 @@ mod tests {
             ready: None,
             friend: None,
             server_log: None,
+            server_log_current: false,
             crash_age_secs: None,
             when_fallback: "",
         }
@@ -577,14 +620,181 @@ mod tests {
         assert_eq!(c.warns, 1);
         assert_eq!(c.errors, 1);
 
+        // credited only with a corroborating session file and a current log
         let mut i = inputs();
+        i.status = Some("co-op: hosting");
         i.server_log = Some(&log);
+        i.server_log_current = true;
         let r = summarize(i);
         assert_eq!(r.mode, "host");
         assert_eq!(r.joins, 2);
         assert_eq!(r.leaves, 1);
         let json = serde_json::to_string(&r).unwrap();
         assert!(!json.contains("Guest") && !json.contains("Hosty"), "{json}");
+    }
+
+    #[test]
+    fn a_joining_status_outranks_a_stale_hosting_server_log() {
+        let log = "sixm-server on 127.0.0.1:30120\nGuest in; 2 players\n";
+        let mut i = inputs();
+        i.status = Some("co-op: joining sixm-abcd once your game has loaded.");
+        i.server_log = Some(log);
+        // the file pass found the log older than the joining status: not current
+        let r = summarize(i);
+        assert!(r.exists);
+        assert_eq!(r.mode, "join");
+        assert_eq!(r.outcome, "waiting");
+        assert_eq!(r.status_kind, "joining");
+        // none of the stale host session's figures are credited
+        assert_eq!(r.joins, 0);
+        assert_eq!(r.leaves, 0);
+        assert_eq!(r.server_lines, 0);
+        assert!(!r.server_listening);
+    }
+
+    #[test]
+    fn a_server_log_alone_is_no_session() {
+        let log = "sixm-server on 127.0.0.1:30120\nGuest in; 2 players\n";
+        // even a "current" log creates nothing without a corroborating session file
+        let mut i = inputs();
+        i.server_log = Some(log);
+        i.server_log_current = true;
+        let r = summarize(i);
+        assert!(!r.exists);
+        assert_eq!(r.mode, "off");
+        assert_eq!(r.outcome, "none");
+        assert_eq!(r.joins, 0);
+        assert_eq!(r.server_lines, 0);
+        assert!(!r.server_listening);
+    }
+
+    #[test]
+    fn a_current_host_log_is_credited_with_an_invite() {
+        let log = "sixm-server on 127.0.0.1:30120\n#1 Guest (cc22dd) in; 2 players\n#1 Guest (cc22dd) out: left\n";
+        let mut i = inputs();
+        i.invite = Some("sixm-abcd-efgh-ijkl-mnop\n");
+        i.server_log = Some(log);
+        i.server_log_current = true;
+        let r = summarize(i);
+        assert!(r.exists);
+        assert_eq!(r.mode, "host");
+        assert_eq!(r.joins, 1);
+        assert_eq!(r.leaves, 1);
+        assert!(r.server_listening);
+    }
+
+    #[test]
+    fn a_crash_of_unknown_age_earns_no_rejoin_window() {
+        let mut i = inputs();
+        i.crash = Some("time=2026-01-02T10:00:00Z\nexit=1\ncoop=host\n");
+        // crash_age_secs stays None: the file pass could not age it (future mtime)
+        let r = summarize(i);
+        assert_eq!(r.outcome, "crashed");
+        assert_eq!(r.crash_age_secs, None);
+        assert_eq!(r.rejoin_seconds_left, None);
+    }
+
+    #[test]
+    fn server_log_freshness_allows_the_startup_grace_only() {
+        let t = |s: u64| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        assert!(server_log_is_current(t(100), t(100)));
+        assert!(server_log_is_current(t(200), t(100)));
+        assert!(server_log_is_current(t(96), t(100)));
+        assert!(!server_log_is_current(t(94), t(100)));
+        assert!(!server_log_is_current(t(1), t(100_000)));
+    }
+
+    fn temp_paths(tag: &str) -> crate::rig::Paths {
+        let base = std::env::temp_dir().join(format!("causeway-coop-{}-{tag}", std::process::id()));
+        let play = base.join("play");
+        std::fs::create_dir_all(play.join("coop-server")).unwrap();
+        crate::rig::Paths {
+            root: base.clone(),
+            play: play.clone(),
+            bin: base.join("bin"),
+            src: base.join("src"),
+            run: base.join("run"),
+            options: base.join("options"),
+            state: base.join("state"),
+            exe: base.join("larp.exe"),
+            log: play.join("play.log"),
+            logs: play.join("logs"),
+            found: true,
+        }
+    }
+
+    fn write_at(path: &Path, text: &str, secs: u64) {
+        std::fs::write(path, text).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_times(std::fs::FileTimes::new().set_modified(
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn files_joining_status_with_stale_server_log_is_a_join() {
+        let paths = temp_paths("stale-host");
+        let t0 = 1_700_000_000u64;
+        write_at(&paths.play.join("coop-server").join("server.log"),
+            "sixm-server on 127.0.0.1:30120\n#1 Hosty in; 1 players\nWARN old\n", t0);
+        let status_p = paths.play.join("coop-status.txt");
+        write_at(&status_p, "co-op: joining sixm-abcd once your game has loaded.", t0 + 86_400);
+        let r = recap(&paths);
+        assert!(r.exists);
+        assert_eq!(r.mode, "join");
+        assert_eq!(r.outcome, "waiting");
+        assert_eq!(r.joins, 0);
+        assert_eq!(r.server_lines, 0);
+        assert_eq!(r.server_warns, 0);
+        assert!(!r.server_listening);
+        // when falls back to the joining status, not the stale log
+        assert_eq!(r.when, stamp(modified(&status_p).unwrap()));
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn files_fresh_host_log_is_credited_and_server_log_alone_is_nothing() {
+        let paths = temp_paths("fresh-host");
+        let t0 = 1_700_000_000u64;
+        write_at(&paths.play.join("coop-server").join("server.log"),
+            "sixm-server on 127.0.0.1:30120\n#1 Guest (cc22dd) in; 2 players\n", t0 + 600);
+        write_at(&paths.play.join("coop-invite.txt"), "sixm-abcd-efgh-ijkl-mnop\n", t0);
+        let r = recap(&paths);
+        assert!(r.exists);
+        assert_eq!(r.mode, "host");
+        assert_eq!(r.joins, 1);
+        assert!(r.server_listening);
+        let _ = std::fs::remove_dir_all(&paths.root);
+
+        let paths = temp_paths("server-only");
+        write_at(&paths.play.join("coop-server").join("server.log"),
+            "sixm-server on 127.0.0.1:30120\n#1 Guest in; 2 players\n", t0);
+        let r = recap(&paths);
+        assert!(!r.exists);
+        assert_eq!(r.mode, "off");
+        assert_eq!(r.outcome, "none");
+        assert_eq!(r.joins, 0);
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn files_stale_crash_with_stale_server_log_keeps_crash_mode_only() {
+        let paths = temp_paths("stale-crash");
+        let t0 = 1_700_000_000u64;
+        write_at(&paths.play.join("coop-server").join("server.log"),
+            "sixm-server on 127.0.0.1:30120\n#1 Guest in; 2 players\n", t0);
+        // the crash file is newer than the log: the log is stale for this session,
+        // but the crash still owns mode and outcome
+        write_at(&paths.play.join("coop-crash.txt"),
+            "time=2026-01-02T10:00:00Z\nexit=1\ncoop=join\n", t0 + 86_400);
+        let r = recap(&paths);
+        assert!(r.exists);
+        assert_eq!(r.mode, "join");
+        assert_eq!(r.outcome, "crashed");
+        assert_eq!(r.joins, 0);
+        assert_eq!(r.server_lines, 0);
+        let _ = std::fs::remove_dir_all(&paths.root);
     }
 
     #[test]

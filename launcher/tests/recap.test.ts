@@ -92,6 +92,28 @@ test('the summary scrubs user paths and carries the numbers', () => {
   assert.match(text, /Worth knowing:/)
 })
 
+test('the summary runs the full report redaction, not only the user-path scrub', () => {
+  // the first-error line is free-form log text: a friend nickname (a listed secret),
+  // an invite-shaped token, friend codes in both cases and a Users path all ride in it
+  const r = base({
+    outcome: 'error', cleanEnd: false, hitches: 3,
+    firstError: 'BuddyPal sent sixm-abcd-efgh-ijkl for K7QM-4RTX / k7qm-4rtx at C:\\Users\\someone\\play\\x.dll',
+  })
+  const text = recapSummaryText(r, ['BuddyPal'])
+  assert.ok(!text.includes('BuddyPal'), text)
+  assert.ok(!text.includes('sixm-abcd'), text)
+  assert.ok(!text.includes('K7QM-4RTX'), text)
+  assert.ok(!text.includes('k7qm-4rtx'), text)
+  assert.ok(!text.includes('someone'), text)
+  assert.ok(text.includes('<hidden>'), text)
+  assert.ok(text.includes('<you>'), text)
+  // the numbers survive the redaction
+  assert.match(text, /Base fps: median 50, low 30/)
+  // without secrets the code- and path-shaped tokens are still scrubbed
+  const bare = recapSummaryText(r)
+  assert.ok(!bare.includes('sixm-abcd') && !bare.includes('K7QM-4RTX') && !bare.includes('k7qm-4rtx'), bare)
+})
+
 test('quick fixes follow the hints that earn them, and a quiet session has none', () => {
   assert.deepEqual(recapFixes(base()), [])
   assert.deepEqual(recapFixes(base({ exists: false })), [])
