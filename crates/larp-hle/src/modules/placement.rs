@@ -827,7 +827,7 @@ mod tests {
     #[test]
     fn background_cores_need_four_slow_and_four_fast_processors() {
         assert_eq!(spare_cores(0xffff, 0x0fff), 0xf000);
-        assert_eq!(spare_cores(0x7fff, 0x0fff), 0x7000);
+        assert_eq!(spare_cores(0x7fff, 0x0fff), 0);  // three slow cores: too few
         assert_eq!(spare_cores(0xffff, 0xffff), 0);
         assert_eq!(spare_cores(0xf001, 0x0fff), 0);
         assert_eq!(spare_cores(0x00ff, 0x000f), 0x00f0);
