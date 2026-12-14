@@ -289,30 +289,29 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
-/// so a card with room keeps a host copy of its own for each resource.
-/// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
+/// title's resources share pages (`crate::poolheap`): never by default,
+/// including on cards whose budget is under [`SHARE_UNDER`]. It was on by
+/// itself on those small cards, and there a pass read a target another had
+/// written over: water reflections in coloured blocks and speckles, and an
+/// 8 GB card's waterfall pond corrupted (larp frontier RC11; CNF-Inevitable-
+/// Build v1.0.10). Sharing saves memory and nothing else. `LARP_ALIAS_SHARE=1`
+/// opts in for the run; `0` keeps it off.
 pub(crate) fn share_pool() -> bool {
-    static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
-            Ok("1") => Some(true),
-            Ok("0") => Some(false),
-            _ => None,
-        });
-    // By the first figures there are, and then for the run: the budget
-    // moves while the title runs, and a pool laid out is not taken apart.
-    static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
-        Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
-    })
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| parse_share_pool(std::env::var("LARP_ALIAS_SHARE").ok().as_deref()));
+    *ON
 }
 
-/// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
+/// Only `LARP_ALIAS_SHARE=1` turns alias-pool sharing on.
+fn parse_share_pool(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// The budget under which the alias pool's host copies shared memory before
+/// sharing became opt-in ([`share_pool`]): as a Series S, with a host copy
+/// each, the layer held 9.4 to 9.7 GB on the card. (The system's budget is
+/// under the card's size: a card of 10 GB has about 9.)
+#[allow(dead_code)]
 const SHARE_UNDER: u64 = 10 << 30;
 
 /// The bytes [`may_place`] allowed since the last look at the system.
@@ -415,5 +414,15 @@ mod near_tests {
         // Past the target is near even where 90% is not reached.
         let f = Figures { budget: GB, system: GB, used: GB - 1 };
         assert!(f.used > f.target() && near_budget(&f));
+    }
+
+    #[test]
+    fn alias_share_is_off_unless_explicitly_one() {
+        assert!(!parse_share_pool(None));
+        assert!(!parse_share_pool(Some("")));
+        assert!(!parse_share_pool(Some("0")));
+        assert!(!parse_share_pool(Some("off")));
+        assert!(parse_share_pool(Some("1")));
+        assert!(parse_share_pool(Some(" 1 ")));
     }
 }

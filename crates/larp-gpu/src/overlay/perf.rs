@@ -5,9 +5,10 @@
 //! a frame copies, how busy the processors are (this process and the whole PC), the process's and
 //! the card's memory (the card's as use / the limit of the kept textures / budget), what of the
 //! card's memory each of the layer's pools holds
-//! (`crate::hostmem`), and the host pipelines made and being made. F9 (`larp_hle`'s gameinput)
-//! goes through its sizes: small (one line painted by [`super::painted`]: the rate, the frame time
-//! and the 1 % low), medium (this panel, as text) and off. Shown from the start with
+//! (`crate::hostmem`), the host pipelines made and being made, and the draws, dispatches and
+//! indirect executions dropped and the shaders translated since the start. F9 (`larp_hle`'s
+//! gameinput) goes through its sizes: small (one line painted by [`super::painted`]: the rate, the
+//! frame time and the 1 % low), medium (this panel, as text) and off. Shown from the start with
 //! `LARP_PERF_OVERLAY` (`mini`, or `1` or `medium`). The settings menu, in the middle, shows
 //! beside it.
 //!
@@ -488,6 +489,17 @@ mod sampler {
         }
     }
 
+    /// The integrity row, under the pipelines': the draws, mesh dispatches,
+    /// dispatches and indirect executions not run on the host since the start
+    /// (`drops`), and the shaders translated, not found in the cache, since
+    /// the start (`misses`). Both 0 in the value tone, else in the warning
+    /// tone. Label and value fit [`COLUMNS`] up to "999999 / 99999".
+    /// (Legend v0.3.0 4357d25, GPL-3.0-or-later.)
+    fn integrity_row(drops: u64, misses: u64) -> Row {
+        let tone = if drops == 0 && misses == 0 { Tone::Value } else { Tone::Fixed };
+        line(larp_core::i18n::text("perf.drops_misses"), format!("{drops} / {misses}"), tone)
+    }
+
     /// A frame time as the rate it makes and itself, in the columns every
     /// such row shares: "<rate> fps  <time> ms", the time with a decimal
     /// under 100 ms.
@@ -708,6 +720,10 @@ mod sampler {
             // queue's count holds both).
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
             rows.push(line(larp_core::i18n::text("perf.pipelines"), format!("{}", made + loaded), Tone::Value));
+            rows.push(integrity_row(
+                crate::draw::dropped_total() + crate::list::indirect_dropped_total(),
+                crate::shader_cache::counts().1,
+            ));
             if waiting > 0 {
                 let queued = waiting.saturating_sub(making);
                 rows.push(line(
@@ -717,6 +733,64 @@ mod sampler {
                 ));
             }
             Panel { columns: COLUMNS, rows }
+        }
+    }
+
+    #[cfg(test)]
+    mod integrity_tests {
+        use super::{integrity_row, COLUMNS};
+        use crate::overlay::{Band, Panel, Row, Span, Tone};
+
+        #[test]
+        fn a_clean_run_shows_zero_drops_and_misses_in_the_value_tone() {
+            let row = integrity_row(0, 0);
+            assert_eq!(row.band, Band::Plain);
+            assert_eq!(row.spans.len(), 2);
+            assert_eq!(row.spans[0].column, 0);
+            assert_eq!(row.spans[0].tone, Tone::Dim);
+            assert_eq!(row.spans[0].text, "drops / misses");
+            assert_eq!(row.spans[1].text, "0 / 0");
+            assert_eq!(row.spans[1].tone, Tone::Value);
+            // The value ends at the panel's right edge.
+            assert_eq!(row.spans[1].column + 5, COLUMNS);
+            // Added under a pipelines row, it keeps the panel's width and the other rows.
+            let before = Panel {
+                columns: COLUMNS,
+                rows: vec![Row {
+                    band: Band::Plain,
+                    spans: vec![
+                        Span { column: 0, text: "pipelines".to_owned(), tone: Tone::Dim },
+                        Span { column: COLUMNS - 3, text: "123".to_owned(), tone: Tone::Value },
+                    ],
+                }],
+            };
+            let before_fit = before.clone().fit(COLUMNS);
+            let mut after = before;
+            after.rows.push(integrity_row(0, 0));
+            let after_fit = after.fit(COLUMNS);
+            assert_eq!(after_fit.columns, COLUMNS, "no widening");
+            assert_eq!(after_fit.columns, before_fit.columns);
+            assert_eq!(&after_fit.rows[..before_fit.rows.len()], &before_fit.rows[..]);
+            assert_eq!(after_fit.rows.last(), Some(&row));
+        }
+
+        #[test]
+        fn any_drop_or_miss_shows_in_the_warning_tone() {
+            let cases = [(3, 0, "3 / 0"), (0, 12, "0 / 12"), (1234, 56, "1234 / 56")];
+            for (drops, misses, text) in cases {
+                let row = integrity_row(drops, misses);
+                assert_eq!(row.spans[0].text, "drops / misses");
+                assert_eq!(row.spans[0].tone, Tone::Dim);
+                assert_eq!(row.spans[1].text, text);
+                assert_eq!(row.spans[1].tone, Tone::Fixed);
+                let width = larp_core::i18n::display_width(text) as u16;
+                assert_eq!(row.spans[1].column + width, COLUMNS);
+            }
+            // The widest value the row is made for still fits, two columns clear of the label.
+            let wide = Panel { columns: COLUMNS, rows: vec![integrity_row(999_999, 99_999)] };
+            let wide = wide.fit(COLUMNS);
+            assert_eq!(wide.columns, COLUMNS, "no widening");
+            assert_eq!(wide.rows[0].spans[1].column, 16);
         }
     }
 }

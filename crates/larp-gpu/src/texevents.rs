@@ -4049,8 +4049,9 @@ fn lock_written(resource: crate::object::This, mode: u8, flagged: bool, wrote: b
 /// memory is zeroed and goes up whole into its host copy ahead of the next
 /// submission's lists, as at a lock that writes it ([`lock_written`]); a
 /// host copy made later is filled from it. The bytes zeroed, or why none
-/// were. (`LARP_WATER_CLEAR=1`; from larp-dilih 1.2.4, GPL-3.0, after
-/// DelusionFix v1.6.0, the clear by larp-dan.)
+/// were. (`LARP_WATER_CLEAR` default on, `0`/`off` restores; from
+/// larp-dilih 1.2.4, GPL-3.0, after DelusionFix v1.6.0, the clear by
+/// larp-dan; default on from GIMZZY V4 via larp frontier.)
 pub fn zeroed(resource: usize) -> Result<u64, &'static str> {
     // A lock mode that writes (not `READ_LOCK`).
     const WRITE_LOCK: u8 = 2;

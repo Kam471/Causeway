@@ -222,6 +222,7 @@
         "perf.1pct_low": "1% mín.",
         "perf.compiling": "compilando",
         "perf.compiling_detail": "{0} ahora, {1} en cola",
+        "perf.drops_misses": "descartes / fallos",
         "perf.heaps_free": "espacio libre de montones",
         "perf.longest": "más largo",
         "perf.pipelines": "pipelines",

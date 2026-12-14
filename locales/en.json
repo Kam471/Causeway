@@ -221,6 +221,7 @@
         "perf.1pct_low": "1% low",
         "perf.compiling": "compiling",
         "perf.compiling_detail": "{0} now, {1} queued",
+        "perf.drops_misses": "drops / misses",
         "perf.heaps_free": "heaps' free space",
         "perf.longest": "longest",
         "perf.pipelines": "pipelines",

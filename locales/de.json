@@ -224,6 +224,7 @@
         "perf.1pct_low": "1%-Low",
         "perf.compiling": "kompiliert",
         "perf.compiling_detail": "{0} aktiv, {1} wartend",
+        "perf.drops_misses": "verworfen / verpasst",
         "perf.heaps_free": "Heap frei",
         "perf.longest": "längster",
         "perf.pipelines": "Pipelines",

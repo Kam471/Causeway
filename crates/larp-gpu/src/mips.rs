@@ -1984,6 +1984,18 @@ impl Store {
         if asked == 0 {
             return;
         }
+        // (GimzzyLarp V4.8, GPL-3.0-or-later.) With the use over the target
+        // itself, free space in the texture heaps is no help: it is holes
+        // between live textures, the heaps around them stay, and counting it
+        // as room drops nothing. Kept textures go instead, at most OVER_STEP
+        // a frame, so that heaps empty and are let go. `LARP_KEPT_OVER_DROP=0`: off.
+        if over_drop() {
+            let mut over = over_step(f.used, f.target());
+            while over > 0 {
+                let Some(bytes) = self.drop_oldest(frame) else { break };
+                over = over.saturating_sub(bytes);
+            }
+        }
         let Some([heaps, taken]) = crate::texheap::bytes() else { return };
         let mut free = heaps.saturating_sub(taken) + going;
         while free < asked {
@@ -2013,6 +2025,34 @@ impl Store {
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         Some(s.bytes)
     }
+}
+
+/// The most kept bytes dropped in one frame for the use over the card's
+/// target (`Store::trim`). (GimzzyLarp V4.8.)
+const OVER_STEP: u64 = 64 << 20;
+
+/// Whether kept textures go while the use is over the target
+/// (`LARP_KEPT_OVER_DROP=0` or `off`: they do not).
+fn parse_over_drop(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(v) => {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        }
+    }
+}
+
+fn over_drop() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| parse_over_drop(std::env::var("LARP_KEPT_OVER_DROP").ok().as_deref()));
+    *ON
+}
+
+/// Bytes to drop this frame for `used` over `target`: the excess, capped at
+/// [`OVER_STEP`]; zero when the use is at or under the target.
+fn over_step(used: u64, target: u64) -> u64 {
+    used.saturating_sub(target).min(OVER_STEP)
 }
 
 /// An explicit launch limit takes precedence over the target-based ceiling.
@@ -2072,7 +2112,7 @@ fn parse_precreate(value: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod kept_cap_tests {
-    use super::{kept_limit, parse_kept_cap, parse_precreate};
+    use super::{kept_limit, over_step, parse_kept_cap, parse_over_drop, parse_precreate, OVER_STEP};
 
     #[test]
     fn precreate_is_off_unless_asked() {
@@ -2105,6 +2145,44 @@ mod kept_cap_tests {
         assert_eq!(parse_kept_cap(Some(" 512 ")), Some(512 << 20));
         // Never overflows.
         assert_eq!(parse_kept_cap(Some("18446744073709551615")), Some(1 << 40));
+    }
+
+    #[test]
+    fn over_target_drop_takes_a_capped_step_and_counts_down_oldest_first() {
+        let target = 8 << 30;
+        // At or under the target: nothing.
+        assert_eq!(over_step(target, target), 0);
+        assert_eq!(over_step(target - 1, target), 0);
+        // Over by less than a step: the excess.
+        assert_eq!(over_step(target + (10 << 20), target), 10 << 20);
+        // Far over: one step a frame, whatever the excess.
+        assert_eq!(over_step(target + (500 << 20), target), OVER_STEP);
+        assert_eq!(OVER_STEP, 64 << 20);
+        // The loop drops the oldest kept sizes until the step is covered.
+        let mut need = over_step(target + (500 << 20), target);
+        let kept = [24 << 20, 40 << 20, 40 << 20];
+        let mut dropped = (0u64, 0u32);
+        for bytes in kept {
+            if need == 0 {
+                break;
+            }
+            dropped.0 += bytes;
+            dropped.1 += 1;
+            need = need.saturating_sub(bytes);
+        }
+        assert_eq!(dropped, ((24 + 40) << 20, 2));
+        assert_eq!(need, 0);
+    }
+
+    #[test]
+    fn over_target_drop_switch_is_on_unless_zero_or_off() {
+        assert!(parse_over_drop(None));
+        assert!(parse_over_drop(Some("")));
+        assert!(parse_over_drop(Some("1")));
+        assert!(!parse_over_drop(Some("0")));
+        assert!(!parse_over_drop(Some(" 0 ")));
+        assert!(!parse_over_drop(Some("off")));
+        assert!(!parse_over_drop(Some("OFF")));
     }
 }
 

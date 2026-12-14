@@ -224,6 +224,7 @@
         "perf.1pct_low": "1% low",
         "perf.compiling": "compilation",
         "perf.compiling_detail": "{0} en cours, {1} en file",
+        "perf.drops_misses": "abandons / manqués",
         "perf.heaps_free": "espace libre tas",
         "perf.longest": "plus longue",
         "perf.pipelines": "pipelines",

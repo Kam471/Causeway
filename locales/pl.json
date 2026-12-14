@@ -220,6 +220,7 @@
         "perf.1pct_low": "1% low",
         "perf.compiling": "kompilacja",
         "perf.compiling_detail": "{0} teraz, {1} w kolejce",
+        "perf.drops_misses": "odrzucone / chybione",
         "perf.heaps_free": "wolne miejsce w stertach",
         "perf.longest": "najdłuższa",
         "perf.pipelines": "shadery",

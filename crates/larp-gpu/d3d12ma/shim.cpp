@@ -1,9 +1,10 @@
 // The layer's use of D3D12 Memory Allocator (D3D12MemAlloc.h, D3D12MemAlloc.cpp: AMD's, v3.3.0, as
 // released; LICENSE.txt, NOTICES.txt), as C functions for `larp_gpu::texheap`.
 //
-// A texture is placed in a piece of a heap of one of three pools of the allocator's: by what the heap
+// A texture is placed in a piece of a heap of one of four pools of the allocator's: by what the heap
 // may hold (textures that are targets, and those that are not: as the lowest heap tier wants them),
-// and the textures placed on 4 KiB apart from the others (below).
+// textures placed on 4 KiB apart from the others, and medium textures apart from the large ones
+// (below).
 // The pools have a fixed heap size. That is what keeps the allocator's own budget rule out: in its
 // default pools, and in a pool that sizes its heaps itself, an allocation made while the process is
 // over the system's budget gets a heap of its own before the heaps there are looked at
@@ -22,6 +23,7 @@
 // The piece is the texture's private data, so it goes back to the allocator when the host destroys
 // the texture, whoever held it last.
 #include "D3D12MemAlloc.h"
+#include <stdlib.h>
 
 #include <atomic>
 #include <cstring>
@@ -80,9 +82,11 @@ struct Heaps {
     std::shared_mutex infoLock;
     std::unordered_map<InfoKey, D3D12_RESOURCE_ALLOCATION_INFO, InfoKeyHash> infos;
     D3D12MA::Allocator* allocator = nullptr;
-    // [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no targets).
-    D3D12MA::Pool* pools[3] = {};
+    // [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no targets),
+    // [3] medium textures (no targets, up to `medium` bytes), heaps of their own (GimzzyLarp V4.8).
+    D3D12MA::Pool* pools[4] = {};
     UINT64 block = 0;
+    UINT64 medium = 0;
 };
 
 static D3D12_HEAP_FLAGS holds(int target) {
@@ -101,10 +105,16 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     Heaps* made_heaps = new Heaps();
     Heaps& made = *made_heaps;
     made.block = block;
+    // (GimzzyLarp V4.8, GPL-3.0-or-later.) Medium textures (1024x1024 and under, 2 MB) have heaps
+    // of their own as the small ones do: a drive left 3 to 4 GB free in heaps in which no large
+    // texture fitted, with the card past its budget. `LARP_TEX_MEDIUM_KB=0` puts them back with
+    // the large ones.
+    made.medium = 2048ull << 10;
+    if (const char* kb = getenv("LARP_TEX_MEDIUM_KB")) made.medium = (UINT64)strtoull(kb, nullptr, 10) << 10;
     made.cache = (flags & LARP_D3D12MA_INFO_CACHE) != 0;
     D3D12MA::g_LarpTlsfNarrowSearch.store((flags & LARP_D3D12MA_NARROW_SEARCH) != 0, std::memory_order_relaxed);
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
-    for (int i = 0; SUCCEEDED(hr) && i < 3; ++i) {
+    for (int i = 0; SUCCEEDED(hr) && i < 4; ++i) {
         D3D12MA::POOL_DESC pool = {};
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
@@ -197,7 +207,8 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         *how = 2;
     } else {
         D3D12MA::ALLOCATION_DESC in = {};
-        in.CustomPool = heaps->pools[on_small ? 2 : target];
+        const int pool = on_small ? 2 : target ? 1 : (heaps->medium && info->SizeInBytes <= heaps->medium) ? 3 : 0;
+        in.CustomPool = heaps->pools[pool];
         in.Flags = grow ? D3D12MA::ALLOCATION_FLAG_NONE : D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
         hr = heaps->allocator->AllocateMemory(&in, info, &piece);
         if (FAILED(hr) && !grow) {

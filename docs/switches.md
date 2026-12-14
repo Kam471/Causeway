@@ -45,6 +45,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_QUAD_VARIANT_WAIT` | wait for quad shader variants | off = draw with the base shader meanwhile | off |
 | `LARP_FIRST_PERSON` | first person | also in the f10 menu, display > camera | off |
 | `LARP_WATER_TAA_SKIP` | no blue streaks on shore lines | skips the water reflection resolve | on: 1 |
+| `LARP_WATER_CLEAR` | clear water targets | zeroes the water simulation targets on the card where the title clears them (default on; 0/off restores) | on: 1 |
 | `LARP_RT_PRESET` | faster ray tracing | fast = cheaper rt settings for more fps. off by default while it is tested | on: fast |
 | `LARP_DLSS_RR_PRESET` | ray reconstruction model | which model ray reconstruction uses. empty = the default | not in the script |
 | `LARP_DLSS_PRESET` | dlss model | k is faster on rtx 50, m a touch sharper | on: K |
@@ -67,11 +68,15 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | Switch | Name | What it does | In launch.ps1 |
 |---|---|---|---|
 | `LARP_CARD_RESERVE_MB` | video memory reserve | old setting: the current build does not read it | on: 0 |
-| `LARP_ALIAS_SHARE` | pack alias copies | saves video memory. turn off if surfaces look wrong | on: 1 |
+| `LARP_ALIAS_SHARE` | pack alias copies | opt-in: off by default (an 8 GB card's waterfall pond corrupted when shared); 1 packs the title's alias-pool copies | off |
 | `LARP_KEPT_MIPS_MB` | kept texture cache | cap on kept texture detail levels. 0 = keep nothing, empty = auto (sized from the card budget) | on: 2048 |
 | `LARP_RT_FAST_TRACE` | ray tracing structures | how they are built. same picture either way | on: 1 |
+| `LARP_SAMPLER_POINT_1X` | one-tap point samplers | a console point sampler at 1x anisotropy stays a point tap instead of an anisotropic filter (default on; 0/off restores) | on: 1 |
 | `LARP_F16_NATIVE` | short 16-bit math | same result, shorter shaders. a change rebuilds the shader cache | on: 1 |
 | `LARP_MESH_EXACT` | exact mesh counts | mesh shaders pass their real vertex and primitive counts | on: 1 |
+| `LARP_VIEW_SLACK` | view slack past buffer copies | views reach up to 4096 bytes past their count, still clamped to their host copy (default on; 0/off restores) | on: 1 |
+| `LARP_KEPT_OVER_DROP` | drop kept textures when over target | kept mip textures go oldest first while card use is over the target, at most 64 MiB a frame (default on; 0/off restores) | on: 1 |
+| `LARP_TEX_MEDIUM_KB` | medium texture heap threshold | textures up to this size (KiB) get medium texture heaps of their own; 0 puts them back with the large ones (default 2048) | on: 2048 |
 | `LARP_BUFFER_AHEAD` | buffers ahead | extras pack | on: 1 |
 | `LARP_HEAP_AHEAD` | heaps ahead | extras pack | on: 1 |
 | `LARP_COPY_SLABS` | copy slabs | extras pack. verify is the proven value, with one maker on | on: verify |
