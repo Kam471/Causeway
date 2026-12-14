@@ -22,6 +22,14 @@ export function historyCollapsedFrom(raw: string | null | undefined): boolean {
   return raw === '1'
 }
 
+/** which of the history card's three faces to show (pure, so the failed face is testable) */
+export type HistoryCardState = 'loading' | 'failed' | 'ready'
+
+export function historyCardState(history: SessionHistory | null, failed: boolean): HistoryCardState {
+  if (history) return 'ready'
+  return failed ? 'failed' : 'loading'
+}
+
 /** how many sessions the card lists (the backend may return up to 12; the card shows the newest few) */
 export const HISTORY_ROWS_SHOWN = 8
 

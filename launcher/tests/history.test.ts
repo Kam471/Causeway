@@ -1,7 +1,7 @@
 // Recent-sessions history helpers: pure rows/sparkline/copy over synthetic recaps (no real log data).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { historyCollapsedFrom, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory, HISTORY_ROWS_SHOWN } from '../src/history.ts'
+import { historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory, HISTORY_ROWS_SHOWN } from '../src/history.ts'
 import type { SessionRecap } from '../src/recap.ts'
 
 function base(over: Partial<SessionRecap> = {}): SessionRecap {
@@ -98,6 +98,13 @@ test('copy text is newest first and redacts paths, secrets, friend codes and inv
   assert.ok(!pathy.includes('someone'))
   assert.ok(pathy.includes('<you>'))
   assert.match(historyCopyText([]), /no readable session logs/)
+})
+
+test('history card distinguishes loading from a failed load', () => {
+  assert.equal(historyCardState(null, false), 'loading')
+  assert.equal(historyCardState(null, true), 'failed')
+  assert.equal(historyCardState({ sessions: [], scanned: 0, skipped: 0 }, false), 'ready')
+  assert.equal(historyCardState({ sessions: [], scanned: 0, skipped: 0 }, true), 'ready')
 })
 
 test('collapse preference defaults to expanded', () => {
