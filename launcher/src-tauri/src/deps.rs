@@ -57,9 +57,9 @@ pub const MANIFEST: &str = r#"[
     "id": "sixm",
     "name": "Multiplayer add-on (sixm)",
     "why": "Experimental multiplayer. The game fetches and checks it on the first start with multiplayer on",
-    "url": "https://github.com/traidy2222/sixm/releases/download/p11.190/sixm-mod-p11.zip",
-    "sha256": "32420a86825fa9151e0ccbc7000ce3e06a297b479ec9d6f971f8855b5740daff",
-    "size": 9157016,
+    "url": "https://github.com/traidy2222/sixm/releases/download/p11.196/sixm-mod-p11.zip",
+    "sha256": "b958de71dee7b2e49d0a906def6da8746a8d7709c23a84232077518baff8779c",
+    "size": 10803407,
     "required_when": "multiplayer",
     "install": { "kind": "game", "target": "bin/mods", "present": ["sixm_host.dll", "sixm.dll"] }
   },

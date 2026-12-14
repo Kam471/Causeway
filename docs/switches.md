@@ -169,7 +169,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_PHOTO` | photo mode | saves pngs to pictures\\larp photos | off |
 | `LARP_EXIT_GAME` | exit game in the pause menu | adds the entry to the pause menu | on: 1 |
 | `LARP_OWNED` | add-ons you own | store ids with commas between. the log names the ones asked for | off |
-| `LARP_NATIVE_MODS` | experimental multiplayer | sixm underneath, run by Causeway: invites in the launcher and on the causeway tab. pinned sixm, put back if it changes. unset: the game's Settings screen (Causeway tab, Multiplayer) decides | off |
+| `LARP_NATIVE_MODS` | experimental multiplayer | sixm underneath, run by Causeway: invites in the launcher and on the causeway tab. pinned sixm p11.196, put back if it changes. unset: the game's Settings screen (Causeway tab, Multiplayer) decides | off |
 | `LARP_COOP_NAME` | your name in co-op | what friends see, written to sixm so it never asks. 3 to 16 letters or digits. empty: the name you had, else a Player number | not set |
 | `LARP_SIXM_UI` | sixm as it comes | its own server browser on start (Home), its console on F8, it updates itself, first person on F12 | off: Causeway runs sixm (browser and console closed, first person on F8) |
 | `LARP_COOP` | co-op with a friend | host, paste a friend's invite code, or rejoin. other builds: update first | off |
