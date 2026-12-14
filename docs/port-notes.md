@@ -413,3 +413,13 @@ lc-qol (source: larpcity = larpcity/larp, GPL-3.0, range 712074e..origin/HEAD). 
 - `LARP_FEED_RUNTIME_WRITES` (default on, `0`/`off` restores): the runtime's own writes into title memory (file or storage reads, title copies done in memory) are forwarded to the fed heap, as the layer's other writes are. Source larp-city 8e7b1501, Dr.Jumbled. GPL-3.0.
 - `LARP_SLOT_HOLD_BUFFERS` (default on, `0`/`off` restores): a buffer view slot the title frees keeps its host slot and stride until it goes back to the title pool, so lists in flight that pick it by an old index do not read a nulled view. Source larp-city 7ad8040b, Dr.Jumbled. GPL-3.0.
 - `LARP_SL_NGX_CHECK` (default on, `0`/`off` restores): before Streamline starts on Windows, the NVIDIA NGX model cache folder is probed; if Windows denies access, Streamline is skipped (DLSS upscaling stays) instead of risking an interposer crash. Source vodka 0.7.1 (0585b40), adapted from timorjay (VODKA #979). GPL-3.0.
+
+## Ports 12-14c (kit 10, k10a: Androtim/MiniXS 375a678..4265fff)
+
+Source for all: Androtim/MiniXS (author Androtim), GPL-3.0. Default on, `0` or `off` restores the old behaviour.
+
+- `LARP_RESIDENCY_PRIORITY` (and `LARP_RESIDENCY_ALIAS_POOL`): WDDM residency priorities by tier (render targets, depth, frame generation surfaces, card buffer heaps and the alias pool's heaps high; shader-writable and CPU-visible card memory raised; upload, read-back and shared staging low). MiniXS 5cdc5e8, from larpcity PR 1450 and 7bf7cd8.
+- `LARP_RT_DEFER_UNMAP` (`never` default, `1` or N frames, `0` off): idle chunks of live ray tracing sparse buffers stay mapped, ended ones are unmapped after their submissions and 4 frames. MiniXS 2b6a2ae, adapted from Alekesiii/JLVI 0.5.2.
+- `LARP_PICKS_BUCKETS`: watched ranges of the buffer view passes kept in 1 MiB buckets. MiniXS 8b03945 (larpcity PR 2252).
+- `LARP_LOOKED`: per-list memo of the answer for views without a staged slot. MiniXS 8b03945 (MiniXS#635).
+- `LARP_RT_SHOWN_SAFE`: top levels built in place are shown only through their list's submission, and an ended top level is not brought back by a late Remake. MiniXS 8b03945 (Hunt 1 fixes).
