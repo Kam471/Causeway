@@ -52,6 +52,7 @@ import { STAY_OFFLINE_KEY, newsSub, stayOffline } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
 import { encodeSetup, readSetup, setupEntries } from './setupcode'
 import type { SetupRead } from './setupcode'
+import { isShortcutOutcome, shortcutErrorMessage, shortcutOutcomeMessage } from './shortcut-data'
 import { SOUNDS_KEY, soundsOn } from './sounds'
 import {
   EtaSmoother,
@@ -299,6 +300,10 @@ let profileDraft = ''
 /** share setup: the pasted code and what it would change, until confirmed or cancelled */
 let setupDraft = ''
 let setupPreview: SetupRead | null = null
+/** Settings > Desktop shortcut: request in flight, and the last inline result */
+let shortcutBusy = false
+let shortcutStatus = ''
+let shortcutStatusError = false
 /** the intro card shown, -1 when the intro is closed */
 let tourIndex = -1
 let tourReturn: HTMLElement | null = null
@@ -4125,6 +4130,18 @@ function renderSettings(): string {
             `<button type="button" class="btn sm" data-action="tour-again"${running() ? ' disabled' : ''}>${icons.play}<span>Show the intro again</span></button>`,
           )}
           ${settingRow(
+            'Desktop shortcut',
+            'Adds Causeway Quick Play to your desktop: starts the game without opening the launcher.',
+            `<div class="cw-shortcut-actions">
+              <div class="cw-shortcut-buttons">
+                <button type="button" class="btn sm" id="shortcut-create" data-action="shortcut-create"${shortcutBusy ? ' disabled' : ''}>${icons.plus}<span>Create shortcut</span></button>
+                <button type="button" class="btn sm ghost" id="shortcut-remove" data-action="shortcut-remove"${shortcutBusy ? ' disabled' : ''}>${icons.trash}<span>Remove shortcut</span></button>
+              </div>
+              <span id="shortcut-status" class="cw-shortcut-status${shortcutStatusError ? ' is-error' : ''}" role="status"${shortcutStatus ? '' : ' hidden'}>${esc(shortcutStatus)}</span>
+            </div>`,
+            'cw-shortcut-row',
+          )}
+          ${settingRow(
             'Background picture',
             bgData ? 'Your own picture sits behind the pages. Kept on this PC only.' : 'Pick your own picture to sit behind the pages. Kept on this PC only.',
             `<input type="file" id="bg-file" accept="image/*" hidden>
@@ -5082,6 +5099,43 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'tour-again':
       openTour(btn)
       break
+    case 'shortcut-create':
+    case 'shortcut-remove': {
+      if (shortcutBusy) break
+      shortcutBusy = true
+      shortcutStatus = ''
+      shortcutStatusError = false
+      // The row can be redrawn while the request runs (saves/cache load): update whatever is on screen now.
+      const refreshShortcutRow = (): void => {
+        for (const b of document.querySelectorAll<HTMLButtonElement>('[data-action="shortcut-create"], [data-action="shortcut-remove"]')) {
+          b.disabled = shortcutBusy
+        }
+        const status = el('shortcut-status')
+        if (!status) return
+        status.textContent = shortcutStatus
+        status.hidden = !shortcutStatus
+        status.classList.toggle('is-error', shortcutStatusError)
+      }
+      refreshShortcutRow()
+      try {
+        const raw = await invoke<unknown>(name === 'shortcut-create' ? 'create_desktop_shortcut' : 'remove_desktop_shortcut')
+        if (!isShortcutOutcome(raw)) throw new Error(`Unexpected answer from the launcher: ${String(raw)}`)
+        shortcutStatus = shortcutOutcomeMessage(raw)
+        setNotice(shortcutStatus)
+      } catch (error) {
+        const message = shortcutErrorMessage(error)
+        setNotice(message, true)
+        shortcutStatus = notice?.text ?? message
+        shortcutStatusError = true
+      } finally {
+        shortcutBusy = false
+        refreshShortcutRow()
+        if (document.activeElement === document.body) {
+          el(name === 'shortcut-create' ? 'shortcut-create' : 'shortcut-remove')?.focus({ preventScroll: true })
+        }
+      }
+      break
+    }
     case 'pc-apply-all':
       if (!pendingApplyAll) {
         // the first click arms the button, the second runs the fixes

@@ -44,3 +44,14 @@ This needs Node, Rust and the Tauri 2 prerequisites for Windows (MSVC build tool
 The exe is written to `src-tauri\target\release\causeway.exe`. Tests: `npm test` (set
 `CAUSEWAY_LIVE_SCRIPT` to a daily script to also check it against the switch table) and
 `cargo test` in `src-tauri` on Windows.
+
+## Desktop shortcut (Quick Play)
+
+Settings > Desktop shortcut > Create shortcut adds `Causeway Quick Play.lnk` to your desktop (the
+real Desktop folder, including a OneDrive-redirected one). The shortcut runs `causeway.exe --play`:
+on success the game starts with no launcher window, and the result is written to
+`causeway-launch.txt` beside the exe. If starting the game fails, the normal launcher opens so you
+can see the error. Remove shortcut deletes only the shortcut this launcher made; a different or
+customized shortcut with that name is left alone and reported as an error. `causeway.exe --launch`
+still runs the same start with no window and exits 1 on failure (for scripts and tests), and
+`--dry-run` prints the run copy diff as before.
