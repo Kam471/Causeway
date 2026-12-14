@@ -49,6 +49,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_RT_PRESET` | faster ray tracing | fast = cheaper rt settings for more fps. off by default while it is tested | on: fast |
 | `LARP_DLSS_RR_PRESET` | ray reconstruction model | which model ray reconstruction uses. empty = the default | not in the script |
 | `LARP_DLSS_PRESET` | dlss model | k is faster on rtx 50, m a touch sharper | on: K |
+| `LARP_RR_KEEP_LARGER_GBUFFER` | keep larger g-buffer for ray reconstruction | opt-in (off by default): a smaller same-layout G-buffer bind does not replace a larger seen G-buffer that is still fresh, so DLSS Ray Reconstruction does not briefly fall back to Super Resolution (with its feature recreation, history reset and noisy burst) on a transient smaller pause/menu bind. Only explicit 1/on/true/yes enables it; unset/0/off/false/no is exactly the old behaviour. Assumes the guide targets are the same textures frame to frame; if the title really renders at the smaller size, RR reads the larger bind's stale guides for up to the fresh window instead. No shader-cache impact | off (commented) |
 
 ## frames
 

@@ -1271,6 +1271,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_FSR_PATH: { simple: 'The folder with the FSR files.' },
   LARP_SAVE_WRITER: { risk: 'watch', speed: 'meh', simple: 'Times inline save commits, or writes saves on a layer writer thread. Experimental: back up saves first.' },
   LARP_RT_REFIT_LEASE: { picture: 'good', pictureText: 'RT shadows stay', simple: 'Builds ray-tracing refits that do not fit in place in layer memory, so vehicle RT shadows stay.' },
+  LARP_RR_KEEP_LARGER_GBUFFER: { risk: 'watch', picture: 'good', pictureText: 'RR stays on', simple: 'Stops a brief smaller G-buffer bind (like in a pause menu) from knocking Ray Reconstruction back to Super Resolution for a moment.' },
   LARP_SMALL_CARD_HEAPS: { simple: 'Uses 32 MiB card heaps and tighter spares to cut memory churn on 8 GB and smaller cards.' },
   LARP_SOFT_RT: { picture: 'good', pictureText: 'ray correct', simple: 'Runs ray walks in software for cards without hardware ray tracing. Slower, but ray correct.' },
   LARP_ALLOW_NO_RT: { simple: 'Runs on a card below ray-tracing tier 1.1 instead of exiting with code 78; ray-traced programs are skipped.' },
