@@ -54,6 +54,7 @@ $env:LARP_SCOPED_COPY_BARRIER = "1"  # ON 12-10: with land-split: not worse
 $env:LARP_PATCH_INSERTQ = "1"  # ON 12-10: 31.6 vs 30.7-33.3 base fps, 2 sites native, no crash
 $env:LARP_BCPACK_AVX2 = "1"  # ON 12-10: byte-identical texture decode on AVX2; 3 runs, no crash, picture clean
 $env:LARP_SL_BUFFERS = "2"  # ON 12-11: 35.3 vs 33.2 base fps, 44 vs 49 ms, p99 31.6 vs 33.5 ms: better
+# $env:LARP_SL_39_BACKOFF = "0"  # on by default: a Streamline result-39 refusal is re-asked at most once a second, not every present; uncomment for the old immediate retry
 $env:LARP_SUBMIT_AHEAD = "0"  # OFF 12-11: 33.4 off vs 33.3 on base fps, no gain; owner felt stutter with it on
 $env:LARP_JOIN_WAKE = "0"  # OFF 12-11: 31.6 on vs 33.6 off base fps, 51 vs 48 ms: worse
 $env:LARP_BARRIER_MERGE = "0"  # OFF 12-11 (with RT_BUILD_BARRIERS): 31.6 on vs 33.6 off base fps, 51 vs 49 ms: worse

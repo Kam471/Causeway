@@ -198,6 +198,7 @@ export const META: Record<string, Meta> = {
   LARP_BARRIER_MERGE: ['Merged barriers', 'performance', 'On by default. From OceanDrive', INV],
   LARP_CPU_WAVE1: ['Vodka CPU wave 1', 'performance', 'On by default. From Vodka', INV],
   LARP_FG_RESUME: ['Frame gen comes back', 'frames', 'On by default. After map, pause or a skipped cutscene', INV],
+  LARP_SL_39_BACKOFF: ['Wait out a memory refusal', 'frames', 'On by default. A result-39 refusal is re-asked at most once a second', INV],
   LARP_AUDIO_MMCSS: ['Audio priority', 'audio', 'On by default. Game audio gets pro audio priority', INV],
   // ab-1227 (12-11): on in the build, the "0" line turns them off
   LARP_RT_BUILD_BARRIERS: ['RT build barriers', 'performance', 'Off: tested with merged barriers', INV],

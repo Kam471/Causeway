@@ -2297,6 +2297,16 @@ fn sl_stretched(side: &mut Presenting, window: [u32; 2], format: DXGI_FORMAT) ->
     Some(t)
 }
 
+/// Whether a stuck one-frame-a-present DLSS-G is switched off to be
+/// switched on again. A result-39 refusal is not a bypass: switching it
+/// off and on cannot free the card's memory and stalls for seconds, and
+/// with `LARP_SL_39_BACKOFF` the refusal itself is only re-asked once a
+/// second, so there is nothing to toggle. Off (`backoff_on` false) keeps
+/// the old always-toggle behaviour.
+fn should_toggle(set_result: i32, presented: u32, backoff_on: bool) -> bool {
+    !(backoff_on && presented < 2 && set_result == crate::fgresume::OUT_OF_VRAM)
+}
+
 /// Why one frame a present is stuck, for the warning in `streamline_frame`:
 /// the reason with the higher present count this episode, or the last
 /// `slDLSSGSetOptions` result on a tie (a refused count is only claimed
@@ -2703,23 +2713,38 @@ fn streamline_frame(
                             .unwrap_or_default()
                     );
                 }
-                crate::streamline::dlssg(false, count);
-                SL_GIVEN_LAST.store(false, Relaxed);
-                tracing::warn!(
-                    presents = stuck,
-                    tries,
-                    status = format_args!("{status:#x}"),
-                    hdr10,
-                    set_result,
-                    state_result,
-                    est_vram_mb = crate::streamline::est_vram_mb(est_vram_bytes),
-                    min_width_or_height,
-                    buffers = crate::host::buffers(),
-                    refused,
-                    one_frame,
-                    "DLSS frame generation: showed one frame a present that long; switched off to be \
-                     switched on again"
-                );
+                if should_toggle(set_result, presented, crate::streamline::backoff_39_enabled()) {
+                    crate::streamline::dlssg(false, count);
+                    SL_GIVEN_LAST.store(false, Relaxed);
+                    tracing::warn!(
+                        presents = stuck,
+                        tries,
+                        status = format_args!("{status:#x}"),
+                        hdr10,
+                        set_result,
+                        state_result,
+                        est_vram_mb = crate::streamline::est_vram_mb(est_vram_bytes),
+                        min_width_or_height,
+                        buffers = crate::host::buffers(),
+                        refused,
+                        one_frame,
+                        "DLSS frame generation: showed one frame a present that long; switched off to be \
+                         switched on again"
+                    );
+                } else {
+                    // Refused (result 39), not bypassing: an off/on toggle
+                    // frees nothing and stalls, so none is made. SL_STUCK
+                    // was reset above and the tries counted, which bounds
+                    // this line's cadence; DLSS-G is simply re-asked once
+                    // the backoff is due and takes effect when 39 clears.
+                    tracing::debug!(
+                        presents = stuck,
+                        tries,
+                        set_result,
+                        state_result,
+                        "DLSS frame generation: showed one frame a present that long, but Streamline refused switch-on (result 39); not toggling off and on"
+                    );
+                }
             }
         }
         static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -2992,6 +3017,19 @@ mod stuck_why_tests {
         assert_eq!(stuck_why(5, 1, 10, 3), Some(Why::Refused(5)));
         assert_eq!(stuck_why(0, 1, 0, 10), Some(Why::OneFrame));
         assert_eq!(stuck_why(0, 1, 3, 10), Some(Why::OneFrame));
+    }
+
+    #[test]
+    fn a_refusal_is_not_toggled_but_a_bypass_is() {
+        // Backoff on: only 39 with under two presented a present refuses the toggle.
+        assert!(!should_toggle(OUT_OF_VRAM, 1, true));
+        assert!(!should_toggle(OUT_OF_VRAM, 0, true));
+        assert!(should_toggle(OUT_OF_VRAM, 2, true));
+        assert!(should_toggle(OUT_OF_VRAM, 4, true));
+        assert!(should_toggle(0, 1, true));
+        assert!(should_toggle(5, 1, true));
+        // Backoff off (LARP_SL_39_BACKOFF=0): today's always-toggle.
+        assert!(should_toggle(OUT_OF_VRAM, 1, false));
     }
 
     #[test]

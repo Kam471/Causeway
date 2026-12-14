@@ -630,6 +630,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Frame generation comes back after the map, pause or a skipped cutscene.',
     detail: 'Before, frame generation could stay off after the map or pause menu (dilih). Untested in play yet. On by default.',
   },
+  LARP_SL_39_BACKOFF: {
+    fps: 'no cost', risk: 'safe', why: 'On by default: stops the every-frame retry churn when Streamline refuses DLSS-G over its memory budget.',
+    speed: 'good', ...SAME,
+    simple: 'When Streamline refuses frame generation (result 39, card memory), wait a second before asking again.',
+    detail: 'After Streamline refuses to switch DLSS-G on (result 39), the layer re-asks at most once a second for the same count instead of on every present, and no longer switches DLSS-G off and on to clear a refusal. A count change, a menu toggle or a map/pause asks again at once. Off (0) restores the immediate retry. Not measured on this rig yet.',
+  },
   LARP_AUDIO_MMCSS: {
     fps: 'no cost', risk: 'safe', why: 'On: steadier sound.',
     speed: 'good', ...SAME,

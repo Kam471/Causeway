@@ -37,8 +37,9 @@
 //! carry ([`crate::reflex`]), so the constants and the present match.
 
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
@@ -969,6 +970,49 @@ fn capped_count(on: bool, count: u32, cap: u32) -> u32 {
     if on && cap > 0 { count.min(cap) } else { count }
 }
 
+/// How long a result-39 refusal of DLSS-G on is left alone before it is
+/// asked again: retrying every present re-runs the whole step-down ladder
+/// (and the off/on toggle that follows a refusal stalls for seconds)
+/// while the card is over Streamline's budget, which no retry frees.
+const REFUSAL_39_BACKOFF: Duration = Duration::from_secs(1);
+
+/// The last result-39 refusal of DLSS-G on: its options key and when the
+/// ladder ended. Any off call clears it (a menu toggle, a map or pause, a
+/// resize), so the next on asks at once; a different count is a different
+/// key and is never held back.
+static REFUSED_39: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+/// `LARP_SL_39_BACKOFF` (default on; `0`/`off` is the old behaviour: a
+/// refused count is asked again on the next present).
+pub(crate) fn backoff_39_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_SL_39_BACKOFF", env_switch("LARP_SL_39_BACKOFF"), "Streamline: a result-39 refusal of DLSS-G on backs off 1 s"))
+}
+
+fn refused_39_held() -> std::sync::MutexGuard<'static, Option<(u32, Instant)>> {
+    REFUSED_39.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A refused on may be asked again once this long has passed.
+fn retry_due(elapsed: Duration) -> bool {
+    elapsed >= REFUSAL_39_BACKOFF
+}
+
+/// Whether an on for `key` at `now` is still inside the backoff of the
+/// last refusal of that same key.
+fn backoff_suppresses(enabled: bool, stored: Option<(u32, Instant)>, key: u32, now: Instant) -> bool {
+    enabled && stored.is_some_and(|(k, at)| k == key && !retry_due(now.duration_since(at)))
+}
+
+/// Whether DLSS-G's state is filled: cleanly, or under result 39, Streamline's
+/// out-of-memory warning, which still writes the state (the most it can
+/// generate is never 0 then) - so `state_result=39` beside a healthy
+/// presented count is Streamline warning on that very call, not a stale
+/// readout. Without `LARP_FG_RESUME` the warning is not taken as filled.
+fn state_accepted(result: i32, most: u32, resume_on: bool) -> bool {
+    result == 0 || (result == crate::fgresume::OUT_OF_VRAM && most != 0 && resume_on)
+}
+
 /// DLSS-G on (`count` frames generated to each of the title's) or off,
 /// for the presents after this; given only where it changes. Its resources
 /// are kept while it is off, so it comes back without a stall. When Streamline
@@ -976,12 +1020,25 @@ fn capped_count(on: bool, count: u32, cap: u32) -> u32 {
 /// remembered ([`stepped_down_max`]).
 pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     let Some(api) = api() else { return false };
+    if !on {
+        // Off for any reason (the menu, a map or pause, a resize): the next
+        // on is for a fresh start, so a remembered refusal must not hold it.
+        *refused_39_held() = None;
+    }
     let stepping = step_down_enabled();
     let requested = count;
     let count = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
     let key = 1 + u32::from(on) * 8 + count;
     if GIVEN.load(Relaxed) == key {
         return true;
+    }
+    // Inside the backoff of the same key's result-39 refusal: ask nothing
+    // this present. SET_RESULT still holds that refusal (it is the result
+    // of the last slDLSSGSetOptions), so the reason accounting in
+    // crate::fgresume is unchanged; the retry goes out once due, and a
+    // success then clears both the record and the result.
+    if on && backoff_suppresses(backoff_39_enabled(), *refused_39_held(), key, Instant::now()) {
+        return false;
     }
     let frame = FRAME.get().copied();
     let viewport = viewport();
@@ -1019,12 +1076,18 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
                 tracing::info!(requested, active = count, "Streamline: stepped DLSS-G generated frames down to what it accepts");
             }
             GIVEN.store(1 + u32::from(on) * 8 + count, Relaxed);
+            *refused_39_held() = None;
             tracing::debug!(on, count, "Streamline: DLSS-G options given");
             return true;
         }
         if stepping && on && count > 1 {
             count -= 1;
             continue;
+        }
+        if on && result == crate::fgresume::OUT_OF_VRAM {
+            // The ladder ended in 39: remember the asked key and when, so
+            // the next presents do not re-run it every frame.
+            *refused_39_held() = Some((key, Instant::now()));
         }
         said("slDLSSGSetOptions", result);
         return false;
@@ -1071,8 +1134,7 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32, u64, u32)> {
     STATE_RESULT.store(result, Relaxed);
     // Out of memory is a warning: the state is still written (its most is
     // never 0 when it is), and without it every present looks like one frame.
-    let filled = result == crate::fgresume::OUT_OF_VRAM && state.num_frames_to_generate_max != 0 && crate::fgresume::on();
-    (result == 0 || filled).then_some((
+    state_accepted(result, state.num_frames_to_generate_max, crate::fgresume::on()).then_some((
         state.status,
         state.num_frames_actually_presented,
         state.num_frames_to_generate_max,
@@ -1113,6 +1175,36 @@ mod port_tests {
         assert_eq!(est_vram_mb(1 << 20), 1);
         assert_eq!(est_vram_mb((13 << 20) + 999), 13);
         assert_eq!(est_vram_mb(u64::MAX), u64::MAX >> 20);
+    }
+
+    #[test]
+    fn a_result_39_refusal_backs_off_for_one_second() {
+        assert!(!retry_due(Duration::ZERO));
+        assert!(!retry_due(Duration::from_millis(999)));
+        assert!(retry_due(Duration::from_secs(1)));
+        assert!(retry_due(Duration::from_secs(30)));
+        let at = Instant::now();
+        let key = 1 + 8 + 3;
+        // Same key, fresh: held back. Due, another key, nothing stored, or
+        // the switch off: asked again at once (a count change or a menu
+        // toggle, which clears REFUSED_39 through an off call, bypasses).
+        assert!(backoff_suppresses(true, Some((key, at)), key, at));
+        assert!(backoff_suppresses(true, Some((key, at)), key, at + Duration::from_millis(999)));
+        assert!(!backoff_suppresses(true, Some((key, at)), key, at + Duration::from_secs(1)));
+        assert!(!backoff_suppresses(true, Some((key, at)), key + 1, at));
+        assert!(!backoff_suppresses(true, None, key, at));
+        assert!(!backoff_suppresses(false, Some((key, at)), key, at));
+    }
+
+    #[test]
+    fn a_state_is_filled_cleanly_or_under_a_39_warning() {
+        // 39 with a filled state: presented counts from this same call are
+        // real beside state_result=39, not stale.
+        assert!(state_accepted(0, 0, false));
+        assert!(state_accepted(crate::fgresume::OUT_OF_VRAM, 5, true));
+        assert!(!state_accepted(crate::fgresume::OUT_OF_VRAM, 0, true));
+        assert!(!state_accepted(crate::fgresume::OUT_OF_VRAM, 5, false));
+        assert!(!state_accepted(1, 5, true));
     }
 
     #[test]
