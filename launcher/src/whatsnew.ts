@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.11',
+    lines: [
+      'Layer v23: retry a failed texture-heap allocator or placed-texture make instead of caching it forever (LARP_TEXHEAP_RETRY, on by default; 0 restores old)',
+      'Concurrent texture/allocator asks now wait for the in-flight make and share its result; enhanced DRED barrier breadcrumbs narrow device-removed ranges',
+    ],
+  },
+  {
     version: '1.4.10',
     lines: [
       'Layer v22: opt-in LARP_SL_REARM_RELEASE non-retaining FG rearm cycle for silent stalls (default off)',
