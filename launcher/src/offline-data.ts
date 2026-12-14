@@ -2,8 +2,8 @@
 // so `tests/offline.test.ts` can read them without a window.
 
 export const STAY_OFFLINE_KEY = 'causeway.stayOffline'
-export const OFFLINE_TEXT = "offline. friends come back when you're online"
-export const STAYING_TEXT = 'stay offline is on, so friends are paused. turn it off in settings.'
+export const OFFLINE_TEXT = "Offline. Friends come back when you're online"
+export const STAYING_TEXT = 'Stay offline is on, so friends are paused. Turn it off in settings.'
 
 /** the stored switch: off unless it says 1 */
 export function stayOffline(raw: string | null): boolean {

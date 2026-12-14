@@ -6,7 +6,8 @@ use std::cmp::Ordering;
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -17,6 +18,12 @@ pub const LATEST_URL: &str = "https://api.github.com/repos/Kam471/Causeway/relea
 const MAX_SETUP: u64 = 200 * 1024 * 1024;
 const MAX_SUMS: u64 = 64 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Windows' ERROR_CANCELLED: the UAC prompt was refused.
+const ERROR_CANCELLED: i32 = 1223;
+/// What the page shows when the owner refuses the update's UAC prompt.
+pub const UPDATE_CANCELLED: &str = "Update cancelled";
+/// The folder of the downloaded, verified setup (a PrivateDir kept for install).
+static CURRENT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// major, minor, patch and an optional pre-release tag (`0.2.0-beta.1`); build metadata dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,7 +139,7 @@ pub fn read_release(release: &serde_json::Value, current: &str) -> UpdateInfo {
         notes_line: release["body"].as_str().and_then(first_notes_line),
     };
     let Some(setup) = setup else {
-        info.note = Some("the latest release has no launcher setup".to_owned());
+        info.note = Some("The latest release has no launcher setup".to_owned());
         return info;
     };
     info.setup_name = name_of(setup);
@@ -140,20 +147,30 @@ pub fn read_release(release: &serde_json::Value, current: &str) -> UpdateInfo {
     info.setup_size = setup["size"].as_u64().unwrap_or(0);
     info.sums_url = sums.and_then(|s| s["browser_download_url"].as_str()).unwrap_or("").to_owned();
     let (Some(offered), Some(have)) = (offered_version(&tag, &info.setup_name), Version::parse(current)) else {
-        info.note = Some("the latest release has no version number".to_owned());
+        info.note = Some("The latest release has no version number".to_owned());
         return info;
     };
     info.latest = Some(format!("{}.{}.{}", offered.nums[0], offered.nums[1], offered.nums[2]));
     if offered <= have {
-        info.note = Some("causeway is up to date".to_owned());
+        info.note = Some("Causeway is up to date".to_owned());
     } else if info.sums_url.is_empty() {
-        info.note = Some("an update is out but has no SHA256SUMS, so it is not offered".to_owned());
-    } else if !info.setup_url.starts_with("https://github.com/") {
-        info.note = Some("an update is out but not on github, so it is not offered".to_owned());
+        info.note = Some("An update is out but has no SHA256SUMS, so it is not offered".to_owned());
+    } else if !release_url_ok(&info.setup_url, &tag) || !release_url_ok(&info.sums_url, &tag) {
+        info.note = Some("An update is out but not from Causeway's own release, so it is not offered".to_owned());
     } else {
         info.available = true;
     }
     info
+}
+
+/// A download of the release itself: `https://github.com/Kam471/Causeway/releases/download/<tag>/<file>`
+/// for the release's own tag, one plain file name after it.
+pub fn release_url_ok(url: &str, tag: &str) -> bool {
+    if tag.is_empty() || tag.contains("..") || tag.contains(['?', '#', '\\']) {
+        return false;
+    }
+    let prefix = format!("https://github.com/Kam471/Causeway/releases/download/{tag}/");
+    url.strip_prefix(&prefix).is_some_and(|file| !file.is_empty() && !file.contains(['/', '\\', '?', '#']) && file != "." && file != "..")
 }
 
 pub fn check(current: &str) -> Result<UpdateInfo> {
@@ -172,59 +189,197 @@ pub fn sum_for(sums: &str, name: &str) -> Option<String> {
     })
 }
 
-pub fn update_dir() -> PathBuf {
-    std::env::temp_dir().join("causeway-update")
+/* ---- private folders for files that run elevated ---- */
+
+/// %LOCALAPPDATA%\Causeway\run (the launcher's own data folder; %LOCALAPPDATA% is the user's
+/// alone), never %TEMP% or another shared place.
+fn private_base() -> Result<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData").join("Local")))
+        .filter(|p| p.is_absolute())
+        .context("Windows names no local app data folder")?;
+    Ok(local.join("Causeway").join("run"))
 }
 
-/// Downloads the setup and SHA256SUMS to %TEMP%\causeway-update\ and checks the setup against
-/// it. Returns the verified setup's path; on a mismatch the setup is deleted and the reason given.
+/// 32 hex digits from windows' random number generator; when that fails, sha256 of the time,
+/// the process id and an address.
+fn random_name() -> String {
+    use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    let mut buf = [0u8; 16];
+    let status = unsafe { BCryptGenRandom(None, &mut buf[..], BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if status.0 < 0 {
+        use sha2::{Digest, Sha256};
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let mut h = Sha256::new();
+        h.update(nanos.to_le_bytes());
+        h.update(std::process::id().to_le_bytes());
+        h.update((buf.as_ptr() as usize).to_le_bytes());
+        let digest = h.finalize();
+        buf.copy_from_slice(&digest[..16]);
+    }
+    net::hex(&buf)
+}
+
+/// A fresh folder with an unpredictable name under private_base()\<kind>, made with create_dir so
+/// it is never one that was there before. Removed with what is in it when dropped, unless kept.
+pub struct PrivateDir(Option<PathBuf>);
+
+impl PrivateDir {
+    pub fn new(kind: &str) -> Result<PrivateDir> {
+        let base = private_base()?.join(kind);
+        fs::create_dir_all(&base).with_context(|| format!("Making {}", base.display()))?;
+        for _ in 0..8 {
+            let path = base.join(random_name());
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(PrivateDir(Some(path))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(anyhow::Error::new(e).context(format!("Making {}", path.display()))),
+            }
+        }
+        bail!("Could not make a private folder in {}", base.display())
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or(Path::new(""))
+    }
+
+    /// The folder stays after this (the caller removes it).
+    pub fn keep(mut self) -> PathBuf {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+/// Removes what earlier runs left in private_base()\<kind> (a crash, a cancelled update).
+pub fn sweep_private(kind: &str) {
+    let Ok(base) = private_base() else { return };
+    if let Ok(entries) = fs::read_dir(base.join(kind)) {
+        for entry in entries.flatten() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Downloads the setup and SHA256SUMS to a fresh PrivateDir and checks the setup against it.
+/// Returns the verified setup's path; on a mismatch the folder is deleted and the reason given.
 pub fn download(info: &UpdateInfo, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
     if !info.available {
-        bail!("no update to download");
+        bail!("No update to download");
     }
     let name = Path::new(&info.setup_name)
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty() && !n.contains(['/', '\\']))
-        .context("the setup has no usable file name")?
+        .context("The setup has no usable file name")?
         .to_owned();
-    let dir = update_dir();
-    let sums_path = dir.join("SHA256SUMS");
-    net::download(&info.sums_url, &sums_path, MAX_SUMS, |_, _| {}, || false).context("downloading SHA256SUMS")?;
-    let sums = fs::read_to_string(&sums_path).context("reading SHA256SUMS")?;
+    // only the newest download is kept
+    *CURRENT.lock().unwrap() = None;
+    sweep_private("update");
+    let dir = PrivateDir::new("update")?;
+    let sums_path = dir.path().join("SHA256SUMS");
+    net::download(&info.sums_url, &sums_path, MAX_SUMS, |_, _| {}, || false).context("Downloading SHA256SUMS")?;
+    let sums = fs::read_to_string(&sums_path).context("Reading SHA256SUMS")?;
     let expected = sum_for(&sums, &name).context("SHA256SUMS does not list the setup, so it was not used")?;
-    let setup = dir.join(&name);
-    let actual = net::download(&info.setup_url, &setup, MAX_SETUP, progress, || false).context("downloading the setup")?;
-    if let Err(e) = net::verify_sha256(&expected, &actual) {
-        let _ = fs::remove_file(&setup);
-        return Err(e);
-    }
+    let setup = dir.path().join(&name);
+    let actual = net::download(&info.setup_url, &setup, MAX_SETUP, progress, || false).context("Downloading the setup")?;
+    net::verify_sha256(&expected, &actual)?;
+    let _ = fs::remove_file(&sums_path);
+    *CURRENT.lock().unwrap() = Some(dir.keep());
     Ok(setup)
 }
 
-/// Runs the verified setup silently (`/S`, windows asks for permission), then starts causeway
-/// again. The caller exits right after. Never while the game runs.
+fn quote_ps(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// base64 for powershell's -EncodedCommand
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (c.get(1).copied().unwrap_or(0) as u32) << 8 | c.get(2).copied().unwrap_or(0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// `script` as powershell's -EncodedCommand wants it: base64 of its UTF-16LE.
+fn encoded_command(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    base64(&bytes)
+}
+
+/// The elevated part: waits for this causeway to close, runs the setup silently, removes its folder.
+fn install_script(setup: &Path, dir: &Path, launcher_pid: u32) -> String {
+    format!(
+        "Wait-Process -Id {launcher_pid} -Timeout 60 -ErrorAction SilentlyContinue; Start-Process -FilePath {} -ArgumentList '/S' -Wait; Remove-Item -LiteralPath {} -Recurse -Force -ErrorAction SilentlyContinue",
+        quote_ps(&setup.to_string_lossy()),
+        quote_ps(&dir.to_string_lossy())
+    )
+}
+
+/// The non-elevated powershell that asks for the elevated one and prints its process id. A refused
+/// UAC prompt makes Start-Process fail (or return nothing): exit 1223, nothing runs.
+fn elevate_script(inner: &str) -> String {
+    format!(
+        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{}' }} catch {{ exit {ERROR_CANCELLED} }}; if (-not $p) {{ exit {ERROR_CANCELLED} }}; Write-Output $p.Id; exit 0",
+        encoded_command(inner)
+    )
+}
+
+/// Not elevated: waits (10 minutes at most) for the elevated setup to end, then starts causeway.
+fn relaunch_script(elevated_pid: u32, me: &Path) -> String {
+    let me = quote_ps(&me.to_string_lossy());
+    format!(
+        "$n = 0; while ((Get-Process -Id {elevated_pid} -ErrorAction SilentlyContinue) -and $n -lt 1200) {{ Start-Sleep -Milliseconds 500; $n++ }}; if (Test-Path -LiteralPath {me}) {{ Start-Process -FilePath {me} }}"
+    )
+}
+
+/// Asks windows for permission first (one UAC prompt) and only then commits: an elevated
+/// powershell waits for this causeway to close and runs the verified setup silently (`/S`), and a
+/// plain one starts causeway again when the setup is done. The caller exits right after Ok. When
+/// the prompt is refused nothing runs and the error is UPDATE_CANCELLED: causeway keeps running.
+/// Never while the game runs.
 pub fn install(setup: &Path) -> Result<()> {
     if crate::rig::game_running() {
-        bail!("close the game first: causeway never updates while it runs");
+        bail!("Close the game first: Causeway never updates while it runs");
     }
-    let dir = update_dir();
+    let dir = CURRENT.lock().unwrap().clone().context("That is not a downloaded update")?;
     if setup.parent() != Some(dir.as_path()) || !setup.is_file() {
-        bail!("that is not a downloaded update");
+        bail!("That is not a downloaded update");
     }
-    let me = std::env::current_exe().context("finding causeway's own exe")?;
-    let quote = |p: &Path| p.display().to_string().replace('\'', "''");
-    let script = format!(
-        "Start-Sleep -Seconds 2; $p = Start-Process -FilePath '{}' -ArgumentList '/S' -Verb RunAs -Wait -PassThru; if (Test-Path -LiteralPath '{}') {{ Start-Process -FilePath '{}' }}",
-        quote(setup),
-        quote(&me),
-        quote(&me)
-    );
-    Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+    let me = std::env::current_exe().context("Finding Causeway's own exe")?;
+    let outer = elevate_script(&install_script(setup, &dir, std::process::id()));
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &outer])
+        .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .context("starting the setup")?;
+        .output()
+        .context("Starting the setup")?;
+    match out.status.code() {
+        Some(0) => {}
+        Some(ERROR_CANCELLED) => bail!(UPDATE_CANCELLED),
+        code => bail!("The setup did not start (exit {})", code.map_or("none".to_owned(), |c| c.to_string())),
+    }
+    // the setup runs now whatever happens here: without its process id causeway is not restarted
+    if let Ok(pid) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &relaunch_script(pid, &me)])
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
     Ok(())
 }
 
@@ -293,6 +448,74 @@ mod tests {
         assert_eq!(read_release(&r, "0.1.0").notes_line, None);
         r["body"] = serde_json::json!("Faster friends list\nmore");
         assert_eq!(read_release(&r, "0.1.0").notes_line.as_deref(), Some("Faster friends list"));
+    }
+
+    #[test]
+    fn only_the_releases_own_files_are_offered() {
+        let tag = "launcher-v0.2.0";
+        let own = "https://github.com/Kam471/Causeway/releases/download/launcher-v0.2.0/Causeway_0.2.0_x64-setup.exe";
+        assert!(release_url_ok(own, tag));
+        assert!(!release_url_ok(own, "launcher-v0.1.0"));
+        assert!(!release_url_ok(own, ""));
+        assert!(!release_url_ok("https://github.com/Other/Causeway/releases/download/launcher-v0.2.0/x.exe", tag));
+        assert!(!release_url_ok("https://github.com/Kam471/Causeway/releases/download/launcher-v0.2.0/", tag));
+        assert!(!release_url_ok("https://github.com/Kam471/Causeway/releases/download/launcher-v0.2.0/a/b.exe", tag));
+        assert!(!release_url_ok("http://github.com/Kam471/Causeway/releases/download/launcher-v0.2.0/x.exe", tag));
+        assert!(!release_url_ok("https://github.com/Kam471/Causeway/releases/download/launcher-v0.2.0.evil.com/x.exe", tag));
+        // a release whose setup or sums come from elsewhere is not offered
+        let mut r = release(tag, &["Causeway_0.2.0_x64-setup.exe", "SHA256SUMS"]);
+        assert!(read_release(&r, "0.1.0").available);
+        r["assets"][1]["browser_download_url"] = serde_json::json!("https://example.com/SHA256SUMS");
+        let i = read_release(&r, "0.1.0");
+        assert!(!i.available && i.note.is_some());
+        let mut r = release(tag, &["Causeway_0.2.0_x64-setup.exe", "SHA256SUMS"]);
+        r["assets"][0]["browser_download_url"] = serde_json::json!("https://github.com/Kam471/Causeway/releases/download/launcher-v0.1.0/Causeway_0.2.0_x64-setup.exe");
+        assert!(!read_release(&r, "0.1.0").available);
+    }
+
+    #[test]
+    fn base64_is_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"M"), "TQ==");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"Man"), "TWFu");
+        // "ab" as UTF-16LE
+        assert_eq!(encoded_command("ab"), "YQBiAA==");
+    }
+
+    #[test]
+    fn a_refused_update_prompt_runs_nothing() {
+        let inner = install_script(Path::new(r"C:\Users\x\AppData\Local\Causeway\run\update\ab\Causeway_0.2.0_x64-setup.exe"), Path::new(r"C:\it's"), 42);
+        assert!(inner.starts_with("Wait-Process -Id 42 -Timeout 60"));
+        assert!(inner.contains(r"Start-Process -FilePath 'C:\Users\x\AppData\Local\Causeway\run\update\ab\Causeway_0.2.0_x64-setup.exe' -ArgumentList '/S' -Wait"));
+        assert!(inner.ends_with(r"Remove-Item -LiteralPath 'C:\it''s' -Recurse -Force -ErrorAction SilentlyContinue"));
+        let outer = elevate_script(&inner);
+        assert!(outer.starts_with("$ErrorActionPreference = 'Stop'; try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs"));
+        assert!(outer.contains(&format!("'-EncodedCommand','{}' }} catch {{ exit 1223 }}", encoded_command(&inner))));
+        assert!(outer.ends_with("if (-not $p) { exit 1223 }; Write-Output $p.Id; exit 0"));
+        let again = relaunch_script(7, Path::new(r"C:\Program Files\Causeway\causeway.exe"));
+        assert!(again.contains("Get-Process -Id 7 "));
+        assert!(again.ends_with(r"Start-Process -FilePath 'C:\Program Files\Causeway\causeway.exe' }"));
+    }
+
+    #[test]
+    fn private_dirs_are_fresh_and_removed() {
+        let a = random_name();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, random_name());
+        // only where LOCALAPPDATA is set (always on windows): a folder under it, gone when dropped
+        if std::env::var_os("LOCALAPPDATA").is_some() {
+            let d = PrivateDir::new("test").unwrap();
+            let path = d.path().to_path_buf();
+            assert!(path.is_dir());
+            assert!(path.starts_with(PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Causeway").join("run").join("test")));
+            drop(d);
+            assert!(!path.exists());
+            let kept = PrivateDir::new("test").unwrap().keep();
+            assert!(kept.is_dir());
+            let _ = fs::remove_dir_all(&kept);
+        }
     }
 
     #[test]

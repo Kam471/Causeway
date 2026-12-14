@@ -6,13 +6,13 @@ import { test } from 'node:test'
 import { icons } from '../src/icons.ts'
 import { ONBOARD_KEY, TOUR_STEPS, tourStep } from '../src/onboarding.ts'
 
-test('the intro has eight cards with short lowercase text', () => {
+test('the intro has eight cards with short text that starts with a capital', () => {
   assert.equal(TOUR_STEPS.length, 8)
   assert.equal(ONBOARD_KEY, 'causeway.onboarded')
   for (const s of TOUR_STEPS) {
     assert.ok(s.body.length >= 1 && s.body.length <= 3, `${s.id}: one to three sentences`)
     for (const t of [s.title, ...s.body, s.action?.label ?? '']) {
-      assert.equal(t, t.toLowerCase(), `${s.id}: lowercase`)
+      if (t) assert.match(t, /^[A-Z0-9]/, `${s.id}: starts with a capital or a digit`)
       assert.ok(!/[–—]/.test(t), `${s.id}: no dashes`)
       assert.ok(t.length <= 110, `${s.id}: short`)
     }

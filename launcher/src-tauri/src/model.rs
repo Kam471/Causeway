@@ -319,12 +319,17 @@ impl State {
 
     /// Set-Sw of the prototype. `val` None keeps the current value; off forgets the value (it is
     /// the daily one when turned on again); a choice equal to the daily one is no override.
-    pub fn set(&mut self, daily: &Daily, name: &str, on: bool, val: Option<String>) {
-        let Some(d) = daily.default_of(name) else { return };
+    /// Returns false, and changes nothing, for a value that is not safe to paste into the script
+    /// (see `safe_value`).
+    pub fn set(&mut self, daily: &Daily, name: &str, on: bool, val: Option<String>) -> bool {
+        let Some(d) = daily.default_of(name) else { return true };
         let mut val = match val {
             Some(v) => v,
             None => self.effective(daily, name).map(|e| e.val).unwrap_or_default(),
         };
+        if on && !safe_value(daily, name, &val) {
+            return false;
+        }
         if !on {
             val = d.val.clone();
         }
@@ -335,7 +340,23 @@ impl State {
         } else {
             self.overrides.insert(name.to_owned(), Value { on, val });
         }
+        true
     }
+}
+
+/// A value the run copy may hold for a switch: one of the daily script's own values for that
+/// name, a double-quoted string with nothing PowerShell would end or expand (no `"`, backtick,
+/// `$`, line breaks or other control characters), or `Join-Path $here|$bin '<folder>'` with no
+/// quote in the folder. `rewrite` pastes the value into a script that runs with
+/// -ExecutionPolicy Bypass, so anything else (from the page or a hand-edited launcher.json) is refused.
+pub fn safe_value(daily: &Daily, name: &str, val: &str) -> bool {
+    static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^"[^"`$\x00-\x1f\x7f]*"$"#).unwrap());
+    static JOIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^Join-Path \$(?i:here|bin) '[^'`$\x00-\x1f\x7f]+'$").unwrap());
+    if daily.get(name).is_some_and(|s| s.lines.iter().any(|l| l.val == val)) {
+        return true;
+    }
+    val.len() <= 1024 && (QUOTED.is_match(val) || JOIN.is_match(val))
 }
 
 /// Write-Run of the prototype: the daily lines with each overridden switch rewritten.
@@ -348,6 +369,11 @@ pub fn rewrite(daily: &Daily, state: &State) -> (Vec<String>, Vec<String>) {
     let mut changed: Vec<(usize, String)> = Vec::new();
     for s in &daily.switches {
         let Some(o) = state.overrides.get(&s.name) else { continue };
+        // a value that could break out of its line (a damaged or hand-edited launcher.json) is
+        // no choice: the daily lines stay as they are
+        if o.on && !safe_value(daily, &s.name, &o.val) {
+            continue;
+        }
         let pick = if o.on {
             s.lines
                 .iter()
@@ -434,7 +460,7 @@ pub struct RunSummary {
     pub clean_end: bool,
     pub first_error: String,
     pub lines: u32,
-    /// the graphics card as the layer's start banner names it: "name · driver N · N gb"
+    /// the graphics card as the layer's start banner names it: "name · driver N · N GB"
     pub gpu: String,
     /// a plain-word guess at what ended the run, from the first known crash sign in the log; "" when none
     pub cause: String,
@@ -463,7 +489,7 @@ fn gpu_of(line: &str) -> Option<String> {
     words.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let mut out = format!("{} · driver {}", words.join(" "), &m[2]);
     if let Some(mib) = m.get(3).and_then(|x| x.as_str().parse::<f64>().ok()) {
-        out.push_str(&format!(" · {:.0} gb", mib / 1024.0));
+        out.push_str(&format!(" · {:.0} GB", mib / 1024.0));
     }
     Some(out)
 }
@@ -658,6 +684,35 @@ $env:LARP_RATE = $opt['frame_rate']\r\n";
 
     fn set(st: &mut State, d: &Daily, n: &str, on: bool, v: Option<&str>) {
         st.set(d, n, on, v.map(str::to_owned));
+    }
+
+    #[test]
+    fn a_value_that_breaks_out_of_its_line_is_refused() {
+        let d = daily();
+        for bad in [
+            "\"1\"\r\nStart-Process calc\r\n$env:X = \"",
+            "\"$(Start-Process calc)\"",
+            "\"a`\"b\"",
+            "\"1\"; Start-Process calc",
+            "1",
+            "Join-Path $bin 'x'; calc",
+            "Join-Path $env:TEMP 'x'",
+            "Join-Path $bin 'x\r\ny'",
+        ] {
+            assert!(!safe_value(&d, "LARP_ALPHA", bad), "{bad:?}");
+            let mut st = State::default();
+            assert!(!st.set(&d, "LARP_ALPHA", true, Some(bad.to_owned())), "{bad:?}");
+            assert!(st.overrides.is_empty(), "nothing stored for {bad:?}");
+        }
+        // a hand-edited launcher.json with such a value: the run copy keeps the daily line
+        let mut st = State::default();
+        st.overrides.insert("LARP_ALPHA".into(), Value { on: true, val: "\"1\"\r\ncalc\r\n#\"".into() });
+        assert!(rewrite(&d, &st).1.is_empty());
+        // what the page sends is fine: typed text through quote(), pack folders, the script's own lines
+        for good in ["\"2\"", "\"C:\\some folder\\x\"", "\"\"", "Join-Path $here 'shader-packs\\grp-mesh'", "Join-Path $bin 'other'"] {
+            assert!(safe_value(&d, "LARP_ALPHA", good), "{good:?}");
+        }
+        assert!(safe_value(&d, "LARP_PACK", "\"..\\packs\\forks\""), "a value the daily script has itself");
     }
 
     #[test]
@@ -1032,7 +1087,7 @@ $env:LARP_C = \"1\"
         assert_eq!(s.lines, 11);
         assert_eq!(s.gpu, "");
         let s = summarize_log("gpu            ACME ACME Pixel 9000 (vendor 0x1, device 0x2), driver 12.34; SM 6.8, 15995 MiB own memory; more\r\n");
-        assert_eq!(s.gpu, "ACME Pixel 9000 · driver 12.34 · 16 gb");
+        assert_eq!(s.gpu, "ACME Pixel 9000 · driver 12.34 · 16 GB");
         assert_eq!(gpu_of("gpu  Card (vendor 0x1, device 0x2), driver 7; nothing else"), Some("Card · driver 7".into()));
         // a start that never reached the layer's own lines
         let s = summarize_log("build   x\r\nsettings   y\r\n");

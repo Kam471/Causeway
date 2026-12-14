@@ -58,6 +58,8 @@ export interface Paths {
   exe: string
   log: string
   logs: string
+  /** a Causeway folder was found; false: the first-start picker asks for it */
+  found?: boolean
 }
 
 export interface Snapshot {

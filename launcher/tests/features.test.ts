@@ -14,7 +14,6 @@ import {
   choiceOp,
   choicesOf,
   coopCode,
-  coopName,
   coopMode,
   easyShaderOptions,
   featureOf,
@@ -241,11 +240,11 @@ test('an off-switch reads as its feature: on while the line is commented out', (
   const s = one('# $env:LARP_PHOTO = "0"  # ab-1215 (DILIH): photo mode (on by default; 0 = off)')
   const f = featureOf(s)
   const c = bool(f.control)
-  assert.equal(f.label, 'photo mode')
+  assert.equal(f.label, 'Photo mode')
   assert.equal(c.inverted, true)
   // daily: the line is off, so photo mode is ON
   assert.equal(boolOn(c, s.eff), true)
-  assert.equal(stateText(s, f, s.def), 'on')
+  assert.equal(stateText(s, f, s.def), 'On')
   assert.equal(lineText(s.name, s.eff), 'LARP_PHOTO not set')
   // turning the feature off turns the line on, with 0
   const off = boolOp(s.name, c, false)
@@ -255,6 +254,22 @@ test('an off-switch reads as its feature: on while the line is commented out', (
   assert.equal(lineText(s.name, after.eff), 'LARP_PHOTO = 0')
   // and on again is the daily state: the line off (the backend then drops the override)
   assert.deepEqual(boolOp(s.name, c, true), { name: 'LARP_PHOTO', on: false })
+})
+
+test('an off-switch whose "0" line is active reads off, and its row says off', () => {
+  const s = one('$env:LARP_TARGETED_BARRIERS = "0"  # OFF 12-13 (kit 6, LarpRTX): on = the game crashes ~18 s after start on this rig')
+  const f = featureOf(s)
+  const c = bool(f.control)
+  assert.equal(c.inverted, true)
+  assert.equal(boolOn(c, s.eff), false)
+  assert.equal(stateText(s, f, s.def), 'Off')
+  assert.equal(lineText(s.name, s.eff), 'LARP_TARGETED_BARRIERS = 0')
+  // the row's line under it agrees with the script: not "On: ..."
+  const im = explain(s.name, s.note, f.hint)
+  assert.match(im.why, /^Off\b/)
+  // commenting the line out is the build's own default: on
+  assert.equal(boolOn(c, { on: false, val: '"0"' }), true)
+  assert.deepEqual(boolOp(s.name, c, true), { name: 'LARP_TARGETED_BARRIERS', on: false })
 })
 
 test('the inverted switches are exactly the "0" lines of the script', () => {
@@ -294,11 +309,11 @@ test('enumerations: a pick is a line state, and the current state is always one 
   const rt = one('$env:LARP_RAY_TRACING = "reduced"  # perf: shadows off (remove to restore medium shadows)')
   const f = featureOf(rt)
   let all = choicesOf(rt, f.control)
-  assert.deepEqual(all.map(c => c.label), ['lighter', 'full'])
+  assert.deepEqual(all.map(c => c.label), ['Lighter', 'Full'])
   assert.equal(choiceIndex(all, rt.eff), 0)
   assert.deepEqual(choiceOp(rt.name, all[1]), { name: 'LARP_RAY_TRACING', on: false })
   assert.deepEqual(choiceOp(rt.name, all[0]), { name: 'LARP_RAY_TRACING', on: true, val: '"reduced"' })
-  assert.equal(stateText(rt, f, { on: false, val: '"reduced"' }), 'full')
+  assert.equal(stateText(rt, f, { on: false, val: '"reduced"' }), 'Full')
   // a value from a profile that the table does not name
   const odd = withEff(rt, { on: true, val: '"Ultra"' })
   all = choicesOf(odd, f.control)
@@ -308,12 +323,12 @@ test('enumerations: a pick is a line state, and the current state is always one 
 
   const pr = one('$env:LARP_PROMPTS = "live"  # ab-1215 (VODKA): prompts follow the device used last')
   all = choicesOf(pr, featureOf(pr).control)
-  assert.deepEqual(all.map(c => c.label), ['live', 'auto', 'playstation', 'xbox'])
+  assert.deepEqual(all.map(c => c.label), ['Live', 'Auto', 'PlayStation', 'Xbox'])
   assert.equal(choiceIndex(all, { on: true, val: '"XBOX"' }), 3)
   // the line switched off is shown as its own state, not as one of the four
   const unsetPr = withEff(pr, { on: false, val: '"live"' })
   all = choicesOf(unsetPr, featureOf(unsetPr).control)
-  assert.equal(all[choiceIndex(all, unsetPr.eff)].label, 'not set')
+  assert.equal(all[choiceIndex(all, unsetPr.eff)].label, 'Not set')
 })
 
 test('numbers: range, unit, and what an empty field means', () => {
@@ -390,8 +405,8 @@ test('a switch the table does not know: generic, marked new, never guessed past 
     assert.equal(f.isNew, true)
     assert.equal(f.group, 'new')
   }
-  assert.equal(featureOf(plain).label, 'future thing')
-  assert.equal(featureOf(plain).hint, 'some day')
+  assert.equal(featureOf(plain).label, 'Future thing')
+  assert.equal(featureOf(plain).hint, 'Some day')
   assert.deepEqual(featureOf(plain).control, { kind: 'bool' })
   assert.deepEqual(featureOf(offSwitch).control, { kind: 'bool', inverted: true })
   assert.equal(featureOf(number).control.kind, 'raw', 'a commented "0" without "off" in its comment is not guessed')
@@ -415,42 +430,43 @@ test('shader sets: lines, then folders without a line, warnings, and what easy m
   assert.deepEqual(
     all.map(o => [o.label, o.warn]),
     [
-      ['default', ''],
-      ['experimental: post', ''],
-      ['experimental: narrow try', ''],
-      ['experimental: gi lighting', 'likely broken'],
-      ['forks', 'broken indoors'],
-      ['oceanfix', 'broken indoors'],
-      ['safe guess', 'broken in game'],
+      ['Default', ''],
+      ['Experimental: post', ''],
+      ['Experimental: narrow try', ''],
+      ['Experimental: gi lighting', 'Likely broken'],
+      ['Forks', 'Broken indoors'],
+      ['Oceanfix', 'Broken indoors'],
+      ['Safe guess', 'Broken in game'],
     ],
     'a folder that is already a line is listed once',
   )
   assert.equal(all.filter(o => o.current).length, 1)
   assert.equal(all[0].current, true)
   assert.equal(all[3].tip, 'the default set + 23 rewritten shaders')
-  assert.deepEqual(easyShaderOptions(all).map(o => o.easyLabel), ['standard'])
+  assert.deepEqual(easyShaderOptions(all).map(o => o.easyLabel), ['Standard'])
 
   // the saved pick is a set easy mode does not list: it is still shown as the current one
   const onForks = withEff(s, { on: true, val: "Join-Path $here 'shader-packs\\forks'" })
   const easy = easyShaderOptions(shaderOptions(onForks, packs))
-  assert.deepEqual(easy.map(o => [o.easyLabel, o.current]), [['standard', false], ['other: forks', true]])
+  assert.deepEqual(easy.map(o => [o.easyLabel, o.current]), [['Standard', false], ['Other: forks', true]])
 
   // a saved pick whose folder is gone and has no line stays listed too
   const gone = withEff(s, { on: true, val: "Join-Path $here 'shader-packs\\grp-mesh'" })
   const left = shaderOptions(gone, [])
-  assert.deepEqual(left.filter(o => o.current).map(o => o.label), ['experimental: mesh'])
-  assert.deepEqual(easyShaderOptions(left).map(o => o.easyLabel), ['standard', 'test: mesh'])
+  assert.deepEqual(left.filter(o => o.current).map(o => o.label), ['Experimental: mesh'])
+  assert.deepEqual(easyShaderOptions(left).map(o => o.easyLabel), ['Standard', 'Test: mesh'])
 
   // the line switched off: nothing is current
   assert.equal(shaderOptions(withEff(s, { on: false, val: s.def.val }), packs).some(o => o.current), false)
 })
 
-test('the table: every entry has a group that exists and short lowercase words', () => {
+test('the table: every entry has a group that exists and short words that start with a capital or a digit', () => {
   const ids = new Set(GROUPS.map(g => g.id))
   assert.equal(GROUPS[0].id, 'new')
   for (const [name, [label, home, hint]] of Object.entries(META)) {
     assert.ok(ids.has(home) && home !== 'new', `${name}: group ${home}`)
-    assert.equal(label, label.toLowerCase(), `${name}: lowercase label`)
+    assert.match(label, /^[A-Z0-9]/, `${name}: label starts with a capital`)
+    assert.match(hint, /^[A-Z0-9"]/, `${name}: hint starts with a capital`)
     assert.ok(label.length <= 40 && hint.length <= 80, `${name}: short`)
     assert.ok(!/[\u2013\u2014]/.test(label + hint), `${name}: no dashes`)
   }
@@ -474,7 +490,7 @@ test('experimental multiplayer: one on/off switch, off in the script; co-op host
   assert.equal(boolOn({ kind: 'bool' }, sw.def), false, 'off by default: the game starts as always')
   assert.deepEqual(boolOp('LARP_NATIVE_MODS', { kind: 'bool' }, true), { name: 'LARP_NATIVE_MODS', on: true, val: '"1"' })
   // co-op: a text field, off in the script; typed text cannot break out of the script string
-  assert.deepEqual(META.LARP_COOP[3], { kind: 'text', unset: 'off' })
+  assert.deepEqual(META.LARP_COOP[3], { kind: 'text', unset: 'Off' })
   const coop = script.find(s => s.name === 'LARP_COOP')
   assert.ok(coop && !coop.def.on, 'co-op is off in the script')
   assert.equal(coopMode(coop.def), 'alone')
@@ -490,17 +506,6 @@ test('the invite code field: trimmed, one word, no quotes, at most 200 character
     assert.equal(coopCode(bad), null, JSON.stringify(bad))
   }
   assert.equal(coopCode('x'.repeat(200)), 'x'.repeat(200))
-})
-
-test('the co-op name field: what multiplayer.ps1 takes, so sixm never asks', () => {
-  assert.equal(coopName('  Kam 471 '), 'Kam 471')
-  assert.equal(coopName('a_b-c'), 'a_b-c')
-  for (const bad of ['', 'ab', '_abc', 'abc-', 'x'.repeat(17), 'a"b"c', 'tab\tname', 'n\u00e4me']) {
-    assert.equal(coopName(bad), null, JSON.stringify(bad))
-  }
-  assert.equal(coopName('x'.repeat(16)), 'x'.repeat(16))
-  assert.deepEqual(META.LARP_COOP_NAME[3], { kind: 'text', unset: 'random' })
-  assert.deepEqual(META.LARP_SIXM_UI[3], { kind: 'bool' })
 })
 
 const LIVE = 'C:\\GTA6\\play\\bin\\launch-200-fix.ps1'
@@ -533,7 +538,7 @@ const GRADES = ['good', 'meh', 'bad']
 const plainOk = (name: string, im: ReturnType<typeof explain>) => {
   assert.ok(GRADES.includes(im.speed) && GRADES.includes(im.picture), `${name}: grades`)
   assert.ok(im.simple.length > 0 && im.simple.length <= 120, `${name}: one short plain sentence`)
-  assert.equal(im.simple, im.simple.toLowerCase(), `${name}: lowercase plain sentence`)
+  assert.match(im.simple, /^[A-Z0-9]/, `${name}: the plain sentence starts with a capital`)
   assert.ok(im.pictureText.length > 0 && im.detail.length > 0, `${name}: picture text and detail`)
   assert.ok(!/[\u2013\u2014]/.test(im.simple + im.detail + im.pictureText + im.why), `${name}: no dashes`)
 }

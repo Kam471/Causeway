@@ -55,7 +55,7 @@ export const LIST_MS = 30_000
 
 /** the one line the opt-in shows */
 export const SHARED_TEXT =
-  'friends you add see your nickname, if you are online or playing, story % and mission, achievements, gamerscore and builds. no account, nothing else.'
+  'Friends you add see your nickname, if you are online or playing, story % and mission, achievements, gamerscore and builds. No account, nothing else.'
 
 /** "ab cd" -> "ABCD" and so on: what a typed friend code becomes, or null when it can not be one */
 export function cleanCode(text: string): string | null {
@@ -105,9 +105,9 @@ export function inviteToShare(playing: boolean, hosting: boolean, invite: string
 }
 
 export function presenceText(f: Pick<FriendCard, 'status' | 'mission'>): string {
-  if (f.status === 'playing') return f.mission ? `playing · ${f.mission.toLowerCase()}` : 'playing'
-  if (f.status === 'launcher') return 'in the launcher'
-  return 'offline'
+  if (f.status === 'playing') return f.mission ? `Playing · ${f.mission}` : 'Playing'
+  if (f.status === 'launcher') return 'In the launcher'
+  return 'Offline'
 }
 
 /** the dot class of style.css: ok for playing, warn for in the launcher */
@@ -141,23 +141,24 @@ export function compareRows(
   const lead = (a: number, b: number): -1 | 0 | 1 => (a > b ? -1 : a < b ? 1 : 0)
   const story = me.story_percent ?? 0
   return [
-    { label: 'story', mine: `${story}%`, theirs: `${them.story_percent}%`, lead: lead(story, them.story_percent) },
-    { label: 'mission', mine: (me.mission || 'no save read').toLowerCase(), theirs: (them.mission || 'none yet').toLowerCase(), lead: 0 },
+    { label: 'Story', mine: `${story}%`, theirs: `${them.story_percent}%`, lead: lead(story, them.story_percent) },
+    { label: 'Mission', mine: me.mission || 'No save read', theirs: them.mission || 'None yet', lead: 0 },
     {
-      label: 'achievements',
+      label: 'Achievements',
       mine: `${me.achievements_unlocked}/${total}`,
       theirs: `${them.achievements_unlocked}/${total}`,
       lead: lead(me.achievements_unlocked, them.achievements_unlocked),
     },
-    { label: 'gamerscore', mine: `${me.gamerscore}`, theirs: `${them.gamerscore}`, lead: lead(me.gamerscore, them.gamerscore) },
+    { label: 'Gamerscore', mine: `${me.gamerscore}`, theirs: `${them.gamerscore}`, lead: lead(me.gamerscore, them.gamerscore) },
   ]
 }
 
 /** the server's and online.rs's error words, made short for a notice */
 export function plainOnlineError(e: unknown): string {
   const t = String((e as { message?: unknown })?.message ?? e ?? '').trim()
-  if (!t) return 'something went wrong'
-  return t.toLowerCase().replace(/[–—]/g, ',').slice(0, 140)
+  if (!t) return 'Something went wrong'
+  const out = t.replace(/[–—]/g, ',').slice(0, 140)
+  return out.charAt(0).toUpperCase() + out.slice(1)
 }
 
 /* ---- story saves sent between friends ---- */
@@ -211,7 +212,7 @@ function expiresText(expires: number, now: number): string {
 }
 
 function savePoint(mission: string, percent: number): string {
-  const m = (mission || 'a story save').toLowerCase()
+  const m = mission || 'a story save'
   return `${m}, ${Math.max(0, Math.min(100, Math.round(percent)))}%`
 }
 
@@ -222,13 +223,13 @@ export function inboxLine(s: SaveItem, now: number): string {
 
 /** "sent to bob: car service, 42%, expires in 7 days" */
 export function sentLine(s: SaveItem, now: number): string {
-  return `sent to ${s.nick}: ${savePoint(s.mission, s.percent)}, ${expiresText(s.expires, now)}`
+  return `Sent to ${s.nick}: ${savePoint(s.mission, s.percent)}, ${expiresText(s.expires, now)}`
 }
 
 /** the confirm before sending */
 export function sendConfirmText(p: SavePreview | null, nick: string): string {
-  if (!p) return 'no story save to send yet'
-  return `send ${savePoint(p.mission, p.percent)} to ${nick}?`
+  if (!p) return 'No story save to send yet'
+  return `Send ${savePoint(p.mission, p.percent)} to ${nick}?`
 }
 
 /** after "use this save" */
@@ -283,6 +284,47 @@ export interface HeartbeatReply {
   requests?: Pending[]
 }
 
+function str(v: unknown, max = 200): string {
+  return typeof v === 'string' ? v.slice(0, max) : ''
+}
+
+function count(v: unknown, max: number): number {
+  const n = Math.round(Number(v))
+  return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0
+}
+
+function pendingOf(v: unknown): Pending[] {
+  if (!Array.isArray(v)) return []
+  return v
+    .filter(x => x && typeof x.code === 'string' && typeof x.nick === 'string')
+    .map(x => ({ code: str(x.code, 64), nick: str(x.nick, 64) }))
+}
+
+/** GET /v1/friends as the page may use it: every field its own type, whatever the server sent.
+ * TypeScript types are erased at runtime, so the network reply is checked here before any of it reaches markup. */
+export function normalizeFriendsList(raw: unknown): FriendsList {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const friends: FriendCard[] = (Array.isArray(r.friends) ? r.friends : [])
+    .filter(f => f && typeof f === 'object' && typeof f.code === 'string' && typeof f.nick === 'string')
+    .map(f => {
+      const status: Presence = f.status === 'launcher' || f.status === 'playing' ? f.status : 'offline'
+      return {
+        code: str(f.code, 64),
+        nick: str(f.nick, 64),
+        online: status !== 'offline',
+        status,
+        story_percent: count(f.story_percent, 100),
+        mission: str(f.mission),
+        achievements_unlocked: count(f.achievements_unlocked, 100000),
+        gamerscore: count(f.gamerscore, 10000000),
+        causeway_build: str(f.causeway_build, 64),
+        game_build: str(f.game_build, 64),
+        coop_invite: str(f.coop_invite, 400),
+      }
+    })
+  return { friends, incoming: pendingOf(r.incoming), outgoing: pendingOf(r.outgoing) }
+}
+
 /** the heartbeat reply as a friends list for diffFriends, or null when it has no summary (old worker: no notifications) */
 export function listFromHeartbeat(reply: unknown): FriendsList | null {
   const r = reply as HeartbeatReply | null
@@ -328,7 +370,7 @@ export function mergeFeed(old: FeedItem[], add: FeedItem[]): FeedItem[] {
 /** "2 min ago", "3 h ago", "12-09" */
 export function feedWhen(at: number, now: number): string {
   const s = Math.max(0, Math.round((now - at) / 1000))
-  if (s < 60) return 'just now'
+  if (s < 60) return 'Just now'
   if (s < 3600) return `${Math.round(s / 60)} min ago`
   if (s < 86400) return `${Math.round(s / 3600)} h ago`
   const d = new Date(at)

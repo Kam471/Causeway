@@ -9,6 +9,8 @@ import {
   EtaSmoother,
   inviteLink,
   parseLink,
+  pcCounts,
+  pcFixState,
   prepFlags,
   prepProgress,
   prepSummary,
@@ -22,7 +24,7 @@ import {
 
 test('the chip folds checks, game files and the update', () => {
   assert.equal(statusChip({ checks: null, gameMismatch: null, update: false }).tone, 'wait')
-  assert.deepEqual(statusChip({ checks: [{ tone: 'ok', title: 'a' }, { tone: 'info', title: 'b' }], gameMismatch: null, update: false }).text, 'pc ready')
+  assert.deepEqual(statusChip({ checks: [{ tone: 'ok', title: 'a' }, { tone: 'info', title: 'b' }], gameMismatch: null, update: false }).text, 'PC ready')
   const one = statusChip({ checks: [{ tone: 'warn', title: 'pagefile' }], gameMismatch: null, update: false })
   assert.equal(one.tone, 'warn')
   assert.equal(one.text, '1 thing to check')
@@ -31,7 +33,7 @@ test('the chip folds checks, game files and the update', () => {
   const red = statusChip({ checks: [{ tone: 'warn', title: 'a' }], gameMismatch: '3 files differ', update: false })
   assert.equal(red.tone, 'bad')
   assert.equal(red.text, '2 things to fix')
-  assert.match(red.detail, /game files: 3 files differ/)
+  assert.match(red.detail, /Game files: 3 files differ/)
 })
 
 const run = (cleanEnd: boolean, lines = 10) => ({ summary: { started: '2026-12-13T10:00:00', cleanEnd, cause: '', lines } })
@@ -58,9 +60,9 @@ test('the user name leaves every path', () => {
     now: '2026-12-13 12:00',
   })
   assert.doesNotMatch(r, /alex/)
-  assert.match(r, /ram: 32 gb/)
-  assert.match(r, /ended: the graphics driver reset/)
-  assert.match(r, /last 2 lines of play.log/)
+  assert.match(r, /RAM: 32 GB/)
+  assert.match(r, /Ended: the graphics driver reset/)
+  assert.match(r, /Last 2 lines of play.log/)
 })
 
 test('causeway links are checked like the fields', () => {
@@ -90,7 +92,7 @@ test('prepare shaders reads its progress lines', () => {
   assert.equal(prepProgress('progress 1/2 pipelines 3 extra'), null)
   assert.equal(prepProgress('precompile: translation key x'), null)
   assert.deepEqual(prepProgress('pipelines [#####.....] 50/200  12/s  ETA 0:01:05   '), { phase: 'pipelines', done: 50, total: 200, secs: 65 })
-  assert.equal(prepSummary('precompile: up to date (nothing changed since the last precompile)'), 'shaders are up to date.')
+  assert.equal(prepSummary('precompile: up to date (nothing changed since the last precompile)'), 'Shaders are up to date.')
   assert.match(prepSummary('precompile: 84482 pipelines in 218 s (388/s): 11837 compiled, 72645 already cached'), /11,837 made, 72,645 already there, 218 s/)
 })
 
@@ -100,19 +102,19 @@ test('the time left is smoothed and rounded', () => {
   assert.equal(roundMinutes(16 * 60), 20)
   assert.equal(roundMinutes(61 * 60), 70)
   const e = new EtaSmoother()
-  assert.equal(e.text(0), 'working out the time left')
+  assert.equal(e.text(0), 'Working out the time left')
   e.push(30, 0)
-  assert.equal(e.text(0), 'under a minute left')
-  assert.equal(e.text(40_000), 'under a minute left')
+  assert.equal(e.text(0), 'Under a minute left')
+  assert.equal(e.text(40_000), 'Under a minute left')
   const f = new EtaSmoother()
   f.push(10 * 60, 0)
-  assert.equal(f.text(0), 'about 10 min left')
+  assert.equal(f.text(0), 'About 10 min left')
   // one step up is held, two steps up is shown
   f.push(11 * 60 + 30, 1000)
-  assert.equal(f.text(1000), 'about 10 min left')
+  assert.equal(f.text(1000), 'About 10 min left')
   const g = new EtaSmoother()
   g.push(5000, 0)
-  assert.equal(g.text(0), 'about 1 h 30 min left')
+  assert.equal(g.text(0), 'About 1 h 30 min left')
   assert.deepEqual(prepFlags('auto', 'ab-1230', 'ab-1229'), { ifNeeded: true, usedOnly: true })
   assert.deepEqual(prepFlags('on', 'ab-1230', 'ab-1230'), { ifNeeded: false, usedOnly: false })
   assert.equal(prepFlags('off', 'ab-1230', null), null)
@@ -156,4 +158,41 @@ test('the report hides names, codes and invites', () => {
   })
   assert.doesNotMatch(r, /mara|K7QM|7k3q|abc123|sunny/)
   assert.match(r, /LARP_COOP = "host"/)
+})
+
+test('pc setup: recommended and optional counts, and what waits for a restart', () => {
+  type C = { id: string; tone: 'ok' | 'warn' | 'bad' | 'info'; fix: string | null; reboot: boolean }
+  const checks: C[] = [
+    { id: 'hags', tone: 'warn', fix: 'Turn on', reboot: true },
+    { id: 'pagefile', tone: 'bad', fix: 'Grow', reboot: false },
+    { id: 'driver', tone: 'warn', fix: null, reboot: false },
+    { id: 'defender', tone: 'info', fix: 'Add exclusion', reboot: false },
+    { id: 'disk', tone: 'ok', fix: null, reboot: false },
+  ]
+  const ids = (l: C[]) => l.map(c => c.id)
+  const none = pcCounts(checks, new Map())
+  assert.deepEqual(ids(none.todo), ['hags', 'pagefile', 'driver'])
+  // the primary button runs the recommended fixes only, never the optional one
+  assert.deepEqual(ids(none.recommended), ['hags', 'pagefile'])
+  assert.deepEqual(ids(none.optional), ['defender'])
+  assert.deepEqual(none.restart, [])
+  // a blocked fix (the nvidia profile while the game runs) is not counted
+  assert.deepEqual(ids(pcCounts(checks, new Map(), c => c.id === 'pagefile').recommended), ['hags'])
+
+  // hags fixed but the recheck still says warn: it waits for a restart, no button, not counted
+  const fixed = new Map([
+    ['hags', { ok: true, text: 'on' }],
+    ['pagefile', { ok: true, text: 'grown' }],
+  ])
+  const after = pcCounts(checks, fixed)
+  assert.deepEqual(ids(after.restart), ['hags'])
+  assert.deepEqual(ids(after.recommended), ['pagefile'])
+  assert.equal(pcFixState(checks[0], fixed.get('hags')), 'restart')
+  // a fix without a restart that the recheck disagrees with: no tick, the button comes back
+  assert.equal(pcFixState(checks[1], fixed.get('pagefile')), null)
+  assert.equal(pcFixState({ ...checks[1], tone: 'ok' }, fixed.get('pagefile')), 'fixed')
+  assert.equal(pcFixState(checks[1], { ok: false, text: 'denied' }), 'failed')
+  assert.equal(pcFixState(checks[1], undefined), null)
+  // once windows restarted the check is fine: nothing waits any more
+  assert.deepEqual(pcCounts([{ ...checks[0], tone: 'ok' }], fixed).restart, [])
 })

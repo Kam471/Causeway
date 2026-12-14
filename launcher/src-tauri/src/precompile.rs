@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -36,6 +37,14 @@ const GAME_FILES: &[&str] = &["shaders.rpf", "game_scarlett_master.exe", "XboxBv
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 static PID: Mutex<Option<u32>> = Mutex::new(None);
+/// When cancel() last ran: a cancel up to EARLY_CANCEL before run() starts still counts (the
+/// page's run and cancel calls may arrive in either order). Set and read with CANCELLED under its lock.
+static CANCEL_AT: Mutex<Option<Instant>> = Mutex::new(None);
+const EARLY_CANCEL: Duration = Duration::from_secs(3);
+
+/// The daily script's environment variables of co-op. The prepare copy clears them, so nothing in
+/// it (or the precompile) can start or join a co-op game.
+const COOP_VARS: &[&str] = &["LARP_COOP", "LARP_COOP_MODE", "LARP_COOP_INVITE", "LARP_COOP_SERVER_LOG", "LARP_COOP_STATUS_FILE", "LARP_COOP_READY"];
 
 /// A precompile runs now (its larp-200-fix.exe also counts as "the game" for game_running).
 pub fn active() -> bool {
@@ -64,17 +73,27 @@ pub fn args(progress: bool, if_needed: bool, used_only: bool, files: &[PathBuf])
 }
 
 /// The run copy's lines cut before MARKER, with the precompile tail; None when MARKER is missing.
-pub fn script_lines(run_lines: &[String], args: &[String]) -> Option<Vec<String>> {
+/// `exe` is the game exe's file name in bin (larp.exe or larp-200-fix.exe, from rig::LAYOUTS).
+pub fn script_lines(run_lines: &[String], args: &[String], exe: &str) -> Option<Vec<String>> {
     let cut = run_lines.iter().position(|l| l.trim_start().starts_with(MARKER))?;
-    let mut out = run_lines[..cut].to_vec();
+    // the co-op server (bin\multiplayer.ps1) is never started by prepare, wherever the script puts it
+    let mut out: Vec<String> = run_lines[..cut].iter().filter(|l| !starts_coop(l)).cloned().collect();
+    let clear = COOP_VARS.iter().map(|v| format!("Env:{v}")).collect::<Vec<_>>().join(", ");
     let list = std::iter::once("'precompile'".to_owned()).chain(args.iter().map(|a| quote_ps(a))).collect::<Vec<_>>().join(", ");
     out.extend([
         "# causeway: prepare shaders. the switches above are the game's; the game is not started.".to_owned(),
+        format!("Remove-Item {clear} -ErrorAction SilentlyContinue"),
         "if ($env:LARP_CACHE_DIR) { New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR | Out-Null }".to_owned(),
-        format!("$p = Start-Process -FilePath (Join-Path $bin 'larp-200-fix.exe') -ArgumentList @({list}) -WorkingDirectory $bin -NoNewWindow -Wait -PassThru"),
+        format!("$p = Start-Process -FilePath (Join-Path $bin {}) -ArgumentList @({list}) -WorkingDirectory $bin -NoNewWindow -Wait -PassThru", quote_ps(exe)),
         "exit $p.ExitCode".to_owned(),
     ]);
     Some(out)
+}
+
+/// A line of the daily script that runs bin\multiplayer.ps1 (the co-op server); comments are not.
+fn starts_coop(line: &str) -> bool {
+    let t = line.trim_start();
+    !t.starts_with('#') && t.to_ascii_lowercase().contains("multiplayer.ps1")
 }
 
 fn script_path(paths: &Paths) -> PathBuf {
@@ -105,12 +124,17 @@ pub struct Done {
 /// Blocks until it ends or is cancelled. `mode` ("safe", "tested") gives it that start's switches.
 pub fn run(paths: &Paths, if_needed: bool, used_only: bool, mode: Option<String>, line: impl Fn(&str) + Send + Sync + 'static) -> Result<Done> {
     if rig::game_running() {
-        bail!("close the game first");
+        bail!("Close the game first");
     }
     if ACTIVE.swap(true, Ordering::SeqCst) {
-        bail!("the shaders are already being prepared");
+        bail!("The shaders are already being prepared");
     }
-    CANCELLED.store(false, Ordering::SeqCst);
+    {
+        // a cancel that came just before this run counts; an older one does not
+        let mut at = CANCEL_AT.lock().unwrap();
+        let early = at.take().is_some_and(|t| t.elapsed() < EARLY_CANCEL);
+        CANCELLED.store(early, Ordering::SeqCst);
+    }
     let line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(line);
     let mut result = run_once(paths, true, if_needed, used_only, mode.as_deref(), line.clone());
     // a larp from before --progress: the same run without it (the bar then comes on stderr)
@@ -119,24 +143,31 @@ pub fn run(paths: &Paths, if_needed: bool, used_only: bool, mode: Option<String>
         result = run_once(paths, false, if_needed, used_only, mode.as_deref(), line);
     }
     *PID.lock().unwrap() = None;
+    *CANCEL_AT.lock().unwrap() = None;
     ACTIVE.store(false, Ordering::SeqCst);
     result.map(|(d, _)| d)
 }
 
 /// One run; the bool is true when larp did not know --progress.
 fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, mode: Option<&str>, line: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(Done, bool)> {
+    if CANCELLED.load(Ordering::SeqCst) {
+        return Ok((cancelled_before_start(paths), false));
+    }
     let daily = paths.read_daily()?;
     let mut state = paths.load_state(&daily);
     rig::start_tweaks(mode, &daily, &mut state);
     let (lines, _) = model::rewrite(&daily, &state);
     let game = crate::gamefiles::game_dir(paths);
     let files: Vec<PathBuf> = game.iter().flat_map(|g| GAME_FILES.iter().map(move |f| g.join(f))).filter(|p| p.is_file()).collect();
-    let Some(lines) = script_lines(&lines, &args(progress, if_needed, used_only, &files)) else {
-        bail!("the daily script changed where it starts the game, so prepare shaders can not find its switches. the rig needs a -Precompile switch in launch-200-fix.ps1")
+    let Some(lines) = script_lines(&lines, &args(progress, if_needed, used_only, &files), &paths.exe_name()) else {
+        bail!("The daily script changed where it starts the game, so prepare shaders can not find its switches. The rig needs a -Precompile switch in {}", paths.script_name())
     };
     let script = script_path(paths);
-    let head = "# generated by causeway from launch-200-fix.ps1 to prepare shaders. edit that one, not this.";
-    std::fs::write(&script, model::encode_run(head, &lines)).with_context(|| format!("writing {}", script.display()))?;
+    let head = format!("# generated by causeway from {} to prepare shaders. edit that one, not this.", paths.script_name());
+    std::fs::write(&script, model::encode_run(&head, &lines)).with_context(|| format!("Writing {}", script.display()))?;
+    if CANCELLED.load(Ordering::SeqCst) {
+        return Ok((cancelled_before_start(paths), false));
+    }
     let log_file = log_path(paths);
     let _ = std::fs::create_dir_all(&paths.logs);
     let log = Arc::new(Mutex::new(std::fs::File::create(&log_file).ok()));
@@ -149,8 +180,12 @@ fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, mod
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .context("starting powershell")?;
+        .context("Starting PowerShell")?;
     *PID.lock().unwrap() = Some(child.id());
+    // a cancel between the check above and the PID being known did not find it to stop: stop it here
+    if CANCELLED.load(Ordering::SeqCst) {
+        let _ = kill_tree(child.id());
+    }
     let summary = Arc::new(Mutex::new(String::new()));
     let old = Arc::new(AtomicBool::new(false));
     let streams: [Option<Box<dyn Read + Send>>; 2] =
@@ -176,7 +211,7 @@ fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, mod
             })
         }));
     }
-    let status = child.wait().context("waiting for the precompile")?;
+    let status = child.wait().context("Waiting for the precompile")?;
     for r in readers {
         let _ = r.join();
     }
@@ -187,6 +222,11 @@ fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, mod
     }
     let done = Done { code, cancelled: CANCELLED.load(Ordering::SeqCst), summary, log: log_file.display().to_string() };
     Ok((done, old.load(Ordering::SeqCst)))
+}
+
+/// The result of a run cancelled before its powershell started: nothing ran, the log is untouched.
+fn cancelled_before_start(paths: &Paths) -> Done {
+    Done { code: None, cancelled: true, summary: String::new(), log: log_path(paths).display().to_string() }
 }
 
 /// Reads `stream` and hands on each piece between \r or \n, trimmed, when not empty.
@@ -220,14 +260,26 @@ fn emit(pending: &mut Vec<u8>, out: &mut impl FnMut(&str)) {
 
 /// Stops a running precompile and its larp-200-fix.exe (the whole process tree). Safe: every cache
 /// entry is written whole or not at all, and the next run goes on where this one stopped.
+/// A cancel before the powershell starts is kept: run() checks it before it spawns anything.
 pub fn cancel() -> Result<()> {
-    let Some(pid) = *PID.lock().unwrap() else { return Ok(()) };
-    CANCELLED.store(true, Ordering::SeqCst);
+    {
+        let mut at = CANCEL_AT.lock().unwrap();
+        *at = Some(Instant::now());
+        CANCELLED.store(true, Ordering::SeqCst);
+    }
+    let pid = *PID.lock().unwrap();
+    match pid {
+        Some(pid) => kill_tree(pid),
+        None => Ok(()),
+    }
+}
+
+fn kill_tree(pid: u32) -> Result<()> {
     Command::new("taskkill.exe")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .status()
-        .context("stopping the precompile")?;
+        .context("Stopping the precompile")?;
     Ok(())
 }
 
@@ -242,11 +294,39 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         let a = args(true, true, false, &[PathBuf::from(r"D:\game's\shaders.rpf")]);
-        let out = script_lines(&run, &a).unwrap();
+        let out = script_lines(&run, &a, "larp-200-fix.exe").unwrap();
+        assert!(out.iter().any(|l| l.contains("(Join-Path $bin 'larp-200-fix.exe')")), "{out:?}");
+        // the release layout: the same tail with its own exe
+        let new = script_lines(&run, &a, "larp.exe").unwrap();
+        assert!(new.iter().any(|l| l.contains("(Join-Path $bin 'larp.exe')")), "{new:?}");
         assert_eq!(out[1], "$env:LARP_X = \"1\"");
         assert!(!out.iter().any(|l| l.contains("Start-Process game")));
         assert!(out.iter().any(|l| l.contains(r#"@('precompile', '--progress', '--if-needed', '"D:\game''s\shaders.rpf"')"#)), "{out:?}");
-        assert!(script_lines(&run[..3], &a).is_none());
+        assert!(script_lines(&run[..3], &a, "larp.exe").is_none());
+    }
+
+    #[test]
+    fn prepare_never_starts_coop() {
+        let run: Vec<String> = [
+            "$env:LARP_COOP = \"host\"",
+            "# if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { comment }",
+            "if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { $coopServer = & (Join-Path $bin 'Multiplayer.ps1') -Bin $bin -Title $title }",
+            "$logs = Join-Path $here 'logs'",
+            "if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let out = script_lines(&run, &args(true, false, false, &[]), "larp-200-fix.exe").unwrap();
+        // the switch line stays as the game has it; the server start goes, before and after the cut
+        assert_eq!(out[0], "$env:LARP_COOP = \"host\"");
+        assert_eq!(out[1], "# if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { comment }");
+        assert!(!out.iter().any(|l| l.contains("$coopServer")), "{out:?}");
+        // the co-op variables are cleared before larp-200-fix.exe starts
+        let clear = out.iter().position(|l| l.starts_with("Remove-Item Env:LARP_COOP, Env:LARP_COOP_MODE,")).expect("no clear line");
+        let start = out.iter().position(|l| l.contains("larp-200-fix.exe")).unwrap();
+        assert!(clear < start);
+        assert!(out[clear].ends_with("-ErrorAction SilentlyContinue"));
     }
 
     #[test]

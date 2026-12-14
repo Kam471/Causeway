@@ -56,54 +56,72 @@ async function gameRunning(): Promise<boolean> {
 }
 
 function actionHtml(): string {
-  if (phase === 'checking') return '<span class="cw-ro">checking</span>'
+  if (phase === 'checking') return '<span class="cw-ro">Checking</span>'
   if (phase === 'downloading') {
     const p = percent(prog[0], prog[1])
     return `<div class="cw-addon-bar${p === null ? ' is-unknown' : ''}" role="progressbar"><span style="width:${p ?? 100}%"></span></div>`
   }
-  if (phase === 'ready') return '<button type="button" class="btn sm primary" data-cw-update="install">restart to update</button>'
-  if (phase === 'installing') return '<span class="cw-ro">updating</span>'
+  if (phase === 'ready') return '<button type="button" class="btn sm primary" data-cw-update="install">Restart to update</button>'
+  if (phase === 'installing') return '<span class="cw-ro">Updating</span>'
   if (info?.available) {
     const size = formatSize(info.setupSize)
-    return `<button type="button" class="btn sm" data-cw-update="download">download ${esc(info.latest ?? '')}${size ? ` (${size})` : ''}</button>`
+    return `<button type="button" class="btn sm" data-cw-update="download">Download ${esc(info.latest ?? '')}${size ? ` (${size})` : ''}</button>`
   }
-  return '<button type="button" class="btn sm" data-cw-update="check">check now</button>'
+  return '<button type="button" class="btn sm" data-cw-update="check">Check now</button>'
 }
 
 function statusLine(): string {
   if (error) return `<p class="cw-addon-err">${esc(error)}</p>`
-  if (phase === 'ready') return '<p class="cw-addon-ok">the update is downloaded and its hash matches.</p>'
-  if (info?.available) return `<p class="cw-addon-ok">causeway ${esc(info.latest)} is out.</p>`
+  if (phase === 'ready') return '<p class="cw-addon-ok">The update is downloaded and its hash matches.</p>'
+  if (info?.available) return `<p class="cw-addon-ok">Causeway ${esc(info.latest)} is out.</p>`
   if (info?.note) return `<p class="cw-ro">${esc(info.note)}</p>`
   return ''
+}
+
+const CONSOLE_KEY = 'causeway.showConsole'
+function showConsole(): boolean {
+  try { return localStorage.getItem(CONSOLE_KEY) === '1' } catch { return false }
+}
+/** tells the backend once at start and on every change */
+export function syncShowConsole(): void {
+  void invoke('set_show_console', { on: showConsole() }).catch(() => {})
 }
 
 function rowInner(): string {
   return `
     <div class="setting-row">
       <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">updates</span></div>
-        <p class="setting-desc">causeway asks github once a day for a new version and never updates while the game runs. nothing about you is sent.</p>
+        <div class="setting-label-row"><span class="setting-label">Updates</span></div>
+        <p class="setting-desc">Causeway asks GitHub once a day for a new version and never updates while the game runs. Nothing about you is sent.</p>
         ${statusLine()}
       </div>
       <div class="setting-control-cell">${actionHtml()}</div>
     </div>
     <div class="setting-row">
       <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">stay offline</span></div>
-        <p class="setting-desc">on: causeway sends nothing to the friends server and never checks for updates. everything else works.</p>
+        <div class="setting-label-row"><span class="setting-label">Stay offline</span></div>
+        <p class="setting-desc">On: Causeway sends nothing to the friends server and never checks for updates. Everything else works.</p>
       </div>
       <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="offline"${offline() ? ' checked' : ''}> <span>${offline() ? 'on' : 'off'}</span></label>
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="offline"${offline() ? ' checked' : ''}> <span>${offline() ? 'On' : 'Off'}</span></label>
       </div>
     </div>
     <div class="setting-row">
       <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">check by itself</span></div>
-        <p class="setting-desc">off: causeway only checks when you press check now.</p>
+        <div class="setting-label-row"><span class="setting-label">Show the game console</span></div>
+        <p class="setting-desc">Off: the game starts with no black window. The log still goes to logs\\play.log. On: the old console, for troubleshooting.</p>
       </div>
       <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="auto"${auto() ? ' checked' : ''}> <span>${auto() ? 'on' : 'off'}</span></label>
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="console"${showConsole() ? ' checked' : ''}> <span>${showConsole() ? 'On' : 'Off'}</span></label>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">Check by itself</span></div>
+        <p class="setting-desc">Off: Causeway only checks when you press Check now.</p>
+      </div>
+      <div class="setting-control-cell">
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="auto"${auto() ? ' checked' : ''}> <span>${auto() ? 'On' : 'Off'}</span></label>
       </div>
     </div>`
 }
@@ -118,13 +136,22 @@ export function updateRowHtml(): string {
   return `<div id="cw-update-row">${rowInner()}</div>`
 }
 
+/** the backend's text when the owner refuses the update's administrator prompt (update.rs UPDATE_CANCELLED) */
+export const UPDATE_CANCELLED = 'Update cancelled'
+
+/** a refused prompt is not a failure: the setup stays downloaded and "Restart to update" asks again */
+export function cancelledInstall(message: string): boolean {
+  return message.trim().toLowerCase().startsWith(UPDATE_CANCELLED.toLowerCase())
+}
+
 function bannerHtml(): string {
-  if (dismissed || error || !(info?.available || phase === 'ready' || phase === 'downloading' || phase === 'installing')) return ''
+  const cancelled = phase === 'ready' && cancelledInstall(error)
+  if (dismissed || (error && !cancelled) || !(info?.available || phase === 'ready' || phase === 'downloading' || phase === 'installing')) return ''
   return `
     <div class="cw-update-banner" role="status">
-      <span>causeway ${esc(info?.latest ?? '')} is out</span>
+      <span>${cancelled ? esc(UPDATE_CANCELLED) : `Causeway ${esc(info?.latest ?? '')} is out`}</span>
       ${actionHtml()}
-      <button type="button" class="btn sm ghost" data-cw-update="later">later</button>
+      <button type="button" class="btn sm ghost" data-cw-update="later">Later</button>
     </div>`
 }
 
@@ -152,7 +179,7 @@ async function check(manual: boolean): Promise<void> {
   if (phase !== 'idle') return
   if (offline()) {
     if (manual) {
-      error = 'stay offline is on. turn it off to check'
+      error = 'Stay offline is on. Turn it off to check'
       redraw()
     }
     return
@@ -176,7 +203,7 @@ async function check(manual: boolean): Promise<void> {
 async function download(): Promise<void> {
   if (phase !== 'idle') return
   if (await gameRunning()) {
-    error = 'close the game first: causeway never updates while it runs'
+    error = 'Close the game first: Causeway never updates while it runs'
     redraw()
     return
   }
@@ -198,7 +225,7 @@ async function download(): Promise<void> {
 async function installNow(): Promise<void> {
   if (phase !== 'ready' || !setupPath) return
   if (await gameRunning()) {
-    error = 'close the game first: causeway never updates while it runs'
+    error = 'Close the game first: Causeway never updates while it runs'
     redraw()
     return
   }
@@ -207,7 +234,9 @@ async function installNow(): Promise<void> {
   try {
     await invoke('update_install', { path: setupPath })
   } catch (e) {
-    error = plainError(e)
+    // a refused administrator prompt lands here too: causeway keeps running, nothing was changed
+    const text = plainError(e)
+    error = cancelledInstall(text) ? UPDATE_CANCELLED : text
     phase = 'ready'
     redraw()
   }
@@ -222,6 +251,12 @@ function onClick(event: MouseEvent): void {
     error = ''
     redraw()
     window.dispatchEvent(new CustomEvent('causeway-offline'))
+    return
+  }
+  if (what === 'console') {
+    localStorage.setItem(CONSOLE_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    syncShowConsole()
+    redraw()
     return
   }
   if (what === 'auto') {
@@ -245,6 +280,7 @@ let started = false
 export function initUpdate(): void {
   if (started) return
   started = true
+  syncShowConsole()
   document.addEventListener('click', onClick)
   void listen<{ done: number; total: number }>('update-progress', e => {
     prog = [e.payload.done, e.payload.total]

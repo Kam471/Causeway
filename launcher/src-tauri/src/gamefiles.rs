@@ -44,16 +44,16 @@ pub struct Manifest {
 }
 
 pub fn parse_manifest(text: &str) -> Result<Manifest> {
-    let m: Manifest = serde_json::from_str(text).context("the game file list is damaged")?;
+    let m: Manifest = serde_json::from_str(text).context("The game file list is damaged")?;
     if m.files.is_empty() {
-        bail!("the game file list is empty");
+        bail!("The game file list is empty");
     }
     for (path, e) in &m.files {
         if path.contains("..") || path.starts_with(['/', '\\']) || path.contains(':') {
-            bail!("the game file list has an unsafe path");
+            bail!("The game file list has an unsafe path");
         }
         if e.sha256.len() != 64 || !e.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail!("the game file list has a bad hash for {path}");
+            bail!("The game file list has a bad hash for {path}");
         }
     }
     Ok(m)
@@ -72,6 +72,25 @@ pub fn game_dir(paths: &Paths) -> Option<PathBuf> {
     let text = fs::read_to_string(paths.play.join("game-dir.txt")).ok()?;
     let line = text.trim_start_matches('\u{feff}').lines().next()?.trim();
     (!line.is_empty()).then(|| PathBuf::from(line))
+}
+
+/// A folder that holds the game: absolute, and MicrosoftGame.Config is in it. Which version it
+/// is, is the game check's job afterwards.
+pub fn looks_like_game(dir: &Path) -> bool {
+    let text = dir.to_string_lossy();
+    dir.is_absolute() && !text.contains(['\r', '\n']) && dir.join("MicrosoftGame.Config").is_file()
+}
+
+/// Writes play\game-dir.txt as the daily script reads it: the folder on the first line. Only
+/// for a folder that `looks_like_game`.
+pub fn write_game_dir(play: &Path, dir: &Path) -> Result<()> {
+    if !looks_like_game(dir) {
+        anyhow::bail!("That folder does not hold the game (no MicrosoftGame.Config in it)");
+    }
+    let file = play.join("game-dir.txt");
+    let tmp = play.join("game-dir.txt.tmp");
+    fs::write(&tmp, format!("{}\r\n", dir.display())).with_context(|| format!("Writing {}", tmp.display()))?;
+    fs::rename(&tmp, &file).with_context(|| format!("Writing {}", file.display()))
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -98,9 +117,9 @@ pub struct Report {
 fn report(m: &Manifest, dir: &Path, full: bool, checked: usize, differ: Vec<Diff>) -> Report {
     let ok = differ.is_empty();
     let message = if ok {
-        format!("game files match {}", build_name(m))
+        format!("Game files match {}", build_name(m))
     } else {
-        format!("game version not supported: {} files differ", differ.len())
+        format!("Game version not supported: {} files differ", differ.len())
     };
     Report { build: build_name(m), game_dir: dir.display().to_string(), full, checked, ok, differ, message }
 }
@@ -148,7 +167,7 @@ pub fn cancel_full() {
 /// Size and sha256 of every file. `progress(done_bytes, total_bytes, file)`.
 pub fn full(m: &Manifest, dir: &Path, mut progress: impl FnMut(u64, u64, &str)) -> Result<Report> {
     if RUNNING.swap(true, Ordering::SeqCst) {
-        bail!("a check is already running");
+        bail!("A check is already running");
     }
     CANCEL.store(false, Ordering::SeqCst);
     let result = (|| -> Result<Report> {
@@ -157,7 +176,7 @@ pub fn full(m: &Manifest, dir: &Path, mut progress: impl FnMut(u64, u64, &str)) 
         let mut differ = Vec::new();
         for (rel, e) in &m.files {
             if CANCEL.load(Ordering::SeqCst) {
-                bail!("stopped");
+                bail!("Stopped");
             }
             progress(done, total, rel);
             let path = on_disk(dir, rel);
@@ -179,7 +198,7 @@ pub fn full(m: &Manifest, dir: &Path, mut progress: impl FnMut(u64, u64, &str)) 
                     match sum {
                         Ok(s) if s.eq_ignore_ascii_case(&e.sha256) => {}
                         Ok(_) => differ.push(Diff { path: rel.clone(), why: "content".into() }),
-                        Err(_) if CANCEL.load(Ordering::SeqCst) => bail!("stopped"),
+                        Err(_) if CANCEL.load(Ordering::SeqCst) => bail!("Stopped"),
                         Err(_) => differ.push(Diff { path: rel.clone(), why: "missing".into() }),
                     }
                 }
@@ -214,6 +233,23 @@ mod tests {
     }
 
     #[test]
+    fn game_dir_is_written_only_for_a_game_folder() {
+        let root = std::env::temp_dir().join(format!("causeway-gamedir-{}", std::process::id()));
+        let play = root.join("play");
+        let game = root.join("game");
+        fs::create_dir_all(&play).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        assert!(write_game_dir(&play, &game).is_err(), "no MicrosoftGame.Config yet");
+        assert!(!play.join("game-dir.txt").exists());
+        assert!(!looks_like_game(std::path::Path::new("relative")));
+        fs::write(game.join("MicrosoftGame.Config"), "<Game/>").unwrap();
+        write_game_dir(&play, &game).unwrap();
+        // read back the way the launcher and the daily script read it: the first line
+        assert_eq!(game_dir(&Paths::at(root.clone())), Some(game.clone()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_temp_folder_reports_what_differs() {
         let dir = std::env::temp_dir().join(format!("causeway-gamefiles-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -234,7 +270,7 @@ mod tests {
         fs::write(dir.join("game.exe"), "").unwrap();
         let q = quick(&m, &dir);
         assert!(!q.ok);
-        assert_eq!(q.message, "game version not supported: 3 files differ");
+        assert_eq!(q.message, "Game version not supported: 3 files differ");
         let why = |r: &Report, p: &str| r.differ.iter().find(|d| d.path == p).map(|d| d.why.clone());
         assert_eq!(why(&q, "b.bin").as_deref(), Some("size"));
         assert_eq!(why(&q, "gone.bin").as_deref(), Some("missing"));

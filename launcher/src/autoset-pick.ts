@@ -35,18 +35,18 @@ export const AUTO_SWITCHES = [
 
 /** measured on the test rig (rtx 5070 ti, 16 gb), for the why under each change */
 export const WHY: Record<string, string> = {
-  LARP_RT_PRESET: 'fast rt: +16% fps on the test rig',
-  LARP_DLSS_PRESET: 'dlss k: +15% fps on the test rig',
-  LARP_FRAME_GENERATION: '4x frame generation: about 138 fps shown on the test rig',
-  LARP_UPSCALER_SCALE: 'a lower render scale is faster and a bit softer',
-  LARP_RESOLUTION: "your screen's own mode",
-  LARP_ULTRAWIDE_HUD: 'hud in the corners on a wide screen',
-  LARP_UPSCALER: 'ray reconstruction needs an rtx card',
+  LARP_RT_PRESET: 'Fast RT: +16% FPS on the test rig',
+  LARP_DLSS_PRESET: 'DLSS K: +15% FPS on the test rig',
+  LARP_FRAME_GENERATION: '4x frame generation: about 138 FPS shown on the test rig',
+  LARP_UPSCALER_SCALE: 'A lower render scale is faster and a bit softer',
+  LARP_RESOLUTION: "Your screen's own mode",
+  LARP_ULTRAWIDE_HUD: 'HUD in the corners on a wide screen',
+  LARP_UPSCALER: 'Ray reconstruction needs an RTX card',
 }
 
 /** reflex stays as daily: skip would be faster but laggy */
-export const REFLEX_NOTE = 'reflex wait stays on: skip is +9% fps but 92 ms lag'
-export const NOT_NVIDIA_NOTE = 'made for nvidia. amd and intel: best effort'
+export const REFLEX_NOTE = 'Reflex wait stays on: Skip is +9% FPS but 92 ms lag'
+export const NOT_NVIDIA_NOTE = 'Made for NVIDIA. AMD and Intel: best effort'
 
 export function vramGb(d: Detected): number {
   return Math.round(d.gpu.vramMb / 1024)
@@ -135,20 +135,19 @@ export function changesOnly(ops: Op[], now: Record<string, SwitchValue>): Op[] {
   })
 }
 
-/** "rtx 5070 ti" from "NVIDIA GeForce RTX 5070 Ti" */
+/** "RTX 5070 Ti" from "NVIDIA GeForce RTX 5070 Ti" */
 export function gpuWords(name: string): string {
   return name
-    .toLowerCase()
-    .replace(/\((r|tm)\)/g, '')
-    .replace(/\b(nvidia|geforce|amd|intel|graphics)\b/g, '')
+    .replace(/\((r|tm)\)/gi, '')
+    .replace(/\b(nvidia|geforce|amd|intel|graphics)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
 
-/** what was found, in plain words: "rtx 5070 ti, 16 gb, 2560x1440, 16:9" */
+/** what was found, in plain words: "RTX 5070 Ti, 16 GB, 2560x1440, 16:9" */
 export function detectedText(d: Detected): string {
-  const parts = [gpuWords(d.gpu.name) || 'unknown graphics card']
-  if (d.gpu.vramMb) parts.push(`${vramGb(d)} gb`)
+  const parts = [gpuWords(d.gpu.name) || 'Unknown graphics card']
+  if (d.gpu.vramMb) parts.push(`${vramGb(d)} GB`)
   if (d.width && d.height) parts.push(`${d.width}x${d.height}`, aspectLabel(d.width, d.height))
   return parts.join(', ')
 }
@@ -156,7 +155,7 @@ export function detectedText(d: Detected): string {
 export function detectedMore(d: Detected): string {
   const parts: string[] = []
   if (d.cores) parts.push(`${d.cores} cores, ${d.threads || d.cores} threads`)
-  if (d.ramMb) parts.push(`${Math.round(d.ramMb / 1024)} gb ram`)
-  if (d.refresh) parts.push(`${d.refresh} hz`)
+  if (d.ramMb) parts.push(`${Math.round(d.ramMb / 1024)} GB RAM`)
+  if (d.refresh) parts.push(`${d.refresh} Hz`)
   return parts.join(', ')
 }

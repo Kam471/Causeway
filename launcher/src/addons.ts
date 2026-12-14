@@ -37,7 +37,7 @@ function sixmToggle(which: 'keep-updated' | 'rejoin', label: string, desc: strin
         <p class="setting-desc">${desc}</p>
       </div>
       <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-sixm="${which}"${on ? ' checked' : ''}> <span>${on ? 'on' : 'off'}</span></label>
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-sixm="${which}"${on ? ' checked' : ''}> <span>${on ? 'On' : 'Off'}</span></label>
       </div>
     </div>`
 }
@@ -46,8 +46,8 @@ function sixmRows(): string {
   if (sixmError) return `<p class="cw-addon-err">${esc(sixmError)}</p>`
   if (!sixm) return ''
   return (
-    sixmToggle('keep-updated', 'keep multiplayer up to date', 'the multiplayer add-on updates itself, so you and your friends match.', sixm.keepUpdated) +
-    sixmToggle('rejoin', 'rejoin the last server', 'multiplayer joins the server you played on last once the world is up.', sixm.rejoin)
+    sixmToggle('keep-updated', 'Keep multiplayer up to date', 'The multiplayer add-on updates itself, so you and your friends match.', sixm.keepUpdated) +
+    sixmToggle('rejoin', 'Rejoin the last server', 'Multiplayer joins the server you played on last once the world is up.', sixm.rejoin)
   )
 }
 
@@ -66,7 +66,7 @@ function addonRow(a: Addon): string {
   let control = ''
   if (prog) control = `${bar(percent(prog[0], prog[1]))}<span class="cw-ro">${formatSize(prog[0])}</span>`
   else if (canInstall(a)) {
-    const label = err ? 'try again' : a.status === 'update' ? 'update' : 'download'
+    const label = err ? 'Try again' : a.status === 'update' ? 'Update' : 'Download'
     control = `<button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}"${busy ? ' disabled' : ''}>${label}</button>`
   }
   const size = formatSize(a.size)
@@ -76,7 +76,7 @@ function addonRow(a: Addon): string {
       <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">${esc(a.name)}</span>
           <span class="cw-addon-pill">${esc(STATUS_TEXT[a.status])}</span>
-          ${a.needed ? '' : '<span class="cw-addon-pill is-quiet">not needed now</span>'}
+          ${a.needed ? '' : '<span class="cw-addon-pill is-quiet">Not needed now</span>'}
         </div>
         <p class="setting-desc">${esc(a.why)}${size ? ` · ${size}` : ''}</p>
         ${note}
@@ -86,23 +86,23 @@ function addonRow(a: Addon): string {
 }
 
 function gameRow(): string {
-  let desc = 'checks that your game files are the build causeway supports. it only reads them.'
-  let control = `<button type="button" class="btn sm" data-cw-addon="verify">verify game files</button>`
+  let desc = 'Checks that your game files are the build Causeway supports. It only reads them.'
+  let control = `<button type="button" class="btn sm" data-cw-addon="verify">Verify game files</button>`
   let extra = ''
   if (gameRun) {
     const p = percent(gameRun.done, gameRun.total)
-    desc = `checking ${esc(gameRun.file || 'the files')}`
-    control = `${bar(p)}<button type="button" class="btn sm ghost" data-cw-addon="verify-stop">stop</button>`
+    desc = `Checking ${esc(gameRun.file || 'the files')}`
+    control = `${bar(p)}<button type="button" class="btn sm ghost" data-cw-addon="verify-stop">Stop</button>`
   } else if (gameError) {
     extra = `<p class="cw-addon-err">${esc(gameError)}</p>`
   } else if (game) {
     extra = `<p class="${game.ok ? 'cw-addon-ok' : 'cw-addon-err'}">${esc(game.message)}${game.full ? '' : ' (quick check)'}</p>`
     if (!game.ok) {
-      extra += `<button type="button" class="cw-addon-link" data-cw-addon="diffs">${showDiffs ? 'hide the list' : 'show the list'}</button>`
+      extra += `<button type="button" class="cw-addon-link" data-cw-addon="diffs">${showDiffs ? 'Hide the list' : 'Show the list'}</button>`
       if (showDiffs) {
         extra += `<ul class="cw-addon-diffs">${game.differ
           .slice(0, 200)
-          .map(d => `<li><code>${esc(d.path)}</code> ${esc(d.why === 'size' ? 'size differs' : d.why === 'content' ? 'content differs' : 'missing')}</li>`)
+          .map(d => `<li><code>${esc(d.path)}</code> ${esc(d.why === 'size' ? 'Size differs' : d.why === 'content' ? 'Content differs' : 'Missing')}</li>`)
           .join('')}</ul>`
       }
     }
@@ -110,8 +110,8 @@ function gameRow(): string {
   return `
     <div class="setting-row cw-addon">
       <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">game files</span>
-          ${game ? `<span class="cw-addon-pill">${esc(game.ok ? game.build : 'not supported')}</span>` : ''}
+        <div class="setting-label-row"><span class="setting-label">Game files</span>
+          ${game ? `<span class="cw-addon-pill">${esc(game.ok ? game.build : 'Not supported')}</span>` : ''}
         </div>
         <p class="setting-desc">${desc}</p>
         ${extra}
@@ -129,14 +129,14 @@ function sectionInner(): string {
 export function addonsSectionHtml(): string {
   return `
     <div class="adv-section">
-      <h3 class="adv-section-title">game files and add-ons</h3>
+      <h3 class="adv-section-title">Game files and add-ons</h3>
       <div id="cw-addons">${sectionInner()}</div>
     </div>`
 }
 
 function tourInner(): string {
   if (listError) return `<p class="cw-addon-err">${esc(listError)}</p>`
-  if (!loaded) return '<p class="cw-ro">looking</p>'
+  if (!loaded) return '<p class="cw-ro">Looking</p>'
   const missing = missingNeeded(list)
   const waiting = list.filter(a => a.needed && a.status === 'waiting-for-hash')
   const items = list
@@ -144,15 +144,15 @@ function tourInner(): string {
     .map(a => {
       const p = progress.get(a.id)
       const pct = p ? percent(p[0], p[1]) : null
-      const state = p ? (pct === null ? 'downloading' : `${pct}%`) : errors.get(a.id) ?? STATUS_TEXT[a.status]
+      const state = p ? (pct === null ? 'Downloading' : `${pct}%`) : errors.get(a.id) ?? STATUS_TEXT[a.status]
       return `<li><span>${esc(a.name)}</span><span class="cw-ro">${esc(state)}</span></li>`
     })
     .join('')
   const button = missing.length
-    ? `<button type="button" class="btn sm" data-cw-addon="install-missing"${busy ? ' disabled' : ''}>install what's missing (${missing.length})</button>`
+    ? `<button type="button" class="btn sm" data-cw-addon="install-missing"${busy ? ' disabled' : ''}>Install what's missing (${missing.length})</button>`
     : waiting.length
-      ? '<p class="cw-ro">some add-ons wait for a verified hash. they show up in settings.</p>'
-      : '<p class="cw-addon-ok">everything you need is here.</p>'
+      ? '<p class="cw-ro">Some add-ons wait for a verified hash. They show up in settings.</p>'
+      : '<p class="cw-addon-ok">Everything you need is here.</p>'
   return `<ul class="cw-addon-tour">${items}</ul>${button}`
 }
 
@@ -218,7 +218,7 @@ async function quickCheck(): Promise<void> {
     gameError = ''
     // never blocks play: the game files are only read, and the list is in settings
     if (!game.ok) {
-      setBannerNote(`<div class="cw-update-banner is-warn" role="alert"><span>${esc(game.message)}. the list is in settings, game files and add-ons.</span><button type="button" class="btn sm ghost" data-cw-addon="hide-note">hide</button></div>`)
+      setBannerNote(`<div class="cw-update-banner is-warn" role="alert"><span>${esc(game.message)}. The list is in settings, game files and add-ons.</span><button type="button" class="btn sm ghost" data-cw-addon="hide-note">Hide</button></div>`)
     }
   } catch (error) {
     gameError = plainError(error)
