@@ -4,7 +4,7 @@ For a fresh session on the rig PC. It picks up the rig (game build) work. The la
 
 ## Read first
 - `%USERPROFILE%\victory-rig\HANDOFF-1213.md`: the full log of 12-13 and the night of 12-14. It has every build, A/B number and decision.
-- Memory: `%USERPROFILE%\.claude\projects\C--Users-kam-leonardo\memory\MEMORY.md`, with the rig rules: save safety, run hygiene, no routine screenshots, and helper models.
+- The previous agent's memory folder on the rig (save safety, run hygiene, no routine screenshots, helper models).
 - Repo `github.com/Kam471/Causeway` (public). Working clone: `%USERPROFILE%\victory-rig\causeway-main`.
 
 ## Where things stand
