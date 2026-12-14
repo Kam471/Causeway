@@ -211,6 +211,10 @@ pub struct Done {
     pub seconds: f64,
     /// Nothing to do (`--if-needed` and the stamp matched).
     pub up_to_date: bool,
+    /// With [`translate_only`]: the shader containers read, and those that
+    /// ended translated. Both zero for a pipeline run.
+    pub containers: usize,
+    pub translated: usize,
 }
 
 /// The translator's key and the host's blob folder (made with the host
@@ -249,6 +253,47 @@ fn translate(containers: &[Vec<u8>], jobs: usize, eta: &mut Timing) -> usize {
     ok.into_inner()
 }
 
+/// The [`Done`] of a translate-only run: no pipelines, `ok` of `total`
+/// containers ended translated in `seconds`.
+fn translate_done(total: usize, ok: usize, seconds: f64) -> Done {
+    Done { pipelines: 0, compiled: 0, cached: 0, seconds, up_to_date: false, containers: total, translated: ok }
+}
+
+/// Translates the shader containers `containers` into the cache on `jobs`
+/// threads without making pipelines and without reading or writing the
+/// pipeline [`STAMP`], so a later whole precompile still makes the pipelines.
+pub fn translate_only(jobs: usize, containers: impl FnOnce() -> Vec<Vec<u8>>) -> Result<Done, String> {
+    let began = Instant::now();
+    let (key, folder) = key().ok_or("no host device or no cache folder")?;
+    let dir = super::blobs::dir().ok_or("no cache folder")?;
+    eprintln!("precompile: translation key {key}\nprecompile: blobs into {}", dir.join(&folder).display());
+    let containers = containers();
+    let total = containers.len();
+    let mut timing = Timing {
+        eta: None,
+        began,
+        file: dir.join(eta::TIMES),
+        jobs,
+        per: 1.0,
+        reached: None,
+        track: false,
+        saved: began,
+    };
+    let ok = if total == 0 {
+        eprintln!("precompile: no shader containers in the game's files");
+        0
+    } else {
+        eprintln!("precompile: {total} shader containers in the game's files");
+        let translating = Instant::now();
+        let ok = translate(&containers, jobs, &mut timing);
+        eprintln!("precompile: {ok} of them translate ({:.0} s)", translating.elapsed().as_secs_f64());
+        ok
+    };
+    let seconds = began.elapsed().as_secs_f64();
+    eprintln!("precompile: translate only: {ok} of {total} shader containers ready in {seconds:.0} s; no pipelines made");
+    Ok(translate_done(total, ok, seconds))
+}
+
 /// Makes the listed pipelines on `jobs` threads: the used ones first
 /// (compute before graphics, the slowest), then the rest, or with
 /// `used_only` the used ones and every compute pipeline (what the game's
@@ -276,7 +321,7 @@ pub fn pipelines(
     eprintln!("precompile: translation key {key}\nprecompile: blobs into {}", dir.join(&folder).display());
     let need = need(old.as_deref(), &stamp, if_needed);
     if need == Need::Nothing {
-        return Ok(Done { pipelines: 0, compiled: 0, cached: 0, seconds: 0.0, up_to_date: true });
+        return Ok(Done { pipelines: 0, compiled: 0, cached: 0, seconds: 0.0, up_to_date: true, containers: 0, translated: 0 });
     }
     let order = ordered(&list, &used, used_only);
     let learned = if eta_on() { std::fs::read_to_string(dir.join(eta::TIMES)).ok().and_then(|t| Learned::parse(&t)) } else { None };
@@ -405,6 +450,8 @@ pub fn pipelines(
         cached: loaded - loaded0 + passed - passed0,
         seconds: began.elapsed().as_secs_f64(),
         up_to_date: false,
+        containers: 0,
+        translated: 0,
     })
 }
 
@@ -550,7 +597,7 @@ fn line(what: &str, n: usize, total: usize, rate: f64, left: Option<f64>, extra:
 
 #[cfg(test)]
 mod tests {
-    use super::{Need, Targets, fresh, line, need, progress_line, stamp, variant_targets};
+    use super::{Need, Targets, fresh, line, need, progress_line, stamp, translate_done, variant_targets};
 
     #[test]
     fn the_memory_cap_holds_the_workers_only_when_asked_for() {
@@ -614,6 +661,18 @@ mod tests {
         assert_eq!(need(Some(used.as_str()), &now, true), Need::Pipelines);
         // A stamp of the earlier format (no larp, no files line).
         assert_eq!(need(Some("translation k1\nblobs blobs-windows-v1-a-d1\nlisted 100\nused 10\nmode all\n"), &now, true), Need::All);
+    }
+
+    #[test]
+    fn translate_only_reports_no_pipelines() {
+        let d = translate_done(12, 9, 3.5);
+        assert_eq!(d.pipelines, 0);
+        assert_eq!(d.compiled, 0);
+        assert_eq!(d.cached, 0);
+        assert_eq!(d.containers, 12);
+        assert_eq!(d.translated, 9);
+        assert_eq!(d.seconds, 3.5);
+        assert!(!d.up_to_date);
     }
 
     #[test]

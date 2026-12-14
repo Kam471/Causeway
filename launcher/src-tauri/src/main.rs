@@ -551,9 +551,9 @@ struct PrepLine {
 
 /// prepare shaders: blocks until the precompile ends; its lines come as "precompile-line" events
 #[tauri::command(async)]
-fn precompile_run(app: State<'_, App>, handle: tauri::AppHandle, if_needed: bool, used_only: bool, start: Option<String>) -> Reply<precompile::Done> {
+fn precompile_run(app: State<'_, App>, handle: tauri::AppHandle, if_needed: bool, used_only: bool, translate_only: bool, start: Option<String>) -> Reply<precompile::Done> {
     let start = start.filter(|m| m == "safe" || m == "tested");
-    reply(precompile::run(&app.paths, if_needed, used_only, start, move |line| {
+    reply(precompile::run(&app.paths, if_needed, used_only, translate_only, start, move |line| {
         let _ = handle.emit("precompile-line", PrepLine { line: line.to_owned() });
     }))
 }

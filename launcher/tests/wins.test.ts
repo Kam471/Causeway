@@ -14,6 +14,7 @@ import {
   prepFlags,
   prepProgress,
   prepSummary,
+  readPrepMode,
   rollbackFor,
   roundMinutes,
   scrubUser,
@@ -91,8 +92,10 @@ test('prepare shaders reads its progress lines', () => {
   assert.deepEqual(prepProgress('progress 0/0 list ?'), { phase: 'list', done: 0, total: 0, secs: null })
   assert.equal(prepProgress('progress 1/2 pipelines 3 extra'), null)
   assert.equal(prepProgress('precompile: translation key x'), null)
+  assert.equal(prepProgress('precompile: translate only: 7 of 10 shader containers ready in 2 s; no pipelines made'), null)
   assert.deepEqual(prepProgress('pipelines [#####.....] 50/200  12/s  ETA 0:01:05   '), { phase: 'pipelines', done: 50, total: 200, secs: 65 })
   assert.equal(prepSummary('precompile: up to date (nothing changed since the last precompile)'), 'Shaders are up to date.')
+  assert.equal(prepSummary('precompile: translate only: 1234 of 5678 shader containers ready in 2 s; no pipelines made'), 'Shaders translated only: 1,234 of 5,678 ready, 2 s. No pipelines made.')
   assert.match(prepSummary('precompile: 84482 pipelines in 218 s (388/s): 11837 compiled, 72645 already cached'), /11,837 made, 72,645 already there, 218 s/)
 })
 
@@ -115,8 +118,19 @@ test('the time left is smoothed and rounded', () => {
   const g = new EtaSmoother()
   g.push(5000, 0)
   assert.equal(g.text(0), 'About 1 h 30 min left')
-  assert.deepEqual(prepFlags('auto', 'ab-1230', 'ab-1229'), { ifNeeded: true, usedOnly: true })
-  assert.deepEqual(prepFlags('on', 'ab-1230', 'ab-1230'), { ifNeeded: false, usedOnly: false })
+  assert.equal(readPrepMode('on'), 'full')
+  assert.equal(readPrepMode('full'), 'full')
+  assert.equal(readPrepMode('balanced'), 'balanced')
+  assert.equal(readPrepMode('fast'), 'fast')
+  assert.equal(readPrepMode('auto'), 'auto')
+  assert.equal(readPrepMode('off'), 'off')
+  assert.equal(readPrepMode('nonsense'), 'auto')
+  assert.equal(readPrepMode(null), 'auto')
+  assert.deepEqual(prepFlags('auto', 'ab-1230', 'ab-1229'), { ifNeeded: true, usedOnly: true, translateOnly: false })
+  assert.deepEqual(prepFlags('auto', 'ab-1230', 'ab-1230'), { ifNeeded: true, usedOnly: false, translateOnly: false })
+  assert.deepEqual(prepFlags('fast', 'ab-1230', 'ab-1230'), { ifNeeded: true, usedOnly: false, translateOnly: true })
+  assert.deepEqual(prepFlags('balanced', 'ab-1230', 'ab-1230'), { ifNeeded: true, usedOnly: true, translateOnly: false })
+  assert.deepEqual(prepFlags('full', 'ab-1230', 'ab-1229'), { ifNeeded: true, usedOnly: false, translateOnly: false })
   assert.equal(prepFlags('off', 'ab-1230', null), null)
 })
 
