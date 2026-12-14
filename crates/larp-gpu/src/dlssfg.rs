@@ -2600,14 +2600,24 @@ fn streamline_frame(
     drop_framewarp_inputs_for_present();
     let warped_now = warped_for_present.is_some();
     *held(&SL_WARPED) = warped_for_present;
-    // Greppable combo decision, on change only: warped-and-tagged for DLSS-G vs
-    // left unwarped (with the gate that decided it).
+    // Greppable combo decision: the first decision is said at info, later
+    // flips only at debug (the outcome can alternate frame to frame, and a
+    // warn per flip floods the default log without saying anything new).
     static LAST_FG_WARPED: AtomicBool = AtomicBool::new(false);
-    if LAST_FG_WARPED.swap(warped_now, Relaxed) != warped_now {
+    static FG_WARP_SEEN: AtomicBool = AtomicBool::new(false);
+    let changed = LAST_FG_WARPED.swap(warped_now, Relaxed) != warped_now;
+    let first = !FG_WARP_SEEN.swap(true, Relaxed);
+    if first || changed {
         if warped_now {
-            tracing::info!(path = ?path, "frame warp: FG present warped; warped picture tagged for DLSS-G and handed to the host (SL_WARPED set)");
+            if first {
+                tracing::info!(path = ?path, "frame warp: FG present warped; warped picture tagged for DLSS-G and handed to the host (SL_WARPED set)");
+            } else {
+                tracing::debug!(path = ?path, "frame warp: FG present warped; warped picture tagged for DLSS-G and handed to the host (SL_WARPED set)");
+            }
+        } else if first {
+            tracing::info!(path = ?path, wanted_path = ?wanted_path, whole, "frame warp: FG present not warped (DLSS-G and the host both use the unwarped picture)");
         } else {
-            tracing::warn!(path = ?path, wanted_path = ?wanted_path, whole, "frame warp: FG present not warped (DLSS-G and the host both use the unwarped picture)");
+            tracing::debug!(path = ?path, wanted_path = ?wanted_path, whole, "frame warp: FG present not warped (DLSS-G and the host both use the unwarped picture)");
         }
     }
     crate::streamline::dlssg(true, count);

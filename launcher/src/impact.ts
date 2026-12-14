@@ -1288,6 +1288,21 @@ export const PLAIN: Record<string, Partial<Impact>> = {
     simple: 'Experimental: DLSS-G gets the warped HUD-less picture plus a rotation distortion field.',
     detail: 'Off unless exactly 1 (read at launch; restart to change). With it, Streamline DLSS-G receives the warped HUD-less picture plus a rotation distortion field tagged additionally; a field creation or tag failure leaves DLSS-G unwarped until a resize. Only for a rotation about the eye. Needs Frame Warp with the FG combo on (LARP_FRAME_WARP_WITH_FG); see LARP_FRAME_WARP.',
   },
+  LARP_FRAME_WARP_ORBIT: {
+    risk: 'watch',
+    simple: 'How much of the inferred camera orbit the warp follows. 0 (default) turns in place only.',
+    detail: 'Default 0 unless set (tomk134/vodka-fw build 5), read at launch; restart to change. At 0 the warp only turns the picture, so no pixel depends on depth and nothing is uncovered inside the picture beside near things; the character leans with a turn by at most the warp angle until the next real frame. 1 moves the eye around the inferred pivot as Vodka does (values between blend); that uncovers a strip beside near things the runtime has no picture for. Prediction only; camera training is unchanged. Needs LARP_FRAME_WARP.',
+  },
+  LARP_FRAME_WARP_PITCH: {
+    risk: 'watch',
+    simple: 'How much foretold stick up/down turn the warp makes. 0 (default) is none.',
+    detail: 'Default 0 unless set (tomk134/vodka-fw build 5), read at launch; restart to change. A stick pushed sideways is rarely level, and a levelling third-person camera does not follow what is left of it, so foretold stick pitch pushed the picture up or down by a turn the title never makes (a band with no picture at the top or bottom). At 0 the warp makes no such up/down turn from the stick; left/right and the mouse (including mouse pitch) are unaffected, and a newer view of the title own pitch is not scaled. 1 is the full stick pitch. Needs LARP_FRAME_WARP.',
+  },
+  LARP_FRAME_WARP_EDGE_PAD: {
+    risk: 'watch',
+    simple: 'Mirrored margin around the warp inputs for revealed edges. 96 px by default.',
+    detail: 'Default 96 output pixels per side unless set (tomk134/vodka-fw build 5), read at launch; restart to change. Where the picture moves away from an edge, the warp otherwise repeats the edge scanline and frame generation smears the strip. The margin is a reflection of the picture own edge (not the scene beyond it), so a revealed strip shows mirrored edge texture instead of streaks and can show mirrored edge objects. Clamped to 256 and aligned to 8. Set 0 for no margin (the pre-existing behaviour and rollback). Needs LARP_FRAME_WARP and a margin the layout accepts; a refused margin falls back to the plain warp.',
+  },
   LARP_FSR_VERSION: {
     risk: 'safe',
     simple: 'Picks which FSR upscaler version runs on the FSR path. Auto uses the newest offered.',

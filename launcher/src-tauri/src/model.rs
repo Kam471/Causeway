@@ -202,11 +202,106 @@ pub struct Profile {
 
 /// A layer switch the launcher can opt into even when the daily script has no line for it.
 pub const FRAME_WARP_SWITCH: &str = "LARP_FRAME_WARP";
+pub const FRAME_WARP_WITH_FG_SWITCH: &str = "LARP_FRAME_WARP_WITH_FG";
+pub const FRAME_WARP_FG_FIELD_SWITCH: &str = "LARP_FRAME_WARP_FG_FIELD";
+pub const FRAME_WARP_ORBIT_SWITCH: &str = "LARP_FRAME_WARP_ORBIT";
+pub const FRAME_WARP_PITCH_SWITCH: &str = "LARP_FRAME_WARP_PITCH";
+pub const FRAME_WARP_EDGE_PAD_SWITCH: &str = "LARP_FRAME_WARP_EDGE_PAD";
 /// the line the run copy gets when Frame Warp is enabled (inserted before the launch section)
 pub const FRAME_WARP_RUN_LINE: &str = "$env:LARP_FRAME_WARP = \"on\"  # added by Causeway (Reflex 2 Frame Warp)";
 
-fn optional_default(name: &str) -> Option<Value> {
-    (name == FRAME_WARP_SWITCH).then(|| Value { on: false, val: "\"off\"".to_owned() })
+/// One optional layer switch: shown by the launcher even when the daily script
+/// has no line for it, and written into the generated run copy only (never the
+/// daily script) when the owner picks a non-default choice. `def_val` is the
+/// value a commented daily line would carry, so the absent default reads
+/// exactly like a commented line in a daily script that has one: WITH_FG unset
+/// shows On, FG_FIELD unset shows Off, ORBIT/PITCH unset show 0 (their
+/// numeric unset labels) and EDGE_PAD unset shows 96.
+pub struct OptionalSwitch {
+    pub name: &'static str,
+    pub note: &'static str,
+    pub section: &'static str,
+    pub line_val: &'static str,
+    pub line_off: bool,
+    pub def_val: &'static str,
+}
+
+pub const OPTIONAL_SWITCHES: &[OptionalSwitch] = &[
+    OptionalSwitch { name: FRAME_WARP_SWITCH, note: "Experimental NVIDIA Reflex 2 Frame Warp. Needs nvngx_latewarp.dll you supply; never bundled.", section: "Frame generation and shaders", line_val: "\"on\"", line_off: false, def_val: "\"off\"" },
+    OptionalSwitch { name: FRAME_WARP_WITH_FG_SWITCH, note: "Frame Warp with frame generation: on by default (unset); 0 rolls back to FG-off only. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
+    OptionalSwitch { name: FRAME_WARP_FG_FIELD_SWITCH, note: "Experimental: DLSS-G gets the warped picture plus a rotation distortion field. Off unless exactly 1. Read at launch.", section: "Frame generation and shaders", line_val: "\"1\"", line_off: true, def_val: "\"1\"" },
+    OptionalSwitch { name: FRAME_WARP_ORBIT_SWITCH, note: "How much of the inferred orbit the warp follows: 0 (default) is rotation only, 1 is the full orbit. Read at launch.", section: "Frame generation and shaders", line_val: "\"1\"", line_off: true, def_val: "\"1\"" },
+    OptionalSwitch { name: FRAME_WARP_PITCH_SWITCH, note: "How much of the stick foretold up/down turn the warp makes: 0 (default) is none, mouse unaffected. Read at launch.", section: "Frame generation and shaders", line_val: "\"1\"", line_off: true, def_val: "\"1\"" },
+    OptionalSwitch { name: FRAME_WARP_EDGE_PAD_SWITCH, note: "Mirrored margin in output pixels per side for revealed edges: 96 by default, 0 is no margin. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
+];
+
+fn optional_info(name: &str) -> Option<&'static OptionalSwitch> {
+    OPTIONAL_SWITCHES.iter().find(|s| s.name == name)
+}
+
+pub fn is_optional_switch(name: &str) -> bool {
+    optional_info(name).is_some()
+}
+
+pub fn optional_default(name: &str) -> Option<Value> {
+    optional_info(name).map(|s| Value { on: false, val: s.def_val.to_owned() })
+}
+
+fn quoted_content(val: &str) -> Option<&str> {
+    val.strip_prefix('"')?.strip_suffix('"')
+}
+
+/// The values an optional switch may take in the run copy: the on/off words
+/// the layer reads, or a quoted number in the layer's own range. Anything
+/// else (a hand-edited launcher.json included) is refused by `set` and skipped
+/// by `rewrite`, on top of the generic `safe_value` quoted-string check.
+fn optional_allowed(name: &str, val: &str) -> bool {
+    let content = quoted_content(val).map(str::trim).unwrap_or("");
+    match name {
+        FRAME_WARP_SWITCH => ieq(val, "\"on\"") || ieq(val, "\"off\""),
+        FRAME_WARP_WITH_FG_SWITCH => matches!(content.to_ascii_lowercase().as_str(), "0" | "1" | "on" | "off" | "true" | "false" | "yes" | "no"),
+        FRAME_WARP_FG_FIELD_SWITCH => matches!(content, "0" | "1"),
+        FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => content.parse::<f64>().is_ok_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
+        FRAME_WARP_EDGE_PAD_SWITCH => content.parse::<u32>().is_ok_and(|n| n <= 256),
+        _ => false,
+    }
+}
+
+/// The explicit value `set(..., on=true, val=None)` writes for an optional switch.
+fn optional_on_default(name: &str) -> &'static str {
+    match name {
+        FRAME_WARP_SWITCH => "\"on\"",
+        FRAME_WARP_WITH_FG_SWITCH | FRAME_WARP_FG_FIELD_SWITCH => "\"1\"",
+        FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => "\"0\"",
+        FRAME_WARP_EDGE_PAD_SWITCH => "\"96\"",
+        _ => "\"on\"",
+    }
+}
+
+pub fn optional_run_line(name: &str, val: &str) -> String {
+    format!("$env:{name} = {val}  # added by Causeway (Reflex 2 Frame Warp)")
+}
+
+/// Run-copy lines for optional switches the daily script lacks, in table order.
+/// Empty for switches the daily script already has (the normal rewrite path
+/// activates their own line instead) and for refused or unsafe values.
+fn optional_run_lines(daily: &Daily, state: &State) -> Vec<(String, String)> {
+    OPTIONAL_SWITCHES
+        .iter()
+        .filter_map(|s| {
+            if daily.contains(s.name) {
+                return None;
+            }
+            let o = state.overrides.get(s.name)?;
+            if !o.on || !safe_value(daily, s.name, &o.val) || !optional_allowed(s.name, &o.val) {
+                return None;
+            }
+            if s.name == FRAME_WARP_SWITCH && !ieq(&o.val, "\"on\"") {
+                return None;
+            }
+            Some((s.name.to_owned(), optional_run_line(s.name, &o.val)))
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -347,7 +442,7 @@ impl State {
         self.overrides.clear();
         let mut skipped = 0;
         for (k, v) in &p.overrides {
-            if daily.contains(k) {
+            if daily.contains(k) || is_optional_switch(k) {
                 self.set(daily, k, v.on, Some(v.val.clone()));
             } else {
                 skipped += 1;
@@ -386,7 +481,7 @@ impl State {
 
     /// A switch the daily script no longer has is dropped.
     pub fn prune(&mut self, daily: &Daily) {
-        self.overrides.retain(|k, _| daily.contains(k) || k == FRAME_WARP_SWITCH);
+        self.overrides.retain(|k, _| daily.contains(k) || is_optional_switch(k));
     }
 
     pub fn effective(&self, daily: &Daily, name: &str) -> Option<Value> {
@@ -399,20 +494,21 @@ impl State {
     /// (see `safe_value`).
     pub fn set(&mut self, daily: &Daily, name: &str, on: bool, val: Option<String>) -> bool {
         let Some(d) = daily.default_of(name) else {
-            // LARP_FRAME_WARP is a layer switch the daily script may not carry. The launcher can
-            // still opt in for this run; any other line the daily script does not have is left out.
-            if name != FRAME_WARP_SWITCH {
+            // The optional Frame Warp switches are layer switches the daily script may not carry.
+            // The launcher can still opt in for this run (the run copy gets the line, never the
+            // daily script); any other line the daily script does not have is left out.
+            if optional_info(name).is_none() {
                 return true;
             }
             if !on {
                 self.overrides.remove(name);
                 return true;
             }
-            let v = val.unwrap_or_else(|| "\"on\"".to_owned());
-            if !ieq(&v, "\"on\"") && !ieq(&v, "\"off\"") {
+            let v = val.unwrap_or_else(|| optional_on_default(name).to_owned());
+            if !safe_value(daily, name, &v) || !optional_allowed(name, &v) {
                 return false;
             }
-            if ieq(&v, "\"off\"") {
+            if name == FRAME_WARP_SWITCH && ieq(&v, "\"off\"") {
                 self.overrides.remove(name);
             } else {
                 self.overrides.insert(name.to_owned(), Value { on: true, val: v });
@@ -510,17 +606,18 @@ pub fn rewrite(daily: &Daily, state: &State) -> (Vec<String>, Vec<String>) {
         }
     }
     let mut extra = Vec::new();
-    if let Some(o) = state.overrides.get(FRAME_WARP_SWITCH) {
-        if o.on && ieq(&o.val, "\"on\"") {
-            let pos = out
-                .iter()
-                .position(|l| {
-                    let t = l.trim_start();
-                    t.starts_with("$logs = Join-Path") || t.starts_with("New-Item -ItemType Directory -Force") || t.starts_with("$p = Start-Process")
-                })
-                .unwrap_or(out.len());
-            out.insert(pos, FRAME_WARP_RUN_LINE.to_owned());
-            extra.push(FRAME_WARP_RUN_LINE.to_owned());
+    let injected = optional_run_lines(daily, state);
+    if !injected.is_empty() {
+        let pos = out
+            .iter()
+            .position(|l| {
+                let t = l.trim_start();
+                t.starts_with("$logs = Join-Path") || t.starts_with("New-Item -ItemType Directory -Force") || t.starts_with("$p = Start-Process")
+            })
+            .unwrap_or(out.len());
+        for (i, (_, line)) in injected.iter().enumerate() {
+            out.insert(pos + i, line.clone());
+            extra.push(line.clone());
         }
     }
     changed.sort_by_key(|(i, _)| *i);
@@ -541,8 +638,18 @@ pub struct DiffLine {
 /// "Your launch vs the daily script": every line `rewrite` changes, in file order.
 pub fn diff(daily: &Daily, state: &State) -> Vec<DiffLine> {
     let (out, _) = rewrite(daily, state);
-    let inserted: Vec<usize> = out.iter().enumerate().filter(|(_, l)| l.as_str() == FRAME_WARP_RUN_LINE).map(|(i, _)| i).collect();
-    let base: Vec<&String> = out.iter().filter(|l| l.as_str() != FRAME_WARP_RUN_LINE).collect();
+    // Injected optional lines, located in the order `rewrite` inserted them so
+    // the base (daily) lines still align one to one with the daily script.
+    let injected = optional_run_lines(daily, state);
+    let mut inserted: Vec<(usize, String, String)> = Vec::new();
+    let mut from = 0usize;
+    for (name, line) in &injected {
+        if let Some(rel) = out[from..].iter().position(|l| l == line) {
+            inserted.push((from + rel, name.clone(), line.clone()));
+            from += rel + 1;
+        }
+    }
+    let base: Vec<&String> = out.iter().enumerate().filter(|(i, _)| !inserted.iter().any(|(at, _, _)| at == i)).map(|(_, l)| l).collect();
     let mut lines: Vec<DiffLine> = base
         .iter()
         .zip(&daily.lines)
@@ -555,8 +662,8 @@ pub fn diff(daily: &Daily, state: &State) -> Vec<DiffLine> {
             after: (*new).clone(),
         })
         .collect();
-    for i in inserted {
-        lines.push(DiffLine { line: i + 1, name: FRAME_WARP_SWITCH.to_owned(), before: String::new(), after: FRAME_WARP_RUN_LINE.to_owned() });
+    for (i, name, line) in inserted {
+        lines.push(DiffLine { line: i + 1, name, before: String::new(), after: line });
     }
     lines.sort_by_key(|d| d.line);
     lines
@@ -1377,5 +1484,81 @@ $env:LARP_C = \"1\"
         set(&mut st, &d, FRAME_WARP_SWITCH, false, None);
         assert!(st.overrides.is_empty());
         assert!(rewrite(&d, &st).0.iter().all(|l| !l.contains("LARP_FRAME_WARP")));
+    }
+
+    #[test]
+    fn optional_frame_warp_switches_opt_in_without_a_daily_line() {
+        let d = Daily::parse("$env:LARP_ALPHA = \"1\"\r\n$logs = Join-Path $here 'logs'\r\n$p = Start-Process -FilePath x\r\n");
+        // Absent defaults read like the commented daily lines would: WithFg/Field/Orbit/Pitch/EdgePad.
+        assert_eq!(optional_default(FRAME_WARP_WITH_FG_SWITCH), Some(Value { on: false, val: "\"0\"".into() }));
+        assert_eq!(optional_default(FRAME_WARP_FG_FIELD_SWITCH), Some(Value { on: false, val: "\"1\"".into() }));
+        assert_eq!(optional_default(FRAME_WARP_ORBIT_SWITCH), Some(Value { on: false, val: "\"1\"".into() }));
+        assert_eq!(optional_default(FRAME_WARP_PITCH_SWITCH), Some(Value { on: false, val: "\"1\"".into() }));
+        assert_eq!(optional_default(FRAME_WARP_EDGE_PAD_SWITCH), Some(Value { on: false, val: "\"0\"".into() }));
+        let mut st = State::default();
+        assert!(st.set(&d, FRAME_WARP_WITH_FG_SWITCH, true, Some("\"0\"".into())));
+        assert!(st.set(&d, FRAME_WARP_FG_FIELD_SWITCH, true, Some("\"1\"".into())));
+        assert!(st.set(&d, FRAME_WARP_ORBIT_SWITCH, true, Some("\"0.5\"".into())));
+        assert!(st.set(&d, FRAME_WARP_PITCH_SWITCH, true, Some("\"1\"".into())));
+        assert!(st.set(&d, FRAME_WARP_EDGE_PAD_SWITCH, true, Some("\"0\"".into())));
+        let (out, changed) = rewrite(&d, &st);
+        let logs_at = out.iter().position(|l| l.starts_with("$logs = Join-Path")).unwrap();
+        for (name, val) in [(FRAME_WARP_WITH_FG_SWITCH, "\"0\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"1\""), (FRAME_WARP_ORBIT_SWITCH, "\"0.5\""), (FRAME_WARP_PITCH_SWITCH, "\"1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"")] {
+            let line = optional_run_line(name, val);
+            let at = out.iter().position(|l| l == &line).unwrap_or_else(|| panic!("missing {line}"));
+            assert!(at < logs_at, "{line} before the launch section");
+            assert!(changed.contains(&line), "{line} in the changed list");
+        }
+        // The daily lines themselves are untouched: injections sit between them.
+        assert_eq!(out[0], "$env:LARP_ALPHA = \"1\"");
+        assert_eq!(out[logs_at], "$logs = Join-Path $here 'logs'");
+        let df = diff(&d, &st);
+        assert_eq!(df.len(), 5);
+        for (name, val) in [(FRAME_WARP_WITH_FG_SWITCH, "\"0\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"1\""), (FRAME_WARP_ORBIT_SWITCH, "\"0.5\""), (FRAME_WARP_PITCH_SWITCH, "\"1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"")] {
+            let line = optional_run_line(name, val);
+            let row = df.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("diff for {name}"));
+            assert_eq!(row.after, line);
+            assert_eq!(row.before, "");
+            assert_eq!(out[row.line - 1], line, "diff line number for {name}");
+        }
+        // Prune keeps optional overrides; a profile carries them too.
+        st.prune(&d);
+        assert_eq!(st.overrides.len(), 5);
+        assert_eq!(st.save_profile("combo"), Some("combo".to_owned()));
+        st.back_to_daily();
+        assert!(st.overrides.is_empty());
+        assert_eq!(st.apply_profile(&d, "combo"), Some(0));
+        assert_eq!(st.overrides.len(), 5);
+        assert!(st.profile_active(&d, "combo"));
+        st.back_to_daily();
+        assert!(st.overrides.is_empty());
+        assert!(rewrite(&d, &st).0.iter().all(|l| !l.contains("LARP_FRAME_WARP")));
+        // Out-of-range and unsafe values are refused and store nothing.
+        for (name, bad) in [(FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_ORBIT_SWITCH, "\"$(calc)\""), (FRAME_WARP_PITCH_SWITCH, "\"-1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"1.5\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"on\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"0\"; calc")] {
+            let mut fresh = State::default();
+            assert!(!fresh.set(&d, name, true, Some(bad.to_owned())), "{name} {bad}");
+            assert!(fresh.overrides.is_empty(), "{name} {bad}");
+        }
+        // A hand-edited launcher.json with a refused value injects nothing.
+        let mut dirty = State::default();
+        dirty.overrides.insert(FRAME_WARP_EDGE_PAD_SWITCH.into(), Value { on: true, val: "\"999\"".into() });
+        assert!(rewrite(&d, &dirty).0.iter().all(|l| !l.contains("LARP_FRAME_WARP")));
+        // Frame Warp itself still maps its run line exactly.
+        assert_eq!(optional_run_line(FRAME_WARP_SWITCH, "\"on\""), FRAME_WARP_RUN_LINE);
+    }
+
+    #[test]
+    fn optional_frame_warp_switches_use_the_daily_line_when_it_has_one() {
+        let d = Daily::parse("# $env:LARP_FRAME_WARP_WITH_FG = \"0\"  # roll back\r\n# $env:LARP_FRAME_WARP_EDGE_PAD = \"0\"  # margin\r\n$logs = Join-Path $here 'logs'\r\n");
+        let mut st = State::default();
+        assert!(st.set(&d, FRAME_WARP_WITH_FG_SWITCH, true, Some("\"0\"".into())));
+        assert!(st.set(&d, FRAME_WARP_EDGE_PAD_SWITCH, true, Some("\"96\"".into())));
+        let (out, _) = rewrite(&d, &st);
+        // Activated in place: exactly one line each, no injected duplicates.
+        assert_eq!(out.iter().filter(|l| l.contains("LARP_FRAME_WARP_WITH_FG")).count(), 1);
+        assert_eq!(out.iter().filter(|l| l.contains("LARP_FRAME_WARP_EDGE_PAD")).count(), 1);
+        assert!(out[0].starts_with("$env:LARP_FRAME_WARP_WITH_FG = \"0\""), "{}", out[0]);
+        assert!(out[1].starts_with("$env:LARP_FRAME_WARP_EDGE_PAD = \"96\""), "{}", out[1]);
+        assert!(diff(&d, &st).iter().all(|r| !r.before.is_empty()));
     }
 }

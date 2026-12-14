@@ -14978,14 +14978,19 @@ impl Host {
             // from its stored layout).
             let sl_warped = crate::dlssfg::take_streamline_warped();
             // Greppable combo decision for the host side of the hand-off, on change only.
+            // The taken side was already debug; a dropped stash can alternate
+            // frame to frame too, so the first drop is info and later flips debug.
             static LAST_STASH_WHOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            static STASH_DROP_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if sl_warped.is_some() {
                 let taken = LAST_STASH_WHOLE.swap(whole, Ordering::Relaxed);
                 if taken != whole {
                     if whole {
                         tracing::debug!("frame warp: host took the FG warped picture (SL_WARPED) for the back-buffer copy");
+                    } else if STASH_DROP_SEEN.swap(true, Ordering::Relaxed) {
+                        tracing::debug!("frame warp: host dropped the FG warped picture (present not whole); showing the unwarped picture");
                     } else {
-                        tracing::warn!("frame warp: host dropped the FG warped picture (present not whole); showing the unwarped picture");
+                        tracing::info!("frame warp: host dropped the FG warped picture (present not whole); showing the unwarped picture");
                     }
                 }
             }

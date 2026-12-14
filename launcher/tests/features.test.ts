@@ -391,6 +391,36 @@ test('frame warp with FG: unset is On by default, Off writes an explicit 0', () 
   assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_FIELD', fc.choices[1]), { name: 'LARP_FRAME_WARP_FG_FIELD', on: false })
 })
 
+test('frame warp tuning: ORBIT/PITCH unset is 0, EDGE_PAD unset is 96', () => {
+  for (const name of ['LARP_FRAME_WARP_ORBIT', 'LARP_FRAME_WARP_PITCH']) {
+    const c = META[name][3] as Extract<Control, { kind: 'number' }>
+    assert.equal(c.kind, 'number')
+    assert.deepEqual([c.min, c.max, c.unset], [0, 1, '0'])
+    assert.deepEqual(numberOp(name, c, '0'), { name, on: true, val: '"0"' })
+    assert.deepEqual(numberOp(name, c, '0.5'), { name, on: true, val: '"0.5"' })
+    assert.deepEqual(numberOp(name, c, '2'), { name, on: true, val: '"1"' })
+    assert.deepEqual(numberOp(name, c, ''), { name, on: false })
+    // a daily script with no line for it synthesizes the commented-line shape: off, val "1"
+    const absent: SwitchView = { name, note: '', section: '', lines: [], def: { on: false, val: '"1"' }, eff: { on: false, val: '"1"' }, overridden: false }
+    const f = featureOf(absent)
+    assert.equal(f.known, true)
+    assert.equal(numberShown(c, absent.def), '0')
+    assert.equal(stateText(absent, f, absent.def), '0')
+    const s = one('# $env:' + name + ' = "1"  # tuning')
+    assert.equal(stateText(s, featureOf(s), s.def), '0')
+  }
+  const ec = META.LARP_FRAME_WARP_EDGE_PAD[3] as Extract<Control, { kind: 'number' }>
+  assert.deepEqual([ec.min, ec.max, ec.step, ec.unset], [0, 256, 8, '96'])
+  assert.deepEqual(numberOp('LARP_FRAME_WARP_EDGE_PAD', ec, '0'), { name: 'LARP_FRAME_WARP_EDGE_PAD', on: true, val: '"0"' })
+  assert.deepEqual(numberOp('LARP_FRAME_WARP_EDGE_PAD', ec, '96'), { name: 'LARP_FRAME_WARP_EDGE_PAD', on: true, val: '"96"' })
+  assert.deepEqual(numberOp('LARP_FRAME_WARP_EDGE_PAD', ec, ''), { name: 'LARP_FRAME_WARP_EDGE_PAD', on: false })
+  const absent: SwitchView = { name: 'LARP_FRAME_WARP_EDGE_PAD', note: '', section: '', lines: [], def: { on: false, val: '"0"' }, eff: { on: false, val: '"0"' }, overridden: false }
+  assert.equal(numberShown(ec, absent.def), '96')
+  assert.equal(stateText(absent, featureOf(absent), absent.def), '96 px')
+  const on = withEff(absent, { on: true, val: '"0"' })
+  assert.equal(stateText(on, featureOf(on), on.eff), '0 px')
+})
+
 test('FSR pre-exposure is a number clamped to its range', () => {
   const c = META.LARP_FSR_PRE_EXPOSURE[3]
   assert.equal(c.kind, 'number')

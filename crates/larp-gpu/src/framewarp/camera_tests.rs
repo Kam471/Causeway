@@ -2,15 +2,21 @@ use super::tests::test_view;
 use super::*;
 
 #[test]
-fn camera_controls_default_to_full_and_reject_nonfinite_values() {
-    let full = CameraTuning {
-        orbit: 1.0,
-        stick_pitch: 1.0,
+fn camera_controls_default_to_zero_and_reject_nonfinite_values() {
+    // tomk134/vodka-fw build 5: orbit 0 and stick pitch 0 unless set; an
+    // unparsable value falls back to that same default.
+    let zero = CameraTuning {
+        orbit: 0.0,
+        stick_pitch: 0.0,
     };
-    assert_eq!(CameraTuning::parse(None, None), full);
+    assert_eq!(CameraTuning::parse(None, None), zero);
     for invalid in ["", "bad", "NaN", "inf", "-inf", "1e999"] {
-        assert_eq!(CameraTuning::parse(Some(invalid), Some(invalid)), full);
+        assert_eq!(CameraTuning::parse(Some(invalid), Some(invalid)), zero);
     }
+    assert_eq!(
+        CameraTuning::parse(Some("1"), Some("1")),
+        CameraTuning { orbit: 1.0, stick_pitch: 1.0 }
+    );
     assert_eq!(
         CameraTuning::parse(Some(" -0.4 "), Some("2")),
         CameraTuning {
@@ -69,7 +75,7 @@ fn pitch_scales_unconsumed_and_extrapolated_stick_motion_before_smoothing() {
         let (mut tracker, view, c) = pose(None, pitch);
         tracker.predict(&view, c, NOW, 0, false)
     };
-    let full = predict(None);
+    let full = predict(Some("1"));
     let half = predict(Some("0.5"));
     let flat = predict(Some("0"));
     assert!(full.raw[0] > 0.001 && full.raw[1] < -0.0005);
@@ -129,7 +135,7 @@ fn orbit_scales_translation_without_altering_rotation_or_training() {
         let warped = orbit_view(&view, pred.turn[0], pred.turn[1], pred.radius);
         observed_camera_delta(&view, &warped)
     };
-    let (yaw, pitch, shift) = target(None);
+    let (yaw, pitch, shift) = target(Some("1"));
     assert!(shift > 0.0 && shift < 0.05);
     assert_eq!(target(Some("0")), (yaw, pitch, 0.0));
     let (half_yaw, half_pitch, half_shift) = target(Some("0.5"));

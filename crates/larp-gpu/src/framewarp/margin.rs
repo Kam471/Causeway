@@ -1,7 +1,9 @@
 //! Optional mirrored borders for Latewarp. Adapted from tomk134's vodka-fw
 //! patch 1d559c9a (GPL-3.0-or-later), co-authored by Claude Fable 5.2,
-//! via skuza-oss/Vodka v0.7.2. Used by the direct present path when
-//! LARP_FRAME_WARP_EDGE_PAD is set (0 by default).
+//! via skuza-oss/Vodka v0.7.2. Used when LARP_FRAME_WARP_EDGE_PAD is
+//! non-zero (96 by default from tomk134 build 5; 0 turns it off). The
+//! margin is a reflection of the edge, so revealed strips can show
+//! mirrored edge texture in place of the repeated edge scanline.
 //! https://github.com/tomk134/vodka-fw/tree/02792df2492a711c77b4903384f251dcb30741f6
 //!
 //! A reflected edge supplies texture where the warp would repeat a single

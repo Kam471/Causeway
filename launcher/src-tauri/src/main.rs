@@ -94,7 +94,7 @@ fn profile_views(daily: &model::Daily, state: &model::State) -> Vec<ProfileView>
         .map(|(name, p)| ProfileView {
             name: name.clone(),
             count: p.overrides.len(),
-            missing: p.overrides.keys().filter(|k| !daily.contains(k)).count(),
+            missing: p.overrides.keys().filter(|k| !daily.contains(k) && !model::is_optional_switch(k)).count(),
             series_s: p.series_s,
             intro: p.intro,
             active: state.profile_active(daily, name),
@@ -199,20 +199,23 @@ fn snapshot(app: &App) -> Snapshot {
                     }
                 })
                 .collect();
-            // LARP_FRAME_WARP is optional and may have no line in the daily script. Show it anyway so
-            // the launcher can opt in without editing the user's launch script.
-            if !views.iter().any(|v| v.name == model::FRAME_WARP_SWITCH) {
-                let def = Value { on: false, val: "\"off\"".to_owned() };
-                let eff = state.effective(&daily, model::FRAME_WARP_SWITCH).unwrap_or_else(|| def.clone());
-                views.push(SwitchView {
-                    name: model::FRAME_WARP_SWITCH.to_owned(),
-                    note: "Experimental NVIDIA Reflex 2 Frame Warp. Needs nvngx_latewarp.dll you supply; never bundled.".to_owned(),
-                    section: "Frame generation and shaders".to_owned(),
-                    lines: vec![model::Line { index: 0, off: false, val: "\"on\"".to_owned(), note: String::new() }],
-                    def,
-                    eff,
-                    overridden: state.overrides.contains_key(model::FRAME_WARP_SWITCH),
-                });
+            // The Frame Warp switches are optional and may have no line in the daily script. Show
+            // them anyway so the launcher can opt in without editing the user's launch script;
+            // their choices are written into the generated run copy only.
+            for opt in model::OPTIONAL_SWITCHES {
+                if !views.iter().any(|v| v.name == opt.name) {
+                    let def = model::optional_default(opt.name).unwrap_or_else(|| Value { on: false, val: String::new() });
+                    let eff = state.effective(&daily, opt.name).unwrap_or_else(|| def.clone());
+                    views.push(SwitchView {
+                        name: opt.name.to_owned(),
+                        note: opt.note.to_owned(),
+                        section: opt.section.to_owned(),
+                        lines: vec![model::Line { index: 0, off: opt.line_off, val: opt.line_val.to_owned(), note: String::new() }],
+                        def,
+                        eff,
+                        overridden: state.overrides.contains_key(opt.name),
+                    });
+                }
             }
             let profiles = profile_views(&daily, &state);
             let ini_shadows = rig::ini_shadows(p, &daily, &state);

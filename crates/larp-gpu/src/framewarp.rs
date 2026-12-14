@@ -8,6 +8,9 @@
 //! and its `framewarp/` submodules (Vodka contributors); camera tuning from
 //! tomk134/vodka-fw v0.7.0-fw4 (02792df); NGX Feature 15 contract from
 //! chasmlol/reflex2-warp-lab. Off by default (`LARP_FRAME_WARP` / `frame_warp` INI row).
+//! Artifact-mitigation defaults from tomk134/vodka-fw build 5 (its patch 5/5):
+//! warp under frame generation, `LARP_FRAME_WARP_ORBIT=0`, `_PITCH=0` and
+//! `_EDGE_PAD=96` unless set; each variable still overrides (0 pad = no margin).
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -67,7 +70,12 @@ static ENV_INIT: OnceLock<CameraTuning> = OnceLock::new();
 static ENV_READ: OnceLock<()> = OnceLock::new();
 static DLL_LOGGED: AtomicBool = AtomicBool::new(false);
 
-// Adapted from tomk134/vodka-fw v0.7.0-fw4 (02792df, GPL-3.0-or-later).
+// Adapted from tomk134/vodka-fw v0.7.0-fw4 (02792df, GPL-3.0-or-later), defaults
+// from its build 5: orbit 0 and stick pitch 0 unless set (0 to 1; an
+// unparsable value is the default, as in tomk134's ORBIT_BITS/PITCH_BITS).
+// At orbit 0 the warp only turns, so no pixel depends on depth and nothing is
+// uncovered inside the picture by near things; at stick pitch 0 no up/down
+// turn is foretold from a sideways stick (the mouse is unaffected).
 // Both controls apply to prediction only. Keep training on the full observed motion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CameraTuning {
@@ -81,7 +89,7 @@ impl CameraTuning {
             value
                 .and_then(|v| v.trim().parse::<f64>().ok())
                 .filter(|v| v.is_finite())
-                .map_or(1.0, |v| v.clamp(0.0, 1.0))
+                .map_or(0.0, |v| v.clamp(0.0, 1.0))
         }
         Self { orbit: fraction(orbit), stick_pitch: fraction(stick_pitch) }
     }
@@ -177,9 +185,7 @@ fn camera_tuning() -> &'static CameraTuning {
         let orbit = std::env::var("LARP_FRAME_WARP_ORBIT").ok();
         let pitch = std::env::var("LARP_FRAME_WARP_PITCH").ok();
         let tuning = CameraTuning::parse(orbit.as_deref(), pitch.as_deref());
-        if orbit.is_some() || pitch.is_some() {
-            tracing::info!(orbit = tuning.orbit, stick_pitch = tuning.stick_pitch, "frame warp: camera tuning");
-        }
+        tracing::info!(orbit = tuning.orbit, stick_pitch = tuning.stick_pitch, "frame warp: camera tuning");
         tuning
     })
 }
@@ -207,6 +213,7 @@ fn change_mode(mode: Mode) {
                 eng.ngx = None;
                 eng.ngx_tried = false;
             }
+            NGX_FAILED.store(false, Ordering::Relaxed);
             tracing::info!(
                 dll = %latewarp_dll_path().map(|p| p.display().to_string()).unwrap_or_default(),
                 with_fg = WITH_FG.load(Ordering::Relaxed),
@@ -289,12 +296,21 @@ pub(crate) fn generation_path(refused: bool) -> Option<WarpPath> {
 
 fn margin_pixels(value: Option<&str>) -> u32 {
     // Explicit output pixels per edge, aligned to whole compute groups.
-    value.and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0).min(256) / 8 * 8
+    // tomk134/vodka-fw build 5+: 96 unless set (an unparsable value is the
+    // default); 0 turns the mirrored margin off. The margin is a reflection
+    // of the picture's own edge, not the scene beyond it, so a revealed
+    // strip can show mirrored edge texture instead of the repeated edge
+    // scanline (and its frame-generation smear).
+    value.and_then(|s| s.trim().parse::<u32>().ok()).map_or(96, |v| v.min(256)) / 8 * 8
 }
 
 fn edge_pad() -> u32 {
     static PAD: OnceLock<u32> = OnceLock::new();
-    *PAD.get_or_init(|| margin_pixels(std::env::var("LARP_FRAME_WARP_EDGE_PAD").ok().as_deref()))
+    *PAD.get_or_init(|| {
+        let pad = margin_pixels(std::env::var("LARP_FRAME_WARP_EDGE_PAD").ok().as_deref());
+        tracing::info!(pixels = pad, "frame warp: mirrored margin around the warp's inputs (LARP_FRAME_WARP_EDGE_PAD)");
+        pad
+    })
 }
 
 /// Snapshot of live Reflex 2 Frame Warp metrics for the expanded F9 overlay.
@@ -343,6 +359,10 @@ struct StatusFacts {
     own_generator: Option<&'static str>,
     field_refused: bool,
     ngx_failed: bool,
+    /// A sticky NGX failure (CreateFeature/EvaluateFeature set failed on the
+    /// live state): it stays dead until a resize or a fresh enable, even
+    /// though ngx_failed (no NGX state at all) is false.
+    ngx_sticky_failed: bool,
     output_failed: bool,
     gpu_us: u32,
     age_ms: f32,
@@ -353,7 +373,7 @@ fn status_text(facts: &StatusFacts) -> String {
     if !facts.dll {
         return "nvngx_latewarp.dll not found (place in bin\\dlss or bin\\streamline, or set LARP_FRAME_WARP_DLL)".to_owned();
     }
-    if facts.ngx_failed {
+    if facts.ngx_failed || facts.ngx_sticky_failed {
         return "NVIDIA Reflex 2 (NGX) unavailable: the NGX feature failed to start (see the log)".to_owned();
     }
     if facts.output_failed {
@@ -376,6 +396,18 @@ fn status_text(facts: &StatusFacts) -> String {
     }
 }
 
+/// Whether the live NGX state is in its sticky failed state, without creating
+/// one. A contended engine lock falls back to the NGX_FAILED mirror, which
+/// record_warp keeps in step with the same fact.
+fn ngx_sticky_failed() -> bool {
+    if let Some(engine) = ENGINE.get()
+        && let Ok(eng) = engine.try_lock()
+    {
+        return eng.ngx.as_ref().is_some_and(|n| n.failed);
+    }
+    NGX_FAILED.load(Ordering::Relaxed)
+}
+
 /// Live status string for the in-game F10 menu.
 pub fn status() -> String {
     if MODE.load(Ordering::Relaxed) == Mode::Off as u8 {
@@ -394,6 +426,7 @@ pub fn status() -> String {
         own_generator,
         field_refused: FIELD_REFUSED.load(Ordering::Relaxed),
         ngx_failed: NGX_FAILED.load(Ordering::Relaxed),
+        ngx_sticky_failed: ngx_sticky_failed(),
         output_failed: OUTPUT_FAILED.load(Ordering::Relaxed),
         gpu_us: LAST_GPU_US.load(Ordering::Relaxed),
         age_ms: LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0,
@@ -1626,6 +1659,7 @@ impl FrameWarpEngine {
         if self.ngx.as_ref().is_some_and(|n| n.failed) {
             self.ngx = None;
             self.ngx_tried = false;
+            NGX_FAILED.store(false, Ordering::Relaxed);
         }
         self.output = None;
         self.out_size = [0, 0];
@@ -1731,6 +1765,15 @@ pub(crate) fn record_warp(
         ACTIVE_BACKEND.store(0, Ordering::Relaxed);
         return None;
     }
+    if eng.ngx.as_ref().is_some_and(|n| n.failed) {
+        // Sticky CreateFeature/EvaluateFeature failure: dead until a resize
+        // or a fresh enable clears the state. Say so in the status, and do
+        // not keep clearing the mirror only to re-fail on the same state.
+        NGX_FAILED.store(true, Ordering::Relaxed);
+        ACTIVE_BACKEND.store(0, Ordering::Relaxed);
+        SKIPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
     NGX_FAILED.store(false, Ordering::Relaxed);
     if !eng.ensure_output(&host.device, out_size, color_fmt) {
         OUTPUT_FAILED.store(true, Ordering::Relaxed);
@@ -1810,6 +1853,11 @@ pub(crate) fn record_warp(
 
     if !ok {
         // The evaluate (or margin) refused: stop claiming NGX in F10 until a warp lands again.
+        // A margin refusal falls back to the plain evaluate next frame, so only
+        // a sticky failure of the main NGX state is mirrored as NGX failed.
+        if eng.ngx.as_ref().is_some_and(|n| n.failed) {
+            NGX_FAILED.store(true, Ordering::Relaxed);
+        }
         ACTIVE_BACKEND.store(0, Ordering::Relaxed);
         SKIPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
         return None;
@@ -1850,9 +1898,12 @@ mod tests {
         assert_eq!(WarpPath::Direct.radius(2.0), 2.0);
         assert_eq!(WarpPath::FrameGeneration.radius(2.0), 2.0);
         assert_eq!(WarpPath::RotationField.radius(2.0), 0.0);
-        for value in [None, Some(""), Some("-96"), Some("NaN"), Some("1")] {
-            assert_eq!(margin_pixels(value), 0);
+        // tomk134 build 5+: unset/unparsable is 96; only an explicit 0 turns it off.
+        for value in [None, Some(""), Some("-96"), Some("NaN")] {
+            assert_eq!(margin_pixels(value), 96, "{value:?}");
         }
+        assert_eq!(margin_pixels(Some("0")), 0);
+        assert_eq!(margin_pixels(Some("1")), 0);
         assert_eq!(margin_pixels(Some(" 96 ")), 96);
         assert_eq!(margin_pixels(Some("99")), 96);
         assert_eq!(margin_pixels(Some("1024")), 256);
@@ -1867,6 +1918,7 @@ mod tests {
             own_generator: None,
             field_refused: false,
             ngx_failed: false,
+            ngx_sticky_failed: false,
             output_failed: false,
             gpu_us: 42,
             age_ms: 3.0,
@@ -1880,6 +1932,10 @@ mod tests {
         // Failures must not read as a live NGX warp.
         let ngx = status_text(&StatusFacts { ngx_failed: true, ..base });
         assert!(ngx.contains("unavailable") && !ngx.contains("us GPU"), "{ngx}");
+        // A sticky CreateFeature/EvaluateFeature failure (failed=true on the live
+        // state) reads the same, even with a last-good warp still on the facts.
+        let sticky = status_text(&StatusFacts { ngx_sticky_failed: true, ..base });
+        assert!(sticky.contains("unavailable") && !sticky.contains("us GPU"), "{sticky}");
         let out = status_text(&StatusFacts { output_failed: true, ..base });
         assert!(out.contains("could not be allocated"), "{out}");
         let field = status_text(&StatusFacts { field_refused: true, ..base });
