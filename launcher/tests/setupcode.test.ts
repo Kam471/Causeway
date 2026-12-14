@@ -55,8 +55,8 @@ test('a reader shows the changes against this launcher', () => {
   assert.equal(r.same, 1)
   assert.equal(r.changes.length, 1)
   assert.equal(r.changes[0].name, 'LARP_HDR')
-  assert.equal(r.changes[0].from, 'off')
-  assert.equal(r.changes[0].to, 'on')
+  assert.equal(r.changes[0].from, 'Off')
+  assert.equal(r.changes[0].to, 'On')
   assert.deepEqual(r.changes[0].op, { name: 'LARP_HDR', on: true, val: '"1"' })
 })
 

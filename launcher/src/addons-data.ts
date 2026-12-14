@@ -43,20 +43,20 @@ export const UPDATE_LAST_KEY = 'causeway.update.last'
 const DAY_MS = 24 * 60 * 60 * 1000
 
 export const STATUS_TEXT: Record<AddonStatus, string> = {
-  installed: 'installed',
-  missing: 'missing',
-  update: 'update',
-  'waiting-for-hash': 'waiting for a verified hash',
-  'by-game': 'fetched by the game',
+  installed: 'Installed',
+  missing: 'Missing',
+  update: 'Update',
+  'waiting-for-hash': 'Waiting for a verified hash',
+  'by-game': 'Fetched by the game',
 }
 
-/** 3768827 -> "3.6 mb" */
+/** 3768827 -> "3.6 MB" */
 export function formatSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return ''
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} kb`
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
   const mb = bytes / (1024 * 1024)
-  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} mb`
-  return `${(mb / 1024).toFixed(1)} gb`
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`
+  return `${(mb / 1024).toFixed(1)} GB`
 }
 
 /** 0 to 100, or null while the size is not known */
@@ -83,9 +83,10 @@ export function shouldAutoCheck(auto: string | null, last: string | null, now: n
   return now - at >= DAY_MS || at > now
 }
 
-/** errors from the backend, as one short lowercase line */
+/** errors from the backend, as one short line that starts with a capital */
 export function plainError(error: unknown): string {
-  const text = String(error instanceof Error ? error.message : error ?? 'something went wrong')
+  const text = String(error instanceof Error ? error.message : error ?? 'Something went wrong')
   const line = text.split('\n')[0].replace(/\s*[–—]\s*/g, ', ').trim()
-  return (line || 'something went wrong').toLowerCase().slice(0, 160)
+  const short = (line || 'Something went wrong').slice(0, 160)
+  return short.charAt(0).toUpperCase() + short.slice(1)
 }

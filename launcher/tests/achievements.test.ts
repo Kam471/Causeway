@@ -1,6 +1,7 @@
 // The game id map of the achievements page: `node --test tests/achievements.test.ts`.
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { ACHIEVEMENTS, GAME_IDS, entryOfGameId, gameIdOfEntry } from '../src/achievements.ts'
@@ -29,4 +30,20 @@ test('lookups both ways', () => {
   assert.equal(entryOfGameId(0), undefined)
   assert.equal(gameIdOfEntry('on-the-spot'), 54)
   assert.equal(gameIdOfEntry('vice-got-a-price'), undefined)
+})
+
+// the page module needs a window, so these two read its source (as tests/keybind.test.ts does for features.ts)
+test('the page names tiers as tiers, with no made-up rarity words', () => {
+  const page = readFileSync(new URL('../src/achievements-page.ts', import.meta.url), 'utf8')
+  const map = /TIER_NAME[^=]*=\s*(\{[^}]*\})/.exec(page)
+  assert.ok(map, 'TIER_NAME is there')
+  assert.doesNotMatch(map[1], /common|rare/i)
+  for (const t of new Set(ACHIEVEMENTS.map(a => a.tier))) assert.match(map[1], new RegExp(`${t}: '${t.charAt(0).toUpperCase()}${t.slice(1)}'`))
+})
+
+test('a key or a controller press on a card never flips a manual unlock', () => {
+  const page = readFileSync(new URL('../src/achievements-page.ts', import.meta.url), 'utf8')
+  // the only click on a mark switch is the one on the focused switch itself
+  assert.doesNotMatch(page, /querySelector<HTMLInputElement>\('input\[data-ach-mark\]'\)\?\.click\(\)/)
+  assert.match(page, /focusMark\(item\)/)
 })

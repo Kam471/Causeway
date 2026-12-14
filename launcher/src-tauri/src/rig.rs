@@ -31,16 +31,74 @@ pub struct Paths {
     pub exe: PathBuf,
     pub log: PathBuf,
     pub logs: PathBuf,
+    /// a Causeway folder was found (play\bin holds a daily script). False: the page asks for it
+    pub found: bool,
+}
+
+/// The two layouts of play\bin: (daily script, game exe). The release zip ships launch.ps1 and
+/// larp.exe; a rig that predates it has launch-200-fix.ps1 and larp-200-fix.exe. The first one
+/// whose script is there wins.
+pub const LAYOUTS: [(&str, &str); 2] = [("launch.ps1", "larp.exe"), ("launch-200-fix.ps1", "larp-200-fix.exe")];
+
+/// The layout of a bin folder: the first pair whose script is there.
+pub fn layout_of(bin: &Path) -> Option<(&'static str, &'static str)> {
+    LAYOUTS.iter().copied().find(|(script, _)| bin.join(script).is_file())
+}
+
+/// A Causeway folder: it holds play\bin with a daily script of either layout.
+pub fn is_root(root: &Path) -> bool {
+    root.is_absolute() && layout_of(&root.join("play").join("bin")).is_some()
+}
+
+/// Where the folder picked on the first start is kept: %LOCALAPPDATA%\Causeway\root.txt (an
+/// installed launcher can not write beside its own exe).
+pub fn root_file() -> Option<PathBuf> {
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?);
+    local.is_absolute().then(|| local.join("Causeway").join("root.txt"))
+}
+
+/// The first line of root.txt, when it names a Causeway folder.
+pub fn root_from_file(text: &str) -> Option<PathBuf> {
+    let line = text.trim_start_matches('\u{feff}').lines().next()?.trim();
+    let root = PathBuf::from(line);
+    (!line.is_empty() && is_root(&root)).then_some(root)
+}
+
+/// Keeps the folder picked on the first start in `file` (see `root_file`). Only a Causeway folder.
+pub fn write_root_file(file: &Path, root: &Path) -> Result<()> {
+    if !is_root(root) || root.to_string_lossy().contains(['\r', '\n']) {
+        bail!("That folder is not a Causeway folder: it needs play\\bin with launch.ps1 in it");
+    }
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("Making {}", dir.display()))?;
+    }
+    let tmp = state_sibling(file, ".tmp");
+    fs::write(&tmp, format!("{}\r\n", root.display())).with_context(|| format!("Writing {}", tmp.display()))?;
+    fs::rename(&tmp, file).with_context(|| format!("Writing {}", file.display()))
+}
+
+/// The Causeway folder, in order: beside the exe (<root>\launcher\causeway.exe, or the exe in
+/// <root> itself), the folder picked on the first start (root.txt), then C:\GTA6 when it holds
+/// one. Each one only when it really is a Causeway folder; none of them: `found` is false.
+pub fn find_root(exe: Option<&Path>, root_txt: Option<&str>) -> Option<PathBuf> {
+    let dir = exe.and_then(Path::parent);
+    let beside = [dir.and_then(Path::parent), dir].into_iter().flatten().map(Path::to_owned).find(|r| is_root(r));
+    beside
+        .or_else(|| root_txt.and_then(root_from_file))
+        .or_else(|| Some(PathBuf::from(r"C:\GTA6")).filter(|r| is_root(r)))
 }
 
 impl Paths {
-    /// The exe lives in <root>\launcher; anywhere else (a dev build) the root is C:\GTA6.
+    /// See `find_root`. Nothing found: the paths of the first candidate, with `found` false, so
+    /// nothing is read or written until the player picks the folder.
     pub fn discover() -> Paths {
-        let from_exe = std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().and_then(Path::parent).map(Path::to_owned))
-            .filter(|r| r.join("play").join("bin").join("launch-200-fix.ps1").is_file());
-        let mut paths = Paths::at(from_exe.unwrap_or_else(|| PathBuf::from(r"C:\GTA6")));
+        let exe = std::env::current_exe().ok();
+        let root_txt = root_file().and_then(|f| fs::read_to_string(f).ok());
+        let root = find_root(exe.as_deref(), root_txt.as_deref());
+        let found = root.is_some();
+        let fallback = exe.as_deref().and_then(Path::parent).and_then(Path::parent).map(Path::to_owned).unwrap_or_else(|| PathBuf::from(r"C:\GTA6"));
+        let mut paths = Paths::at(root.unwrap_or(fallback));
+        paths.found = found;
         // for trying things out: another choices file, so the real launcher.json is not touched
         if let Some(state) = std::env::var_os("CAUSEWAY_STATE").filter(|s| !s.is_empty()) {
             paths.state = PathBuf::from(state);
@@ -51,12 +109,14 @@ impl Paths {
     pub fn at(root: PathBuf) -> Paths {
         let play = root.join("play");
         let bin = play.join("bin");
+        let (script, exe) = layout_of(&bin).unwrap_or(LAYOUTS[1]);
         Paths {
-            src: bin.join("launch-200-fix.ps1"),
+            found: layout_of(&bin).is_some(),
+            src: bin.join(script),
             run: bin.join("_launcher-run.ps1"),
             options: play.join("options.ini"),
             state: root.join("launcher").join("launcher.json"),
-            exe: bin.join("larp-200-fix.exe"),
+            exe: bin.join(exe),
             log: play.join("logs").join("play.log"),
             logs: play.join("logs"),
             bin,
@@ -67,12 +127,24 @@ impl Paths {
 
     /// The daily script, read fresh every time: another session edits it at any time.
     pub fn read_daily(&self) -> Result<Daily> {
-        let bytes = fs::read(&self.src).with_context(|| format!("reading {}", self.src.display()))?;
+        let bytes = fs::read(&self.src).with_context(|| format!("Reading {}", self.src.display()))?;
         Ok(Daily::parse(&model::decode(&bytes)))
     }
 
     pub fn load_state(&self, daily: &Daily) -> State {
         self.load_state_noted(daily).0
+    }
+
+    /// The choices to change and save: refused when launcher.json is there but can not be read
+    /// right now (antivirus, a sync client), so a save never replaces it with one change and no
+    /// profiles.
+    pub fn load_state_for_edit(&self, daily: &Daily) -> Result<State> {
+        match fs::read(&self.state) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                bail!("launcher.json can't be read right now, so nothing was changed. Try again in a moment")
+            }
+            _ => Ok(self.load_state(daily)),
+        }
     }
 
     /// The choices, and a one-line note when launcher.json was damaged and a fallback was used.
@@ -89,15 +161,15 @@ impl Paths {
         let text = match fs::read(&self.state) {
             Ok(b) => String::from_utf8_lossy(&b).into_owned(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (State::default(), None),
-            Err(_) => return (State::default(), Some("could not read launcher.json. your choices are back to daily for now.".to_owned())),
+            Err(_) => return (State::default(), Some("Could not read launcher.json. Your choices are back to daily for now.".to_owned())),
         };
         if let Some(s) = State::parse_json(&text) {
             return (s, None);
         }
         let bak = fs::read_to_string(state_sibling(&self.state, ".bak")).ok().and_then(|t| State::parse_json(&t));
         match bak {
-            Some(s) => (s, Some("launcher.json was damaged. the copy from before the last save is back.".to_owned())),
-            None => (State::default(), Some("launcher.json was damaged and had no good copy. your choices are back to daily.".to_owned())),
+            Some(s) => (s, Some("launcher.json was damaged. The copy from before the last save is back.".to_owned())),
+            None => (State::default(), Some("launcher.json was damaged and had no good copy. Your choices are back to daily.".to_owned())),
         }
     }
 
@@ -112,15 +184,15 @@ impl Paths {
         let bak = state_sibling(&self.state, ".bak");
         {
             use std::io::Write;
-            let mut f = fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
-            f.write_all(state.to_json().as_bytes()).with_context(|| format!("writing {}", tmp.display()))?;
-            f.sync_all().with_context(|| format!("writing {}", tmp.display()))?;
+            let mut f = fs::File::create(&tmp).with_context(|| format!("Writing {}", tmp.display()))?;
+            f.write_all(state.to_json().as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
+            f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
         }
         // a damaged launcher.json is not kept: it would push out the last good copy
         if fs::read_to_string(&self.state).ok().and_then(|t| State::parse_json(&t)).is_some() {
             let _ = fs::copy(&self.state, &bak);
         }
-        fs::rename(&tmp, &self.state).with_context(|| format!("writing {}", self.state.display()))
+        fs::rename(&tmp, &self.state).with_context(|| format!("Writing {}", self.state.display()))
     }
 
     pub fn frame_rate(&self) -> String {
@@ -129,23 +201,52 @@ impl Paths {
 
     pub fn set_frame_rate(&self, fps: u32) -> Result<()> {
         if ![30, 40, 60].contains(&fps) {
-            bail!("frame cap is 30, 40 or 60");
+            bail!("Frame cap is 30, 40 or 60");
         }
-        let old = fs::read_to_string(&self.options).unwrap_or_default();
-        fs::write(&self.options, model::with_frame_rate(&old, fps))
-            .with_context(|| format!("writing {}", self.options.display()))
+        // the set_frame_rate command refuses while the game runs (it writes options.ini at exit)
+        // a file that is there but can not be read is never replaced by one with only the frame cap
+        let old = match fs::read_to_string(&self.options) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(anyhow::Error::new(e).context(format!("Reading {}, so the frame cap was not changed", self.options.display()))),
+        };
+        // written whole beside it and renamed over it: a crash mid-write never leaves half a file
+        let tmp = state_sibling(&self.options, ".tmp");
+        {
+            use std::io::Write;
+            let mut f = fs::File::create(&tmp).with_context(|| format!("Writing {}", tmp.display()))?;
+            f.write_all(model::with_frame_rate(&old, fps).as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
+            f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
+        }
+        fs::rename(&tmp, &self.options).with_context(|| format!("Writing {}", self.options.display()))
+    }
+
+    /// The daily script's file name: launch.ps1 or launch-200-fix.ps1.
+    pub fn script_name(&self) -> String {
+        self.src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// The game exe's file name: larp.exe or larp-200-fix.exe.
+    pub fn exe_name(&self) -> String {
+        self.exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// The exe's name without .exe: larp or larp-200-fix. Kept builds are `<stem>-<build>.exe`.
+    pub fn exe_stem(&self) -> String {
+        self.exe.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     /// Writes the run copy from the daily script and the choices; returns the changed lines.
     pub fn write_run(&self, daily: &Daily, state: &State) -> Result<Vec<String>> {
         let (lines, changed) = model::rewrite(daily, state);
         let head = format!(
-            "# generated by causeway ({}) at {} from launch-200-fix.ps1. edit that one, not this.",
+            "# generated by causeway ({}) at {} from {}. edit that one, not this.",
             self.root.join("launcher").display(),
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            self.script_name()
         );
         fs::write(&self.run, model::encode_run(&head, &lines))
-            .with_context(|| format!("writing {}", self.run.display()))?;
+            .with_context(|| format!("Writing {}", self.run.display()))?;
         Ok(changed)
     }
 
@@ -274,15 +375,15 @@ pub fn next_start(paths: &Paths) -> Option<String> {
 
 /// Writes the word into settings.ini: read, replace that one line, write .tmp, rename.
 pub fn set_next_start(paths: &Paths, word: &str) -> Result<()> {
-    let Some(ini) = game_settings_ini(paths) else { bail!("no settings.ini of the game yet") };
-    let text = fs::read_to_string(&ini).with_context(|| format!("reading {}", ini.display()))?;
+    let Some(ini) = game_settings_ini(paths) else { bail!("No settings.ini of the game yet") };
+    let text = fs::read_to_string(&ini).with_context(|| format!("Reading {}", ini.display()))?;
     let new = with_next_start(&text, word);
     if new == text {
         return Ok(());
     }
     let tmp = state_sibling(&ini, ".tmp");
-    fs::write(&tmp, new.as_bytes()).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, &ini).with_context(|| format!("writing {}", ini.display()))
+    fs::write(&tmp, new.as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
+    fs::rename(&tmp, &ini).with_context(|| format!("Writing {}", ini.display()))
 }
 
 #[derive(Debug, Serialize)]
@@ -336,17 +437,22 @@ pub fn safe_tweaks(daily: &Daily, state: &mut State) {
 /// applied to a copy of the choices first (never saved).
 pub fn launch_with(paths: &Paths, tweak: impl FnOnce(&Daily, &mut State)) -> Result<()> {
     if game_running() {
-        bail!("the game is already running");
+        bail!("The game is already running");
     }
     if crate::precompile::active() {
-        bail!("the shaders are being prepared. wait for it or stop it first");
+        bail!("The shaders are being prepared. Wait for it or stop it first");
     }
     let daily = paths.read_daily()?;
     let mut state = paths.load_state(&daily);
     tweak(&daily, &mut state);
     paths.write_run(&daily, &state)?;
+    // a fresh install has no saves yet: the first start makes the folder (nothing to back up then)
+    let data = saves_dir(paths);
+    if !data.exists() {
+        fs::create_dir_all(&data).with_context(|| format!("Making {}", data.display()))?;
+    }
     // a copy of the saves before every start; no copy, no start
-    backup_saves(paths, "auto").context("backing up the saves before the start")?;
+    backup_saves(paths, "auto").context("Backing up the saves before the start")?;
     let mut args = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", paths.run.display());
     if state.intro {
         args.push_str(" -Intro");
@@ -354,14 +460,27 @@ pub fn launch_with(paths: &Paths, tweak: impl FnOnce(&Daily, &mut State)) -> Res
     if state.series_s {
         args.push_str(" -SeriesS");
     }
-    Command::new(cmd_exe())
-        .raw_arg(format!("/c title causeway & powershell {args} & echo. & pause"))
-        .current_dir(&paths.play)
-        .creation_flags(CREATE_NEW_CONSOLE)
-        .spawn()
-        .context("starting the launch console")?;
+    if SHOW_CONSOLE.load(std::sync::atomic::Ordering::Relaxed) {
+        Command::new(cmd_exe())
+            .raw_arg(format!("/c title causeway & powershell {args} & echo. & pause"))
+            .current_dir(&paths.play)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .context("Starting the launch console")?;
+    } else {
+        // no window: the script already writes the game's output to logs\play.log
+        Command::new("powershell")
+            .raw_arg(format!("-WindowStyle Hidden {args}"))
+            .current_dir(&paths.play)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .context("Starting the game")?;
+    }
     Ok(())
 }
+
+/// settings > "show the game console": the old visible console with its pause at the end
+pub static SHOW_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Rollback {
@@ -400,18 +519,18 @@ pub fn rollbacks(paths: &Paths) -> Vec<Rollback> {
 
 pub fn run_rollback(paths: &Paths, path: &Path) -> Result<()> {
     if game_running() {
-        bail!("close the game first");
+        bail!("Close the game first");
     }
     let known = rollbacks(paths).into_iter().any(|r| r.path == path);
     if !known {
-        bail!("not a rollback of this rig: {}", path.display());
+        bail!("Not a rollback of this rig: {}", path.display());
     }
     Command::new(cmd_exe())
         .raw_arg(format!("/c \"{}\"", path.display()))
         .current_dir(&paths.play)
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
-        .context("starting the rollback")?;
+        .context("Starting the rollback")?;
     Ok(())
 }
 
@@ -436,14 +555,18 @@ pub fn build_file_name(text: &str, hash: &[u8]) -> Option<String> {
     (sha.eq_ignore_ascii_case(&hex) && name.len() <= 40).then(|| name.to_owned())
 }
 
-/// Which build larp-200-fix.exe is: the bin\larp-200-fix-*.exe with the same SHA-256, else
-/// "latest (MM-dd HH:mm)".
+/// Which build the game exe (larp.exe or larp-200-fix.exe) is: the bin\<stem>-*.exe with the
+/// same SHA-256, else "latest (MM-dd HH:mm)".
 pub fn build_name(paths: &Paths) -> String {
     let Ok(meta) = fs::metadata(&paths.exe) else { return "no exe".to_owned() };
     let Ok(hash) = sha256(&paths.exe) else { return "exe not readable".to_owned() };
-    // bin\larp-200-fix.build: "<name> <first 16 hex of the exe's sha-256>", rewritten by every install.
+    let stem = paths.exe_stem();
+    let prefix = format!("{}-", stem.to_lowercase());
+    // the other layout's daily exe (larp-200-fix.exe beside larp.exe) is not a kept build
+    let daily_exes: Vec<String> = LAYOUTS.iter().map(|(_, e)| e.to_lowercase()).collect();
+    // bin\<stem>.build: "<name> <first 16 hex of the exe's sha-256>", rewritten by every install.
     // trusted only while the hash still matches the exe
-    if let Ok(text) = fs::read_to_string(paths.bin.join("larp-200-fix.build")) {
+    if let Ok(text) = fs::read_to_string(paths.bin.join(format!("{stem}.build"))) {
         if let Some(name) = build_file_name(&text, &hash) {
             return name;
         }
@@ -454,7 +577,8 @@ pub fn build_name(paths: &Paths) -> String {
                 .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
                 .filter(|(n, _)| {
                     let l = n.to_lowercase();
-                    l.starts_with("larp-200-fix-") && l.ends_with(".exe")
+                    // larp- would also take the older layout's larp-200-fix-<build>.exe: those are not this exe's builds
+                    l.starts_with(&prefix) && l.ends_with(".exe") && !daily_exes.contains(&l) && (prefix != "larp-" || !l.starts_with("larp-200-fix-"))
                 })
                 .collect()
         })
@@ -463,13 +587,40 @@ pub fn build_name(paths: &Paths) -> String {
     for (name, path) in names {
         let same_len = fs::metadata(&path).map(|m| m.len() == meta.len()).unwrap_or(false);
         if same_len && sha256(&path).ok().as_deref() == Some(hash.as_slice()) {
-            return model::build_label(&name[..name.len() - 4], "larp-200-fix-");
+            return model::build_label(&name[..name.len() - 4], &prefix);
         }
     }
     match meta.modified() {
         Ok(t) => format!("latest ({})", chrono::DateTime::<chrono::Local>::from(t).format("%m-%d %H:%M")),
         Err(_) => "latest".to_owned(),
     }
+}
+
+/// `build_name`, kept in launcher\build-name.txt with the exe's time and size: the full hash
+/// (the exe is big, and on a miss every kept build of the same size is hashed too) runs only
+/// when the exe changed, not on every start of the launcher.
+pub fn build_name_cached(paths: &Paths) -> String {
+    let file = paths.root.join("launcher").join("build-name.txt");
+    let key = match fs::metadata(&paths.exe) {
+        Ok(m) => format!("{} {} {}", paths.exe_name(), nanos(m.modified().ok()), m.len()),
+        Err(_) => return build_name(paths),
+    };
+    if let Ok(text) = fs::read_to_string(&file) {
+        if let Some((k, name)) = text.split_once('\n') {
+            if k.trim_end() == key && !name.trim().is_empty() {
+                return name.trim().to_owned();
+            }
+        }
+    }
+    let name = build_name(paths);
+    // "latest (time)" and the read errors are not worth keeping: they are cheap or may pass
+    if !name.starts_with("latest") && !name.starts_with("exe ") && name != "no exe" {
+        if let Some(dir) = file.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(&file, format!("{key}\n{name}\n"));
+    }
+    name
 }
 
 pub fn exe_stamp(paths: &Paths) -> u128 {
@@ -482,7 +633,7 @@ pub fn open_folder(path: &Path) -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join("explorer.exe");
-    Command::new(explorer).arg(path).creation_flags(CREATE_NO_WINDOW).spawn().context("opening the folder")?;
+    Command::new(explorer).arg(path).creation_flags(CREATE_NO_WINDOW).spawn().context("Opening the folder")?;
     Ok(())
 }
 
@@ -497,16 +648,16 @@ pub fn backups_dir(paths: &Paths) -> PathBuf {
 }
 
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
-    fs::create_dir_all(to).with_context(|| format!("making {}", to.display()))?;
+    fs::create_dir_all(to).with_context(|| format!("Making {}", to.display()))?;
     let mut bytes = 0;
-    for entry in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+    for entry in fs::read_dir(from).with_context(|| format!("Reading {}", from.display()))? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let dest = to.join(entry.file_name());
         if kind.is_dir() {
             bytes += copy_tree(&entry.path(), &dest)?;
         } else if kind.is_file() {
-            bytes += fs::copy(entry.path(), &dest).with_context(|| format!("copying {}", entry.path().display()))?;
+            bytes += fs::copy(entry.path(), &dest).with_context(|| format!("Copying {}", entry.path().display()))?;
         }
     }
     Ok(bytes)
@@ -528,8 +679,12 @@ pub fn backup_saves(paths: &Paths, tag: &str) -> Result<String> {
     }
     // copied under a .partial name first: a half copy must never look like a good backup
     let partial = root.join(format!("{name}.partial"));
-    copy_tree(&from, &partial)?;
-    fs::rename(&partial, root.join(&name)).context("naming the finished backup")?;
+    let done = copy_tree(&from, &partial).and_then(|_| fs::rename(&partial, root.join(&name)).context("Naming the finished backup"));
+    if let Err(e) = done {
+        // a half copy is never kept: it would only take space, unseen
+        let _ = fs::remove_dir_all(&partial);
+        return Err(e);
+    }
     Ok(name)
 }
 
@@ -548,14 +703,14 @@ pub fn copy_newest_backup_to(paths: &Paths, dest: &Path) -> Result<String> {
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
         .filter(|(_, n)| !n.ends_with(".partial"))
         .max()
-        .ok_or_else(|| anyhow::anyhow!("there is no backup yet. back up now first"))?;
+        .ok_or_else(|| anyhow::anyhow!("There is no backup yet. Back up now first"))?;
     // never into the saves or the backups themselves
     let inside = |dir: &Path| match (dest.canonicalize(), dir.canonicalize()) {
         (Ok(d), Ok(r)) => d.starts_with(r),
         _ => false,
     };
     if inside(&saves_dir(paths)) || inside(&root) {
-        bail!("pick a folder outside the saves and the backups");
+        bail!("Pick a folder outside the saves and the backups");
     }
     let mut target = name.clone();
     let mut n = 1;
@@ -564,8 +719,11 @@ pub fn copy_newest_backup_to(paths: &Paths, dest: &Path) -> Result<String> {
         target = format!("{name}-{n}");
     }
     let partial = dest.join(format!("{target}.partial"));
-    copy_tree(&root.join(&name), &partial)?;
-    fs::rename(&partial, dest.join(&target)).context("naming the finished copy")?;
+    let done = copy_tree(&root.join(&name), &partial).and_then(|_| fs::rename(&partial, dest.join(&target)).context("Naming the finished copy"));
+    if let Err(e) = done {
+        let _ = fs::remove_dir_all(&partial);
+        return Err(e);
+    }
     Ok(target)
 }
 
@@ -662,23 +820,19 @@ pub fn save_thumb(paths: &Paths, mission: &str) -> Option<String> {
         fs::create_dir_all(&dir).ok()?;
         let tmp = dir.join(format!("{file}.new"));
         let url = format!("https://raw.githubusercontent.com/zro-zro-zro-zro/Ignition/main/art/thumbs/{file}");
-        let ok = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!("Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 -Uri '{url}' -OutFile '{}'", tmp.display()),
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        // the same https GET as before, without a PowerShell command line built from the
+        // launcher's folder (a quote in the path broke it); a failed fetch leaves nothing behind
+        let ok = crate::net::download(&url, &tmp, 4 << 20, |_, _| {}, || false).is_ok();
         let bytes = fs::read(&tmp).unwrap_or_default();
         // only a real jpeg is kept
         if !ok || bytes.len() < 1000 || !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            let _ = fs::remove_file(&tmp);
             return None;
         }
-        fs::rename(&tmp, &path).ok()?;
+        if fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return None;
+        }
     }
     let bytes = fs::read(&path).ok()?;
     Some(format!("data:image/jpeg;base64,{}", base64(&bytes)))
@@ -729,11 +883,53 @@ pub fn parse_achievements(file: &str, log: &str) -> Vec<AchievementSeen> {
     best.into_values().collect()
 }
 
+/// The achievement lines of play.log seen so far, and where reading stopped: the page asks every
+/// 10 s while the game runs, so only what the log gained since is read.
+#[derive(Default)]
+struct AchLog {
+    path: PathBuf,
+    created: u128,
+    offset: u64,
+    lines: Vec<String>,
+}
+
+static ACH_LOG: LazyLock<std::sync::Mutex<AchLog>> = LazyLock::new(Default::default);
+
+fn achievement_line(line: &str) -> bool {
+    line.contains("achievement unlocked") || line.contains("achievement: progress reported") || line.contains("achievement progress id=")
+}
+
+/// The log's achievement lines, reading only the bytes added since the last call. A log that
+/// was made anew (another created time, or shorter than before) is read from the start.
+fn achievement_log_lines(path: &Path) -> String {
+    let mut st = ACH_LOG.lock().unwrap();
+    let Ok(mut f) = fs::File::open(path) else {
+        *st = AchLog::default();
+        return String::new();
+    };
+    let meta = f.metadata().ok();
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let created = nanos(meta.as_ref().and_then(|m| m.created().ok()));
+    if st.path != path || st.created != created || len < st.offset {
+        *st = AchLog { path: path.to_owned(), created, offset: 0, lines: Vec::new() };
+    }
+    if len > st.offset && f.seek(SeekFrom::Start(st.offset)).is_ok() {
+        let mut buf = Vec::new();
+        let _ = (&mut f).take(len - st.offset).read_to_end(&mut buf);
+        // only whole lines: a line still being written is read next time
+        let end = buf.iter().rposition(|&b| b == b'\n').map(|p| p + 1).unwrap_or(0);
+        let text = String::from_utf8_lossy(&buf[..end]);
+        let new: Vec<String> = text.lines().filter(|l| achievement_line(l)).map(str::to_owned).collect();
+        st.lines.extend(new);
+        st.offset += end as u64;
+    }
+    st.lines.join("\n")
+}
+
 pub fn achievements(paths: &Paths) -> Vec<AchievementSeen> {
     let file = fs::read_to_string(saves_dir(paths).join("7952987A").join("achievements.txt")).unwrap_or_default();
-    // only the achievement lines of the log matter; a big log is read once per call
-    let log = fs::read(&paths.log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    parse_achievements(&file, &log)
+    // only the achievement lines of the log matter, and only the new part of it is read
+    parse_achievements(&file, &achievement_log_lines(&paths.log))
 }
 
 /// One story slot folder (SARC*~<id>) as it is on disk, with what its header says.
@@ -819,10 +1015,10 @@ pub fn saves_info(paths: &Paths) -> SavesInfo {
 /// before-restore-<time>, then the backup is copied in. Refused while the game runs.
 pub fn restore_saves(paths: &Paths, name: &str) -> Result<String> {
     if game_running() {
-        bail!("close the game first");
+        bail!("Close the game first");
     }
     if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') || name.ends_with(".partial") {
-        bail!("that is not a backup name");
+        bail!("That is not a backup name");
     }
     let root = backups_dir(paths);
     let from = root.join(name);
@@ -830,17 +1026,37 @@ pub fn restore_saves(paths: &Paths, name: &str) -> Result<String> {
         bail!("{name} is not in the backups");
     }
     let data = saves_dir(paths);
-    let keep = format!("before-restore-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-    if data.exists() {
-        fs::rename(&data, root.join(&keep)).context("moving the current saves into the backups")?;
+    let mut keep = format!("before-restore-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let mut n = 1;
+    while root.join(&keep).exists() {
+        n += 1;
+        keep = format!("before-restore-{}-{n}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
     }
-    let partial = paths.play.join("data.restoring");
-    let copied = copy_tree(&from, &partial).and_then(|_| fs::rename(&partial, &data).context("naming the restored saves"));
-    if let Err(e) = copied {
+    // a copy left by an earlier restore that failed is never merged into this one
+    for e in fs::read_dir(&paths.play).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with("data.restoring") && e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+    // 1. the backup is copied in beside play\data first: until it is whole, the saves stay put
+    let partial = paths.play.join(format!("data.restoring-{}-{}", std::process::id(), nanos(Some(SystemTime::now()))));
+    if let Err(e) = copy_tree(&from, &partial) {
+        let _ = fs::remove_dir_all(&partial);
+        return Err(e);
+    }
+    // 2. the saves there now go into the backups, 3. the copy takes their place
+    if data.exists() {
+        if let Err(e) = fs::rename(&data, root.join(&keep)).context("Moving the current saves into the backups") {
+            let _ = fs::remove_dir_all(&partial);
+            return Err(e);
+        }
+    }
+    if let Err(e) = fs::rename(&partial, &data).context("Naming the restored saves") {
         // put the saves that were there back where they were
         if !data.exists() {
             let _ = fs::rename(root.join(&keep), &data);
         }
+        let _ = fs::remove_dir_all(&partial);
         return Err(e);
     }
     Ok(keep)
@@ -861,7 +1077,7 @@ fn tree_bytes(dir: &Path) -> u64 {
 /// Asks the game to close, the same as its window's close button: it suspends and saves cleanly.
 pub fn close_game() -> Result<()> {
     if !game_running() {
-        bail!("the game is not running");
+        bail!("The game is not running");
     }
     let status = Command::new("powershell")
         .args([
@@ -871,9 +1087,9 @@ pub fn close_game() -> Result<()> {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .status()
-        .context("asking the game to close")?;
+        .context("Asking the game to close")?;
     if !status.success() {
-        bail!("powershell could not ask the game to close");
+        bail!("PowerShell could not ask the game to close");
     }
     Ok(())
 }
@@ -1051,7 +1267,7 @@ pub fn runs(paths: &Paths, cache: &mut RunCache) -> Vec<Run> {
 
 /// The lines of one run's log (its last 16 MB), colour codes dropped. Only names `runs` gives.
 pub fn read_run(paths: &Paths, name: &str) -> Result<Vec<String>> {
-    let Some(files) = run_files(paths, name) else { bail!("not a run log: {name}") };
+    let Some(files) = run_files(paths, name) else { bail!("Not a run log: {name}") };
     let mut lines = Vec::new();
     for f in files {
         let buf = read_tail(&f, RUN_READ);
@@ -1091,7 +1307,7 @@ pub fn shader_packs(paths: &Paths) -> Vec<ShaderPack> {
             let group = dir.to_lowercase();
             let about = counts
                 .get(group.strip_prefix("grp-").unwrap_or(&group))
-                .map(|n| format!("the default set + {n} rewritten shaders"))
+                .map(|n| format!("The default set + {n} rewritten shaders"))
                 .unwrap_or_default();
             ShaderPack { val: model::pack_value(&dir), about, dir }
         })
@@ -1125,9 +1341,9 @@ pub fn cache_dir(paths: &Paths) -> Option<PathBuf> {
 /// inside the rig's own folder, never while the game runs.
 pub fn clear_cache(paths: &Paths) -> Result<u64> {
     if game_running() {
-        bail!("close the game first");
+        bail!("Close the game first");
     }
-    let Some(dir) = cache_dir(paths) else { bail!("the daily script names no cache folder") };
+    let Some(dir) = cache_dir(paths) else { bail!("The daily script names no cache folder") };
     if !dir.starts_with(&paths.root) || dir == paths.root || dir == paths.play || dir == paths.bin {
         bail!("{} is outside the rig folder: clear it by hand", dir.display());
     }
@@ -1135,8 +1351,8 @@ pub fn clear_cache(paths: &Paths) -> Result<u64> {
         return Ok(0);
     }
     let bytes = tree_bytes(&dir);
-    fs::remove_dir_all(&dir).with_context(|| format!("emptying {}", dir.display()))?;
-    fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    fs::remove_dir_all(&dir).with_context(|| format!("Emptying {}", dir.display()))?;
+    fs::create_dir_all(&dir).with_context(|| format!("Making {}", dir.display()))?;
     Ok(bytes)
 }
 
@@ -1255,6 +1471,126 @@ mod tests {
         assert!(restore_saves(&paths, "..\\data").is_err());
     }
 
+    fn scratch(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("causeway-test-{tag}-{}-{}", std::process::id(), nanos(Some(SystemTime::now()))))
+    }
+
+    #[test]
+    fn both_layouts_are_found_and_the_release_one_wins() {
+        let old = scratch("layout-old");
+        fs::create_dir_all(old.join("play").join("bin")).unwrap();
+        fs::write(old.join("play").join("bin").join("launch-200-fix.ps1"), "x").unwrap();
+        let p = Paths::at(old.clone());
+        assert!(p.found);
+        assert_eq!((p.script_name().as_str(), p.exe_name().as_str(), p.exe_stem().as_str()), ("launch-200-fix.ps1", "larp-200-fix.exe", "larp-200-fix"));
+        // the release zip's names, beside the old ones: launch.ps1 and larp.exe are used
+        fs::write(old.join("play").join("bin").join("launch.ps1"), "x").unwrap();
+        let p = Paths::at(old.clone());
+        assert_eq!((p.script_name().as_str(), p.exe_name().as_str()), ("launch.ps1", "larp.exe"));
+        assert_eq!(p.src, old.join("play").join("bin").join("launch.ps1"));
+        // neither: not found, and nothing is guessed
+        let none = scratch("layout-none");
+        assert!(!Paths::at(none.clone()).found);
+        assert!(!is_root(&none));
+        assert!(!is_root(Path::new(r"relative\play")));
+        let _ = fs::remove_dir_all(&old);
+    }
+
+    #[test]
+    fn the_root_is_beside_the_exe_or_the_picked_one() {
+        let root = scratch("root");
+        fs::create_dir_all(root.join("play").join("bin")).unwrap();
+        fs::create_dir_all(root.join("launcher")).unwrap();
+        fs::write(root.join("play").join("bin").join("launch.ps1"), "x").unwrap();
+        let exe = root.join("launcher").join("causeway.exe");
+        assert_eq!(find_root(Some(&exe), None), Some(root.clone()));
+        // the exe in the root itself
+        assert_eq!(find_root(Some(&root.join("causeway.exe")), None), Some(root.clone()));
+        // installed elsewhere: the folder from root.txt, only when it is a Causeway folder
+        let elsewhere = scratch("installed").join("Causeway").join("causeway.exe");
+        let txt = format!("\u{feff}{}\r\n", root.display());
+        assert_eq!(find_root(Some(&elsewhere), Some(&txt)), Some(root.clone()));
+        let not_root = scratch("not-a-root");
+        fs::create_dir_all(&not_root).unwrap();
+        let bad = format!("{}\r\n", not_root.display());
+        assert_ne!(find_root(Some(&elsewhere), Some(&bad)), Some(not_root.clone()));
+        assert_eq!(root_from_file(&bad), None);
+        let _ = fs::remove_dir_all(&not_root);
+        // root.txt is written only for a Causeway folder
+        let file = scratch("rootfile").join("root.txt");
+        assert!(write_root_file(&file, &scratch("nothing-here")).is_err());
+        assert!(!file.exists());
+        write_root_file(&file, &root).unwrap();
+        assert_eq!(root_from_file(&fs::read_to_string(&file).unwrap()), Some(root.clone()));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn the_log_is_read_for_achievements_only_where_it_grew() {
+        use std::io::Write;
+        let dir = scratch("achlog");
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("play.log");
+        fs::write(&log, "2026-12-13T10:00:00 achievement progress id=5 percent=40\nnoise\n").unwrap();
+        assert_eq!(achievement_log_lines(&log), "2026-12-13T10:00:00 achievement progress id=5 percent=40");
+        // a half-written line waits; once whole it is read, and the old lines are not read twice
+        let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        f.write_all(b"2026-12-13T10:05:00 achievement unlocked id=5").unwrap();
+        f.flush().unwrap();
+        assert_eq!(achievement_log_lines(&log).lines().count(), 1);
+        f.write_all(b"\n").unwrap();
+        f.flush().unwrap();
+        let got = parse_achievements("", &achievement_log_lines(&log));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].percent, 100);
+        drop(f);
+        // a shorter log is a new one: read from the start
+        fs::write(&log, "2026-12-13T11:00:00 achievement progress id=7 percent=10\n").unwrap();
+        assert_eq!(achievement_log_lines(&log), "2026-12-13T11:00:00 achievement progress id=7 percent=10");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_restore_leaves_the_saves_and_no_partial_copy() {
+        let root = scratch("restore-fail");
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(saves_dir(&paths).join("slot")).unwrap();
+        fs::write(saves_dir(&paths).join("slot").join("save.bin"), b"abc").unwrap();
+        let name = backup_saves(&paths, "manual").unwrap();
+        // a copy left by an earlier failed restore, with a file the backup does not have
+        let stale = paths.play.join("data.restoring");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("stray.bin"), b"old").unwrap();
+        fs::write(saves_dir(&paths).join("slot").join("save.bin"), b"new").unwrap();
+        restore_saves(&paths, &name).unwrap();
+        assert_eq!(fs::read(saves_dir(&paths).join("slot").join("save.bin")).unwrap(), b"abc");
+        assert!(!saves_dir(&paths).join("stray.bin").exists(), "an old partial copy is never merged in");
+        let left: Vec<_> = fs::read_dir(&paths.play).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("data.restoring")).collect();
+        assert!(left.is_empty());
+        // a backup that can not be read: the saves stay exactly where they are
+        let before = fs::read(saves_dir(&paths).join("slot").join("save.bin")).unwrap();
+        assert!(restore_saves(&paths, "missing-backup").is_err());
+        assert_eq!(fs::read(saves_dir(&paths).join("slot").join("save.bin")).unwrap(), before);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_frame_cap_keeps_the_other_options_and_an_unreadable_state_is_not_saved_over() {
+        let root = scratch("options");
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(&paths.play).unwrap();
+        fs::write(&paths.options, "vsync = 1\r\nframe_rate = 30\r\n").unwrap();
+        paths.set_frame_rate(60).unwrap();
+        let text = fs::read_to_string(&paths.options).unwrap();
+        assert!(text.contains("vsync = 1") && text.contains("60"), "{text}");
+        assert!(!state_sibling(&paths.options, ".tmp").exists());
+        // launcher.json there but unreadable (a folder in its place): edits are refused, not saved over
+        fs::create_dir_all(&paths.state).unwrap();
+        assert!(paths.load_state_for_edit(&Daily::parse("")).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn newest_backup_copies_to_a_picked_folder_only_outside_the_saves() {
         let root = std::env::temp_dir().join(format!("causeway-test-copyto-{}-{}", std::process::id(), nanos(Some(SystemTime::now()))));
@@ -1323,7 +1659,7 @@ mod tests {
         let dirs: Vec<&str> = got.iter().map(|p| p.dir.as_str()).collect();
         assert_eq!(dirs, ["safe-guess", "forks", "grp-gi-lighting", "grp-post"]);
         assert_eq!(got[2].val, r"Join-Path $here 'shader-packs\grp-gi-lighting'");
-        assert_eq!(got[2].about, "the default set + 23 rewritten shaders");
+        assert_eq!(got[2].about, "The default set + 23 rewritten shaders");
         assert_eq!(got[3].about, "");
         // no folder at all is no packs, not an error
         assert!(shader_packs(&Paths::at(root)).is_empty());

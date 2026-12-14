@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { isKeySwitch, keyValue, mouseValue } from '../src/keybind.ts'
+import { isKeySwitch, isTypingTarget, keyValue, mouseValue, padIgnoredWhileTyping } from '../src/keybind.ts'
 import { newsSince, readSeen } from '../src/whatsnew.ts'
 
 test('the key switches are the text switches named _KEY', () => {
@@ -49,4 +49,20 @@ test('what is new: a new build or launcher, with the switches added since', () =
   assert.equal(readSeen('{broken'), null)
   assert.equal(readSeen('{"version":1}'), null)
   assert.equal(readSeen(null), null)
+})
+
+test('a pad press never types into or acts on a field', () => {
+  assert.ok(isTypingTarget({ tagName: 'INPUT', type: 'text' }))
+  assert.ok(isTypingTarget({ tagName: 'input', type: 'search' }))
+  assert.ok(isTypingTarget({ tagName: 'INPUT' }))
+  assert.ok(isTypingTarget({ tagName: 'SELECT' }))
+  assert.ok(isTypingTarget({ tagName: 'TEXTAREA' }))
+  assert.ok(isTypingTarget({ tagName: 'DIV', isContentEditable: true }))
+  // a toggle or a button is still pressed with A
+  assert.ok(!isTypingTarget({ tagName: 'INPUT', type: 'checkbox' }))
+  assert.ok(!isTypingTarget({ tagName: 'BUTTON' }))
+  assert.ok(!isTypingTarget(null))
+  // A, Y, LB and RB are ignored in a field; B and the d-pad are not
+  for (const b of [0, 3, 4, 5]) assert.ok(padIgnoredWhileTyping(b), String(b))
+  for (const b of [1, 12, 13, 14, 15]) assert.ok(!padIgnoredWhileTyping(b), String(b))
 })

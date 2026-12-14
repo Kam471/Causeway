@@ -31,3 +31,20 @@ export function mouseValue(button: number): string | null {
   // MouseEvent.button: 1 middle, 3 back, 4 forward
   return ({ 1: 'mouse3', 3: 'mouse4', 4: 'mouse5' } as Record<number, string>)[button] ?? null
 }
+
+/** input types a pad press may act on: a toggle or a button, never a field that takes typing */
+const PRESS_INPUTS = ['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image']
+
+/** a focused element that takes typing or a choice: a text field, a select, a textarea or editable text */
+export function isTypingTarget(e: { tagName?: string; type?: string; isContentEditable?: boolean } | null | undefined): boolean {
+  if (!e) return false
+  if (e.isContentEditable) return true
+  const tag = (e.tagName ?? '').toUpperCase()
+  if (tag === 'SELECT' || tag === 'TEXTAREA') return true
+  return tag === 'INPUT' && !PRESS_INPUTS.includes((e.type ?? 'text').toLowerCase())
+}
+
+/** pad buttons that do nothing while a field has focus: A (press), Y (play), LB and RB (page) */
+export function padIgnoredWhileTyping(button: number): boolean {
+  return button === 0 || button === 3 || button === 4 || button === 5
+}

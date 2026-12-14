@@ -16,20 +16,20 @@ export interface PalettePreset {
 }
 
 export const THEME_TOKENS: ThemeTokenMeta[] = [
-  { key: 'bg', label: 'base', group: 'core' },
-  { key: 'surface', label: 'surface', group: 'core' },
-  { key: 'fg', label: 'text', group: 'core' },
-  { key: 'accent', label: 'accent', group: 'core' },
-  { key: 'bg-elevated', label: 'panel', group: 'detail' },
-  { key: 'surface-hover', label: 'surface hover', group: 'detail' },
-  { key: 'border', label: 'hairline', group: 'detail' },
-  { key: 'border-strong', label: 'strong border', group: 'detail' },
-  { key: 'fg-muted', label: 'muted text', group: 'detail' },
-  { key: 'fg-subtle', label: 'subtle text', group: 'detail' },
-  { key: 'accent-fg', label: 'accent text', group: 'detail' },
-  { key: 'ok', label: 'ready / ok', group: 'detail' },
-  { key: 'warn', label: 'caution', group: 'detail' },
-  { key: 'danger', label: 'error', group: 'detail' },
+  { key: 'bg', label: 'Base', group: 'core' },
+  { key: 'surface', label: 'Surface', group: 'core' },
+  { key: 'fg', label: 'Text', group: 'core' },
+  { key: 'accent', label: 'Accent', group: 'core' },
+  { key: 'bg-elevated', label: 'Panel', group: 'detail' },
+  { key: 'surface-hover', label: 'Surface hover', group: 'detail' },
+  { key: 'border', label: 'Hairline', group: 'detail' },
+  { key: 'border-strong', label: 'Strong border', group: 'detail' },
+  { key: 'fg-muted', label: 'Muted text', group: 'detail' },
+  { key: 'fg-subtle', label: 'Subtle text', group: 'detail' },
+  { key: 'accent-fg', label: 'Accent text', group: 'detail' },
+  { key: 'ok', label: 'Ready / OK', group: 'detail' },
+  { key: 'warn', label: 'Caution', group: 'detail' },
+  { key: 'danger', label: 'Error', group: 'detail' },
 ]
 
 export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
@@ -38,8 +38,8 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'ember',
     backendPreset: 'ember',
-    name: 'ember',
-    tagline: 'dark volcanic charcoal & orange',
+    name: 'Ember',
+    tagline: 'Dark volcanic charcoal & orange',
     scheme: 'dark',
     tokens: {
       bg: '#0c0b0a',
@@ -61,8 +61,8 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'obsidian',
     backendPreset: 'obsidian',
-    name: 'obsidian',
-    tagline: 'deep matte black',
+    name: 'Obsidian',
+    tagline: 'Deep matte black',
     scheme: 'dark',
     tokens: {
       bg: '#0c0c0c',
@@ -84,8 +84,8 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'paper',
     backendPreset: 'paper',
-    name: 'paper',
-    tagline: 'warm editorial white',
+    name: 'Paper',
+    tagline: 'Warm editorial white',
     scheme: 'light',
     tokens: {
       bg: '#f7f6f3',
@@ -107,8 +107,8 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'zinc',
     backendPreset: 'zinc',
-    name: 'zinc',
-    tagline: 'cool neutral dark',
+    name: 'Zinc',
+    tagline: 'Cool neutral dark',
     scheme: 'dark',
     tokens: {
       bg: '#18181b',
@@ -130,8 +130,8 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'chalk',
     backendPreset: 'chalk',
-    name: 'chalk',
-    tagline: 'crisp studio gray',
+    name: 'Chalk',
+    tagline: 'Crisp studio gray',
     scheme: 'light',
     tokens: {
       bg: '#e6e6e4',
@@ -153,8 +153,8 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'ink',
     backendPreset: 'obsidian',
-    name: 'ink',
-    tagline: 'pure high-contrast b&w',
+    name: 'Ink',
+    tagline: 'Pure high-contrast B&W',
     scheme: 'dark',
     tokens: {
       bg: '#000000',

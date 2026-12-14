@@ -77,11 +77,11 @@ fn load() -> Stored {
 fn save(s: &Stored) -> Result<()> {
     let path = store_path();
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+        fs::create_dir_all(dir).with_context(|| format!("Making {}", dir.display()))?;
     }
     let tmp = path.with_extension("json.part");
-    fs::write(&tmp, serde_json::to_vec_pretty(s)?).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
+    fs::write(&tmp, serde_json::to_vec_pretty(s)?).with_context(|| format!("Writing {}", tmp.display()))?;
+    fs::rename(&tmp, &path).with_context(|| format!("Writing {}", path.display()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -106,7 +106,7 @@ fn random(buf: &mut [u8]) -> Result<()> {
     use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
     let status = unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     if status.0 < 0 {
-        bail!("windows gave no random bytes");
+        bail!("Windows gave no random bytes");
     }
     Ok(())
 }
@@ -126,7 +126,7 @@ fn seal(secret: &str) -> Result<String> {
     let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
     unsafe {
         CryptProtectData(&input, windows::core::w!("causeway online"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-            .context("sealing the secret")?;
+            .context("Sealing the secret")?;
         let sealed = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         let _ = LocalFree(Some(HLOCAL(out.pbData as _)));
         Ok(format!("dpapi:{}", hex(&sealed)))
@@ -145,7 +145,7 @@ fn unseal(stored: &str) -> Result<String> {
     let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
     unsafe {
         CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-            .context("the secret belongs to another windows user")?;
+            .context("The secret belongs to another Windows user")?;
         let plain = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         let _ = LocalFree(Some(HLOCAL(out.pbData as _)));
         String::from_utf8(plain).map_err(|_| anyhow!("online.json is damaged"))
@@ -173,13 +173,13 @@ fn base_url() -> Result<String> {
 fn check_url(url: &str) -> Result<String> {
     let url = url.trim().trim_end_matches('/');
     if url.contains('<') {
-        bail!("the friends server is not set up yet");
+        bail!("The friends server is not set up yet");
     }
     let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
         .iter()
         .any(|p| url.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('/')));
     if !url.starts_with("https://") && !local {
-        bail!("the friends server address must be https");
+        bail!("The friends server address must be https");
     }
     Ok(url.to_owned())
 }
@@ -204,8 +204,8 @@ fn status_error(code: u16, r: ureq::Response) -> anyhow::Error {
     let msg = serde_json::from_slice::<serde_json::Value>(&buf).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned));
     match (code, msg) {
         (_, Some(m)) => anyhow!("{}", m.chars().take(120).collect::<String>()),
-        (429, None) => anyhow!("too many changes, wait a minute"),
-        (code, None) => anyhow!("the friends server answered {code}"),
+        (429, None) => anyhow!("Too many changes, wait a minute"),
+        (code, None) => anyhow!("The friends server answered {code}"),
     }
 }
 
@@ -213,17 +213,17 @@ fn answer(resp: std::result::Result<ureq::Response, ureq::Error>) -> Result<ureq
     match resp {
         Ok(r) => Ok(r),
         Err(ureq::Error::Status(code, r)) => Err(status_error(code, r)),
-        Err(ureq::Error::Transport(_)) => Err(anyhow!("no connection to the friends server")),
+        Err(ureq::Error::Transport(_)) => Err(anyhow!("No connection to the friends server")),
     }
 }
 
 fn read_json(r: ureq::Response) -> Result<serde_json::Value> {
     let mut buf = Vec::new();
-    r.into_reader().take(1 << 20).read_to_end(&mut buf).context("reading the answer")?;
+    r.into_reader().take(1 << 20).read_to_end(&mut buf).context("Reading the answer")?;
     if buf.is_empty() {
         return Ok(serde_json::Value::Null);
     }
-    serde_json::from_slice(&buf).context("the answer is not json")
+    serde_json::from_slice(&buf).context("The answer is not JSON")
 }
 
 /// One call to the worker. `auth` is (id, secret). Answers are json, at most 1 MB.
@@ -267,9 +267,9 @@ fn get_bytes(path: &str, auth: (&str, &str), max: usize) -> Result<Vec<u8>> {
     let url = format!("{}{path}", base_url()?);
     let resp = bulk_agent().get(&url).set("Authorization", &format!("Bearer {}:{}", auth.0, auth.1)).call();
     let mut buf = Vec::new();
-    answer(resp)?.into_reader().take(max as u64 + 1).read_to_end(&mut buf).context("downloading the save")?;
+    answer(resp)?.into_reader().take(max as u64 + 1).read_to_end(&mut buf).context("Downloading the save")?;
     if buf.len() > max {
-        bail!("the save is over 8 MB");
+        bail!("The save is over 8 MB");
     }
     Ok(buf)
 }
@@ -277,7 +277,7 @@ fn get_bytes(path: &str, auth: (&str, &str), max: usize) -> Result<Vec<u8>> {
 /// The stored id and the plain secret, or an error when online is off.
 fn creds(s: &Stored) -> Result<(String, String)> {
     if !s.enabled || s.id.is_empty() {
-        bail!("friends are off");
+        bail!("Friends are off");
     }
     Ok((s.id.clone(), unseal(&s.secret)?))
 }
@@ -291,7 +291,7 @@ fn clean_nick(nick: &str) -> Result<String> {
     let ok = (1..=24).contains(&n.chars().count())
         && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '.' | '-' | '\''));
     if !ok {
-        bail!("nickname: 1 to 24 letters, digits, spaces or _ . - '");
+        bail!("Nickname: 1 to 24 letters, digits, spaces or _ . - '");
     }
     Ok(n.to_owned())
 }
@@ -300,7 +300,7 @@ fn clean_code(code: &str) -> Result<String> {
     let c: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_uppercase();
     let ok = c.len() == 8 && c.chars().all(|ch| "23456789ABCDEFGHJKLMNPQRSTUVWXYZ".contains(ch));
     if !ok {
-        bail!("a friend code is 8 letters and digits");
+        bail!("A friend code is 8 letters and digits");
     }
     Ok(c)
 }
@@ -435,7 +435,7 @@ pub fn online_friend(action: String, code: String) -> Reply<serde_json::Value> {
             "request" => call("POST", "/v1/friends/request", auth, Some(serde_json::json!({ "code": code }).to_string())),
             "accept" => call("POST", "/v1/friends/accept", auth, Some(serde_json::json!({ "code": code }).to_string())),
             "remove" => call("DELETE", &format!("/v1/friends/{code}"), auth, None),
-            _ => bail!("unknown action"),
+            _ => bail!("Unknown action"),
         }
     })())
 }
@@ -472,7 +472,7 @@ fn query_value(text: &str) -> String {
 fn clean_save_id(id: &str) -> Result<String> {
     let id = id.trim().to_ascii_lowercase();
     if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
-        bail!("that is not a save id");
+        bail!("That is not a save ID");
     }
     Ok(id)
 }
@@ -487,7 +487,7 @@ pub(crate) fn online_save_send(app: tauri::State<'_, crate::App>, code: String) 
         };
         let (id, secret) = creds(&s)?;
         let code = clean_code(&code)?;
-        let slot = crate::saveshare::newest_slot(&crate::rig::saves_dir(&app.paths)).ok_or_else(|| anyhow!("no story save to send yet"))?;
+        let slot = crate::saveshare::newest_slot(&crate::rig::saves_dir(&app.paths)).ok_or_else(|| anyhow!("No story save to send yet"))?;
         let (zip, m) = crate::saveshare::pack(&slot, &app.build())?;
         let path = format!(
             "/v1/saves/send?to={code}&mission={}&percent={}&slot={}",
@@ -533,7 +533,7 @@ pub fn online_save_delete(id: String) -> Reply<serde_json::Value> {
 pub(crate) fn online_save_use(app: tauri::State<'_, crate::App>, id: String) -> Reply<crate::saveshare::Installed> {
     reply((|| -> Result<_> {
         if crate::rig::game_running() {
-            bail!("close the game first");
+            bail!("Close the game first");
         }
         let s = {
             let _g = FILE.lock().unwrap();
@@ -547,21 +547,23 @@ pub(crate) fn online_save_use(app: tauri::State<'_, crate::App>, id: String) -> 
             .get("inbox")
             .and_then(|v| v.as_array())
             .and_then(|list| list.iter().find(|i| i.get("id").and_then(|v| v.as_str()) == Some(id.as_str())))
-            .ok_or_else(|| anyhow!("that save is gone (declined or expired)"))?;
+            .ok_or_else(|| anyhow!("That save is gone (declined or expired)"))?;
         let want = item.get("sha256").and_then(|v| v.as_str()).unwrap_or_default().to_ascii_lowercase();
         if want.len() != 64 {
-            bail!("the server gave no hash for that save");
+            bail!("The server gave no hash for that save");
         }
         let zip = get_bytes(&format!("/v1/saves/{id}"), auth, crate::saveshare::MAX_ZIP)?;
         if crate::saveshare::sha256_hex(&zip) != want {
-            bail!("the save came down damaged, try again");
+            bail!("The save came down damaged, try again");
         }
         let tmp = crate::saveshare::temp_dir("friend-save");
         let done = (|| {
             let manifest = crate::saveshare::unpack(&zip, &tmp)?;
+            // the same lock as launch and restore, so play\data has one writer at a time
+            let _lock = app.io.lock().unwrap();
             // checked again here: the download can take a while
             if crate::rig::game_running() {
-                bail!("close the game first");
+                bail!("Close the game first");
             }
             crate::saveshare::install(&app.paths, &tmp, &manifest)
         })();

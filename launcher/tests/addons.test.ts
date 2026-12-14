@@ -10,12 +10,12 @@ const row = (id: string, status: Addon['status'], needed = true, byGame = false)
   id, name: id, why: '', size: 1, status, needed, byGame,
 })
 
-test('the status words are short and lowercase', () => {
+test('the status words are short and start with a capital', () => {
   for (const t of Object.values(STATUS_TEXT)) {
-    assert.equal(t, t.toLowerCase())
+    assert.match(t, /^[A-Z]/)
     assert.ok(!/[–—]/.test(t))
   }
-  assert.equal(STATUS_TEXT['waiting-for-hash'], 'waiting for a verified hash')
+  assert.equal(STATUS_TEXT['waiting-for-hash'], 'Waiting for a verified hash')
 })
 
 test('only missing or outdated add-ons with a hash get a button, and never the game\'s own', () => {
@@ -39,11 +39,11 @@ test('the automatic update check runs at most once a day and can be off', () => 
 })
 
 test('sizes, progress and errors read plainly', () => {
-  assert.equal(formatSize(3768827), '3.6 mb')
-  assert.equal(formatSize(397587), '388 kb')
+  assert.equal(formatSize(3768827), '3.6 MB')
+  assert.equal(formatSize(397587), '388 KB')
   assert.equal(formatSize(0), '')
   assert.equal(percent(5, 10), 50)
   assert.equal(percent(5, 0), null)
   assert.equal(percent(20, 10), 100)
-  assert.equal(plainError(new Error('The Download — broke\nmore')), 'the download, broke')
+  assert.equal(plainError(new Error('The Download — broke\nmore')), 'The Download, broke')
 })

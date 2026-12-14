@@ -155,10 +155,10 @@ pub fn autoset_detect() -> Result<Detected, String> {
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("starting powershell: {e}"))?;
+        .map_err(|e| format!("Starting PowerShell: {e}"))?;
     let d = parse(&String::from_utf8_lossy(&out.stdout));
     if d.gpu.name.is_empty() && d.cores == 0 {
-        return Err("windows did not say what this pc has".to_owned());
+        return Err("Windows did not say what this PC has".to_owned());
     }
     Ok(d)
 }

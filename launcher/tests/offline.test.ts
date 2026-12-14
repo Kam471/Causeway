@@ -38,13 +38,13 @@ test('only "no connection" counts as offline; a server answer is a real error', 
   assert.equal(isUnreachable(null), false)
 })
 
-test('the offline words are lowercase, short and have no em dash', () => {
+test('the offline words start with a capital, are short and have no em dash', () => {
   for (const t of [OFFLINE_TEXT, STAYING_TEXT]) {
-    assert.equal(t, t.toLowerCase())
+    assert.match(t, /^[A-Z]/)
     assert.ok(!/[–—]/.test(t))
     assert.ok(t.length < 80)
   }
-  assert.equal(OFFLINE_TEXT, "offline. friends come back when you're online")
+  assert.equal(OFFLINE_TEXT, "Offline. Friends come back when you're online")
 })
 
 test("what's new shows the first notes line, else the build text", () => {

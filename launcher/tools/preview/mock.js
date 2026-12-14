@@ -129,6 +129,8 @@
     coop_invite: () => 'sixm-7k3q-h9dm-2xwp',
     build_id: () => ({ causeway_build: 'ab-1230', game_build: '1.0.2.1' }),
     online_story: () => ({ percent: 28, mission: 'car service' }),
+    discord_available: () => [true, true],
+    discord_status: () => true,
     online_heartbeat: () => null,
     online_state: () => ({ enabled: true, nick: 'kam', code: 'Q4ZB8MNV', configured: true }),
     online_friends: () => friends,

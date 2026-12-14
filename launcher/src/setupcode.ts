@@ -35,7 +35,7 @@ export type SetupRead =
 
 /** the op a carried value stands for, or a short reason it is refused */
 export function entryOp(name: string, value: unknown): { op: Op } | { error: string } {
-  if (!Object.hasOwn(META, name) || !/^LARP_[A-Z0-9_]+$/.test(name)) return { error: `unknown switch ${name.slice(0, 40).toLowerCase()}` }
+  if (!Object.hasOwn(META, name) || !/^LARP_[A-Z0-9_]+$/.test(name)) return { error: `Unknown switch ${name.slice(0, 40).toLowerCase()}` }
   const c = META[name][3]
   const label = META[name][0]
   if (NEVER.has(name) || c.kind === 'path' || c.kind === 'variants' || c.kind === 'raw') return { error: `${label} is not shared` }
@@ -110,24 +110,24 @@ export function encodeSetup(entries: SetupEntries): string {
 /** the entries of a code, or why it is not one. checks the shape only; entryOp checks each value */
 export function parseSetup(code: string): { entries: SetupEntries } | { error: string } {
   const t = code.trim()
-  if (!t.startsWith(SETUP_PREFIX)) return { error: 'that is not a setup code. it starts with cw1.' }
-  if (t.length > MAX_CODE) return { error: 'that code is too long' }
+  if (!t.startsWith(SETUP_PREFIX)) return { error: 'That is not a setup code. It starts with cw1.' }
+  if (t.length > MAX_CODE) return { error: 'That code is too long' }
   const body = t.slice(SETUP_PREFIX.length)
-  if (!body || !/^[A-Za-z0-9_-]+$/.test(body)) return { error: 'the code has stray characters' }
+  if (!body || !/^[A-Za-z0-9_-]+$/.test(body)) return { error: 'The code has stray characters' }
   let json: unknown
   try {
     const bin = atob(body.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (body.length % 4)) % 4))
     const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0))
     json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   } catch {
-    return { error: 'the code is damaged' }
+    return { error: 'The code is damaged' }
   }
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return { error: 'the code is damaged' }
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return { error: 'The code is damaged' }
   const o = json as { v?: unknown; s?: unknown }
-  if (o.v !== 1) return { error: 'this code is from a newer causeway. update first' }
-  if (!o.s || typeof o.s !== 'object' || Array.isArray(o.s)) return { error: 'the code is damaged' }
+  if (o.v !== 1) return { error: 'This code is from a newer Causeway. Update first' }
+  if (!o.s || typeof o.s !== 'object' || Array.isArray(o.s)) return { error: 'The code is damaged' }
   const keys = Object.keys(o.s)
-  if (keys.length > MAX_ENTRIES) return { error: 'the code has too many switches' }
+  if (keys.length > MAX_ENTRIES) return { error: 'The code has too many switches' }
   return { entries: o.s as SetupEntries }
 }
 

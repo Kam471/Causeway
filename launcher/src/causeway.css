@@ -3,7 +3,7 @@
  * Everything takes its colour from vodka's 14 theme tokens, so every preset works.
  * ============================================================================ */
 
-/* the owner writes everything lowercase: vodka's uppercase captions follow */
+/* text reads in sentence case: vodka's uppercase captions follow (the logo keeps its own styling) */
 .wordmark-name,
 .wordmark-by,
 .section-title,
@@ -11,7 +11,11 @@
 .log-src,
 .adv-section-title,
 .adv-group-title,
-.drawer-section-label {
+.drawer-section-label,
+.quick-label,
+.titlebar-pill,
+.telemetry-label,
+.shader-counter dt {
   text-transform: none;
 }
 
@@ -1834,6 +1838,16 @@
   cursor: default;
 }
 
+/* close game, apart at the end of the play menu while the game runs */
+.cw-menu-item.is-danger,
+.cw-menu-item.is-danger > svg {
+  color: var(--danger);
+}
+
+.cw-menu-item.is-danger.is-armed {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
 .cw-menu-sep {
   height: 1px;
   margin: 4px 6px;
@@ -2884,6 +2898,12 @@
   height: 26px;
 }
 
+/* the join tile says all of it: a friend is hosting and one click sets join */
+.cw-tile.is-accent .cw-tile-sub {
+  overflow: visible;
+  white-space: normal;
+}
+
 .cw-tile-title {
   font-size: 17px;
   font-weight: 750;
@@ -3466,7 +3486,7 @@
   color: var(--accent);
 }
 
-/* prepare shaders: a centred window over everything, one button */
+/* prepare shaders: a centred window over everything, keep preparing or cancel */
 .cw-prep {
   position: fixed;
   inset: 0;
@@ -3550,6 +3570,7 @@
 .cw-prep-foot {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
 }
 
 /* the sheet: centred, above the page */
@@ -3699,5 +3720,9 @@ input[type='range'] {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 .ach-toolbar .ach-more-menu .ach-mark {
+  margin-left: 0;
+}
+/* show hidden sits in the bar now: it takes the free space, more follows it */
+.ach-toolbar .ach-mark + .ach-more {
   margin-left: 0;
 }

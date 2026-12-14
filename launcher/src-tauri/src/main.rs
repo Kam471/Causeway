@@ -51,7 +51,7 @@ impl App {
         let stamp = rig::exe_stamp(&self.paths);
         let mut cache = self.build.lock().unwrap();
         if cache.0 != stamp || cache.1.is_empty() {
-            *cache = (stamp, rig::build_name(&self.paths));
+            *cache = (stamp, rig::build_name_cached(&self.paths));
         }
         cache.1.clone()
     }
@@ -170,7 +170,7 @@ fn edit(app: &App, change: impl FnOnce(&model::Daily, &mut model::State)) -> Res
     {
         let _lock = app.io.lock().unwrap();
         let daily = app.paths.read_daily()?;
-        let mut state = app.paths.load_state(&daily);
+        let mut state = app.paths.load_state_for_edit(&daily)?;
         change(&daily, &mut state);
         app.paths.save_state(&state)?;
     }
@@ -191,11 +191,27 @@ struct Op {
 
 #[tauri::command(async)]
 fn set_switches(app: State<'_, App>, ops: Vec<Op>) -> Reply<Snapshot> {
-    reply(edit(&app, |d, s| {
+    // every value is checked before any is stored: a refused one leaves the choices as they were
+    let daily = reply(app.paths.read_daily())?;
+    if let Some(op) = ops.iter().find(|op| op.on && op.val.as_deref().is_some_and(|v| !model::safe_value(&daily, &op.name, v))) {
+        return Err(format!("That value can't go in the script: {}", op.name));
+    }
+    // an op without a value takes the stored one, which is checked in set: one refused, none saved
+    let mut refused = None;
+    let snap = reply(edit(&app, |d, s| {
+        let before = s.clone();
         for op in ops {
-            s.set(d, &op.name, op.on, op.val);
+            if !s.set(d, &op.name, op.on, op.val) {
+                refused = Some(op.name);
+                *s = before;
+                return;
+            }
         }
-    }))
+    }))?;
+    match refused {
+        Some(name) => Err(format!("That value can't go in the script: {name}")),
+        None => Ok(snap),
+    }
 }
 
 #[tauri::command(async)]
@@ -231,7 +247,7 @@ fn back_to_daily(app: State<'_, App>) -> Reply<Snapshot> {
 #[tauri::command(async)]
 fn save_profile(app: State<'_, App>, name: String) -> Reply<Snapshot> {
     if model::profile_name(&name).is_none() {
-        return Err("give the profile a name".to_owned());
+        return Err("Give the profile a name".to_owned());
     }
     reply(edit(&app, |_, s| {
         s.save_profile(&name);
@@ -282,7 +298,7 @@ fn cache_info(app: State<'_, App>) -> rig::CacheInfo {
 #[tauri::command(async)]
 fn clear_cache(app: State<'_, App>) -> Reply<u64> {
     if precompile::active() {
-        return Err("the shaders are being prepared: wait for it first".to_owned());
+        return Err("The shaders are being prepared: wait for it first".to_owned());
     }
     reply(rig::clear_cache(&app.paths))
 }
@@ -294,12 +310,18 @@ fn saves_info(app: State<'_, App>) -> rig::SavesInfo {
 
 #[tauri::command(async)]
 fn backup_saves(app: State<'_, App>) -> Reply<String> {
+    // the same lock as launch and restore: a backup never runs while either is half done
+    let _lock = app.io.lock().unwrap();
+    if rig::game_running() {
+        return Err("Close the game first: a backup while it saves could be torn".to_owned());
+    }
     reply(rig::backup_saves(&app.paths, "manual"))
 }
 
 /// "copy a backup to...": the newest backup folder, copied into a folder the player picked
 #[tauri::command(async)]
 fn copy_backup_to(app: State<'_, App>, dest: String) -> Reply<String> {
+    let _lock = app.io.lock().unwrap();
     reply(rig::copy_newest_backup_to(&app.paths, std::path::Path::new(&dest)))
 }
 
@@ -315,6 +337,7 @@ fn pc_fix(app: State<'_, App>, id: String) -> Reply<String> {
 
 #[tauri::command(async)]
 fn restore_saves(app: State<'_, App>, name: String) -> Reply<String> {
+    let _lock = app.io.lock().unwrap();
     reply(rig::restore_saves(&app.paths, &name))
 }
 
@@ -360,7 +383,14 @@ fn startup() -> Startup {
 
 #[tauri::command(async)]
 fn set_frame_rate(app: State<'_, App>, fps: u32) -> Reply<Snapshot> {
-    reply(app.paths.set_frame_rate(fps).map(|_| snapshot(&app)))
+    {
+        let _lock = app.io.lock().unwrap();
+        if rig::game_running() {
+            return Err("Close the game first: it writes options.ini when it exits".to_owned());
+        }
+        reply(app.paths.set_frame_rate(fps))?;
+    }
+    Ok(snapshot(&app))
 }
 
 #[derive(Serialize)]
@@ -515,10 +545,65 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+#[tauri::command]
+fn set_show_console(on: bool) {
+    rig::SHOW_CONSOLE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[tauri::command(async)]
 fn launch(app: State<'_, App>) -> Reply<()> {
     let _lock = app.io.lock().unwrap();
     reply(rig::launch(&app.paths))
+}
+
+/// The first-start picker's check of what the player picked so far.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallProbe {
+    /// the folder holds play\bin with a daily script
+    root_ok: bool,
+    /// the game folder: the one picked, else the one the Causeway folder already names
+    game_dir: Option<String>,
+    game_ok: bool,
+}
+
+#[tauri::command(async)]
+fn install_probe(root: String, game: Option<String>) -> InstallProbe {
+    let r = PathBuf::from(root.trim());
+    let root_ok = rig::is_root(&r);
+    let known = if root_ok { gamefiles::game_dir(&Paths::at(r.clone())) } else { None };
+    let game = game.map(|g| g.trim().to_owned()).filter(|g| !g.is_empty()).map(PathBuf::from).or(known);
+    InstallProbe {
+        root_ok,
+        game_ok: game.as_deref().is_some_and(gamefiles::looks_like_game),
+        game_dir: game.map(|g| g.display().to_string()),
+    }
+}
+
+/// The first-start picker: the Causeway folder (the one holding play\) and the game folder.
+/// Both are checked before either is written; then root.txt and play\game-dir.txt are written
+/// and the launcher starts again on the picked folder.
+#[tauri::command(async)]
+fn set_install(handle: tauri::AppHandle, root: String, game: Option<String>) -> Reply<()> {
+    let r = PathBuf::from(root.trim());
+    if !rig::is_root(&r) {
+        return Err("That folder is not a Causeway folder: pick the one that holds play".to_owned());
+    }
+    let paths = Paths::at(r.clone());
+    let known = gamefiles::game_dir(&paths);
+    let game = match game.map(|g| g.trim().to_owned()).filter(|g| !g.is_empty()) {
+        Some(g) => PathBuf::from(g),
+        None => known.clone().ok_or_else(|| "Pick the game folder too".to_owned())?,
+    };
+    if !gamefiles::looks_like_game(&game) {
+        return Err("That folder does not hold the game (no MicrosoftGame.Config in it)".to_owned());
+    }
+    let file = rig::root_file().ok_or_else(|| "Windows gave no local app data folder".to_owned())?;
+    if known.as_deref() != Some(game.as_path()) {
+        reply(gamefiles::write_game_dir(&paths.play, &game))?;
+    }
+    reply(rig::write_root_file(&file, &r))?;
+    handle.restart()
 }
 
 #[tauri::command(async)]
@@ -541,9 +626,9 @@ fn open_folder(app: State<'_, App>, which: String) -> Reply<()> {
         "cache" => match rig::cache_dir(p) {
             // only a folder that is there: opening must not create one
             Some(dir) if dir.is_dir() => dir,
-            _ => return Err("the cache folder is not there yet".to_owned()),
+            _ => return Err("The cache folder is not there yet".to_owned()),
         },
-        _ => return Err("unknown folder".to_owned()),
+        _ => return Err("Unknown folder".to_owned()),
     };
     reply(rig::open_folder(&dir))
 }
@@ -599,7 +684,7 @@ struct Progress {
 #[tauri::command(async)]
 fn update_download(handle: tauri::AppHandle) -> Reply<String> {
     if rig::game_running() {
-        return Err("close the game first: causeway never updates while it runs".to_owned());
+        return Err("Close the game first: Causeway never updates while it runs".to_owned());
     }
     let info = reply(update::check(env!("CARGO_PKG_VERSION")))?;
     let path = reply(update::download(&info, |done, total| {
@@ -630,7 +715,7 @@ fn addon_install(app: State<'_, App>, handle: tauri::AppHandle, id: String) -> R
 }
 
 fn game_dir_of(app: &App) -> Reply<PathBuf> {
-    gamefiles::game_dir(&app.paths).ok_or_else(|| "no game folder: play\\game-dir.txt is missing".to_owned())
+    gamefiles::game_dir(&app.paths).ok_or_else(|| "No game folder: play\\game-dir.txt is missing".to_owned())
 }
 
 #[tauri::command(async)]
@@ -708,7 +793,7 @@ fn dry_run() -> i32 {
         let daily = paths.read_daily()?;
         let state = paths.load_state(&daily);
         let changed = paths.write_run(&daily, &state)?;
-        let mut out = format!("wrote {}\r\n{} changed lines:\r\n", paths.run.display(), changed.len());
+        let mut out = format!("Wrote {}\r\n{} changed lines:\r\n", paths.run.display(), changed.len());
         for l in changed {
             out.push_str(&format!("  {l}\r\n"));
         }
@@ -716,7 +801,7 @@ fn dry_run() -> i32 {
     })();
     let (text, code) = match result {
         Ok(t) => (t, 0),
-        Err(e) => (format!("dry run failed: {e:#}\r\n"), 1),
+        Err(e) => (format!("Dry run failed: {e:#}\r\n"), 1),
     };
     print!("{text}");
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
@@ -735,7 +820,7 @@ fn main() {
         let r = rig::launch(&Paths::discover());
         let text = match &r {
             Ok(()) => "launched\r\n".to_owned(),
-            Err(e) => format!("launch failed: {e:#}\r\n"),
+            Err(e) => format!("Launch failed: {e:#}\r\n"),
         };
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
             let _ = std::fs::write(dir.join("causeway-launch.txt"), &text);
@@ -767,12 +852,15 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            set_show_console,
             load,
             set_switches,
             reset_switch,
             reset_all,
             set_start,
             set_frame_rate,
+            install_probe,
+            set_install,
             status,
             launch,
             rollback,
@@ -833,6 +921,7 @@ fn main() {
             online::online_story,
             discord::discord_available,
             discord::discord_status,
+            discord::game_presence,
             online::online_save_preview,
             online::online_save_send,
             online::online_save_inbox,
