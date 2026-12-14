@@ -429,3 +429,12 @@ Source for all: Androtim/MiniXS (author Androtim), GPL-3.0. Default on, `0` or `
 - `LARP_PRIORITY_BOOST` (default on, `0`, `off` or `allow` restore): the title's call that turns Windows' wake boosts off for the whole process is answered done and not passed on, so the layer's threads keep the boost. Source VIctory-MA 23b77851 (MahanYTT), GPL-3.0; same switch as larp-dilih 1.2.3.
 - `LARP_RT_READ_INPLACE` (default on, `0`/`off` restores): the ray tracing builds' small reads of title memory are copied in place under the vectored handler first, falling back to the old read. Source VIctory-MA 23b77851 (MahanYTT), GPL-3.0.
 - `LARP_MIMALLOC_PURGE` (default `2000` ms, `0` or `off` keeps mimalloc's 10 ms; a number is milliseconds, `-1` never): freed heap pages stay committed that long before mimalloc gives them back, for the heap and its arenas. An explicit `MIMALLOC_PURGE_DELAY` wins. Idea only from Dagorhir 397551c (dagorhir-larpiest, AGPL-3.0: no code taken); the value is ours and unmeasured. Our code is GPL-3.0.
+
+## Ports 12-14d (kit 11)
+
+Default on, `0` or `off` restores the old behaviour. Source licence for all: GPL-3.0.
+
+- `LARP_SAVE_RETRY`: a save whose files another process holds (access denied, sharing or lock violation) is tried again up to 8 times, 290 ms apart. Source: ReVIctory 330fd13 (SovietBearz0r, from MiniXS #501).
+- `LARP_DLSS_PAUSE_RESET`: the DLSS evaluation after more than a second without a good one (a pause or loading screen) is told to reset its history. Source: VIvidia f96e81f (RedLightDOWN).
+- `LARP_SAMPLER_UPSCALER_BIAS`: the console sampler's second LOD bias word is added to the first (held to the console and host ranges), so textures are not left soft under an upscaler. Source: VIvidia f96e81f (RedLightDOWN). Not checked on the rig; only that fork reads the word.
+- `LARP_DSP_IR_BOUND`: an audio impulse response over 0x80000 floats is not read at stream activation (the stream is then not convolved). Source: VIctory-xmem 7120e7a (nightvertex).
