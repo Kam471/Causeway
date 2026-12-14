@@ -323,9 +323,83 @@ fn path_for(paths: &Paths, name: &str) -> PathBuf {
     }
 }
 
+/// Per-line storage bound while streaming: a line longer than this keeps only its
+/// first MAX_LINE_BYTES (the rest is read and discarded), so one huge newline-free
+/// "log" never materializes in memory however large the file is.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
+/// Append to the current line buffer without growing it past MAX_LINE_BYTES.
+fn append_capped(line: &mut Vec<u8>, bytes: &[u8]) {
+    if line.len() >= MAX_LINE_BYTES {
+        return;
+    }
+    let room = MAX_LINE_BYTES - line.len();
+    line.extend_from_slice(&bytes[..bytes.len().min(room)]);
+}
+
+/// Stream bytes through the shared parser, enforcing max_bytes DURING the read: chunks
+/// come from fill_buf, the running total is checked before any of a chunk is stored,
+/// and each completed line is lossy-decoded on its own — one invalid UTF-8 byte becomes
+/// a replacement character in that line instead of ending the parse (BufRead::lines
+/// errors on the first bad segment). A line or file cut short by the cap ingests what
+/// was stored; later bytes past the cap are never read into memory.
+fn parse_log_reader<R: BufRead>(mut reader: R, source_name: &str, max_bytes: u64) -> SessionRecap {
+    let mut acc = Acc::default();
+    let mut seen: u64 = 0;
+    let mut line: Vec<u8> = Vec::with_capacity(8192);
+    loop {
+        let consumed = {
+            let buf = match reader.fill_buf() {
+                Ok(b) => b,
+                Err(_) => &[][..],
+            };
+            if buf.is_empty() {
+                0
+            } else {
+                let remaining = max_bytes.saturating_sub(seen);
+                if remaining == 0 {
+                    0
+                } else {
+                    let take = buf.len().min(remaining as usize);
+                    seen += take as u64;
+                    let mut start = 0usize;
+                    while let Some(rel) = buf[start..take].iter().position(|&b| b == b'\n') {
+                        let nl = start + rel;
+                        append_capped(&mut line, &buf[start..=nl]);
+                        acc.ingest(&String::from_utf8_lossy(&line));
+                        line.clear();
+                        start = nl + 1;
+                    }
+                    if start < take {
+                        append_capped(&mut line, &buf[start..take]);
+                    }
+                    take
+                }
+            }
+        };
+        if consumed == 0 {
+            break;
+        }
+        reader.consume(consumed);
+        if seen >= max_bytes {
+            break;
+        }
+    }
+    if !line.is_empty() {
+        acc.ingest(&String::from_utf8_lossy(&line));
+    }
+    let mut r = acc.finish(source_name);
+    r.exists = r.lines > 0;
+    r
+}
+
 /// Stream one log file through the shared parser: line by line, at most MAX_BYTES, read-only
 /// and shared so a running game is never blocked. An unreadable file gives exists:false.
 fn parse_log_file(path: &std::path::Path, source_name: &str) -> SessionRecap {
+    parse_log_file_capped(path, source_name, MAX_BYTES)
+}
+
+fn parse_log_file_capped(path: &std::path::Path, source_name: &str, max_bytes: u64) -> SessionRecap {
     let Ok(file) = File::open(path) else {
         let mut r = SessionRecap {
             source_name: source_name.to_owned(),
@@ -335,19 +409,7 @@ fn parse_log_file(path: &std::path::Path, source_name: &str) -> SessionRecap {
         r.distortion_field = "not_seen".to_owned();
         return r;
     };
-    let mut acc = Acc::default();
-    let mut seen: u64 = 0;
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { break };
-        seen += line.len() as u64 + 1;
-        if seen > MAX_BYTES {
-            break;
-        }
-        acc.ingest(&line);
-    }
-    let mut r = acc.finish(source_name);
-    r.exists = r.lines > 0;
-    r
+    parse_log_reader(BufReader::new(file), source_name, max_bytes)
 }
 
 /// The recap of the newest session log under play/logs, read-only and shared. A missing,
@@ -551,5 +613,92 @@ mod tests {
         assert_eq!((none.scanned, none.skipped), (1, 1));
         let untouched = finish_history(vec![], 0);
         assert_eq!((untouched.scanned, untouched.skipped), (0, 0));
+    }
+
+    fn temp_log(tag: &str, bytes: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("causeway-recap-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("play.log");
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    fn drop_temp(p: &PathBuf) {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn parse_log_file_matches_the_pure_parser_on_a_normal_log() {
+        let p = temp_log("normal", SAMPLE.as_bytes());
+        let from_file = parse_log_file(&p, "play.log");
+        let expected = parse_recap(SAMPLE, "play.log");
+        assert_eq!(from_file.lines, expected.lines);
+        assert_eq!(from_file.outcome, expected.outcome);
+        assert_eq!(from_file.started, expected.started);
+        assert_eq!(from_file.ended, expected.ended);
+        assert_eq!(from_file.seconds, expected.seconds);
+        assert_eq!(from_file.errors, expected.errors);
+        assert_eq!(from_file.fps_median, expected.fps_median);
+        assert_eq!(from_file.resolution, expected.resolution);
+        assert_eq!(from_file.frame_warp_warped, expected.frame_warp_warped);
+        drop_temp(&p);
+    }
+
+    #[test]
+    fn parse_log_file_survives_invalid_utf8_and_an_unterminated_tail() {
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"2026-01-02T10:00:00Z  INFO larp: start\n");
+        bytes.extend_from_slice(b"2026-01-02T10:00:05Z ERROR larp: present ");
+        bytes.push(0xff); // one corrupt byte mid-file must not end the parse
+        bytes.extend_from_slice(b" failed badly\n");
+        // last line has no trailing newline and still counts
+        bytes.extend_from_slice(b"2026-01-02T10:01:00Z  INFO larp_hle::modules::lifecycle: title: ending (suspended)");
+        let p = temp_log("bad-utf8", &bytes);
+        let r = parse_log_file(&p, "play.log");
+        assert!(r.exists);
+        assert_eq!(r.lines, 3);
+        assert_eq!(r.errors, 1);
+        assert!(r.first_error.contains("present"), "{}", r.first_error);
+        assert!(r.first_error.contains("failed badly"), "{}", r.first_error);
+        assert_eq!(r.outcome, "clean");
+        assert_eq!(r.ended, "2026-01-02T10:01:00");
+        drop_temp(&p);
+    }
+
+    #[test]
+    fn parse_log_file_oversized_single_line_respects_the_cap() {
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"2026-01-02T10:00:00Z  INFO larp: start\n");
+        bytes.extend(std::iter::repeat(b'x').take(200_000)); // one huge newline-free line
+        bytes.extend_from_slice(b"\n2026-01-02T10:02:00Z ERROR larp: never reached\n");
+        let p = temp_log("huge-line", &bytes);
+        // a small cap stands in for MAX_BYTES: the read stops at the cap, the lines
+        // after it are never parsed, and the huge line is never fully stored
+        let r = parse_log_file_capped(&p, "play.log", 512);
+        assert_eq!(r.started, "2026-01-02T10:00:00");
+        assert_eq!(r.errors, 0);
+        assert_eq!(r.outcome, "interrupted");
+        assert!(r.lines <= 2, "lines{}", r.lines);
+        drop_temp(&p);
+
+        // the same, through the in-memory reader the file pass uses
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"2026-01-02T10:00:00Z  INFO larp: start\n");
+        bytes.extend(std::iter::repeat(b'y').take(50_000));
+        let r = parse_log_reader(std::io::Cursor::new(bytes), "play.log", 1024);
+        assert_eq!(r.errors, 0);
+        assert!(r.lines <= 2);
+    }
+
+    #[test]
+    fn parse_log_reader_counts_a_long_but_ordinary_line_fully() {
+        // a line under MAX_LINE_BYTES is stored whole, patterns and all
+        let pad = "x".repeat(4_000);
+        let text = format!("2026-01-02T10:00:00Z ERROR larp: present failed {pad}\n");
+        let r = parse_log_reader(std::io::Cursor::new(text.into_bytes()), "play.log", MAX_BYTES);
+        assert_eq!(r.errors, 1);
+        assert!(r.first_error.contains("present failed"));
     }
 }

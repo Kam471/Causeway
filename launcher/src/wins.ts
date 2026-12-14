@@ -80,7 +80,7 @@ export function redact(text: string, secrets: string[], profile = ''): string {
   }
   return out
     .replace(/\bsixm-[A-Za-z0-9-]+/gi, '<hidden>')
-    .replace(/\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b/g, '<hidden>')
+    .replace(/\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b/gi, '<hidden>')
     .replace(/(LARP_COOP\s*=\s*)["']?(?!host\b)[^"'\s]+["']?/gi, '$1<hidden>')
 }
 

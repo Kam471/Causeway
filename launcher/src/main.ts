@@ -90,7 +90,7 @@ import type { SessionRecap } from './recap.ts'
 import { HISTORY_COLLAPSED_KEY, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
-import { buildCommandIndex, isPaletteShortcut, moveSelection, paletteMayOpen, searchCommands } from './command.ts'
+import { buildCommandIndex, isPaletteShortcut, moveSelection, paletteCurrentValue, paletteMayOpen, searchCommands } from './command.ts'
 import type { CommandItem, SwitchCommandSource } from './command.ts'
 import type { Density } from './density.ts'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
@@ -314,6 +314,7 @@ let homeMore = loadFlag(HOME_MORE_KEY, false)
 /** the last session's recap for the play-page card (null until the backend answers) */
 let recap: SessionRecap | null = null
 let recapLoading = false
+let recapFailed = false
 const RECAP_DISMISS_KEY = 'causeway.recapDismissed'
 /** recent sessions for the history card under the recap (null until the backend answers) */
 let history: SessionHistory | null = null
@@ -2205,10 +2206,13 @@ function recapShown(): SessionRecap | null {
 async function loadRecap(force = false): Promise<void> {
   if (recapLoading || (recap && !force)) return
   recapLoading = true
+  recapFailed = false
   try {
     recap = await invoke<SessionRecap>('last_session')
+    recapFailed = false
   } catch {
     recap = null
+    recapFailed = true
   } finally {
     recapLoading = false
   }
@@ -2296,7 +2300,8 @@ function densityToggleHtml(): string {
 function recapCardHtml(): string {
   const r = recapShown()
   if (!r) {
-    return `<section class="cw-recap" aria-label="Last session"><span class="cw-recap-title">Last session</span><span class="cw-recap-note">Reading the last session log...</span><span class="cw-recap-tools">${densityToggleHtml()}</span></section>`
+    const note = recapFailed ? "Couldn't read the last session log. Refresh to try again." : 'Reading the last session log...'
+    return `<section class="cw-recap" aria-label="Last session"><span class="cw-recap-title">Last session</span><span class="cw-recap-note">${note}</span><span class="cw-recap-tools">${densityToggleHtml()}</span></section>`
   }
   if (store(RECAP_DISMISS_KEY) === recapKeyOf(recap!)) return ''
   const verdict =
@@ -2319,7 +2324,7 @@ function recapCardHtml(): string {
     <div class="cw-recap-head">
       <span class="cw-recap-title">Last session${when ? ` <span class="cw-recap-when">${esc(when)}</span>` : ''}</span>
       <span class="cw-fact ${verdict[1]}">${esc(verdict[0])}</span>
-      <span class="cw-recap-tools">${densityToggleHtml()}<button type="button" class="btn sm ghost" data-action="recap-refresh" title="Read the newest session log again"${recapLoading ? ' disabled' : ''}>${recapLoading ? 'Reading...' : 'Refresh'}</button><button type="button" class="btn sm ghost" data-action="recap-copy" title="Copy a plain summary (paths scrubbed)">Copy summary</button><button type="button" class="btn sm ghost" data-action="recap-export" title="Download the summary as a text file">Export</button><button type="button" class="btn sm ghost" data-action="recap-dismiss" aria-label="Dismiss this session's recap, until a newer session ends" title="Dismiss until a newer session ends">Dismiss</button></span>
+      <span class="cw-recap-tools">${densityToggleHtml()}<button type="button" class="btn sm ghost" data-action="recap-refresh" title="Read the newest session log again"${recapLoading ? ' disabled' : ''}>${recapLoading ? 'Reading...' : 'Refresh'}</button><button type="button" class="btn sm ghost" data-action="recap-copy" title="Copy a plain summary (paths and codes scrubbed)">Copy summary</button><button type="button" class="btn sm ghost" data-action="recap-export" title="Download the summary as a text file">Export</button><button type="button" class="btn sm ghost" data-action="recap-dismiss" aria-label="Dismiss this session's recap, until a newer session ends" title="Dismiss until a newer session ends">Dismiss</button></span>
     </div>
     ${chips ? `<div class="cw-recap-chips">${chips}</div>` : ''}
     ${hints}
@@ -2344,7 +2349,7 @@ function commandIndexItems(): CommandItem[] {
   const switches: SwitchCommandSource[] = (snap?.switches ?? []).map(s => {
     const f = featureOf(s)
     const group = GROUPS.find(g => g.id === f.group)?.label ?? GROUPS.find(g => g.id === f.home)?.label ?? s.section
-    return { name: s.name, label: f.label, hint: f.hint, section: group, currentValue: stateText(s, f, s.eff) }
+    return { name: s.name, label: f.label, hint: f.hint, section: group, currentValue: paletteCurrentValue(s.name, stateText(s, f, s.eff), s.eff.on) }
   })
   return buildCommandIndex(switches, TABS.map(t => ({ id: t.id, label: t.label, keywords: PAGE_ALIASES[t.id] ?? '' })))
 }
@@ -5212,7 +5217,7 @@ function drawNews(): void {
   ].join('')
   const highlights = news.oldVersion !== null ? recentHighlights(snap.version) : []
   const highlightsHtml = highlights.length
-    ? `<p class="cw-news-sub">Worth a look in 1.4.4 / 1.4.5</p><ul class="cw-news-list">${highlights.map(h => `<li class="cw-news-row">${esc(h)}</li>`).join('')}</ul>`
+    ? `<p class="cw-news-sub">Worth a look in recent versions</p><ul class="cw-news-list">${highlights.map(h => `<li class="cw-news-row">${esc(h)}</li>`).join('')}</ul>`
     : ''
   host.innerHTML = `
     <div class="cw-news-head">
@@ -5692,8 +5697,8 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'recap-copy':
       if (recap) {
         try {
-          await navigator.clipboard.writeText(recapSummaryText(recapShown() ?? recap))
-          setNotice('Last-session summary copied. Paths are scrubbed.')
+          await navigator.clipboard.writeText(recapSummaryText(recapShown() ?? recap, reportSecrets()))
+          setNotice('Last-session summary copied. Paths and codes are scrubbed.')
         } catch {
           setNotice('Copying was refused by the webview. Use Export instead.', true)
         }
@@ -5701,7 +5706,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'recap-export':
       if (recap) {
-        const url = URL.createObjectURL(new Blob([recapSummaryText(recapShown() ?? recap)], { type: 'text/plain' }))
+        const url = URL.createObjectURL(new Blob([recapSummaryText(recapShown() ?? recap, reportSecrets())], { type: 'text/plain' }))
         const a = document.createElement('a')
         a.href = url
         a.download = 'causeway-last-session.txt'

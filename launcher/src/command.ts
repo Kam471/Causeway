@@ -67,6 +67,16 @@ export const QUICK_ACTIONS: Omit<CommandItem, 'kind'>[] = [
   { id: 'action:switches-diagnostics', title: 'Open switches: Diagnostics and folders', subtitle: 'Logging, reports, where files go', keywords: 'switches diagnostics tag filter logging reports folders', action: 'switches-tag', tag: 'Diagnostics and folders' },
 ]
 
+/** switches whose current value is a secret (a join invite, the co-op name): the
+ * jump-only palette shows "set" instead of the value, unlike the Switches page edit
+ * fields where the user put it there on purpose */
+export const PALETTE_MASKED_SWITCHES = new Set(['LARP_COOP', 'LARP_COOP_NAME'])
+
+/** the current value as the palette may show it: masked for sensitive switches when set */
+export function paletteCurrentValue(name: string, value: string, on: boolean): string {
+  return on && PALETTE_MASKED_SWITCHES.has(name) ? 'set' : value
+}
+
 /** "LARP_FRAME_WARP" -> "frame warp"; the short name people actually type */
 export function shortSwitchName(name: string): string {
   return name.replace(/^LARP_/i, '').toLowerCase().replace(/_/g, ' ')
