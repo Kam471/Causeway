@@ -21,7 +21,7 @@ mod shortcut;
 mod update;
 mod varweather;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Result;
@@ -103,6 +103,55 @@ fn profile_views(daily: &model::Daily, state: &model::State) -> Vec<ProfileView>
         .collect()
 }
 
+/// Same places the layer looks for NVIDIA's Reflex 2 runtime: explicit env paths, play\bin\dlss
+/// and play\bin\streamline, then NVIDIA's NGX latewarp folder. The DLL is never bundled.
+fn find_latewarp_in(dir: &Path, name: &str, depth: usize) -> bool {
+    if depth == 0 || !dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) {
+            return true;
+        }
+        if p.is_dir() && find_latewarp_in(&p, name, depth - 1) {
+            return true;
+        }
+    }
+    false
+}
+
+fn latewarp_dll_present(paths: &Paths) -> bool {
+    const DLL: &str = "nvngx_latewarp.dll";
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(v) = std::env::var("LARP_FRAME_WARP_DLL") {
+        let p = PathBuf::from(v.trim());
+        if p.is_file() {
+            return true;
+        }
+        if !v.trim().is_empty() {
+            dirs.push(p);
+        }
+    }
+    for var in ["LARP_LATEWARP_PATH", "LARP_DLSS_PATH", "LARP_STREAMLINE_DIR"] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.trim().is_empty() {
+                dirs.push(PathBuf::from(v.trim()));
+            }
+        }
+    }
+    dirs.push(paths.bin.join("dlss"));
+    dirs.push(paths.bin.join("streamline"));
+    for dir in dirs {
+        let dll = if dir.is_file() { dir } else { dir.join(DLL) };
+        if dll.is_file() {
+            return true;
+        }
+    }
+    find_latewarp_in(Path::new(r"C:\ProgramData\NVIDIA\NGX\models\latewarp"), DLL, 4)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
@@ -123,6 +172,8 @@ struct Snapshot {
     version: String,
     /// settings.ini rows that override the launcher's switches (detector for the Play banner)
     ini_shadows: rig::IniShadows,
+    /// nvngx_latewarp.dll found for Reflex 2 Frame Warp (never bundled)
+    latewarp_dll: bool,
 }
 
 fn snapshot(app: &App) -> Snapshot {
@@ -131,7 +182,7 @@ fn snapshot(app: &App) -> Snapshot {
     let (switches, state, profiles, ini_shadows, error, state_note) = match p.read_daily() {
         Ok(daily) => {
             let (state, state_note) = p.load_state_noted(&daily);
-            let views = daily
+            let mut views: Vec<SwitchView> = daily
                 .switches
                 .iter()
                 .map(|s| {
@@ -148,6 +199,21 @@ fn snapshot(app: &App) -> Snapshot {
                     }
                 })
                 .collect();
+            // LARP_FRAME_WARP is optional and may have no line in the daily script. Show it anyway so
+            // the launcher can opt in without editing the user's launch script.
+            if !views.iter().any(|v| v.name == model::FRAME_WARP_SWITCH) {
+                let def = Value { on: false, val: "\"off\"".to_owned() };
+                let eff = state.effective(&daily, model::FRAME_WARP_SWITCH).unwrap_or_else(|| def.clone());
+                views.push(SwitchView {
+                    name: model::FRAME_WARP_SWITCH.to_owned(),
+                    note: "Experimental NVIDIA Reflex 2 Frame Warp. Needs nvngx_latewarp.dll you supply; never bundled.".to_owned(),
+                    section: "Frame generation and shaders".to_owned(),
+                    lines: vec![model::Line { index: 0, off: false, val: "\"on\"".to_owned(), note: String::new() }],
+                    def,
+                    eff,
+                    overridden: state.overrides.contains_key(model::FRAME_WARP_SWITCH),
+                });
+            }
             let profiles = profile_views(&daily, &state);
             let ini_shadows = rig::ini_shadows(p, &daily, &state);
             (views, state, profiles, ini_shadows, None, state_note)
@@ -170,6 +236,7 @@ fn snapshot(app: &App) -> Snapshot {
         build: app.build(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         ini_shadows,
+        latewarp_dll: latewarp_dll_present(p),
     }
 }
 

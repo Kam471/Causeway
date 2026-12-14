@@ -200,6 +200,15 @@ pub struct Profile {
     pub intro: bool,
 }
 
+/// A layer switch the launcher can opt into even when the daily script has no line for it.
+pub const FRAME_WARP_SWITCH: &str = "LARP_FRAME_WARP";
+/// the line the run copy gets when Frame Warp is enabled (inserted before the launch section)
+pub const FRAME_WARP_RUN_LINE: &str = "$env:LARP_FRAME_WARP = \"on\"  # added by Causeway (Reflex 2 Frame Warp)";
+
+fn optional_default(name: &str) -> Option<Value> {
+    (name == FRAME_WARP_SWITCH).then(|| Value { on: false, val: "\"off\"".to_owned() })
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub overrides: BTreeMap<String, Value>,
@@ -377,11 +386,11 @@ impl State {
 
     /// A switch the daily script no longer has is dropped.
     pub fn prune(&mut self, daily: &Daily) {
-        self.overrides.retain(|k, _| daily.contains(k));
+        self.overrides.retain(|k, _| daily.contains(k) || k == FRAME_WARP_SWITCH);
     }
 
     pub fn effective(&self, daily: &Daily, name: &str) -> Option<Value> {
-        self.overrides.get(name).cloned().or_else(|| daily.default_of(name))
+        self.overrides.get(name).cloned().or_else(|| daily.default_of(name)).or_else(|| optional_default(name))
     }
 
     /// Set-Sw of the prototype. `val` None keeps the current value; off forgets the value (it is
@@ -389,7 +398,27 @@ impl State {
     /// Returns false, and changes nothing, for a value that is not safe to paste into the script
     /// (see `safe_value`).
     pub fn set(&mut self, daily: &Daily, name: &str, on: bool, val: Option<String>) -> bool {
-        let Some(d) = daily.default_of(name) else { return true };
+        let Some(d) = daily.default_of(name) else {
+            // LARP_FRAME_WARP is a layer switch the daily script may not carry. The launcher can
+            // still opt in for this run; any other line the daily script does not have is left out.
+            if name != FRAME_WARP_SWITCH {
+                return true;
+            }
+            if !on {
+                self.overrides.remove(name);
+                return true;
+            }
+            let v = val.unwrap_or_else(|| "\"on\"".to_owned());
+            if !ieq(&v, "\"on\"") && !ieq(&v, "\"off\"") {
+                return false;
+            }
+            if ieq(&v, "\"off\"") {
+                self.overrides.remove(name);
+            } else {
+                self.overrides.insert(name.to_owned(), Value { on: true, val: v });
+            }
+            return true;
+        };
         let mut val = match val {
             Some(v) => v,
             None => self.effective(daily, name).map(|e| e.val).unwrap_or_default(),
@@ -480,8 +509,24 @@ pub fn rewrite(daily: &Daily, state: &State) -> (Vec<String>, Vec<String>) {
             }
         }
     }
+    let mut extra = Vec::new();
+    if let Some(o) = state.overrides.get(FRAME_WARP_SWITCH) {
+        if o.on && ieq(&o.val, "\"on\"") {
+            let pos = out
+                .iter()
+                .position(|l| {
+                    let t = l.trim_start();
+                    t.starts_with("$logs = Join-Path") || t.starts_with("New-Item -ItemType Directory -Force") || t.starts_with("$p = Start-Process")
+                })
+                .unwrap_or(out.len());
+            out.insert(pos, FRAME_WARP_RUN_LINE.to_owned());
+            extra.push(FRAME_WARP_RUN_LINE.to_owned());
+        }
+    }
     changed.sort_by_key(|(i, _)| *i);
-    (out, changed.into_iter().map(|(_, l)| l).collect())
+    let mut lines: Vec<String> = changed.into_iter().map(|(_, l)| l).collect();
+    lines.extend(extra);
+    (out, lines)
 }
 
 /// One line the run copy has differently from the daily script (1-based line number).
@@ -496,17 +541,25 @@ pub struct DiffLine {
 /// "Your launch vs the daily script": every line `rewrite` changes, in file order.
 pub fn diff(daily: &Daily, state: &State) -> Vec<DiffLine> {
     let (out, _) = rewrite(daily, state);
-    out.iter()
+    let inserted: Vec<usize> = out.iter().enumerate().filter(|(_, l)| l.as_str() == FRAME_WARP_RUN_LINE).map(|(i, _)| i).collect();
+    let base: Vec<&String> = out.iter().filter(|l| l.as_str() != FRAME_WARP_RUN_LINE).collect();
+    let mut lines: Vec<DiffLine> = base
+        .iter()
         .zip(&daily.lines)
         .enumerate()
-        .filter(|(_, (new, old))| new != old)
+        .filter(|(_, (new, old))| *new != old)
         .map(|(i, (new, old))| DiffLine {
             line: i + 1,
             name: parse_line(old).map(|p| p.name.to_owned()).unwrap_or_default(),
             before: old.clone(),
-            after: new.clone(),
+            after: (*new).clone(),
         })
-        .collect()
+        .collect();
+    for i in inserted {
+        lines.push(DiffLine { line: i + 1, name: FRAME_WARP_SWITCH.to_owned(), before: String::new(), after: FRAME_WARP_RUN_LINE.to_owned() });
+    }
+    lines.sort_by_key(|d| d.line);
+    lines
 }
 
 static ANSI_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
@@ -1303,5 +1356,26 @@ $env:LARP_C = \"1\"
         let s = summarize_log("build   x\r\nsettings   y\r\n");
         assert_eq!(s, RunSummary { lines: 2, ..RunSummary::default() });
         assert!(!summarize_log("2026-01-02T10:00:00.1Z  INFO larp: start\n").clean_end);
+    }
+
+    #[test]
+    fn frame_warp_optional_switch_is_injected_before_launch_and_kept_by_prune() {
+        let d = Daily::parse("$env:LARP_ALPHA = \"1\"\r\n$logs = Join-Path $here 'logs'\r\n$p = Start-Process -FilePath x\r\n");
+        let mut st = State::default();
+        set(&mut st, &d, FRAME_WARP_SWITCH, true, Some("\"on\""));
+        let (out, changed) = rewrite(&d, &st);
+        let at = out.iter().position(|l| l == FRAME_WARP_RUN_LINE).expect("frame warp line");
+        assert!(at < out.iter().position(|l| l.starts_with("$logs = Join-Path")).unwrap());
+        assert!(out.iter().any(|l| l == FRAME_WARP_RUN_LINE));
+        assert!(changed.iter().any(|l| l == FRAME_WARP_RUN_LINE));
+        let df = diff(&d, &st);
+        assert_eq!(df.len(), 1);
+        assert_eq!(df[0].line, at + 1);
+        assert_eq!(df[0].name, FRAME_WARP_SWITCH);
+        st.prune(&d);
+        assert!(st.overrides.contains_key(FRAME_WARP_SWITCH));
+        set(&mut st, &d, FRAME_WARP_SWITCH, false, None);
+        assert!(st.overrides.is_empty());
+        assert!(rewrite(&d, &st).0.iter().all(|l| !l.contains("LARP_FRAME_WARP")));
     }
 }

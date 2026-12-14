@@ -21,6 +21,8 @@ import {
   statusChip,
   supportReport,
   twoCrashes,
+  fgLogIssue,
+  fgStreamlineHdrConflict,
 } from '../src/wins.ts'
 
 test('the chip folds checks, game files and the update', () => {
@@ -214,4 +216,21 @@ test('pc setup: recommended and optional counts, and what waits for a restart', 
   assert.equal(pcFixState(checks[3], { ok: false, text: 'denied' }), 'failed')
   // once windows restarted the check is fine: nothing waits any more
   assert.deepEqual(pcCounts([{ ...checks[0], tone: 'ok' }], fixed).restart, [])
+})
+
+test('FG warning: HDR10 with Streamline is flagged only when frame generation is requested', () => {
+  assert.equal(fgStreamlineHdrConflict(true, 'streamline', '4'), true)
+  assert.equal(fgStreamlineHdrConflict(true, '"streamline"', '"2x"'), true)
+  assert.equal(fgStreamlineHdrConflict(false, 'streamline', '4'), false)
+  assert.equal(fgStreamlineHdrConflict(true, 'dlss', '4'), false)
+  assert.equal(fgStreamlineHdrConflict(true, 'streamline', '0'), false)
+  assert.equal(fgStreamlineHdrConflict(true, 'streamline', 'off'), false)
+})
+
+test('FG warning: reads the live failure lines from play.log', () => {
+  assert.equal(fgLogIssue('WARN larp_gpu::dlssfg: DLSS frame generation: an HDR10 picture (R10G10B10A2 in the HDR10 colour space) has shown one frame a present in every Streamline run on this rig'), 'hdr10')
+  assert.equal(fgLogIssue("WARN larp_gpu::dlssfg: DLSS frame generation: still off after 10 s of world frames (Streamline did not switch DLSS-G on, result 39 (the card's memory is over Streamline's budget))"), 'budget')
+  assert.equal(fgLogIssue('WARN larp_gpu::dlssfg: DLSS frame generation: showed one frame a present that long; switched off to be switched on again'), 'off')
+  assert.equal(fgLogIssue('INFO larp_gpu::dlssfg: DLSS frame generation: running status=0x0 presented_each=1'), null)
+  assert.equal(fgLogIssue('INFO larp_gpu::host::meter: 29.1 fps'), null)
 })

@@ -331,3 +331,29 @@ export function pcCounts<C extends PcCheckLike>(checks: readonly C[], fixed: Rea
     restart,
   }
 }
+
+/* ---- frame generation / Reflex 2 status on the Play page ---- */
+
+export type FgLogIssue = 'hdr10' | 'budget' | 'off' | null
+
+/** a live log line that says DLSS frame generation is not producing frames */
+export function fgLogIssue(line: string): FgLogIssue {
+  if (!line.includes('frame generation')) return null
+  if (/an HDR10 picture/i.test(line) && /one frame a present/i.test(line)) return 'hdr10'
+  if (/still off after/i.test(line) && /result 39\b/i.test(line)) return 'budget'
+  if (/showed one frame a present that long/i.test(line) && /switched off/i.test(line)) return 'off'
+  return null
+}
+
+function fgVal(v: string): string {
+  return v.trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase()
+}
+
+/** HDR10 + Streamline DLSS-G is known to fail on this rig (one frame per present), so frame generation is effectively off */
+export function fgStreamlineHdrConflict(hdrOn: boolean, generator: string, frameGen: string): boolean {
+  if (!hdrOn || fgVal(generator) !== 'streamline') return false
+  const fg = fgVal(frameGen)
+  const n = /^(\d+)x?$/.exec(fg)
+  if (n) return Number(n[1]) > 1
+  return ['on', 'true', 'yes', 'enabled', 'auto'].includes(fg)
+}

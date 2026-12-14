@@ -70,6 +70,8 @@ import {
   twoCrashes,
   pcCounts,
   pcFixState,
+  fgLogIssue,
+  fgStreamlineHdrConflict,
 } from './wins.ts'
 import type { PcCounts, PcFixResult, PrepProgress } from './wins.ts'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
@@ -284,6 +286,9 @@ let runs: Run[] = []
 let runsLoaded = false
 let diffLines: DiffLine[] | undefined
 let liveFps: LiveFrame | null = null
+/** the latest run's live frame-generation failure seen in play.log (null: none) */
+let fgIssue: ReturnType<typeof fgLogIssue> = null
+let fgNotified = false
 let grouped = loadFlag(GROUPED_KEY, true)
 /** the home shows the most used rows; the rest sit behind "more settings" */
 let homeMore = loadFlag(HOME_MORE_KEY, false)
@@ -1969,6 +1974,68 @@ function drawFacts(): void {
   if (safe && !safe.contains(document.activeElement)) safe.innerHTML = safeOfferHtml()
 }
 
+/** a boolean switch's effective state (handles inverted switches) */
+function featureOn(name: string): boolean {
+  const s = sw(name)
+  if (!s || !s.eff.on) return false
+  const ctl = featureOf(s).control
+  return ctl.kind === 'bool' ? boolOn(ctl, s.eff) : s.eff.on
+}
+
+function effVal(name: string): string {
+  const s = sw(name)
+  return s && s.eff.on ? unq(s.eff.val).trim().toLowerCase() : ''
+}
+
+/** a prominent warning when frame generation is requested but will stay off */
+function fgWarnHtml(): string {
+  const hdrFix = (label: string): string =>
+    `<button type="button" class="btn sm" data-action="fg-fix-hdr"${running() ? ' disabled title="Close the game first"' : ''}>${icons.revert}<span>${label}</span></button>`
+  const ngxFix = (): string =>
+    `<button type="button" class="btn sm" data-action="fg-fix-ngx"${running() ? ' disabled title="Close the game first"' : ''}>NGX</button>`
+  let text = ''
+  if (fgIssue === 'hdr10') {
+    text = `HDR10 + Streamline DLSS-G showed one frame per present on this rig, so it switched off. Turn HDR off or use the NGX generator — you are only seeing the title's base frames.`
+  } else if (fgIssue === 'budget') {
+    text = `Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so no frames are being generated. Try turning HDR off or use NGX while this is happening.`
+  } else if (fgIssue === 'off') {
+    text = `It stopped generating frames and switched off after showing one frame per present. Turn HDR off or use the NGX generator.`
+  } else if (fgStreamlineHdrConflict(featureOn('LARP_HDR'), effVal('LARP_FRAME_GENERATOR'), effVal('LARP_FRAME_GENERATION'))) {
+    text = `Your setup asks for HDR10 + Streamline DLSS-G. Every Streamline run in HDR10 on this rig has shown one frame per present, so the layer switches frame generation off (~30 fps base). Turn HDR off or use the NGX generator.`
+  }
+  if (!text) return '<div id="cw-fg-warn" hidden></div>'
+  return `<div class="cw-coop-warn cw-fg-warn" id="cw-fg-warn" role="alert"><span class="dot warn" aria-hidden="true"></span><span><b>Frame generation is OFF.</b> ${esc(text)} ${hdrFix('Turn HDR off')} ${ngxFix()}</span></div>`
+}
+
+function frameWarpOn(): boolean {
+  const v = effVal('LARP_FRAME_WARP')
+  return /^(on|1|true|yes|enabled|auto|reflex2|latewarp|ngx)$/i.test(v)
+}
+
+function frameWarpRowHtml(): string {
+  const s = sw('LARP_FRAME_WARP')
+  if (!s) return ''
+  const on = frameWarpOn()
+  const dll = !!snap?.latewarpDll
+  const hint = on
+    ? dll
+      ? 'On — nvngx_latewarp.dll found. Experimental, direct-present path only'
+      : 'On, but inactive: nvngx_latewarp.dll not found. Put it in play\\bin\\dlss or play\\bin\\streamline'
+    : dll
+      ? 'Off — nvngx_latewarp.dll found. Reduces camera look latency, not FPS'
+      : 'Off — needs nvngx_latewarp.dll you supply (not found). Experimental; camera look latency only, not FPS'
+  const lock = running()
+  return quickRow(
+    'Reflex 2 Frame Warp',
+    hint,
+    `<div class="segmented" role="radiogroup" aria-label="Reflex 2 Frame Warp">
+      <button type="button" class="seg-btn" data-seg="val:LARP_FRAME_WARP" data-val="on" aria-pressed="${on}"${lock ? ' disabled' : ''}>On</button>
+      <button type="button" class="seg-btn" data-seg="val:LARP_FRAME_WARP" data-val="off" aria-pressed="${!on}"${lock ? ' disabled' : ''}>Off</button>
+    </div>`,
+    { mod: !!s.overridden, warn: on && !dll, tip: 'LARP_FRAME_WARP — NVIDIA Reflex 2 Frame Warp (experimental). Needs nvngx_latewarp.dll you supply; not bundled.' },
+  )
+}
+
 function renderPlay(): string {
   if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
   if (snap.error) {
@@ -1988,7 +2055,7 @@ function renderPlay(): string {
     : QUICK.picture
   // console, frame cap and profile stay in view (every crash tip says to lower the frame cap);
   // the rest is in "adjust before you play" (closed by default, remembered)
-  const everyday = [seriesRow(), capRow(), profileRow(plain)].join('')
+  const everyday = [seriesRow(), capRow(), profileRow(plain), frameWarpRowHtml()].join('')
   const core = valueRowsHtml(true)
   const rows = [
     pillRow('Picture', 'Right-click a pill for what it does and costs', picture, plain),
@@ -2020,6 +2087,7 @@ function renderPlay(): string {
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
+      ${fgWarnHtml()}
       ${coopWarnHtml()}
       ${iniShadowHtml()}
       <div class="quick-grid">${everyday}</div>
@@ -2884,7 +2952,26 @@ async function pollLog(): Promise<void> {
     logOffset = chunk.exists ? chunk.offset : null
     logStamp = chunk.exists ? chunk.stamp : null
     const parsed = chunk.lines.map(parseLog)
-    if (chunk.reset) logLines = []
+    if (chunk.reset) {
+      logLines = []
+      fgIssue = null
+      fgNotified = false
+    }
+    for (const p of parsed) {
+      const issue = fgLogIssue(p.text)
+      if (issue === 'hdr10' || (issue && fgIssue === null)) fgIssue = issue
+    }
+    if (running() && fgIssue && !fgNotified) {
+      fgNotified = true
+      const body =
+        fgIssue === 'hdr10'
+          ? 'HDR10 + Streamline DLSS-G showed one frame per present on this rig, so DLSS frame generation switched off. Turn HDR off or use NGX.'
+          : fgIssue === 'budget'
+            ? "Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so frame generation is not running."
+            : 'DLSS frame generation switched off. Check the Play page in Causeway.'
+      void invoke('notify', { title: 'Causeway: frame generation is OFF', body }).catch(() => undefined)
+      if (tab === 'play') redrawPreservingFocus()
+    }
     logLines.push(...parsed)
     if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES)
     if (running()) {
@@ -5002,6 +5089,23 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'reset-all':
       await apply('reset_all', {})
       break
+    case 'fg-fix-hdr': {
+      const s = sw('LARP_HDR')
+      const ctl = s ? featureOf(s).control : undefined
+      if (ctl?.kind === 'bool') await setSwitches([boolOp('LARP_HDR', ctl, false)])
+      else await setSwitches([{ name: 'LARP_HDR', on: false }])
+      setNotice('HDR10 turned off. Streamline frame generation can engage on the next start.')
+      break
+    }
+    case 'fg-fix-ngx': {
+      const dir = variant('LARP_STREAMLINE_DIR', isNoStreamline) ?? "Join-Path $bin 'no-streamline'"
+      await setSwitches([
+        { name: 'LARP_FRAME_GENERATOR', on: false },
+        { name: 'LARP_STREAMLINE_DIR', on: true, val: dir },
+      ])
+      setNotice('Switched frame generation to the NGX path. It takes effect on the next start.')
+      break
+    }
     case 'ini-reset': {
       const s = snap?.iniShadows
       await apply('reset_ini_rows', { stamp: s?.stamp ?? '' })
@@ -5595,6 +5699,8 @@ async function onSegment(key: string, val: string): Promise<void> {
   } else if (key === 'prep') {
     storeSet(PREP_MODE_KEY, readPrepMode(val))
     redrawPreservingFocus()
+  } else if (key === 'val:LARP_FRAME_WARP') {
+    await setSwitches([val === 'on' ? { name: 'LARP_FRAME_WARP', on: true, val: '"on"' } : { name: 'LARP_FRAME_WARP', on: false }])
   } else if (key.startsWith('val:')) {
     const row = VALUE_ROWS.find(r => `val:${r.name}` === key)
     if (!row) return

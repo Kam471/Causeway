@@ -99,6 +99,8 @@ export interface Snapshot {
   version: string
   /** settings.ini rows that override the launcher's switches */
   iniShadows: IniShadows
+  /** nvngx_latewarp.dll was found for Reflex 2 Frame Warp */
+  latewarpDll: boolean
 }
 
 export interface Status {

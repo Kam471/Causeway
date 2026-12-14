@@ -3780,3 +3780,26 @@ input[type='range'] {
     text-align: left;
   }
 }
+
+/* ---- 1.4.2: settings rows keep a readable text column and wrap action buttons ---- */
+@media (min-width: 821px) {
+  .setting-row:not(.cw-rollback):not(.is-path-row) {
+    grid-template-columns: minmax(0, 1fr) fit-content(58%);
+  }
+  .setting-row .setting-control-cell {
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 8px;
+  }
+}
+
+/* ---- 1.4.2: frame-generation-off warning ---- */
+.cw-fg-warn {
+  align-items: flex-start;
+  line-height: 1.45;
+}
+.cw-fg-warn .btn {
+  margin-left: 4px;
+  vertical-align: middle;
+}
