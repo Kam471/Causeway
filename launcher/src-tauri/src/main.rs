@@ -838,6 +838,33 @@ fn coop_status(app: State<'_, App>) -> Option<String> {
     coop_line(&app.paths.play.join("coop-status.txt"), 300)
 }
 
+/// The ready check the start script wrote to play\coop-ready.txt (name=value lines: build tag,
+/// sixm, SDL3.dll, firewall), joined with newlines. Read only. None when the file is not there,
+/// not text, over 4 KB, or has lines over 300 characters; at most 12 lines are kept.
+#[tauri::command(async)]
+fn coop_ready(app: State<'_, App>) -> Option<String> {
+    coop_lines(&app.paths.play.join("coop-ready.txt"))
+}
+
+/// The short lines of a small text file, or None (see coop_ready for the bounds).
+fn coop_lines(path: &std::path::Path) -> Option<String> {
+    if std::fs::metadata(path).ok()?.len() > 4096 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(12)
+        .collect();
+    if lines.is_empty() || lines.iter().any(|l| l.chars().count() > 300 || l.chars().any(char::is_control)) {
+        return None;
+    }
+    Some(lines.join("\n"))
+}
+
 fn coop_code(path: &std::path::Path) -> Option<String> {
     coop_line(path, 200)
 }
@@ -1148,6 +1175,7 @@ fn main() {
             shortcut::remove_desktop_shortcut,
             coop_invite,
             coop_status,
+            coop_ready,
             back_to_daily,
             save_profile,
             apply_profile,

@@ -24,8 +24,13 @@ import {
   choiceIndex,
   choiceOp,
   choicesOf,
-  coopCode,
+  coopCrashLeft,
+  coopHelpLines,
+  coopJoinCheck,
   coopMode,
+  coopReadyNote,
+  coopStatusBlocked,
+  coopStatusShown,
   easyShaderOptions,
   featureOf,
   GROUPS,
@@ -1560,9 +1565,14 @@ let coopInvite: string | null = null
 let invitePolledAt = 0
 /** join was picked and no code is saved yet: the field shows, nothing is written */
 let coopJoinPicked = false
-/** the join field holds text that is no usable code */
+/** the join field holds text that is no usable code, and why not */
 let coopBad = false
+let coopBadText = ''
 let coopDraft = ''
+/** play\coop-ready.txt as the last poll read it (the start script's ready check) */
+let coopReady: string | null = null
+/** the "cannot connect" help under the multiplayer card is open (a blocked status opens it too) */
+let coopHelpOpen = false
 /** the line in play\coop-status.txt: "update first" when a friend runs another build (null: none) */
 let coopStatus: string | null = null
 
@@ -1597,8 +1607,9 @@ function kickIniAuditDetect(): void {
 
 function coopWarnHtml(): string {
   const on = !!sw('LARP_NATIVE_MODS') && boolOn({ kind: 'bool' }, sw('LARP_NATIVE_MODS')!.eff)
-  if (!on || !coopStatus || store(COOP_WARN_DISMISS_KEY) === coopStatus) return '<div id="cw-coop-warn" hidden></div>'
-  return `<div class="cw-coop-warn" id="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Co-op:</b> ${esc(coopStatus)} <button type="button" class="btn sm ghost" data-action="coop-dismiss" title="Hide this notice until the co-op status changes">${icons.close}<span>Dismiss</span></button></span></div>`
+  const shown = coopStatus ? coopStatusShown(coopStatus) : null
+  if (!on || !shown || store(COOP_WARN_DISMISS_KEY) === shown) return '<div id="cw-coop-warn" hidden></div>'
+  return `<div class="cw-coop-warn" id="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Co-op:</b> ${esc(shown)} <button type="button" class="btn sm ghost" data-action="coop-dismiss" title="Hide this notice until the co-op status changes">${icons.close}<span>Dismiss</span></button></span></div>`
 }
 
 
@@ -1663,7 +1674,7 @@ function multiplayerCardHtml(): string {
           'Invite code',
           coopInvite ? 'Send it to your friends' : 'Your friends get a code when the game starts',
           coopInvite
-            ? `<code class="cw-mono cw-invite">${esc(coopInvite)}</code><button type="button" class="btn sm" data-action="copy-invite">${icons.copy}<span>Copy</span></button>`
+            ? `<code class="cw-mono cw-invite">${esc(coopInvite)}</code><button type="button" class="btn sm" data-action="copy-invite">${icons.copy}<span>Copy</span></button><button type="button" class="btn sm" data-action="copy-invite-link" title="Send this and a friend with Causeway gets the join prompt">${icons.copy}<span>Copy join link</span></button>`
             : '',
         ),
       )
@@ -1675,19 +1686,26 @@ function multiplayerCardHtml(): string {
       rows.push(
         quickRow(
           'Invite code',
-          coopBad ? 'One word, no spaces or quotes, up to 200 characters' : 'Paste the code your friend sent',
+          coopBad ? coopBadText || 'One word, no spaces or quotes, up to 200 characters' : 'Paste the code your friend sent',
           `<input type="text" class="input cw-val cw-mono" id="coop-code" maxlength="200" value="${esc(val)}" placeholder="sixm-xxxx-xxxx-xxxx" spellcheck="false" autocomplete="off"${coopBad ? ' aria-invalid="true"' : ''}${lock ? ' disabled' : ''}>`,
           { warn: coopBad },
         ),
       )
     }
   }
+  const blocked = coopStatusBlocked(coopStatus)
+  const helpOpen = on && shown !== 'alone' && (coopHelpOpen || blocked)
+  const helpLines = helpOpen ? coopHelpLines(shown) : []
+  const readyNote = on && shown !== 'alone' ? coopReadyNote(coopReady, shown === 'host') : null
   return `
     <section class="quick-card cw-mp" id="cw-mp" aria-label="Multiplayer">
       <div class="section-head">
         <h2 class="section-title">Multiplayer</h2>
       </div>
       <div class="quick-grid">${rows.join('')}</div>
+      ${readyNote ? `<small class="quick-hint cw-mp-note cw-warn">${esc(readyNote)}</small>` : ''}
+      ${on && shown !== 'alone' ? `<small class="quick-hint cw-mp-note">Cannot connect? <button type="button" class="btn sm ghost" data-action="coop-help">${helpOpen ? 'Hide help' : 'Show help'}</button></small>` : ''}
+      ${helpLines.length ? `<div class="cw-coop-help">${helpLines.map(l => `<small class="quick-hint cw-mp-note">${esc(l)}</small>`).join('')}</div>` : ''}
       <small class="quick-hint cw-mp-note">Experimental. In game, Insert opens the server browser and End the console.</small>
     </section>`
 }
@@ -1709,18 +1727,28 @@ async function refreshInvite(force = false): Promise<void> {
   if (!force && (tab !== 'play' || Date.now() - invitePolledAt < 4000)) return
   invitePolledAt = Date.now()
   const coop = sw('LARP_COOP')
-  const hosting = !!coop && coopMode(coop.eff) === 'host'
+  const mode = coop ? coopMode(coop.eff) : 'alone'
+  const hosting = mode === 'host'
   let code: string | null = null
   let status: string | null = null
+  let ready = coopReady
   try {
     status = boolOn({ kind: 'bool', zeroOff: true }, mods.eff) ? await invoke<string | null>('coop_status') : null
     if (hosting) code = await invoke<string | null>('coop_invite')
   } catch {
     return
   }
-  if (code === coopInvite && status === coopStatus) return
+  if (mode !== 'alone') {
+    try {
+      ready = await invoke<string | null>('coop_ready')
+    } catch {
+      // the ready check is a hint: a missed read keeps the last one
+    }
+  } else ready = null
+  if (code === coopInvite && status === coopStatus && ready === coopReady) return
   coopInvite = code
   coopStatus = status
+  coopReady = ready
   drawMultiplayer()
 }
 
@@ -1730,8 +1758,11 @@ async function setMultiplayer(on: boolean): Promise<void> {
   if (!on) {
     coopJoinPicked = false
     coopBad = false
+    coopBadText = ''
     coopInvite = null
     coopStatus = null
+    coopReady = null
+    coopHelpOpen = false
     invitePolledAt = 0
     // explicit off for both: either alone could fall through to a game Settings row
     if (sw('LARP_COOP')) ops.push({ name: 'LARP_COOP', on: true, val: '"off"' })
@@ -1742,6 +1773,7 @@ async function setMultiplayer(on: boolean): Promise<void> {
 async function setCoop(mode: string): Promise<void> {
   if (!sw('LARP_COOP') || running()) return
   coopBad = false
+  coopBadText = ''
   coopJoinPicked = mode === 'join'
   if (mode === 'host') {
     await setSwitches([{ name: 'LARP_COOP', on: true, val: '"host"' }])
@@ -1751,6 +1783,8 @@ async function setCoop(mode: string): Promise<void> {
     // explicit off keeps a game Settings coop row from hosting instead
     coopInvite = null
     coopStatus = null
+    coopReady = null
+    coopHelpOpen = false
     invitePolledAt = 0
     await setSwitches([{ name: 'LARP_COOP', on: true, val: '"off"' }])
   } else {
@@ -1764,19 +1798,25 @@ async function setCoopCode(text: string): Promise<void> {
   coopDraft = text
   if (!text.trim()) {
     coopBad = false
+    coopBadText = ''
     coopInvite = null
     coopStatus = null
+    coopReady = null
+    coopHelpOpen = false
     invitePolledAt = 0
     if (sw('LARP_COOP')) await setSwitches([{ name: 'LARP_COOP', on: true, val: '"off"' }])
     return
   }
-  const code = coopCode(text)
-  if (!code) {
+  const check = coopJoinCheck(text)
+  if (!check.ok) {
     coopBad = true
+    coopBadText = check.hint
     redrawPreservingFocus()
     return
   }
   coopBad = false
+  coopBadText = ''
+  const code = text.trim()
   const op = textOp('LARP_COOP', { kind: 'text', unset: 'Off' }, code)
   if (op) await setSwitches([op])
 }
@@ -1996,7 +2036,7 @@ function safeOfferHtml(): string {
     return `
     <section class="cw-safe-offer" aria-label="Rejoin">
       <span class="dot warn" aria-hidden="true"></span>
-      <span class="cw-safe-text">Your co-op game crashed${coopCrash.minutes ? ` ${plural(coopCrash.minutes, 'minute')} ago` : ' just now'}. Rejoin with the same co-op choice?</span>
+      <span class="cw-safe-text">Your co-op game crashed${coopCrash.minutes ? ` ${plural(coopCrash.minutes, 'minute')} ago` : ' just now'}. Rejoin is offered for 15 minutes after a crash (about ${plural(coopCrashLeft(coopCrash.minutes), 'minute')} left). Rejoin with the same co-op choice?</span>
       <button type="button" class="btn sm primary" data-action="rejoin">${icons.play}<span>Rejoin</span></button>
     </section>`
   }
@@ -4064,7 +4104,7 @@ async function gatherReportInput(log: string[]): Promise<ReportInput> {
     checks: pcChecks?.map(c => ({ title: c.title, tone: c.tone, detail: c.detail })) ?? null,
     log,
     now: new Date().toISOString().slice(0, 16).replace('T', ' '),
-    secrets: reportSecrets(),
+    secrets: [...reportSecrets(), ...(coopDraft.trim() ? [coopDraft.trim()] : []), ...(coopStatus ? [coopStatusShown(coopStatus)] : [])],
   }
 }
 
@@ -5244,8 +5284,13 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       redrawPreservingFocus()
       break
     }
+    case 'coop-help':
+      coopHelpOpen = !coopHelpOpen
+      // drawMultiplayer() skips while the card holds focus (the button just clicked), so put the card in again here
+      { const card = el('cw-mp'); if (card) card.outerHTML = multiplayerCardHtml() }
+      break
     case 'coop-dismiss': {
-      if (coopStatus) storeSet(COOP_WARN_DISMISS_KEY, coopStatus)
+      if (coopStatus) storeSet(COOP_WARN_DISMISS_KEY, coopStatusShown(coopStatus))
       redrawPreservingFocus()
       break
     }
@@ -5269,6 +5314,14 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'copy-invite': {
       if (!coopInvite) break
       await navigator.clipboard.writeText(coopInvite)
+      const prev = btn.innerHTML
+      btn.innerHTML = `${icons.check}<span>Copied</span>`
+      window.setTimeout(() => (btn.innerHTML = prev), 1400)
+      break
+    }
+    case 'copy-invite-link': {
+      if (!coopInvite) break
+      await navigator.clipboard.writeText(`causeway://join/${encodeURIComponent(coopInvite)}`)
       const prev = btn.innerHTML
       btn.innerHTML = `${icons.check}<span>Copied</span>`
       window.setTimeout(() => (btn.innerHTML = prev), 1400)
@@ -6161,7 +6214,7 @@ function wireEvents(): void {
       setupDraft = t.value
     } else if (t.id === 'coop-code') {
       coopDraft = t.value
-      if (t.value.trim() && !coopCode(t.value)) t.setAttribute('aria-invalid', 'true')
+      if (t.value.trim() && !coopJoinCheck(t.value).ok) t.setAttribute('aria-invalid', 'true')
       else t.removeAttribute('aria-invalid')
     } else if (t.type === 'range' && t.dataset.featNum) {
       // the readout follows the slider; the choice is stored when it is let go
@@ -6540,7 +6593,7 @@ async function main(): Promise<void> {
     const ap = achievementProgress()
     return {
       coop: c ? coopMode(c.eff) : 'alone',
-      coopLine: coopStatus,
+      coopLine: coopStatus ? coopStatusShown(coopStatus) : null,
       startedAtMs: runStartedAt,
       build: snap?.build ?? '',
       chapter: ap.chapter,

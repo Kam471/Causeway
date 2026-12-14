@@ -14,7 +14,13 @@ import {
   choiceOp,
   choicesOf,
   coopCode,
+  coopCrashLeft,
+  coopHelpLines,
+  coopJoinCheck,
   coopMode,
+  coopReadyNote,
+  coopStatusBlocked,
+  coopStatusShown,
   easyShaderOptions,
   featureOf,
   GROUPS,
@@ -617,6 +623,55 @@ test('the invite code field: trimmed, one word, no quotes, at most 200 character
     assert.equal(coopCode(bad), null, JSON.stringify(bad))
   }
   assert.equal(coopCode('x'.repeat(200)), 'x'.repeat(200))
+})
+
+test('the join field: invite shapes are accepted, everything else gets a reason', () => {
+  for (const ok of ['sixm-5nrh-cgnq-4tr4', 'sixm-5nrh-cgnq-4tr4-9k2p', 'SIXM-5NRH-CGNQ-4TR4', '203.0.113.7:30120', 'example.com:30120', '[2001:db8::1]:30120', 'rejoin', 'REJOIN']) {
+    assert.deepEqual(coopJoinCheck(ok), { ok: true, hint: '' }, ok)
+  }
+  assert.match(coopJoinCheck('').hint, /Paste/)
+  assert.match(coopJoinCheck('host').hint, /Host button/)
+  assert.match(coopJoinCheck('off').hint, /Play alone/)
+  assert.match(coopJoinCheck('two words').hint, /One word/)
+  assert.match(coopJoinCheck('a"b').hint, /One word/)
+  assert.match(coopJoinCheck('x'.repeat(201)).hint, /longer/)
+  assert.match(coopJoinCheck('hello').hint, /sixm-xxxx-xxxx-xxxx-tttt/)
+  assert.match(coopJoinCheck('example.com:99999').hint, /port/)
+  assert.equal(coopJoinCheck('example.com:0').ok, false)
+})
+
+test('co-op status shown without the code, and blocked lines recognised', () => {
+  assert.equal(coopStatusShown('co-op: hosting, server up. Invite code: sixm-abcd-efgh-jkmn-8092'), 'co-op: hosting, server up. Invite code below')
+  assert.equal(coopStatusShown('co-op: joining sixm-abcd-efgh-jkmn once your game has loaded.'), 'co-op: joining the invite code once your game has loaded.')
+  assert.equal(coopStatusBlocked('co-op: your friend is on a different build (theirs ab12, yours cd34)'), true)
+  assert.equal(coopStatusBlocked('co-op: not hosting: the server did not start'), true)
+  assert.equal(coopStatusBlocked("co-op: no friend's invite code to rejoin yet"), true)
+  assert.equal(coopStatusBlocked('co-op: hosting, ready. Your friend can join now.'), false)
+  assert.equal(coopStatusBlocked('co-op: joining sixm-abcd-efgh-jkmn once your game has loaded.'), false)
+  assert.equal(coopStatusBlocked(null), false)
+})
+
+test('co-op help lines, crash countdown and the ready check notes', () => {
+  const host = coopHelpLines('host').join(' ')
+  assert.match(host, /UPnP/)
+  assert.match(host, /UDP port 30120 \(UDP, not TCP\)/)
+  assert.match(host, /public IPv4/)
+  assert.match(host, /localhost:30120/)
+  assert.match(host, /firewall/i)
+  const join = coopHelpLines('join').join(' ')
+  assert.match(join, /sixm-xxxx-xxxx-xxxx-tttt/)
+  assert.match(join, /same Causeway release/)
+  assert.deepEqual(coopHelpLines('alone'), [])
+  assert.equal(coopCrashLeft(0), 15)
+  assert.equal(coopCrashLeft(14), 1)
+  assert.equal(coopCrashLeft(15), 0)
+  assert.equal(coopCrashLeft(99), 0)
+  const ready = 'build=ab12 (must match your friend\'s)\nsixm=installed (p11.196)\nDualSense=no SDL3.dll: sixm cannot read a DualSense\nfirewall=not allowed yet: PC setup can add it'
+  assert.match(coopReadyNote(ready, true) ?? '', /Firewall:/)
+  assert.match(coopReadyNote(ready, true) ?? '', /DualSense:/)
+  assert.doesNotMatch(coopReadyNote(ready, false) ?? '', /Firewall:/)
+  assert.equal(coopReadyNote('build=ab12\nsixm=installed (p11.196)\nfirewall=sixm-server allowed', true), null)
+  assert.equal(coopReadyNote(null, true), null)
 })
 
 const LIVE = 'C:\\GTA6\\play\\bin\\launch-200-fix.ps1'

@@ -3,7 +3,7 @@
 // can check them (tests/wins.test.ts).
 
 import { cleanCode, showCode } from './friends-data.ts'
-import { coopCode } from './features.ts'
+import { coopJoinCheck } from './features.ts'
 
 /* ---- the status chip on the home ---- */
 
@@ -249,8 +249,8 @@ export function parseLink(url: string): Link | null {
     const code = cleanCode(rest)
     return code ? { kind: 'add', code } : null
   }
-  const invite = coopCode(rest)
-  return invite ? { kind: 'join', invite } : null
+  const invite = coopJoinCheck(rest)
+  return invite.ok ? { kind: 'join', invite: rest.trim() } : null
 }
 
 export function inviteLink(code: string): string {

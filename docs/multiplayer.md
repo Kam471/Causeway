@@ -18,8 +18,8 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
 ## How a start goes
 
 1. `launch.ps1` runs `multiplayer.ps1`. If `bin\mods` has no `sixm_host.dll` and `sixm.dll`, it
-   downloads sixm's mod zip (pinned to `p11.190`, about 9 MB) from sixm's own GitHub release,
-   checks its SHA-256 and unpacks it with its licence files. If `sixm.dll` or `sixm_host.dll`
+   downloads sixm's mod zip (pinned to `p11.196`, sixm build 191, about 10 MB) from sixm's own
+   GitHub release, checks its SHA-256 and unpacks it with its licence files. If `sixm.dll` or `sixm_host.dll`
    later differs from the pinned build (sixm updated itself), the pinned one is put back, so
    everyone in a co-op game runs the same sixm.
 2. sixm runs underneath, Causeway runs it (unless `LARP_SIXM_UI=1`). In
@@ -40,7 +40,8 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
    launcher keeps hidden; output in `server.log`); its invite code is copied to the clipboard, printed in
    the launch window and written to `play\coop-invite.txt`. It stays the same every time. The
    server stops when the game ends. Windows may ask about network access for `sixm-server` the
-   first time: allow it.
+   first time: allow it. The server exe is pinned too: a `play\coop-server` from an older pin is
+   replaced with the pinned server and resources, keeping your `server.toml` and `admins.txt`.
 4. `LARP_COOP=<invite code>`: sixm joins that server once the world is up. The host's game joins
    its own server the same way. (Both use sixm's own "join the last server" file; a later start
    without co-op takes that entry out again, so nobody joins a server that is gone.)
@@ -86,9 +87,24 @@ code copied. Holding L3 + R3 for a second steps the performance panel like F9 (`
 | File (in `play`) | Written by | What |
 |---|---|---|
 | `coop-status.txt` | script, then the layer | hosting: "server up, your game is loading", then "ready" once the host's game is in; joining: "joining ..."; or why not (other build, no server) |
-| `coop-ready.txt` | script | the ready check: build tag, sixm, SDL3.dll for a DualSense, firewall (hosting) |
+| `coop-ready.txt` | script | the ready check: build tag, sixm, SDL3.dll for a DualSense, firewall (hosting). The launcher multiplayer card shows the firewall and DualSense notes from it |
 | `coop-invite.txt` | script | the host's invite code |
-| `coop-crash.txt` | `launch.ps1` | `time=`, `exit=`, `coop=host` or `join`, when a co-op game ended with an error: the launcher offers a rejoin for 15 minutes |
+| `coop-crash.txt` | `launch.ps1` | `time=`, `exit=`, `coop=host` or `join`, when a co-op game ended with an error: the launcher offers a rejoin for 15 minutes, and the offer says about how long is left |
+
+## If a friend cannot get in
+
+The launcher's multiplayer card has a "Cannot connect?" help (sixm's `HOSTING.md`): it opens by
+itself when `coop-status.txt` says co-op did not happen, and stays one click away otherwise.
+For a host: turn on UPnP in the router or forward UDP 30120 (UDP, not TCP) to this PC; on a
+shared address ask the provider for a public IPv4 address or use a UDP tunnel to
+`localhost:30120` (endpoint under `[list]` in `play\coop-server\server.toml`); allow
+`sixm-server` through the firewall (the PC checks have that fix). For a guest: copy the whole
+invite (the last 4 characters are the host's build tag), run the same Causeway release and game
+version, and check the host is still hosting. The join field only saves shapes that can work
+(a Causeway invite `sixm-xxxx-xxxx-xxxx-tttt`, a plain sixm code, `host:port`, or `rejoin`) and
+says why when it refuses. The host row can copy a `causeway://join/...` link for a friend with
+Causeway. Status lines are shown without the invite code itself; invite codes are never sent to
+the support report (a half-typed code in the join field is treated the same way).
 
 ## On a pad
 
@@ -102,6 +118,14 @@ see: keep `SDL3.dll` in `bin` for co-op on a DualSense.
 What sixm syncs in free roam: players, cars and passengers (H rides along), traffic, car radio,
 time of day, weather, outfits, voice. Story mode (`story on` in its console, End) is each player's own
 story: you see each other, but missions are not shared.
+
+What the pinned build (sixm builds 187 to 191, releases `p11.192` to `p11.196`) adds for players:
+races where everyone gets their own car and the start waits for stragglers, Tab completion and
+`/help` in chat commands, hats visibly falling off, other players' car steering fixed, early
+steering-wheel and pedal support, joining a busy server again (a 12 MB join message instead of
+failing at 1 MB), and updates installing before a rejoin instead of after. One correction from
+sixm's build 191 notes: build 190's notes said other players' punches now show; build 191 says
+that was wrong and punches still cannot be seen. Do not rely on melee sync yet.
 
 | Switch | Default | What |
 |---|---|---|
@@ -134,7 +158,8 @@ release page. sixm is GPL-3.0-or-later; its licence comes with it.
   not seen working on this layer yet.
 - Story co-op (shared missions) is not in sixm or any mod checked. Research, not plumbing.
 - Some home internet (shared addresses) blocks the invite code: sixm's `HOSTING.md` has the fixes
-  (UPnP, forwarding UDP 30120, a UDP tunnel).
+  (UPnP, forwarding UDP 30120, a UDP tunnel), and the launcher's multiplayer card repeats them
+  under "Cannot connect?".
 
 ## Other mods checked (2026-12-13, source read only, nothing ported)
 
@@ -146,6 +171,8 @@ release page. sixm is GPL-3.0-or-later; its licence comes with it.
 
 ## Updating the pinned sixm
 
-New release: change `$release` and both `Sha256` values in `package/play/bin/multiplayer.ps1`
-(SHA-256 of `sixm-mod-p11.zip` and `sixm-server-p11.zip` from that release). A new protocol
+New release: change `$release`, both zip `Sha256` values, the `$modFiles` DLL hashes and
+`$serverExeSha256` in `package/play/bin/multiplayer.ps1`, and the sixm entry (url, sha256, size)
+in `launcher/src-tauri/src/deps.rs`. Check every hash against the release's `SHA256SUMS.txt`
+before pinning. A new protocol
 number (`p12`) also changes the file names and the server zip's folder name.

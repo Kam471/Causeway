@@ -19,15 +19,18 @@
 # Any failure is a warning: the game still starts, without multiplayer.
 param([Parameter(Mandatory)][string]$Bin, [string]$Title)
 
-$release = 'p11.190'
+$release = 'p11.196'
 $base = "https://github.com/traidy2222/sixm/releases/download/$release"
-$modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = '32420A86825FA9151E0CCBC7000CE3E06A297B479EC9D6F971F8855B5740DAFF' }
+$modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = 'B958DE71DEE7B2E49D0A906DEF6DA8746A8D7709C23A84232077518BAFF8779C' }
 # The files in the mod zip, so every Causeway player runs the very same sixm (its own updater is
 # off under Causeway, see step 2).
-$modFiles = @{ 'sixm.dll' = 'B2363B6F45CD77DD4C9FA29A8966288D23F11936A54A8845963C4A39783495D6'; 'sixm_host.dll' = '81E47F66D50EB629772073F2DE5E5704331162DBF5328DAA3737FDF233141543' }
+$modFiles = @{ 'sixm.dll' = 'E6B7B96011C2012E5DDFB03F555919D36947D41A0C16043B150EEB985B84569D'; 'sixm_host.dll' = '0E30E4733F943BACE4A039A78007200B9343AC54C699149107429345352525F6' }
 # LARP_SIXM_UI=1: sixm as it comes (its browser, console keys, updates); unset: sixm stays underneath.
 $sixmUi = "$env:LARP_SIXM_UI".Trim() -eq '1'
-$serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '8AC9C12CBE439552E5E7283217FA7EE03BB3778BAC6276C874FCA12AA008C07E' }
+$serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '36E516D6566A10CB3B99D1FDBBCE190161923397F4E8B3BEF69E4323B46F8943' }
+# The server exe inside that zip, checked the same way: a host folder from an older pin gets the
+# pinned server (and its resources) instead of keeping the old one.
+$serverExeSha256 = 'B91A8D555BAA5F22A4910185AF685384DC4C6EF3DFF6BDE21906795255CF72AC'
 
 $play = Split-Path -Parent $Bin
 
@@ -330,12 +333,24 @@ $serverDir = Join-Path $play 'coop-server'
 $exe = Join-Path $serverDir 'sixm-server.exe'
 $server = $null
 try {
-    if (-not (Test-Path $exe)) {
+    $havePinned = $false
+    if (Test-Path $exe) {
+        try { $havePinned = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -eq $serverExeSha256 } catch { $havePinned = $false }
+    }
+    if (-not $havePinned) {
+        if (Test-Path $exe) { Write-Host "multiplayer: sixm-server is not the pinned one ($release); putting back $release" }
         $work = New-WorkFolder
         try {
             $unpacked = Get-SixmZip $serverZip $work
             New-Item -ItemType Directory -Force $serverDir | Out-Null
+            # The player's server.toml (a tunnel endpoint there matters) and admins.txt stay theirs.
+            $keep = @{ }
+            foreach ($f in 'server.toml', 'admins.txt') {
+                $p = Join-Path $serverDir $f
+                if (Test-Path -LiteralPath $p) { $keep[$f] = [IO.File]::ReadAllBytes($p) }
+            }
             Copy-Item -Path (Join-Path $unpacked 'sixm-server-p11\*') -Destination $serverDir -Recurse -Force
+            foreach ($f in $keep.Keys) { [IO.File]::WriteAllBytes((Join-Path $serverDir $f), $keep[$f]) }
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }
