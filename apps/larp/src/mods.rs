@@ -142,6 +142,81 @@ pub(crate) fn load() {
     }
 }
 
+/// A non-system XInput proxy beside `larp.exe` is loaded while XInput is still delay-loaded
+/// (from larp-more-better v0.4.1, `apps/larp/src/mods.rs`): Windows would otherwise load it
+/// (and run its `DllMain`, the Kerosene/ViceHook bootstrap) at process start.
+#[cfg(windows)]
+fn load_library(path: &Path) -> Result<(), u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: NUL-terminated UTF-16 path.
+    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    if handle.is_null() {
+        // SAFETY: no other call in between.
+        Err(unsafe { GetLastError() })
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn load_library(_path: &Path) -> Result<(), u32> {
+    Err(0)
+}
+
+/// The Kerosene distribution's forwarding DLL logs its ViceHook bootstrap under this name.
+/// Match both UTF-16 literals so unrelated XInput proxies keep their startup behavior.
+#[cfg(any(windows, test))]
+fn is_vicehook_xinput_proxy(bytes: &[u8]) -> bool {
+    ["ViceHookLoader.log", "ViceHook.dll"].into_iter().all(|text| {
+        let marker: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes.windows(marker.len()).any(|window| window == marker)
+    })
+}
+
+/// Select XInput while it is still delay-loaded (from larp-more-better v0.4.1). The
+/// Kerosene proxy only forwards controller calls and launches ViceHook early; this tree has
+/// no native ViceHook loader (its mods folder loader is `LARP_NATIVE_MODS`), so a ViceHook
+/// XInput proxy beside `larp.exe` is replaced by the system's XInput instead of being loaded.
+/// No proxy beside the exe: nothing happens. Another proxy: loaded here, best effort.
+#[cfg(windows)]
+pub(crate) fn load_xinput() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+
+    let exe = std::env::current_exe()?;
+    let Some(bin) = exe.parent() else { return Ok(()) };
+    let proxy = bin.join("xinput1_4.dll");
+    if !proxy.is_file() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&proxy)?;
+    if is_vicehook_xinput_proxy(&bytes) {
+        let name: Vec<u16> = "xinput1_4.dll\0".encode_utf16().collect();
+        // SAFETY: NUL-terminated name; System32 is the only directory searched.
+        let handle = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error())
+                .context("loading system XInput instead of the xinput1_4.dll proxy beside larp.exe");
+        }
+        tracing::info!(
+            path = %proxy.display(),
+            "using system XInput instead of the xinput1_4.dll proxy beside larp.exe (this tree has no native ViceHook loader; the proxy is not loaded)"
+        );
+    } else if let Err(code) = load_library(&proxy) {
+        tracing::warn!(path = %proxy.display(), error = code, "XInput proxy failed to load");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn load_xinput() -> anyhow::Result<()> {
+    Ok(())
+}
+
 /// Loads one DLL by full path; its own dependencies resolve from its folder first.
 #[cfg(windows)]
 fn load_one(path: &Path) -> Result<(), u32> {
@@ -204,6 +279,19 @@ mod tests {
         assert!(loads("SIXM_HOST.DLL", true));
         assert!(!loads("host.dll", true));
         assert!(!loads("my_hostage.dll", true));
+    }
+
+    #[test]
+    fn only_the_vicehook_xinput_proxy_is_recognised() {
+        let marker = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let mut vicehook = marker("ViceHookLoader.log");
+        vicehook.extend_from_slice(&marker("ViceHook.dll"));
+        assert!(is_vicehook_xinput_proxy(&vicehook));
+        assert!(is_vicehook_xinput_proxy(&[vec![0u8; 7], vicehook.clone()].concat()));
+        assert!(!is_vicehook_xinput_proxy(&marker("ViceHookLoader.log")));
+        assert!(!is_vicehook_xinput_proxy(&marker("ViceHook.dll")));
+        assert!(!is_vicehook_xinput_proxy(b"plain xinput proxy"));
+        assert!(!is_vicehook_xinput_proxy(b""));
     }
 
     #[test]

@@ -730,10 +730,40 @@ impl Plan {
     }
 }
 
+/// `LARP_SOFT_RT` (from gleb4456/LARP-no-rtx-fix, GPL-3.0-or-later; its `PATCH-soft-rt.txt`,
+/// the plan() gate): when set to anything other than `0` (trimmed; unset is off), the
+/// hardware RayQuery site substitution is skipped, so the title's BVH walks stay in the
+/// translated program and run on the software node-test emulation (emit/intersect.rs). A
+/// compatibility lane for GPUs without DXR (ray-correct, slower). Toggling it changes the
+/// translation: clear the shader cache after flipping it.
+fn soft_rt_requested(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        !v.is_empty() && v != "0"
+    })
+}
+
+fn soft_rt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = soft_rt_requested(std::env::var("LARP_SOFT_RT").ok().as_deref());
+        if on {
+            tracing::info!(
+                "LARP_SOFT_RT: the hardware RayQuery site substitution is skipped; the walks run on the software \
+                 node-test emulation (clear cache/shaders after flipping it)"
+            );
+        }
+        on
+    })
+}
+
 /// The sites of the program with this hash, checked against `p` (the program as decoded,
 /// without substitution, whose resources `native` describes): `None` when the program is not
 /// listed; otherwise the plan, or the name of the first check that failed.
 pub(crate) fn plan(hash: u64, native: &crate::NativeProgram, p: &Program) -> Option<Result<Plan, String>> {
+    if soft_rt() {
+        return None;
+    }
     let entry = TABLE.iter().find(|e| e.hash == hash)?;
     Some(check_all(entry, native, p))
 }
@@ -3110,3 +3140,20 @@ pub(crate) fn note(hash: u64, what: &str) {
     eprintln!("RT-HOST {hash:016x}: {what}");
 }
 
+
+#[cfg(test)]
+mod soft_rt_tests {
+    use super::soft_rt_requested;
+
+    #[test]
+    fn soft_rt_is_off_unset_empty_or_zero_and_on_for_anything_else() {
+        assert!(!soft_rt_requested(None));
+        assert!(!soft_rt_requested(Some("")));
+        assert!(!soft_rt_requested(Some("   ")));
+        assert!(!soft_rt_requested(Some("0")));
+        assert!(!soft_rt_requested(Some(" 0 ")));
+        for v in ["1", "on", "true", "off", "no", " 2 "] {
+            assert!(soft_rt_requested(Some(v)), "{v:?}");
+        }
+    }
+}
