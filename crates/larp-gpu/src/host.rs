@@ -2069,6 +2069,13 @@ fn fence_no_init() -> bool {
     *ON.get_or_init(|| crate::portswitch::env_on("LARP_FENCE_NO_INIT"))
 }
 
+/// `LARP_LIST_WAIT_HIGHEST` (default on; `0` or `off` restores): a graphics submission's lists wait once
+/// for the highest compute fence value they depend on, not for the shared one and then the untold one.
+fn list_wait_highest() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_LIST_WAIT_HIGHEST"))
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
@@ -10222,10 +10229,28 @@ impl Host {
         else {
             return;
         };
-        self.order(GRAPHICS, shared, crate::queues::WHY_SHARED);
-        if let Some((latest, found)) = untold {
-            let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
+        if !list_wait_highest() {
+            self.order(GRAPHICS, shared, crate::queues::WHY_SHARED);
+            if let Some((latest, found)) = untold {
+                let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
+                crate::queues::untold_textures(GRAPHICS, found, waited);
+            }
+            return;
+        }
+        let (value, why) = Self::list_wait(shared, untold);
+        let waited = self.order(GRAPHICS, value, why) && why == crate::queues::WHY_UNTOLD;
+        if let Some((_, found)) = untold {
             crate::queues::untold_textures(GRAPHICS, found, waited);
+        }
+    }
+
+    /// The one compute fence value a graphics submission's lists wait for, and the reason counted:
+    /// both dependencies are on the same fence, so the later one covers the earlier (`shared` on a
+    /// tie). Source recompdev/tequila 94e3ef8.
+    fn list_wait(shared: u64, untold: Option<(u64, [u32; 2])>) -> (u64, usize) {
+        match untold {
+            Some((latest, _)) if latest > shared => (latest, crate::queues::WHY_UNTOLD),
+            _ => (shared, crate::queues::WHY_SHARED),
         }
     }
 
@@ -16617,5 +16642,19 @@ mod mips_retire_batch_tests {
         let (empty, empty_bytes) = dedup_buffers_by_key(Vec::<Buf>::new(), |b| b.ptr, |b| b.bytes);
         assert!(empty.is_empty());
         assert_eq!(empty_bytes, 0);
+    }
+}
+
+#[cfg(test)]
+mod list_wait_tests {
+    use super::*;
+    use crate::queues::{WHY_SHARED, WHY_UNTOLD};
+
+    #[test]
+    fn list_wait_covers_both_dependencies_and_prefers_shared_on_ties() {
+        assert_eq!(Host::list_wait(5, None), (5, WHY_SHARED));
+        assert_eq!(Host::list_wait(5, Some((5, [0; 2]))), (5, WHY_SHARED));
+        assert_eq!(Host::list_wait(5, Some((4, [1, 2]))), (5, WHY_SHARED));
+        assert_eq!(Host::list_wait(5, Some((9, [1, 2]))), (9, WHY_UNTOLD));
     }
 }
