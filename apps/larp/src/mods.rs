@@ -25,6 +25,13 @@ pub(crate) fn asked(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
 
+/// Whether the first-person/F8 log lines at the end of load are
+/// shown: only for the multiplayer mods (LARP_NATIVE_MODS), not for
+/// a LARP_MODS_ONLY folder load, which has no F8 browser.
+pub(crate) fn f8_log_shown(native_mods: Option<&str>) -> bool {
+    asked(native_mods)
+}
+
 /// The mods folder: `LARP_MODS`, else `LARP_MODS_DIR`, else `mods` beside the layer's exe.
 /// Empty values count as unset.
 pub(crate) fn folder(mods: Option<&str>, mods_dir: Option<&str>, exe_dir: &Path) -> PathBuf {
@@ -122,12 +129,16 @@ pub(crate) fn load() {
     }
     // The multiplayer mod opens its server browser on F8: with mods on, an unset first person
     // key is F12 (`larp_hle` gameinput); one set to F8 by hand stays and clashes.
-    match std::env::var("LARP_FIRST_PERSON_KEY").ok() {
-        None => println!("mods           first person key moved to F12 (mods use F8)"),
-        Some(k) if k.trim().eq_ignore_ascii_case("F8") => {
-            println!("mods           first person is on F8 by LARP_FIRST_PERSON_KEY: a mod's F8 clashes");
+    // Only under LARP_NATIVE_MODS: a LARP_MODS_ONLY load (weather etc.) has
+    // no F8 browser, so these lines stay out of that run.
+    if f8_log_shown(std::env::var("LARP_NATIVE_MODS").ok().as_deref()) {
+        match std::env::var("LARP_FIRST_PERSON_KEY").ok() {
+            None => println!("mods           first person key moved to F12 (mods use F8)"),
+            Some(k) if k.trim().eq_ignore_ascii_case("F8") => {
+                println!("mods           first person is on F8 by LARP_FIRST_PERSON_KEY: a mod's F8 clashes");
+            }
+            Some(_) => {}
         }
-        Some(_) => {}
     }
 }
 
@@ -166,6 +177,14 @@ mod tests {
         }
         assert!(asked(Some("1")));
         assert!(asked(Some(" 1\r\n")));
+    }
+
+    #[test]
+    fn the_f8_log_lines_are_only_for_native_mods() {
+        assert!(!f8_log_shown(None));
+        assert!(!f8_log_shown(Some("0")));
+        assert!(!f8_log_shown(Some("on")));
+        assert!(f8_log_shown(Some("1")));
     }
 
     #[test]

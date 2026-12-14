@@ -31,6 +31,8 @@ export const AUTO_SWITCHES = [
   'LARP_DLSS_PRESET',
   'LARP_UPSCALER_SCALE',
   'LARP_UPSCALER',
+  'LARP_RAY_TRACING',
+  'LARP_KEPT_MIPS_MB',
 ] as const
 
 /** measured on the test rig (rtx 5070 ti, 16 gb), for the why under each change */
@@ -41,12 +43,14 @@ export const WHY: Record<string, string> = {
   LARP_UPSCALER_SCALE: 'A lower render scale is faster and a bit softer',
   LARP_RESOLUTION: "Your screen's own mode",
   LARP_ULTRAWIDE_HUD: 'HUD in the corners on a wide screen',
-  LARP_UPSCALER: 'Ray reconstruction needs an RTX card',
+  LARP_UPSCALER: 'DLSS on RTX cards, FSR on AMD and Intel',
+  LARP_RAY_TRACING: 'Off is the biggest GPU saving on weak cards',
+  LARP_KEPT_MIPS_MB: 'Smaller kept texture cache suits cards under 16 GB',
 }
 
 /** reflex stays as daily: skip would be faster but laggy */
 export const REFLEX_NOTE = 'Reflex wait stays on: Skip is +9% FPS but 92 ms lag'
-export const NOT_NVIDIA_NOTE = 'Made for NVIDIA. AMD and Intel: best effort'
+export const NOT_NVIDIA_NOTE = 'Tested on NVIDIA RTX. AMD and Intel use FSR; results vary'
 
 export function vramGb(d: Detected): number {
   return Math.round(d.gpu.vramMb / 1024)
@@ -113,6 +117,14 @@ export function pickProfile(d: Detected, available: Iterable<string>): Op[] {
   ops.push(set('LARP_UPSCALER_SCALE', renderScale(d)))
   // ray reconstruction is dlss: only on an rtx card
   if (!rtx) ops.push(off('LARP_UPSCALER'))
+  // weak cards: ray tracing off and a kept-mip cache sized for the card instead of the daily 2 GiB
+  const gb = vramGb(d)
+  if (lowEnd(d)) {
+    ops.push(set('LARP_RAY_TRACING', 'off'))
+    ops.push(off('LARP_KEPT_MIPS_MB'))
+  } else if (gb > 0 && gb <= 12) {
+    ops.push(set('LARP_KEPT_MIPS_MB', '1024'))
+  }
   return ops.filter(o => has.has(o.name))
 }
 

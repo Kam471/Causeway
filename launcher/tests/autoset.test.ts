@@ -57,6 +57,8 @@ test('rtx 3060 8 gb at 16:9: no frame generation, fast rt, half scale, 30 fps', 
     LARP_FRAME_GENERATION: 'off',
     LARP_RT_PRESET: '"fast"',
     LARP_UPSCALER_SCALE: '"0.5"',
+    LARP_RAY_TRACING: '"off"',
+    LARP_KEPT_MIPS_MB: 'off',
   })
   assert.equal(pickFrameCap(d), 30)
 })
@@ -94,6 +96,8 @@ test('a big rtx 40 keeps the daily rt and gets 2x frames and 0.67 at 1440p', () 
   assert.equal(ops.LARP_FRAME_GENERATION, '"2"')
   assert.equal(ops.LARP_UPSCALER_SCALE, '"0.67"')
   assert.equal(pickProfile(pc('NVIDIA GeForce RTX 4070', 'nvidia', 'rtx40', 12, 2560, 1440), ALL).find(o => o.name === 'LARP_UPSCALER_SCALE')?.val, '"0.58"')
+  // a 12 GB card gets a 1 GiB kept-mip cap instead of the daily 2 GiB meant for 16 GB cards
+  assert.equal(pickProfile(pc('NVIDIA GeForce RTX 4070', 'nvidia', 'rtx40', 12, 2560, 1440), ALL).find(o => o.name === 'LARP_KEPT_MIPS_MB')?.val, '"1024"')
 })
 
 test('only switches the script has are set, and unchanged ones are left out', () => {

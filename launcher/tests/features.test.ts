@@ -311,17 +311,18 @@ test('enumerations: a pick is a line state, and the current state is always one 
   const rt = one('$env:LARP_RAY_TRACING = "reduced"  # perf: shadows off (remove to restore medium shadows)')
   const f = featureOf(rt)
   let all = choicesOf(rt, f.control)
-  assert.deepEqual(all.map(c => c.label), ['Lighter', 'Full'])
+  assert.deepEqual(all.map(c => c.label), ['Lighter', 'Off', 'Full'])
   assert.equal(choiceIndex(all, rt.eff), 0)
-  assert.deepEqual(choiceOp(rt.name, all[1]), { name: 'LARP_RAY_TRACING', on: false })
+  assert.deepEqual(choiceOp(rt.name, all[2]), { name: 'LARP_RAY_TRACING', on: false })
+  assert.deepEqual(choiceOp(rt.name, all[1]), { name: 'LARP_RAY_TRACING', on: true, val: '"off"' })
   assert.deepEqual(choiceOp(rt.name, all[0]), { name: 'LARP_RAY_TRACING', on: true, val: '"reduced"' })
   assert.equal(stateText(rt, f, { on: false, val: '"reduced"' }), 'Full')
   // a value from a profile that the table does not name
   const odd = withEff(rt, { on: true, val: '"Ultra"' })
   all = choicesOf(odd, f.control)
-  assert.equal(all.length, 3)
+  assert.equal(all.length, 4)
   assert.equal(all[choiceIndex(all, odd.eff)].label, 'Ultra')
-  assert.deepEqual(choiceOp(odd.name, all[2]), { name: 'LARP_RAY_TRACING', on: true, val: '"Ultra"' })
+  assert.deepEqual(choiceOp(odd.name, all[3]), { name: 'LARP_RAY_TRACING', on: true, val: '"Ultra"' })
 
   const pr = one('$env:LARP_PROMPTS = "live"  # ab-1215 (VODKA): prompts follow the device used last')
   all = choicesOf(pr, featureOf(pr).control)
@@ -478,7 +479,7 @@ test('the table: every entry has a group that exists and short words that start 
 // script (package/play/bin/launch.ps1), which is not beside this launcher: synthetic lines in the
 // same shape stand in for it here.
 test('experimental multiplayer: one on/off switch, off in the script; co-op host or a code', () => {
-  assert.deepEqual(META.LARP_NATIVE_MODS[3], { kind: 'bool' })
+  assert.deepEqual(META.LARP_NATIVE_MODS[3], { kind: 'bool', zeroOff: true })
   assert.equal(META.LARP_NATIVE_MODS[1], 'game')
   assert.deepEqual(META.LARP_MODS[3], { kind: 'path' })
   const script = parse(
@@ -489,8 +490,11 @@ test('experimental multiplayer: one on/off switch, off in the script; co-op host
   )
   const sw = script.find(s => s.name === 'LARP_NATIVE_MODS')
   assert.ok(sw, 'the script has the line')
-  assert.equal(boolOn({ kind: 'bool' }, sw.def), false, 'off by default: the game starts as always')
-  assert.deepEqual(boolOp('LARP_NATIVE_MODS', { kind: 'bool' }, true), { name: 'LARP_NATIVE_MODS', on: true, val: '"1"' })
+  const nat = { kind: 'bool' as const, zeroOff: true }
+  assert.equal(boolOn(nat, sw.def), false, 'off by default: the game starts as always')
+  assert.deepEqual(boolOp('LARP_NATIVE_MODS', nat, true), { name: 'LARP_NATIVE_MODS', on: true, val: '"1"' })
+  // off writes an explicit 0: the game Settings row cannot turn multiplayer back on behind the launcher's back
+  assert.deepEqual(boolOp('LARP_NATIVE_MODS', nat, false), { name: 'LARP_NATIVE_MODS', on: true, val: '"0"' })
   // co-op: a text field, off in the script; typed text cannot break out of the script string
   assert.deepEqual(META.LARP_COOP[3], { kind: 'text', unset: 'Off' })
   const coop = script.find(s => s.name === 'LARP_COOP')
@@ -530,7 +534,8 @@ test('the daily script on this machine: every switch is in the table', { skip: !
       assert.equal(vals.includes('"0"'), !!c.inverted, `${s.name}: inverted exactly when its line is "0"`)
       // toggling to the daily state gives the daily line state back
       const back = boolOp(s.name, c, boolOn(c, s.def))
-      assert.equal(back.on, s.def.on, s.name)
+      if (c.zeroOff) assert.equal(boolOn(c, { on: back.on, val: back.val ?? '' }), boolOn(c, s.def), s.name)
+      else assert.equal(back.on, s.def.on, s.name)
     }
     if (c.kind === 'path') assert.match(s.def.val, /^Join-Path/, s.name)
   }

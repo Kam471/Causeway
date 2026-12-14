@@ -48,7 +48,7 @@ import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons } from './a
 import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
 import { multiplayerOn } from './varweather-data'
 import { initUpdate, onUpdateInfo, releaseNotesLine, updateAvailable, updateRowHtml } from './update'
-import { newsSub } from './offline-data'
+import { STAY_OFFLINE_KEY, newsSub, stayOffline } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
 import { encodeSetup, readSetup, setupEntries } from './setupcode'
 import type { SetupRead } from './setupcode'
@@ -176,8 +176,6 @@ const QUICK: Record<string, QuickToggle[]> = {
   ],
   picture: [
     { name: 'LARP_HDR', label: 'HDR', hint: 'For an HDR screen with HDR on in Windows' },
-    { name: 'LARP_RAY_TRACING', label: 'Lighter RT', hint: 'Lighter ray tracing. Off = RT shadows back (slower)' },
-    { name: 'LARP_UPSCALER', label: 'Ray reconstruction', hint: 'Cleaner RT reflections and shadows. Costs a little FPS' },
     { name: 'LARP_FIRST_PERSON', label: 'First person', hint: 'Play from the eyes, also in the F10 menu' },
     { name: 'LARP_ULTRAWIDE_HUD', label: 'Ultrawide HUD', hint: 'HUD in the screen corners. Off if it looks stretched' },
   ],
@@ -919,8 +917,8 @@ async function launch(safe = false, rejoin = false): Promise<void> {
         : prepared === 'cancelled'
           ? 'Started without finished shaders: expect stutter while the game makes what is missing.'
           : tell
-            ? 'Saves backed up, game started in its own console window.'
-            : 'Saves backed up, game started in its own console window. This window steps aside.'
+            ? 'Saves backed up, game started.'
+            : 'Saves backed up, game started. This window steps aside.'
     setNotice(tell ? `${said} ${TRAY_TOLD}` : said)
     savesInfo = undefined
     window.setTimeout(() => {
@@ -1262,7 +1260,10 @@ function pillHtml(q: QuickToggle, plain: boolean): string {
   const imp = impactText(q.name, s.note)
   const more = '\nright-click for details'
   const tip = plain ? `${q.hint}\n${imp}${more}` : `${q.hint}\n${imp}\n${q.name}${s.note ? `\n${s.note}` : ''}${more}`
-  return `<button type="button" class="seg-btn cw-pill${s.overridden ? ' is-mod' : ''}" data-pill="${esc(q.name)}" aria-pressed="${s.eff.on}"${running() ? ' disabled' : ''} title="${esc(tip)}">${esc(q.label)}</button>`
+  // a pill shows the feature's on/off state: an inverted switch (line off = feature on) reads boolOn
+  const ctl = featureOf(s).control
+  const pressed = ctl.kind === 'bool' ? boolOn(ctl, s.eff) : s.eff.on
+  return `<button type="button" class="seg-btn cw-pill${s.overridden ? ' is-mod' : ''}" data-pill="${esc(q.name)}" aria-pressed="${pressed}"${running() ? ' disabled' : ''} title="${esc(tip)}">${esc(q.label)}</button>`
 }
 
 function pillRow(label: string, hint: string, items: QuickToggle[], plain: boolean): string {
@@ -1283,18 +1284,24 @@ function fgRowHtml(plain = false): string {
   const hasGen = !!sw('LARP_FRAME_GENERATOR')
   const hasDir = !!sw('LARP_STREAMLINE_DIR')
   const slOk = hasGen && !!variant('LARP_STREAMLINE_DIR', isStreamline)
-  const fgOn = hasGen && isOn('LARP_FRAME_GENERATOR')
-  const current = fgOn ? 'streamline' : 'ngx'
+  // Streamline only when the active line's value is streamline; other generators (dlss, fsr, mvfg)
+  // are chosen in All switches and are not shown as Streamline here
+  const genRaw = sw('LARP_FRAME_GENERATOR')?.eff
+  const genVal = hasGen && genRaw?.on ? unq(genRaw.val).toLowerCase() : ''
+  const current = genVal === 'streamline' ? 'streamline' : 'ngx'
+  const otherGen = genVal && genVal !== 'streamline' && genVal !== 'dlss' ? genVal.toUpperCase() : ''
   const absent = !hasGen && !hasDir
   const hint = absent
     ? 'Not in the usual launcher right now'
     : plain
-      ? fgOn
+      ? current === 'streamline'
         ? 'The newer way to add in-between frames'
         : 'The older way to add in-between frames'
-      : fgOn
+      : current === 'streamline'
         ? 'Streamline DLSS-G with flip metering'
-        : "The layer's own NGX path"
+        : otherGen
+          ? `Frame generator set to ${otherGen}: change it in All switches`
+          : "The layer's own NGX path"
   const mod = !!sw('LARP_FRAME_GENERATOR')?.overridden || !!sw('LARP_STREAMLINE_DIR')?.overridden
   const lock = running()
   return quickRow(
@@ -1605,7 +1612,7 @@ function multiplayerCardHtml(): string {
         <h2 class="section-title">Multiplayer</h2>
       </div>
       <div class="quick-grid">${rows.join('')}</div>
-      <small class="quick-hint cw-mp-note">Experimental. Home in game opens the servers.</small>
+      <small class="quick-hint cw-mp-note">Experimental. In game, Insert opens the server browser and End the console.</small>
     </section>`
 }
 
@@ -1627,10 +1634,10 @@ async function refreshInvite(force = false): Promise<void> {
   invitePolledAt = Date.now()
   const coop = sw('LARP_COOP')
   const hosting = !!coop && coopMode(coop.eff) === 'host'
-  let code: string | null = coopInvite
+  let code: string | null = null
   let status: string | null = null
   try {
-    status = boolOn({ kind: 'bool' }, mods.eff) ? await invoke<string | null>('coop_status') : null
+    status = boolOn({ kind: 'bool', zeroOff: true }, mods.eff) ? await invoke<string | null>('coop_status') : null
     if (hosting) code = await invoke<string | null>('coop_invite')
   } catch {
     return
@@ -1643,11 +1650,15 @@ async function refreshInvite(force = false): Promise<void> {
 
 /** multiplayer off also ends co-op: LARP_COOP alone turns sixm on again */
 async function setMultiplayer(on: boolean): Promise<void> {
-  const ops: Op[] = [boolOp('LARP_NATIVE_MODS', { kind: 'bool' }, on)]
+  const ops: Op[] = [boolOp('LARP_NATIVE_MODS', { kind: 'bool', zeroOff: true }, on)]
   if (!on) {
     coopJoinPicked = false
     coopBad = false
-    if (sw('LARP_COOP')?.eff.on) ops.push({ name: 'LARP_COOP', on: false })
+    coopInvite = null
+    coopStatus = null
+    invitePolledAt = 0
+    // explicit off for both: either alone could fall through to a game Settings row
+    if (sw('LARP_COOP')) ops.push({ name: 'LARP_COOP', on: true, val: '"off"' })
   }
   await setSwitches(ops)
 }
@@ -1660,8 +1671,12 @@ async function setCoop(mode: string): Promise<void> {
     await setSwitches([{ name: 'LARP_COOP', on: true, val: '"host"' }])
     void refreshInvite(true)
   } else if (mode === 'alone' || coopMode(sw('LARP_COOP')!.eff) === 'host') {
-    // join starts with an empty field: hosting stops until a code is in
-    await setSwitches([{ name: 'LARP_COOP', on: false }])
+    // join starts with an empty field: hosting stops until a code is in, and the
+    // explicit off keeps a game Settings coop row from hosting instead
+    coopInvite = null
+    coopStatus = null
+    invitePolledAt = 0
+    await setSwitches([{ name: 'LARP_COOP', on: true, val: '"off"' }])
   } else {
     redrawPreservingFocus()
   }
@@ -1673,7 +1688,10 @@ async function setCoopCode(text: string): Promise<void> {
   coopDraft = text
   if (!text.trim()) {
     coopBad = false
-    if (sw('LARP_COOP')!.eff.on) await setSwitches([{ name: 'LARP_COOP', on: false }])
+    coopInvite = null
+    coopStatus = null
+    invitePolledAt = 0
+    if (sw('LARP_COOP')) await setSwitches([{ name: 'LARP_COOP', on: true, val: '"off"' }])
     return
   }
   const code = coopCode(text)
@@ -2189,6 +2207,9 @@ function featureOp(name: string, input: { checked?: boolean; pick?: number; text
     return ch ? choiceOp(name, ch) : null
   }
   if (c.kind === 'number' && input.text !== undefined) return numberOp(name, c, input.text)
+  // clearing co-op means explicit off, not unset: unset would fall through to the
+  // game's Settings coop row (multiplayer.ps1:48-53)
+  if (name === 'LARP_COOP' && input.text !== undefined && !input.text.trim()) return { name, on: true, val: '"off"' }
   if (c.kind === 'text' && input.text !== undefined) return textOp(name, c, input.text)
   return null
 }
@@ -3282,7 +3303,16 @@ function thumbHtml(slots: SaveSlot[] | undefined): string {
   return url ? `<img class="cw-save-thumb" src="${url}" alt="" />` : ''
 }
 
+function stayOfflineNow(): boolean {
+  try {
+    return stayOffline(localStorage.getItem(STAY_OFFLINE_KEY))
+  } catch {
+    return false
+  }
+}
+
 async function loadThumbs(): Promise<void> {
+  if (stayOfflineNow()) return
   const all = [...(savesInfo?.current ?? []), ...(savesInfo?.slots ?? []).flat()]
   const todo = [...new Set(all.map(sl => sl.mission))].filter(m => !thumbs.has(m))
   if (!todo.length) return
@@ -4029,7 +4059,7 @@ function renderSettings(): string {
           ${settingRow('Reduce motion', 'No sliding, fading or moving stripes.', toggle('data-pref="motion"', store(MOTION_KEY) === '1', false))}
           ${settingRow(
             'Intro',
-            'The five short cards from the first start.',
+            'The short intro cards from the first start.',
             `<button type="button" class="btn sm" data-action="tour-again"${running() ? ' disabled' : ''}>${icons.play}<span>Show the intro again</span></button>`,
           )}
           ${settingRow(
@@ -4090,7 +4120,7 @@ function renderSettings(): string {
         <div class="flat-rows">
           ${settingRow(
             `Causeway <span class="cw-ro">v${esc(snap.version)}</span>`,
-            'Based on Vodka launcher (GPL-3.0). A modified version of the Vodka launcher by Skuza and contributors, GPL-3.0-or-later: its shell, themes and palette studio are theirs. Ideas from OceanDrive, thanos LARP, ignition, vicestation, kira and the LARP bat launchers. See LICENSE and CREDITS.md in the source folder. The only network calls: the update check on GitHub and the add-on downloads you start.',
+            'Based on Vodka launcher (GPL-3.0). A modified version of the Vodka launcher by Skuza and contributors, GPL-3.0-or-later: its shell, themes and palette studio are theirs. Ideas from OceanDrive, thanos LARP, ignition, vicestation, kira and the LARP bat launchers. See LICENSE and CREDITS.md in the source folder. Network calls: the update check on GitHub, add-on downloads you start, achievement pictures and save thumbnails (cached once), and the friends server only if you turn friends on. Stay offline stops all of these except add-on downloads you start.',
             '',
           )}
           ${updateRowHtml()}
@@ -5482,7 +5512,11 @@ function wireEvents(): void {
       } else if (d.speed) {
         if (button.getAttribute('aria-pressed') !== 'true') await applySpeed(d.speed as SpeedId)
       } else if (d.pill) {
-        await setSwitches([{ name: d.pill, on: button.getAttribute('aria-pressed') !== 'true' }])
+        const s = sw(d.pill)
+        const ctl = s ? featureOf(s).control : undefined
+        const want = button.getAttribute('aria-pressed') !== 'true'
+        if (ctl?.kind === 'bool') await setSwitches([boolOp(d.pill, ctl, want)])
+        else await setSwitches([{ name: d.pill, on: want }])
       } else if (d.profileApply) {
         if (button.getAttribute('aria-pressed') !== 'true') await apply('apply_profile', { name: d.profileApply })
       } else if (d.profileSave) {

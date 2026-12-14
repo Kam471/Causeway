@@ -453,7 +453,7 @@ function buildSwitchHtml(f: FriendCard, differs: boolean, running: boolean): str
 /** "send my save": the first press shows what goes (mission, %), the second sends it */
 function sendSaveButton(f: FriendCard, where = 'send-save'): string {
   const on = armed === `send:${f.code}`
-  return `<button type="button" class="btn sm${on ? ' primary is-armed' : ''}" data-fr="${where}" data-code="${esc(f.code)}"${busy ? ' disabled' : ''}>${
+  return `<button type="button" class="btn sm${on ? ' primary is-armed' : ''}" data-fr="${where}" data-code="${esc(f.code)}"${busy || hooks?.running() ? ' disabled' : ''}>${
     on ? 'Yes, send it' : where === 'coop-send' ? `Share with ${esc(f.nick)}` : 'Send my save'
   }</button>`
 }
@@ -806,6 +806,11 @@ async function onClick(event: MouseEvent): Promise<void> {
     case 'coop-send': {
       const f = list?.friends.find(x => x.code === code)
       if (!f) break
+      if (hooks?.running()) {
+        setNote('Close the game first', true)
+        redraw()
+        break
+      }
       await act(async () => {
         await invoke('online_save_send', { code })
         setNote(`Save sent to ${f.nick}. It waits for them 7 days.`)

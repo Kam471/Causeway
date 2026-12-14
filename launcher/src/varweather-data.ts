@@ -78,5 +78,5 @@ export function multiplayerOn(nativeMods: { on: boolean; val: string } | null, c
   const v = (s: { on: boolean; val: string } | null) => (s && s.on ? s.val.trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase() : null)
   const mods = v(nativeMods)
   const c = v(coop)
-  return (mods !== null && mods !== '0') || (c !== null && c !== '' && c !== '0' && c !== 'off')
+  return (mods !== null && mods === '1') || (c !== null && c !== '' && c !== '0' && c !== 'off')
 }

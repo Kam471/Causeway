@@ -77,7 +77,7 @@ pub fn args(progress: bool, if_needed: bool, used_only: bool, files: &[PathBuf])
 pub fn script_lines(run_lines: &[String], args: &[String], exe: &str) -> Option<Vec<String>> {
     let cut = run_lines.iter().position(|l| l.trim_start().starts_with(MARKER))?;
     // the co-op server (bin\multiplayer.ps1) is never started by prepare, wherever the script puts it
-    let mut out: Vec<String> = run_lines[..cut].iter().filter(|l| !starts_coop(l)).cloned().collect();
+    let mut out: Vec<String> = without_coop_step(&run_lines[..cut]);
     let clear = COOP_VARS.iter().map(|v| format!("Env:{v}")).collect::<Vec<_>>().join(", ");
     let list = std::iter::once("'precompile'".to_owned()).chain(args.iter().map(|a| quote_ps(a))).collect::<Vec<_>>().join(", ");
     out.extend([
@@ -88,6 +88,29 @@ pub fn script_lines(run_lines: &[String], args: &[String], exe: &str) -> Option<
         "exit $p.ExitCode".to_owned(),
     ]);
     Some(out)
+}
+
+/// The lines before MARKER without the co-op step: the whole block between the two markers when
+/// the script has them (the block may span lines), else every line that runs multiplayer.ps1.
+fn without_coop_step(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    for l in lines {
+        let t = l.trim();
+        if t == "# causeway: multiplayer-start" {
+            in_block = true;
+            continue;
+        }
+        if t == "# causeway: multiplayer-end" {
+            in_block = false;
+            continue;
+        }
+        if in_block || starts_coop(l) {
+            continue;
+        }
+        out.push(l.clone());
+    }
+    out
 }
 
 /// A line of the daily script that runs bin\multiplayer.ps1 (the co-op server); comments are not.
@@ -327,6 +350,30 @@ mod tests {
         let start = out.iter().position(|l| l.contains("larp-200-fix.exe")).unwrap();
         assert!(clear < start);
         assert!(out[clear].ends_with("-ErrorAction SilentlyContinue"));
+    }
+
+    #[test]
+    fn prepare_strips_a_multi_line_coop_block() {
+        let run: Vec<String> = [
+            "$env:LARP_COOP = \"host\"",
+            "$coopServer = $null",
+            "# causeway: multiplayer-start",
+            "if (Test-Path (Join-Path $bin 'multiplayer.ps1')) {",
+            "    try { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }",
+            "    catch { Write-Warning 'x'; $env:LARP_NATIVE_MODS = '0' }",
+            "}",
+            "# causeway: multiplayer-end",
+            "$logs = Join-Path $here 'logs'",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let out = script_lines(&run, &args(true, false, false, &[]), "larp-200-fix.exe").unwrap();
+        assert_eq!(out[0], "$env:LARP_COOP = \"host\"");
+        assert!(out.iter().any(|l| l == "$coopServer = $null"), "{out:?}");
+        assert!(!out.iter().any(|l| l.contains("multiplayer") || l.contains("catch") || l.contains("Write-Warning") || l.contains("multiplayer-end") || l.contains("multiplayer-start")), "{out:?}");
+        // the marker line itself is where the copy is cut, so it is not in the output either
+        assert!(!out.iter().any(|l| l.contains("$logs")), "{out:?}");
     }
 
     #[test]

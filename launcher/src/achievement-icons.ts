@@ -5,6 +5,7 @@
  * downloaded at run time from Sumo1433/larp-achievements-icons, never shipped) the badge shows the picture instead. */
 import { invoke } from '@tauri-apps/api/core'
 import { ACHIEVEMENTS, gameIdOfEntry } from './achievements'
+import { STAY_OFFLINE_KEY, stayOffline } from './offline-data'
 
 const c = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`
 const dot = (x: number, y: number) => `M${x} ${y}h.01`
@@ -183,11 +184,20 @@ function pictureEl(src: string, locked: boolean): HTMLImageElement {
 
 /** loads the cached pictures, and downloads the missing ones when the setting is on. never throws, never waits:
  * the badges are swapped in place when it is done. an older causeway.exe has no such command: drawn badges stay. */
+function offlineNow(): boolean {
+  try {
+    return stayOffline(localStorage.getItem(STAY_OFFLINE_KEY))
+  } catch {
+    return false
+  }
+}
+
 export function ensurePictures(): void {
   if (loading || !picturesOn() || pictures.size >= 54 || Date.now() - lastTry < 60_000) return
   loading = true
   lastTry = Date.now()
-  invoke<Record<string, string>>('achievement_icons', { download: true })
+  // stay offline: cached pictures are still shown, only the download of missing ones is skipped
+  invoke<Record<string, string>>('achievement_icons', { download: !offlineNow() })
     .then(got => {
       for (const [k, v] of Object.entries(got ?? {})) if (/^\d{1,3}$/.test(k) && typeof v === 'string' && v.startsWith('data:image/png;base64,')) pictures.set(Number(k), v)
       applyPictures()

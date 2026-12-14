@@ -110,13 +110,29 @@ pub(super) fn start(path: PathBuf) {
     });
 }
 
-fn act(path: &Path, text: &str, asked: Asked) {
+/// The fresh settings text with the still-now resets applied, or
+/// None when neither asked key is still now (nothing to write back,
+/// so a concurrent Settings change is left untouched instead of
+/// being overwritten with a snapshot).
+fn reset_keys(fresh: &str, zip: bool, copy: bool) -> Option<String> {
+    let mut text = fresh.to_owned();
+    let mut changed = false;
+    if zip && value(&text, "support_zip").as_deref() == Some("now") {
+        text = with_value(&text, "support_zip", "default");
+        changed = true;
+    }
+    if copy && value(&text, "copy_invite").as_deref() == Some("now") {
+        text = with_value(&text, "copy_invite", "default");
+        changed = true;
+    }
+    changed.then_some(text)
+}
+
+fn act(path: &Path, _text: &str, asked: Asked) {
     if let Some(size) = asked.perf {
         larp_gpu::overlay::perf::set_size(size);
     }
-    let mut text = text.to_owned();
     if asked.zip {
-        text = with_value(&text, "support_zip", "default");
         match support_zip(path) {
             Ok(zip) => larp_gpu::overlay::notice::show(
                 "support zip",
@@ -131,17 +147,27 @@ fn act(path: &Path, text: &str, asked: Asked) {
         }
     }
     if asked.copy {
-        text = with_value(&text, "copy_invite", "default");
         let (head, line) = match copy_invite() {
             Ok(code) => ("Invite code copied", code),
             Err(e) => ("Invite code not copied", e),
         };
         larp_gpu::overlay::notice::show("invite", &[head, &line], Some(Duration::from_secs(6)));
     }
-    if (asked.zip || asked.copy)
-        && let Err(e) = super::save(path, &text)
-    {
-        tracing::warn!("settings rows: {} not written back ({e})", path.display());
+    if asked.zip || asked.copy {
+        // Re-read immediately before saving: the zip/copy work above
+        // can take seconds, and a Settings change written meanwhile
+        // must not be overwritten by the snapshot this call started
+        // from. Only resets still now in the fresh text are applied.
+        match std::fs::read_to_string(path) {
+            Ok(fresh) => {
+                if let Some(fresh) = reset_keys(&fresh, asked.zip, asked.copy)
+                    && let Err(e) = super::save(path, &fresh)
+                {
+                    tracing::warn!("settings rows: {} not written back ({e})", path.display());
+                }
+            }
+            Err(e) => tracing::warn!("settings rows: {} not re-read before write-back ({e})", path.display()),
+        }
     }
 }
 
@@ -252,5 +278,21 @@ mod tests {
         for key in KEYS {
             assert!(!larp_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key}");
         }
+    }
+
+    #[test]
+    fn a_reset_reapplied_to_fresh_text_keeps_other_changes() {
+        // A Settings change that landed while the zip was being made
+        // (coop = host) survives; only the still-now rows reset.
+        let fresh = "coop = host\nsupport_zip = now\ncopy_invite = now\n";
+        assert_eq!(
+            reset_keys(fresh, true, true).as_deref(),
+            Some("coop = host\nsupport_zip = default\ncopy_invite = default\n")
+        );
+        // The player turned the row off meanwhile: nothing to write.
+        assert_eq!(reset_keys("support_zip = off\n", true, false), None);
+        // Not asked for: untouched even if still now.
+        assert_eq!(reset_keys(fresh, false, false), None);
+        assert_eq!(reset_keys(fresh, true, false).as_deref(), Some("coop = host\nsupport_zip = default\ncopy_invite = now\n"));
     }
 }

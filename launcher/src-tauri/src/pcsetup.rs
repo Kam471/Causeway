@@ -309,23 +309,40 @@ fn firewall_fix(exe: &str) -> String {
     )
 }
 
+/** exe the firewall rule must name: the hosted server (play/coop-server/sixm-server.exe,
+ * started by multiplayer.ps1 when hosting) when that file exists, else the game exe */
+fn firewall_exe(paths: &Paths) -> String {
+    let server = paths.play.join("coop-server").join("sixm-server.exe");
+    let exe = if server.is_file() { server } else { paths.exe.clone() };
+    exe.to_string_lossy().into_owned()
+}
+
+/// The file name shown in the firewall row: the hosted server's when that is what is allowed.
+fn firewall_name(paths: &Paths) -> String {
+    std::path::Path::new(&firewall_exe(paths))
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| paths.exe_name())
+}
+
 /// Only while multiplayer or co-op hosting is chosen: friends can reach a hosted game.
 fn check_firewall(paths: &Paths) -> Option<Check> {
     let (wanted, host) = coop_wanted(paths);
-    if !wanted || !paths.exe.is_file() {
+    let exe = firewall_exe(paths);
+    if !wanted || !std::path::Path::new(&exe).is_file() {
         return None;
     }
     let title = "Co-op hosting through the Windows firewall";
-    let exe = paths.exe.to_string_lossy();
+    let name = firewall_name(paths);
     let count = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &firewall_query(&exe)])
         .and_then(|t| t.trim().parse::<u32>().ok());
     Some(match count {
-        Some(n) if n > 0 => Check::new("firewall", title, Tone::Ok, format!("Allowed for {}: friends can join a game you host.", paths.exe_name())),
+        Some(n) if n > 0 => Check::new("firewall", title, Tone::Ok, format!("Allowed for {name}: friends can join a game you host.")),
         Some(_) => Check::new(
             "firewall",
             title,
             if host { Tone::Warn } else { Tone::Info },
-            format!("No rule lets friends reach a game you host. The fix allows {} only, on private and public networks. No port is opened for anything else.", paths.exe_name()),
+            format!("No rule lets friends reach a game you host. The fix allows {name} only, on private and public networks. No port is opened for anything else."),
         )
         .fix("Allow co-op hosting", true, false),
         None => Check::new("firewall", title, Tone::Info, "The firewall rules could not be read."),
@@ -488,10 +505,23 @@ fn tdr_fix() -> String {
     format!("Set-ItemProperty -Path 'Registry::{GRAPHICS_KEY}' -Name TdrDelay -Type DWord -Value {TDR_SET} -ErrorAction Stop")
 }
 
+/// The game layer is built for x86-64-v3 (AVX2, BMI2, FMA). A CPU without them can not run it,
+/// so say so here instead of letting the game exit with an illegal instruction.
+fn check_cpu_instructions() -> Check {
+    let title = "CPU instructions";
+    let ok = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi2") && is_x86_feature_detected!("fma");
+    if ok {
+        Check::new("cpu", title, Tone::Ok, "AVX2, BMI2 and FMA are present: the game layer needs them.")
+    } else {
+        Check::new("cpu", title, Tone::Bad, "This CPU lacks AVX2, BMI2 or FMA (x86-64-v3). Causeway needs a Haswell or Ryzen class CPU or newer.")
+    }
+}
+
 pub fn run_checks(paths: &Paths) -> Vec<Check> {
     let procs = processes();
     let firewall = check_firewall(paths);
     let mut checks = vec![
+        check_cpu_instructions(),
         check_driver(paths),
         check_nvprofile(paths),
         check_tdr(),
@@ -556,7 +586,7 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             Ok(format!("The GPU timeout is {TDR_SET} s. Restart Windows to use it."))
         }
         "firewall" => {
-            let code = elevated(&firewall_fix(&paths.exe.to_string_lossy()))?;
+            let code = elevated(&firewall_fix(&firewall_exe(paths)))?;
             if code != 0 {
                 bail!("Windows refused the rule (exit {code})");
             }
@@ -604,7 +634,7 @@ fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
             )
         }
         "tdr" => (tdr_fix(), format!("The GPU timeout is {TDR_SET} s.")),
-        "firewall" => (firewall_fix(&paths.exe.to_string_lossy()), format!("Co-op hosting is allowed for {}.", paths.exe_name())),
+        "firewall" => (firewall_fix(&firewall_exe(paths)), format!("Co-op hosting is allowed for {}.", firewall_name(paths))),
         other => bail!("Nothing to fix for {other}"),
     })
 }

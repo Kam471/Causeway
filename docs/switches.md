@@ -25,8 +25,9 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 | `LARP_HDR` | hdr10 | hdr output when windows hdr is on | off |
 | `LARP_HDR_PAPER_WHITE` | hdr menu brightness | how bright menus and hud are in hdr | on: 150 |
 | `LARP_HDR_METADATA` | hdr mastering info | sent to the monitor, which may tone map differently. compare | on: 1 |
-| `LARP_RAY_TRACING` | ray tracing | lighter = no ray-traced shadows, ray-traced lighting stays | on: reduced |
-| `LARP_UPSCALER_SCALE` | dlss render scale | 0.5 = dlss performance. lower is faster and softer | on: 0.5 |
+| `LARP_RAY_TRACING` | ray tracing | off = no ray tracing (fastest, flatter lighting), lighter = no ray-traced shadows (lighting stays), full = both | on: reduced |
+| `LARP_UPSCALER` | upscaler | off = the game's own upscaler, dlss = DLSS on RTX, fsr = AMD FSR, dlss-rr = Ray Reconstruction (DLSS cards); unset picks DLSS then FSR | commented line: dlss-rr |
+| `LARP_UPSCALER_SCALE` | render scale | 0.5 = performance. lower is faster and softer | on: 0.5 |
 | `LARP_DEPTH_PSO_WAIT` | shadows wait for their shaders | no missing shadows early on. can stutter on a cold cache | on: 1 |
 | `LARP_QUAD_VARIANT_WAIT` | wait for quad shader variants | off = draw with the base shader meanwhile | off |
 | `LARP_FIRST_PERSON` | first person | also in the f10 menu, display > camera | off |
@@ -42,7 +43,7 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 | `LARP_FG_ONE_LIST` | frame generation in one pass | tested neutral on this pc. try it | off |
 | `LARP_REFLEX_SLEEP` | reflex wait | on = 50 ms lag. skip = +9% fps, 92 ms lag | not in the script |
 | `LARP_FRAME_GENERATION` | smoother motion | frame generation: 2x, 3x or 4x the frames | off |
-| `LARP_FRAME_GENERATOR` | frame generation | streamline is the newer path | on when the package has it |
+| `LARP_FRAME_GENERATOR` | frame generator | streamline or dlss on RTX 40/50; fsr or mvfg on any card (dlss or fsr upscaler needed) | on when the package has it |
 | `LARP_STREAMLINE_DIR` | streamline folder | where the streamline files are | on when the package has it |
 | `LARP_SHADER_REPLACE` | shader set | which rewritten shaders load. a change recompiles them on the first run | on when the package has it |
 | `LARP_DLSS_PATH` | dlss folder | where the dlss files are | on: Join-Path $bin 'dlss' |
@@ -52,9 +53,9 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 
 | Switch | Name | What it does | In launch.ps1 |
 |---|---|---|---|
-| `LARP_CARD_RESERVE_MB` | video memory reserve | memory kept free on the card. 0 = none | on: 0 |
+| `LARP_CARD_RESERVE_MB` | video memory reserve | old setting: the current build does not read it | on: 0 |
 | `LARP_ALIAS_SHARE` | pack alias copies | saves video memory. turn off if surfaces look wrong | on: 1 |
-| `LARP_KEPT_MIPS_MB` | kept texture cache | cap on kept texture detail levels. 0 = no cap | on: 2048 |
+| `LARP_KEPT_MIPS_MB` | kept texture cache | cap on kept texture detail levels. 0 = keep nothing, empty = auto (sized from the card budget) | on: 2048 |
 | `LARP_RT_FAST_TRACE` | ray tracing structures | how they are built. same picture either way | on: 1 |
 | `LARP_F16_NATIVE` | short 16-bit math | same result, shorter shaders. a change rebuilds the shader cache | on: 1 |
 | `LARP_MESH_EXACT` | exact mesh counts | mesh shaders pass their real vertex and primitive counts | on: 1 |

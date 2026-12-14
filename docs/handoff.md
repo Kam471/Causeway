@@ -85,3 +85,22 @@ The log is `%USERPROFILE%\victory-rig\ab-1209\ct-seq.txt`, with start/END lines 
 - Discord app ids: Causeway 1581761074414358620, GTA VI 1581761718328229910. The owner still needs to upload the art assets (logo, seriesx, seriess, host, guest).
 - Kits: /mnt/project-files/gpu-levers/ports-1214 (kit 8) to ports-1218 (kit 12). Local copies are in %USERPROFILE%\victory-rig\gpu-levers\.
 
+
+
+## Update 14:55 UTC
+- **Launcher 1.3.1 published 14:21 UTC:** tag v1.3.1 and main = c1e4a009. Release v1.3.1 (launcher-only: setup sha256 6D026B24...59A0B8 + SHA256SUMS). Tests: npm 115 pass, cargo 121 pass. Manual release first, then main fast-forwarded.
+- **ct53:** resumed 13:59. One default round contaminated and excluded; VRS and game-TAA rounds complete; the first two kits A/B rounds contaminated by background CPU bursts from the agent tooling. No valid frame-generation-on kits round yet. ct49 stands: kits 9-12 even vs baseline (34.2 vs 34.4 base fps, p99 equal).
+- **Branch rig/ab-1241** has applied, not yet built or tested: hardened package scripts (server stop on throw, env clearing, build tag on both exe names, single-instance mutex), launcher fixes (explicit 0/off for multiplayer off, stale invite reset, firewall targets sixm-server.exe, save-send guard, variable weather path and scan fixes), layer fixes (settings re-read before save, co-op log UTF-8 and atomic status write, mods log gating).
+- **larp-more-better v0.4.1 source reviewed** (different fork base, GPL-3.0-or-later): portable candidates queued after the deliverable (audio device floor and priority, shader IO FP16 fix, subrender worker scaling).
+
+
+## Update 15:28 UTC
+- CT53 DONE with a valid FG-on pair: kits 9-12 build 109.6 fps, p50 8.81 ms, p99 27.90 vs baseline 108.4 fps, p50 8.88, p99 28.14 (n=1 each; gate passes). Three rounds excluded as contaminated.
+- Neon launcher review found three regressions in the uncommitted hardening diff; all fixed with unit tests. Layer tests exit 0, launcher npm 115 pass, launcher cargo 123 pass. Layer ab1241 built (sha256 e43094ac...), installed with rollback to ab1236, hardened multiplayer.ps1 installed with backup.
+- Launcher 1.3.2 adds real upscaler/ray-tracing choices, honest settings copy, low-end autoset tuning, CPU instruction check, inverted pill fix, stay-offline guards for thumbnails and achievement icons, baseline x86-64 launcher build, and docs updates. NSIS bundle building.
+
+
+## Update 15:40 UTC
+- Launcher 1.3.2 rebuilt after a second Gemini 4 Neon review (deep-dive-8\agy-review2-neon-xhigh.md): Cargo override now non-empty rustflags target-cpu=x86-64 (empty list fell back to x86-64-v3); LARP_KEPT_MIPS_MB has unset Auto (number field can clear to auto, stateText prints Auto without MB); removed the Lighter RT quick pill and fixed Frame generation row reading new generator values (streamline only when value is streamline); About network copy no longer claims Stay offline stops add-on downloads; achievement icons load cached pictures offline (download false); stale SL_BUFFERS/NATIVE_MODS impact text, launch.ps1 kept-mips comment and docs/switches LARP_UPSCALER row fixed.
+- Tests: launcher npm 115 pass, npm run build pass; launcher cargo test --release rerun after baseline rebuild; layer tests exit 0 earlier. Host multiplayer smoke mp1241 passed: game 362 s exit 0, sixm server up, host joined, 3 shots, 1 logged exception, exe and sixm profile restored (clean=True exeRestored=True).
+- Final launcher 1.3.2 bundle: Causeway_1.3.2_x64-setup.exe 3,574,162 bytes sha256 fac9d406100a0855e68eb913ab0650492a2fc578551b0c2602e2ab9d00466529 (up132 + SHA256SUMS + notes132.md).

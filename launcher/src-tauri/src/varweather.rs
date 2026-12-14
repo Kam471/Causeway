@@ -56,11 +56,11 @@ pub fn set_chosen(state: &mut State, on: bool) {
     }
 }
 
-/// Multiplayer or co-op by the launcher's switches: `LARP_NATIVE_MODS` on (not `0`), or
+/// Multiplayer or co-op by the launcher's switches: `LARP_NATIVE_MODS` trimmed == "1", or
 /// `LARP_COOP` set to host or an invite code (not empty, `0` or `off`, as multiplayer.ps1 reads it).
 pub fn multiplayer_on(daily: &Daily, state: &State) -> bool {
     let set = |name: &str| state.effective(daily, name).filter(|v| v.on).map(|v| v.val.trim().trim_matches(['"', '\'']).trim().to_ascii_lowercase());
-    let mods = set("LARP_NATIVE_MODS").is_some_and(|v| v != "0");
+    let mods = set("LARP_NATIVE_MODS").is_some_and(|v| v == "1");
     let coop = set("LARP_COOP").is_some_and(|v| !v.is_empty() && v != "0" && v != "off");
     mods || coop
 }
@@ -91,12 +91,13 @@ pub fn mode(daily: &Daily, state: &State, is_installed: bool) -> Mode {
 }
 
 /// The one line the run copy gets after the multiplayer step. `folder` goes in single quotes, so
-/// a quote or a control character in it is refused.
+/// an apostrophe is doubled for the single-quoted PowerShell string; empty/control refused.
 pub fn run_line(folder: &Path, mods_only: bool) -> Result<String> {
-    let f = folder.display().to_string();
-    if f.is_empty() || f.chars().any(|c| c == '\'' || c == '`' || c.is_control()) || f.len() > 400 {
+    let raw = folder.display().to_string();
+    if raw.is_empty() || raw.chars().any(|c| c.is_control()) {
         bail!("The play folder's path can't go in the script, so variable weather can't load");
     }
+    let f = raw.replace('\'', "''");
     if mods_only {
         // a layer with LARP_MODS_ONLY loads the folder without meaning "multiplayer on"
         return Ok(format!(
@@ -110,14 +111,31 @@ if (-not $env:LARP_FIRST_PERSON_KEY) {{ $env:LARP_FIRST_PERSON_KEY = 'F8' }}; Wr
     ))
 }
 
-/// Whether the game exe names this switch (switch names sit in the exe as plain text).
-pub fn exe_knows(exe: &Path, name: &[u8]) -> bool {
-    std::fs::read(exe).map(|b| b.windows(name.len()).any(|w| w == name)).unwrap_or(false)
+/// Whether these bytes name this switch as a token (switch names sit in the exe as plain text;
+/// a longer identifier containing the name does not count). exe_knows reads the exe fresh on
+/// each call and is only called when a run copy is written.
+fn has_token(b: &[u8], n: &[u8]) -> bool {
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    !n.is_empty()
+        && b.windows(n.len()).enumerate().any(|(i, w)| {
+            w == n
+                && b.get(i.wrapping_sub(1)).map_or(true, |&c| !word(c))
+                && b.get(i + n.len()).map_or(true, |&c| !word(c))
+        })
 }
 
-/// Where the line goes: right after the script's multiplayer step (the first line that is not a
-/// comment and runs multiplayer.ps1). None: the script has no such step.
+pub fn exe_knows(exe: &Path, name: &[u8]) -> bool {
+    fs::read(exe).map(|b| has_token(&b, name)).unwrap_or(false)
+}
+
+/// Where the line goes: right after the script's multiplayer step. A script that marks the step
+/// with `# causeway: multiplayer-start` / `# causeway: multiplayer-end` gets the line after the
+/// end marker (the step may span several lines); an older one-line step gets it after that line.
+/// None: the script has no such step.
 pub fn anchor(lines: &[String]) -> Option<usize> {
+    if let Some(at) = lines.iter().rposition(|l| l.trim() == "# causeway: multiplayer-end") {
+        return Some(at);
+    }
     lines.iter().position(|l| {
         let t = l.trim_start();
         !t.starts_with('#') && t.to_ascii_lowercase().contains("multiplayer.ps1")
@@ -138,7 +156,11 @@ pub fn apply(paths: &Paths, daily: &Daily, state: &State, lines: &mut Vec<String
     if mode(daily, state, installed(paths)) != Mode::On {
         return Ok(None);
     }
-    let line = run_line(&dir(paths), exe_knows(&paths.exe, b"LARP_MODS_ONLY"))?;
+    let folder = dir(paths);
+    if folder.display().to_string().len() > 400 {
+        return Ok(None);
+    }
+    let line = run_line(&folder, exe_knows(&paths.exe, b"LARP_MODS_ONLY"))?;
     insert(lines, line.clone())?;
     Ok(Some(line))
 }
@@ -434,12 +456,35 @@ $p = Start-Process -FilePath (Join-Path $bin 'larp-200-fix.exe') -ArgumentList $
     }
 
     #[test]
-    fn a_script_without_a_multiplayer_step_or_an_odd_path_is_refused() {
+    fn weather_line_goes_after_a_multi_line_multiplayer_block() {
+        let mut lines: Vec<String> = [
+            "$coopServer = $null",
+            "# causeway: multiplayer-start",
+            "if (Test-Path (Join-Path $bin 'multiplayer.ps1')) {",
+            "    try { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }",
+            "    catch { $coopServer = $null }",
+            "}",
+            "# causeway: multiplayer-end",
+            "$p = Start-Process x",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        insert(&mut lines, "W".into()).unwrap();
+        let end = lines.iter().position(|l| l == "# causeway: multiplayer-end").unwrap();
+        assert_eq!(lines[end + 1], "W");
+        assert_eq!(lines[end + 2], "$p = Start-Process x");
+    }
+
+    #[test]
+    fn a_script_without_a_multiplayer_step_is_refused_and_an_odd_path_is_quoted() {
         let mut lines = vec!["# multiplayer.ps1 is not run here".to_owned(), "$p = Start-Process x".to_owned()];
         assert!(insert(&mut lines, "x".into()).is_err());
         assert_eq!(lines.len(), 2);
-        assert!(run_line(Path::new("C:\\it's\\mods-weather"), false).is_err());
-        assert!(run_line(Path::new("C:\\a`b"), true).is_err());
+        assert!(run_line(Path::new("C:\\it's\\mods-weather"), false).unwrap().contains("it''s"));
+        assert!(run_line(Path::new("C:\\a`b"), true).is_ok());
+        assert!(run_line(Path::new(""), false).is_err());
+        assert!(run_line(Path::new("C:\\a\u{7}b"), false).is_err());
         assert!(run_line(Path::new("C:\\GTA6\\play\\mods-weather"), false).is_ok());
     }
 

@@ -10,7 +10,7 @@
 //! Nothing runs when no server is hosted.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// A player in or out, as sixm's server logs it.
@@ -63,6 +63,62 @@ pub(crate) fn shown(seen: &Seen, host: &mut Option<String>) -> Option<String> {
     }
 }
 
+/// The most partial (newline-less) log line kept: past this the rest is
+/// dropped, so a log that stops emitting newlines cannot grow without bound.
+const MAX_PARTIAL: usize = 64 * 1024;
+
+/// Decodes chunk continuing pending (a trailing incomplete UTF-8
+/// sequence held back from the previous chunk), returning the text and
+/// the new pending bytes. A multi-byte character split across reads is
+/// decoded whole instead of becoming U+FFFD in a player's name; a
+/// genuinely invalid byte still becomes U+FFFD.
+fn decode_chunk(pending: &[u8], chunk: &[u8]) -> (String, Vec<u8>) {
+    let mut buf = pending.to_vec();
+    buf.extend_from_slice(chunk);
+    let mut out = String::new();
+    let mut rest = buf.as_slice();
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                out.push_str(valid);
+                return (out, Vec::new());
+            }
+            Err(e) => {
+                if let Ok(valid) = std::str::from_utf8(&rest[..e.valid_up_to()]) {
+                    out.push_str(valid);
+                }
+                match e.error_len() {
+                    Some(len) => {
+                        out.push('\u{FFFD}');
+                        rest = &rest[e.valid_up_to() + len..];
+                    }
+                    None => return (out, rest[e.valid_up_to()..].to_vec()),
+                }
+            }
+        }
+    }
+}
+
+/// Takes the complete lines out of rest, dropping a partial line
+/// longer than MAX_PARTIAL with no newline in it.
+fn take_lines(rest: &mut String) -> Vec<String> {
+    let done = rest.rfind('\n').map_or(0, |i| i + 1);
+    let lines: Vec<String> = rest[..done].lines().map(str::to_owned).collect();
+    rest.drain(..done);
+    if rest.len() > MAX_PARTIAL {
+        rest.clear();
+    }
+    lines
+}
+
+/// Writes text to status via a temp file plus rename, so a reader
+/// polling the file never sees it truncated mid-write.
+fn write_status(status: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = status.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, status)
+}
+
 /// Starts the log's reading when a server is hosted (`LARP_COOP_SERVER_LOG`).
 pub fn start() {
     let Some(log) = std::env::var_os("LARP_COOP_SERVER_LOG").map(PathBuf::from) else { return };
@@ -73,6 +129,7 @@ pub fn start() {
     let _ = std::thread::Builder::new().name("larp co-op log".into()).spawn(move || {
         let mut at = 0u64;
         let mut rest = String::new();
+        let mut pending: Vec<u8> = Vec::new();
         let mut host = None;
         loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -80,16 +137,18 @@ pub fn start() {
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
             if len < at {
                 at = 0;
+                rest.clear();
+                pending.clear();
             }
             let mut new = Vec::new();
             if f.seek(SeekFrom::Start(at)).is_err() || f.read_to_end(&mut new).is_err() {
                 continue;
             }
             at += new.len() as u64;
-            rest.push_str(&String::from_utf8_lossy(&new));
-            let done = rest.rfind('\n').map_or(0, |i| i + 1);
-            let lines: Vec<String> = rest[..done].lines().map(str::to_owned).collect();
-            rest.drain(..done);
+            let (decoded, held) = decode_chunk(&pending, &new);
+            pending = held;
+            rest.push_str(&decoded);
+            let lines = take_lines(&mut rest);
             for line in lines {
                 let Some(seen) = seen(&line) else { continue };
                 let was_ready = host.is_some();
@@ -98,7 +157,7 @@ pub fn start() {
                     && host.is_some()
                     && let Some(status) = &status
                 {
-                    let _ = std::fs::write(status, "co-op: hosting, ready. Your friend can join with your invite code now.\r\n");
+                    let _ = write_status(status, "co-op: hosting, ready. Your friend can join with your invite code now.\r\n");
                 }
                 if let Some(text) = notice {
                     larp_gpu::overlay::notice::show("co-op", &[&text], Some(Duration::from_secs(5)));
@@ -133,5 +192,44 @@ mod tests {
         assert_eq!(shown(&Seen::Out { name: "Sam".into() }, &mut host).as_deref(), Some("Sam left"));
         assert_eq!(shown(&Seen::Out { name: "Me".into() }, &mut host), None);
         assert_eq!(shown(&Seen::In { name: "Me".into(), players: 1 }, &mut host), None);
+    }
+
+    #[test]
+    fn a_utf8_character_split_across_chunks_is_held_back() {
+        let (text, pending) = decode_chunk(&[], &[0x53, 0x61, 0x6D, 0xC3]);
+        assert_eq!(text, "Sam");
+        assert_eq!(pending, [0xC3]);
+        let (text, pending) = decode_chunk(&pending, &[0xA9, b'\n']);
+        assert_eq!(text, "é\n");
+        assert_eq!(pending, Vec::<u8>::new());
+        // A genuinely invalid byte is still replaced, not held forever.
+        let (text, pending) = decode_chunk(&[], &[0xFF, b'a']);
+        assert_eq!(text, "\u{FFFD}a");
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_partial_line_is_bounded() {
+        let mut rest = "done\npartial".to_owned();
+        assert_eq!(take_lines(&mut rest), ["done"]);
+        assert_eq!(rest, "partial");
+        let mut rest = "x".repeat(MAX_PARTIAL + 1);
+        assert!(take_lines(&mut rest).is_empty());
+        assert!(rest.is_empty());
+        let mut rest = "x".repeat(MAX_PARTIAL);
+        assert!(take_lines(&mut rest).is_empty());
+        assert_eq!(rest.len(), MAX_PARTIAL);
+    }
+
+    #[test]
+    fn a_status_write_is_the_whole_text_at_the_path() {
+        let dir = std::env::temp_dir().join(format!("larp-coop-status-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = dir.join("coop-status.txt");
+        write_status(&status, "ready\r\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&status).unwrap(), "ready\r\n");
+        write_status(&status, "again\r\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&status).unwrap(), "again\r\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

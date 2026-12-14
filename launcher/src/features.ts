@@ -101,17 +101,17 @@ export const META: Record<string, Meta> = {
   LARP_HDR: ['HDR10', 'picture', 'HDR output when Windows HDR is on', B],
   LARP_HDR_PAPER_WHITE: ['HDR menu brightness', 'picture', 'How bright menus and HUD are in HDR', num('nits', { min: 80, max: 500, step: 10, slider: true })],
   LARP_HDR_METADATA: ['HDR mastering info', 'picture', 'Sent to the monitor, which may tone map differently. Compare', B],
-  LARP_RAY_TRACING: ['Ray tracing', 'picture', 'Lighter = no ray-traced shadows, ray-traced lighting stays', pick(is('Lighter', 'reduced'), unset('Full'))],
-  LARP_UPSCALER_SCALE: ['DLSS render scale', 'picture', '0.5 = DLSS performance. Lower is faster and softer', num('x', { step: 0.01 })],
+  LARP_RAY_TRACING: ['Ray tracing', 'picture', 'Off: no ray tracing, fastest. Lighter: no RT shadows. Full: both on', pick(is('Lighter', 'reduced'), is('Off', 'off'), unset('Full'))],
+  LARP_UPSCALER_SCALE: ['Render scale', 'picture', '0.5 is Performance. Lower is faster and softer', num('x', { step: 0.01 })],
   LARP_DEPTH_PSO_WAIT: ['Shadows wait for their shaders', 'picture', 'No missing shadows early on. Can stutter on a cold cache', B],
   LARP_QUAD_VARIANT_WAIT: ['Wait for quad shader variants', 'picture', 'Off = draw with the base shader meanwhile', B],
   LARP_FIRST_PERSON: ['First person', 'picture', 'Also in the F10 menu, display > camera', B],
   LARP_WATER_TAA_SKIP: ['No blue streaks on shore lines', 'picture', 'Skips the water reflection resolve', B],
 
   // performance
-  LARP_CARD_RESERVE_MB: ['Video memory reserve', 'performance', 'Memory kept free on the card. 0 = none', num('MB', { step: 256 })],
+  LARP_CARD_RESERVE_MB: ['Video memory reserve', 'performance', 'Old setting: the current build does not read it', num('MB', { step: 256 })],
   LARP_ALIAS_SHARE: ['Pack alias copies', 'performance', 'Saves video memory. Turn off if surfaces look wrong', ZERO],
-  LARP_KEPT_MIPS_MB: ['Kept texture cache', 'performance', 'Cap on kept texture detail levels. 0 = no cap', num('MB', { step: 256 })],
+  LARP_KEPT_MIPS_MB: ['Kept texture cache', 'performance', 'Cap on kept texture detail levels. 0 = keep nothing, empty = auto', num('MB', { step: 256, unset: 'Auto' })],
   LARP_RT_FAST_TRACE: ['Ray tracing structures', 'performance', 'How they are built. Same picture either way', pick(is("Game's own", '0'), is('Fast to trace', '1'), is('Every build', '2'))],
   LARP_F16_NATIVE: ['Short 16-bit math', 'performance', 'Same result, shorter shaders. A change rebuilds the shader cache', B],
   LARP_MESH_EXACT: ['Exact mesh counts', 'performance', 'Mesh shaders pass their real vertex and primitive counts', B],
@@ -153,7 +153,7 @@ export const META: Record<string, Meta> = {
   // frame generation and shaders
   LARP_FG_ONE_LIST: ['Frame generation in one pass', 'frames', 'Tested neutral on this PC. Try it', B],
   LARP_RT_PRESET: ['Faster ray tracing', 'picture', 'Fast = cheaper RT settings for more FPS. Off by default while it is tested', pick(is('Fast', 'fast'), unset('Normal'))],
-  LARP_UPSCALER: ['Ray reconstruction', 'picture', "Cleaner RT reflections and shadows. Costs a little FPS", pick(is('On', 'dlss-rr'), unset('Off'))],
+  LARP_UPSCALER: ['Upscaler', 'picture', 'DLSS on RTX, FSR on AMD or Intel. Ray Reconstruction is RTX only', pick(unset('Auto'), is('DLSS', 'dlss'), is('FSR', 'fsr'), is('Game upscaler', 'off'), is('Ray Reconstruction', 'dlss-rr'))],
   LARP_DLSS_RR_PRESET: ['Ray reconstruction model', 'picture', 'Which model ray reconstruction uses. Empty = the default', { kind: 'text', unset: 'Default' }],
   LARP_DLSS_PRESET: ['DLSS model', 'picture', 'K is faster on RTX 50, M a touch sharper', pick(is('K', 'K'), unset('M'))],
   LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'On = 50 ms lag. Skip = +9% FPS, 92 ms lag', pick(is('Skip', '0'), unset('On'))],
@@ -174,7 +174,7 @@ export const META: Record<string, Meta> = {
   LARP_COALESCE_SENDS: ['Merged sends', 'performance', 'Off: no gain here', B],
   LARP_OPT_FENCE_WAIT: ['Fence wait', 'performance', 'On by default. 0 measured slower', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
-  LARP_SL_BUFFERS: ['Streamline buffers', 'frames', 'Off: 6 gave no gain', num('', { step: 1 })],
+  LARP_SL_BUFFERS: ['Streamline buffers', 'frames', 'Number of buffers Streamline may use. 2 is the tested value', num('', { step: 1 })],
   LARP_CORES: ['CPU cores', 'performance', 'Off: free gave no gain', pick(is('Free', 'free'), unset('Game decides'))],
   LARP_SHADER_FAST: ['Fast shaders', 'frames', 'Off: rebuilds the shader cache, not measured', B],
   LARP_HOST_FLOAT: ['Host float math', 'frames', 'Off: rebuilds the shader cache, not measured', B],
@@ -345,7 +345,7 @@ export const META: Record<string, Meta> = {
   LARP_CRASH_DUMP: ['Crash dump size', 'diagnostics', 'Small by default. Full = full dump. 0 = none', { kind: 'text', unset: 'Small' }],
   LARP_HEAP: ['Memory allocator', 'performance', 'Default is mimalloc. System = the OS heap', { kind: 'text', unset: 'mimalloc' }],
   LARP_FRAME_GENERATION: ['Smoother motion', 'frames', 'Frame generation: 2x, 3x or 4x the frames', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
-  LARP_FRAME_GENERATOR: ['Frame generation', 'frames', 'Streamline is the newer path', pick(is('Streamline', 'streamline'), unset('NGX'))],
+  LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline or DLSS on RTX 40/50. FSR or MVFG work on any card', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],
   LARP_STREAMLINE_DIR: ['Streamline folder', 'frames', 'Where the Streamline files are', PATH],
   LARP_SHADER_REPLACE: ['Shader set', 'frames', 'Which rewritten shaders load. A change recompiles them on the first run', { kind: 'variants' }],
   LARP_DLSS_PATH: ['DLSS folder', 'frames', 'Where the DLSS files are', PATH],
@@ -395,7 +395,7 @@ export const META: Record<string, Meta> = {
   LARP_EXIT_GAME: ['Exit game in the pause menu', 'game', 'Adds the entry to the pause menu', B],
   LARP_OWNED: ['Add-ons you own', 'game', 'Store IDs with commas between. The log names the ones asked for', { kind: 'text', unset: 'None' }],
   // experimental multiplayer (Causeway docs/multiplayer.md): off = as always
-  LARP_NATIVE_MODS: ['Experimental multiplayer', 'game', 'Needs sixm, fetched on first start. Home in game: servers. First person on F12', B],
+  LARP_NATIVE_MODS: ['Experimental multiplayer', 'game', 'Needs sixm on first start. Off writes 0 and stays off in game', ZERO],
   LARP_COOP: ['Co-op with a friend', 'game', 'Host, paste a friend\'s invite code, or rejoin. Other builds: update first', { kind: 'text', unset: 'Off' }],
   LARP_COOP_NAME: ['Your co-op name', 'game', 'What friends see. 3 to 16 letters or digits', { kind: 'text', unset: 'Your last name' }],
   LARP_SIXM_UI: ['Raw sixm', 'game', 'Off: Causeway runs multiplayer. On: sixm with its own windows and updates', B],
@@ -589,12 +589,27 @@ export function coopCode(text: string): string | null {
   return t
 }
 
-/** the co-op mode the LARP_COOP value stands for: unset is play alone */
+/** the co-op mode the LARP_COOP value stands for: unset, "0" and "off" are play alone
+ * (multiplayer.ps1 reads "0"/"off" as an explicit off that beats the game Settings row;
+ * unset falls through to that row) */
 export function coopMode(v: SwitchValue): 'alone' | 'host' | 'join' {
   if (!v.on) return 'alone'
-  const t = unq(v.val).trim()
-  if (!t) return 'alone'
-  return t.toLowerCase() === 'host' ? 'host' : 'join'
+  const t = unq(v.val).trim().toLowerCase()
+  if (!t || t === '0' || t === 'off') return 'alone'
+  return t === 'host' ? 'host' : 'join'
+}
+
+/** co-op explicitly off. Active "off", not unset: multiplayer.ps1 treats unset as
+ * "ask the game's Settings row", "off" as authoritative off. */
+export function coopOffOp(name = 'LARP_COOP'): Op {
+  return { name, on: true, val: '"off"' }
+}
+
+/** what a poll may keep of the invite code: only a hosting poll replaces it, and it
+ * replaces it even with null (file gone); a non-hosting poll keeps nothing, so a code
+ * from an earlier hosting session can never outlive the mode that produced it */
+export function pollCode(hosting: boolean, fetched: string | null): string | null {
+  return hosting ? fetched : null
 }
 
 /* ---------------------------------------------------------------------------
@@ -613,7 +628,7 @@ export function stateText(s: SwitchView, f: Feature, v: SwitchValue): string {
       return all[choiceIndex(all, v)]?.label ?? (v.on ? showVal(v.val) : 'Not set')
     }
     case 'number':
-      return v.on ? `${unq(v.val)} ${c.unit}` : c.unset !== undefined ? `${c.unset} ${c.unit}` : 'Not set'
+      return v.on ? `${unq(v.val)} ${c.unit}` : c.unset !== undefined ? (/^[\d.,-]/.test(c.unset) && c.unit ? `${c.unset} ${c.unit}` : c.unset) : 'Not set'
     case 'text':
       return v.on ? unq(v.val) : (c.unset ?? 'Not set')
     default:

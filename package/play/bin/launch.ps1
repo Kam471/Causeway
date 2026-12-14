@@ -11,6 +11,12 @@ $ErrorActionPreference = 'Stop'
 $bin = $PSScriptRoot
 $here = Split-Path -Parent $bin
 
+# One launch at a time: a second start would share bin, logs, cache and the co-op server.
+# A named mutex is freed by Windows when this process ends for any reason (no stale lock).
+$launchMutex = New-Object System.Threading.Mutex($false, 'Local\CausewayLaunch')
+try { $acquired = $launchMutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $acquired = $true }
+if (-not $acquired) { Write-Host 'Causeway is already starting/running; not starting a second copy.'; exit 1 }
+
 $gameFile = Join-Path $here 'game-dir.txt'
 if (-not (Test-Path $gameFile)) { throw 'no game-dir.txt: run configure.cmd first' }
 $gameDir = (Get-Content $gameFile -TotalCount 1).Trim()
@@ -68,7 +74,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---
-$env:LARP_KEPT_MIPS_MB = "2048"  # cap the kept mip cache at 2 GiB (sized for a 16 GB card); 0 = no cap
+$env:LARP_KEPT_MIPS_MB = "2048"  # cap the kept mip cache at 2 GiB (sized for a 16 GB card); 0 = keep nothing, remove the line to auto-size
 $env:LARP_STALL_S = "5"  # stall reports at 5 s and every thread's stack at 15 s
 $env:LARP_LONG_FRAME_MS = "250"  # a line for each frame over 250 ms (0 = off)
 $env:LARP_AUDIO_BUFFER_MS = "100"  # 60 ms of XMA decoded ahead crackled at ~26 fps; 100 rides the heavy sections
@@ -187,7 +193,17 @@ $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides whil
 # $env:LARP_SIXM_UI = "1"  # co-op: sixm as it comes (its own browser, keys and updates) instead of run by Causeway
 # $env:LARP_COOP = "host"  # ab-1229: co-op with a friend (turns on experimental multiplayer): host = host for a friend, the invite code is copied for you; or a friend's invite code to join theirs
 $coopServer = $null
-if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }  # does nothing unless the switches above or the game's Settings screen ask for multiplayer
+# causeway: multiplayer-start
+if (Test-Path (Join-Path $bin 'multiplayer.ps1')) {
+    try { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }  # does nothing unless the switches above or the game's Settings screen ask for multiplayer
+    catch {
+        Write-Warning "multiplayer setup failed, starting without it: $($_.Exception.Message)"
+        $coopServer = $null
+        Remove-Item -Path 'env:LARP_COOP_MODE', 'env:LARP_COOP_SERVER_LOG', 'env:LARP_COOP_INVITE', 'env:LARP_MODS_ONLY', 'env:LARP_MODS' -ErrorAction SilentlyContinue
+        $env:LARP_NATIVE_MODS = '0'
+    }
+}
+# causeway: multiplayer-end
 
 $logs = Join-Path $here 'logs'
 # In-game choices win (v1.1.1): a row of the game's Settings screen (Causeway tab) or F10 that the
@@ -224,13 +240,21 @@ if (-not $Intro) { $args_ += '-skipToIIS' }
 Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
 Write-Host "options.ini: $($opt['frame_rate']) frames a second, stream budget $($opt['stream_budget'])"
 Write-Host "log:  $log"
-$p = Start-Process -FilePath (Join-Path $bin 'larp.exe') -ArgumentList $args_ -NoNewWindow -PassThru `
-    -RedirectStandardOutput $log -RedirectStandardError "$log.err"
-$null = $p.Handle
-$p.WaitForExit()
-if ($coopServer) { Stop-Process -Id $coopServer.Id -Force -ErrorAction SilentlyContinue }  # the co-op server ends with the game
-if ($env:LARP_COOP_MODE -and $p.ExitCode -ne 0) { Set-Content -LiteralPath (Join-Path $here 'coop-crash.txt') -Encoding ASCII -Value @("time=$((Get-Date).ToUniversalTime().ToString('o'))", "exit=$($p.ExitCode)", "coop=$env:LARP_COOP_MODE") }  # the launcher offers a rejoin for 15 minutes
-Get-Content "$log.err" | Add-Content $log
-Remove-Item -LiteralPath "$log.err"
-Write-Host "exit $($p.ExitCode)"
-exit $p.ExitCode
+$exitCode = 1
+$p = $null
+try {
+    $p = Start-Process -FilePath (Join-Path $bin 'larp.exe') -ArgumentList $args_ -NoNewWindow -PassThru `
+        -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $null = $p.Handle
+    $p.WaitForExit()
+    $exitCode = $p.ExitCode
+    if ($env:LARP_COOP_MODE -and $p.ExitCode -ne 0) { Set-Content -LiteralPath (Join-Path $here 'coop-crash.txt') -Encoding ASCII -Value @("time=$((Get-Date).ToUniversalTime().ToString('o'))", "exit=$($p.ExitCode)", "coop=$env:LARP_COOP_MODE") }  # the launcher offers a rejoin for 15 minutes
+} catch {
+    Write-Warning "game start failed: $($_.Exception.Message)"
+    $exitCode = 1
+} finally {
+    if ($coopServer) { Stop-Process -Id $coopServer.Id -Force -ErrorAction SilentlyContinue }  # the co-op server ends with the game
+}
+if (Test-Path "$log.err") { Get-Content "$log.err" -ErrorAction SilentlyContinue | Add-Content $log; Remove-Item -LiteralPath "$log.err" -ErrorAction SilentlyContinue }
+Write-Host "exit $exitCode"
+exit $exitCode

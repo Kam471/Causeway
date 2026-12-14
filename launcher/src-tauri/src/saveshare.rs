@@ -228,7 +228,7 @@ pub struct Installed {
 
 /// Puts the unpacked slot (`unpacked/<manifest.folder>`) into play\data. A backup of play\data
 /// comes first, always; only a slot with the same SARC number is replaced, never any other.
-/// The caller checks that the game is closed.
+/// Refuses while the game runs; the backup comes first, always.
 pub fn install(paths: &Paths, unpacked: &Path, manifest: &Manifest) -> Result<Installed> {
     install_tagged(paths, unpacked, manifest, BACKUP_TAG)
 }
@@ -242,14 +242,24 @@ pub fn install_tagged(paths: &Paths, unpacked: &Path, manifest: &Manifest, tag: 
     let data = rig::saves_dir(paths);
     fs::create_dir_all(&data).with_context(|| format!("Making {}", data.display()))?;
     // 1. the backup, before anything in play\data changes
+    if rig::game_running() {
+        bail!("Close the game first");
+    }
     let backup = rig::backup_saves(paths, tag)?;
 
-    // 2. where this pc keeps its story slots; the sender's user and title when it has none yet
-    let title_dir = rig::slot_dirs(&data)
+    // 2. where this pc keeps its story slots: the one local profile when there is one; the
+    // sender's user and title when this pc has none yet (first save on a fresh PC); refuse when
+    // several local profiles exist, since it is not clear which one the save belongs to
+    let mut title_dirs: Vec<PathBuf> = rig::slot_dirs(&data)
         .into_iter()
-        .max_by_key(|d| d.modified)
-        .and_then(|d| d.dir.parent().map(Path::to_owned))
-        .unwrap_or_else(|| data.join("7952987A").join("saves").join(&manifest.user).join(&manifest.title));
+        .filter_map(|d| d.dir.parent().map(Path::to_owned))
+        .collect();
+    title_dirs.sort();
+    title_dirs.dedup();
+    if title_dirs.len() > 1 {
+        bail!("More than one profile found: it is not clear which one this save belongs to (backup {backup})");
+    }
+    let title_dir = title_dirs.into_iter().next().unwrap_or_else(|| data.join("7952987A").join("saves").join(&manifest.user).join(&manifest.title));
     fs::create_dir_all(&title_dir).with_context(|| format!("Making {}", title_dir.display()))?;
 
     // 3. copied in under a temporary name first, so a half copy never looks like a slot

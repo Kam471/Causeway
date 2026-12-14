@@ -31,6 +31,16 @@ $serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '8AC9C12CBE439552E5E72832
 
 $play = Split-Path -Parent $Bin
 
+# The game's status line for the launcher (play\coop-status.txt), and the layer's notices.
+# Defined here, before anything can fail, so every failure below can report a status too.
+$statusFile = Join-Path $play 'coop-status.txt'
+function Set-CoopStatus([string]$text) {
+    try { Set-Content -LiteralPath $statusFile -Value $text -Encoding ASCII } catch { }
+}
+
+# Stale per-launch files: last run's invite/status/crash must not read as this run's.
+Remove-Item -LiteralPath (Join-Path $play 'coop-invite.txt'), (Join-Path $play 'coop-ready.txt'), $statusFile, (Join-Path $play 'coop-crash.txt') -ErrorAction SilentlyContinue
+
 # A line of the game's settings.ini (the newest under LARP_DATA_DIR), '' when there is none.
 function Get-GameRow([string]$key) {
     if (-not $env:LARP_DATA_DIR -or -not (Test-Path -LiteralPath $env:LARP_DATA_DIR)) { return '' }
@@ -58,15 +68,22 @@ $wanted = switch ("$env:LARP_NATIVE_MODS".Trim()) {
     default { $false }
 }
 if (-not $wanted -and -not $coop) { return }
+$env:LARP_COOP_STATUS_FILE = $statusFile
 
 $mods = if ($env:LARP_MODS) { $env:LARP_MODS } else { Join-Path $Bin 'mods' }
+# sixm keeps its settings here when the layer loads it (no mod API host of its own).
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
+if (-not $localAppData) {
+    Write-Warning 'multiplayer: no local app data folder found; multiplayer off this start.'
+    Set-CoopStatus 'multiplayer: no local app data folder found; multiplayer off this start.'
+    return
+}
+$sixmData = Join-Path $localAppData 'larp\mods-data\sixm'
 # The layer loads this folder; sixm's host looks for its client here too.
 $env:LARP_MODS = $mods
 $env:LARP_NATIVE_MODS = '1'
 # sixm's host checks which game build it runs on by this file.
 if ($Title -and -not $env:LARP_GAME_EXE) { $env:LARP_GAME_EXE = $Title }
-# sixm keeps its settings here when the layer loads it (no mod API host of its own).
-$sixmData = Join-Path $env:LOCALAPPDATA 'larp\mods-data\sixm'
 
 # Downloads $zip from sixm's release, checks it and unpacks it into a fresh folder; returns that folder.
 function Get-SixmZip($zip, $work) {
@@ -102,7 +119,9 @@ function Get-InviteCode([string]$fingerprint) {
 # build before joining: the layer's larp.exe (its SHA-256) and the game's exe (its version and
 # size; it is too big to hash at each start). Computed on this PC, never stored in Causeway.
 function Get-BuildTag {
-    $layer = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Bin 'larp.exe')).Hash
+    $layerExe = @('larp.exe', 'larp-200-fix.exe') | ForEach-Object { Join-Path $Bin $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $layerExe) { throw "no layer exe in $Bin (looked for larp.exe, larp-200-fix.exe)" }
+    $layer = (Get-FileHash -Algorithm SHA256 -LiteralPath $layerExe).Hash
     $game = if ($Title -and (Test-Path -LiteralPath $Title)) { $g = Get-Item -LiteralPath $Title; "$($g.VersionInfo.FileVersion)|$($g.Length)" } else { 'none' }
     $sha = [Security.Cryptography.SHA256]::Create()
     $hex = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("causeway-coop|$layer|$game")) | ForEach-Object { $_.ToString('x2') })
@@ -112,16 +131,17 @@ function Get-BuildTag {
 # The server sixm joins once the game's world is up (its own "join the last server").
 function Set-SixmJoin([string]$to) {
     New-Item -ItemType Directory -Force $sixmData | Out-Null
+    Set-Content -LiteralPath (Join-Path $play 'coop-joined.txt') -Value $to -NoNewline -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $sixmData 'last-server.txt') -Value $to -NoNewline -Encoding ASCII
     Remove-Item -LiteralPath (Join-Path $sixmData 'no-autojoin.txt') -ErrorAction SilentlyContinue
-    Set-Content -LiteralPath (Join-Path $play 'coop-joined.txt') -Value $to -NoNewline -Encoding ASCII
 }
 
 # 1. sixm in the mods folder: the pinned files, unless the player asked for sixm as it comes.
 $ready = (Test-Path (Join-Path $mods 'sixm_host.dll')) -and (Test-Path (Join-Path $mods 'sixm.dll'))
 if ($ready -and -not $sixmUi) {
     foreach ($f in $modFiles.Keys) {
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $mods $f)).Hash -ne $modFiles[$f]) {
+        try { $h = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $mods $f)).Hash } catch { $h = $null }
+        if ($h -ne $modFiles[$f]) {
             Write-Host "multiplayer: $f is not the pinned one (sixm updated itself); putting back $release"
             $ready = $false
         }
@@ -137,11 +157,27 @@ if (-not $ready) {
         Write-Host "multiplayer: sixm $release installed in $mods"
     } catch {
         Write-Warning "multiplayer: sixm not installed: $($_.Exception.Message). The game starts without it."
+        Set-CoopStatus "multiplayer: sixm not installed: $($_.Exception.Message). The game starts without it."
     } finally {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-if (-not $ready) { return }
+if (-not $ready) {
+    # Downloads failed: undo the switches set above, or the layer would load stale/incomplete
+    # sixm DLLs from the mods folder anyway (mods.rs loads on LARP_NATIVE_MODS=1 OR
+    # LARP_MODS_ONLY=1). LARP_MODS_ONLY is cleared only when this folder is sixm's own, so a
+    # single-player mods folder elsewhere is left alone.
+    Remove-Item -Path 'env:LARP_NATIVE_MODS' -ErrorAction SilentlyContinue
+    try {
+        $modsFull = [IO.Path]::GetFullPath($mods).TrimEnd('\', '/'); $defaultFull = [IO.Path]::GetFullPath((Join-Path $Bin 'mods')).TrimEnd('\', '/')
+        $sameFolder = $modsFull -ieq $defaultFull
+    } catch { $sameFolder = $false }
+    if ($sameFolder) {
+        Remove-Item -Path 'env:LARP_MODS_ONLY' -ErrorAction SilentlyContinue
+        Remove-Item -Path 'env:LARP_MODS' -ErrorAction SilentlyContinue
+    }
+    return
+}
 
 # 2. sixm underneath: Causeway's launcher and the game's Causeway tab do the inviting and joining,
 # so nothing of sixm's opens by itself. Its browser does not open on start (no-browser.txt), it
@@ -205,12 +241,8 @@ try {
     Write-Warning "multiplayer: sixm settings not written: $($_.Exception.Message)"
 }
 
-# The game's status line for the launcher (play\coop-status.txt), and the layer's notices.
-$statusFile = Join-Path $play 'coop-status.txt'
-$env:LARP_COOP_STATUS_FILE = $statusFile
-function Set-CoopStatus([string]$text) {
-    try { Set-Content -LiteralPath $statusFile -Value $text -Encoding ASCII } catch { }
-}
+# Set-CoopStatus and $statusFile are defined near the top of this script (after $play),
+# so early failures above can report a status as well.
 
 # Ready check, shown in the launch window, play\coop-ready.txt and the game's Settings screen
 # (Causeway tab, through LARP_COOP_READY): read only, nothing is changed. The firewall is checked
@@ -252,6 +284,7 @@ if ($coop -eq 'rejoin') {
     $coop = if (Test-Path -LiteralPath $friend) { (Get-Content -LiteralPath $friend -Raw).Trim() } else { '' }
     if (-not $coop) {
         Write-Warning "co-op: no friend's invite code to rejoin yet. Paste one in the launcher once."
+        Set-CoopStatus "co-op: no friend's invite code to rejoin yet. Paste one in the launcher once."
         return
     }
 }
@@ -262,7 +295,13 @@ if ($coop -ne 'host') {
     if ($coop -match '^(sixm-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})-([0-9a-z]{4})$') {
         $code = $Matches[1]; $theirs = $Matches[2]
         try { $ours = Get-BuildTag } catch { $ours = $null }
-        if ($ours -and $theirs -ne $ours) {
+        if (-not $ours) {
+            $why = "co-op: your friend's invite carries a build tag ($theirs) but yours could not be checked (no larp.exe / larp-200-fix.exe found in $Bin), so it was not joined. Both of you need the same Causeway release and the same game version: update first, then join."
+            Set-CoopStatus $why
+            Write-Warning $why
+            return
+        }
+        if ($theirs -ne $ours) {
             $why = "co-op: your friend is on a different build (theirs $theirs, yours $ours). Both of you need the same Causeway release and the same game version: update first, then join."
             Set-CoopStatus $why
             Write-Warning $why
@@ -275,13 +314,21 @@ if ($coop -ne 'host') {
     Set-CoopStatus "co-op: joining $coop once your game has loaded."
     $env:LARP_COOP_MODE = 'join'
     Get-ReadyCheck $null
-    Set-SixmJoin $coop
+    try { Set-SixmJoin $coop }
+    catch {
+        Write-Warning "co-op: could not write the join target: $($_.Exception.Message). The game starts without co-op."
+        Set-CoopStatus "co-op: could not write the join target: $($_.Exception.Message)"
+        Remove-Item -Path 'env:LARP_COOP_MODE' -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $sixmData 'last-server.txt'), (Join-Path $play 'coop-joined.txt') -ErrorAction SilentlyContinue
+        return
+    }
     try { Set-Content -LiteralPath $friend -Value $given -NoNewline -Encoding ASCII } catch { }
     Write-Host "co-op: joining $coop once the world is up"
     return
 }
 $serverDir = Join-Path $play 'coop-server'
 $exe = Join-Path $serverDir 'sixm-server.exe'
+$server = $null
 try {
     if (-not (Test-Path $exe)) {
         $work = New-WorkFolder
@@ -341,6 +388,9 @@ try {
     Write-Host ''
     $server
 } catch {
+    if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath (Join-Path $play 'coop-invite.txt'), (Join-Path $play 'coop-joined.txt'), (Join-Path $sixmData 'last-server.txt') -ErrorAction SilentlyContinue
+    Remove-Item -Path 'env:LARP_COOP_MODE', 'env:LARP_COOP_SERVER_LOG', 'env:LARP_COOP_INVITE' -ErrorAction SilentlyContinue
     Write-Warning "co-op: not hosting: $($_.Exception.Message). The game starts without it."
     Set-CoopStatus "co-op: not hosting: $($_.Exception.Message)"
 }

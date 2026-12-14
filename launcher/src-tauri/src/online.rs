@@ -481,14 +481,23 @@ fn clean_save_id(id: &str) -> Result<String> {
 #[tauri::command(async)]
 pub(crate) fn online_save_send(app: tauri::State<'_, crate::App>, code: String) -> Reply<serde_json::Value> {
     reply((|| -> Result<_> {
+        if crate::rig::game_running() {
+            bail!("Close the game first");
+        }
         let s = {
             let _g = FILE.lock().unwrap();
             load()
         };
         let (id, secret) = creds(&s)?;
         let code = clean_code(&code)?;
-        let slot = crate::saveshare::newest_slot(&crate::rig::saves_dir(&app.paths)).ok_or_else(|| anyhow!("No story save to send yet"))?;
-        let (zip, m) = crate::saveshare::pack(&slot, &app.build())?;
+        let (zip, m) = {
+            let _lock = app.io.lock().unwrap();
+            if crate::rig::game_running() {
+                bail!("Close the game first");
+            }
+            let slot = crate::saveshare::newest_slot(&crate::rig::saves_dir(&app.paths)).ok_or_else(|| anyhow!("No story save to send yet"))?;
+            crate::saveshare::pack(&slot, &app.build())?
+        };
         let path = format!(
             "/v1/saves/send?to={code}&mission={}&percent={}&slot={}",
             query_value(&m.mission),
