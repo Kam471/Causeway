@@ -718,6 +718,27 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     recordside::title_priority(thread, priority)
 }
 
+/// Whether `LARP_PRIORITY_BOOST` leaves the title's turning off of Windows' wake boosts unanswered
+/// (default on; `0`, `off` and `allow` pass the title's call on as asked). Source VIctory-MA 23b77851
+/// (MahanYTT; its switch is the same, with `allow`), GPL-3.0.
+fn keep_wake_boost(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some(v) if v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("allow"))
+}
+
+/// The title's `SetProcessPriorityBoost`: a call that turns the boosts off for the whole process (the
+/// layer's own threads included) is answered done and not passed on, so Windows' boost for threads
+/// that wake from a wait stays; a call that turns them on goes through. `LARP_PRIORITY_BOOST=0`
+/// passes every call as asked.
+pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    let keep = *KEEP.get_or_init(|| keep_wake_boost(std::env::var("LARP_PRIORITY_BOOST").ok().as_deref()));
+    if keep && disable != 0 {
+        tracing::debug!("priority boost: the title's call to turn Windows' wake boosts off is not passed on");
+        return 1;
+    }
+    host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32)(process, disable)
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "placement",
@@ -731,6 +752,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(SetThreadGroupAffinity),
             hle_export!(SetThreadAffinityMask),
             hle_export!(SetThreadPriority),
+            hle_export!(SetProcessPriorityBoost),
             hle_export!(CreateThread),
         ],
     }
@@ -897,5 +919,16 @@ mod tests {
             |_, _, _| {},
         );
         assert_eq!((forwarded, returned), (Some((thread, 0x30)), 0xffff));
+    }
+
+    #[test]
+    fn the_wake_boost_is_kept_unless_the_switch_says_otherwise() {
+        use super::keep_wake_boost;
+        assert!(keep_wake_boost(None));
+        assert!(keep_wake_boost(Some("1")));
+        assert!(keep_wake_boost(Some("keep")));
+        for off in ["0", "off", "OFF", " allow ", "Allow"] {
+            assert!(!keep_wake_boost(Some(off)), "{off:?}");
+        }
     }
 }
