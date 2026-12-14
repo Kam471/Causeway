@@ -2487,12 +2487,29 @@ extern "system" fn execute_indirect(
     count_offset: u64,
 ) {
     let _zone = larp_tracy::zone_fine!("list: ExecuteIndirect");
+    let bounded = indirect_bounds();
+    if bounded && max == 0 {
+        return;
+    }
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;
     };
-    let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
-    let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
+    let (address, counter) = if bounded {
+        (
+            indirect_record_bytes(args, stride, max).and_then(|bytes| {
+                crate::resource::buffer_bytes(arguments)
+                    .and_then(|(p, width)| indirect_buffer_address(p as u64, width, offset, bytes))
+            }),
+            crate::resource::buffer_bytes(count)
+                .and_then(|(p, width)| indirect_buffer_address(p as u64, width, count_offset, 4)),
+        )
+    } else {
+        (
+            crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset),
+            crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset),
+        )
+    };
     let mut ran = false;
     if let ([[kind, ..]], Some(address)) = (args, address)
         && (count.is_null() || counter.is_some())
@@ -2793,9 +2810,71 @@ fn resolve_range_fits(offset: u64, count: u64, elem_bytes: u64, size: u64) -> bo
         .is_some_and(|end| end <= size)
 }
 
+/// `LARP_INDIRECT_BOUNDS` (on): an ExecuteIndirect's argument and count reads are checked
+/// against their buffers' sizes (and a zero max count is dropped). `0` or `off` restores the
+/// unchecked address sum. Source larp-city f9b22d54 (ExzoTikStyle).
+fn indirect_bounds() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch_on("LARP_INDIRECT_BOUNDS"))
+}
+
+/// The byte range read by the supported single-argument host signatures. Padded records are
+/// allowed, but each record must contain its argument and stay 4-byte aligned.
+fn indirect_record_bytes(args: &[[u32; 4]], stride: u32, max: u32) -> Option<u64> {
+    let [[kind, ..]] = args else {
+        return None;
+    };
+    let minimum = match *kind {
+        0 => 16,            // draw
+        1 => 20,            // indexed draw
+        2 | 10 | 105 => 12, // dispatch, mesh, single-pass dispatch
+        _ => return None,
+    };
+    (max != 0 && stride >= minimum && stride.is_multiple_of(4)).then(|| u64::from(stride) * u64::from(max))
+}
+
+/// Validates an indirect arguments or count buffer offset and byte extent against the buffer's
+/// own size without integer overflow.
+fn indirect_buffer_address(base: u64, width: u64, offset: u64, bytes: u64) -> Option<u64> {
+    if bytes == 0 || !offset.is_multiple_of(4) || offset.checked_add(bytes)? > width {
+        return None;
+    }
+    let address = base.checked_add(offset)?;
+    address.checked_add(bytes)?;
+    Some(address)
+}
+
 #[cfg(test)]
 mod spec_guard_tests {
-    use super::resolve_range_fits;
+    use super::{indirect_buffer_address, indirect_record_bytes, resolve_range_fits};
+
+    #[test]
+    fn indirect_record_bytes_validates_stride_alignment_and_max() {
+        assert_eq!(indirect_record_bytes(&[[0, 0, 0, 0]], 16, 4), Some(64));
+        assert_eq!(indirect_record_bytes(&[[0, 0, 0, 0]], 24, 2), Some(48));
+        assert_eq!(indirect_record_bytes(&[[1, 0, 0, 0]], 20, 2), Some(40));
+        assert_eq!(indirect_record_bytes(&[[2, 0, 0, 0]], 12, 3), Some(36));
+        assert_eq!(indirect_record_bytes(&[[10, 0, 0, 0]], 12, 2), Some(24));
+        assert_eq!(indirect_record_bytes(&[[105, 0, 0, 0]], 16, 1), Some(16));
+        assert_eq!(indirect_record_bytes(&[[0, 0, 0, 0]], 16, 0), None);
+        assert_eq!(indirect_record_bytes(&[[1, 0, 0, 0]], 16, 1), None);
+        assert_eq!(indirect_record_bytes(&[[2, 0, 0, 0]], 8, 1), None);
+        assert_eq!(indirect_record_bytes(&[[0, 0, 0, 0]], 18, 1), None);
+        assert_eq!(indirect_record_bytes(&[], 16, 1), None);
+        assert_eq!(indirect_record_bytes(&[[0, 0, 0, 0], [1, 0, 0, 0]], 32, 1), None);
+        assert_eq!(indirect_record_bytes(&[[99, 0, 0, 0]], 16, 1), None);
+    }
+
+    #[test]
+    fn indirect_buffer_address_checks_alignment_width_and_overflow() {
+        assert_eq!(indirect_buffer_address(0x1000, 64, 16, 32), Some(0x1010));
+        assert_eq!(indirect_buffer_address(0x1000, 64, 32, 32), Some(0x1020));
+        assert_eq!(indirect_buffer_address(0x1000, 64, 0, 0), None);
+        assert_eq!(indirect_buffer_address(0x1000, 64, 2, 16), None);
+        assert_eq!(indirect_buffer_address(0x1000, 64, 48, 32), None);
+        assert_eq!(indirect_buffer_address(u64::MAX - 8, 64, 16, 16), None);
+        assert_eq!(indirect_buffer_address(0x1000, 64, u64::MAX, 4), None);
+    }
 
     #[test]
     fn resolve_range_fits_rejects_overflow_and_out_of_bounds() {
