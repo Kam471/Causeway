@@ -632,6 +632,97 @@ export function coopOffOp(name = 'LARP_COOP'): Op {
 export function pollCode(hosting: boolean, fetched: string | null): string | null {
   return hosting ? fetched : null
 }
+/**
+ * What the join field accepts, and why not when it refuses: a Causeway invite
+ * (sixm-xxxx-xxxx-xxxx, optionally the host build tag -tttt), a plain sixm
+ * code, host:port, or rejoin. Anything else saved as LARP_COOP would only fail
+ * unexplained in the game, so the field says what shape is expected instead.
+ */
+export interface CoopJoinCheck {
+  ok: boolean
+  hint: string
+}
+
+export function coopJoinCheck(text: string): CoopJoinCheck {
+  const t = text.trim()
+  if (!t) return { ok: false, hint: 'Paste the invite code your friend sent.' }
+  const low = t.toLowerCase()
+  if (low === 'host') return { ok: false, hint: 'Host is the Host button above. To join, paste a friend\'s invite code.' }
+  if (low === 'off' || low === '0') return { ok: false, hint: 'Off is the Play alone button above. To join, paste a friend\'s invite code.' }
+  if (/[\s"'`$]/.test(t)) return { ok: false, hint: 'One word only: remove spaces and quotes, and paste the whole code your friend copied.' }
+  if (t.length > 200) return { ok: false, hint: 'That is longer than any invite code. Copy it again from your friend.' }
+  if (low === 'rejoin') return { ok: true, hint: '' }
+  if (/^sixm-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}(-[0-9a-z]{4})?$/i.test(t)) return { ok: true, hint: '' }
+  const port = /^(?:\[[0-9a-fA-F:]+\]|[\w.\-]+):(\d{1,5})$/.exec(t)
+  if (port) {
+    const n = Number(port[1])
+    return n >= 1 && n <= 65535 ? { ok: true, hint: '' } : { ok: false, hint: 'The port after the colon must be a number from 1 to 65535.' }
+  }
+  return {
+    ok: false,
+    hint: 'That does not look like an invite code. A Causeway code looks like sixm-xxxx-xxxx-xxxx-tttt, or use host:port (for example 203.0.113.7:30120). Copy it again from your friend.',
+  }
+}
+
+/** a co-op status line as shown outside the invite row: the code itself stays in
+ * the invite row (and out of stored dismissals and other apps), the words remain */
+export function coopStatusShown(status: string): string {
+  return status
+    .replace(/invite code:\s*sixm-[a-z0-9-]+/gi, 'Invite code below')
+    .replace(/\bsixm-[a-z0-9-]+\b/gi, 'the invite code')
+}
+
+/** a status line that says co-op did not happen (a different build, the server
+ * never started, nothing to rejoin): success lines ("server up", "ready",
+ * "joining") are false */
+export function coopStatusBlocked(status: string | null | undefined): boolean {
+  if (!status) return false
+  return /different build|update first|could not be checked|not installed|did not start|not hosting|could not|no friend|no local app data|not the expected file|no layer exe/i.test(status)
+}
+
+/** minutes left of the 15-minute crash-rejoin offer (the backend drops the offer after it) */
+export function coopCrashLeft(minutes: number): number {
+  const m = Number.isFinite(minutes) ? Math.max(0, Math.floor(minutes)) : 0
+  return Math.max(0, 15 - m)
+}
+
+/** what to try when a friend cannot get in (host) or you cannot get in (join),
+ * from sixm's HOSTING.md: UPnP, forwarding UDP 30120, a shared address, a UDP tunnel */
+export function coopHelpLines(mode: 'host' | 'join' | 'alone'): string[] {
+  if (mode === 'host')
+    return [
+      'Turn on UPnP in your router, or forward UDP port 30120 (UDP, not TCP) to this PC. sixm asks the router itself over UPnP and closes the port when the server stops.',
+      'On a shared address (some mobile and office internet), UPnP and forwarding may not help: ask your provider for a public IPv4 address, or use a tunnel that supports UDP (for example playit.gg) forwarding to localhost:30120, then put its endpoint in play\\coop-server\\server.toml under [list] as public = "host:port".',
+      'Allow sixm-server through the Windows firewall (Settings, PC checks, "Co-op hosting through the Windows firewall"), and allow it if Windows asks when the server first starts.',
+      'Have your friend copy a fresh invite from here: the code ends with a 4-character build tag, and both of you need the same Causeway release and game version.',
+    ]
+  if (mode === 'join')
+    return [
+      'Copy the whole code: a Causeway invite is sixm-xxxx-xxxx-xxxx-tttt. The last 4 characters are the host\'s build tag; one missing or mistyped character will not join.',
+      'Both of you need the same Causeway release and the same game version. If the build tag differs, update first, then paste the code again.',
+      'Check your friend is still hosting (their game open, co-op on Host). If only some friends cannot get in, it is usually the host\'s network: UPnP, UDP 30120 forwarding, or a UDP tunnel on their side (see the Host help).',
+    ]
+  return []
+}
+
+/** the ready check the start script wrote (play\\coop-ready.txt), as the notes worth
+ * showing in the multiplayer card: the firewall while hosting, and a DualSense with
+ * no SDL3.dll. Null when it has nothing to say (or was never written). */
+export function coopReadyNote(text: string | null | undefined, hosting: boolean): string | null {
+  if (!text) return null
+  const notes: string[] = []
+  for (const line of text.split(/\r?\n/)) {
+    const eq = line.indexOf('=')
+    if (eq < 0) continue
+    const key = line.slice(0, eq).trim().toLowerCase()
+    const val = line.slice(eq + 1).trim()
+    if (hosting && key === 'firewall' && /not allowed/i.test(val))
+      notes.push('Firewall: sixm-server is not allowed yet, so friends may not reach you. Settings, PC checks: "Co-op hosting through the Windows firewall" adds the rule.')
+    else if (key === 'dualsense' && /no SDL3/i.test(val))
+      notes.push('DualSense: no SDL3.dll in bin, so sixm cannot read that pad. Other pads and the keyboard still work.')
+  }
+  return notes.length ? notes.join(' ') : null
+}
 
 /* ---------------------------------------------------------------------------
  * words
