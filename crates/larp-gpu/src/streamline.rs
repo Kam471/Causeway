@@ -448,6 +448,34 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     }
 }
 
+/// `LARP_SL_NGX_CHECK` (on): before `slInit`, the NVIDIA NGX model cache is probed, and when
+/// Windows denies access to it Streamline is not started (DLSS upscaling stays available).
+/// `0` or `off` restores the old path. Source vodka 0.7.1 (adapted from timorjay, VODKA #979).
+fn ngx_cache_check_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch_on("LARP_SL_NGX_CHECK"))
+}
+
+/// Streamline resolves each local plugin relative to its OTA cache during `slInit`; an access
+/// denial there can leave the plugin uninitialized and crash the interposer. A missing cache is
+/// normal: its nearest existing ancestor is checked, and unrelated errors are left to Streamline.
+fn check_ngx_path(
+    path: &std::path::Path,
+    mut resolve: impl FnMut(&std::path::Path) -> std::io::Result<std::path::PathBuf>,
+) -> Result<(), String> {
+    use std::io::ErrorKind;
+    for parent in path.ancestors() {
+        match resolve(parent) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                return Err(format!("cannot access the NVIDIA NGX model cache ({e})"));
+            }
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
 fn load(device: &ID3D12Device) -> Result<Api, String> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     crate::vendor::nvidia_only()?;
@@ -457,6 +485,15 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
         return Err(format!("no {}", interposer.display()));
     }
     verify_signature(&interposer)?;
+    if ngx_cache_check_on() && !crate::host::on_wine() {
+        let cache = crate::dlss::registry_text(r"SOFTWARE\NVIDIA Corporation\Global\NGXCore", "OTACachePath")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("ProgramData").map(|p| std::path::PathBuf::from(p).join("NVIDIA/NGX/models")));
+        if let Some(cache) = cache {
+            check_ngx_path(&cache, std::path::Path::canonicalize)?;
+        }
+    }
     let path = wide(interposer.as_os_str());
     // SAFETY: a terminated full path to a signed library.
     let module = unsafe { LoadLibraryW(path.as_ptr()) };
@@ -1029,6 +1066,20 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod port_tests {
     use super::*;
+
+    #[test]
+    fn ngx_cache_check_refuses_only_on_access_denial() {
+        use std::io::ErrorKind::{Interrupted, NotFound, PermissionDenied};
+        use std::path::Path;
+        let path = Path::new(r"C:\ProgramData\NVIDIA\NGX\models");
+        assert!(check_ngx_path(path, |_| Err(PermissionDenied.into())).unwrap_err().contains("NGX"));
+        assert!(check_ngx_path(path, |_| Err(Interrupted.into())).is_ok());
+        assert!(check_ngx_path(path, |_| Err(NotFound.into())).is_ok());
+        assert!(check_ngx_path(path, |p| Ok(p.to_owned())).is_ok());
+        // a missing leaf still checks the nearest existing parent
+        let result = check_ngx_path(path, |p| Err(if p == path { NotFound } else { PermissionDenied }.into()));
+        assert!(result.is_err());
+    }
 
     #[test]
     fn debug_text_flag_is_added_only_when_asked() {
