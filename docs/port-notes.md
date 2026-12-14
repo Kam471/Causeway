@@ -438,3 +438,13 @@ Default on, `0` or `off` restores the old behaviour. Source licence for all: GPL
 - `LARP_DLSS_PAUSE_RESET`: the DLSS evaluation after more than a second without a good one (a pause or loading screen) is told to reset its history. Source: VIvidia f96e81f (RedLightDOWN).
 - `LARP_SAMPLER_UPSCALER_BIAS`: the console sampler's second LOD bias word is added to the first (held to the console and host ranges), so textures are not left soft under an upscaler. Source: VIvidia f96e81f (RedLightDOWN). Not checked on the rig; only that fork reads the word.
 - `LARP_DSP_IR_BOUND`: an audio impulse response over 0x80000 floats is not read at stream activation (the stream is then not convolved). Source: VIctory-xmem 7120e7a (nightvertex).
+
+## Ports 12-14e (kit 12)
+
+Source for all: recompdev/tequila 94e3ef8 (v0.2.0, author recompdev), a fork of vodka; GPL-3.0. Default on, `0` or `off` restores the old behaviour.
+
+- `LARP_BG_ECORES`: the dstorage decompression workers, and the pipeline compile workers while the title plays (not while the start holds), are bound to the efficiency cores when the processor has at least four of each class. Tequila v0.1.0, as adapted in skuza-oss/vodka v0.6.3 360e65a. Not ported: the `effective_frame_threads` guards for 12 threads or fewer (no effect at the 16 bound threads of this CPU) and the title priority cap (the rig's `LARP_RECORD_SIDE` owns priorities).
+- `LARP_DSTORAGE_PREFETCH`: before a worker reads a request, the next queued request of the same file is hinted to the system file cache (`PrefetchVirtualMemory`), unless the decoded-result store may hold it. Wiring in the worker loop, not in `execute`.
+- `LARP_RT_BATCH_COPIES`: the ray tracing position copy pass writes two compatible geometries of a bottom level (shared vertices, own index buffers, 1 to 64 triangles each, no transform) in one dispatch. Credited by tequila to vodka#678. If the paired pass does not compile the plain pass is used.
+- `LARP_LIST_WAIT_HIGHEST`: a graphics submission's lists wait once for the highest compute fence value (shared or untold), not twice. Switch name is ours; tequila has none.
+- `LARP_RR_FRESH_FRAMES`: how many frames a G-buffer seen stays good for ray reconstruction, default 30 (was 8), `1..=600`. Only with `LARP_UPSCALER=dlss-rr`.

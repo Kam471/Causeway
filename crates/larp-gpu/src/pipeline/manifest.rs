@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 46] = [
+const RUNTIME_ONLY: [&str; 51] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -114,6 +114,13 @@ const RUNTIME_ONLY: [&str; 46] = [
     // pipeline's description.
     "LARP_PIPELINE_STUCK_S",
     "LARP_FILES_BUFFERED",
+    // Of the k12 ports: thread placement, read-ahead, a copy pass's batching, a queue wait and a freshness
+    // window; no part of a pipeline's description.
+    "LARP_BG_ECORES",
+    "LARP_DSTORAGE_PREFETCH",
+    "LARP_RT_BATCH_COPIES",
+    "LARP_LIST_WAIT_HIGHEST",
+    "LARP_RR_FRESH_FRAMES",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
