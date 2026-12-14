@@ -334,26 +334,36 @@ export function pcCounts<C extends PcCheckLike>(checks: readonly C[], fixed: Rea
 
 /* ---- frame generation / Reflex 2 status on the Play page ---- */
 
-export type FgLogIssue = 'hdr10' | 'budget' | 'off' | null
+export type FgLogIssue = 'oneframe' | 'budget' | 'off' | null
 
 /** a live log line that says DLSS frame generation is not producing frames */
 export function fgLogIssue(line: string): FgLogIssue {
   if (!line.includes('frame generation')) return null
-  if (/an HDR10 picture/i.test(line) && /one frame a present/i.test(line)) return 'hdr10'
+  if (/an HDR10 picture/i.test(line) && /one frame a present/i.test(line)) return 'oneframe'
   if (/still off after/i.test(line) && /result 39\b/i.test(line)) return 'budget'
   if (/showed one frame a present that long/i.test(line) && /switched off/i.test(line)) return 'off'
   return null
 }
 
-function fgVal(v: string): string {
-  return v.trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase()
+/** which live issue wins when several have been seen: the budget refusal is the real cause,
+ * then a switch-off, then one frame a present. A later lower-priority line never hides a
+ * higher one, and 'oneframe' never overrides 'budget'. */
+export function fgIssuePriority(issue: FgLogIssue): number {
+  return issue === 'budget' ? 3 : issue === 'off' ? 2 : issue === 'oneframe' ? 1 : 0
 }
 
-/** HDR10 + Streamline DLSS-G is known to fail on this rig (one frame per present), so frame generation is effectively off */
-export function fgStreamlineHdrConflict(hdrOn: boolean, generator: string, frameGen: string): boolean {
-  if (!hdrOn || fgVal(generator) !== 'streamline') return false
-  const fg = fgVal(frameGen)
-  const n = /^(\d+)x?$/.exec(fg)
-  if (n) return Number(n[1]) > 1
-  return ['on', 'true', 'yes', 'enabled', 'auto'].includes(fg)
+/** a running line generating frames again (presented_each>=2): an earlier failure episode is over */
+export function fgIssueClearedBy(line: string): boolean {
+  if (!line.includes('frame generation')) return false
+  const m = /presented_each\s*=\s*(\d+)/.exec(line)
+  return !!m && Number(m[1]) >= 2
+}
+
+/** the sticky issue after one more log line: cleared by a generating running line, raised
+ * only by a strictly higher-priority failure, otherwise kept as it was */
+export function fgNextIssue(current: FgLogIssue, line: string): FgLogIssue {
+  if (fgIssueClearedBy(line)) return null
+  const issue = fgLogIssue(line)
+  if (!issue) return current
+  return fgIssuePriority(issue) > fgIssuePriority(current) ? issue : current
 }
