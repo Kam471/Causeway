@@ -1426,13 +1426,25 @@ mod tests {
             let first = base.next_multiple_of(64);
             // SAFETY: our own page and block; `emulate` on a context of our own.
             unsafe {
-                let mut ctx: CONTEXT = std::mem::zeroed();
-                ctx.Rip = page.at(16);
-                ctx.Rax = first;
-                (ctx.Rdx, ctx.Rcx, ctx.R8) = (first + 128, first + 128, first + 128);
-                assert_eq!(emulate(&mut ctx), -1);
-                assert_eq!((ctx.Rip, ctx.Rax), (page.at(28), first + 128));
-                assert_eq!(*page.0.add(16), 0xe9, "a jump");
+                // Another test running in parallel may hold the process-wide
+                // patch lock for a moment; `patch` then returns false and the
+                // fault would simply be taken again. Give the patch a few
+                // tries so the assertion does not depend on test scheduling.
+                let mut patched = false;
+                for _ in 0..200 {
+                    let mut ctx: CONTEXT = std::mem::zeroed();
+                    ctx.Rip = page.at(16);
+                    ctx.Rax = first;
+                    (ctx.Rdx, ctx.Rcx, ctx.R8) = (first + 128, first + 128, first + 128);
+                    assert_eq!(emulate(&mut ctx), -1);
+                    assert_eq!((ctx.Rip, ctx.Rax), (page.at(28), first + 128));
+                    if *page.0.add(16) == 0xe9 {
+                        patched = true;
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                assert!(patched, "a jump");
                 let run: extern "system" fn(u64, u64) -> u64 = std::mem::transmute(page.0);
                 let at = (first - base) as usize;
                 // From inside a line to inside the third: whole lines.
