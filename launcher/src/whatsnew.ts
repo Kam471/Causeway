@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.7',
+    lines: [
+      'Recent sessions and trends card on Play with a base-FPS sparkline and Copy history',
+      'Layer v19: key press strength (LARP_KEY_STRENGTH) gives keyboard driving analog throttle and brake',
+    ],
+  },
+  {
     version: '1.4.6',
     lines: [
       'Ctrl+K command palette, and one-click fixes on the last-session recap card',
