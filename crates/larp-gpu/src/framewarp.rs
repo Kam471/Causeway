@@ -88,7 +88,10 @@ impl CameraTuning {
 }
 
 /// Tunables (initialized once from `LARP_FRAME_WARP_*`, live-updatable).
-static WITH_FG: AtomicBool = AtomicBool::new(false);
+/// Frame Warp runs alongside frame generation by default (Vodka v0.7.2's FG
+/// path; default-on from vodka-fw build 5): `LARP_FRAME_WARP_WITH_FG=0`
+/// rolls back to Frame Warp only with frame generation off.
+static WITH_FG: AtomicBool = AtomicBool::new(true);
 /// Default 1.9 deg keeps `nvngx_latewarp.dll` on its clean single-pass gather kernel (<2.0 deg).
 static MAX_DEG_BITS: AtomicU32 = AtomicU32::new(1.9f32.to_bits());
 static INPUT_DELAY_MS_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -140,13 +143,22 @@ pub fn init_from_env() {
     }
 }
 
+/// Whether Frame Warp may warp while frame generation runs: on unless
+/// `LARP_FRAME_WARP_WITH_FG` says otherwise (`0`/`off`/`false`/`no` rolls
+/// back; unset or unrecognised keeps the default on).
+fn with_fg_enabled(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
+}
+
+/// The experimental rotation-field path is opt-in only (`=1`).
+fn fg_field_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
 fn camera_tuning() -> &'static CameraTuning {
     ENV_INIT.get_or_init(|| {
         TRACE.store(std::env::var("LARP_FRAME_WARP_TRACE").as_deref() == Ok("1"), Ordering::Relaxed);
-        if let Ok(v) = std::env::var("LARP_FRAME_WARP_WITH_FG") {
-            let on = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes");
-            WITH_FG.store(on, Ordering::Relaxed);
-        }
+        WITH_FG.store(with_fg_enabled(std::env::var("LARP_FRAME_WARP_WITH_FG").ok().as_deref()), Ordering::Relaxed);
         if let Ok(v) = std::env::var("LARP_FRAME_WARP_MAX_DEG")
             && let Ok(deg) = v.trim().parse::<f32>()
             && deg.is_finite()
@@ -194,7 +206,8 @@ fn change_mode(mode: Mode) {
             }
             tracing::info!(
                 dll = %latewarp_dll_path().map(|p| p.display().to_string()).unwrap_or_default(),
-                "frame warp: NVIDIA Reflex 2 Frame Warp enabled (experimental, direct present path)"
+                with_fg = WITH_FG.load(Ordering::Relaxed),
+                "frame warp: NVIDIA Reflex 2 Frame Warp enabled (experimental; with_fg runs it alongside frame generation)"
             );
         }
     }
@@ -235,6 +248,7 @@ pub(crate) fn wants_inputs() -> bool {
 /// Whether Frame Warp should also warp the HUDless frame when DLSS FG / MFG is on.
 #[inline]
 pub(crate) fn with_fg_active() -> bool {
+    let _ = camera_tuning();
     active() && WITH_FG.load(Ordering::Relaxed)
 }
 
@@ -266,7 +280,7 @@ pub(crate) fn generation_path(refused: bool) -> Option<WarpPath> {
     if !with_fg_active() {
         return None;
     }
-    let field = *FIELD.get_or_init(|| std::env::var("LARP_FRAME_WARP_FG_FIELD").is_ok_and(|v| v.trim() == "1"));
+    let field = *FIELD.get_or_init(|| fg_field_enabled(std::env::var("LARP_FRAME_WARP_FG_FIELD").ok().as_deref()));
     WarpPath::for_generation(field, refused)
 }
 
@@ -1603,7 +1617,7 @@ pub(crate) fn record_warp(
     if !active() {
         return None;
     }
-    if path != WarpPath::Direct && !WITH_FG.load(Ordering::Relaxed) {
+    if path != WarpPath::Direct && !with_fg_active() {
         SKIPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
         return None;
     }
@@ -1763,6 +1777,21 @@ mod tests {
         assert_eq!(margin_pixels(Some(" 96 ")), 96);
         assert_eq!(margin_pixels(Some("99")), 96);
         assert_eq!(margin_pixels(Some("1024")), 256);
+    }
+
+    #[test]
+    fn frame_warp_with_fg_is_on_unless_rolled_back() {
+        // Unset (or unrecognised) keeps the default on, so FG + FW need no extra env.
+        for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("anything")] {
+            assert!(with_fg_enabled(value), "{value:?}");
+        }
+        for value in [Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("no")] {
+            assert!(!with_fg_enabled(value), "{value:?}");
+        }
+        assert!(!fg_field_enabled(None));
+        assert!(!fg_field_enabled(Some("0")));
+        assert!(fg_field_enabled(Some("1")));
+        assert!(fg_field_enabled(Some(" 1 ")));
     }
 
     pub(super) fn test_view(pos: [f64; 3], yaw_right: f64, pitch_up: f64) -> View {

@@ -154,7 +154,9 @@ $env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back
 # $env:LARP_ALIAS_DIRECT = "1"  # ab-1218 (VODKA): copy aliased textures in one GPU copy instead of two; off until a visual A/B
 # --- ab-1219 in-game QoL (12-10). ON by default; the commented ones are off on purpose, see their notes. ---
 # $env:LARP_FRAME_GENERATION = "4"  # 4x frame generation (RTX 50 only; "3" = 3x, "2" = 2x). Unset = the F10 row. Measured on an RTX 5070 Ti: base fps 34.5 at 4x vs 35.9 at 2x
-# $env:LARP_FRAME_WARP = "on"  # experimental NVIDIA Reflex 2 Frame Warp (needs a user-supplied nvngx_latewarp.dll in bin\dlss or bin\streamline, or LARP_FRAME_WARP_DLL; direct present path only, frame generation off; off by default)
+# $env:LARP_FRAME_WARP = "on"  # experimental NVIDIA Reflex 2 Frame Warp (needs a user-supplied nvngx_latewarp.dll in bin\dlss or bin\streamline, or LARP_FRAME_WARP_DLL; also alongside Streamline frame generation by default, see LARP_FRAME_WARP_WITH_FG below; off by default)
+# $env:LARP_FRAME_WARP_WITH_FG = "0"  # roll back the FG combo: Frame Warp runs only with frame generation off (unset = runs alongside Streamline DLSS-G; "0"/"off"/"false"/"no" = off)
+# $env:LARP_FRAME_WARP_FG_FIELD = "1"  # experimental: give DLSS-G a rotation distortion field instead of the warped HUD-less picture (off unless exactly "1")
 # $env:LARP_UPSCALER = "dlss-rr"  # DLSS Ray Reconstruction (picture: NVIDIA's AI denoiser for RT reflections/shadows, cleaner but costs a little GPU). Off; uncomment to try. LARP_DLSS_RR_PRESET picks its model
 # $env:LARP_FSR_VERSION = "3.1"  # FSR path only: "3" = first FSR 3.x the runtime lists, "3.1", "4.0.2"; unset = newest offered. A version the runtime lacks falls back to newest (log: "FSR: upscaler version")
 # $env:LARP_FSR_AUTO_EXPOSURE = "0"  # FSR path only: stop FSR auto-exposure (FSR 4 dark shadows on RDNA 3/4); pair with the 0.25 below. Any other value = title auto on

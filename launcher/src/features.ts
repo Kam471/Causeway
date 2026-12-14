@@ -360,6 +360,8 @@ export const META: Record<string, Meta> = {
   LARP_FRAME_GENERATION: ['Smoother motion', 'frames', 'Frame generation: 2x, 3x or 4x the frames', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
   LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline/DLSS on RTX; FSR/MVFG any card; DLSS FG gives FSR on AMD', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],
   LARP_FRAME_WARP: ['Reflex 2 Frame Warp', 'frames', 'NVIDIA RTX only, needs nvngx_latewarp.dll you supply. Warps to newer look input', pick(is('On', 'on'), unset('Off'))],
+  LARP_FRAME_WARP_WITH_FG: ['Frame Warp with frame generation', 'frames', 'Warp also runs when frame generation is on (Streamline). 0 rolls back to warping only with FG off', pick(unset('On'), is('Off', '0'))],
+  LARP_FRAME_WARP_FG_FIELD: ['Frame Warp distortion field', 'frames', 'Experimental: DLSS-G warps via a rotation field instead of the warped HUD-less picture', pick(is('On', '1'), unset('Off'))],
   LARP_STREAMLINE_DIR: ['Streamline folder', 'frames', 'Where the Streamline files are', PATH],
   LARP_SHADER_REPLACE: ['Shader set', 'frames', 'Which rewritten shaders load. A change recompiles them on the first run', { kind: 'variants' }],
   LARP_DLSS_PATH: ['DLSS folder', 'frames', 'Where the DLSS files are', PATH],
