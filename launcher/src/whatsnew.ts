@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.9',
+    lines: [
+      'Layer v21: FG resume/resize continuity resets (LARP_SL_RESUME_RESET, LARP_SL_RESIZE_RESET, default on)',
+      'FG recovery counters on the 10 s running log line: backoff_suppressed, set_calls, toggles, skips39, resume_resets, gap_resets, rejected_clears, resize_resets',
+    ],
+  },
+  {
     version: '1.4.8',
     lines: [
       'Last co-op session recap with readiness checklist and scrubbed Copy co-op summary',
