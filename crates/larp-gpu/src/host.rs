@@ -1974,6 +1974,24 @@ pub fn on_frame_thread(start: fn()) {
     let _ = ON_FRAME_THREAD.set(start);
 }
 
+static ON_BACKGROUND_THREAD: OnceLock<fn(bool)> = OnceLock::new();
+
+/// Sets what background worker threads call to bind (`true`) or unbind (`false`)
+/// onto the cores the title's threads are not bound to (E-cores on Intel hybrid
+/// CPUs). Source recompdev/tequila 94e3ef8 (via vodka v0.6.3).
+pub fn on_background_thread(bind: fn(bool)) {
+    let _ = ON_BACKGROUND_THREAD.set(bind);
+}
+
+/// Binds (`ecores_only = true`) or unbinds (`false`) the current background
+/// worker thread onto the non-frame cores (a no-op where `LARP_BG_ECORES` is off
+/// or the CPU is not hybrid).
+pub(crate) fn background_thread(ecores_only: bool) {
+    if let Some(bind) = ON_BACKGROUND_THREAD.get() {
+        bind(ecores_only);
+    }
+}
+
 /// Called first by each of the layer's frame threads: the relay, its
 /// helper and the lander, the memory value watcher, the shadow refresh
 /// workers, the texture thread, the frame pacer. The layer's other

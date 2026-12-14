@@ -737,6 +737,8 @@ fn worker_priority(normal: bool) -> i32 {
 
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
+    // `LARP_BG_ECORES` (a no-op where off or the CPU is not hybrid).
+    crate::modules::placement::bind_background_ecores(true);
     #[cfg(windows)]
     // SAFETY: pseudo-handle is valid for the current thread; below the title's threads
     // (`LARP_DSTORAGE_NORMAL=0`), or at normal priority (default, vodka v0.5.3, #185).

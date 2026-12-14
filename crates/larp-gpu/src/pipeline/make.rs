@@ -2772,6 +2772,8 @@ fn workers() -> bool {
                         use windows::Win32::System::Threading::*;
                         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     }
+                    // `LARP_BG_ECORES`: in play, on the efficiency cores (a no-op where off).
+                    crate::host::background_thread(true);
                     WORKER_THREAD.set(true);
                     let mut raised = false;
                     loop {
@@ -2790,6 +2792,8 @@ fn workers() -> bool {
                                 let priority = if raised { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
                                 let _ = SetThreadPriority(GetCurrentThread(), priority);
                             }
+                            // Held at the menu: on every core; back in play: on the E-cores.
+                            crate::host::background_thread(!raised);
                         }
                         if holding {
                             wait_for_commit_headroom(i);
