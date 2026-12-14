@@ -16,6 +16,7 @@ import {
   listFromHeartbeat,
   normalizeFriendsList,
   inviteToShare,
+  joinBlockText,
   plainOnlineError,
   presenceDot,
   presenceText,
@@ -107,6 +108,62 @@ test('cards: presence words, dots, build warning and the join button', () => {
   assert.ok(!canJoin(friend(), true))
   assert.ok(!canJoin(friend({ coop_invite: '' }), false))
   assert.ok(!canJoin(friend({ status: 'launcher' }), false))
+})
+
+test('join blocked by causeway mismatch', () => {
+  const f = friend({ causeway_build: 'b2' })
+  assert.equal(canJoin(f, false, { causeway_build: 'b1', game_build: '1.0.2.1' }), false)
+  assert.equal(canJoin(f, false, { causeway_build: 'b1' }), false)
+  const text = joinBlockText(f, { causeway_build: 'b1', game_build: '1.0.2.1' })
+  assert.equal(text, "Different Causeway build (b2). Switch to bob's build first.")
+})
+
+test('join blocked by game mismatch even when causeway matches', () => {
+  const f = friend({ game_build: '2.0' })
+  assert.equal(canJoin(f, false, { causeway_build: 'b1', game_build: '1.0.2.1' }), false)
+  assert.equal(joinBlockText(f, { causeway_build: 'b1', game_build: '1.0.2.1' }), 'Different game build (2.0).')
+})
+
+test('causeway mismatch takes precedence when both differ', () => {
+  const f = friend({ causeway_build: 'b2', game_build: '2.0' })
+  assert.equal(joinBlockText(f, { causeway_build: 'b1', game_build: '1.0.2.1' }), "Different Causeway build (b2). Switch to bob's build first.")
+})
+
+test('no block when same (case/space-insensitive), missing, empty or unknown on either side', () => {
+  const same = { causeway_build: 'b1', game_build: '1.0' }
+  assert.equal(joinBlockText(friend({ causeway_build: ' B1 ', game_build: '1.0' }), same), null)
+  assert.equal(joinBlockText(friend({ causeway_build: '', game_build: '' }), same), null)
+  assert.equal(joinBlockText(friend({ causeway_build: 'b1', game_build: '1.0' }), null), null)
+  assert.equal(joinBlockText(friend({ causeway_build: 'b1', game_build: '1.0' }), {}), null)
+  assert.equal(joinBlockText(friend({ causeway_build: 'unknown', game_build: '1.0' }), same), null)
+  assert.equal(joinBlockText(friend({ causeway_build: 'b1', game_build: 'UNKNOWN' }), same), null)
+  assert.equal(buildDiffers('unknown', '1.0'), false)
+  assert.equal(buildDiffers('b1', 'unknown'), false)
+  assert.equal(canJoin(friend({ game_build: 'unknown' }), false, same), true)
+  assert.equal(canJoin(friend({ causeway_build: 'B1', game_build: ' 1.0 ' }), false, same), true)
+})
+
+test('heartbeat-only friend (builds empty) can join; running, no invite and not playing still cannot', () => {
+  const hb = listFromHeartbeat({
+    friends: [{ code: 'ABCDEFGH', nick: 'bob', status: 'playing', hosting: true, story: 10, achievements: 1 }],
+    requests: [],
+  })!
+  const f = hb.friends[0]
+  assert.equal(f.causeway_build, '')
+  assert.equal(f.game_build, '')
+  const mine = { causeway_build: 'b1', game_build: '1.0' }
+  assert.equal(canJoin(f, false, mine), true)
+  assert.equal(canJoin(f, true, mine), false)
+  assert.equal(canJoin(friend({ coop_invite: '' }), false, mine), false)
+  assert.equal(canJoin(friend({ status: 'launcher' }), false, mine), false)
+  // the block texts have no em or en dash
+  for (const t of [
+    joinBlockText(friend({ causeway_build: 'b2' }), mine)!,
+    joinBlockText(friend({ game_build: '2.0' }), mine)!,
+  ]) {
+    assert.ok(!/[–—]/.test(t))
+    assert.match(t, /^[A-Z]/)
+  }
 })
 
 test('compare marks who leads', () => {

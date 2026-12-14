@@ -115,14 +115,41 @@ export function presenceDot(status: Presence): string {
   return status === 'playing' ? 'ok' : status === 'launcher' ? 'warn' : 'hollow'
 }
 
-/** "build differs" only when both sides know their build */
-export function buildDiffers(mine: string | undefined, theirs: string): boolean {
-  return !!mine && !!theirs && mine.trim().toLowerCase() !== theirs.trim().toLowerCase()
+/** a build id as compared: trimmed, lowercase, undefined when absent, empty or "unknown" */
+const normBuild = (v?: string): string | undefined => {
+  const t = v?.trim().toLowerCase()
+  return !t || t === 'unknown' ? undefined : t
 }
 
-/** the join button: they host a game and ours is not running */
-export function canJoin(f: Pick<FriendCard, 'status' | 'coop_invite'>, running: boolean): boolean {
-  return f.status === 'playing' && !!f.coop_invite && !running
+/** "build differs" only when both sides know their build (missing, empty or "unknown" fails open) */
+export function buildDiffers(mine: string | undefined, theirs: string): boolean {
+  const a = normBuild(mine)
+  const b = normBuild(theirs)
+  return !!a && !!b && a !== b
+}
+
+export interface BuildPair {
+  causeway_build?: string
+  game_build?: string
+}
+
+/** why join is blocked by a build mismatch, or null when the friend's build matches ours (or is unknown) */
+export function joinBlockText(
+  f: Pick<FriendCard, 'nick' | 'causeway_build' | 'game_build'>,
+  mine: BuildPair | null | undefined,
+): string | null {
+  if (buildDiffers(mine?.causeway_build, f.causeway_build)) {
+    return `Different Causeway build (${f.causeway_build}). Switch to ${f.nick}'s build first.`
+  }
+  if (buildDiffers(mine?.game_build, f.game_build)) {
+    return `Different game build (${f.game_build}).`
+  }
+  return null
+}
+
+/** the join button: they host a game, ours is not running, and the builds match (or are unknown) */
+export function canJoin(f: FriendCard, running: boolean, mine?: BuildPair | null): boolean {
+  return f.status === 'playing' && !!f.coop_invite && !running && !joinBlockText(f, mine)
 }
 
 export interface CompareRow {

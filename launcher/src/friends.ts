@@ -24,6 +24,7 @@ import {
   buildDiffers,
   canJoin,
   cleanCode,
+  joinBlockText,
   cleanNick,
   compareRows,
   inboxLine,
@@ -37,7 +38,7 @@ import {
   usedText,
   normalizeFriendsList,
 } from './friends-data'
-import type { FeedItem, FriendCard, FriendsList, MeFields, OnlineView, SaveInbox, SavePreview, SaveUsed } from './friends-data'
+import type { BuildPair, FeedItem, FriendCard, FriendsList, MeFields, OnlineView, SaveInbox, SavePreview, SaveUsed } from './friends-data'
 import { icons } from './icons'
 import { chime } from './sounds'
 import { inviteLink, rollbackFor } from './wins.ts'
@@ -59,6 +60,8 @@ export interface FriendsHooks {
   rollbacks?: () => RollbackLike[]
   /** the installed build, as "ab-1230" */
   build?: () => string
+  /** starts the game the guarded way (main.ts launch: prepare + next_start + launch), after Join now set co-op */
+  launch?: () => Promise<void>
 }
 
 /** "notify me about friends": windows notifications for invites, friends coming online and co-op hosts */
@@ -115,7 +118,7 @@ export function fillFriendCode(code: string): void {
 
 /** friends with a co-op invite out now, for the home card */
 export function hostingFriends(): FriendCard[] {
-  return view?.enabled ? (list?.friends ?? []).filter(f => f.online && !!f.coop_invite) : []
+  return view?.enabled ? (list?.friends ?? []).filter(f => f.online && !!f.coop_invite && !joinBlockText(f, builds)) : []
 }
 
 let hooks: FriendsHooks | null = null
@@ -391,12 +394,16 @@ function offHtml(): string {
 
 function cardHtml(f: FriendCard): string {
   const running = !!hooks?.running()
-  const differs = buildDiffers(builds?.causeway_build, f.causeway_build)
+  const mine: BuildPair = builds ?? { causeway_build: hooks?.build?.() ?? '', game_build: '' }
+  const differs = buildDiffers(mine.causeway_build, f.causeway_build)
+  const block = joinBlockText(f, mine)
   const removeKey = `remove:${f.code}`
   const switchBtn = buildSwitchHtml(f, differs, running)
-  const join = canJoin(f, running)
-    ? `<button type="button" class="btn sm primary" data-fr="join" data-code="${esc(f.code)}"${busy ? ' disabled' : ''}>${icons.play}<span>Join</span></button>`
-    : ''
+  const join = canJoin(f, running, mine)
+    ? `<button type="button" class="btn sm primary" data-fr="join" data-code="${esc(f.code)}"${busy ? ' disabled' : ''}>${icons.play}<span>Join now</span></button>`
+    : block && f.status === 'playing' && !!f.coop_invite && !running
+      ? `<button type="button" class="btn sm primary" data-fr="join" data-code="${esc(f.code)}" disabled title="${esc(block)}">${icons.play}<span>Join</span></button>`
+      : ''
   return `
     <li class="cw-fr-card is-${esc(f.status)}" data-code="${esc(f.code)}">
       <div class="cw-fr-head">
@@ -412,7 +419,7 @@ function cardHtml(f: FriendCard): string {
       </div>
       <div class="cw-fr-bar" role="progressbar" aria-label="Story" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${esc(f.story_percent)}"><span style="width:${Math.max(0, Math.min(100, Number(f.story_percent) || 0))}%"></span></div>
       <p class="cw-fr-build" title="Game ${esc(f.game_build || 'unknown')}">Build ${esc((f.causeway_build || 'unknown').toLowerCase())}${
-        differs ? ' <span class="cw-fr-warn"><span class="dot warn" aria-hidden="true"></span>Build differs</span>' : ''
+        block || differs ? ` <span class="cw-fr-warn"><span class="dot warn" aria-hidden="true"></span>${esc(block ?? 'Build differs')}</span>` : ''
       }</p>
       <div class="cw-fr-actions">
         ${join}
@@ -793,11 +800,29 @@ async function onClick(event: MouseEvent): Promise<void> {
       if (!f || !hooks) break
       if (hooks.running()) {
         setNote('Close the game first', true)
-      } else if (await hooks.join(f.coop_invite)) {
-        rememberPartner(f)
-        setNote(`Set to join ${f.nick}. Press play.`)
       } else {
-        setNote('Could not set co-op. Is it in the usual launcher?', true)
+        // defence in depth: the list may have refreshed since the card was drawn
+        await loadBuilds()
+        const block = joinBlockText(f, builds)
+        if (block) {
+          setNote(block, true)
+        } else if (await hooks.join(f.coop_invite)) {
+          rememberPartner(f)
+          if (hooks.launch) {
+            busy = true
+            redraw()
+            try {
+              await hooks.launch()
+            } finally {
+              busy = false
+            }
+            setNote(`Set to join ${f.nick}.`)
+          } else {
+            setNote(`Set to join ${f.nick}. Press play.`)
+          }
+        } else {
+          setNote('Could not set co-op. Is it in the usual launcher?', true)
+        }
       }
       redraw()
       break
@@ -926,8 +951,23 @@ export async function joinFriend(code: string): Promise<{ ok: boolean; text: str
   const f = list?.friends.find(x => x.code === code)
   if (!f || !hooks || !f.coop_invite) return { ok: false, text: 'That friend is not hosting now' }
   if (hooks.running()) return { ok: false, text: 'Close the game first' }
-  if (await hooks.join(f.coop_invite)) rememberPartner(f)
-  else return { ok: false, text: 'Could not set co-op. Is it in the usual launcher?' }
+  // defence in depth: the list may have refreshed since the card was drawn
+  await loadBuilds()
+  const block = joinBlockText(f, builds)
+  if (block) return { ok: false, text: block }
+  if (!(await hooks.join(f.coop_invite))) return { ok: false, text: 'Could not set co-op. Is it in the usual launcher?' }
+  rememberPartner(f)
+  if (hooks.launch) {
+    busy = true
+    redraw()
+    try {
+      await hooks.launch()
+    } finally {
+      busy = false
+    }
+    redraw()
+    return { ok: true, text: `Set to join ${f.nick}.` }
+  }
   return { ok: true, text: `Set to join ${f.nick}. Press play.` }
 }
 

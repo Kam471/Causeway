@@ -1263,6 +1263,21 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_FRAME_RATE: { simple: 'The frame rate cap the launcher sets.' },
   LARP_DLSS_PATH: { simple: 'The folder with the DLSS files.' },
   LARP_FSR_PATH: { simple: 'The folder with the FSR files.' },
+  LARP_FSR_VERSION: {
+    risk: 'safe',
+    simple: 'Picks which FSR upscaler version runs on the FSR path. Auto uses the newest offered.',
+    detail: 'FSR path only, also when DLSS was picked and fell back to FSR on AMD or Intel. Auto uses the newest the runtime offers (FSR 4 where the card has it, else 3.1). 3, 3.1 and 4.0.2 pick by name; a version the card lacks falls back to newest, and the log line "FSR: upscaler version" names what ran. Does not change FSR frame generation; inert under DLSS. Not measured on AMD here.',
+  },
+  LARP_FSR_AUTO_EXPOSURE: {
+    risk: 'safe',
+    simple: 'Turns FSR auto exposure off for a fixed exposure; pair with pre-exposure 0.25.',
+    detail: 'FSR path only; inert under DLSS. Off is the active value 0, which stops FSR auto exposure. Reported to fix FSR 4 dark half-bright shadows on RDNA 3 and 4, paired with pre-exposure 0.25 (from research shared for this project, not measured here). Any other value leaves the title auto exposure on. Does not change FSR frame generation.',
+  },
+  LARP_FSR_PRE_EXPOSURE: {
+    risk: 'safe',
+    simple: 'Sets the fixed pre-exposure FSR uses each frame, replacing the title value.',
+    detail: 'FSR path only; inert under DLSS. Applied per dispatch on top of the title pre-exposure; works alone too. Only values above 0 are used and invalid values are ignored by the layer. 0.25 is the documented pair for auto exposure off. Does not change FSR frame generation. Not measured on AMD here.',
+  },
   LARP_SUBMIT_EARLY_UNLOCK: { simple: 'Lets other threads send work while one waits. Only matters under heavy load.' },
   LARP_TWIN_SKIP: { simple: 'Skips depth copies nothing reads. Turn it off if depth flickers.' },
   LARP_HDR_METADATA: { simple: 'Tells the monitor about the HDR picture. It may change the tone mapping.' },

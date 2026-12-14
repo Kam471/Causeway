@@ -813,6 +813,8 @@ function setSwitches(ops: Op[]): Promise<void> {
 
 let pendingRollback = ''
 let pendingRestore = ''
+let pendingDeleteBackup = ''
+let pendingPrune = false
 let pendingApplyAll = false
 let pendingClear = false
 /** the cache card's clear buttons (old caches, driver cache) and the save import, waiting for a second click */
@@ -831,6 +833,8 @@ function disarmAll(): void {
   pendingDelete = ''
   pendingRollback = ''
   pendingRestore = ''
+  pendingDeleteBackup = ''
+  pendingPrune = false
   pendingApplyAll = false
   pendingClear = false
   pendingSecond = ''
@@ -1555,6 +1559,19 @@ function coopWarnHtml(): string {
   return `<div class="cw-coop-warn" id="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Co-op:</b> ${esc(coopStatus)}</span></div>`
 }
 
+/** the settings.ini rows that win over the launcher's switches, on the Play page with a one-click reset */
+function iniShadowHtml(): string {
+  const s = snap?.iniShadows
+  if (!s || !s.rows.length) return '<div id="cw-ini-shadow" hidden></div>'
+  const labelOf = (r: { var: string; row: string }): string => {
+    const view = sw(r.var)
+    return view ? featureOf(view).label : r.var
+  }
+  const names = s.rows.map(labelOf).join(', ')
+  const details = s.rows.map(r => `${r.var}: ${r.iniValue} (launcher: ${r.launcherVal ? showVal(r.launcherVal) : 'nothing'})`).join('; ')
+  return `<div class="cw-coop-warn" id="cw-ini-shadow" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Game settings win:</b> in the game settings you set ${esc(names)} — ${esc(details)}. <button type="button" class="btn sm" data-action="ini-reset"${running() ? ' disabled title="Close the game first"' : ''}>${icons.revert}<span>Use launcher values</span></button></span></div>`
+}
+
 /** the multiplayer card; nothing when the daily script has no LARP_NATIVE_MODS line */
 function multiplayerCardHtml(): string {
   const mods = sw('LARP_NATIVE_MODS')
@@ -1995,6 +2012,7 @@ function renderPlay(): string {
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
       ${coopWarnHtml()}
+      ${iniShadowHtml()}
       <div class="quick-grid">${everyday}</div>
       <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Adjust before you play">
         ${adjust}
@@ -3285,6 +3303,12 @@ interface SavesInfo {
   list?: string[]
   slots?: SaveSlot[][]
   current?: SaveSlot[]
+  autoCount?: number
+  autoBytes?: number
+  pruneableCount?: number
+  pruneableBytes?: number
+  /** 0 = keep all automatic backups */
+  keepAuto?: number
 }
 
 interface SaveSlot {
@@ -3344,7 +3368,39 @@ function backupWhen(name: string): string {
 function savesText(): string {
   if (!savesInfo) return 'The play\\data folder is copied to backups before every start. Reading...'
   if (!savesInfo.count) return 'The play\\data folder is copied to backups before every start. No copy yet.'
-  return `Copied before every start. ${plural(savesInfo.count, 'copy', 'copies')}, ${bytesText(savesInfo.bytes)}. Newest ${backupWhen(savesInfo.newest ?? '')}. Nothing is ever put back by itself.`
+  const base = `Copied before every start. ${plural(savesInfo.count, 'copy', 'copies')}, ${bytesText(savesInfo.bytes)}. Newest ${backupWhen(savesInfo.newest ?? '')}. Nothing is ever put back by itself.`
+  const keep = savesInfo.keepAuto ?? 0
+  if (keep === 0) return `${base} Automatic copies are all kept; manual and before-* copies are never removed automatically.`
+  const extra = (savesInfo.pruneableCount ?? 0) > 0
+    ? ` ${savesInfo.pruneableCount} older automatic ${plural(savesInfo.pruneableCount ?? 0, 'copy', 'copies')} (${bytesText(savesInfo.pruneableBytes ?? 0)}) can be cleaned.`
+    : ''
+  return `${base} ${savesInfo.autoCount ?? 0} automatic ${plural(savesInfo.autoCount ?? 0, 'copy', 'copies')} (${bytesText(savesInfo.autoBytes ?? 0)}) are kept to the newest ${keep}; manual and before-* copies are never removed automatically.${extra}`
+}
+
+/** how many automatic backups are kept: 5, 10, 20, 50 or keep all (0); a custom saved count stays listed */
+function backupKeepSelectHtml(): string {
+  const now = savesInfo?.keepAuto ?? 10
+  const presets = [5, 10, 20, 50]
+  const values = now === 0 || presets.includes(now) ? presets : [...presets, now].sort((a, b) => a - b)
+  const options = values.map(v => `<option value="${v}"${v === now ? ' selected' : ''}>Keep newest ${v}</option>`).join('')
+  return `<select class="select-native" data-action="set-backup-keep" aria-label="Automatic backups kept" title="How many automatic backups (before each start) are kept. Manual and before-* copies are never removed automatically.">${options}<option value="0"${now === 0 ? ' selected' : ''}>Keep all</option></select>`
+}
+
+function pruneBackupsButtonHtml(): string {
+  const n = savesInfo?.pruneableCount ?? 0
+  const bytes = savesInfo?.pruneableBytes ?? 0
+  const off = running() || n === 0
+  return `<button type="button" class="btn sm cw-del" data-action="prune-backups"${off ? ' disabled' : ''} title="Deletes only the oldest automatic backups beyond the keep count. Manual and before-* copies stay.">${icons.trash}<span>Clean old automatic (${n}, ${bytesText(bytes)})</span></button>`
+}
+
+async function setBackupKeep(keep: number): Promise<void> {
+  try {
+    await invoke<number>('set_backup_keep', { keep })
+    setNotice(keep === 0 ? 'All automatic backups are kept now; nothing is removed automatically.' : `Automatic backups are kept to the newest ${keep}.`)
+  } catch (error) {
+    setNotice(`Could not change how many backups are kept: ${friendly(error)}`, true)
+  }
+  await loadSaves()
 }
 
 async function loadSaves(): Promise<void> {
@@ -3357,6 +3413,10 @@ async function loadSaves(): Promise<void> {
   if (host) host.textContent = savesText()
   const list = el('save-list')
   if (list) list.innerHTML = saveListHtml()
+  const pruneHost = el('save-prune-host')
+  if (pruneHost) pruneHost.innerHTML = pruneBackupsButtonHtml()
+  const keepHost = el('save-keep-host')
+  if (keepHost && !keepHost.contains(document.activeElement)) keepHost.innerHTML = backupKeepSelectHtml()
   void loadThumbs()
 }
 
@@ -3372,7 +3432,7 @@ function saveListHtml(): string {
         settingRow(
           `${esc(backupWhen(n))}${i === 0 ? ' <span class="cw-fact is-ok">Newest</span>' : ''}`,
           `${esc(slotsText(savesInfo?.slots?.[i]))} <code class="cw-ro">${esc(n)}</code>`,
-          `${thumbHtml(savesInfo?.slots?.[i])}<button type="button" class="btn sm" data-restore="${esc(n)}"${running() ? ' disabled' : ''} title="Your saves now are kept as a backup first">${icons.revert}<span>Put back</span></button>`,
+          `${thumbHtml(savesInfo?.slots?.[i])}<button type="button" class="btn sm" data-restore="${esc(n)}"${running() ? ' disabled' : ''} title="Your saves now are kept as a backup first">${icons.revert}<span>Put back</span></button><button type="button" class="btn sm cw-del icon-only" data-delete-backup="${esc(n)}"${running() ? ' disabled' : ''} aria-label="Delete backup ${esc(n)}" title="${/^auto-/.test(n) ? 'Delete this automatic backup copy' : 'Automatic cleanup never removes this; delete removes only this copy'}">${icons.trash}</button>`,
         ),
     )
     .join('')
@@ -3507,8 +3567,8 @@ function cacheCardRowsHtml(): string {
   const drvText = !cacheCard
     ? 'Not measured yet.'
     : drv
-      ? `${bytesText(drv.bytes)} in ${drv.files.toLocaleString('en')} files. The NVIDIA driver keeps its own copy of compiled shaders; clearing it can fix freezes after a driver update. It builds again by itself.`
-      : 'No NVIDIA driver cache on this PC.'
+      ? `${bytesText(drv.bytes)} in ${drv.files.toLocaleString('en')} files. Your graphics driver keeps its own copy of compiled shaders; clearing it can fix freezes after a driver update. It builds again by itself.`
+      : 'No driver shader cache on this PC.'
   return [
     settingRow(
       'Size',
@@ -4025,7 +4085,9 @@ function renderSettings(): string {
             `<span id="pc-saves">${esc(savesText())}</span>`,
             `<button type="button" class="btn sm" data-action="backup-saves"${running() ? ' disabled title="Close the game first"' : ''}>${icons.copy}<span>Back up now</span></button>
              <button type="button" class="btn sm" data-action="copy-backup-to" title="Copies the newest backup into a folder you pick">${icons.copy}<span>Copy a backup to...</span></button>
-             <button type="button" class="btn sm" data-open="backups">${icons.folder}<span>Open</span></button>`,
+             <button type="button" class="btn sm" data-open="backups">${icons.folder}<span>Open</span></button>
+             <span id="save-keep-host">${backupKeepSelectHtml()}</span>
+             <span id="save-prune-host">${pruneBackupsButtonHtml()}</span>`,
           )}
           <div id="save-list">${saveListHtml()}</div>
           <div id="save-import">${saveImportHtml()}</div>
@@ -4911,6 +4973,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'reset-all':
       await apply('reset_all', {})
       break
+    case 'ini-reset': {
+      const s = snap?.iniShadows
+      await apply('reset_ini_rows', { stamp: s?.stamp ?? '' })
+      if (!snap?.iniShadows.rows.length) setNotice('In-game rows reset to default. A copy is beside settings.ini: settings.ini.causeway-bak-…')
+      break
+    }
     case 'back-to-daily':
       await apply('back_to_daily', {})
       if (!changeCount()) setNotice('Back on the usual setup. Nothing is changed now.')
@@ -5082,6 +5150,32 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'import-pick':
       await importPick()
       break
+    case 'prune-backups': {
+      if (running() || !savesInfo?.pruneableCount) break
+      if (!pendingPrune) {
+        disarmAll()
+        pendingPrune = true
+        armed = { button: btn, html: btn.innerHTML }
+        btn.classList.add('is-armed')
+        btn.innerHTML = `<span>Delete ${savesInfo.pruneableCount} old automatic ${plural(savesInfo.pruneableCount, 'backup', 'backups')}? Click again</span>`
+        armTimer = window.setTimeout(disarmAll, 3500)
+        break
+      }
+      disarmAll()
+      btn.disabled = true
+      try {
+        const r = await invoke<{ deleted: string[]; freed: number; keptAuto: number }>('prune_backups')
+        setNotice(
+          r.deleted.length
+            ? `Deleted ${plural(r.deleted.length, 'old automatic backup', 'old automatic backups')}, freed ${bytesText(r.freed)}. ${plural(r.keptAuto, 'automatic backup', 'automatic backups')} kept.`
+            : 'No old automatic backups to clean.',
+        )
+      } catch (error) {
+        setNotice(`Not cleaned: ${friendly(error)}`, true)
+      }
+      await loadSaves()
+      break
+    }
     case 'copy-backup-to': {
       btn.disabled = true
       try {
@@ -5566,6 +5660,25 @@ function wireEvents(): void {
         const folder = d.import
         disarmAll()
         await importSlot(folder)
+      } else if (d.deleteBackup) {
+        if (pendingDeleteBackup !== d.deleteBackup) {
+          disarmAll()
+          pendingDeleteBackup = d.deleteBackup
+          armed = { button, html: button.innerHTML }
+          button.classList.add('is-armed')
+          button.innerHTML = '<span>Sure?</span>'
+          armTimer = window.setTimeout(disarmAll, 3500)
+          return
+        }
+        const name = d.deleteBackup
+        disarmAll()
+        try {
+          const freed = await invoke<number>('delete_backup', { name })
+          setNotice(`Deleted ${backupWhen(name)} (${bytesText(freed)} freed).`)
+        } catch (error) {
+          setNotice(`Not deleted: ${friendly(error)}`, true)
+        }
+        await loadSaves()
       } else if (d.restore) {
         if (pendingRestore !== d.restore) {
           disarmAll()
@@ -5664,6 +5777,8 @@ function wireEvents(): void {
       void setCoopCode(t.value)
     } else if (d.easy === 'weather') {
       void setSwitches(['LARP_WEATHER_FIX', 'LARP_RAIN_FIX'].filter(n => sw(n)).map(name => ({ name, on: checked })))
+    } else if (d.action === 'set-backup-keep') {
+      void setBackupKeep(Number(t.value))
     } else if (d.feat) {
       void setFeature(d.feat, { checked })
     } else if (d.featSelect) {
@@ -6145,6 +6260,7 @@ async function main(): Promise<void> {
       await setCoopCode(code)
       return coopMode(sw('LARP_COOP')!.eff) === 'join'
     },
+    launch: () => launch(),
     shown: () => tab === 'friends',
     redrawCoop: () => {
       // the share save buttons keep their focus (a pad or keyboard press arms, the next one sends)

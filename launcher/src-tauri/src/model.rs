@@ -3,7 +3,8 @@
 //! defaults, same override rules, same run-copy rewrite.
 //!
 //! The daily script is never written. A switch is every `$env:LARP_X = "..."` or
-//! `$env:LARP_X = Join-Path $var '...'` line, active or commented out (`# $env:LARP_X = ...`).
+//! `$env:LARP_X = Join-Path $var '...'` line, active or commented out (`# $env:LARP_X = ...`),
+//! or the same assignment inside a one-line `if (…) { $env:LARP_X = ... }  # note` guard.
 //! A name can have several lines (variants).
 
 use std::collections::BTreeMap;
@@ -19,7 +20,57 @@ pub static LINE_RX: LazyLock<Regex> = LazyLock::new(|| {
     .expect("switch regex")
 });
 
+/// A one-line `if (...) { $env:LARP_X = value }  # note` guard (active, or commented as a whole
+/// line with `# ` after the indent). The guard is kept byte for byte when only the value changes;
+/// lines with a second statement, an `else`, or a `{` before the assignment do not match.
+static COND_RX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"^(\s*)(#\s*)?(if\b[^{}]*\{\s*)\$env:(LARP_[A-Z0-9_]+)\s*=\s*("[^"]*"|Join-Path\s+\$\w+\s+'[^']*')(\s*\}\s*(?:#.*)?)$"#,
+    )
+    .expect("cond switch regex")
+});
+
 static NOTE_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*#\s*").expect("note regex"));
+
+/// One parsed switch line, top-level or conditional.
+struct ParsedLine<'a> {
+    is_cond: bool,
+    off: bool,
+    /// indentation for a top-level line; indentation + `if (...) { ` for a conditional (no `# `)
+    prefix: String,
+    name: &'a str,
+    val: &'a str,
+    /// text after the value: the trailing comment/note of a top-level line, or ` }...` of a guard
+    rest: &'a str,
+    note: String,
+}
+
+fn parse_line(line: &str) -> Option<ParsedLine<'_>> {
+    if let Some(m) = LINE_RX.captures(line) {
+        let note = NOTE_RX.replace(&m[5], "").trim().to_owned();
+        return Some(ParsedLine {
+            is_cond: false,
+            off: m.get(2).is_some(),
+            prefix: m.get(1)?.as_str().to_owned(),
+            name: m.get(3)?.as_str(),
+            val: m.get(4)?.as_str(),
+            rest: m.get(5)?.as_str(),
+            note,
+        });
+    }
+    let m = COND_RX.captures(line)?;
+    let rest = m.get(6)?.as_str();
+    let note = NOTE_RX.replace(rest.trim_start().trim_start_matches('}'), "").trim().to_owned();
+    Some(ParsedLine {
+        is_cond: true,
+        off: m.get(2).is_some(),
+        prefix: format!("{}{}", &m[1], &m[3]),
+        name: m.get(4)?.as_str(),
+        val: m.get(5)?.as_str(),
+        rest,
+        note,
+    })
+}
 
 /// A section header of the daily script: `# --- ab-1215 (12-09 night): QoL ... ---`.
 static HEADER_RX: LazyLock<Regex> =
@@ -98,15 +149,15 @@ impl Daily {
         let mut switches: Vec<Switch> = Vec::new();
         let mut section = String::new();
         for (i, line) in lines.iter().enumerate() {
-            let Some(m) = LINE_RX.captures(line) else {
+            let Some(p) = parse_line(line) else {
                 if let Some(h) = HEADER_RX.captures(line) {
                     section = h[1].to_owned();
                 }
                 continue;
             };
-            let name = m[3].to_owned();
-            let note = NOTE_RX.replace(&m[5], "").trim().to_owned();
-            let entry = Line { index: i, off: m.get(2).is_some(), val: m[4].to_owned(), note: note.clone() };
+            let name = p.name.to_owned();
+            let note = p.note;
+            let entry = Line { index: i, off: p.off, val: p.val.to_owned(), note: note.clone() };
             match switches.iter_mut().find(|s| s.name == name) {
                 Some(s) => {
                     if s.note.is_empty() && !note.is_empty() {
@@ -156,6 +207,8 @@ pub struct State {
     pub intro: bool,
     /// optional: a launcher.json without the key (the prototype's format) has none
     pub profiles: BTreeMap<String, Profile>,
+    /// automatic save backups kept: None = DEFAULT_KEEP_AUTO (10), Some(0) = keep all
+    pub backup_keep: Option<u64>,
     /// top-level keys causeway does not know: written back as they came
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -217,6 +270,7 @@ impl State {
         s.overrides = read_overrides(j.get("overrides"));
         s.series_s = j.get("seriesS").map(truthy).unwrap_or(false);
         s.intro = j.get("intro").map(truthy).unwrap_or(false);
+        s.backup_keep = j.get("backupKeep").and_then(|v| v.as_u64());
         if let Some(ps) = j.get("profiles").and_then(|p| p.as_object()) {
             for (name, p) in ps {
                 let Some(name) = profile_name(name) else { continue };
@@ -234,7 +288,7 @@ impl State {
             }
         }
         for (k, v) in j {
-            if !matches!(k.as_str(), "overrides" | "seriesS" | "intro" | "profiles") {
+            if !matches!(k.as_str(), "overrides" | "seriesS" | "intro" | "profiles" | "backupKeep") {
                 s.extra.insert(k, v);
             }
         }
@@ -248,6 +302,9 @@ impl State {
         j.insert("overrides".into(), write_overrides(&self.overrides));
         j.insert("seriesS".into(), self.series_s.into());
         j.insert("intro".into(), self.intro.into());
+        if let Some(k) = self.backup_keep {
+            j.insert("backupKeep".into(), k.into());
+        }
         if !self.profiles.is_empty() {
             let mut ps = serde_json::Map::new();
             for (name, p) in &self.profiles {
@@ -306,6 +363,16 @@ impl State {
         self.overrides.clear();
         self.series_s = false;
         self.intro = false;
+    }
+
+    /// Automatic save backups kept: DEFAULT_KEEP_AUTO (10) unless set; Some(0) = keep all.
+    /// A profile never carries this, so applying one leaves retention as it is.
+    pub fn backup_keep_auto(&self) -> usize {
+        match self.backup_keep {
+            Some(0) => usize::MAX,
+            Some(n) => n.min(1000) as usize,
+            None => crate::rig::DEFAULT_KEEP_AUTO,
+        }
     }
 
     /// A switch the daily script no longer has is dropped.
@@ -385,15 +452,19 @@ pub fn rewrite(daily: &Daily, state: &State) -> (Vec<String>, Vec<String>) {
         };
         for l in &s.lines {
             let orig = &daily.lines[l.index];
-            let Some(m) = LINE_RX.captures(orig) else { continue };
-            let ind = &m[1];
-            let rest = &m[5];
+            let Some(p) = parse_line(orig) else { continue };
             let new = if pick.is_some_and(|p| p.index == l.index) {
-                format!("{ind}$env:{} = {}{rest}", s.name, o.val)
+                // active or commented, top-level or guarded: the guard and the note stay byte for byte
+                format!("{}$env:{} = {}{}", p.prefix, s.name, o.val, p.rest)
             } else if l.off {
                 continue;
+            } else if p.is_cond {
+                // a one-line guard: comment the whole line, never the assignment inside the braces
+                // (that would comment out the closing brace and leave an unclosed block)
+                let ws = orig.len() - orig.trim_start().len();
+                format!("{}# {}", &orig[..ws], &orig[ws..])
             } else {
-                format!("{ind}# $env:{} = {}{rest}", s.name, l.val)
+                format!("{}# $env:{} = {}{}", p.prefix, s.name, l.val, p.rest)
             };
             if &new != orig {
                 out[l.index] = new.clone();
@@ -423,7 +494,7 @@ pub fn diff(daily: &Daily, state: &State) -> Vec<DiffLine> {
         .filter(|(_, (new, old))| new != old)
         .map(|(i, (new, old))| DiffLine {
             line: i + 1,
-            name: LINE_RX.captures(old).map(|m| m[3].to_owned()).unwrap_or_default(),
+            name: parse_line(old).map(|p| p.name.to_owned()).unwrap_or_default(),
             before: old.clone(),
             after: new.clone(),
         })
@@ -955,6 +1026,34 @@ $env:LARP_C = \"1\"
     }
 
     #[test]
+    fn backup_keep_round_trips_absent_is_none_zero_is_keep_all() {
+        let plain = State::from_json("{\"overrides\":{},\"seriesS\":false,\"intro\":false}");
+        assert_eq!(plain.backup_keep, None);
+        assert_eq!(plain.backup_keep_auto(), 10);
+        assert!(!plain.to_json().contains("backupKeep"), "written only when set");
+        let zero = State::from_json("{\"overrides\":{},\"backupKeep\":0}");
+        assert_eq!(zero.backup_keep, Some(0));
+        assert_eq!(zero.backup_keep_auto(), usize::MAX, "0 keeps every automatic backup");
+        assert!(zero.extra.is_empty(), "backupKeep is a known key, not kept as extra");
+        let back = State::from_json(&zero.to_json());
+        assert_eq!(back.backup_keep, Some(0));
+        assert!(back.to_json().contains("\"backupKeep\": 0"));
+        assert_eq!(State::from_json("{\"backupKeep\":25}").backup_keep_auto(), 25);
+        assert_eq!(State::from_json("{\"backupKeep\":99999}").backup_keep_auto(), 1000);
+        assert_eq!(State::from_json("{\"backupKeep\":\"x\"}").backup_keep, None);
+        // a profile never carries the retention count and applying one leaves it alone
+        let d = daily();
+        let mut st = State::default();
+        set(&mut st, &d, "LARP_GAMMA", true, None);
+        st.backup_keep = Some(4);
+        st.save_profile("kept");
+        st.backup_keep = Some(7);
+        st.apply_profile(&d, "kept").unwrap();
+        assert_eq!(st.backup_keep, Some(7));
+        assert_eq!(State::from_json(&st.to_json()).backup_keep, Some(7));
+    }
+
+    #[test]
     fn old_launcher_json_loads_and_saves_without_new_keys() {
         // the prototype's file, byte for byte what it writes when nothing is chosen
         let old = "{\"overrides\":{},\"seriesS\":false,\"intro\":false}";
@@ -1049,6 +1148,107 @@ $env:LARP_C = \"1\"
         assert_eq!(got[0].before, "$env:LARP_ALPHA = \"1\"  # alpha: first note");
         assert_eq!(got[0].after, "# $env:LARP_ALPHA = \"1\"  # alpha: first note");
         assert_eq!(got[2].after, "$env:LARP_DIR = Join-Path $bin 'no-streamline'");
+    }
+
+    // The one-line guards of the daily script: lines 75, 115, 116, 117.
+    const COND_FIXTURE: &str = concat!(
+        "if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\\by-hash\r\n",
+        "if (Test-Path (Join-Path $bin 'shader-replace-200')) { $env:LARP_SHADER_REPLACE = Join-Path $bin 'shader-replace-200' }  # 2.0.0: compiled shader replacements\r\n",
+        "if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'streamline' }  # 12-09: Streamline 2.14.16; 'no-streamline' = the layer's NGX path\r\n",
+        "if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = \"streamline\" }  # 12-09: frame generation through Streamline\r\n",
+    );
+
+    #[test]
+    fn conditional_one_liners_are_switches() {
+        let d = Daily::parse(COND_FIXTURE);
+        let names: Vec<_> = d.switches.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["LARP_BY_HASH_DIR", "LARP_SHADER_REPLACE", "LARP_STREAMLINE_DIR", "LARP_FRAME_GENERATOR"]
+        );
+        let val = |n: &str| d.default_of(n).unwrap();
+        assert_eq!(val("LARP_BY_HASH_DIR"), Value { on: true, val: "Join-Path $bin 'by-hash'".into() });
+        assert_eq!(val("LARP_SHADER_REPLACE"), Value { on: true, val: "Join-Path $bin 'shader-replace-200'".into() });
+        assert_eq!(val("LARP_STREAMLINE_DIR"), Value { on: true, val: "Join-Path $bin 'streamline'".into() });
+        assert_eq!(val("LARP_FRAME_GENERATOR"), Value { on: true, val: "\"streamline\"".into() });
+        assert_eq!(
+            d.get("LARP_FRAME_GENERATOR").unwrap().note,
+            "12-09: frame generation through Streamline"
+        );
+        assert!(!d.get("LARP_FRAME_GENERATOR").unwrap().note.contains('}'));
+        assert_eq!(d.get("LARP_SHADER_REPLACE").unwrap().note, "2.0.0: compiled shader replacements");
+    }
+
+    #[test]
+    fn conditional_off_comments_the_whole_line() {
+        let d = Daily::parse(COND_FIXTURE);
+        let mut st = State::default();
+        set(&mut st, &d, "LARP_FRAME_GENERATOR", false, None);
+        set(&mut st, &d, "LARP_STREAMLINE_DIR", false, None);
+        let (out, changed) = rewrite(&d, &st);
+        assert_eq!(
+            changed,
+            [
+                "# if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'streamline' }  # 12-09: Streamline 2.14.16; 'no-streamline' = the layer's NGX path",
+                "# if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = \"streamline\" }  # 12-09: frame generation through Streamline",
+            ]
+        );
+        assert!(changed.iter().all(|l| l.starts_with("# if (") && !l.contains("{# $env")));
+        // the output stays valid PowerShell and still reads as the same switches, off
+        let again = Daily::parse(&out.join("\r\n"));
+        for n in ["LARP_STREAMLINE_DIR", "LARP_FRAME_GENERATOR"] {
+            let v = again.default_of(n).unwrap();
+            assert!(!v.on, "{n}");
+            assert_eq!(v.val, d.default_of(n).unwrap().val);
+        }
+        // whitepsace before the guard is kept and the comment goes right after it
+        let ind = Daily::parse("    if ($true) { $env:LARP_X = \"1\" }  # x\n");
+        let mut s2 = State::default();
+        set(&mut s2, &ind, "LARP_X", false, None);
+        assert_eq!(rewrite(&ind, &s2).1, ["    # if ($true) { $env:LARP_X = \"1\" }  # x"]);
+    }
+
+    #[test]
+    fn conditional_on_substitutes_inside_the_guard() {
+        let d = Daily::parse(COND_FIXTURE);
+        let mut st = State::default();
+        set(&mut st, &d, "LARP_STREAMLINE_DIR", true, Some("Join-Path $bin 'no-streamline'"));
+        set(&mut st, &d, "LARP_FRAME_GENERATOR", true, Some("\"dlss\""));
+        let (out, changed) = rewrite(&d, &st);
+        assert_eq!(
+            changed,
+            [
+                "if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'no-streamline' }  # 12-09: Streamline 2.14.16; 'no-streamline' = the layer's NGX path",
+                "if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = \"dlss\" }  # 12-09: frame generation through Streamline",
+            ]
+        );
+        let again = Daily::parse(&out.join("\r\n"));
+        assert_eq!(again.default_of("LARP_STREAMLINE_DIR").unwrap().val, "Join-Path $bin 'no-streamline'");
+        assert_eq!(again.default_of("LARP_FRAME_GENERATOR").unwrap().val, "\"dlss\"");
+        // diff names the guarded switch, not the condition
+        let got = diff(&d, &st);
+        assert_eq!(got.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["LARP_STREAMLINE_DIR", "LARP_FRAME_GENERATOR"]);
+        assert_eq!(got[0].line, 3);
+    }
+
+    #[test]
+    fn no_overrides_changes_nothing_with_conditionals() {
+        let d = Daily::parse(COND_FIXTURE);
+        let (out, changed) = rewrite(&d, &State::default());
+        assert!(changed.is_empty());
+        assert_eq!(out, d.lines);
+    }
+
+    #[test]
+    fn multi_statement_lines_are_not_switches() {
+        let d = Daily::parse(concat!(
+            "if ($true) { $env:LARP_A = \"1\"; $env:LARP_B = \"2\" }\r\n",
+            "if ($true) { $env:LARP_C = \"1\" } else { $env:LARP_D = \"2\" }\r\n",
+            "if ($true) { $env:LARP_E = \"1\" } # one\r\n",
+        ));
+        let names: Vec<_> = d.switches.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["LARP_E"], "only the single-assignment guard is a switch");
+        assert!(d.default_of("LARP_A").is_none() && d.default_of("LARP_C").is_none());
     }
 
     #[test]

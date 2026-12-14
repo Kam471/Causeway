@@ -372,6 +372,242 @@ pub fn with_next_start(text: &str, word: &str) -> String {
     format!("{text}{sep}next_start = {word}{nl}")
 }
 
+/// The game's settings.ini rows that drop a launch script variable (launch.ps1 `$rowVars`),
+/// kept verbatim and in the same order as the script's table.
+pub const ROW_VARS: &[(&str, &str)] = &[
+    ("resolution", "LARP_RESOLUTION"),
+    ("frame_rate", "LARP_FRAME_RATE"),
+    ("upscaler", "LARP_UPSCALER"),
+    ("upscaler_mode", "LARP_UPSCALER_SCALE"),
+    ("upscaler_sharpening", "LARP_SHARPENING"),
+    ("frame_generation", "LARP_FRAME_GENERATION"),
+    ("frame_generator", "LARP_FRAME_GENERATOR"),
+    ("fullscreen", "LARP_FULLSCREEN"),
+    ("mfg_unlocker", "LARP_MFG_UNLOCKER_SETTING"),
+    ("keyboard_prompts", "LARP_KEY_PROMPTS"),
+    ("ds_haptics", "LARP_DS_HAPTICS"),
+    ("haptics_gain", "LARP_HAPTICS_GAIN_DB"),
+    ("ds_trigger_rumble", "LARP_DS_TRIGGER_RUMBLE"),
+    ("pad_rumble", "LARP_RUMBLE"),
+    ("vehicle_camera", "LARP_VEHICLE_AUTO_CENTER"),
+    ("ray_tracing", "LARP_RAY_TRACING"),
+    ("graphics", "LARP_GRAPHICS"),
+    ("reflex", "LARP_REFLEX"),
+    ("texture_detail", "LARP_TEXTURE_DETAIL"),
+    ("first_person", "LARP_FIRST_PERSON"),
+    ("first_person_fov", "LARP_FIRST_PERSON_FOV"),
+    ("ultrawide_hud", "LARP_ULTRAWIDE_HUD"),
+    ("exit_game", "LARP_EXIT_GAME"),
+    ("pad_hides_cursor", "LARP_PAD_HIDES_CURSOR"),
+];
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IniShadow {
+    /// the row name as launch.ps1's table has it (lowercase)
+    pub row: String,
+    /// the launch script environment variable the row drops
+    pub var: String,
+    /// the value in settings.ini, without surrounding quotes or a trailing comment
+    pub ini_value: String,
+    /// what the launcher's choices give this run; None: the launcher sets nothing (line off or unknown)
+    pub launcher_val: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IniShadows {
+    /// the settings.ini file name only ("" when there is none)
+    pub path: String,
+    /// "<mtime_nanos>:<len>" of the file the rows were read from
+    pub stamp: String,
+    pub rows: Vec<IniShadow>,
+}
+
+/// One `key = value` assignment of a settings.ini line: the key as written and the byte span of
+/// its value (quotes included, trailing whitespace and ; / # comment left out).
+struct RowAssign<'a> {
+    key: &'a str,
+    raw_value: &'a str,
+    value_start: usize,
+    value_end: usize,
+}
+
+fn parse_row_assignment(line: &str) -> Option<RowAssign<'_>> {
+    let b = line.as_bytes();
+    let mut i = 0;
+    // a BOM may sit before the first key (rig.rs coop_crash strips it the same way)
+    if line.starts_with('\u{feff}') {
+        i = '\u{feff}'.len_utf8();
+    }
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    let key_start = i;
+    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+        i += 1;
+    }
+    if i == key_start {
+        return None;
+    }
+    let key = &line[key_start..i];
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i >= b.len() || b[i] != b'=' {
+        return None;
+    }
+    i += 1;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    let value_start = i;
+    let value_end;
+    if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+        let quote = b[i];
+        i += 1;
+        while i < b.len() && b[i] != quote {
+            i += 1;
+        }
+        if i < b.len() {
+            i += 1;
+        }
+        value_end = i;
+    } else {
+        while i < b.len() && b[i] != b';' && b[i] != b'#' {
+            i += 1;
+        }
+        let mut end = i;
+        while end > value_start && (b[end - 1] == b' ' || b[end - 1] == b'\t') {
+            end -= 1;
+        }
+        value_end = end;
+    }
+    Some(RowAssign { key, raw_value: &line[value_start..value_end], value_start, value_end })
+}
+
+fn unquote_trim(raw: &str) -> String {
+    let t = raw.trim();
+    let t = t
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .or_else(|| t.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+        .unwrap_or(t);
+    t.trim().to_owned()
+}
+
+/// The settings.ini rows that differ from "default", in file order, duplicates last-wins:
+/// (row name as ROW_VARS has it, value without quotes or trailing comment). Rows that are not
+/// in ROW_VARS, and "default" (any case, quoted or not), are left out.
+pub fn ini_shadows_in(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in model::split_lines(text) {
+        let Some(a) = parse_row_assignment(&line) else { continue };
+        let Some(&(row, _)) = ROW_VARS.iter().find(|(r, _)| r.eq_ignore_ascii_case(a.key)) else { continue };
+        let val = unquote_trim(a.raw_value);
+        if val.is_empty() || val.eq_ignore_ascii_case("default") {
+            continue;
+        }
+        match out.iter_mut().find(|(r, _)| r == row) {
+            Some(slot) => slot.1 = val,
+            None => out.push((row.to_owned(), val)),
+        }
+    }
+    out
+}
+
+/// settings.ini with the value of EVERY occurrence of the given rows set to "default": the key,
+/// quotes, spacing, trailing comment, BOM and line endings elsewhere are kept byte for byte.
+pub fn with_rows_default(text: &str, rows: &[&str]) -> String {
+    let low: Vec<String> = rows.iter().map(|r| r.to_ascii_lowercase()).collect();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+        let line = &rest[..end];
+        let eol_len = if rest[end..].starts_with("\r\n") {
+            2
+        } else if end < rest.len() {
+            1
+        } else {
+            0
+        };
+        match parse_row_assignment(line) {
+            Some(a) if low.iter().any(|r| r.eq_ignore_ascii_case(a.key)) => {
+                out.push_str(&line[..a.value_start]);
+                out.push_str("default");
+                out.push_str(&line[a.value_end..]);
+            }
+            _ => out.push_str(line),
+        }
+        out.push_str(&rest[end..end + eol_len]);
+        rest = &rest[end + eol_len..];
+    }
+    out
+}
+
+fn ini_stamp(meta: &fs::Metadata) -> String {
+    format!("{}:{}", nanos(meta.modified().ok()), meta.len())
+}
+
+/// The newest settings.ini's rows that override the launcher's switches, with what the launcher
+/// would set for each. No file or unreadable: empty rows, no banner.
+pub fn ini_shadows(paths: &Paths, daily: &Daily, state: &State) -> IniShadows {
+    let Some(ini) = game_settings_ini(paths) else { return IniShadows::default() };
+    let path = ini.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = fs::metadata(&ini).map(|m| ini_stamp(&m)).unwrap_or_default();
+    let Ok(text) = fs::read_to_string(&ini) else { return IniShadows { path, stamp, rows: Vec::new() } };
+    let rows = ini_shadows_in(&text)
+        .into_iter()
+        .filter_map(|(row, ini_value)| {
+            let var = ROW_VARS.iter().find(|(r, _)| *r == row).map(|(_, v)| (*v).to_owned())?;
+            let launcher_val = state.effective(daily, &var).filter(|v| v.on).map(|v| v.val);
+            Some(IniShadow { row, var, ini_value, launcher_val })
+        })
+        .collect();
+    IniShadows { path, stamp, rows }
+}
+
+/// One-click reconcile: every row of settings.ini that overrides a launcher switch goes back to
+/// "default". Refuses while the game runs, when there is no settings.ini, when it can not be read,
+/// or when it changed since the banner was shown (stale stamp). The original is copied beside it
+/// as settings.ini.causeway-bak-YYYYMMDD-HHMMSS first; the new text is written .tmp and renamed
+/// over. Returns the backup path (empty when there was nothing to reset; no copy is made then).
+pub fn reset_ini_rows(paths: &Paths, stamp: &str) -> Result<PathBuf> {
+    if game_running() {
+        bail!("Close the game first: it holds settings.ini");
+    }
+    let Some(ini) = game_settings_ini(paths) else { bail!("No settings.ini yet") };
+    let text = fs::read_to_string(&ini).with_context(|| format!("Reading {}, so it was not changed", ini.display()))?;
+    let meta = fs::metadata(&ini).with_context(|| format!("Reading {}", ini.display()))?;
+    if ini_stamp(&meta) != stamp {
+        bail!("settings.ini changed since this was shown. Open the page again and check the rows");
+    }
+    let found = ini_shadows_in(&text);
+    let rows: Vec<&str> = found.iter().map(|(r, _)| r.as_str()).collect();
+    let new = with_rows_default(&text, &rows);
+    if new == text {
+        return Ok(PathBuf::new());
+    }
+    let base = format!("settings.ini.causeway-bak-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let mut backup = ini.with_file_name(&base);
+    let mut n = 1;
+    while backup.exists() {
+        n += 1;
+        backup = ini.with_file_name(format!("{base}-{n}"));
+    }
+    fs::copy(&ini, &backup).with_context(|| format!("Saving a copy of settings.ini to {}", backup.display()))?;
+    let tmp = state_sibling(&ini, ".tmp");
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp).with_context(|| format!("Writing {}", tmp.display()))?;
+        f.write_all(new.as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
+        f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
+    }
+    fs::rename(&tmp, &ini).with_context(|| format!("Writing {}", ini.display()))?;
+    Ok(backup)
+}
+
 pub fn next_start(paths: &Paths) -> Option<String> {
     let ini = game_settings_ini(paths)?;
     next_start_in(&fs::read_to_string(ini).ok()?)
@@ -425,12 +661,16 @@ pub fn safe_tweaks(daily: &Daily, state: &mut State) {
     state.series_s = true;
     state.set(daily, "LARP_FRAME_GENERATION", false, None);
     if let Some(sw) = daily.get("LARP_STREAMLINE_DIR") {
-        // frame generation is streamline: its "no-streamline" line turns it off entirely
-        let none = sw.lines.iter().find(|l| l.val.trim_end_matches(['\'', '"']).to_lowercase().ends_with("no-streamline")).map(|l| l.val.clone());
-        if let Some(val) = none {
-            state.set(daily, "LARP_FRAME_GENERATOR", false, None);
-            state.set(daily, "LARP_STREAMLINE_DIR", true, Some(val));
-        }
+        // frame generation is streamline: its "no-streamline" line (or the value the release
+        // shape's guarded line takes, substituted inside the guard) turns it off entirely
+        let none = sw
+            .lines
+            .iter()
+            .find(|l| l.val.trim_end_matches(['\'', '"']).to_lowercase().ends_with("no-streamline"))
+            .map(|l| l.val.clone())
+            .unwrap_or_else(|| "Join-Path $bin 'no-streamline'".into());
+        state.set(daily, "LARP_FRAME_GENERATOR", false, None);
+        state.set(daily, "LARP_STREAMLINE_DIR", true, Some(none));
     }
     if daily.contains("LARP_RT_PRESET") {
         state.set(daily, "LARP_RT_PRESET", true, Some("\"fast\"".to_owned()));
@@ -457,6 +697,8 @@ pub fn launch_with(paths: &Paths, tweak: impl FnOnce(&Daily, &mut State)) -> Res
     }
     // a copy of the saves before every start; no copy, no start
     backup_saves(paths, "auto").context("Backing up the saves before the start")?;
+    // housekeeping never blocks a start: keep only the newest automatic copies
+    let _ = prune_backups(paths, state.backup_keep_auto());
     let mut args = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", paths.run.display());
     if state.intro {
         args.push_str(" -Intro");
@@ -692,6 +934,110 @@ pub fn backup_saves(paths: &Paths, tag: &str) -> Result<String> {
     Ok(name)
 }
 
+/// Automatic save backups kept when launcher.json names no count. Manual and before-* copies
+/// are never counted or removed by automatic pruning.
+pub const DEFAULT_KEEP_AUTO: usize = 10;
+
+/// The tag a backup folder name starts with: before-friend-save, before-restore, before-import,
+/// manual or auto (longest prefix first); anything else is "other".
+pub fn backup_tag(name: &str) -> &str {
+    for t in ["before-friend-save", "before-restore", "before-import", "manual", "auto"] {
+        if name.starts_with(t) && name[t.len()..].starts_with('-') {
+            return t;
+        }
+    }
+    "other"
+}
+
+/// Finished backup folders, oldest first by (modified, name); .partial copies are never listed.
+fn list_backups(paths: &Paths) -> Vec<(SystemTime, String)> {
+    let root = backups_dir(paths);
+    let mut names: Vec<(SystemTime, String)> = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
+        .filter(|(_, n)| !n.ends_with(".partial"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The automatic backups an oldest-first list says to delete when the newest `keep` stay.
+/// Manual and before-* copies, unknown names and .partial folders are never candidates.
+/// keep 0 or usize::MAX means keep all (the saved 0 sentinel).
+pub fn prune_candidates(sorted: &[(SystemTime, String)], keep: usize) -> Vec<String> {
+    if keep == 0 || keep == usize::MAX {
+        return Vec::new();
+    }
+    let autos: Vec<&(SystemTime, String)> = sorted.iter().filter(|(_, n)| backup_tag(n) == "auto").collect();
+    let drop = autos.len().saturating_sub(keep);
+    autos.iter().take(drop).map(|(_, n)| n.clone()).collect()
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneReport {
+    pub deleted: Vec<String>,
+    pub freed: u64,
+    /// automatic backups still kept after the prune
+    pub kept_auto: usize,
+}
+
+/// Deletes one finished backup folder: refused while the game runs, for a name that is not a
+/// plain backup name, and for anything that resolves outside the backups folder. The folder is
+/// renamed to <name>.deleting-<pid> before its files go, so a half-deleted copy never keeps a
+/// valid-looking name. Returns the bytes freed.
+pub fn delete_backup(paths: &Paths, name: &str) -> Result<u64> {
+    if game_running() {
+        bail!("Close the game first");
+    }
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') || name.ends_with(".partial") {
+        bail!("That is not a backup name");
+    }
+    let root = backups_dir(paths);
+    let dir = root.join(name);
+    if !dir.is_dir() {
+        bail!("{name} is not in the backups");
+    }
+    let (Ok(root_c), Ok(dir_c)) = (root.canonicalize(), dir.canonicalize()) else {
+        bail!("{name} is not in the backups");
+    };
+    if !dir_c.starts_with(&root_c) || dir_c == root_c {
+        bail!("That is not a backup name");
+    }
+    let freed = tree_bytes(&dir);
+    let mut hidden = root.join(format!("{name}.deleting-{}", std::process::id()));
+    let mut n = 1;
+    while hidden.exists() {
+        n += 1;
+        hidden = root.join(format!("{name}.deleting-{}-{n}", std::process::id()));
+    }
+    fs::rename(&dir, &hidden).with_context(|| format!("Removing {}", dir.display()))?;
+    if let Err(e) = fs::remove_dir_all(&hidden) {
+        let _ = fs::rename(&hidden, &dir);
+        return Err(anyhow::Error::new(e).context(format!("Removing {}", dir.display())));
+    }
+    Ok(freed)
+}
+
+/// Deletes the oldest automatic backups beyond the newest `keep` (0 or usize::MAX = keep all).
+/// Manual and before-restore/import/friend-save copies, .partial folders and unknown names are
+/// never candidates. Fails on the first delete that fails; what was already deleted stays gone.
+pub fn prune_backups(paths: &Paths, keep: usize) -> Result<PruneReport> {
+    let sorted = list_backups(paths);
+    let total_auto = sorted.iter().filter(|(_, n)| backup_tag(n) == "auto").count();
+    let mut report = PruneReport { deleted: Vec::new(), freed: 0, kept_auto: total_auto };
+    for name in prune_candidates(&sorted, keep) {
+        let freed = delete_backup(paths, &name).with_context(|| format!("Deleting {name}"))?;
+        report.freed += freed;
+        report.deleted.push(name);
+    }
+    report.kept_auto = total_auto.saturating_sub(report.deleted.len());
+    Ok(report)
+}
+
 /// Copies the newest finished backup folder into `dest` (a folder the player picked), as `dest\<name>`.
 /// Reads only the backups; play\data and the backups stay as they are. Returns the folder name.
 pub fn copy_newest_backup_to(paths: &Paths, dest: &Path) -> Result<String> {
@@ -699,14 +1045,8 @@ pub fn copy_newest_backup_to(paths: &Paths, dest: &Path) -> Result<String> {
         bail!("{} is not a folder", dest.display());
     }
     let root = backups_dir(paths);
-    let (_, name) = fs::read_dir(&root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
-        .filter(|(_, n)| !n.ends_with(".partial"))
-        .max()
+    let (_, name) = list_backups(paths)
+        .pop()
         .ok_or_else(|| anyhow::anyhow!("There is no backup yet. Back up now first"))?;
     // never into the saves or the backups themselves
     let inside = |dir: &Path| match (dest.canonicalize(), dir.canonicalize()) {
@@ -743,6 +1083,14 @@ pub struct SavesInfo {
     pub slots: Vec<Vec<SaveSlot>>,
     /// what play\data holds now
     pub current: Vec<SaveSlot>,
+    /// automatic (before-a-start) copies: how many and their size
+    pub auto_count: usize,
+    pub auto_bytes: u64,
+    /// automatic copies older than the keep count: what "clean old automatic backups" deletes
+    pub pruneable_count: usize,
+    pub pruneable_bytes: u64,
+    /// automatic copies kept: 0 = keep all
+    pub keep_auto: usize,
 }
 
 /// One story save, read from the small header file "1" of its slot: only read, never written.
@@ -999,20 +1347,39 @@ pub fn save_slots(data: &Path) -> Vec<SaveSlot> {
 
 pub fn saves_info(paths: &Paths) -> SavesInfo {
     let root = backups_dir(paths);
-    let mut names: Vec<(SystemTime, String)> = fs::read_dir(&root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
-        .filter(|(_, n)| !n.ends_with(".partial"))
-        .collect();
-    names.sort();
-    let bytes = names.iter().map(|(_, n)| tree_bytes(&root.join(n))).sum();
+    let names = list_backups(paths);
+    // per-name sizes measured once, shared by the total, automatic and pruneable sums
+    let sized: Vec<(&str, u64)> = names.iter().map(|(_, n)| (n.as_str(), tree_bytes(&root.join(n)))).collect();
+    let bytes = sized.iter().map(|(_, b)| *b).sum();
+    let auto_count = sized.iter().filter(|(n, _)| backup_tag(n) == "auto").count();
+    let auto_bytes = sized.iter().filter(|(n, _)| backup_tag(n) == "auto").map(|(_, b)| *b).sum();
+    let state = paths.read_state_file().0;
+    let keep = state.backup_keep_auto();
+    let keep_auto = if keep == usize::MAX { 0 } else { keep };
+    let candidates = prune_candidates(&names, keep);
+    let pruneable_count = candidates.len();
+    let pruneable_bytes: u64 = candidates
+        .iter()
+        .map(|c| sized.iter().find(|(n, _)| *n == c.as_str()).map(|(_, b)| *b).unwrap_or(0))
+        .sum();
     let list: Vec<String> = names.iter().rev().take(12).map(|(_, n)| n.clone()).collect();
     let slots = list.iter().map(|n| save_slots(&root.join(n))).collect();
     let current = save_slots(&saves_dir(paths));
-    SavesInfo { path: root.display().to_string(), count: names.len(), bytes, newest: names.pop().map(|(_, n)| n), list, slots, current }
+    let newest = names.last().map(|(_, n)| n.clone());
+    SavesInfo {
+        path: root.display().to_string(),
+        count: names.len(),
+        bytes,
+        newest,
+        list,
+        slots,
+        current,
+        auto_count,
+        auto_bytes,
+        pruneable_count,
+        pruneable_bytes,
+        keep_auto,
+    }
 }
 
 /// Puts a backup back. Nothing is deleted: the saves there now are first moved into the backups as
@@ -1413,6 +1780,33 @@ mod tests {
     }
 
     #[test]
+    fn safe_start_disables_streamline_on_release_shape() {
+        // release launch.ps1: conditional lines only, no "no-streamline" line of its own
+        let daily = Daily::parse(concat!(
+            "if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'streamline' }  # dir\r\n",
+            "if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = \"streamline\" }  # fg\r\n",
+            "$env:LARP_FRAME_GENERATION = \"4\"  # fg\r\n",
+        ));
+        let mut state = State::default();
+        safe_tweaks(&daily, &mut state);
+        assert!(state.series_s);
+        assert!(!state.effective(&daily, "LARP_FRAME_GENERATION").unwrap().on);
+        assert!(!state.effective(&daily, "LARP_FRAME_GENERATOR").unwrap().on);
+        assert!(state.effective(&daily, "LARP_STREAMLINE_DIR").unwrap().val.contains("no-streamline"));
+        let (out, changed) = model::rewrite(&daily, &state);
+        assert_eq!(
+            changed,
+            [
+                "if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'no-streamline' }  # dir",
+                "# if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = \"streamline\" }  # fg",
+                "# $env:LARP_FRAME_GENERATION = \"4\"  # fg",
+            ],
+            "the FG guard line is commented whole"
+        );
+        assert!(out[1].starts_with("# if (") && !out[1].contains("{# $env"));
+    }
+
+    #[test]
     fn build_file_names_the_installed_exe() {
         let hash = [0x79, 0xb6, 0xad, 0xff, 0x4e, 0xe5, 0x27, 0xc3, 0x11];
         assert_eq!(build_file_name("ab-1226 79b6adff4ee527c3\n", &hash).as_deref(), Some("ab-1226"));
@@ -1451,6 +1845,259 @@ mod tests {
         assert_eq!(parse_save_header(&b), Some(("(Autosave) Car Service".to_owned(), 50)));
         b[0] = 7;
         assert_eq!(parse_save_header(&b), None);
+    }
+
+    #[test]
+    fn ini_shadows_names_only_non_default_mapped_rows() {
+        let text = "[Game]\r\nupscaler=dlss\r\nray_tracing = off\r\nresolution=default\r\nvolume=3\r\nnext_start=safe\r\n";
+        let got = ini_shadows_in(text);
+        assert_eq!(
+            got,
+            vec![("upscaler".to_owned(), "dlss".to_owned()), ("ray_tracing".to_owned(), "off".to_owned())]
+        );
+        // the struct form carries the variable name and what the launcher would set
+        let root = scratch("ini-shadows");
+        fs::create_dir_all(root.join("play").join("data").join("Title")).unwrap();
+        fs::write(root.join("play").join("data").join("Title").join("settings.ini"), text).unwrap();
+        let paths = Paths::at(root.clone());
+        let daily = Daily::parse("$env:LARP_UPSCALER = \"dlss\"\r\n$env:LARP_RAY_TRACING = \"reduced\"\r\n");
+        let mut state = State::default();
+        state.set(&daily, "LARP_UPSCALER", false, None);
+        let shown = ini_shadows(&paths, &daily, &state);
+        assert_eq!(shown.path, "settings.ini");
+        assert!(!shown.stamp.is_empty() && !shown.stamp.ends_with(":0"));
+        assert_eq!(shown.rows.len(), 2);
+        assert_eq!(shown.rows[0].row, "upscaler");
+        assert_eq!(shown.rows[0].var, "LARP_UPSCALER");
+        assert_eq!(shown.rows[0].ini_value, "dlss");
+        assert_eq!(shown.rows[0].launcher_val, None, "a switched-off launcher line sets nothing");
+        assert_eq!(shown.rows[1].var, "LARP_RAY_TRACING");
+        assert_eq!(shown.rows[1].launcher_val.as_deref(), Some("\"reduced\""));
+        // no settings.ini at all: empty rows, no banner
+        let empty = ini_shadows(&Paths::at(scratch("ini-missing")), &daily, &state);
+        assert!(empty.rows.is_empty() && empty.stamp.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ini_shadow_keys_default_and_quotes_are_forgiving() {
+        let text = "Upscaler = \"DLSS\"\r\nREFLEX = Default\r\ngraphics = Full ; hi\r\n";
+        let got = ini_shadows_in(text);
+        assert_eq!(
+            got,
+            vec![("upscaler".to_owned(), "DLSS".to_owned()), ("graphics".to_owned(), "Full".to_owned())]
+        );
+        assert_eq!(ini_shadows_in("frame_generator = off ; note\n"), vec![("frame_generator".to_owned(), "off".to_owned())]);
+        assert_eq!(ini_shadows_in("\u{feff}upscaler = 'dlss' # x\n"), vec![("upscaler".to_owned(), "dlss".to_owned())]);
+        // duplicates: last wins for display
+        let dup = ini_shadows_in("upscaler = dlss\nupscaler = fsr\n");
+        assert_eq!(dup, vec![("upscaler".to_owned(), "fsr".to_owned())]);
+    }
+
+    #[test]
+    fn with_rows_default_rewrites_every_occurrence_and_nothing_else() {
+        let text = "\u{feff}[Game]\r\nupscaler = \"dlss\" ; chosen\r\nresolution=default\r\nUpscaler  =  \"fsr\" # both\r\nnext_start = safe\r\nvolume = 3\r\n";
+        let once = with_rows_default(text, &["upscaler"]);
+        assert_eq!(
+            once,
+            "\u{feff}[Game]\r\nupscaler = default ; chosen\r\nresolution=default\r\nUpscaler  =  default # both\r\nnext_start = safe\r\nvolume = 3\r\n"
+        );
+        assert_eq!(with_rows_default(&once, &["upscaler"]), once, "idempotent");
+        // unrelated rows and CRLF/LF bytes stay as they were
+        let lf = "a = 1\nray_tracing = off ; note\nb = 2";
+        assert_eq!(with_rows_default(lf, &["ray_tracing"]), "a = 1\nray_tracing = default ; note\nb = 2");
+        assert_eq!(with_rows_default(lf, &[]), lf);
+    }
+
+    #[test]
+    fn row_vars_mirror_launch_ps1() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../package/play/bin/launch.ps1");
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).replace('\u{feff}', "");
+        let start = text.find("$rowVars = @{").expect("launch.ps1 has the rowVars table");
+        let block = &text[start..start + text[start..].find('}').expect("rowVars table ends")];
+        let rx = Regex::new(r"([a-z0-9_]+)\s*=\s*'((?:LARP_)[A-Z0-9_]+)'").unwrap();
+        let mut from_script: Vec<(String, String)> = rx
+            .captures_iter(block)
+            .map(|m| (m[1].to_owned(), m[2].to_owned()))
+            .collect();
+        let mut ours: Vec<(String, String)> = ROW_VARS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        from_script.sort();
+        ours.sort();
+        assert_eq!(from_script.len(), 24);
+        assert_eq!(from_script, ours, "ROW_VARS mirrors launch.ps1's $rowVars");
+    }
+
+    #[test]
+    fn reset_ini_rows_backs_up_and_refuses_stale_stamp() {
+        let root = scratch("ini-reset");
+        let title = root.join("play").join("data").join("Title");
+        fs::create_dir_all(&title).unwrap();
+        let ini = title.join("settings.ini");
+        let original = "[Game]\r\n# keep this comment\r\nupscaler = \"dlss\"\r\nresolution = default\r\nray_tracing = off ; note\r\nnext_start = safe\r\n";
+        fs::write(&ini, original).unwrap();
+        let paths = Paths::at(root.clone());
+        let daily = Daily::parse("$env:LARP_UPSCALER = \"dlss\"\r\n$env:LARP_RAY_TRACING = \"reduced\"\r\n");
+        let state = State::default();
+        let shown = ini_shadows(&paths, &daily, &state);
+        assert_eq!(shown.rows.len(), 2);
+        let backup = reset_ini_rows(&paths, &shown.stamp).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original, "the copy holds the original bytes");
+        let name = backup.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("settings.ini.causeway-bak-"), "{name}");
+        let now = fs::read_to_string(&ini).unwrap();
+        assert_eq!(
+            now,
+            "[Game]\r\n# keep this comment\r\nupscaler = default\r\nresolution = default\r\nray_tracing = default ; note\r\nnext_start = safe\r\n"
+        );
+        assert!(ini_shadows(&paths, &daily, &state).rows.is_empty(), "banner clears itself");
+        // a stale stamp is refused and the file is left as it is
+        let changed = "upscaler = dlss\r\n";
+        fs::write(&ini, changed).unwrap();
+        let err = reset_ini_rows(&paths, "0:1").unwrap_err();
+        assert!(format!("{err:#}").contains("changed since this was shown"));
+        assert_eq!(fs::read_to_string(&ini).unwrap(), changed);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn make_backup(paths: &Paths, name: &str, bytes: usize) {
+        let dir = backups_dir(paths).join(name);
+        fs::create_dir_all(dir.join("slot")).unwrap();
+        fs::write(dir.join("slot").join("save.bin"), vec![b'x'; bytes]).unwrap();
+    }
+
+    #[test]
+    fn prune_keeps_n_newest_auto_and_all_manual_or_before_tags() {
+        let root = scratch("prune-tags");
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(backups_dir(&paths)).unwrap();
+        for i in 1..=15 {
+            make_backup(&paths, &format!("auto-20261201-{i:06}"), 10);
+        }
+        let keepers = ["manual-20261201-000001", "before-import-20261201-000001", "before-friend-save-20261201-000001", "before-restore-20261201-000001"];
+        for n in keepers {
+            make_backup(&paths, n, 7);
+        }
+        make_backup(&paths, "notes", 3);
+        make_backup(&paths, "auto-20261201-000016.partial", 5);
+        let backups = backups_dir(&paths);
+        let report = prune_backups(&paths, 10).unwrap();
+        let expect: Vec<String> = (1..=5).map(|i| format!("auto-20261201-{i:06}")).collect();
+        assert_eq!(report.deleted, expect);
+        assert_eq!(report.freed, 50);
+        assert_eq!(report.kept_auto, 10);
+        for i in 1..=5 {
+            assert!(!backups.join(format!("auto-20261201-{i:06}")).exists());
+        }
+        for i in 6..=15 {
+            assert!(backups.join(format!("auto-20261201-{i:06}")).is_dir());
+        }
+        for n in keepers {
+            assert!(backups.join(n).is_dir(), "{n} is never pruned");
+        }
+        assert!(backups.join("notes").is_dir());
+        assert!(backups.join("auto-20261201-000016.partial").is_dir());
+        let info = saves_info(&paths);
+        assert_eq!((info.auto_count, info.auto_bytes), (10, 100));
+        assert_eq!((info.pruneable_count, info.pruneable_bytes, info.keep_auto), (0, 0, 10));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_keep_all_and_empty_are_noops() {
+        let empty = scratch("prune-empty");
+        let paths = Paths::at(empty.clone());
+        let report = prune_backups(&paths, 10).unwrap();
+        assert!(report.deleted.is_empty() && report.freed == 0 && report.kept_auto == 0);
+        let root = scratch("prune-keepall");
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(backups_dir(&paths)).unwrap();
+        for i in 1..=12 {
+            make_backup(&paths, &format!("auto-20261201-{i:06}"), 3);
+        }
+        for keep in [usize::MAX, 0] {
+            let report = prune_backups(&paths, keep).unwrap();
+            assert!(report.deleted.is_empty(), "keep {keep} deletes nothing");
+            assert_eq!(report.kept_auto, 12);
+        }
+        for i in 1..=12 {
+            assert!(backups_dir(&paths).join(format!("auto-20261201-{i:06}")).is_dir());
+        }
+        // saved as 0 (keep all): the page sees keepAuto 0 and nothing pruneable
+        paths.save_state(&State { backup_keep: Some(0), ..State::default() }).unwrap();
+        let info = saves_info(&paths);
+        assert_eq!((info.pruneable_count, info.keep_auto), (0, 0), "0 is the keep-all sentinel shown to the page");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_never_touches_partial_or_unknown_dirs() {
+        let root = scratch("prune-unknown");
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(backups_dir(&paths)).unwrap();
+        make_backup(&paths, "auto-20261201-000001", 1);
+        make_backup(&paths, "auto-20261201-000002", 2);
+        make_backup(&paths, "auto-20261201-000003.partial", 3);
+        make_backup(&paths, "notes", 4);
+        make_backup(&paths, "manual-20261201-000001", 5);
+        let report = prune_backups(&paths, 1).unwrap();
+        assert_eq!(report.deleted, ["auto-20261201-000001"]);
+        assert!(backups_dir(&paths).join("auto-20261201-000002").is_dir());
+        assert!(backups_dir(&paths).join("auto-20261201-000003.partial").is_dir());
+        assert!(backups_dir(&paths).join("notes").is_dir());
+        assert!(backups_dir(&paths).join("manual-20261201-000001").is_dir());
+        let info = saves_info(&paths);
+        assert_eq!(info.auto_count, 1, "the .partial folder is not counted");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_backup_rejects_traversal_partial_and_outside_names() {
+        let root = scratch("delete-bad");
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(backups_dir(&paths)).unwrap();
+        make_backup(&paths, "manual-20261201-000001", 4);
+        let outside = root.join("data");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.bin"), b"keep").unwrap();
+        for bad in ["../data", "..\\data", "auto-x.partial", "C:\\x", "", ".hidden", "missing"] {
+            assert!(delete_backup(&paths, bad).is_err(), "{bad:?}");
+        }
+        assert!(backups_dir(&paths).join("manual-20261201-000001").is_dir());
+        assert_eq!(fs::read(outside.join("keep.bin")).unwrap(), b"keep");
+        let freed = delete_backup(&paths, "manual-20261201-000001").unwrap();
+        assert_eq!(freed, 4);
+        assert!(!backups_dir(&paths).join("manual-20261201-000001").exists());
+        let leftovers: Vec<_> = fs::read_dir(backups_dir(&paths))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".deleting-"))
+            .collect();
+        assert!(leftovers.is_empty(), "no half-deleted folder keeps a name");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_backup_then_prune_bounds_the_count() {
+        let root = scratch("prune-loop");
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(saves_dir(&paths).join("slot")).unwrap();
+        fs::write(saves_dir(&paths).join("slot").join("save.bin"), b"abc").unwrap();
+        let manual = backup_saves(&paths, "manual").unwrap();
+        for _ in 0..12 {
+            backup_saves(&paths, "auto").unwrap();
+        }
+        let info = saves_info(&paths);
+        assert_eq!((info.auto_count, info.keep_auto), (12, 10));
+        assert_eq!((info.pruneable_count, info.pruneable_bytes), (2, 6));
+        let report = prune_backups(&paths, 10).unwrap();
+        assert_eq!(report.deleted.len(), 2);
+        assert_eq!((report.freed, report.kept_auto), (6, 10));
+        let info = saves_info(&paths);
+        assert_eq!(info.auto_count, 10);
+        assert_eq!(info.pruneable_count, 0);
+        assert_eq!(info.count, 11, "10 automatic and the manual copy");
+        assert!(backups_dir(&paths).join(&manual).is_dir());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

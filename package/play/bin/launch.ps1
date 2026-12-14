@@ -145,6 +145,9 @@ $env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back
 # --- ab-1219 in-game QoL (12-10). ON by default; the commented ones are off on purpose, see their notes. ---
 # $env:LARP_FRAME_GENERATION = "4"  # 4x frame generation (RTX 50 only; "3" = 3x, "2" = 2x). Unset = the F10 row. Measured on an RTX 5070 Ti: base fps 34.5 at 4x vs 35.9 at 2x
 # $env:LARP_UPSCALER = "dlss-rr"  # DLSS Ray Reconstruction (picture: NVIDIA's AI denoiser for RT reflections/shadows, cleaner but costs a little GPU). Off; uncomment to try. LARP_DLSS_RR_PRESET picks its model
+# $env:LARP_FSR_VERSION = "3.1"  # FSR path only: "3" = first FSR 3.x the runtime lists, "3.1", "4.0.2"; unset = newest offered. A version the runtime lacks falls back to newest (log: "FSR: upscaler version")
+# $env:LARP_FSR_AUTO_EXPOSURE = "0"  # FSR path only: stop FSR auto-exposure (FSR 4 dark shadows on RDNA 3/4); pair with the 0.25 below. Any other value = title auto on
+# $env:LARP_FSR_PRE_EXPOSURE = "0.25"  # FSR path only: fixed pre-exposure per dispatch, replaces the title's; >0 only, invalid ignored. Works alone too (on top of auto exposure)
 $env:LARP_RT_PRESET = "fast"  # 12-10 (DILIH RT defaults: soft shadows + RT structures Low, sun shadows Medium floor). A/B 2+2 runs: 34.3 vs 29.7 base fps (+16%), picture checked. Remove the line for the title's High
 $env:LARP_DLSS_PRESET = "K"  # 12-10: DLSS upscaler model K instead of M (cheaper on RTX 50, NVIDIA guide). A/B 2+2 runs: 34.2 vs 29.7 base fps. Remove the line for M (a touch sharper)
 $env:LARP_WATER_TAA_SKIP = "1"  # removes the bright blue streaks along shore lines (skips the water reflection resolve); remove to turn off
@@ -209,6 +212,7 @@ $logs = Join-Path $here 'logs'
 # In-game choices win (v1.1.1): a row of the game's Settings screen (Causeway tab) or F10 that the
 # player set to anything but "default" in settings.ini drops this script's variable for it, so the
 # player's choice is the one used. "Default" in game = this script's value. LARP_LAUNCHER_WINS=1 = old way.
+# The launcher's Play page names these rows and can reset them to default (a copy is kept beside settings.ini).
 if ($env:LARP_LAUNCHER_WINS -ne '1') {
   $rowVars = @{ resolution='LARP_RESOLUTION'; frame_rate='LARP_FRAME_RATE'; upscaler='LARP_UPSCALER'; upscaler_mode='LARP_UPSCALER_SCALE';
     upscaler_sharpening='LARP_SHARPENING'; frame_generation='LARP_FRAME_GENERATION'; frame_generator='LARP_FRAME_GENERATOR'; fullscreen='LARP_FULLSCREEN';
@@ -217,7 +221,7 @@ if ($env:LARP_LAUNCHER_WINS -ne '1') {
     graphics='LARP_GRAPHICS'; reflex='LARP_REFLEX'; texture_detail='LARP_TEXTURE_DETAIL'; first_person='LARP_FIRST_PERSON';
     first_person_fov='LARP_FIRST_PERSON_FOV'; ultrawide_hud='LARP_ULTRAWIDE_HUD'; exit_game='LARP_EXIT_GAME'; pad_hides_cursor='LARP_PAD_HIDES_CURSOR' }
   $dataDir = if ($env:LARP_DATA_DIR) { $env:LARP_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'larp\data' }
-  $ini = Get-ChildItem -LiteralPath $dataDir -Filter settings.ini -Recurse -Depth 1 -ErrorAction SilentlyContinue | Select-Object -First 1
+  $ini = Get-ChildItem -LiteralPath $dataDir -Filter settings.ini -Recurse -Depth 1 -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($ini) {
     foreach ($line in Get-Content -LiteralPath $ini.FullName) {
       if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$' -and $rowVars.ContainsKey($Matches[1]) -and $Matches[2] -ne 'default') {

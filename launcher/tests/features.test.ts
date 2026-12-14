@@ -334,6 +334,53 @@ test('enumerations: a pick is a line state, and the current state is always one 
   assert.equal(all[choiceIndex(all, unsetPr.eff)].label, 'Not set')
 })
 
+test('FSR version choices round trip through enum ops', () => {
+  const c = META.LARP_FSR_VERSION[3]
+  assert.equal(c.kind, 'enum')
+  const choices = (c as Extract<Control, { kind: 'enum' }>).choices
+  assert.deepEqual(choices.map(x => x.label), ['Auto (newest)', 'FSR 3.x', 'FSR 3.1', 'FSR 4.0.2'])
+  assert.deepEqual(choiceOp('LARP_FSR_VERSION', choices[0]), { name: 'LARP_FSR_VERSION', on: false })
+  assert.deepEqual(choiceOp('LARP_FSR_VERSION', choices[1]), { name: 'LARP_FSR_VERSION', on: true, val: '"3"' })
+  assert.deepEqual(choiceOp('LARP_FSR_VERSION', choices[2]), { name: 'LARP_FSR_VERSION', on: true, val: '"3.1"' })
+  assert.deepEqual(choiceOp('LARP_FSR_VERSION', choices[3]), { name: 'LARP_FSR_VERSION', on: true, val: '"4.0.2"' })
+  assert.ok(choices[3].warn && choices[3].warn.length > 0, 'the 4.0.2 pick warns it only applies where offered')
+  // in the script the line is commented: daily is Auto; a chosen 4.0.2 reads as that pick
+  const s = one('# $env:LARP_FSR_VERSION = "3.1"  # FSR path only')
+  const f = featureOf(s)
+  assert.equal(f.label, 'FSR version')
+  const all = choicesOf(s, f.control)
+  assert.equal(all[choiceIndex(all, s.def)].label, 'Auto (newest)')
+  const on = withEff(s, { on: true, val: '"4.0.2"' })
+  const allOn = choicesOf(on, f.control)
+  assert.equal(allOn[choiceIndex(allOn, on.eff)].label, 'FSR 4.0.2')
+})
+
+test('FSR auto exposure off is the active value 0, never a commented line', () => {
+  const c = META.LARP_FSR_AUTO_EXPOSURE[3]
+  assert.equal(c.kind, 'enum')
+  const choices = (c as Extract<Control, { kind: 'enum' }>).choices
+  assert.deepEqual(choices.map(x => x.label), ['Off (fixed exposure)', 'Auto (title)'])
+  assert.deepEqual(choiceOp('LARP_FSR_AUTO_EXPOSURE', choices[0]), { name: 'LARP_FSR_AUTO_EXPOSURE', on: true, val: '"0"' })
+  assert.deepEqual(choiceOp('LARP_FSR_AUTO_EXPOSURE', choices[1]), { name: 'LARP_FSR_AUTO_EXPOSURE', on: false })
+  const s = one('# $env:LARP_FSR_AUTO_EXPOSURE = "0"  # FSR path only')
+  assert.equal(featureOf(s).label, 'FSR auto exposure')
+  assert.equal(choicesOf(s, featureOf(s).control)[choiceIndex(choicesOf(s, featureOf(s).control), s.def)].label, 'Auto (title)')
+  const off = withEff(s, { on: true, val: '"0"' })
+  assert.equal(choicesOf(off, featureOf(off).control)[choiceIndex(choicesOf(off, featureOf(off).control), off.eff)].label, 'Off (fixed exposure)')
+})
+
+test('FSR pre-exposure is a number clamped to its range', () => {
+  const c = META.LARP_FSR_PRE_EXPOSURE[3]
+  assert.equal(c.kind, 'number')
+  const n = c as Extract<Control, { kind: 'number' }>
+  assert.deepEqual([n.min, n.max, n.step, n.unset], [0.05, 4, 0.05, "Title's"])
+  assert.deepEqual(numberOp('LARP_FSR_PRE_EXPOSURE', n, '0,25'), { name: 'LARP_FSR_PRE_EXPOSURE', on: true, val: '"0.25"' })
+  assert.deepEqual(numberOp('LARP_FSR_PRE_EXPOSURE', n, '0'), { name: 'LARP_FSR_PRE_EXPOSURE', on: true, val: '"0.05"' })
+  assert.deepEqual(numberOp('LARP_FSR_PRE_EXPOSURE', n, '5'), { name: 'LARP_FSR_PRE_EXPOSURE', on: true, val: '"4"' })
+  assert.equal(numberOp('LARP_FSR_PRE_EXPOSURE', n, 'abc'), null)
+  assert.deepEqual(numberOp('LARP_FSR_PRE_EXPOSURE', n, ''), { name: 'LARP_FSR_PRE_EXPOSURE', on: false })
+})
+
 test('numbers: range, unit, and what an empty field means', () => {
   const st = one('# $env:LARP_DS_TRIGGER_STRENGTH = "75"  # ab-1215 (DILIH): trigger strength in percent (100 = as the game asks)')
   const f = featureOf(st)
@@ -558,6 +605,16 @@ test('the impact table: every entry has tags, a plain sentence and a detail', ()
   assert.equal(explain('LARP_SOMETHING_NEW', 'cpu: a new idea').speed, 'meh')
   assert.equal(explain('LARP_SOMETHING_NEW', 'cpu: a new idea').fps, 'not measured')
   assert.equal(explain('LARP_X', 'A/B 2+2 runs: 34.3 vs 29.7 base fps').speed, 'good')
+})
+
+test('the FSR rows explain themselves plainly and say FSR path only', () => {
+  for (const name of ['LARP_FSR_VERSION', 'LARP_FSR_AUTO_EXPOSURE', 'LARP_FSR_PRE_EXPOSURE']) {
+    const im = explain(name, '', META[name][2])
+    plainOk(name, im)
+    assert.match(im.detail, /FSR path only/i, name)
+    assert.match(im.detail, /not change FSR frame generation/i, name)
+    assert.match(im.simple, /FSR/, name)
+  }
 })
 
 test('the daily script on this machine: every switch explains itself', { skip: !existsSync(LIVE) && 'no daily script here' }, () => {

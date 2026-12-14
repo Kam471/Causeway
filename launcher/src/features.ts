@@ -153,7 +153,11 @@ export const META: Record<string, Meta> = {
   // frame generation and shaders
   LARP_FG_ONE_LIST: ['Frame generation in one pass', 'frames', 'Tested neutral on this PC. Try it', B],
   LARP_RT_PRESET: ['Faster ray tracing', 'picture', 'Fast = cheaper RT settings for more FPS. Off by default while it is tested', pick(is('Fast', 'fast'), unset('Normal'))],
-  LARP_UPSCALER: ['Upscaler', 'picture', 'DLSS on RTX, FSR on AMD or Intel. Ray Reconstruction is RTX only', pick(unset('Auto'), is('DLSS', 'dlss'), is('FSR', 'fsr'), is('Game upscaler', 'off'), is('Ray Reconstruction', 'dlss-rr'))],
+  LARP_UPSCALER: ['Upscaler', 'picture', 'DLSS on RTX, FSR on AMD/Intel (DLSS/RR picks give FSR there)', pick(unset('Auto'), is('DLSS', 'dlss'), is('FSR', 'fsr'), is('Game upscaler', 'off'), is('Ray Reconstruction', 'dlss-rr'))],
+  // FSR path only: these three act inside FSR upscale context create/dispatch, also after DLSS fell back to FSR on AMD/Intel; inert under DLSS, and they do not change FSR frame generation.
+  LARP_FSR_VERSION: ['FSR version', 'picture', 'FSR path only. Auto = newest offered (FSR 4 where available, else 3.1)', pick(unset('Auto (newest)'), is('FSR 3.x', '3'), is('FSR 3.1', '3.1'), { label: 'FSR 4.0.2', on: true, val: '4.0.2', warn: 'Only where the card/runtime offers FSR 4; otherwise newest is used' })],
+  LARP_FSR_AUTO_EXPOSURE: ['FSR auto exposure', 'picture', 'FSR path only. Off fixes FSR 4 dark shadows; pair with pre-exposure 0.25', pick(is('Off (fixed exposure)', '0'), unset('Auto (title)'))],
+  LARP_FSR_PRE_EXPOSURE: ['FSR pre-exposure', 'picture', "FSR path only. Fixed pre-exposure per frame; 0.25 pairs with auto off", num('', { min: 0.05, max: 4, step: 0.05, unset: "Title's" })],
   LARP_DLSS_RR_PRESET: ['Ray reconstruction model', 'picture', 'Which model ray reconstruction uses. Empty = the default', { kind: 'text', unset: 'Default' }],
   LARP_DLSS_PRESET: ['DLSS model', 'picture', 'K is faster on RTX 50, M a touch sharper', pick(is('K', 'K'), unset('M'))],
   LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'On = 50 ms lag. Skip = +9% FPS, 92 ms lag', pick(is('Skip', '0'), unset('On'))],
@@ -345,7 +349,7 @@ export const META: Record<string, Meta> = {
   LARP_CRASH_DUMP: ['Crash dump size', 'diagnostics', 'Small by default. Full = full dump. 0 = none', { kind: 'text', unset: 'Small' }],
   LARP_HEAP: ['Memory allocator', 'performance', 'Default is mimalloc. System = the OS heap', { kind: 'text', unset: 'mimalloc' }],
   LARP_FRAME_GENERATION: ['Smoother motion', 'frames', 'Frame generation: 2x, 3x or 4x the frames', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
-  LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline or DLSS on RTX 40/50. FSR or MVFG work on any card', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],
+  LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline/DLSS on RTX; FSR/MVFG any card; DLSS FG gives FSR on AMD', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],
   LARP_STREAMLINE_DIR: ['Streamline folder', 'frames', 'Where the Streamline files are', PATH],
   LARP_SHADER_REPLACE: ['Shader set', 'frames', 'Which rewritten shaders load. A change recompiles them on the first run', { kind: 'variants' }],
   LARP_DLSS_PATH: ['DLSS folder', 'frames', 'Where the DLSS files are', PATH],

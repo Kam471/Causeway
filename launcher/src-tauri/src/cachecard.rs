@@ -180,11 +180,38 @@ fn last_prep(paths: &Paths) -> Option<LastPrep> {
 
 /* ---- the graphics driver's own shader cache ---- */
 
-/// %LOCALAPPDATA%\NVIDIA\DXCache and GLCache: what the driver keeps of compiled shaders. It
-/// rebuilds them; clearing helps after a driver update leaves stale entries.
+/// The folders each graphics vendor keeps its compiled shaders in under %LOCALAPPDATA%, plus
+/// D3DSCache (shared by every Direct3D app). The Intel name is a best guess; an absent folder is
+/// simply skipped, and nothing here is created.
+const DRIVER_CACHE_DIRS: &[(&str, &[&str])] = &[
+    ("NVIDIA", &["DXCache", "GLCache"]),
+    ("AMD", &["DxCache", "DxcCache"]),
+    ("Intel", &["ShaderCache"]),
+];
+
+/// Every driver cache path under `local` (whether or not the folder exists).
+fn driver_cache_paths(local: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (vendor, names) in DRIVER_CACHE_DIRS {
+        for name in *names {
+            out.push(local.join(vendor).join(name));
+        }
+    }
+    out.push(local.join("D3DSCache"));
+    out
+}
+
+/// A real folder, never a link/junction that points somewhere else.
+fn real_dir(p: &Path) -> bool {
+    p.is_dir() && !p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// The graphics driver shader cache folders that exist on this PC (NVIDIA, AMD, Intel and the
+/// shared D3DSCache). The driver rebuilds them; clearing helps after a driver update leaves
+/// stale entries or when they grow. No link is followed and nothing outside them is touched.
 pub fn driver_cache_dirs() -> Vec<PathBuf> {
     let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) else { return Vec::new() };
-    ["DXCache", "GLCache"].iter().map(|n| local.join("NVIDIA").join(n)).filter(|d| d.is_dir()).collect()
+    driver_cache_paths(&local).into_iter().filter(|d| real_dir(d)).collect()
 }
 
 /// Deletes what is inside each folder, never the folders. A file the driver holds open stays.
@@ -228,7 +255,7 @@ pub fn clear_driver_cache() -> Result<Cleared> {
     }
     let dirs = driver_cache_dirs();
     if dirs.is_empty() {
-        bail!("There is no NVIDIA driver cache on this PC");
+        bail!("There is no driver shader cache on this PC");
     }
     let (bytes, left) = clear_inside(&dirs);
     Ok(Cleared { bytes, left })
@@ -240,7 +267,7 @@ pub fn clear_driver_cache() -> Result<Cleared> {
 pub struct Card {
     pub old: Vec<OldCache>,
     pub prep: Option<LastPrep>,
-    /// None when this pc has no NVIDIA driver cache folder
+    /// None when this pc has no driver shader cache folder
     pub driver: Option<Size>,
 }
 
@@ -271,6 +298,64 @@ mod tests {
         assert_eq!(parse_prep_stats(log), Some(PrepStats { pipelines: 10738, compiled: 1, cached: 10734, seconds: 51 }));
         assert_eq!(parse_prep_stats("precompile: up to date\n"), None);
         assert_eq!(parse_prep_stats(""), None);
+    }
+
+    #[test]
+    fn driver_dirs_cover_each_vendor_once() {
+        let local = Path::new(r"C:\Users\someone\AppData\Local");
+        let got = driver_cache_paths(local);
+        assert_eq!(
+            got,
+            vec![
+                local.join("NVIDIA").join("DXCache"),
+                local.join("NVIDIA").join("GLCache"),
+                local.join("AMD").join("DxCache"),
+                local.join("AMD").join("DxcCache"),
+                local.join("Intel").join("ShaderCache"),
+                local.join("D3DSCache"),
+            ]
+        );
+        assert_eq!(got.len(), 6);
+        assert!(got.iter().all(|p| p.starts_with(local)));
+        for (i, a) in got.iter().enumerate() {
+            assert!(!got[i + 1..].contains(a), "duplicate {}", a.display());
+        }
+    }
+
+    #[test]
+    fn clearing_amd_and_intel_dirs_keeps_folders() {
+        let root = crate::saveshare::temp_dir("drvcache-vendors");
+        let amd = root.join("AMD").join("DxCache");
+        let intel = root.join("Intel").join("ShaderCache");
+        fs::create_dir_all(amd.join("sub")).unwrap();
+        fs::create_dir_all(&intel).unwrap();
+        fs::write(amd.join("one.bin"), b"123456").unwrap();
+        fs::write(amd.join("sub").join("two.bin"), b"789").unwrap();
+        fs::write(intel.join("shade.bin"), b"abcde").unwrap();
+        let (freed, left) = clear_inside(&[amd.clone(), intel.clone()]);
+        assert_eq!((freed, left), (14, 0));
+        assert!(amd.is_dir() && intel.is_dir());
+        assert_eq!(fs::read_dir(&amd).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&intel).unwrap().count(), 0);
+        // only a real folder counts: a file is not one (a junction is not followed either)
+        let file = root.join("not-a-folder");
+        fs::write(&file, b"x").unwrap();
+        assert!(!real_dir(&file));
+        assert!(real_dir(&intel));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn real_dir_rejects_files() {
+        let root = crate::saveshare::temp_dir("drvcache-real");
+        let file = root.join("not-a-folder");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&file, b"x").unwrap();
+        assert!(!real_dir(&file));
+        assert!(!real_dir(&root.join("missing")));
+        fs::create_dir_all(root.join("Intel").join("ShaderCache")).unwrap();
+        assert!(real_dir(&root.join("Intel").join("ShaderCache")));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

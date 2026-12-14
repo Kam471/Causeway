@@ -122,6 +122,16 @@ fn elevated(script: &str) -> Result<i32> {
 
 /* ---- the checks ---- */
 
+/// The vendor name when the NVIDIA shader heap setting does not apply (AMD/Intel cards); None for
+/// NVIDIA and when the log names no vendor.
+pub fn nvprofile_skip(vendor: Option<u32>) -> Option<&'static str> {
+    match vendor {
+        Some(VENDOR_AMD) => Some("AMD"),
+        Some(VENDOR_INTEL) => Some("Intel"),
+        _ => None,
+    }
+}
+
 /// `larp-200-fix.exe nvprofile`: exit 0 the heap is set, 2 needs administrator rights, 3 no nvidia card.
 fn check_nvprofile(paths: &Paths) -> Check {
     let title = "NVIDIA shader heap";
@@ -130,6 +140,9 @@ fn check_nvprofile(paths: &Paths) -> Check {
     }
     if rig::game_running() {
         return Check::new("nvprofile", title, Tone::Info, "Checked when the game is closed.");
+    }
+    if let Some(name) = nvprofile_skip(gpu_vendor(paths)) {
+        return Check::new("nvprofile", title, Tone::Info, format!("{name} card: the NVIDIA shader heap setting does not apply."));
     }
     let code = hidden(&paths.exe.to_string_lossy()).arg("nvprofile").current_dir(&paths.play).status().ok().and_then(|s| s.code());
     match code {
@@ -141,7 +154,7 @@ fn check_nvprofile(paths: &Paths) -> Check {
             "The driver's shader heap is at its default. Cards can hit GPU resets (0x887a0005) on big scenes.",
         )
         .fix("Raise it", true, false),
-        Some(3) => Check::new("nvprofile", title, Tone::Info, "Not an NVIDIA card: nothing to do."),
+        Some(3) => Check::new("nvprofile", title, Tone::Info, "Not an NVIDIA card: the NVIDIA shader heap setting does not apply."),
         _ => Check::new("nvprofile", title, Tone::Info, "This build can not check it."),
     }
 }
@@ -163,13 +176,29 @@ fn check_defender(paths: &Paths) -> Check {
     }
 }
 
-fn check_hags() -> Check {
+/// The hardware GPU scheduling row's words for this card: the frame generator named belongs to
+/// the vendor the log names (NVIDIA DLSS, AMD FSR, Intel XeFG; brand-free when unknown).
+pub fn hags_detail(vendor: Option<u32>, mode: Option<u32>) -> String {
+    match mode {
+        Some(2) => "On. Frame generation needs it.".to_owned(),
+        // no value: windows decides, and that is the default for this card
+        None => "Left to Windows (the default for this card).".to_owned(),
+        Some(_) => match vendor {
+            Some(VENDOR_NVIDIA) => "Off: DLSS frame generation can not run without it.".to_owned(),
+            Some(VENDOR_AMD) => "Off: AMD frame generation (FSR) works better with it on.".to_owned(),
+            Some(VENDOR_INTEL) => "Off: Intel frame generation (XeFG) works better with it on.".to_owned(),
+            _ => "Off: frame generation works better with it on.".to_owned(),
+        },
+    }
+}
+
+fn check_hags(paths: &Paths) -> Check {
     let title = "Hardware GPU scheduling";
-    match reg_value(GRAPHICS_KEY, "HwSchMode").and_then(|d| dword(&d)) {
-        Some(2) => Check::new("hags", title, Tone::Ok, "On. Frame generation needs it."),
-        // no value: windows decides, and on this kind of card that is on (frame generation runs)
-        None => Check::new("hags", title, Tone::Ok, "Left to Windows, which turns it on for this card."),
-        _ => Check::new("hags", title, Tone::Warn, "Off: DLSS frame generation can not run without it.").fix("Turn it on", true, true),
+    let mode = reg_value(GRAPHICS_KEY, "HwSchMode").and_then(|d| dword(&d));
+    let detail = hags_detail(gpu_vendor(paths), mode);
+    match mode {
+        Some(2) | None => Check::new("hags", title, Tone::Ok, detail),
+        _ => Check::new("hags", title, Tone::Warn, detail).fix("Turn it on", true, true),
     }
 }
 
@@ -388,6 +417,11 @@ pub fn open_page(key: &str) -> Result<()> {
     Ok(())
 }
 
+/// The graphics card vendor from the game's log (VENDOR_*), when it names one.
+pub fn gpu_vendor(paths: &Paths) -> Option<u32> {
+    log_gpu(paths).map(|(v, _)| v)
+}
+
 /// `gpu   NVIDIA ... (vendor 0x10de, device 0x2c05), driver 621.24; ...`: (vendor, driver).
 pub fn gpu_driver_of(line: &str) -> Option<(u32, String)> {
     let line = line.trim_start();
@@ -455,7 +489,7 @@ fn check_driver(paths: &Paths) -> Check {
             Tone::Warn,
             format!("{name} driver {driver} is older than {min}. Old drivers are the most common cause of GPU resets and frame generation trouble."),
         ),
-        DriverVerdict::Unknown => Check::new("driver", title, Tone::Info, format!("Driver {driver}. No minimum is known for this card.")),
+        DriverVerdict::Unknown => Check::new("driver", title, Tone::Info, format!("{name} driver {driver}. No minimum is known for this card.")),
     };
     match page {
         Some(key) => check.link(key),
@@ -525,7 +559,7 @@ pub fn run_checks(paths: &Paths) -> Vec<Check> {
         check_driver(paths),
         check_nvprofile(paths),
         check_tdr(),
-        check_hags(),
+        check_hags(paths),
         check_pagefile(),
         check_defender(paths),
         check_apps(&procs),
@@ -542,6 +576,9 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             if rig::game_running() {
                 bail!("Close the game first");
             }
+            if let Some(name) = nvprofile_skip(gpu_vendor(paths)) {
+                return Ok(format!("{name} card: the NVIDIA shader heap setting does not apply."));
+            }
             let script = format!(
                 "$p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
                 quote_ps(&paths.exe.to_string_lossy()),
@@ -549,7 +586,7 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             );
             match elevated(&script)? {
                 0 => Ok(format!("The NVIDIA shader heap is raised for {}.", paths.exe_name())),
-                3 => Ok("Not an NVIDIA card: nothing to do.".into()),
+                3 => Ok("Not an NVIDIA card: the NVIDIA shader heap setting does not apply.".into()),
                 code => bail!("The NVIDIA profile was not set (exit {code})"),
             }
         }
@@ -604,14 +641,22 @@ fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
             if rig::game_running() {
                 bail!("Close the game first");
             }
-            (
-                format!(
-                    "$p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -WindowStyle Hidden -Wait -PassThru; if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3) {{ throw 'nvprofile' }}",
-                    quote_ps(&paths.exe.to_string_lossy()),
-                    quote_ps(&paths.play.to_string_lossy())
-                ),
-                "The NVIDIA shader heap is raised.".into(),
-            )
+            if let Some(name) = nvprofile_skip(gpu_vendor(paths)) {
+                // not an NVIDIA card: never start the fix exe, the step is only a note
+                (
+                    format!("Write-Verbose {}", quote_ps(&format!("{name} card: the NVIDIA shader heap setting does not apply"))),
+                    format!("{name} card: the NVIDIA shader heap setting does not apply."),
+                )
+            } else {
+                (
+                    format!(
+                        "$p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -WindowStyle Hidden -Wait -PassThru; if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3) {{ throw 'nvprofile' }}",
+                        quote_ps(&paths.exe.to_string_lossy()),
+                        quote_ps(&paths.play.to_string_lossy())
+                    ),
+                    "The NVIDIA shader heap is raised.".into(),
+                )
+            }
         }
         "defender" => {
             let Some(dir) = rig::cache_dir(paths) else { bail!("The daily script names no cache folder") };
@@ -767,6 +812,32 @@ mod tests {
         let text = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\r\n    TdrDelay    REG_DWORD    0xa\r\n";
         assert_eq!(parse_reg_value(text, "TdrDelay").as_deref().and_then(dword), Some(10));
         assert!(tdr_fix().contains("-Name TdrDelay -Type DWord -Value 10"));
+    }
+
+    #[test]
+    fn hags_wording_names_the_right_frame_generator() {
+        let nv = hags_detail(Some(VENDOR_NVIDIA), Some(1));
+        assert!(nv.contains("DLSS"), "{nv}");
+        let amd = hags_detail(Some(VENDOR_AMD), Some(1));
+        assert!(amd.contains("FSR") && !amd.contains("DLSS"), "{amd}");
+        let intel = hags_detail(Some(VENDOR_INTEL), Some(1));
+        assert!(intel.contains("XeFG") && !intel.contains("DLSS"), "{intel}");
+        let unknown = hags_detail(None, Some(1));
+        assert!(!unknown.contains("DLSS") && !unknown.contains("FSR") && !unknown.contains("XeFG"), "{unknown}");
+        assert!(unknown.starts_with("Off:"));
+        for v in [None, Some(VENDOR_NVIDIA), Some(VENDOR_AMD), Some(VENDOR_INTEL)] {
+            assert!(hags_detail(v, None).contains("Left to Windows"), "{v:?}");
+        }
+        assert!(hags_detail(Some(VENDOR_AMD), Some(2)).starts_with("On."));
+    }
+
+    #[test]
+    fn nvprofile_skip_only_for_non_nvidia() {
+        assert_eq!(nvprofile_skip(Some(VENDOR_AMD)), Some("AMD"));
+        assert_eq!(nvprofile_skip(Some(VENDOR_INTEL)), Some("Intel"));
+        assert_eq!(nvprofile_skip(Some(VENDOR_NVIDIA)), None);
+        assert_eq!(nvprofile_skip(None), None);
+        assert_eq!(nvprofile_skip(Some(0x1234)), None);
     }
 
     #[test]

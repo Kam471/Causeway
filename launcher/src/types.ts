@@ -62,6 +62,25 @@ export interface Paths {
   found?: boolean
 }
 
+export interface IniShadow {
+  /** the row name as launch.ps1's table has it (lowercase) */
+  row: string
+  /** the launch script environment variable the row drops */
+  var: string
+  /** the value in settings.ini, without surrounding quotes or a trailing comment */
+  iniValue: string
+  /** what the launcher's choices give this run; null: the launcher sets nothing */
+  launcherVal: string | null
+}
+
+export interface IniShadows {
+  /** the settings.ini file name only */
+  path: string
+  /** "<mtime_nanos>:<len>" of the file the rows were read from */
+  stamp: string
+  rows: IniShadow[]
+}
+
 export interface Snapshot {
   paths: Paths
   error: string | null
@@ -78,6 +97,8 @@ export interface Snapshot {
   running: boolean
   build: string
   version: string
+  /** settings.ini rows that override the launcher's switches */
+  iniShadows: IniShadows
 }
 
 export interface Status {

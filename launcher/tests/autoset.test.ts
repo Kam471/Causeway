@@ -116,6 +116,18 @@ test('only switches the script has are set, and unchanged ones are left out', ()
   assert.deepEqual(changesOnly(ops, { ...now, LARP_DLSS_PRESET: { on: false, val: '"K"' } }).map(o => o.name), ['LARP_DLSS_PRESET'])
 })
 
+test('auto settings leaves the FSR version and exposure rows alone', () => {
+  const amd = pc('AMD Radeon RX 7800 XT', 'amd', '', 16, 3440, 1440, 8)
+  const nv = pc('NVIDIA GeForce RTX 5070 Ti', 'nvidia', 'rtx50', 16, 5120, 1440, 20)
+  const all = [...AUTO_SWITCHES, 'LARP_FSR_VERSION', 'LARP_FSR_AUTO_EXPOSURE', 'LARP_FSR_PRE_EXPOSURE']
+  for (const d of [amd, nv]) {
+    assert.ok(pickProfile(d, all).every(o => !o.name.startsWith('LARP_FSR_')), 'no automatic FSR version or exposure ops')
+  }
+  assert.equal(pickNotes(amd)[0], NOT_NVIDIA_NOTE)
+  assert.match(NOT_NVIDIA_NOTE, /FSR/)
+  assert.match(NOT_NVIDIA_NOTE, /version\/exposure untested/)
+})
+
 test('the words are short, start with a capital or a digit and have no dashes', () => {
   for (const t of [...Object.values(WHY), REFLEX_NOTE, NOT_NVIDIA_NOTE]) {
     assert.match(t, /^[A-Z0-9]/)

@@ -50,7 +50,7 @@ export const WHY: Record<string, string> = {
 
 /** reflex stays as daily: skip would be faster but laggy */
 export const REFLEX_NOTE = 'Reflex wait stays on: Skip is +9% FPS but 92 ms lag'
-export const NOT_NVIDIA_NOTE = 'Tested on NVIDIA RTX. AMD and Intel use FSR; results vary'
+export const NOT_NVIDIA_NOTE = 'Tested on NVIDIA RTX. AMD/Intel use FSR; version/exposure untested'
 
 export function vramGb(d: Detected): number {
   return Math.round(d.gpu.vramMb / 1024)

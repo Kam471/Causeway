@@ -120,12 +120,14 @@ struct Snapshot {
     running: bool,
     build: String,
     version: String,
+    /// settings.ini rows that override the launcher's switches (detector for the Play banner)
+    ini_shadows: rig::IniShadows,
 }
 
 fn snapshot(app: &App) -> Snapshot {
     let p = &app.paths;
     let stamp = p.src_stamp();
-    let (switches, state, profiles, error, state_note) = match p.read_daily() {
+    let (switches, state, profiles, ini_shadows, error, state_note) = match p.read_daily() {
         Ok(daily) => {
             let (state, state_note) = p.load_state_noted(&daily);
             let views = daily
@@ -146,9 +148,10 @@ fn snapshot(app: &App) -> Snapshot {
                 })
                 .collect();
             let profiles = profile_views(&daily, &state);
-            (views, state, profiles, None, state_note)
+            let ini_shadows = rig::ini_shadows(p, &daily, &state);
+            (views, state, profiles, ini_shadows, None, state_note)
         }
-        Err(e) => (Vec::new(), model::State::default(), Vec::new(), Some(format!("{e:#}")), None),
+        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None),
     };
     Snapshot {
         paths: p.clone(),
@@ -165,6 +168,7 @@ fn snapshot(app: &App) -> Snapshot {
         running: game_up(),
         build: app.build(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        ini_shadows,
     }
 }
 
@@ -367,6 +371,41 @@ fn backup_saves(app: State<'_, App>) -> Reply<String> {
     reply(rig::backup_saves(&app.paths, "manual"))
 }
 
+/// how many automatic save backups are kept (0 = keep all)
+#[tauri::command(async)]
+fn set_backup_keep(app: State<'_, App>, keep: u64) -> Reply<u64> {
+    let _lock = app.io.lock().unwrap();
+    if keep > 1000 {
+        return Err("That is too many".into());
+    }
+    let daily = reply(app.paths.read_daily())?;
+    let mut state = reply(app.paths.load_state_for_edit(&daily))?;
+    state.backup_keep = Some(keep);
+    reply(app.paths.save_state(&state))?;
+    Ok(keep)
+}
+
+/// deletes the oldest automatic save backups beyond the keep count; never manual or before-*
+#[tauri::command(async)]
+fn prune_backups(app: State<'_, App>) -> Reply<rig::PruneReport> {
+    let _lock = app.io.lock().unwrap();
+    if rig::game_running() {
+        return Err("Close the game first".into());
+    }
+    let keep = app.paths.read_state_file().0.backup_keep_auto();
+    reply(rig::prune_backups(&app.paths, keep))
+}
+
+/// deletes one finished backup folder (two-click confirm on the page)
+#[tauri::command(async)]
+fn delete_backup(app: State<'_, App>, name: String) -> Reply<u64> {
+    let _lock = app.io.lock().unwrap();
+    if rig::game_running() {
+        return Err("Close the game first".into());
+    }
+    reply(rig::delete_backup(&app.paths, &name))
+}
+
 /// "copy a backup to...": the newest backup folder, copied into a folder the player picked
 #[tauri::command(async)]
 fn copy_backup_to(app: State<'_, App>, dest: String) -> Reply<String> {
@@ -438,6 +477,19 @@ fn set_frame_rate(app: State<'_, App>, fps: u32) -> Reply<Snapshot> {
             return Err("Close the game first: it writes options.ini when it exits".to_owned());
         }
         reply(app.paths.set_frame_rate(fps))?;
+    }
+    Ok(snapshot(&app))
+}
+
+/// one-click reconcile of settings.ini rows that override the launcher (Play banner)
+#[tauri::command(async)]
+fn reset_ini_rows(app: State<'_, App>, stamp: String) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        if rig::game_running() {
+            return Err("Close the game first: it holds settings.ini".into());
+        }
+        reply(rig::reset_ini_rows(&app.paths, &stamp))?;
     }
     Ok(snapshot(&app))
 }
@@ -971,6 +1023,7 @@ fn main() {
             reset_all,
             set_start,
             set_frame_rate,
+            reset_ini_rows,
             install_probe,
             set_install,
             status,
@@ -998,6 +1051,9 @@ fn main() {
             update_history,
             saves_info,
             backup_saves,
+            set_backup_keep,
+            prune_backups,
+            delete_backup,
             copy_backup_to,
             close_game,
             achievements,
