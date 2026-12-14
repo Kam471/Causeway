@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.6',
+    lines: [
+      'Ctrl+K command palette, and one-click fixes on the last-session recap card',
+      'Layer v18: Ray Reconstruction G-buffer diagnostics and default-off guide experiments',
+      'larpcity host ports: warm-manifest menu exemptions, larger world-load tiers, orderly console exit',
+    ],
+  },
+  {
     version: '1.4.5',
     lines: [
       'Co-op help: a clearer cannot-connect card and the sixm p11.196 pin',
