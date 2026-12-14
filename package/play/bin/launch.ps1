@@ -76,7 +76,7 @@ if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $e
 # --- end v1.1.0 ---
 $env:LARP_KEPT_MIPS_MB = "2048"  # cap the kept mip cache at 2 GiB (sized for a 16 GB card); 0 = keep nothing, remove the line to auto-size
 # --- 1.4 layer ports (12-14): default on where the layer default is on; "0" turns them off ---
-$env:LARP_RT_REFIT_LEASE = "1"  # OP-lite: refits that cannot happen in place build in layer memory, so RT shadows stay standing
+# $env:LARP_RT_REFIT_LEASE = "1"  # OP-lite opt-in (default off until the same-call lease hazard is fixed): refits that cannot happen in place build in layer memory
 $env:LARP_SMALL_CARD_HEAPS = "1"  # Des and Shy pack v5 design: 32 MiB card heaps and tighter spares for 8 GB cards (LARP_TEX_BLOCK_MB still wins)
 $env:LARP_VIEW_SLACK = "1"  # Gimzzy V4.8: typed views reach 4096 bytes past their count, clamped to the host copy
 $env:LARP_KEPT_OVER_DROP = "1"  # Gimzzy V4.8: drop kept mips oldest first over target, at most 64 MiB a frame
@@ -236,9 +236,14 @@ if ($env:LARP_LAUNCHER_WINS -ne '1') {
   $ini = Get-ChildItem -LiteralPath $dataDir -Filter settings.ini -Recurse -Depth 1 -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($ini) {
     foreach ($line in Get-Content -LiteralPath $ini.FullName) {
-      if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$' -and $rowVars.ContainsKey($Matches[1]) -and $Matches[2] -ne 'default') {
-        $v = $rowVars[$Matches[1]]
-        if (Test-Path "env:$v") { Remove-Item "env:$v"; Write-Host "in-game choice $($Matches[1]) = $($Matches[2]) wins over $v" }
+      if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$') {
+        $row = $Matches[1]; $raw = $Matches[2]
+        # mirror the launcher's parser: strip a trailing comment, surrounding quotes and spaces before comparing to default
+        $val = ($raw -replace '\s*[;#].*$', '').Trim().Trim('"', "'").Trim()
+        if ($rowVars.ContainsKey($row) -and $val -ne '' -and $val -ne 'default') {
+          $v = $rowVars[$row]
+          if (Test-Path "env:$v") { Remove-Item "env:$v"; Write-Host "in-game choice $row = $raw wins over $v" }
+        }
       }
     }
   }

@@ -1979,7 +1979,6 @@ impl Store {
         };
         self.limit = kept_limit(f.target(), kept_cap());
         self.trim_to_limit(frame);
-        let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
         if asked == 0 {
             return;
@@ -1997,6 +1996,8 @@ impl Store {
             }
         }
         let Some([heaps, taken]) = crate::texheap::bytes() else { return };
+        // count what this trim dropped above (drop_oldest pushed it onto going) so it is not dropped twice
+        let going: u64 = self.going.iter().map(|g| g.2).sum();
         let mut free = heaps.saturating_sub(taken) + going;
         while free < asked {
             let Some(bytes) = self.drop_oldest(frame) else { break };

@@ -821,14 +821,16 @@ static C: [AtomicU64; C_PREBUILD_ZERO + Refusal::ALL.len()] = [const { AtomicU64
 fn refit_lease() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_RT_REFIT_LEASE").is_ok_and(|v| {
-            matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "no")
+        // Opt-in for now: adversarial review found a same-call BL->TL address hazard in the lease path;
+        // keep the old refuse-and-end path as the default until a fixed lease is measured.
+        let on = std::env::var("LARP_RT_REFIT_LEASE").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
         });
         tracing::info!(
             on,
             "LARP_RT_REFIT_LEASE: a refit the layer cannot make in place is built in full in a range of the layer's \
              own (mapped at the title's address); refused refits keep their structure; a short title scratch gets the \
-             layer's (default on)"
+             layer's (opt-in, default off; set LARP_RT_REFIT_LEASE=1)"
         );
         crate::host::on_report(refit_line);
         on

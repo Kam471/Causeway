@@ -116,7 +116,7 @@ export const META: Record<string, Meta> = {
   LARP_ALIAS_SHARE: ['Pack alias copies', 'performance', 'Off by default. On saves video memory; turn off if surfaces look wrong', ZERO],
   LARP_VIEW_SLACK: ['View slack past buffer copies', 'performance', 'Views reach up to 4096 bytes past their count, still clamped to the host copy', ZERO],
   LARP_KEPT_OVER_DROP: ['Drop kept textures when over target', 'performance', 'Kept mip textures go oldest first while over target, at most 64 MiB a frame', ZERO],
-  LARP_RT_REFIT_LEASE: ['Ray tracing refit lease', 'performance', 'On: refits that do not fit build in layer memory; 0 = old drop path', ZERO],
+  LARP_RT_REFIT_LEASE: ['Ray tracing refit lease', 'performance', 'Experimental opt-in: refits that do not fit build in layer memory; 1 = on', ZERO],
   LARP_SMALL_CARD_HEAPS: ['Small-card heap sizing', 'performance', 'On: 32 MiB card heaps and tighter spares for 8 GB cards; 0 = old sizes', ZERO],
   LARP_ALLOW_NO_RT: ['Run without ray tracing hardware', 'performance', 'Runs on cards below ray-tracing tier 1.1 instead of exiting with code 78', B],
   LARP_TEX_MEDIUM_KB: ['Medium texture heap threshold', 'performance', 'Textures up to this size get medium heaps of their own. 0 = with the large ones', num('KB', { step: 256, unset: '2048' })],

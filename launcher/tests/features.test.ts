@@ -575,16 +575,39 @@ test('the daily script on this machine: every switch is in the table', { skip: !
       assert.deepEqual(numberOp(s.name, c, numberShown(c, s.def)), { name: s.name, on: true, val: s.def.val }, `${s.name}: its daily value survives the field`)
     }
     if (c.kind === 'bool') {
-      // every on/off switch of the script has only 0/1 lines, and only the inverted ones have "0"
+      // every on/off switch of the script has only 0/1 lines; a "0" line means inverted or an explicit-zero (zeroOff) switch
       const vals = s.lines.map(l => l.val)
       assert.ok(vals.every(v => v === '"0"' || v === '"1"'), `${s.name}: ${vals}`)
-      assert.equal(vals.includes('"0"'), !!c.inverted, `${s.name}: inverted exactly when its line is "0"`)
+      assert.ok(!vals.includes('"0"') || c.inverted || c.zeroOff, `${s.name}: only inverted or zeroOff switches have a "0" line`)
       // toggling to the daily state gives the daily line state back
       const back = boolOp(s.name, c, boolOn(c, s.def))
       if (c.zeroOff) assert.equal(boolOn(c, { on: back.on, val: back.val ?? '' }), boolOn(c, s.def), s.name)
       else assert.equal(back.on, s.def.on, s.name)
     }
     if (c.kind === 'path') assert.match(s.def.val, /^Join-Path/, s.name)
+  }
+})
+
+
+test('the shipped launch.ps1: its parsed switches are known and their on/off round-trips', () => {
+  const shipped = new URL('../../package/play/bin/launch.ps1', import.meta.url)
+  const sw = parse(readFileSync(shipped, 'utf8').replace(/^\uFEFF/, ''))
+  assert.ok(sw.length > 40, 'shipped script parsed')
+  assert.deepEqual(sw.filter(s => !featureOf(s).known).map(s => s.name), [])
+  for (const s of sw) {
+    const c = featureOf(s).control
+    if (c.kind === 'enum' || c.kind === 'variants') assert.ok(choiceIndex(choicesOf(s, c), s.def) >= 0, s.name)
+    if (c.kind === 'number' && s.def.on) {
+      assert.deepEqual(numberOp(s.name, c, numberShown(c, s.def)), { name: s.name, on: true, val: s.def.val }, `${s.name}: value survives the field`)
+    }
+    if (c.kind === 'bool') {
+      const vals = s.lines.map(l => l.val)
+      assert.ok(vals.every(v => v === '"0"' || v === '"1"'), `${s.name}: ${vals}`)
+      assert.ok(!vals.includes('"0"') || c.inverted || c.zeroOff, `${s.name}: zero line control`)
+      const back = boolOp(s.name, c, boolOn(c, s.def))
+      if (c.zeroOff) assert.equal(boolOn(c, { on: back.on, val: back.val ?? '' }), boolOn(c, s.def), s.name)
+      else assert.equal(back.on, s.def.on, s.name)
+    }
   }
 })
 

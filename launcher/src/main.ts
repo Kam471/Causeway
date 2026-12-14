@@ -3404,6 +3404,8 @@ async function setBackupKeep(keep: number): Promise<void> {
 }
 
 async function loadSaves(): Promise<void> {
+  // the list is redrawn below; an armed second click on a replaced button must never carry over
+  disarmAll()
   try {
     savesInfo = await invoke<SavesInfo>('saves_info')
   } catch {
@@ -4182,7 +4184,7 @@ function renderSettings(): string {
         <div class="flat-rows">
           ${settingRow(
             `Causeway <span class="cw-ro">v${esc(snap.version)}</span>`,
-            'Based on Vodka launcher (GPL-3.0). A modified version of the Vodka launcher by Skuza and contributors, GPL-3.0-or-later: its shell, themes and palette studio are theirs. Ideas from OceanDrive, thanos LARP, ignition, vicestation, kira and the LARP bat launchers. See LICENSE and CREDITS.md in the source folder. Network calls: the update check on GitHub, add-on downloads you start, achievement pictures and save thumbnails (cached once), and the friends server only if you turn friends on. Stay offline stops all of these except add-on downloads you start.',
+            'Based on Vodka launcher (GPL-3.0). A modified version of the Vodka launcher by Skuza and contributors, GPL-3.0-or-later: its shell, themes and palette studio are theirs. Ideas from OceanDrive, thanos LARP, ignition, vicestation, kira and the LARP bat launchers. See LICENSE and CREDITS.md in the source folder. Network calls: the update check on GitHub, add-on downloads you start, achievement pictures and save thumbnails (cached once), and the friends server only if you turn friends on. Discord status is shown only if you turn it on in Settings, through your own Discord app. Stay offline stops all of these except add-on downloads you start.',
             '',
           )}
           ${updateRowHtml()}
@@ -6236,7 +6238,12 @@ async function main(): Promise<void> {
       achTotal: ap.total,
       gamerscore: ap.score,
       console: snap?.seriesS ? 's' : 'x',
-      partner: c && coopMode(c.eff) !== 'alone' ? (lastPartner()?.nick ?? null) : null,
+      // only the friend whose invite code this join is actually using; never a stale last-clicked name while hosting or waiting
+      partner: (() => {
+        if (!c || coopMode(c.eff) !== 'join') return null
+        const lp = lastPartner()
+        return lp && unq(c.eff.val).trim() === lp.code ? lp.nick : null
+      })(),
       playSeconds: playSeconds(),
       lastUnlocked: lastUnlockedName(),
     }

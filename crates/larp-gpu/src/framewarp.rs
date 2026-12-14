@@ -185,6 +185,13 @@ fn change_mode(mode: Mode) {
                 );
             }
         } else {
+            // a fresh enable gets a fresh NGX attempt: a sticky failure from an earlier attempt must not
+            // leave Frame Warp dead for the whole session
+            if let Some(engine) = ENGINE.get() {
+                let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
+                eng.ngx = None;
+                eng.ngx_tried = false;
+            }
             tracing::info!(
                 dll = %latewarp_dll_path().map(|p| p.display().to_string()).unwrap_or_default(),
                 "frame warp: NVIDIA Reflex 2 Frame Warp enabled (experimental, direct present path)"
@@ -1060,7 +1067,8 @@ pub fn latewarp_dll_path() -> Option<PathBuf> {
             {
                 candidates.push(dir.join("dlss"));
                 candidates.push(dir.join("streamline"));
-                candidates.push(dir.to_path_buf());
+                // deliberately not the exe folder itself: an unexpected DLL beside larp.exe must not win over
+                // the documented bin\dlss / bin\streamline / LARP_FRAME_WARP_DLL places
             }
             for dir in &candidates {
                 let dll = if dir.is_file() { dir.clone() } else { dir.join("nvngx_latewarp.dll") };
@@ -1528,6 +1536,11 @@ impl FrameWarpEngine {
         self.margin.before_resize();
         if let Some(ref mut ngx) = self.ngx {
             ngx.release_feature();
+        }
+        // a failed NGX state is retried after a resize instead of staying dead until restart
+        if self.ngx.as_ref().is_some_and(|n| n.failed) {
+            self.ngx = None;
+            self.ngx_tried = false;
         }
         self.output = None;
         self.out_size = [0, 0];

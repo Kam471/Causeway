@@ -42,9 +42,19 @@ pub fn handshake_json(app_id: &str) -> String {
     json!({"v": 1, "client_id": app_id}).to_string()
 }
 
-/// A status text made safe: no control characters, `max` characters at most.
+/// A status text made safe: no control characters, `max` characters at most, and at most
+/// `max * 2` UTF-8 bytes (Discord's text limit is 128 bytes, so CJK/emoji-heavy text fits too).
 pub fn clean_text(text: &str, max: usize) -> String {
-    text.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_owned()
+    let mut out = String::new();
+    let mut chars = 0;
+    for c in text.chars().filter(|c| !c.is_control()) {
+        if chars >= max || out.len() + c.len_utf8() > max * 2 {
+            break;
+        }
+        out.push(c);
+        chars += 1;
+    }
+    out.trim().to_owned()
 }
 
 /// A mission name made safe for a status line: no control characters, 64 characters at most.
@@ -127,20 +137,34 @@ fn read_frame(f: &mut File) -> Result<(u32, Vec<u8>)> {
     Ok((op, body))
 }
 
+/// A handshake reply is ready only when it names READY and is not an ERROR frame.
+pub fn reply_ready(reply: &str) -> bool {
+    reply.contains("\"READY\"") && !reply_is_error(reply)
+}
+
+/// A reply frame that says Discord refused the command.
+pub fn reply_is_error(reply: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(reply).ok().is_some_and(|v| v.get("evt").and_then(|e| e.as_str()) == Some("ERROR"))
+}
+
 fn connect(app_id: &str) -> Result<File> {
-    let mut last = None;
+    let mut last: Option<String> = None;
     for i in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{i}");
         match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(mut f) => {
-                f.write_all(&frame(OP_HANDSHAKE, &handshake_json(app_id)))?;
-                let (_, reply) = read_frame(&mut f)?;
-                if !String::from_utf8_lossy(&reply).contains("\"READY\"") {
-                    bail!("Discord did not accept the handshake");
+                let hello: Result<bool> = (|| {
+                    f.write_all(&frame(OP_HANDSHAKE, &handshake_json(app_id)))?;
+                    let (_, reply) = read_frame(&mut f)?;
+                    Ok(reply_ready(&String::from_utf8_lossy(&reply)))
+                })();
+                match hello {
+                    Ok(true) => return Ok(f),
+                    Ok(false) => last = Some("handshake refused".to_owned()),
+                    Err(e) => last = Some(e.to_string()),
                 }
-                return Ok(f);
             }
-            Err(e) => last = Some(e),
+            Err(e) => last = Some(e.to_string()),
         }
     }
     bail!("Discord is not running{}", last.map(|e| format!(" ({e})")).unwrap_or_default())
@@ -157,8 +181,11 @@ fn send(conn: &mut Option<(String, File)>, app_id: &str, activity: Option<&Activ
     let (_, f) = conn.as_mut().expect("just connected");
     let nonce = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
     f.write_all(&frame(OP_FRAME, &activity_json(std::process::id(), activity, &nonce)))?;
-    // the answer must be read, or the pipe fills up
-    read_frame(f)?;
+    // the answer must be read, or the pipe fills up; an ERROR means the status was not accepted
+    let (_, reply) = read_frame(f)?;
+    if reply_is_error(&String::from_utf8_lossy(&reply)) {
+        bail!("Discord refused the status");
+    }
     Ok(())
 }
 
@@ -170,6 +197,10 @@ pub fn set(show_as: &str, activity: Option<&ActivityIn>) -> Result<bool> {
         return Ok(false);
     }
     let mut guard = CONN.lock().map_err(|_| anyhow::anyhow!("Discord state is stuck"))?;
+    // nothing connected in this process: no status to clear, do not open Discord just for a clear
+    if activity.is_none() && guard.is_none() {
+        return Ok(true);
+    }
     // a pipe Discord closed (it was restarted) is dropped and opened once more
     if send(&mut guard, app_id, activity).is_err() {
         *guard = None;
@@ -368,5 +399,28 @@ mod tests {
         assert_eq!(presence_for(ok, Some(Duration::from_secs(30)), true).character.as_deref(), Some("lucia"));
         assert_eq!(presence_for(ok, Some(Duration::from_secs(601)), true), GamePresence::default());
         assert_eq!(presence_for(ok, Some(Duration::from_secs(30)), false), GamePresence::default());
+    }
+}
+
+#[cfg(test)]
+mod rpc_reply_tests {
+    use super::*;
+
+    #[test]
+    fn ready_and_error_replies_are_told_apart() {
+        assert!(reply_ready(r#"{"cmd":"DISPATCH","evt":"READY","data":{"v":1}}"#));
+        assert!(!reply_ready(r#"{"cmd":"SET_ACTIVITY","evt":"ERROR","data":{"code":4000}}"#));
+        assert!(reply_is_error(r#"{"cmd":"SET_ACTIVITY","evt":"ERROR","data":{"code":4000}}"#));
+        assert!(!reply_is_error(r#"{"cmd":"SET_ACTIVITY","evt":null,"data":{}}"#));
+    }
+
+    #[test]
+    fn clean_text_respects_characters_and_discord_byte_limit() {
+        assert_eq!(clean_text("  hi\u{7}there ", 64), "hithere");
+        let wide = clean_text(&"\u{6f22}".repeat(100), 64);
+        assert_eq!(wide.chars().count(), 42);
+        assert!(wide.len() <= 128);
+        let emoji = clean_text(&"\u{1f600}".repeat(100), 64);
+        assert!(emoji.len() <= 128);
     }
 }

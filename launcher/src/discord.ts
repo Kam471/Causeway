@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core'
 
 import { CUSTOM_MAX, DEFAULT_OPTS, LINE_SOURCES, activityKey, advance, applyStyle, buildActivity, buildLauncherActivity, cleanLine, newPartyId, parseOpts, trackUnlock } from './discord-activity.ts'
+import { STAY_OFFLINE_KEY, stayOffline } from './offline-data.ts'
 import type { Activity, DiscordOpts, Facts, ShowAs, Style, Unlock } from './discord-activity.ts'
 
 export const DISCORD_KEY = 'causeway.discord'
@@ -47,6 +48,15 @@ export function discordOn(raw: string | null): boolean {
 function on(): boolean {
   try {
     return discordOn(localStorage.getItem(DISCORD_KEY))
+  } catch {
+    return false
+  }
+}
+
+/** Stay offline stops Discord presence too */
+function stayOfflineNow(): boolean {
+  try {
+    return stayOffline(localStorage.getItem(STAY_OFFLINE_KEY))
   } catch {
     return false
   }
@@ -236,8 +246,14 @@ function redrawPreview(): void {
 }
 
 async function clear(as: ShowAs | null): Promise<void> {
-  shown = null
-  await invoke('discord_status', { activity: null, showAs: as ?? 'causeway' }).catch(() => {})
+  const ok = await invoke<boolean>('discord_status', { activity: null, showAs: as ?? 'causeway' }).catch(() => false)
+  if (ok) {
+    shown = null
+    shownAs = null
+  } else {
+    // keep what was shown so the next tick tries the clear again (Discord may be down)
+    lastFail = Date.now()
+  }
 }
 
 let syncing = false
@@ -266,12 +282,15 @@ async function syncOnce(): Promise<void> {
   if (!available[0] && !available[1]) return
   const o = opts()
   const game = running()
-  const want = on() && (game || o.launcher)
-  // another app name (or off, or nothing to show): the old status goes first
-  if (shown !== null && (!want || shownAs !== o.showAs)) await clear(shownAs)
-  if (!want) return
+  const want = on() && !stayOfflineNow() && (game || o.launcher)
   // discord was not running: wait 30 s between tries, without noise
   if (Date.now() - lastFail < 29_000) return
+  // another app name (or off, or nothing to show): the old status goes first
+  if (shown !== null && (!want || shownAs !== o.showAs)) {
+    await clear(shownAs)
+    if (shown !== null) return
+  }
+  if (!want) return
   let a: Activity | null
   if (game) {
     try {
@@ -297,13 +316,19 @@ async function syncOnce(): Promise<void> {
     a = buildLauncherActivity(o)
   }
   if (!a) return
+  // a game stop, toggle off or Stay offline flip while the awaits above ran must not be overwritten by this stale send
+  const now = opts()
+  if (!on() || stayOfflineNow() || running() !== game || now.showAs !== o.showAs || (!game && !now.launcher)) return
   const key = activityKey(a, o.showAs)
-  if (shown === key) return
+  if (shown === key && shownAs === o.showAs) return
   const ok = await invoke<boolean>('discord_status', { activity: a, showAs: o.showAs }).catch(() => false)
-  shown = ok ? key : null
-  shownAs = ok ? o.showAs : shownAs
-  if (!ok) lastFail = Date.now()
-  else lastFail = 0
+  if (ok) {
+    shown = key
+    shownAs = o.showAs
+    lastFail = 0
+  } else {
+    lastFail = Date.now()
+  }
 }
 
 /** the game started or stopped: update now instead of at the next tick */
@@ -361,6 +386,7 @@ export function initDiscord(isRunning: () => boolean, ctx: () => DiscordCtx): vo
     saveOpts(advance(opts(), { text: cleanLine(t.value, CUSTOM_MAX) }))
     redrawPreview()
   })
+  window.addEventListener('causeway-offline', () => discordPoke())
   void invoke<boolean[]>('discord_available')
     .then(v => {
       available = [!!v[0], !!v[1]]

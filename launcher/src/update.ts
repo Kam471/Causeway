@@ -116,7 +116,7 @@ function rowInner(): string {
     <div class="setting-row">
       <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">Stay offline</span></div>
-        <p class="setting-desc">On: Causeway sends nothing: no friends server, no update check, no achievement pictures or save thumbnails. Everything else works.</p>
+        <p class="setting-desc">On: Causeway sends nothing: no friends server, no update check, no achievement pictures or save thumbnails, and no Discord status. Everything else works.</p>
       </div>
       <div class="setting-control-cell">
         <label class="cw-update-toggle"><input type="checkbox" data-cw-update="offline"${offline() ? ' checked' : ''}> <span>${offline() ? 'On' : 'Off'}</span></label>
