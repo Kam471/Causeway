@@ -1928,6 +1928,63 @@ fn waits() -> bool {
 const STUCK_LEFT: u64 = 16;
 const STUCK_AFTER: Duration = Duration::from_secs(90);
 
+/// `LARP_PIPELINE_STUCK_S` (seconds, default 180; `0` or `off` restores the
+/// rule above alone): with any number of pipelines still waiting and none
+/// made for this long, the title is no longer made to wait for them, in
+/// the start's wait and in the hold. The rule above covers only a handful
+/// left; a longer list that stopped being made kept the title at its
+/// loading screen for good. Source: VIctory Bogdy V2.2 (`BOGDY_PIPELINE_STUCK_S`).
+fn stuck_any() -> Option<Duration> {
+    static S: OnceLock<u64> = OnceLock::new();
+    let s = *S.get_or_init(|| parse_stuck_s(std::env::var("LARP_PIPELINE_STUCK_S").ok().as_deref()));
+    (s > 0).then(|| Duration::from_secs(s))
+}
+
+fn parse_stuck_s(raw: Option<&str>) -> u64 {
+    match raw.map(str::trim) {
+        None | Some("") => 180,
+        Some(v) if v.eq_ignore_ascii_case("off") => 0,
+        Some(v) => v.parse::<u64>().map_or(180, |s| if s == 0 { 0 } else { s.max(30) }),
+    }
+}
+
+/// Whether `waiting` pipelines with none made for `quiet` are stuck: the
+/// few-left rule, or [`stuck_any`] for any number.
+fn is_stuck(waiting: u64, quiet: Duration, any: Option<Duration>) -> bool {
+    waiting > 0 && ((waiting <= STUCK_LEFT && quiet >= STUCK_AFTER) || any.is_some_and(|d| quiet >= d))
+}
+
+#[cfg(test)]
+mod stuck_tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_switch() {
+        assert_eq!(parse_stuck_s(None), 180);
+        assert_eq!(parse_stuck_s(Some("")), 180);
+        assert_eq!(parse_stuck_s(Some("0")), 0);
+        assert_eq!(parse_stuck_s(Some("OFF")), 0);
+        assert_eq!(parse_stuck_s(Some("5")), 30);
+        assert_eq!(parse_stuck_s(Some("240")), 240);
+        assert_eq!(parse_stuck_s(Some("abc")), 180);
+    }
+
+    #[test]
+    fn stuck_rules() {
+        let s = Duration::from_secs;
+        // Off: only the few-left rule.
+        assert!(!is_stuck(100, s(1000), None));
+        assert!(is_stuck(16, s(90), None));
+        assert!(!is_stuck(16, s(89), None));
+        assert!(!is_stuck(17, s(90), None));
+        // On: any number, after the time.
+        assert!(!is_stuck(100, s(179), Some(s(180))));
+        assert!(is_stuck(100, s(180), Some(s(180))));
+        // Nothing waiting is never stuck.
+        assert!(!is_stuck(0, s(1000), Some(s(180))));
+    }
+}
+
 /// What the start makes before the title's world (`LARP_WARM`), as DILIH's
 /// `warm --used` did: unset, every compute pipeline and the graphics
 /// pipelines a draw of an earlier run used (`used-pipelines.txt`), the
@@ -2031,7 +2088,7 @@ pub fn wait_until_all_made() {
         let now = FINISHED.load(Ordering::Relaxed);
         if now != last.0 {
             last = (now, Instant::now());
-        } else if WAITING.load(Ordering::Relaxed) <= STUCK_LEFT && last.1.elapsed() >= STUCK_AFTER {
+        } else if is_stuck(WAITING.load(Ordering::Relaxed), last.1.elapsed(), stuck_any()) {
             tracing::warn!(left = WAITING.load(Ordering::Relaxed), "pipelines: stuck, the title goes on without them");
             break;
         }
@@ -2126,7 +2183,7 @@ fn progress() {
             let finished = FINISHED.load(Ordering::Relaxed);
             if finished != last.0 {
                 last = (finished, Instant::now());
-            } else if HOLD.load(Ordering::Relaxed) && (1..=STUCK_LEFT).contains(&waiting) && last.1.elapsed() >= STUCK_AFTER {
+            } else if HOLD.load(Ordering::Relaxed) && is_stuck(waiting, last.1.elapsed(), stuck_any()) {
                 HOLD.store(false, Ordering::Relaxed);
                 tracing::warn!(left = waiting, "pipelines: stuck, the title gets its input without them");
             }
