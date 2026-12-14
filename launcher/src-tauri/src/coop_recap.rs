@@ -1,0 +1,599 @@
+//! The co-op recap: one read-only, bounded pass over the last co-op files in play\
+//! (coop-status.txt, coop-invite.txt, coop-crash.txt, coop-ready.txt, coop-friend.txt and
+//! coop-server\server.log), turned into the few numbers the multiplayer card shows. Files are
+//! only ever opened shared for reading, so a running game or server is never blocked and
+//! nothing on disk changes. Invite codes and player names are never returned: the recap
+//! carries booleans and counts only (the status line that may hold a code is classified,
+//! never passed through).
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::time::SystemTime;
+
+use serde::Serialize;
+
+use crate::rig::Paths;
+
+/// The sixm release multiplayer.ps1 pins (its $release), and that release's sixm build.
+pub const SIXM_PINNED: &str = "p11.196";
+pub const SIXM_BUILD: u32 = 191;
+/// How long after a co-op crash the launcher offers a rejoin (launch.ps1 writes
+/// coop-crash.txt; coop_crash in rig.rs drops the offer after this).
+pub const REJOIN_WINDOW_SECS: u64 = 15 * 60;
+
+/// Bounded reads: the small co-op files are a few short lines; the server log is read
+/// from its tail only, so a long-running server never turns a poll into a full audit.
+const SMALL_MAX: u64 = 4096;
+const SERVER_TAIL: u64 = 512 * 1024;
+
+/// What the last co-op session left behind. A field the files do not give stays
+/// empty/false/null; exists is false when no file describes a session at all.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoopRecap {
+    pub exists: bool,
+    /// "host", "join", "rejoin", or "off" when nothing says otherwise
+    pub mode: String,
+    /// "ready", "waiting", "crashed", "blocked", "unknown", or "none"
+    pub phase: String,
+    /// the outcome in one word (the same derivation as phase)
+    pub outcome: String,
+    /// when it happened, as logged (the crash time) or the newest file's time; "" when unknown
+    pub when: String,
+    pub crash_exit_code: Option<i32>,
+    pub crash_age_secs: Option<u64>,
+    /// seconds left of the rejoin window; 0 once it has run out, none without a crash
+    pub rejoin_seconds_left: Option<u64>,
+    /// an invite code file has content (the code itself is never returned)
+    pub has_invite: bool,
+    /// a friend's code is saved for rejoin (coop-friend.txt; the code is never returned)
+    pub has_friend_code: bool,
+    /// the status line classified: "ready", "hosting", "joining", "blocked", "other", or ""
+    pub status_kind: String,
+    pub status_blocked: bool,
+    /// from coop-ready.txt: the firewall rule for sixm-server (hosting only)
+    pub firewall_allowed: Option<bool>,
+    /// from coop-ready.txt: SDL3.dll present, so sixm can read a DualSense
+    pub sdl3_found: Option<bool>,
+    /// from coop-ready.txt: sixm installed and at the pinned release
+    pub sixm_ready: bool,
+    /// from coop-ready.txt: a build tag was checked (the tag itself is never returned)
+    pub build_checked: bool,
+    /// player in/out lines in the server log (counts only, never names)
+    pub joins: u32,
+    pub leaves: u32,
+    /// the largest "N players" a join line reported
+    pub players_max: u32,
+    pub server_warns: u32,
+    pub server_errors: u32,
+    pub server_lines: u32,
+    pub server_listening: bool,
+    pub sixm_pinned: String,
+    pub sixm_build: u32,
+}
+
+/// The parsed lines of coop-crash.txt (time=, exit=, coop=; written by launch.ps1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CrashInfo {
+    pub exit_code: Option<i32>,
+    /// the logged time, when it is shaped like one (digits, -, :, T, ., Z, +)
+    pub time: String,
+    /// "host", "join", or "rejoin" as logged, "" otherwise
+    pub mode: String,
+}
+
+pub fn parse_crash(text: &str) -> CrashInfo {
+    let mut c = CrashInfo::default();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.trim();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "time" if !v.is_empty()
+                && v.len() <= 40
+                && v.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, '-' | ':' | 'T' | '.' | 'Z' | '+' | 'z')) =>
+            {
+                c.time = v.to_owned();
+            }
+            "exit" => c.exit_code = v.parse().ok(),
+            "coop" => {
+                let m = v.to_ascii_lowercase();
+                if matches!(m.as_str(), "host" | "join" | "rejoin") {
+                    c.mode = m;
+                }
+            }
+            _ => {}
+        }
+    }
+    c
+}
+
+/// Classify the coop-status.txt line without keeping it: the line can carry an invite
+/// code, so only its kind (and whether co-op did not happen) leaves this function. The
+/// blocked words mirror coopStatusBlocked in features.ts.
+pub fn classify_status(text: &str) -> (&'static str, bool) {
+    let s = text.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return ("", false);
+    }
+    const BLOCKED: [&str; 12] = [
+        "different build",
+        "update first",
+        "could not be checked",
+        "not installed",
+        "did not start",
+        "not hosting",
+        "could not",
+        "no friend",
+        "no local app data",
+        "not the expected file",
+        "no layer exe",
+        "was not joined",
+    ];
+    if BLOCKED.iter().any(|b| s.contains(b)) {
+        return ("blocked", true);
+    }
+    if s.contains("ready") {
+        return ("ready", false);
+    }
+    if s.contains("hosting") {
+        return ("hosting", false);
+    }
+    if s.contains("joining") {
+        return ("joining", false);
+    }
+    ("other", false)
+}
+
+/// The ready check (coop-ready.txt name=value lines from Get-ReadyCheck in
+/// multiplayer.ps1). Values that can carry a build tag are reduced to booleans.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadyInfo {
+    pub firewall_allowed: Option<bool>,
+    pub sdl3_found: Option<bool>,
+    pub sixm_ready: bool,
+    pub build_checked: bool,
+}
+
+pub fn parse_ready(text: &str) -> ReadyInfo {
+    let mut r = ReadyInfo::default();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim().to_ascii_lowercase();
+        match key.as_str() {
+            "firewall" => {
+                r.firewall_allowed =
+                    Some(if val.contains("not allowed") { false } else { val.contains("allowed") });
+            }
+            "dualsense" => {
+                r.sdl3_found = Some(
+                    !val.contains("no sdl3") && (val.contains("found") || val.contains("sdl3.dll")),
+                );
+            }
+            "sixm" => r.sixm_ready = val.contains("installed") && val.contains(SIXM_PINNED),
+            "build" => r.build_checked = !val.is_empty() && !val.starts_with("unknown"),
+            _ => {}
+        }
+    }
+    r
+}
+
+/// Counts from coop-server\server.log. Join/leave lines use the shapes the layer's
+/// co-op notices read (crates\larp-hle\src\coop.rs): ") in; N players" and
+/// " out: ", with an old connection taken over by the same player not a leave.
+/// Names are never kept, only counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerCounts {
+    pub joins: u32,
+    pub leaves: u32,
+    pub players_max: u32,
+    pub warns: u32,
+    pub errors: u32,
+    pub lines: u32,
+    pub listening: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineKind {
+    In(u32),
+    Out,
+    Other,
+}
+
+fn server_line_kind(line: &str) -> LineKind {
+    if let Some(i) = line.find(") in; ") {
+        let players = line[i + 6..]
+            .split_whitespace()
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        return LineKind::In(players);
+    }
+    if let Some(i) = line.find(" out: ") && !line[..i].ends_with(" old connection") {
+        return LineKind::Out;
+    }
+    LineKind::Other
+}
+
+pub fn parse_server_log(text: &str) -> ServerCounts {
+    let mut c = ServerCounts::default();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        c.lines += 1;
+        let low = line.to_ascii_lowercase();
+        if low.contains("sixm-server on") {
+            c.listening = true;
+        }
+        if low.contains("warn") {
+            c.warns += 1;
+        }
+        if low.contains("error") || low.contains("failed") {
+            c.errors += 1;
+        }
+        match server_line_kind(line) {
+            LineKind::In(n) => {
+                c.joins += 1;
+                c.players_max = c.players_max.max(n);
+            }
+            LineKind::Out => c.leaves += 1,
+            LineKind::Other => {}
+        }
+    }
+    c
+}
+
+/// The file contents the summary is built from (None: absent, empty, or unreadable).
+/// crash_age_secs and when_fallback come from file times, which only the file pass knows.
+pub struct CoopInputs<'a> {
+    pub status: Option<&'a str>,
+    pub invite: Option<&'a str>,
+    pub crash: Option<&'a str>,
+    pub ready: Option<&'a str>,
+    pub friend: Option<&'a str>,
+    pub server_log: Option<&'a str>,
+    pub crash_age_secs: Option<u64>,
+    pub when_fallback: &'a str,
+}
+
+fn present(text: Option<&str>) -> bool {
+    text.is_some_and(|t| !t.trim().is_empty())
+}
+
+/// Build the recap from the file texts. Pure, so tests feed it synthetic strings.
+pub fn summarize(i: CoopInputs<'_>) -> CoopRecap {
+    let crash = i.crash.map(parse_crash).filter(|c| !c.time.is_empty() || c.exit_code.is_some() || !c.mode.is_empty());
+    let (status_kind, status_blocked) = i.status.map(classify_status).unwrap_or(("", false));
+    let ready = i.ready.map(parse_ready).unwrap_or_default();
+    let server = i.server_log.map(parse_server_log).unwrap_or_default();
+    let has_invite = present(i.invite);
+    let has_friend_code = present(i.friend);
+
+    let exists = present(i.status)
+        || crash.is_some()
+        || has_invite
+        || present(i.ready)
+        || server.lines > 0;
+
+    let mode = if let Some(c) = &crash && !c.mode.is_empty() {
+        c.mode.clone()
+    } else if status_kind == "ready" || status_kind == "hosting" || has_invite || server.listening || server.joins > 0 {
+        "host".to_owned()
+    } else if status_kind == "joining" || has_friend_code {
+        "join".to_owned()
+    } else {
+        "off".to_owned()
+    };
+
+    let outcome = if crash.is_some() {
+        "crashed"
+    } else if status_blocked {
+        "blocked"
+    } else if status_kind == "ready" {
+        "ready"
+    } else if status_kind == "hosting" || status_kind == "joining" {
+        "waiting"
+    } else if !exists {
+        "none"
+    } else {
+        "unknown"
+    }
+    .to_owned();
+
+    let when = match &crash {
+        Some(c) if !c.time.is_empty() => c.time.clone(),
+        _ => i.when_fallback.to_owned(),
+    };
+
+    CoopRecap {
+        exists,
+        phase: outcome.clone(),
+        outcome,
+        when,
+        crash_exit_code: crash.as_ref().and_then(|c| c.exit_code),
+        crash_age_secs: if crash.is_some() { i.crash_age_secs } else { None },
+        rejoin_seconds_left: if crash.is_some() {
+            Some(REJOIN_WINDOW_SECS.saturating_sub(i.crash_age_secs.unwrap_or(0)))
+        } else {
+            None
+        },
+        has_invite,
+        has_friend_code,
+        status_kind: status_kind.to_owned(),
+        status_blocked,
+        firewall_allowed: ready.firewall_allowed,
+        sdl3_found: ready.sdl3_found,
+        sixm_ready: ready.sixm_ready,
+        build_checked: ready.build_checked,
+        joins: server.joins,
+        leaves: server.leaves,
+        players_max: server.players_max,
+        server_warns: server.warns,
+        server_errors: server.errors,
+        server_lines: server.lines,
+        server_listening: server.listening,
+        sixm_pinned: SIXM_PINNED.to_owned(),
+        sixm_build: SIXM_BUILD,
+        mode,
+    }
+}
+
+/// A small co-op file's text, or None (absent, over the bound, unreadable, empty).
+/// Opened shared for reading only: a running game or server is never blocked.
+fn read_small(path: &Path) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len > SMALL_MAX {
+        return None;
+    }
+    let mut buf = String::new();
+    f.by_ref().take(SMALL_MAX + 1).read_to_string(&mut buf).ok()?;
+    if buf.trim().is_empty() {
+        None
+    } else {
+        Some(buf)
+    }
+}
+
+/// The tail of the server log (its last SERVER_TAIL bytes), lossy-decoded.
+fn read_tail(path: &Path) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    let start = len.saturating_sub(SERVER_TAIL);
+    if start > 0 {
+        f.seek(SeekFrom::Start(start)).ok()?;
+    }
+    let mut buf = Vec::new();
+    f.by_ref().take(SERVER_TAIL + 1).read_to_end(&mut buf).ok()?;
+    // start at the next line when the tail cut mid-line, so a half line is not counted
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let text = if start > 0 {
+        text[text.find('\n')? + 1..].to_owned()
+    } else {
+        text
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn stamp(t: SystemTime) -> String {
+    chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+/// The recap of the last co-op session from play\: read-only, bounded, and silent
+/// about anything absent or unreadable (the card simply says there is none yet).
+pub fn recap(paths: &Paths) -> CoopRecap {
+    let play = &paths.play;
+    let status_p = play.join("coop-status.txt");
+    let invite_p = play.join("coop-invite.txt");
+    let crash_p = play.join("coop-crash.txt");
+    let ready_p = play.join("coop-ready.txt");
+    let friend_p = play.join("coop-friend.txt");
+    let server_p = play.join("coop-server").join("server.log");
+
+    let status = read_small(&status_p);
+    let invite = read_small(&invite_p);
+    let crash = read_small(&crash_p);
+    let ready = read_small(&ready_p);
+    let friend = read_small(&friend_p);
+    let server_log = read_tail(&server_p);
+
+    let crash_age_secs = if crash.is_some() {
+        Some(
+            modified(&crash_p)
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
+    let newest = [(&status_p, &status), (&invite_p, &invite), (&crash_p, &crash), (&ready_p, &ready), (&server_p, &server_log)]
+        .iter()
+        .filter(|(_, text)| text.is_some())
+        .filter_map(|(p, _)| modified(p))
+        .max();
+    let when_fallback = newest.map(stamp).unwrap_or_default();
+
+    summarize(CoopInputs {
+        status: status.as_deref(),
+        invite: invite.as_deref(),
+        crash: crash.as_deref(),
+        ready: ready.as_deref(),
+        friend: friend.as_deref(),
+        server_log: server_log.as_deref(),
+        crash_age_secs,
+        when_fallback: &when_fallback,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs() -> CoopInputs<'static> {
+        CoopInputs {
+            status: None,
+            invite: None,
+            crash: None,
+            ready: None,
+            friend: None,
+            server_log: None,
+            crash_age_secs: None,
+            when_fallback: "",
+        }
+    }
+
+    #[test]
+    fn nothing_there_means_no_session() {
+        let r = summarize(inputs());
+        assert!(!r.exists);
+        assert_eq!(r.mode, "off");
+        assert_eq!(r.outcome, "none");
+        assert_eq!(r.sixm_pinned, "p11.196");
+        assert_eq!(r.rejoin_seconds_left, None);
+    }
+
+    #[test]
+    fn a_crash_is_the_outcome_with_its_rejoin_window() {
+        let mut i = inputs();
+        i.crash = Some("time=2026-01-02T10:00:00Z\nexit=-1073741819\ncoop=host\n");
+        i.crash_age_secs = Some(7 * 60);
+        i.invite = Some("sixm-abcd-efgh-ijkl-mnop\n");
+        let r = summarize(i);
+        assert!(r.exists);
+        assert_eq!(r.mode, "host");
+        assert_eq!(r.outcome, "crashed");
+        assert_eq!(r.phase, "crashed");
+        assert_eq!(r.crash_exit_code, Some(-1073741819));
+        assert_eq!(r.when, "2026-01-02T10:00:00Z");
+        assert_eq!(r.crash_age_secs, Some(420));
+        assert_eq!(r.rejoin_seconds_left, Some(8 * 60));
+        assert!(r.has_invite);
+        // the code itself never leaves the recap
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("sixm-abcd"), "{json}");
+    }
+
+    #[test]
+    fn an_expired_crash_keeps_the_outcome_but_no_window_is_left() {
+        let mut i = inputs();
+        i.crash = Some("time=2026-01-02T10:00:00Z\nexit=1\ncoop=join\n");
+        i.crash_age_secs = Some(20 * 60);
+        let r = summarize(i);
+        assert_eq!(r.mode, "join");
+        assert_eq!(r.outcome, "crashed");
+        assert_eq!(r.rejoin_seconds_left, Some(0));
+    }
+
+    #[test]
+    fn a_ready_host_session_is_ready_and_the_status_code_stays_behind() {
+        let mut i = inputs();
+        i.status = Some("co-op: hosting, ready. Invite code: sixm-abcd-efgh-ijkl-mnop");
+        i.invite = Some("sixm-abcd-efgh-ijkl-mnop-mnop");
+        i.when_fallback = "2026-01-02T10:05:00";
+        let r = summarize(i);
+        assert_eq!(r.mode, "host");
+        assert_eq!(r.outcome, "ready");
+        assert_eq!(r.status_kind, "ready");
+        assert_eq!(r.when, "2026-01-02T10:05:00");
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("sixm-abcd"), "{json}");
+    }
+
+    #[test]
+    fn waiting_and_blocked_statuses_are_classified() {
+        let mut i = inputs();
+        i.status = Some("co-op: joining sixm-abcd-efgh-ijkl once your game has loaded.");
+        let r = summarize(i);
+        assert_eq!(r.mode, "join");
+        assert_eq!(r.outcome, "waiting");
+        assert_eq!(r.status_kind, "joining");
+
+        let mut i = inputs();
+        i.status = Some("co-op: your friend is on a different build. update first, then join.");
+        let r = summarize(i);
+        assert_eq!(r.outcome, "blocked");
+        assert!(r.status_blocked);
+    }
+
+    #[test]
+    fn a_saved_friend_code_alone_is_a_join_not_a_session() {
+        let mut i = inputs();
+        i.friend = Some("sixm-abcd-efgh-ijkl-mnop");
+        let r = summarize(i);
+        assert!(!r.exists);
+        assert_eq!(r.mode, "join");
+        assert!(r.has_friend_code);
+        assert!(!r.has_invite);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("sixm-abcd"), "{json}");
+    }
+
+    #[test]
+    fn the_ready_check_becomes_booleans() {
+        let r = parse_ready(
+            "build=zzzz (must match your friend's)\nsixm=installed (p11.196)\nDualSense=SDL3.dll found\nfirewall=sixm-server allowed\n",
+        );
+        assert!(r.build_checked);
+        assert!(r.sixm_ready);
+        assert_eq!(r.sdl3_found, Some(true));
+        assert_eq!(r.firewall_allowed, Some(true));
+
+        let r = parse_ready("build=unknown\nsixm=installed (old)\nDualSense=no SDL3.dll: sixm cannot read a DualSense\nfirewall=not allowed yet: PC setup can add it\n");
+        assert!(!r.build_checked);
+        assert!(!r.sixm_ready);
+        assert_eq!(r.sdl3_found, Some(false));
+        assert_eq!(r.firewall_allowed, Some(false));
+        assert_eq!(parse_ready(""), ReadyInfo::default());
+    }
+
+    #[test]
+    fn the_server_log_is_counted_never_named() {
+        let log = [
+            "10:00:01 sixm-server on 127.0.0.1:30120 certificate sha256 abcdef0123456789",
+            "10:00:02 127.0.0.1:5000: #1 Hosty (aa11bb) in; 1 players build=191",
+            "10:00:03 203.0.113.9:5001: #2 Guest (cc22dd) in; 2 players build=191",
+            "10:00:04 #2 Guest old connection out: replaced by a new one",
+            "10:00:05 #2 Guest out: left the game",
+            "10:00:06 WARN something odd",
+            "10:00:07 request failed with an error",
+        ]
+        .join("\n");
+        let c = parse_server_log(&log);
+        assert_eq!(c.lines, 7);
+        assert!(c.listening);
+        assert_eq!(c.joins, 2);
+        assert_eq!(c.leaves, 1);
+        assert_eq!(c.players_max, 2);
+        assert_eq!(c.warns, 1);
+        assert_eq!(c.errors, 1);
+
+        let mut i = inputs();
+        i.server_log = Some(&log);
+        let r = summarize(i);
+        assert_eq!(r.mode, "host");
+        assert_eq!(r.joins, 2);
+        assert_eq!(r.leaves, 1);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("Guest") && !json.contains("Hosty"), "{json}");
+    }
+
+    #[test]
+    fn crash_parsing_survives_garbage() {
+        let c = parse_crash("exit=abc\ncoop=sideways\ntime=\nnonsense\n");
+        assert_eq!(c, CrashInfo::default());
+        // a path-shaped time is not a time
+        let c = parse_crash("time=C:\\Users\\someone\\now\nexit=3\n");
+        assert_eq!(c.time, "");
+        assert_eq!(c.exit_code, Some(3));
+    }
+}

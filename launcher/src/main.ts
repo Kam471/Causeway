@@ -84,6 +84,8 @@ import type { PcCounts, PcFixResult, PrepProgress, ReportInput } from './wins.ts
 import { vramGb } from './autoset-pick'
 import type { Detected } from './autoset-pick'
 import { formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from './recap.ts'
+import { coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist } from './coop-recap.ts'
+import type { CoopRecap } from './coop-recap.ts'
 import type { SessionRecap } from './recap.ts'
 import { HISTORY_COLLAPSED_KEY, historyCollapsedFrom, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
@@ -1032,6 +1034,7 @@ async function pollStatus(): Promise<void> {
       // the game is gone: bring the launcher back with the last session's summary
       void invoke('from_tray').catch(() => undefined)
       window.setTimeout(() => void loadCoopCrash(), 3000)
+      window.setTimeout(() => void loadCoopRecap(), 3200)
       const win = getCurrentWindow()
       void win.unminimize().then(() => win.setFocus()).catch(() => undefined)
       void loadSaves()
@@ -1601,6 +1604,10 @@ let coopReady: string | null = null
 let coopHelpOpen = false
 /** the line in play\coop-status.txt: "update first" when a friend runs another build (null: none) */
 let coopStatus: string | null = null
+/** the last co-op session's recap (coop_recap command): booleans and counts only, never codes or names */
+let coopRecap: CoopRecap | null = null
+let coopRecapLoading = false
+const COOP_RECAP_COLLAPSED_KEY = 'causeway.coopRecapCollapsed'
 
 /** the co-op warning of the home, outside the closed settings so it is seen */
 const COOP_WARN_DISMISS_KEY = 'causeway.coopWarnDismissed'
@@ -1668,6 +1675,24 @@ function iniShadowHtml(): string {
   return `<div class="cw-coop-warn" id="cw-ini-shadow" role="status"><span class="dot warn" aria-hidden="true"></span>${parts.join('<br>')}</div>`
 }
 
+/** the last-co-op-session recap under the multiplayer rows: outcome chip, counts, the
+ * readiness checklist and a scrubbed copy. Collapsed state is remembered on this PC. */
+function coopRecapHtml(mode: string): string {
+  const collapsed = store(COOP_RECAP_COLLAPSED_KEY) === '1'
+  const chip = coopRecapChip(coopRecap)
+  const tools =
+    `<span class="cw-coop-recap-tools">` +
+    `<button type="button" class="btn sm ghost" data-action="coop-recap-refresh" title="Read the co-op files again"${coopRecapLoading ? ' disabled' : ''}>${coopRecapLoading ? 'Reading...' : 'Refresh'}</button>` +
+    `<button type="button" class="btn sm ghost" data-action="coop-recap-copy" title="Copy only scrubbed aggregates: no codes, names or paths">Copy co-op summary</button>` +
+    `<button type="button" class="btn sm ghost" data-action="coop-recap-toggle" aria-expanded="${!collapsed}" title="Remembered on this PC">${collapsed ? 'Expand' : 'Collapse'}</button></span>`
+  const head = `<div class="cw-coop-recap-head"><span class="cw-coop-recap-title">Last co-op session</span><span class="cw-coop-chip is-${chip.tone}">${esc(chip.text)}</span>${tools}</div>`
+  if (collapsed) return `<div class="cw-coop-recap" id="cw-coop-recap">${head}</div>`
+  const lines = coopRecapLines(coopRecap).map(l => `<small class="quick-hint">${esc(l)}</small>`).join('')
+  const items = coopRecap?.exists ? coopReadinessChecklist(coopRecap, mode) : []
+  const checklist = items.length ? `<ul class="cw-coop-checklist">${items.map(i => `<li class="is-${i.tone}">${esc(i.text)}</li>`).join('')}</ul>` : ''
+  return `<div class="cw-coop-recap" id="cw-coop-recap">${head}${lines}${checklist}</div>`
+}
+
 /** the multiplayer card; nothing when the daily script has no LARP_NATIVE_MODS line */
 function multiplayerCardHtml(): string {
   const mods = sw('LARP_NATIVE_MODS')
@@ -1732,6 +1757,7 @@ function multiplayerCardHtml(): string {
       ${readyNote ? `<small class="quick-hint cw-mp-note cw-warn">${esc(readyNote)}</small>` : ''}
       ${on && shown !== 'alone' ? `<small class="quick-hint cw-mp-note">Cannot connect? <button type="button" class="btn sm ghost" data-action="coop-help">${helpOpen ? 'Hide help' : 'Show help'}</button></small>` : ''}
       ${helpLines.length ? `<div class="cw-coop-help">${helpLines.map(l => `<small class="quick-hint cw-mp-note">${esc(l)}</small>`).join('')}</div>` : ''}
+      ${coopRecapHtml(shown)}
       <small class="quick-hint cw-mp-note">Experimental. In game, Insert opens the server browser and End the console.</small>
     </section>`
 }
@@ -1745,6 +1771,24 @@ function drawMultiplayer(): void {
   card.outerHTML = multiplayerCardHtml()
 }
 
+/** reads the co-op recap (the coop-*.txt files + the server log) through Rust: read-only and
+ * bounded, so it is safe to poll with the invite check; a changed recap redraws the card */
+async function loadCoopRecap(): Promise<void> {
+  if (coopRecapLoading) return
+  coopRecapLoading = true
+  try {
+    const next = (await invoke<CoopRecap | null>('coop_recap')) ?? null
+    coopRecapLoading = false
+    if (JSON.stringify(next) !== JSON.stringify(coopRecap)) {
+      coopRecap = next
+      drawMultiplayer()
+    }
+  } catch {
+    // the card keeps the last recap (or none); the next poll tries again
+    coopRecapLoading = false
+  }
+}
+
 /** reads play\coop-status.txt while multiplayer is on, and play\coop-invite.txt while hosting is
  * picked: on the play page, at most every 4 s */
 async function refreshInvite(force = false): Promise<void> {
@@ -1752,6 +1796,7 @@ async function refreshInvite(force = false): Promise<void> {
   if (!mods) return
   if (!force && (tab !== 'play' || Date.now() - invitePolledAt < 4000)) return
   invitePolledAt = Date.now()
+  void loadCoopRecap()
   const coop = sw('LARP_COOP')
   const mode = coop ? coopMode(coop.eff) : 'alone'
   const hosting = mode === 'host'
@@ -2438,6 +2483,10 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       await runAction('report', dummy)
     } else if (item.action === 'refresh-recap') {
       await runAction('recap-refresh', dummy)
+    } else if (item.action === 'refresh-coop-recap') {
+      selectTab('play')
+      await loadCoopRecap()
+      { const card = el('cw-mp'); if (card && card.isConnected) card.outerHTML = multiplayerCardHtml() }
     } else if (item.action === 'toggle-density') {
       dummy.dataset.density = nextDensity(density)
       await runAction('density', dummy)
@@ -5722,6 +5771,28 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       // drawMultiplayer() skips while the card holds focus (the button just clicked), so put the card in again here
       { const card = el('cw-mp'); if (card) card.outerHTML = multiplayerCardHtml() }
       break
+    case 'coop-recap-refresh':
+      await loadCoopRecap()
+      // drawMultiplayer() skips while the card holds focus (the button just clicked), so put the card in again here
+      { const card = el('cw-mp'); if (card) card.outerHTML = multiplayerCardHtml() }
+      break
+    case 'coop-recap-toggle': {
+      storeSet(COOP_RECAP_COLLAPSED_KEY, store(COOP_RECAP_COLLAPSED_KEY) === '1' ? '0' : '1')
+      const card = el('cw-mp'); if (card) card.outerHTML = multiplayerCardHtml()
+      break
+    }
+    case 'coop-recap-copy': {
+      try {
+        await navigator.clipboard.writeText(coopRecapSummaryText(coopRecap, reportSecrets()))
+        setNotice('Co-op summary copied. No codes, names or paths.')
+        const prev = btn.innerHTML
+        btn.innerHTML = `${icons.check}<span>Copied</span>`
+        window.setTimeout(() => (btn.innerHTML = prev), 1400)
+      } catch {
+        setNotice('Could not copy the co-op summary.', true)
+      }
+      break
+    }
     case 'coop-dismiss': {
       if (coopStatus) storeSet(COOP_WARN_DISMISS_KEY, coopStatusShown(coopStatus))
       redrawPreservingFocus()
@@ -7127,6 +7198,7 @@ async function main(): Promise<void> {
   })
   void loadSaves()
   void loadCoopCrash()
+  void loadCoopRecap()
   void listen<{ line: string }>('precompile-line', e => onPrepLine(e.payload.line)).catch(() => {})
   // a causeway:// link clicked while causeway runs comes from the second causeway.exe
   void listen<string>('deep-link', e => void handleLink(e.payload)).catch(() => {})
