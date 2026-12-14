@@ -74,11 +74,36 @@ const BLOB_COUNT: &str = "blobs";
 /// Readable part of a container's folder name, at most.
 const READABLE: usize = 100;
 
+mod writer;
+
 /// Every save operation, so none sees another's half-made version.
 static SAVES: Mutex<()> = Mutex::new(());
 
+/// The lock of [`SAVES`] for a read, a listing, a quota query or a deletion.
+/// Under `LARP_SAVE_WRITER=1` it is taken once every commit submitted before
+/// this call is on disk ([`writer::SaveQueue::wait_issued`]), so the call sees
+/// what it sees when commits are made at the call. Unset: the lock alone.
 fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
+    if let Some(queue) = writer::queue() {
+        queue.wait_issued();
+    }
+    commit_lock()
+}
+
+/// The lock of [`SAVES`] alone, for a commit ([`Update::submit`]); on the
+/// writer thread it must not wait for the queue it is working off.
+fn commit_lock() -> std::sync::MutexGuard<'static, ()> {
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `LARP_SAVE_WRITER` (see `xgamesave/writer.rs`, from soggybiscot 14dec,
+/// mackarelghost and contributors, GPL-3.0-or-later): under `1` drains the
+/// save writer's queue (every commit submitted so far is on disk, or an ERROR
+/// line says how many are not), then, under `report` or `1`, the summary
+/// line. Nothing when unset, `0` or `off`. Call it on every exit path before
+/// the process ends; more than once is fine.
+pub fn at_exit() {
+    writer::at_exit();
 }
 
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
@@ -551,6 +576,9 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+/// (`Clone`: `LARP_SAVE_WRITER=1` queues a copy, as the title may close or
+/// reuse its update once the submit call returns.)
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -635,9 +663,16 @@ fn io_error(dir: &Path, e: &std::io::Error) -> HRESULT {
 }
 
 impl Update {
+    /// Bytes of new blob data the update hands in (`LARP_SAVE_WRITER` lines).
+    fn bytes(&self) -> u64 {
+        self.changes.iter().filter_map(|(_, d)| d.as_ref()).map(|d| d.len() as u64).sum()
+    }
+
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
-        let _saves = saves_lock();
+        // (Not `saves_lock`: on the save writer's thread that would wait for
+        // this very commit. Unset, the two are the same lock.)
+        let _saves = commit_lock();
         let current = match current(&self.dir) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1318,8 +1353,82 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 }
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+    match writer::mode() {
+        // Unset, 0 or off: as before, inline on the calling title thread.
+        writer::Mode::Off => {
+            let hr = get(update).map_or(E_INVALIDARG, Update::submit);
+            xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+        }
+        // As before, timed.
+        writer::Mode::Report => {
+            let started = std::time::Instant::now();
+            let update = get(update);
+            let hr = update.map_or(E_INVALIDARG, Update::submit);
+            if let Some(update) = update {
+                let took = started.elapsed();
+                writer::note_commit(took, hr, "title thread");
+                writer::note_call(took, update.bytes());
+            }
+            xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+        }
+        writer::Mode::On => submit_queued(update, block),
+    }
+}
+
+/// `LARP_SAVE_WRITER=1`: a copy of the update is committed by the save
+/// writer, after every commit submitted before it; the call stays pending
+/// until its files are on disk and then completes with the commit's own
+/// result, as an inline commit would. A full or closed queue, or no writer
+/// thread: committed here, in its turn, and completed at once as before.
+fn submit_queued(update: *const Update, block: *mut AsyncBlock) -> HRESULT {
+    let identity: *const c_void = (&raw const SUBMIT).cast();
+    let started = std::time::Instant::now();
+    let Some(update) = get(update) else {
+        return xasync::finished(block, identity, E_INVALIDARG);
+    };
+    let bytes = update.bytes();
+    let Some(queue) = writer::queue() else {
+        let hr = update.submit();
+        writer::note_commit(started.elapsed(), hr, "title thread (no writer)");
+        writer::note_call(started.elapsed(), bytes);
+        return xasync::finished(block, identity, hr);
+    };
+    let update = update.clone();
+    let (send, take) = std::sync::mpsc::channel::<HRESULT>();
+    let pushed = queue.push(
+        Box::new(move || update.submit()),
+        Box::new(move |hr| {
+            // The call may be gone (its begin refused): nothing to tell.
+            let _ = send.send(hr);
+        }),
+    );
+    match pushed {
+        writer::Pushed::Queued(ticket) => {
+            writer::note_call(started.elapsed(), bytes);
+            // `finished`'s mapping: an error is the call's result, else S_OK
+            // with no data.
+            xasync::pending_with(block, identity, move || {
+                // Its turn done, by the writer or, if the writer thread is
+                // gone, made here in order.
+                queue.wait_ticket(ticket);
+                match take.recv_timeout(writer::ANSWER_LIMIT) {
+                    Ok(hr) if hr < 0 => Err(hr),
+                    Ok(_) => Ok(Vec::new()),
+                    // Unanswered: only a commit lost with a killed writer
+                    // (counted as turn_failures there).
+                    Err(_) => {
+                        tracing::error!("saves (LARP_SAVE_WRITER=1): a queued commit was not answered; the title gets NO_ACCESS");
+                        Err(NO_ACCESS)
+                    }
+                }
+            })
+        }
+        writer::Pushed::Inline(ticket, job) => {
+            let hr = queue.run_inline(ticket, job);
+            writer::note_call(started.elapsed(), bytes);
+            xasync::finished(block, identity, hr)
+        }
+    }
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
@@ -1407,4 +1516,181 @@ fn a_held_save_is_retried_eight_times_290_ms_apart() {
         assert_eq!(retry_wait(attempt), Some(std::time::Duration::from_millis(290)), "try {attempt}");
     }
     assert_eq!(retry_wait(SAVE_RETRIES), None);
+}
+
+/// `LARP_SAVE_WRITER=1` on real files (from soggybiscot 14dec): a queue of
+/// its own per test, in a scratch folder under the system's temp folder.
+/// `read` and `delete` here wait on the process's queue, which is off in
+/// tests, so each test calls its queue's `wait_issued` where `saves_lock`
+/// would.
+#[cfg(test)]
+mod save_writer_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("larp-save-writer-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn queue(cap: u64) -> &'static writer::SaveQueue {
+        let q: &'static writer::SaveQueue = Box::leak(Box::new(writer::SaveQueue::new(cap)));
+        assert!(q.start());
+        q
+    }
+
+    fn update(root: &Path, changes: &[(&str, &[u8])]) -> Update {
+        Update {
+            name: "slot".into(),
+            dir: container_dir(root, "slot"),
+            display: Some("Slot".into()),
+            changes: changes.iter().map(|(n, d)| ((*n).to_owned(), Some(d.to_vec()))).collect(),
+        }
+    }
+
+    fn slot(root: &Path) -> Container {
+        Container { name: "slot".into(), dir: container_dir(root, "slot") }
+    }
+
+    fn version(c: &Container) -> u64 {
+        let v = current_named(&c.dir, &c.name).unwrap().unwrap();
+        let dir = v.dir.file_name().unwrap().to_string_lossy().into_owned();
+        dir.strip_prefix('v').unwrap().parse().unwrap()
+    }
+
+    /// Ten queued updates commit in order; a read after the wait returns the
+    /// last one's bytes, and the version is the tenth.
+    #[test]
+    fn queued_updates_commit_in_order_and_a_read_sees_the_last() {
+        let root = scratch("order");
+        let q = queue(64);
+        let (send, results) = mpsc::channel();
+        for i in 0..10u8 {
+            let own = format!("b{i}");
+            let u = update(&root, &[("data", &[i; 1000][..]), (own.as_str(), &[i][..])]);
+            let send = send.clone();
+            let pushed = q.push(Box::new(move || u.submit()), Box::new(move |hr: HRESULT| { let _ = send.send(hr); }));
+            assert!(matches!(pushed, writer::Pushed::Queued(_)));
+        }
+        q.wait_issued();
+        for _ in 0..10 {
+            assert_eq!(results.recv().unwrap(), S_OK);
+        }
+        let c = slot(&root);
+        let blobs = read(&c, Some(vec!["data".into()])).unwrap();
+        assert_eq!(blobs, vec![("data".to_owned(), vec![9u8; 1000])]);
+        let all = read(&c, None).unwrap();
+        assert_eq!(all.len(), 11, "every update's own blob is kept, in order");
+        assert_eq!(version(&c), 10);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Cap 1 with the writer held: the second update comes back and is
+    /// committed by the caller after the first; the third is queued again.
+    #[test]
+    fn a_full_queue_commits_at_the_call_in_order() {
+        let root = scratch("full");
+        let q = queue(1);
+        let (gate, opened) = mpsc::channel::<()>();
+        let first = update(&root, &[("data", &b"first"[..])]);
+        let pushed = q.push(
+            Box::new(move || {
+                opened.recv().unwrap();
+                first.submit()
+            }),
+            Box::new(|_: HRESULT| {}),
+        );
+        assert!(matches!(pushed, writer::Pushed::Queued(_)));
+        let second = update(&root, &[("data", &b"second"[..])]);
+        let writer::Pushed::Inline(ticket, job) = q.push(Box::new(move || second.submit()), Box::new(|_: HRESULT| {})) else {
+            panic!("a full queue must give the commit back");
+        };
+        gate.send(()).unwrap();
+        assert_eq!(q.run_inline(ticket, job), S_OK);
+        let third = update(&root, &[("data", &b"third"[..])]);
+        assert!(matches!(q.push(Box::new(move || third.submit()), Box::new(|_: HRESULT| {})), writer::Pushed::Queued(_)));
+        q.wait_issued();
+        let c = slot(&root);
+        assert_eq!(read(&c, None).unwrap(), vec![("data".to_owned(), b"third".to_vec())]);
+        assert_eq!(version(&c), 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The exit's drain leaves every queued update on disk; a delete after
+    /// it removes the container.
+    #[test]
+    fn the_drain_leaves_every_update_on_disk() {
+        let root = scratch("drain");
+        let q = queue(8);
+        for i in 0..5u8 {
+            let u = update(&root, &[("data", &[i; 64 << 10][..])]);
+            assert!(matches!(q.push(Box::new(move || u.submit()), Box::new(|_: HRESULT| {})), writer::Pushed::Queued(_)));
+        }
+        assert_eq!(q.drain(std::time::Duration::from_secs(30)), 0);
+        let c = slot(&root);
+        assert_eq!(read(&c, None).unwrap(), vec![("data".to_owned(), vec![4u8; 64 << 10])]);
+        assert_eq!(version(&c), 5);
+        // After the drain a commit comes back and is made at the call.
+        let u = update(&root, &[("data", &b"late"[..])]);
+        let writer::Pushed::Inline(ticket, job) = q.push(Box::new(move || u.submit()), Box::new(|_: HRESULT| {})) else {
+            panic!("a drained queue must give the commit back");
+        };
+        assert_eq!(q.run_inline(ticket, job), S_OK);
+        assert_eq!(read(&c, None).unwrap(), vec![("data".to_owned(), b"late".to_vec())]);
+        assert_eq!(delete(&root, "slot"), S_OK);
+        assert_eq!(read(&c, None), Err(BLOB_NOT_FOUND));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A failed commit's result reaches the caller unchanged (here a name
+    /// that hashes to another container's folder: NO_ACCESS, as inline).
+    #[test]
+    fn a_failed_commit_reaches_the_caller() {
+        let root = scratch("fail");
+        let q = queue(8);
+        let ok = update(&root, &[("data", &b"x"[..])]);
+        let mut other = update(&root, &[("data", &b"y"[..])]);
+        other.name = "another".into(); // same folder, another name
+        let (send, results) = mpsc::channel();
+        for u in [ok, other] {
+            let send = send.clone();
+            assert!(matches!(
+                q.push(Box::new(move || u.submit()), Box::new(move |hr: HRESULT| { let _ = send.send(hr); })),
+                writer::Pushed::Queued(_)
+            ));
+        }
+        assert_eq!(results.recv().unwrap(), S_OK);
+        assert_eq!(results.recv().unwrap(), NO_ACCESS);
+        q.wait_issued();
+        assert_eq!(read(&slot(&root), None).unwrap(), vec![("data".to_owned(), b"x".to_vec())]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A queued commit owns a clone of the update: the title's handle may be
+    /// closed (its box dropped and overwritten) before the writer starts, and
+    /// the commit still writes the same bytes.
+    #[test]
+    fn a_queued_commit_owns_its_copy_after_the_title_closes_the_update() {
+        let root = scratch("own");
+        let q = queue(8);
+        let mut handle = Box::new(update(&root, &[("checkpoint", &b"before close"[..])]));
+        let copy = handle.clone();
+        // Unlike the inline path, nothing behind the title's pointer is used.
+        drop(std::mem::replace(&mut *handle, update(&root, &[("checkpoint", &b"not this"[..])])));
+        drop(handle);
+        let (send, results) = mpsc::channel();
+        assert!(matches!(
+            q.push(Box::new(move || copy.submit()), Box::new(move |hr: HRESULT| { let _ = send.send(hr); })),
+            writer::Pushed::Queued(_)
+        ));
+        q.wait_issued();
+        assert_eq!(results.recv().unwrap(), S_OK);
+        assert_eq!(
+            read(&slot(&root), None).unwrap(),
+            vec![("checkpoint".to_owned(), b"before close".to_vec())]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

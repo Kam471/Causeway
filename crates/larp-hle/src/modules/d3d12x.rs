@@ -29,6 +29,8 @@ fn host_gpu_failed(what: &str) -> ! {
     // A failed device ends the run: release the pads first (larpcity bb3ce1d).
     super::gameinput::end();
     larp_loader::log_crash(&format!("larp: host GPU failure: {what}"));
+    // LARP_SAVE_WRITER (soggybiscot 14dec): drain queued saves first; nothing when off.
+    super::xgamesave::at_exit();
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };
