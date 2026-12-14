@@ -38,7 +38,7 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
@@ -923,11 +923,15 @@ pub(crate) fn tag(
     result == 0
 }
 
-/// The swap chain and frame the DLSS-G options describe, set once by
+/// The swap chain and frame the DLSS-G options describe, given by
 /// `crate::dlssfg` before the first `dlssg` call. Streamline treats these
 /// fields as optional, but leaving the colour extent and buffer count at
 /// zero makes it reset them every time and is not what its own samples do.
-#[derive(Clone, Copy)]
+/// Causeway-original, from the reset ideas in larpcity PR #6097: with
+/// `LARP_SL_RESIZE_RESET` on (the default) a later call refreshes these
+/// after a resize or format change; off keeps the first frame latched, as
+/// before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Frame {
     window: [u32; 2],
     format: u32,
@@ -935,12 +939,25 @@ struct Frame {
     render: [u32; 2],
 }
 
-static FRAME: OnceLock<Frame> = OnceLock::new();
+static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+
+fn frame_held() -> std::sync::MutexGuard<'static, Option<Frame>> {
+    FRAME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The frame stored after a `set_frame` call: refreshed when the resize
+/// reset is on, the first one kept when it is off.
+fn refresh_frame(enabled: bool, current: Option<Frame>, next: Frame) -> Option<Frame> {
+    if enabled { Some(next) } else { Some(current.unwrap_or(next)) }
+}
 
 /// Gives DLSS-G the swap chain's size, format and buffer count, and the
 /// depth/vector size, before it is switched on.
 pub(crate) fn set_frame(window: [u32; 2], format: u32, back_buffers: u32, render: [u32; 2]) {
-    let _ = FRAME.set(Frame { window, format, back_buffers, render });
+    let next = Frame { window, format, back_buffers, render };
+    let enabled = resize_reset_enabled();
+    let mut frame = frame_held();
+    *frame = refresh_frame(enabled, *frame, next);
 }
 
 /// The DLSS-G options last given: 0 for none yet, else 1 + mode * 8 +
@@ -987,6 +1004,38 @@ static REFUSED_39: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
 pub(crate) fn backoff_39_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::said_switch("LARP_SL_39_BACKOFF", env_switch("LARP_SL_39_BACKOFF"), "Streamline: a result-39 refusal of DLSS-G on backs off 1 s"))
+}
+
+/// `LARP_SL_RESUME_RESET` (default on; `0`/`off`/`false` is the old
+/// behaviour): a tagged present more than 100 ms after the last one, or
+/// one after Streamline refused switch-on, resets DLSS-G's constants
+/// (Causeway-original, from the reset ideas in larpcity PR #6097).
+pub(crate) fn resume_reset_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_SL_RESUME_RESET", env_switch("LARP_SL_RESUME_RESET"), "Streamline: a long tagged gap or a refused switch-on resets DLSS-G continuity"))
+}
+
+/// `LARP_SL_RESIZE_RESET` (default on; `0`/`off`/`false` is the old
+/// behaviour): a resize refreshes the stored frame sizes and clears the
+/// stale one-frame recovery accounting (Causeway-original, from the
+/// resize ideas in larpcity PR #6097).
+pub(crate) fn resize_reset_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_SL_RESIZE_RESET", env_switch("LARP_SL_RESIZE_RESET"), "Streamline: a resize refreshes the DLSS-G frame and clears stale recovery state"))
+}
+
+/// Recovery counters for the periodic running line (`crate::dlssfg`):
+/// switch-ons held back by the result-39 backoff, and the
+/// `slDLSSGSetOptions` calls actually made. Measurement only.
+static BACKOFF_SUPPRESSED: AtomicU64 = AtomicU64::new(0);
+static SET_OPTIONS_CALLS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn backoff_suppressed() -> u64 {
+    BACKOFF_SUPPRESSED.load(Relaxed)
+}
+
+pub(crate) fn set_options_calls() -> u64 {
+    SET_OPTIONS_CALLS.load(Relaxed)
 }
 
 fn refused_39_held() -> std::sync::MutexGuard<'static, Option<(u32, Instant)>> {
@@ -1038,9 +1087,10 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     // crate::fgresume is unchanged; the retry goes out once due, and a
     // success then clears both the record and the result.
     if on && backoff_suppresses(backoff_39_enabled(), *refused_39_held(), key, Instant::now()) {
+        BACKOFF_SUPPRESSED.fetch_add(1, Relaxed);
         return false;
     }
-    let frame = FRAME.get().copied();
+    let frame = *frame_held();
     let viewport = viewport();
     let mut count = count;
     loop {
@@ -1067,6 +1117,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
             enable_user_interface_recomposition: 0,
             dynamic_target_frame_rate: 0.0,
         };
+        SET_OPTIONS_CALLS.fetch_add(1, Relaxed);
         // SAFETY: options of the SDK's layout, alive for the call.
         let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
         SET_RESULT.store(result, Relaxed);
@@ -1205,6 +1256,18 @@ mod port_tests {
         assert!(!state_accepted(crate::fgresume::OUT_OF_VRAM, 0, true));
         assert!(!state_accepted(crate::fgresume::OUT_OF_VRAM, 5, false));
         assert!(!state_accepted(1, 5, true));
+    }
+
+    #[test]
+    fn a_frame_is_refreshed_only_when_resize_reset_is_on() {
+        let first = Frame { window: [1920, 1080], format: 28, back_buffers: 3, render: [1280, 720] };
+        let resized = Frame { window: [2560, 1440], format: 10, back_buffers: 2, render: [1707, 960] };
+        // On: every call refreshes window, format, buffers and render size.
+        assert_eq!(refresh_frame(true, None, first), Some(first));
+        assert_eq!(refresh_frame(true, Some(first), resized), Some(resized));
+        // Off: the first frame is latched, as before.
+        assert_eq!(refresh_frame(false, None, first), Some(first));
+        assert_eq!(refresh_frame(false, Some(first), resized), Some(first));
     }
 
     #[test]
