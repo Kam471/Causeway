@@ -159,9 +159,17 @@ fn check_nvprofile(paths: &Paths) -> Check {
     }
 }
 
+const DEFENDER_MARKER: &str = ".causeway-defender-excluded";
+
 fn check_defender(paths: &Paths) -> Check {
     let title = "Defender and the shader cache";
     match rig::cache_dir(paths) {
+        Some(dir) if dir.join(DEFENDER_MARKER).is_file() => Check::new(
+            "defender",
+            title,
+            Tone::Ok,
+            format!("Excluded from Windows Defender scans (set from this launcher): {}.", dir.display()),
+        ),
         Some(dir) => Check::new(
             "defender",
             title,
@@ -596,6 +604,10 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             if code != 0 {
                 bail!("Defender refused the exclusion (exit {code})");
             }
+            // Windows only lets an administrator read the exclusion list back, so remember the successful
+            // fix beside the cache folder; the next check shows Fine from this marker.
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join(DEFENDER_MARKER), b"excluded from Windows Defender by Causeway PC setup\n");
             Ok(format!("Defender now skips {}.", dir.display()))
         }
         "hags" => {

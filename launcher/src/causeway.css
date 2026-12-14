@@ -1293,7 +1293,10 @@
 
 .is-home .cw-hero-play:hover:not(:disabled) {
   transform: translateY(-1px);
+  background: var(--accent-hi, var(--accent));
+  color: var(--accent-fg);
   filter: brightness(1.06);
+  box-shadow: 0 12px 34px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 .is-home .cw-hero-play:active:not(:disabled) {

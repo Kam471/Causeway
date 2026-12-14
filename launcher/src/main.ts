@@ -1558,10 +1558,13 @@ let coopDraft = ''
 let coopStatus: string | null = null
 
 /** the co-op warning of the home, outside the closed settings so it is seen */
+const COOP_WARN_DISMISS_KEY = 'causeway.coopWarnDismissed'
+const INI_WARN_DISMISS_KEY = 'causeway.iniWarnDismissed'
+
 function coopWarnHtml(): string {
   const on = !!sw('LARP_NATIVE_MODS') && boolOn({ kind: 'bool' }, sw('LARP_NATIVE_MODS')!.eff)
-  if (!on || !coopStatus) return '<div id="cw-coop-warn" hidden></div>'
-  return `<div class="cw-coop-warn" id="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Co-op:</b> ${esc(coopStatus)}</span></div>`
+  if (!on || !coopStatus || store(COOP_WARN_DISMISS_KEY) === coopStatus) return '<div id="cw-coop-warn" hidden></div>'
+  return `<div class="cw-coop-warn" id="cw-coop-warn" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Co-op:</b> ${esc(coopStatus)} <button type="button" class="btn sm ghost" data-action="coop-dismiss" title="Hide this notice until the co-op status changes">${icons.close}<span>Dismiss</span></button></span></div>`
 }
 
 /** the settings.ini rows that win over the launcher's switches, on the Play page with a one-click reset */
@@ -1573,8 +1576,9 @@ function iniShadowHtml(): string {
     return view ? featureOf(view).label : r.var
   }
   const names = s.rows.map(labelOf).join(', ')
-  const details = s.rows.map(r => `${r.var}: ${r.iniValue} (launcher: ${r.launcherVal ? showVal(r.launcherVal) : 'nothing'})`).join('; ')
-  return `<div class="cw-coop-warn" id="cw-ini-shadow" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Game settings win:</b> in the game settings you set ${esc(names)} — ${esc(details)}. <button type="button" class="btn sm" data-action="ini-reset"${running() ? ' disabled title="Close the game first"' : ''}>${icons.revert}<span>Use launcher values</span></button></span></div>`
+  const details = s.rows.map(r => `${r.var}: ${r.iniValue} (launcher: ${r.launcherVal ? showVal(r.launcherVal) : 'not set'})`).join('; ')
+  if (store(INI_WARN_DISMISS_KEY) === `${s.path}|${s.stamp}`) return '<div id="cw-ini-shadow" hidden></div>'
+  return `<div class="cw-coop-warn" id="cw-ini-shadow" role="status"><span class="dot warn" aria-hidden="true"></span><span><b>Game settings win:</b> in the game settings you set ${esc(names)} — ${esc(details)}. <button type="button" class="btn sm" data-action="ini-reset"${running() ? ' disabled title="Close the game first"' : ''}>${icons.revert}<span>Use launcher values</span></button> <button type="button" class="btn sm ghost" data-action="ini-dismiss" title="Hide this notice until the game settings change">${icons.close}<span>Dismiss</span></button></span></div>`
 }
 
 /** the multiplayer card; nothing when the daily script has no LARP_NATIVE_MODS line */
@@ -3067,8 +3071,6 @@ function pcChecksHtml(): string {
   return pcChecks
     .map(c => {
       // every check says where it stands; a note with nothing to do says "note"
-      const word = c.tone === 'info' && !c.fix ? 'Note' : TONE_WORD[c.tone]
-      const badge = ` <span class="cw-fact is-${c.tone === 'bad' ? 'danger' : c.tone}">${word}</span>`
       const chips = c.fix
         ? `${c.admin ? '<span class="cw-chip" title="Windows asks for administrator rights">Administrator</span>' : ''}${
             c.reboot ? '<span class="cw-chip" title="Needs a restart of Windows">Restart</span>' : ''
@@ -3076,7 +3078,10 @@ function pcChecksHtml(): string {
         : ''
       const done = pcFixed.get(c.id)
       const state = pcFixState(c, done)
-      const btn = c.fix && state !== 'restart'
+      // a fixed informational row (Defender exclusion) is done even though the check has no way to read it back
+      const shownTone = state === 'fixed' ? 'ok' : c.tone
+      const badge = ` <span class="cw-fact is-${shownTone === 'bad' ? 'danger' : shownTone}">${shownTone === 'info' && !c.fix ? 'Note' : TONE_WORD[shownTone]}</span>`
+      const btn = c.fix && state !== 'restart' && state !== 'fixed'
         ? `<button type="button" class="btn sm${c.tone === 'info' ? '' : ' primary'}" data-pc-fix="${esc(c.id)}"${pcFixing || (c.id === 'nvprofile' && running()) ? ' disabled' : ''}>${pcFixing === c.id ? 'Working...' : esc(c.fix)}</button>`
         : ''
       const link = !c.fix && c.link && c.tone !== 'ok' ? `<button type="button" class="btn sm${c.tone === 'warn' || c.tone === 'bad' ? ' primary' : ''}" data-action="driver-page" data-key="${esc(c.link)}" title="Opens the vendor's driver page in your browser">Update your driver</button>` : ''
@@ -3089,7 +3094,7 @@ function pcChecksHtml(): string {
             : state === 'restart'
               ? `<span class="cw-fix-tick">${icons.check}<span>Fixed. Restart Windows, then check again.</span></span>`
               : ''
-      return settingRow(`<span class="dot ${TONE_DOT[c.tone]}"></span>${esc(c.title)}${badge}${chips}`, esc(c.detail) + tick, btn + link, 'cw-pc-row')
+      return settingRow(`<span class="dot ${TONE_DOT[shownTone]}"></span>${esc(c.title)}${badge}${chips}`, esc(c.detail) + tick, btn + link, 'cw-pc-row')
     })
     .join('')
 }
@@ -3788,10 +3793,12 @@ function drawPrep(): void {
     return
   }
   const p = prep.progress
-  const pct = p && p.total ? Math.min(100, (p.done / p.total) * 100) : null
-  const phase = prep.cancelled ? 'Stopping...' : p ? (PHASE_TEXT[p.phase] ?? 'Working') : 'Starting'
-  const count = p ? countText(p) : ''
-  const eta = prep.eta.text(Date.now(), !p || p.done < p.total)
+  // shader translation finished, pipelines about to start: do not show a full bar next to a whole-run ETA
+  const shadersDone = p?.phase === 'shaders' && p.total > 0 && p.done >= p.total
+  const pct = p && p.total && !shadersDone ? Math.min(100, (p.done / p.total) * 100) : null
+  const phase = prep.cancelled ? 'Stopping...' : p ? (shadersDone ? 'Shaders translated — making pipelines next' : (PHASE_TEXT[p.phase] ?? 'Working')) : 'Starting'
+  const count = p ? (shadersDone ? `${p.done.toLocaleString('en')} of ${p.total.toLocaleString('en')} shaders done` : countText(p)) : ''
+  const eta = prep.eta.text(Date.now(), !shadersDone && (!p || p.done < p.total))
   const note =
     prep.kind === 'play'
       ? 'Cancel starts the game now. It then stutters while the game makes what is missing.'
@@ -4999,6 +5006,17 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       const s = snap?.iniShadows
       await apply('reset_ini_rows', { stamp: s?.stamp ?? '' })
       if (!snap?.iniShadows.rows.length) setNotice('In-game rows reset to default. A copy is beside settings.ini: settings.ini.causeway-bak-…')
+      break
+    }
+    case 'ini-dismiss': {
+      const s = snap?.iniShadows
+      if (s) storeSet(INI_WARN_DISMISS_KEY, `${s.path}|${s.stamp}`)
+      redrawPreservingFocus()
+      break
+    }
+    case 'coop-dismiss': {
+      if (coopStatus) storeSet(COOP_WARN_DISMISS_KEY, coopStatus)
+      redrawPreservingFocus()
       break
     }
     case 'back-to-daily':

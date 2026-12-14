@@ -207,6 +207,11 @@ test('pc setup: recommended and optional counts, and what waits for a restart', 
   assert.equal(pcFixState({ ...checks[1], tone: 'ok' }, fixed.get('pagefile')), 'fixed')
   assert.equal(pcFixState(checks[1], { ok: false, text: 'denied' }), 'failed')
   assert.equal(pcFixState(checks[1], undefined), null)
+  // Defender is informational and cannot be read back without admin: a successful fix counts as fixed
+  const def = new Map([['defender', { ok: true, text: 'excluded' }]])
+  assert.equal(pcFixState(checks[3], def.get('defender')), 'fixed')
+  assert.deepEqual(ids(pcCounts(checks, def).optional), [])
+  assert.equal(pcFixState(checks[3], { ok: false, text: 'denied' }), 'failed')
   // once windows restarted the check is fine: nothing waits any more
   assert.deepEqual(pcCounts([{ ...checks[0], tone: 'ok' }], fixed).restart, [])
 })
