@@ -815,11 +815,31 @@ pub fn prepare() -> Result<String, String> {
             std::mem::transmute::<usize, ReleaseFeature>(release),
         )
     };
-    // The model's folder, searched after the program's own.
+    // The model's folder (plus any Reflex 2 latewarp folder when Frame Warp is on),
+    // searched after the program's own.
     let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
-    // Kept for the run: NGX may look in the folder after init returns.
+    let mut search_dirs: Vec<String> = Vec::new();
+    if let Some(ref p) = model {
+        search_dirs.push(p.clone());
+    }
+    // Only look for the latewarp folder when Frame Warp is enabled (off: no work, no filesystem scan).
+    if crate::framewarp::active() {
+        for extra in [std::env::var("LARP_LATEWARP_PATH").ok(), crate::framewarp::latewarp_search_dir()] {
+            if let Some(t) = extra {
+                let t = t.trim();
+                if !t.is_empty() && !search_dirs.iter().any(|d| d.eq_ignore_ascii_case(t)) {
+                    search_dirs.push(t.to_owned());
+                }
+            }
+        }
+    }
+    // Kept for the run: NGX may look in these folders after init returns.
     let paths: &'static [*const u16] = Box::leak(
-        model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
+        search_dirs
+            .iter()
+            .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr())
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
     );
     let log = std::env::var_os("LARP_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {

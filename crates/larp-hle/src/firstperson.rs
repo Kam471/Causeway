@@ -52,6 +52,7 @@ thread_local! {
 /// The option's value (`crate::settings`).
 pub fn set(on: bool) {
     ON.store(on, Ordering::Release);
+    larp_gpu::framewarp::set_first_person(on);
 }
 
 pub fn on() -> bool {

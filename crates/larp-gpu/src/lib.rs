@@ -83,6 +83,7 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+pub mod framewarp;
 mod fgresume;
 mod gbuffer;
 mod rrdecode;

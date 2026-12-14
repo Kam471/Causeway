@@ -873,7 +873,13 @@ fn menu_input(pad: PadState, keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let taken = menu::input(held, pad.buttons, &raw_vks);
     mnk::MENU_OPEN.store(taken, Ordering::Relaxed);
-    if taken { (PadState::default(), Vec::new()) } else { (pad, keys) }
+    let holding = larp_gpu::pipeline::holding_input();
+    larp_gpu::framewarp::set_menu_locked(taken || holding);
+    if !taken && !holding && larp_gpu::framewarp::active() {
+        larp_gpu::framewarp::set_vehicle(!matches!(crate::vehicle::seat(), crate::vehicle::Seat::None));
+        larp_gpu::framewarp::record_stick(pad.right_x, pad.right_y);
+    }
+    if taken || holding { (PadState::default(), Vec::new()) } else { (pad, keys) }
 }
 
 /// While the layer makes the title's pipelines the title gets a pad at

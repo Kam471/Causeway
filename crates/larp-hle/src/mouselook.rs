@@ -225,39 +225,44 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     };
     // SAFETY: the stub's return-address slot.
     unsafe { *slot = ret };
-    let (dx, dy) = take_delta(block as usize, engine_ms());
+    let base = BASE.load(Ordering::Relaxed);
+    // In a car or an aircraft the look is the sensitivity times what the
+    // settings give it (`VehicleSensitivity`, `AircraftSensitivity`), and
+    // a weapon aimed on foot times its own (`look_scale`).
+    let (veh, air) = (f32::from_bits(VEH_SENS_BITS.load(Ordering::Relaxed)), f32::from_bits(AIR_SENS_BITS.load(Ordering::Relaxed)));
+    // The seat is read only when a multiplier asks for it.
+    let scale = if veh == 1.0 && air == 1.0 {
+        1.0
+    } else {
+        match crate::vehicle::seat() {
+            crate::vehicle::Seat::AircraftPilot => air,
+            crate::vehicle::Seat::Driver | crate::vehicle::Seat::Passenger => veh,
+            crate::vehicle::Seat::None => 1.0,
+        }
+    };
+    let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)) * look_scale() * scale;
+    // SAFETY: `block` is the live `LookInputBlock` the look just filled.
+    let zoom = |at: usize| unsafe {
+        let z = (block as *const u8).add(at).cast::<f32>().read_unaligned();
+        if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 }
+    };
+    let (sx, sy) = (zoom(0x30), zoom(0x34));
+    let inv_y = INVERT_Y.load(Ordering::Relaxed);
+    // For Frame Warp's online camera calibration: radians per raw mouse count
+    // on each axis (the same sign convention as the observed camera delta).
+    let fw_scale = [sens * sx, if inv_y { sens * sy } else { -sens * sy }];
+    let (dx, dy) = take_delta(block as usize, engine_ms(), fw_scale);
     if dx == 0 && dy == 0 {
         return;
     }
     let _ = std::panic::catch_unwind(|| {
-        let base = BASE.load(Ordering::Relaxed);
-        // In a car or an aircraft the look is the sensitivity times what the
-        // settings give it (`VehicleSensitivity`, `AircraftSensitivity`), and
-        // a weapon aimed on foot times its own (`look_scale`).
-        let (veh, air) = (f32::from_bits(VEH_SENS_BITS.load(Ordering::Relaxed)), f32::from_bits(AIR_SENS_BITS.load(Ordering::Relaxed)));
-        // The seat is read only when a multiplier asks for it.
-        let scale = if veh == 1.0 && air == 1.0 {
-            1.0
-        } else {
-            match crate::vehicle::seat() {
-                crate::vehicle::Seat::AircraftPilot => air,
-                crate::vehicle::Seat::Driver | crate::vehicle::Seat::Passenger => veh,
-                crate::vehicle::Seat::None => 1.0,
-            }
-        };
-        let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)) * look_scale() * scale;
         // SAFETY: `block` is the live `LookInputBlock` the look just filled;
         // the engine clock lies in the image's data.
         unsafe {
-            let zoom = |at: usize| {
-                let z = (block as *const u8).add(at).cast::<f32>().read_unaligned();
-                if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 }
-            };
-            let (sx, sy) = (zoom(0x30), zoom(0x34));
             // RAGE axes: mouse right turns clockwise (heading down), mouse
             // up (dy < 0) raises the pitch.
             let dh = -(dx as f32) * sens * sx;
-            let dp = if INVERT_Y.load(Ordering::Relaxed) { dy as f32 } else { -(dy as f32) } * sens * sy;
+            let dp = if inv_y { dy as f32 } else { -(dy as f32) } * sens * sy;
             let heading = (block as *mut u8).cast::<f32>();
             let pitch = (block as *mut u8).add(0x04).cast::<f32>();
             let (h, p) = (heading.read_unaligned(), pitch.read_unaligned());
@@ -273,8 +278,9 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
 }
 
 /// The counts for one run of the look on `block`, with the engine's
-/// millisecond clock at that moment.
-fn take_delta(block: usize, engine_ms: u32) -> (i32, i32) {
+/// millisecond clock at that moment and the radians-per-count `scale` for
+/// Frame Warp's input watermark.
+fn take_delta(block: usize, engine_ms: u32, scale: [f32; 2]) -> (i32, i32) {
     let now = now_us();
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
     let stale = if swipe_fix() { SWIPE_STALE_US } else { STALE_US };
@@ -285,6 +291,7 @@ fn take_delta(block: usize, engine_ms: u32) -> (i32, i32) {
         || now.saturating_sub(last) > stale
     {
         RAW.clear();
+        larp_gpu::framewarp::discard_mouse();
         return (0, 0);
     }
     let mut latch = LATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -294,6 +301,8 @@ fn take_delta(block: usize, engine_ms: u32) -> (i32, i32) {
         return (last_dx, last_dy);
     }
     let (dx, dy) = RAW.take();
+    // Only a fresh drain advances Frame Warp's consumed-input watermark.
+    larp_gpu::framewarp::mark_input_consumed(scale);
     *latch = (block, now, engine_ms, dx, dy);
     (dx, dy)
 }
@@ -321,6 +330,8 @@ pub fn set_stick_routed(on: bool) {
     if STICK_ROUTED.swap(on, Ordering::Relaxed) != on {
         STICK_DX.store(0, Ordering::Relaxed);
         STICK_DY.store(0, Ordering::Relaxed);
+        larp_gpu::framewarp::set_look_locked(on);
+        larp_gpu::framewarp::discard_mouse();
     }
 }
 
@@ -357,12 +368,15 @@ pub fn set_captured(hwnd: *mut std::ffi::c_void, on: bool) {
         RAW.clear();
         STICK_DX.store(0, Ordering::Relaxed);
         STICK_DY.store(0, Ordering::Relaxed);
+        larp_gpu::framewarp::set_look_locked(true);
+        larp_gpu::framewarp::discard_mouse();
         if was {
             // SAFETY: releases the clip.
             unsafe { ClipCursor(std::ptr::null()) };
         }
         return;
     }
+    larp_gpu::framewarp::set_look_locked(STICK_ROUTED.load(Ordering::Relaxed));
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: a window of this process; plain queries and a clip.
     unsafe {
@@ -559,6 +573,7 @@ fn raw_input(lparam: isize) {
             STICK_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
         } else {
             RAW.add(mouse.lLastX, mouse.lLastY);
+            larp_gpu::framewarp::record_mouse_counts(mouse.lLastX, mouse.lLastY);
         }
     }
 }

@@ -14873,6 +14873,7 @@ impl Host {
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::framewarp::before_resize();
             // Not the window shown in any more: until a swap chain is made for
             // another, the helpers that read it find none.
             SHOWN_IN.store(0, Ordering::Release);
@@ -14892,6 +14893,7 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::framewarp::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -14963,6 +14965,39 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
+            // Experimental native Reflex 2 Frame Warp (direct NGX Feature 15 path):
+            // runs on the shown picture before `over` planes are blended, and only
+            // with frame generation off (dlssfg::present owns FG and disables the combo).
+            // Recorded before the list's own brackets of `shown` (record_warp brackets and
+            // restores `shown` itself from its stored layout).
+            let mut fw_src: Option<ID3D12Resource> = None;
+            if crate::framewarp::active() {
+                let inputs = crate::dlssfg::take_for_framewarp();
+                if whole
+                    && let Some(fw_in) = inputs
+                {
+                    let mut work = crate::framewarp::WarpWork::default();
+                    let target = crate::framewarp::record_warp(
+                        self,
+                        list,
+                        shown,
+                        [width, height],
+                        format,
+                        &fw_in,
+                        crate::framewarp::WarpPath::Direct,
+                        &mut work,
+                    );
+                    let done = target.and_then(|_| work.output.clone());
+                    if work.output.is_some() {
+                        copy.hold(Box::new((fw_in.depth, work)));
+                    }
+                    fw_src = done;
+                } else if inputs.is_some() {
+                    // Present not whole (e.g. centred UI/menu): do not warp this frame.
+                    crate::framewarp::missed_present();
+                }
+            }
+            let copy_src = fw_src.as_ref().unwrap_or(texture);
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
             let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in &over {
@@ -14981,16 +15016,32 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                list.CopyResource(&back, copy_src);
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
                     crate::planes::record(self, list, &back, [width, height], format, texture, format, false, None);
                 }
+                if let Some(ref warped) = fw_src {
+                    // The warped output is our own texture resting in COPY_SOURCE; make it
+                    // shader-readable for the over planes' `under` sampling, then restore it.
+                    list.ResourceBarrier(&[transition(
+                        warped,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    )]);
+                }
                 for plane in &over {
-                    let under = Some((texture, format));
+                    let under = Some((copy_src, format));
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true, under);
+                }
+                if let Some(ref warped) = fw_src {
+                    list.ResourceBarrier(&[transition(
+                        warped,
+                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
                 }
             }
             let capture = crate::capture::wanted(frame)
@@ -14999,7 +15050,7 @@ impl Host {
                         to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                         crate::capture::read_back(&self.device, list, &back)
                     } else {
-                        crate::capture::read_back(&self.device, list, texture)
+                        crate::capture::read_back(&self.device, list, copy_src)
                     }
                 })
                 .flatten();
@@ -15053,6 +15104,12 @@ impl Host {
             #[cfg(not(feature = "diagnostics"))]
             Some(false)
         }
+    }
+
+    /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: live graphics command queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
     }
 
     fn presenter(

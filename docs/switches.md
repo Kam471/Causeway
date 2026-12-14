@@ -58,6 +58,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_REFLEX_SLEEP` | reflex wait | on = 50 ms lag. skip = +9% fps, 92 ms lag | not in the script |
 | `LARP_FRAME_GENERATION` | smoother motion | frame generation: 2x, 3x or 4x the frames | off |
 | `LARP_FRAME_GENERATOR` | frame generator | streamline or dlss on RTX 40/50; fsr or mvfg on any card (dlss or fsr upscaler needed); dlss fg on amd/intel gives fsr's, and the fsr version/exposure rows do not affect fsr frame generation | on when the package has it |
+| `LARP_FRAME_WARP` | reflex 2 frame warp (experimental) | reprojects the 3D picture to the latest camera aim before display (needs a user-supplied nvngx_latewarp.dll in bin\dlss or bin\streamline, or LARP_FRAME_WARP_DLL; runs only with frame generation off; off by default; also the `frame_warp` INI row) | off (commented) |
 | `LARP_STREAMLINE_DIR` | streamline folder | where the streamline files are | on when the package has it |
 | `LARP_SHADER_REPLACE` | shader set | which rewritten shaders load. a change recompiles them on the first run | on when the package has it |
 | `LARP_DLSS_PATH` | dlss folder | where the dlss files are | on: Join-Path $bin 'dlss' |
