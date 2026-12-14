@@ -5,7 +5,7 @@
 //! for the build is `larp_game::hooks::HeapEvents`. What the feed does
 //! with a range is its own.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
@@ -241,6 +241,73 @@ const FRAME_HEAP_BUFFERS: [[&str; 3]; 6] = [
     ["frame heap 5, buffer 0", "frame heap 5, buffer 1", "frame heap 5, buffer 2"],
 ];
 
+/// `LARP_FLIP_SCRATCH` (default on, `0`/`off` restores): the frame flip reuses one per-thread list for
+/// the card-owned heap ranges and builds the heap's named parts only in a diagnostics build, which is the
+/// only reader of them. Source VIctory-MA 23b77851 (MahanYTT), GPL-3.0.
+fn flip_scratch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_FLIP_SCRATCH"))
+}
+
+thread_local! {
+    /// Reused on the update thread: the card-owned frame-heap ranges at each flip.
+    static CARD_RANGES: RefCell<Vec<(usize, usize)>> = RefCell::new(Vec::with_capacity(3));
+}
+
+/// Adds one live card-owned frame-heap range to `cards`.
+fn push_card_range(cards: &mut Vec<(usize, usize)>, buffer: usize, size: usize) {
+    if buffer != 0 && size != 0 {
+        cards.push((buffer, buffer + size));
+    }
+}
+
+/// The card-owned frame heaps' buffers as address ranges, appended to `cards`.
+///
+/// # Safety
+/// As [`flip_ranges`].
+unsafe fn card_ranges(f: &larp_game::hooks::FrameHeapGlobals, image: usize, cards: &mut Vec<(usize, usize)>) {
+    for &heap in &f.cards {
+        // SAFETY: by the contract, a u32 per heap each and the heap's
+        // buffer slots.
+        unsafe {
+            let count = (global::<u32>(image + f.counts + size_of::<u32>() * heap) as usize).min(f.buffer_slots);
+            let size = global::<u32>(image + f.sizes + size_of::<u32>() * heap) as usize;
+            for slot in 0..count {
+                let buffer: usize = global(image + f.buffers + f.buffer_stride * heap + size_of::<u64>() * slot);
+                push_card_range(cards, buffer, size);
+            }
+        }
+    }
+}
+
+/// The heap's parts by name, for the check's report: every buffer of
+/// frame heaps 1 to 5 and the gpupool region.
+///
+/// # Safety
+/// As [`flip_ranges`].
+unsafe fn frame_parts(f: &larp_game::hooks::FrameHeapGlobals, image: usize) -> Vec<heapfeed::Region> {
+    let mut parts = Vec::with_capacity(FRAME_HEAP_BUFFERS.len() * f.buffer_slots + 1);
+    for (heap, names) in FRAME_HEAP_BUFFERS.iter().enumerate().skip(1) {
+        // SAFETY: by the contract, as above.
+        unsafe {
+            let count = (global::<u32>(image + f.counts + size_of::<u32>() * heap) as usize).min(f.buffer_slots);
+            let size = global::<u32>(image + f.sizes + size_of::<u32>() * heap) as usize;
+            for (slot, &name) in names.iter().enumerate().take(count) {
+                let buffer: usize = global(image + f.buffers + f.buffer_stride * heap + size_of::<u64>() * slot);
+                if buffer != 0 && size != 0 {
+                    parts.push(heapfeed::Region { name, from: buffer, to: buffer + size });
+                }
+            }
+        }
+    }
+    // SAFETY: by the contract: the gpupool region's address and size.
+    let (pool, bytes) = unsafe { (global::<usize>(image + f.gpupool), global::<u64>(image + f.gpupool_size) as usize) };
+    if pool != 0 && bytes != 0 {
+        parts.push(heapfeed::Region { name: "the gpupool region", from: pool, to: pool + bytes });
+    }
+    parts
+}
+
 /// # Safety
 /// `t` is the table of the image at `image`, whose frame heaps and pool are
 /// laid out.
@@ -261,44 +328,31 @@ unsafe fn flip_ranges(t: &HeapEvents, image: usize) {
             heapfeed::written(start, end - start, Event::Flip);
         }
     }
-    let mut cards = Vec::with_capacity(f.cards.len() * f.buffer_slots);
-    for &heap in &f.cards {
-        // SAFETY: by the contract, a u32 per heap each and the heap's
-        // buffer slots.
-        unsafe {
-            let count = (global::<u32>(image + f.counts + size_of::<u32>() * heap) as usize).min(f.buffer_slots);
-            let size = global::<u32>(image + f.sizes + size_of::<u32>() * heap) as usize;
-            for slot in 0..count {
-                let buffer: usize = global(image + f.buffers + f.buffer_stride * heap + size_of::<u64>() * slot);
-                if buffer != 0 && size != 0 {
-                    cards.push((buffer, buffer + size));
-                }
-            }
+    if flip_scratch() {
+        // One list kept on this thread for the card-owned ranges, and the named parts only where
+        // the heap check (a diagnostics build) reads them: no allocation at a flip.
+        CARD_RANGES.with(|scratch| {
+            let mut cards = scratch.borrow_mut();
+            cards.clear();
+            // SAFETY: by the contract.
+            unsafe { card_ranges(f, image, &mut cards) };
+            heapfeed::cards_own(&cards);
+        });
+        #[cfg(feature = "diagnostics")]
+        {
+            // SAFETY: by the contract.
+            let parts = unsafe { frame_parts(f, image) };
+            heapfeed::regions(&parts);
         }
+    } else {
+        let mut cards = Vec::with_capacity(f.cards.len() * f.buffer_slots);
+        // SAFETY: by the contract.
+        unsafe { card_ranges(f, image, &mut cards) };
+        heapfeed::cards_own(&cards);
+        // SAFETY: by the contract.
+        let parts = unsafe { frame_parts(f, image) };
+        heapfeed::regions(&parts);
     }
-    heapfeed::cards_own(&cards);
-    // The heap's parts by name, for the check's report: every buffer of
-    // frame heaps 1 to 5 and the gpupool region.
-    let mut parts = Vec::with_capacity(FRAME_HEAP_BUFFERS.len() * f.buffer_slots + 1);
-    for (heap, names) in FRAME_HEAP_BUFFERS.iter().enumerate().skip(1) {
-        // SAFETY: by the contract, as above.
-        unsafe {
-            let count = (global::<u32>(image + f.counts + size_of::<u32>() * heap) as usize).min(f.buffer_slots);
-            let size = global::<u32>(image + f.sizes + size_of::<u32>() * heap) as usize;
-            for (slot, &name) in names.iter().enumerate().take(count) {
-                let buffer: usize = global(image + f.buffers + f.buffer_stride * heap + size_of::<u64>() * slot);
-                if buffer != 0 && size != 0 {
-                    parts.push(heapfeed::Region { name, from: buffer, to: buffer + size });
-                }
-            }
-        }
-    }
-    // SAFETY: by the contract: the gpupool region's address and size.
-    let (pool, bytes) = unsafe { (global::<usize>(image + f.gpupool), global::<u64>(image + f.gpupool_size) as usize) };
-    if pool != 0 && bytes != 0 {
-        parts.push(heapfeed::Region { name: "the gpupool region", from: pool, to: pool + bytes });
-    }
-    heapfeed::regions(&parts);
     let tp = &t.transient;
     // SAFETY: by the contract.
     let (pool, bytes) = unsafe { (global::<usize>(image + tp.pool_base), global::<u64>(image + tp.pool_size) as usize) };
@@ -1579,4 +1633,19 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
     }
     heapfeed::hooked();
     tracing::debug!("hook: heap events: all 17 hooks in; the title's statements that a range of the graphics heap is written are heard");
+}
+
+#[cfg(test)]
+mod flip_scratch_tests {
+    use super::push_card_range;
+
+    #[test]
+    fn empty_buffers_and_sizes_add_no_range() {
+        let mut cards = Vec::new();
+        push_card_range(&mut cards, 0, 64);
+        push_card_range(&mut cards, 4096, 0);
+        assert!(cards.is_empty());
+        push_card_range(&mut cards, 4096, 64);
+        assert_eq!(cards, [(4096, 4160)]);
+    }
 }

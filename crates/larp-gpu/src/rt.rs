@@ -1864,7 +1864,9 @@ fn shown_built(
     span: &Option<Arc<Span>>,
     holds: &Option<Arc<Holds>>,
 ) {
-    {
+    // `LARP_RT_SHOWN_SAFE`: always deferred through the list's submission ([`Remake`]), so what a
+    // slot holds is never replaced and retired while this list is still to run.
+    if !shown_safe() {
         let mut s = heap_slots();
         if let Some(s) = s.as_mut()
             && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
@@ -1893,6 +1895,18 @@ fn shown_built(
     });
 }
 
+/// `LARP_RT_SHOWN_SAFE` (default on, `0` or `off` restores): from `Androtim/MiniXS` 8b03945
+/// ("Hunt 1" fixes, author Androtim, GPL-3.0-or-later). A top level built in place had its slots'
+/// holds and span replaced and retired at record time, before its list ran; and a [`Remake`] that
+/// ran after the top level had ended put it back among the slots shown. Now an in-place build goes
+/// through the list's submission like a first one, a [`Remake`] of a top level no longer in
+/// [`MAP`] (or built at another address) only retires what it holds, and one of the same address
+/// refreshes the holds and span of the slots in place.
+fn shown_safe() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_RT_SHOWN_SAFE", crate::switch_on("LARP_RT_SHOWN_SAFE"), "host ray tracing: top levels shown only through their list's submission"))
+}
+
 /// Dropped when the submission that builds a top level has finished: the slots of `dest` show it.
 struct Remake {
     dest: u64,
@@ -1903,18 +1917,51 @@ impl Drop for Remake {
     fn drop(&mut self) {
         let Some(shown) = self.shown.take() else { return };
         H[H_RUN].fetch_add(1, Ordering::Relaxed);
+        let safe = shown_safe();
+        if safe {
+            // Never bring back a top level that ended, or was replaced, since its build.
+            let live = map_read().as_ref().and_then(|m| m.get(&self.dest)).is_some_and(|st| st.top && st.gpu == shown.gpu);
+            if !live {
+                crate::host::retire(shown);
+                return;
+            }
+        }
         let handles: Vec<u64> = {
             let mut s = heap_slots();
             let s = s.get_or_insert_with(Slots::default);
             let gpu = shown.gpu;
+            let (holds_new, span_new) = (shown.holds.clone(), shown.span.clone());
             if let Some(old) = s.built.insert(self.dest, shown) {
                 crate::host::retire(old);
             }
-            s.by_handle
-                .iter()
-                .filter(|(_, (title, now))| *title == self.dest && now.as_ref().is_none_or(|n| n.gpu != gpu))
-                .map(|(&h, _)| h)
-                .collect()
+            if safe {
+                // The slots that show this buffer already keep what it holds now; the others
+                // are made again below.
+                let mut to_remake = Vec::new();
+                for (&h, (title, now)) in &mut s.by_handle {
+                    if *title != self.dest {
+                        continue;
+                    }
+                    match now.as_mut() {
+                        Some(n) if n.gpu == gpu => {
+                            if let Some(old) = std::mem::replace(&mut n.holds, holds_new.clone()) {
+                                crate::host::retire(old);
+                            }
+                            if let Some(old) = std::mem::replace(&mut n.span, span_new.clone()) {
+                                crate::host::retire(old);
+                            }
+                        }
+                        _ => to_remake.push(h),
+                    }
+                }
+                to_remake
+            } else {
+                s.by_handle
+                    .iter()
+                    .filter(|(_, (title, now))| *title == self.dest && now.as_ref().is_none_or(|n| n.gpu != gpu))
+                    .map(|(&h, _)| h)
+                    .collect()
+            }
         };
         // Only a slot that still holds a view of this top level: one the title wrote with
         // another view since leaves the registry.
@@ -2090,9 +2137,23 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
         return None;
     }
     let mut v = T::default();
+    // The vectored-handler copy in place first, with no kernel transition per read
+    // (`LARP_RT_READ_INPLACE`); a fault falls through to the read below.
+    if rt_read_inplace() && crate::safecopy::copy_known(at as *const u8, (&raw mut v).cast::<u8>(), size_of::<T>()) {
+        return Some(v);
+    }
     // SAFETY: `v` is plain data of that many bytes.
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
     crate::host::read_into(at as *const u8, bytes).then_some(v)
+}
+
+/// `LARP_RT_READ_INPLACE` (default on, `0`/`off` restores): the ray tracing builds' small reads of title
+/// memory are copied in place under the vectored handler first, as the arena reads already are
+/// (`LARP_VODKA_ARENA_CACHE`), instead of one `ReadProcessMemory` each. Source VIctory-MA 23b77851
+/// (MahanYTT), GPL-3.0 (VODKA's `rt.rs` has the same change).
+fn rt_read_inplace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_RT_READ_INPLACE"))
 }
 
 /// One structure of a call, as the host builds it.

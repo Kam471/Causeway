@@ -125,6 +125,7 @@ mod indirect;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
+mod lookedmemo;
 pub mod object;
 pub mod overlay;
 pub mod pipeline;
@@ -137,6 +138,7 @@ pub mod streamline;
 pub mod vendor;
 pub mod regions;
 mod residency;
+mod residprio;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
@@ -174,6 +176,7 @@ pub mod tablefill;
 mod vmcalls;
 mod watch;
 mod watch_reset;
+mod watchbuckets;
 pub mod wcheap;
 pub mod wcdemand;
 #[cfg(feature = "diagnostics")]

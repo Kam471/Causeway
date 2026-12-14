@@ -1658,6 +1658,110 @@ impl Seen {
     }
 }
 
+/// The answers `readable` gave for a view without a staged slot (`LARP_LOOKED`; from
+/// `Androtim/MiniXS` 8b03945), per host list and kind: what a later use in the same list needs
+/// ([`Steady`]) while the list and the epochs the answer stands under do. [`Seen`]'s bits are for
+/// numbered staged slots, which these views have none of.
+mod looked {
+    use super::*;
+    use crate::lookedmemo::Memo;
+    use std::cell::RefCell;
+
+    struct Looked {
+        live: u64,
+        list: u64,
+        refresh: u64,
+        textures: u64,
+        memo: Memo<View, Steady>,
+    }
+
+    impl Looked {
+        const fn new() -> Looked {
+            Looked { live: 0, list: 0, refresh: 0, textures: 0, memo: Memo::new() }
+        }
+
+        fn clear(&mut self) {
+            (self.live, self.list, self.refresh, self.textures) = (0, 0, 0, 0);
+            self.memo.clear();
+        }
+
+        fn begin(&mut self, list: &HostList, live: u64) {
+            if self.live != live {
+                self.clear();
+                self.live = live;
+            }
+            self.when(list);
+        }
+
+        /// Another list forgets all; the list's refreshes or texture writes moving forget all
+        /// but the answers the list holds.
+        fn when(&mut self, list: &HostList) {
+            let id = list.id();
+            if self.list != id {
+                self.list = id;
+                self.memo.clear();
+                self.refresh = list.refresh_key().1;
+                self.textures = list.texture_writes();
+                return;
+            }
+            let refresh = list.refresh_key().1;
+            let textures = list.texture_writes();
+            if refresh != self.refresh || textures != self.textures {
+                self.refresh = refresh;
+                self.textures = textures;
+                self.memo.retain(|steady| matches!(steady, Steady::Held { .. }));
+            }
+        }
+    }
+
+    thread_local! {
+        static MEMO: RefCell<Looked> = const { RefCell::new(Looked::new()) };
+    }
+
+    fn kind_word(kind: ResourceType) -> u16 {
+        match kind {
+            ResourceType::Srv => 0,
+            ResourceType::Sampler => 1,
+            ResourceType::Cbv => 2,
+            ResourceType::Uav => 3,
+            ResourceType::Other(n) => 4 + u16::from(n),
+        }
+    }
+
+    pub(super) fn begin(list: &HostList, live: u64) {
+        if crate::lookedmemo::enabled() {
+            MEMO.with_borrow_mut(|m| m.begin(list, live));
+        }
+    }
+
+    pub(super) fn clear() {
+        if crate::lookedmemo::enabled() {
+            MEMO.with_borrow_mut(Looked::clear);
+        }
+    }
+
+    pub(super) fn ready(list: &HostList, view: &View, kind: ResourceType) -> Option<Steady> {
+        if !crate::lookedmemo::enabled() {
+            return None;
+        }
+        MEMO.with_borrow_mut(|m| {
+            m.when(list);
+            m.memo.find(view, kind_word(kind))
+        })
+    }
+
+    pub(super) fn done(list: &HostList, view: &View, kind: ResourceType, steady: Steady) {
+        // (An answer that lasts only while no write lock opens on an object is not kept.)
+        if !crate::lookedmemo::enabled() || matches!(steady, Steady::Object) {
+            return;
+        }
+        MEMO.with_borrow_mut(|m| {
+            m.when(list);
+            m.memo.add(view, kind_word(kind), steady);
+        });
+    }
+}
+
 /// A staged entry of a list, for the report's counts (diagnostics builds):
 /// its slot answered by the kept views' table, by the slot its record
 /// carried, by the fallback (the binding thread's views of per-frame
@@ -2072,6 +2176,8 @@ struct Picks {
     by_entry: std::collections::BTreeSet<(u32, u32)>,
     /// The slots of each watched range.
     by_watch: crate::host::FastMap<(u64, u64), std::collections::BTreeSet<u32>>,
+    /// The watched ranges of [`Picks::by_watch`] in buckets (`LARP_PICKS_BUCKETS`; empty when off).
+    watch_index: crate::watchbuckets::WatchIndex,
     /// Per host copy that slots' views read (by the copy's address): what
     /// they read of it ([`Span`]). Kept as slots are taken and put: a pass
     /// refreshes each copy over the span its views cover, and working the
@@ -2145,6 +2251,9 @@ impl Picks {
             at.remove(&slot);
             if at.is_empty() {
                 self.by_watch.remove(&was.watch);
+                if crate::watchbuckets::enabled() {
+                    self.watch_index.remove(was.watch);
+                }
             }
         }
         Some(was)
@@ -2164,7 +2273,11 @@ impl Picks {
             *span.to.entry(*to).or_default() += 1;
             self.views += 1;
         }
+        let fresh = !self.by_watch.contains_key(&picked.watch);
         self.by_watch.entry(picked.watch).or_default().insert(slot);
+        if fresh && crate::watchbuckets::enabled() {
+            self.watch_index.add(picked.watch);
+        }
         self.slots.insert(slot, picked);
     }
 
@@ -2837,6 +2950,7 @@ impl State {
         held.reuse();
         live.end();
         seen.clear();
+        looked::clear();
         root_uav_slots.reuse();
         // (Kept with bounded vectors' room: a list reset forgets them.)
         table_slots.iter_mut().flatten().for_each(SlotTable::forget);
@@ -4382,9 +4496,18 @@ impl State {
                 let released = slots.len();
                 if !changes.is_empty() {
                     let changes = joined(changes);
-                    for (watch, at) in &picks.by_watch {
-                        if meets(&changes, *watch) {
-                            slots.extend(at.iter().copied());
+                    if crate::watchbuckets::enabled() {
+                        let Picks { by_watch, watch_index, .. } = &mut *picks;
+                        watch_index.meeting(&changes, |watch| {
+                            if let Some(at) = by_watch.get(&watch) {
+                                slots.extend(at.iter().copied());
+                            }
+                        });
+                    } else {
+                        for (watch, at) in &picks.by_watch {
+                            if meets(&changes, *watch) {
+                                slots.extend(at.iter().copied());
+                            }
                         }
                     }
                 }
@@ -5833,6 +5956,7 @@ impl State {
         // readable stands while the state stays live.
         let live = self.live.begin();
         self.seen.begin(list, live);
+        looked::begin(list, live);
         // The counts the lists stand under, before any record's slot is
         // loaded: a count that moves after this is found moved at the next
         // bind.
@@ -7869,6 +7993,14 @@ fn readable(
 ) -> Option<Steady> {
     #[cfg(feature = "diagnostics")]
     use crate::descriptor::host::drawstat;
+    // A view without a staged slot: the list's earlier answer for it stands (`LARP_LOOKED`).
+    let unnumbered = staged.is_none();
+    if unnumbered
+        && let Some(steady) = looked::ready(list, view, kind)
+    {
+        return Some(steady);
+    }
+    let key_view = (unnumbered && crate::lookedmemo::enabled()).then(|| view.clone());
     #[cfg(feature = "diagnostics")]
     let _timed = drawstat::span(drawstat::READABLE, drawstat::READABLE_T);
     #[cfg(feature = "diagnostics")]
@@ -7887,6 +8019,9 @@ fn readable(
     if crate::descriptor::stage::of_nothing(view) {
         #[cfg(feature = "diagnostics")]
         drawstat::add(found, 1);
+        if let Some(key) = &key_view {
+            looked::done(list, key, kind, Steady::Any);
+        }
         return Some(Steady::Any);
     }
     let mut steady = None;
@@ -8099,6 +8234,11 @@ fn readable(
     }
     #[cfg(feature = "diagnostics")]
     drawstat::add(found, 1);
+    if let Some(key) = &key_view
+        && let Some(steady) = steady
+    {
+        looked::done(list, key, kind, steady);
+    }
     steady
 }
 
