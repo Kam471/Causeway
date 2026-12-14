@@ -85,7 +85,7 @@ import { vramGb } from './autoset-pick'
 import type { Detected } from './autoset-pick'
 import { formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from './recap.ts'
 import type { SessionRecap } from './recap.ts'
-import { HISTORY_COLLAPSED_KEY, historyCollapsedFrom, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
+import { HISTORY_COLLAPSED_KEY, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
 import { buildCommandIndex, isPaletteShortcut, moveSelection, paletteMayOpen, searchCommands } from './command.ts'
@@ -315,6 +315,8 @@ let recapLoading = false
 const RECAP_DISMISS_KEY = 'causeway.recapDismissed'
 /** recent sessions for the history card under the recap (null until the backend answers) */
 let history: SessionHistory | null = null
+/** the last history load failed (distinct from still loading, so the card does not spin forever) */
+let historyFailed = false
 let sessionsLoading = false
 /** the history card starts expanded; the collapse choice is remembered on this PC only (localStorage) */
 let historyCollapsed = historyCollapsedFrom(store(HISTORY_COLLAPSED_KEY))
@@ -2172,10 +2174,13 @@ async function loadRecap(force = false): Promise<void> {
 async function loadHistory(force = false): Promise<void> {
   if (sessionsLoading || (history && !force)) return
   sessionsLoading = true
+  historyFailed = false
   try {
     history = await invoke<SessionHistory>('session_history')
+    historyFailed = false
   } catch {
     history = null
+    historyFailed = true
   } finally {
     sessionsLoading = false
   }
@@ -2194,7 +2199,10 @@ function historyCardHtml(): string {
     `<button type="button" class="btn sm ghost" data-action="history-copy" title="Copy a plain summary of recent sessions (paths and codes scrubbed)">Copy history</button>` +
     `<button type="button" class="btn sm ghost" data-action="history-collapse" aria-expanded="${!historyCollapsed}" title="Remembered on this PC">${historyCollapsed ? 'Expand' : 'Collapse'}</button></span>`
   if (!history) {
-    return `<section class="cw-history" aria-label="Recent sessions"><span class="cw-recap-title">Recent sessions</span><span class="cw-recap-note">Reading the recent session logs...</span>${tools}</section>`
+    const note = historyCardState(history, historyFailed) === 'failed'
+      ? "Couldn't read the session logs. Refresh to try again."
+      : 'Reading the recent session logs...'
+    return `<section class="cw-history" aria-label="Recent sessions"><span class="cw-recap-title">Recent sessions</span><span class="cw-recap-note">${note}</span>${tools}</section>`
   }
   const sessions = visibleHistory(history.sessions)
   const spark = sparkline(history.sessions)

@@ -386,6 +386,28 @@ fn srv_format(format: DXGI_FORMAT) -> DXGI_FORMAT {
     }
 }
 
+/// What to do about the reactive mask on one call: allocate a texture
+/// when it is wanted but the cached set (at this size) has none, write it
+/// only when the switch is on and a colour is there to read this call, and
+/// expose it to the caller only then -- never a stale mask from an
+/// earlier frame. Default-off (switch off) allocates, writes and exposes
+/// nothing, exactly as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReactivePlan {
+    allocate: bool,
+    write: bool,
+    expose: bool,
+}
+
+fn reactive_plan(switch_on: bool, colour_present: bool, cached_size_matches: bool, cached_reactive: bool) -> ReactivePlan {
+    let want = switch_on && colour_present;
+    ReactivePlan {
+        allocate: want && !(cached_size_matches && cached_reactive),
+        write: want,
+        expose: want,
+    }
+}
+
 pub(crate) fn record(
     list: &crate::host::HostList,
     inputs: [&ID3D12Resource; 3],
@@ -398,19 +420,37 @@ pub(crate) fn record(
     let host = crate::host::host().ok_or("no host device")?;
     let device = &host.device;
     let modes = modes();
-    // The mask is written only when asked and the colour is there to read.
-    let reactive_active = modes.reactive && color.is_some();
     let outputs = {
         let mut slot = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
         match slot.as_ref().filter(|o| o.size == size) {
-            Some(o) => o.clone(),
+            Some(o) => {
+                // A set made without the mask (no colour on its first
+                // frame) gains one now that there is colour to read, so
+                // the experiment is not silently off until a resize. The
+                // other guides are shared with the cached set.
+                let plan = reactive_plan(modes.reactive, color.is_some(), true, o.reactive.is_some());
+                if plan.allocate {
+                    let made = Arc::new(Outputs {
+                        size,
+                        albedo: o.albedo.clone(),
+                        normal_roughness: o.normal_roughness.clone(),
+                        specular: o.specular.clone(),
+                        reactive: Some(output(device, size, REACTIVE_FORMAT)?),
+                    });
+                    *slot = Some(made.clone());
+                    made
+                } else {
+                    o.clone()
+                }
+            }
             None => {
+                let plan = reactive_plan(modes.reactive, color.is_some(), false, false);
                 let made = Arc::new(Outputs {
                     size,
                     albedo: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
                     normal_roughness: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
                     specular: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
-                    reactive: reactive_active.then(|| output(device, size, REACTIVE_FORMAT)).transpose()?,
+                    reactive: if plan.allocate { Some(output(device, size, REACTIVE_FORMAT)?) } else { None },
                 });
                 // The old ones go once the lists that named them have run.
                 *slot = Some(made.clone());
@@ -436,9 +476,9 @@ pub(crate) fn record(
         }
         heaps.0[NEXT_HEAP.fetch_add(1, Ordering::Relaxed) % HEAPS].clone()
     };
-    // A cached set of outputs made without the mask (no colour that
-    // frame) never claims to write one.
-    let reactive_active = reactive_active && outputs.reactive.is_some();
+    // Written only when asked, colour is there this call, and a mask
+    // texture exists (allocated above when it was wanted and missing).
+    let reactive_active = modes.reactive && color.is_some() && outputs.reactive.is_some();
     let words = constants(size, camera, modes, reactive_active);
     let outs: [&ID3D12Resource; 4] = [
         &outputs.albedo,
@@ -508,7 +548,19 @@ pub(crate) fn record(
         l.ResourceBarrier(&present.iter().map(|o| crate::host::transition(o, uav, READ)).collect::<Vec<_>>());
     }
     list.hold(Box::new(outputs.clone()));
-    Ok(outputs)
+    // Hand over the mask only when this call wrote it: a cached mask
+    // texture must not be mapped stale on a later colour-less frame.
+    if reactive_active || outputs.reactive.is_none() {
+        Ok(outputs)
+    } else {
+        Ok(Arc::new(Outputs {
+            size: outputs.size,
+            albedo: outputs.albedo.clone(),
+            normal_roughness: outputs.normal_roughness.clone(),
+            specular: outputs.specular.clone(),
+            reactive: None,
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -723,5 +775,34 @@ mod tests {
             view_format(DXGI_FORMAT_R8G8B8A8_UNORM, true),
             DXGI_FORMAT_R8G8B8A8_UNORM
         );
+    }
+
+    /// Production compiles via `crate::host::compile` (D3DCompile, cs_5_1)
+    /// on a background thread; a failure there silently falls back to
+    /// Super Resolution. Compile the exact `source()` output here so a
+    /// broken HLSL fails the test suite instead of a run.
+    #[test]
+    fn the_decode_shader_compiles() {
+        use windows::core::s;
+        crate::host::compile(&source(), s!("larp_rr_decode"), s!("cs_5_1")).expect("rrdecode shader compiles");
+    }
+
+    #[test]
+    fn reactive_mask_is_exposed_only_when_written_this_call() {
+        // Switch off: never allocated, written or exposed, even with colour
+        // and a cached mask texture.
+        assert_eq!(reactive_plan(false, true, true, true), ReactivePlan { allocate: false, write: false, expose: false });
+        assert_eq!(reactive_plan(false, true, false, false), ReactivePlan { allocate: false, write: false, expose: false });
+        // On but no colour this frame: no stale mask is exposed.
+        assert_eq!(reactive_plan(true, false, true, true), ReactivePlan { allocate: false, write: false, expose: false });
+        assert_eq!(reactive_plan(true, false, false, false), ReactivePlan { allocate: false, write: false, expose: false });
+        // On, colour present, cached set at this size has no mask yet:
+        // allocate it, then write and expose it this call.
+        assert_eq!(reactive_plan(true, true, true, false), ReactivePlan { allocate: true, write: true, expose: true });
+        // On, colour present, mask already there: reuse, write, expose.
+        assert_eq!(reactive_plan(true, true, true, true), ReactivePlan { allocate: false, write: true, expose: true });
+        // Resize (cached size does not match): a fresh set is allocated,
+        // with a mask when wanted and colour is present.
+        assert_eq!(reactive_plan(true, true, false, false), ReactivePlan { allocate: true, write: true, expose: true });
     }
 }
