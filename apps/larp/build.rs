@@ -48,6 +48,10 @@ fn main() {
         // Windows reads `D3D12SDKVersion` when `d3d12.dll` is loaded: on
         // its first use, after `agility::choose` set it in `main`.
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");
+        // Choose the XInput module before its first call (from larp-more-better v0.4.1): a
+        // proxy beside larp.exe must not run its DllMain (ViceHook bootstrap) at process
+        // start; `mods::load_xinput` picks the system XInput for the ViceHook proxy.
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:xinput1_4.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");

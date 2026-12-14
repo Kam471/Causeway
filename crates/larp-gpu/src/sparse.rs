@@ -78,6 +78,27 @@ const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
 /// How long a mapped chunk stands with no user before it is unmapped, in microseconds.
 const IDLE_US: u64 = 2_000_000;
+/// How long with `LARP_SMALL_CARD_HEAPS` while the card is near its budget (250 ms, the
+/// research pack's pressure unmap).
+const IDLE_US_PRESSURE: u64 = 250_000;
+
+/// The idle time before a mapped chunk is unmapped: [`IDLE_US_PRESSURE`] (250 ms) with
+/// `LARP_SMALL_CARD_HEAPS` on and the card near its budget (`pressed`), else [`IDLE_US`].
+/// Pure so both arms are tested. One value per `send`, so the idle queue's oldest-first
+/// order still holds.
+fn idle_limit_us(small_card_heaps: bool, pressed: bool) -> u64 {
+    if small_card_heaps && pressed { IDLE_US_PRESSURE } else { IDLE_US }
+}
+
+/// The kind of placed-buffer heap a chunk of `class` is cut from: streamed geometry's chunks
+/// go in `Kind::CardGeom`, a card kind of their own, with `LARP_SMALL_CARD_HEAPS`
+/// (research pack v5), else the old shared `Kind::Card`.
+fn heap_kind_for(class: Class, small_card_heaps: bool) -> crate::heaps::Kind {
+    match class {
+        Class::Geometry if small_card_heaps => crate::heaps::Kind::CardGeom,
+        _ => crate::heaps::Kind::Card,
+    }
+}
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +132,11 @@ impl Class {
             Class::Positions | Class::Structures => D3D12_TILED_RESOURCES_TIER_1.0,
             Class::Geometry => D3D12_TILED_RESOURCES_TIER_2.0,
         }
+    }
+
+    /// The placed-buffer heap kind of its chunks ([`heap_kind_for`]).
+    fn heap_kind(self) -> crate::heaps::Kind {
+        heap_kind_for(self, crate::perf_flags::small_card_heaps())
     }
 
     /// Ray-tracing sparse buffers (`Positions` and `Structures`), governed by
@@ -413,7 +439,7 @@ impl Sparse {
                 k.released = None;
                 continue;
             }
-            match crate::heaps::tiles(&host.device, crate::heaps::Kind::Card, self.class.pool(), self.chunk) {
+            match crate::heaps::tiles(&host.device, self.class.heap_kind(), self.class.pool(), self.chunk) {
                 Some(tiles) => {
                     entry.chunks.insert(c, Chunk { users: 1, tiles, mapped: false, idle_at: None, released: None });
                     to_map.insert((self.id, c));
@@ -549,6 +575,7 @@ pub(crate) fn send(host: &crate::host::Host) {
     }
     let now = crate::host::now_us();
     let defer = rt_defer_unmap();
+    let idle_us = idle_limit_us(crate::perf_flags::small_card_heaps(), crate::cardmem::pressed());
     let finished = crate::host::finished();
     let frame = crate::frame::current();
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
@@ -579,7 +606,7 @@ pub(crate) fn send(host: &crate::host::Host) {
         }
         let mut deferred_idle = Vec::new();
         while let Some(&(at, id, c)) = idle.front() {
-            if at + IDLE_US > now {
+            if at + idle_us > now {
                 break;
             }
             idle.pop_front();
@@ -758,5 +785,23 @@ mod rt_defer_tests {
         assert!(Defer::Never.ready((10, 100), 10, 100 + DEFER_FRAMES));
         assert!(Defer::Off.ready((10, 100), 0, 0));
         assert!(Class::Structures.rt() && Class::Positions.rt() && !Class::Geometry.rt());
+    }
+
+    #[test]
+    fn small_card_heaps_cuts_geometry_idle_time_under_pressure_and_gives_it_a_kind() {
+        use super::{IDLE_US, IDLE_US_PRESSURE, heap_kind_for, idle_limit_us};
+        use crate::heaps::Kind;
+        // Off, or not pressed: the old 2 s idle time.
+        assert_eq!(idle_limit_us(false, false), IDLE_US);
+        assert_eq!(idle_limit_us(false, true), IDLE_US);
+        assert_eq!(idle_limit_us(true, false), IDLE_US);
+        // On and the card near its budget: 250 ms.
+        assert_eq!(idle_limit_us(true, true), IDLE_US_PRESSURE);
+        assert_eq!(IDLE_US_PRESSURE, 250_000);
+        // Geometry chunks get a card kind of their own with the switch, all else stays Card.
+        assert_eq!(heap_kind_for(Class::Geometry, true), Kind::CardGeom);
+        assert_eq!(heap_kind_for(Class::Geometry, false), Kind::Card);
+        assert_eq!(heap_kind_for(Class::Positions, true), Kind::Card);
+        assert_eq!(heap_kind_for(Class::Structures, true), Kind::Card);
     }
 }

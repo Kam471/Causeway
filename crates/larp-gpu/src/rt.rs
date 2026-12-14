@@ -229,6 +229,51 @@ pub(crate) fn active() -> bool {
     made().is_some()
 }
 
+/// `LARP_SOFT_RT` (from gleb4456/LARP-no-rtx-fix, GPL-3.0-or-later): set to anything other
+/// than `0` (trimmed) turns it on; unset, empty or `0` is off, as upstream's gate and the
+/// research pack's port read it.
+fn soft_rt_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        !v.is_empty() && v != "0"
+    })
+}
+
+/// `LARP_ALLOW_NO_RT` (from gleb4456/LARP-no-rtx-fix, GPL-3.0-or-later, as the research
+/// pack's own port of its no-DXR start gate wrote it): `1` (or on/true/yes; `0`, off, no,
+/// false or empty is off) lets a device below ray-tracing tier 1.1 run anyway.
+fn allow_no_rt_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "no" | "false")
+    })
+}
+
+/// Whether a device below tier 1.1 fails fast (exit 78): only when neither
+/// `LARP_SOFT_RT` nor `LARP_ALLOW_NO_RT` is set. Pure so the four combinations are tested.
+fn no_rt_refusal(below_1_1: bool, soft_rt: bool, allow_no_rt: bool) -> bool {
+    below_1_1 && !soft_rt && !allow_no_rt
+}
+
+fn soft_rt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = soft_rt_flag(std::env::var("LARP_SOFT_RT").ok().as_deref());
+        tracing::info!(on, "LARP_SOFT_RT: the hardware RayQuery substitution is skipped; walks run on the software node-test emulation");
+        on
+    })
+}
+
+fn allow_no_rt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = allow_no_rt_flag(std::env::var("LARP_ALLOW_NO_RT").ok().as_deref());
+        if on {
+            tracing::info!("LARP_ALLOW_NO_RT: a device below ray-tracing tier 1.1 runs anyway (programs that trace rays are not run)");
+        }
+        on
+    })
+}
+
 fn make_ready() -> Option<Ready> {
     let _zone = larp_tracy::zone!("ray tracing: set-up");
     let host = host()?;
@@ -236,6 +281,21 @@ fn make_ready() -> Option<Ready> {
     TIER.store(tier as u64, Ordering::Relaxed);
     tracing::info!(tier = format_args!("{}.{}", tier / 10, tier % 10), "host ray tracing: the device's ray-tracing tier");
     if tier < D3D12_RAYTRACING_TIER_1_1.0 {
+        // `LARP_ALLOW_NO_RT` gate (from gleb4456/LARP-no-rtx-fix, GPL-3.0-or-later; the
+        // research pack's port): fail fast with exit 78 instead of degrading silently to a
+        // flat world, unless LARP_SOFT_RT or LARP_ALLOW_NO_RT is set.
+        if no_rt_refusal(true, soft_rt(), allow_no_rt()) {
+            tracing::error!(
+                tier = format_args!("{}.{}", tier / 10, tier % 10),
+                "host ray tracing: this device is below ray-tracing tier 1.1; exiting 78 (LARP_SOFT_RT=1 runs the walks in software; LARP_ALLOW_NO_RT=1 runs anyway with the ray-tracing programs not run)"
+            );
+            eprintln!(
+                "larp: this GPU is below ray-tracing tier 1.1 (inline ray queries), which the host ray tracing needs.\n\
+                 Set LARP_SOFT_RT=1 to run the walks on the software emulation (ray-correct, slow), or LARP_ALLOW_NO_RT=1 \n\
+                 to run anyway (lighting will be flat). Exiting 78."
+            );
+            std::process::exit(78);
+        }
         tracing::warn!("host ray tracing: needs tier 1.1 (inline ray queries, the tier-1.1 vertex formats)");
         return None;
     }
@@ -749,6 +809,167 @@ static MET_AT_OPEN: AtomicU64 = AtomicU64::new(0);
 const C_PREBUILD_ZERO: usize = C_REFUSED + Refusal::ALL.len();
 static C: [AtomicU64; C_PREBUILD_ZERO + Refusal::ALL.len()] = [const { AtomicU64::new(0) }; C_PREBUILD_ZERO + Refusal::ALL.len()];
 
+// ---- LARP_RT_REFIT_LEASE (from OP-lite, GPL-3.0-or-later; rt.rs refit_lease/refit_route) ----
+
+/// `LARP_RT_REFIT_LEASE` (on unless `0`, `off` or `no`): a title update (refit) the layer
+/// cannot make in place -- no structure takes it, or its layout differs -- is built in full in a
+/// range of the layer's own at the title's destination ([`Lease`]), and later updates of it are
+/// made there in place. A refused update keeps the standing structure instead of ending it, a
+/// build whose title scratch is short gets the layer's, and leased structures are counted by
+/// bounded counters ([`REFIT`]) said in the report. Ported from OP-lite (GPL-3.0-or-later; its
+/// `crates/larp-gpu/src/rt.rs` `refit_lease`, `REFIT`, `refit_route`, `title_scratch`).
+fn refit_lease() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_RT_REFIT_LEASE").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "no")
+        });
+        tracing::info!(
+            on,
+            "LARP_RT_REFIT_LEASE: a refit the layer cannot make in place is built in full in a range of the layer's \
+             own (mapped at the title's address); refused refits keep their structure; a short title scratch gets the \
+             layer's (default on)"
+        );
+        crate::host::on_report(refit_line);
+        on
+    })
+}
+
+/// Counts since the start of what `LARP_RT_REFIT_LEASE` did, said by `refit_line` ([`report`]).
+static REFIT: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+/// Updates built in full into a new range of the layer's own (no structure there, or one built
+/// with another layout that does not fit the title's range).
+const R_LEASES: usize = 0;
+/// Updates made in place in such a range.
+const R_LEASE_UPDATES: usize = 1;
+/// Updates of a lease whose layout differs: built in full again (in place where the range holds
+/// the full build, else in a new lease).
+const R_LEASE_REBUILDS: usize = 2;
+/// Refused updates whose standing structure was kept (inputs, range).
+const R_KEPT: usize = 3;
+/// Builds given the layer's scratch for want of a usable title scratch.
+const R_LAYER_SCRATCH: usize = 4;
+/// UAV barriers put between a call's bottom-level builds and a top-level build after them (the
+/// calls that put one through `LARP_RT_BUILD_BARRIERS`, already on by default in Causeway).
+const R_TOP_BARRIERS: usize = 5;
+/// Updates refused with nothing standing to keep (no host structure at the destination).
+const R_REFUSED_LEFT: usize = 6;
+/// Updates refused for their range with the switch on that ended a structure (must stay 0).
+const R_ENDED: usize = 7;
+/// Leases asked for and not had (no buffer): the update is then refused as before.
+const R_NO_LEASE: usize = 8;
+/// The counters as `refit_line` last said them.
+static REFIT_SAID: Mutex<[u64; 9]> = Mutex::new([0; 9]);
+
+/// One line when a count changed (called with the diagnostics report): the nine counters since
+/// the start and the leased structures alive now.
+fn refit_line() {
+    if !refit_lease() {
+        return;
+    }
+    let now: [u64; 9] = std::array::from_fn(|i| REFIT[i].load(Ordering::Relaxed));
+    {
+        let mut said = REFIT_SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if *said == now {
+            return;
+        }
+        *said = now;
+    }
+    let (alive, bytes) = map_read().as_ref().map_or((0, 0), |m| {
+        m.values().filter(|s| s.refit_lease).fold((0u64, 0u64), |(n, b), s| (n + 1, b + s.size))
+    });
+    tracing::info!(
+        "LARP_RT_REFIT_LEASE engaged, since the start: leases_made={} lease_updates={} lease_rebuilds={} \
+         refused_updates_kept={} layer_scratch={} bottom_top_barriers={} updates_refused_left={} updates_ended={} \
+         no_lease={}; structures in leases now {alive} ({:.1} MB)",
+        now[R_LEASES],
+        now[R_LEASE_UPDATES],
+        now[R_LEASE_REBUILDS],
+        now[R_KEPT],
+        now[R_LAYER_SCRATCH],
+        now[R_TOP_BARRIERS],
+        now[R_REFUSED_LEFT],
+        now[R_ENDED],
+        now[R_NO_LEASE],
+        bytes as f64 / (1 << 20) as f64,
+    );
+}
+
+/// Where an update goes with `LARP_RT_REFIT_LEASE` on ([`refit_decision`], mirroring OP-lite's
+/// `Refit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refit {
+    /// Into a range of the layer's own at the title's destination: built in full there, or
+    /// updated in place where the structure there already lies in one and takes the update.
+    Lease,
+    /// Nowhere this time: refused for its range, the standing structure kept.
+    Keep,
+    /// At the title's destination, as without the switch.
+    Title,
+}
+
+/// The pure routing decision for `LARP_RT_REFIT_LEASE` (OP-lite's `refit_route`).
+/// `takes_update`: a standing structure at the destination takes the update (level, level
+/// flags, geometry layout); `prebuilt`: the structure there already lies in a range of the
+/// layer's own ([`Lease`]); `leased`: the structure there is itself a refit lease and whether
+/// it takes the update; `range`: the range the title gave the destination (`None`: in no
+/// block of ours; `Some(0)`: an address the title's arena did not hand out); `need`: the
+/// bytes the update writes (the standing compatible structure's size, else the full build's).
+fn refit_decision(
+    on: bool,
+    update: bool,
+    takes_update: bool,
+    prebuilt: bool,
+    leased: Option<bool>,
+    range: Option<u64>,
+    need: u64,
+) -> Refit {
+    if !on || !update {
+        return Refit::Title;
+    }
+    if leased.is_some() {
+        // Already in a range of the layer's own: updated there in place, or built in full
+        // there again (another layout; `record_jobs` takes a new range where that one is too
+        // small).
+        return Refit::Lease;
+    }
+    let range = match range {
+        Some(range) if range > 0 => range,
+        // A prebuilt structure (a rehydrate in a slab): its first update is built in full
+        // there, as OP-lite does for one in a range of the layer's own.
+        _ if prebuilt => return Refit::Lease,
+        // In no range the title handed out: refused as without the switch.
+        _ => return Refit::Title,
+    };
+    if need <= range {
+        return Refit::Title;
+    }
+    if takes_update {
+        // An update in place larger than the title's range (not expected): the structure
+        // there stays as it is.
+        return Refit::Keep;
+    }
+    // No structure takes the update, and its full build does not fit the range the title gave
+    // the compacted structure it refits.
+    Refit::Lease
+}
+
+/// Counts a lease made for an update ([`R_LEASES`]) and says the first 8 (`range`: the title's,
+/// 0 for none).
+fn lease_said(dest: u64, job: &Job, range: u64) {
+    let n = REFIT[R_LEASES].fetch_add(1, Ordering::Relaxed);
+    if n < 8 {
+        tracing::warn!(
+            at = format_args!("{dest:#x}"),
+            host = job.info.ResultDataMaxSizeInBytes,
+            range,
+            "host ray tracing (LARP_RT_REFIT_LEASE): an update with no structure to update whose full build is larger \
+             than the range the title gave it (or a prebuilt one's first update); built in a range of the layer's \
+             own instead of refused (the first 8 are said)"
+        );
+    }
+}
+
 /// Per program of the site table (`larp_shader::emit::sites::program`): its structure
 /// views bound to a host top level, to the empty one, its dispatches dropped before the host
 /// side was ready, and its dispatches bound with its walks.
@@ -863,9 +1084,12 @@ struct Structure {
     gpu: u64,
     /// The host's size of it.
     size: u64,
-    /// Its range of a [`Slab`]: a prebuilt structure's (made by a rehydrate). `None`: one the
-    /// title allocates.
+    /// Its range of a [`Slab`]: a prebuilt structure's (made by a rehydrate) or a refit lease's
+    /// (`LARP_RT_REFIT_LEASE`). `None`: one the title allocates in its own memory.
     lease: Option<Arc<Lease>>,
+    /// `LARP_RT_REFIT_LEASE`: an update built in a range of the layer's own at the title's
+    /// destination ([`Job::leased`]), so later updates of it are leased there in place.
+    refit_lease: bool,
     /// One the title allocates in a reserved [`Block`]: the span of its bytes ([`placed`]), held
     /// by the record, the top levels built over it ([`Holds`]) and every list and heap slot that
     /// names it. `None` in a slab or a block made whole.
@@ -2210,6 +2434,9 @@ struct Job {
     /// Where the title asks for the structure's compacted size (its post-build
     /// descriptions' destinations).
     posts: Vec<u64>,
+    /// `LARP_RT_REFIT_LEASE`: an update built in full in a range of the layer's own at the
+    /// title's destination (`Job::leased`).
+    leased: bool,
     /// Top level: the title's instance descriptions as read at the call, for the report.
     #[cfg(feature = "diagnostics")]
     described: Vec<[u32; 16]>,
@@ -2246,20 +2473,91 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             // input"), not a full build's: the title updates a compacted structure in the range
             // it allocated at the compacted size. An update with no structure to update is made
             // a full build ([`record_jobs`]) and needs a full build's.
-            let standing = (job.flags & 0x20 != 0)
-                .then(|| map_read().as_ref().and_then(|m| m.get(&dest)).filter(|s| s.top == job.top && s.updatable).map(|s| s.size))
-                .flatten();
-            let (need, what) = match standing {
-                Some(size) => (size, "an update"),
-                None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
-                None => (job.info.ResultDataMaxSizeInBytes, "a build"),
+            let update = job.flags & 0x20 != 0;
+            let routed = update && refit_lease();
+            let full = job.info.ResultDataMaxSizeInBytes;
+            let (need, what);
+            if routed {
+                // What stands at the destination now: level, whether it takes updates, its
+                // size, the flags and geometry signature it was built with, whether it lies in
+                // a range of the layer's own (a rehydrate's slab or a refit lease) and whether
+                // it is a refit lease (`LARP_RT_REFIT_LEASE`).
+                let mapped = map_read().as_ref().and_then(|m| m.get(&dest)).map(|s| {
+                    (s.top, s.updatable, s.size, s.build_flags, s.geom_sig, s.lease.is_some(), s.refit_lease)
+                });
+                let geom_sig = geom_signature(job.top, job.count, &job.geometries);
+                let takes_update = mapped.is_some_and(|(top, updatable, _, build_flags, sig, _, _)| {
+                    update_compatible((top, updatable, build_flags, sig), job.top, job.flags & !0x20, geom_sig)
+                });
+                let standing = takes_update.then(|| mapped.map(|s| s.2)).flatten();
+                let prebuilt = mapped.is_some_and(|s| s.5 && !s.6);
+                let leased = mapped.filter(|s| s.6).map(|_| takes_update);
+                // (the arena's entry is read with no lock of this module held, as `placed` does)
+                let title_range = range_at(dest).map(|(_, range, _)| range);
+                (need, what) = match standing {
+                    Some(size) => (size, "an update"),
+                    None => (full, "an update with no structure, a full build"),
+                };
+                match refit_decision(true, true, takes_update, prebuilt, leased, title_range, need) {
+                    Refit::Lease => {
+                        match leased {
+                            Some(true) => {
+                                REFIT[R_LEASE_UPDATES].fetch_add(1, Ordering::Relaxed);
+                            }
+                            Some(false) => {
+                                REFIT[R_LEASE_REBUILDS].fetch_add(1, Ordering::Relaxed);
+                            }
+                            None => lease_said(dest, &job, title_range.unwrap_or(0)),
+                        }
+                        // Built in full into a range of the layer's own, with the layer's
+                        // scratch (`record_jobs`: `job.block` None takes or reuses a [`Lease`]).
+                        job.leased = true;
+                        job.block = None;
+                        job.span = None;
+                        job.range = 0;
+                        job.scratch = None;
+                        jobs.push(job);
+                        continue;
+                    }
+                    Refit::Keep => {
+                        REFIT[R_KEPT].fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    Refit::Title => {}
+                }
+            } else {
+                // The old rule (`LARP_RT_REFIT_LEASE` off, or not an update): a structure that
+                // takes updates at the destination needs its standing bytes; anything else a
+                // full build's.
+                let standing = (update)
+                    .then(|| map_read().as_ref().and_then(|m| m.get(&dest)).filter(|s| s.top == job.top && s.updatable).map(|s| s.size))
+                    .flatten();
+                (need, what) = match standing {
+                    Some(size) => (size, "an update"),
+                    None if update => (full, "an update with no structure, a full build"),
+                    None => (full, "a build"),
+                };
+            }
+            let Some((block, span, range)) = placed(dest, need, what) else {
+                if routed {
+                    REFIT[R_ENDED].fetch_add(1, Ordering::Relaxed);
+                }
+                continue;
             };
-            let Some((block, span, range)) = placed(dest, need, what) else { continue };
-            let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else { continue };
+            let keep = routed;
+            let scratch = match title_scratch(dest, scratches[i as usize], &scratches, keep) {
+                Some(scratch) => Some(scratch),
+                // (the layer's scratch, `record_jobs`)
+                None if keep => {
+                    REFIT[R_LAYER_SCRATCH].fetch_add(1, Ordering::Relaxed);
+                    None
+                }
+                None => continue,
+            };
             job.block = Some(block);
             job.span = span.map(|s| (s, need));
             job.range = range;
-            job.scratch = Some(scratch);
+            job.scratch = scratch;
             jobs.push(job);
         }
     }
@@ -2277,10 +2575,14 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
 /// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
 /// counted (the record at `dest` ends), when the description names no scratch, the address
 /// is in no memory the card owns, or its host address is not on 256 bytes.
-fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
+/// `keep` (`LARP_RT_REFIT_LEASE`): the record at `dest` is not ended (the caller gives the build
+/// the layer's scratch).
+fn title_scratch(dest: u64, at: u64, all: &[u64], keep: bool) -> Option<(u64, u64)> {
     let refuse = |why: usize| {
         C[why].fetch_add(1, Ordering::Relaxed);
-        map().as_mut().and_then(|m| gone(m, dest));
+        if !keep {
+            map().as_mut().and_then(|m| gone(m, dest));
+        }
         None
     };
     if at == 0 {
@@ -2517,6 +2819,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 gpu,
                 size,
                 lease: None,
+                refit_lease: false,
                 span,
                 top,
                 updatable,
@@ -2553,14 +2856,26 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
 /// The host form of the D3D12 inputs at `inputs` (type, flags, count, layout, pointer) for a
 /// structure at `dest`; `None` (the structure loses any host structure it had) when refused.
 fn job(dest: u64, inputs: u64) -> Option<Job> {
-    let refuse = |r: Refusal| -> Option<Job> {
-        r.count();
-        map().as_mut().and_then(|m| gone(m, dest));
-        None
-    };
     let Header { top, flags, count, descs: at } = match header(inputs) {
         Ok(h) => h,
-        Err(r) => return refuse(r),
+        Err(r) => {
+            r.count();
+            map().as_mut().and_then(|m| gone(m, dest));
+            return None;
+        }
+    };
+    // `LARP_RT_REFIT_LEASE`: an update refused for its inputs leaves the structure standing
+    // there as it was (one frame's refit missed), not ended.
+    let keep = refit_lease() && !top && flags & 0x20 != 0;
+    let refuse = |r: Refusal| -> Option<Job> {
+        r.count();
+        if !keep {
+            map().as_mut().and_then(|m| gone(m, dest));
+            return None;
+        }
+        let standing = map_read().as_ref().is_some_and(|m| m.contains_key(&dest));
+        REFIT[if standing { R_KEPT } else { R_REFUSED_LEFT }].fetch_add(1, Ordering::Relaxed);
+        None
     };
     let mut job = Job {
         dest,
@@ -2579,6 +2894,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         range: 0,
         scratch: None,
         posts: Vec::new(),
+        leased: false,
         #[cfg(feature = "diagnostics")]
         described: Vec::new(),
         #[cfg(feature = "diagnostics")]
@@ -3403,11 +3719,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let mut flags = job.flags;
             let geom_sig = geom_signature(job.top, job.count, &job.geometries);
             let update = flags & 0x20 != 0;
-            if update
-                && !mapped
-                    .as_ref()
-                    .is_some_and(|s| update_compatible((s.0, s.1, s.6, s.7), job.top, flags, geom_sig))
-            {
+            // (`LARP_RT_REFIT_LEASE`: an update in a range of the layer's own only where that
+            // range holds the full build, the one taken below)
+            let takes_update = mapped.as_ref().is_some_and(|s| {
+                update_compatible((s.0, s.1, s.6, s.7), job.top, flags, geom_sig)
+                    && (!job.leased || s.2 >= job.info.ResultDataMaxSizeInBytes)
+            });
+            if update && !takes_update {
                 C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
                 flags &= !0x20;
             }
@@ -3440,6 +3758,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let mut m = map();
             let m = m.get_or_insert_with(BTreeMap::new);
             let Some((resource, gpu, lease)) = placed else {
+                if job.leased {
+                    REFIT[R_NO_LEASE].fetch_add(1, Ordering::Relaxed);
+                }
                 gone(m, job.dest);
                 continue;
             };
@@ -3465,25 +3786,38 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                              (the first 16 are said)"
                         );
                     }
-                    gone(m, job.dest);
+                    // `LARP_RT_REFIT_LEASE`: an update refused for its range keeps the standing
+                    // structure instead of ending it.
+                    if updating && refit_lease() && m.contains_key(&job.dest) {
+                        REFIT[R_KEPT].fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        gone(m, job.dest);
+                    }
                     continue;
                 }
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
+            let mut layer_scratch = || {
+                let offset = scratch_len;
+                scratch_len += need.max(1).next_multiple_of(256);
+                Err(offset)
+            };
             let scratch_pos = match job.scratch {
                 // (an update the layer makes a full build needs the full build's scratch, more
                 // than the title gave it)
-                Some((_, range)) if need > range => {
+                Some((_, range)) if need > range && !refit_lease() => {
                     C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
                 }
-                Some((at, _)) => Ok(at),
-                None => {
-                    let offset = scratch_len;
-                    scratch_len += need.max(1).next_multiple_of(256);
-                    Err(offset)
+                // `LARP_RT_REFIT_LEASE`: the layer's scratch instead
+                Some((_, range)) if need > range => {
+                    C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
+                    REFIT[R_LAYER_SCRATCH].fetch_add(1, Ordering::Relaxed);
+                    layer_scratch()
                 }
+                Some((at, _)) => Ok(at),
+                None => layer_scratch(),
             };
             // (a range of a slab keeps its size; an update keeps the structure's)
             let size = match &lease {
@@ -3563,6 +3897,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     gpu,
                     size,
                     lease,
+                    refit_lease: job.leased,
                     span,
                     top: job.top,
                     updatable: flags & 0x1 != 0,
@@ -3688,6 +4023,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 let top = desc.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
                 if levels.needs_barrier(top) {
                     l4.ResourceBarrier(&[uav_barrier()]);
+                    if top && refit_lease() {
+                        REFIT[R_TOP_BARRIERS].fetch_add(1, Ordering::Relaxed);
+                    }
                     active_scratch.clear();
                     active_dest.clear();
                     levels = Levels::default();
@@ -5937,6 +6275,104 @@ mod counts_heap_tests {
         assert_eq!(counts_heap_for(true, false), CountsHeap::CpuShared);
         assert_eq!(COUNTS_BYTES, u64::from(COUNTS_DWORDS) * 4);
         assert!(COUNTS_BYTES >= u64::from(COUNT_DWORDS) * 4);
+    }
+}
+
+#[cfg(test)]
+mod refit_lease_tests {
+    use super::{Refit, refit_decision};
+
+    #[test]
+    fn switch_off_or_a_full_build_is_the_title_path() {
+        // `LARP_RT_REFIT_LEASE=0` restores the old path for every shape.
+        for (takes, prebuilt, leased, range, need) in [
+            (true, false, None, Some(4096), 4096),
+            (false, false, None, Some(4096), 8192),
+            (true, false, None, Some(4096), 8192),
+            (true, false, Some(true), Some(4096), 8192),
+            (false, true, None, None, 8192),
+        ] {
+            assert_eq!(refit_decision(false, true, takes, prebuilt, leased, range, need), Refit::Title);
+        }
+        // A full build is never routed by the refit lease.
+        assert_eq!(refit_decision(true, false, false, false, None, Some(4096), 8192), Refit::Title);
+        assert_eq!(refit_decision(true, false, false, true, None, None, 8192), Refit::Title);
+    }
+
+    #[test]
+    fn a_refit_that_fits_the_title_range_or_takes_an_update_stays_at_the_title() {
+        // Compatible update in place in a compacted range: standing size fits.
+        assert_eq!(refit_decision(true, true, true, false, None, Some(4096), 4096), Refit::Title);
+        // Incompatible update whose full build still fits the title range: full build there.
+        assert_eq!(refit_decision(true, true, false, false, None, Some(8192), 8192), Refit::Title);
+        // Exact fit; one byte over is not.
+        assert_eq!(refit_decision(true, true, false, false, None, Some(8192), 8192), Refit::Title);
+        assert_eq!(refit_decision(true, true, false, false, None, Some(8192), 8193), Refit::Lease);
+    }
+
+    #[test]
+    fn unfittable_refits_are_leased_and_kept_standing_when_they_take_an_update() {
+        // Vehicle case: compacted range 42_112, full rebuild 64_896, no structure takes it.
+        assert_eq!(refit_decision(true, true, false, false, None, Some(42_112), 64_896), Refit::Lease);
+        // No structure in any range the title handed out is refused as before, never leased.
+        assert_eq!(refit_decision(true, true, false, false, None, None, 64_896), Refit::Title);
+        assert_eq!(refit_decision(true, true, false, false, None, Some(0), 64_896), Refit::Title);
+        // A compatible standing structure larger than the title range stays as it is.
+        assert_eq!(refit_decision(true, true, true, false, None, Some(4096), 8192), Refit::Keep);
+    }
+
+    #[test]
+    fn leased_and_prebuilt_structures_are_built_in_the_layers_own_range() {
+        // Already a refit lease: updated or rebuilt there, whatever the title's range says.
+        for takes in [true, false] {
+            assert_eq!(refit_decision(true, true, takes, false, Some(takes), Some(4096), 8192), Refit::Lease);
+            assert_eq!(refit_decision(true, true, takes, true, Some(takes), None, 8192), Refit::Lease);
+            assert_eq!(refit_decision(true, true, takes, false, Some(takes), Some(64 << 20), 64 << 20), Refit::Lease);
+        }
+        // A rehydrated (prebuilt) structure in no title range: its first update is built in
+        // full in a range of the layer's own.
+        assert_eq!(refit_decision(true, true, true, true, None, None, 8192), Refit::Lease);
+        assert_eq!(refit_decision(true, true, false, true, None, Some(0), 8192), Refit::Lease);
+    }
+}
+
+#[cfg(test)]
+mod no_rt_gate_tests {
+    use super::{allow_no_rt_flag, no_rt_refusal, soft_rt_flag};
+
+    #[test]
+    fn tier_1_1_and_above_never_refuses() {
+        for soft in [false, true] {
+            for allow in [false, true] {
+                assert!(!no_rt_refusal(false, soft, allow));
+            }
+        }
+    }
+
+    #[test]
+    fn below_tier_1_1_refuses_unless_soft_rt_or_allow_no_rt() {
+        assert!(no_rt_refusal(true, false, false));
+        assert!(!no_rt_refusal(true, true, false));
+        assert!(!no_rt_refusal(true, false, true));
+        assert!(!no_rt_refusal(true, true, true));
+    }
+
+    #[test]
+    fn switch_grammars() {
+        // LARP_SOFT_RT: anything other than "0" (trimmed); unset/empty is off.
+        assert!(!soft_rt_flag(None));
+        assert!(!soft_rt_flag(Some("")));
+        assert!(!soft_rt_flag(Some(" 0 ")));
+        assert!(soft_rt_flag(Some("1")));
+        assert!(soft_rt_flag(Some("on")));
+        // LARP_ALLOW_NO_RT: 1/on/true/yes on; 0/off/no/false/empty/unset off.
+        assert!(!allow_no_rt_flag(None));
+        for v in ["", "0", "off", "OFF", "no", "false", " 0 "] {
+            assert!(!allow_no_rt_flag(Some(v)), "{v:?}");
+        }
+        for v in ["1", "on", "true", "yes", " 1 "] {
+            assert!(allow_no_rt_flag(Some(v)), "{v:?}");
+        }
     }
 }
 

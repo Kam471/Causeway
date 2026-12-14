@@ -111,13 +111,18 @@ pub(crate) fn block() -> u64 {
 
 /// The heap size for a card with `figures` (`override_mb`: `LARP_TEX_BLOCK_MB`,
 /// 8 to 256, when set). Large heaps need a budget of 6 GiB and 4 GiB of room
-/// below the target; a smaller budget gets the compact size.
-fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>) -> u64 {
+/// below the target; a smaller budget gets the compact size. `small_card`
+/// (`LARP_SMALL_CARD_HEAPS`) cuts the heaps at 32 MiB whatever the card, as the
+/// research pack's small-card heaps do.
+fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>, small_card: bool) -> u64 {
     if let Some(raw) = override_mb
         && let Ok(mb) = raw.trim().parse::<u64>()
         && (8..=256).contains(&mb)
     {
         return mb << 20;
+    }
+    if small_card {
+        return BLOCK_COMPACT;
     }
     match figures {
         Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => BLOCK_STREAMING,
@@ -145,9 +150,10 @@ static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     // The card's figures are read before entering `OnceLock::get_or_init`:
     // they look at the allocator's heaps ([`bytes`]), which are not there yet.
-    let block = if ALLOCATOR.get().is_none() && streaming_blocks() {
+    let small = crate::perf_flags::small_card_heaps();
+    let block = if ALLOCATOR.get().is_none() && (streaming_blocks() || small) {
         let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
-        select_block_size(override_mb.as_deref(), crate::cardmem::figures())
+        select_block_size(override_mb.as_deref(), crate::cardmem::figures(), small)
     } else {
         BLOCK
     };
@@ -321,21 +327,32 @@ mod block_tests {
     #[test]
     fn large_heaps_need_budget_and_room() {
         let roomy = card(14 << 30, 1 << 30);
-        assert_eq!(select_block_size(None, None), BLOCK);
-        assert_eq!(select_block_size(None, card(5 << 30, 0)), BLOCK_COMPACT);
-        assert_eq!(select_block_size(None, roomy), BLOCK_STREAMING);
+        assert_eq!(select_block_size(None, None, false), BLOCK);
+        assert_eq!(select_block_size(None, card(5 << 30, 0), false), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, roomy, false), BLOCK_STREAMING);
         // Room under the target is under 4 GiB.
-        assert_eq!(select_block_size(None, card(8 << 30, 5 << 30)), BLOCK_COMPACT);
-        assert_eq!(select_block_size(None, card(6 << 30, 8 << 30)), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(8 << 30, 5 << 30), false), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(6 << 30, 8 << 30), false), BLOCK_COMPACT);
+    }
+
+    #[test]
+    fn small_card_heaps_cut_every_texture_heap_at_32_mib() {
+        let roomy = card(14 << 30, 1 << 30);
+        // LARP_SMALL_CARD_HEAPS: 32 MiB even on a roomy card, budget or no figures.
+        assert_eq!(select_block_size(None, roomy, true), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(5 << 30, 0), true), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, None, true), BLOCK_COMPACT);
+        // An explicit LARP_TEX_BLOCK_MB still wins over the switch.
+        assert_eq!(select_block_size(Some("64"), roomy, true), 64 << 20);
     }
 
     #[test]
     fn the_override_is_bounded() {
         let roomy = card(14 << 30, 1 << 30);
-        assert_eq!(select_block_size(Some(" 8 "), roomy), 8 << 20);
-        assert_eq!(select_block_size(Some("256"), None), 256 << 20);
-        assert_eq!(select_block_size(Some("7"), None), BLOCK);
-        assert_eq!(select_block_size(Some("257"), roomy), BLOCK_STREAMING);
-        assert_eq!(select_block_size(Some("x"), None), BLOCK);
+        assert_eq!(select_block_size(Some(" 8 "), roomy, false), 8 << 20);
+        assert_eq!(select_block_size(Some("256"), None, false), 256 << 20);
+        assert_eq!(select_block_size(Some("7"), None, false), BLOCK);
+        assert_eq!(select_block_size(Some("257"), roomy, false), BLOCK_STREAMING);
+        assert_eq!(select_block_size(Some("x"), None, false), BLOCK);
     }
 }

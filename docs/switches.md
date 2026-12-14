@@ -189,3 +189,16 @@ base fps before frame generation, 12-10 to 12-13). Change the value to try the o
 | `LARP_BY_HASH_DIR` | `bin\by-hash` when present | the shader-fix lists the release zip ships |
 | `LARP_VISE` | layer default (on when `bin\vise` exists) | 34.8 on vs 32.9 off (4+4 runs); `0` turns it off |
 | `LARP_FAST_FP` | layer default (on) | 35.0 on vs 35.4 off: within noise |
+
+## layer switches added Dec 14 (layer + docs only; launcher rows pending)
+
+These are read by the layer directly; they are not yet lines in `package/play/bin/launch.ps1`
+or rows in `launcher/src/features.ts`. The layer's own default applies unless noted.
+
+| Switch | Values | What it does |
+|---|---|---|
+| `LARP_RT_REFIT_LEASE` | unset / `1` / `on` = on; `0` / `off` / `no` = off | From OP-lite (GPL-3.0-or-later): a ray-tracing refit the layer cannot make in place (no structure takes the update, or its layout differs) is built in full in a range of the layer's own at the title's destination, and later updates of it are made there in place; refused updates keep their standing structure instead of ending it; a short title scratch gets the layer's scratch. Default ON; `=0` restores the old refuse-and-end path. Diagnostics report: `LARP_RT_REFIT_LEASE engaged, since the start: ...` (nine counters; `updates_ended` must stay 0). |
+| `LARP_SMALL_CARD_HEAPS` | unset / `1` = on; `0` / `off` = off | From the Des and Shy research pack v5 (MEM-SPEC rung 1 item 1.1): the card heaps of placed buffers are cut at 32 MiB instead of 128 MiB, streamed geometry's sparse chunks get a card kind of their own (`Kind::CardGeom`), the empty spare is kept only while the kind was used and one more heap fits the card budget, streamed texture heaps are cut at 32 MiB instead of 64/128 MiB (an explicit `LARP_TEX_BLOCK_MB` still wins), and an idle streamed-geometry chunk is unmapped after 250 ms while the card is near its budget. Default ON; `=0` restores the old sizing. Not measured on Causeway's PC. |
+| `LARP_SOFT_RT` | anything other than `0` (trimmed) = on; unset / empty / `0` = off | From gleb4456/LARP-no-rtx-fix (GPL-3.0-or-later): skips the hardware RayQuery site substitution so the title's BVH walks run in the translated program on the software node-test emulation (ray-correct, slower). Toggling it changes the translation: clear the shader cache after flipping it. Default off. |
+| `LARP_ALLOW_NO_RT` | `1` / `on` / `true` / `yes` = on; unset / empty / `0` / `off` / `no` / `false` = off | From gleb4456/LARP-no-rtx-fix (GPL-3.0-or-later): a device below ray-tracing tier 1.1 normally fails fast with exit 78 and an explanation; set this (or `LARP_SOFT_RT`) to run anyway. Default off (fail fast). |
+| `LARP_NO_MESSAGEBOX` | any value = set | From larp-more-better v0.4.1: the CPUID/XGETBV CPU guard (x86-64-v3 builds) skips its error dialog; the message is still printed to stderr and the process still exits `0x4E4F4350`. Not in the script. |

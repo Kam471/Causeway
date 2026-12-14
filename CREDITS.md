@@ -33,6 +33,9 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 | [funk-larp](https://github.com/funkyraptorzz/funk-larp) | finn | GPL-3.0 | Heap feed fast path, mimalloc for the layer's own allocations (`LARP_HEAP`) |
 | [larp-duelsense](https://github.com/iPrintScreen/larp-duelsense) | iPrintScreen | GPL-3.0 | DualSense native HID: retried rumble and trigger writes, the player LED |
 | [XCL](https://github.com/ivall/xcl) | ivall and contributors | GPL-2.0-only | Reference only: how the title behaves under another layer. No code copied |
+| [OP-lite](https://git.gtahub.st/oplite/OP-lite) | oplite and contributors | GPL-3.0-or-later | RT refit lease (`LARP_RT_REFIT_LEASE`): an unfittable refit built in full in a range of the layer's own, refused refits keeping their standing structure, the layer's scratch, and the bounded refit counters |
+| larp-more-better v0.4.1 | larp-more-better contributors | GPL-3.0-or-later | CPUID/XGETBV startup CPU guard trimmed to x86-64-v3 (`apps/larp/src/cpu_guard.rs`), the `0xC000001D` / `0x4E4F4350` launch.ps1 messages, and delay-loaded XInput selection with the ViceHook proxy check (`mods::load_xinput`) |
+| [gleb4456/LARP-no-rtx-fix](https://github.com/gleb4456/LARP-no-rtx-fix) | gleb4456 | GPL-3.0-or-later | `LARP_SOFT_RT` (skip the hardware RayQuery substitution so the walks run in the software emulation) and the no-DXR fail-fast gate: exit 78 on tier below 1.1 unless `LARP_ALLOW_NO_RT` or `LARP_SOFT_RT` |
 
 ## Ideas only, no code copied
 
@@ -48,6 +51,7 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 | [Parakeet](https://github.com/lowtidev/Parakeet) | lowtidev | GPL-3.0 | Research only |
 | [dualsense-ps5-parity](https://github.com/Chris346logo/dualsense-ps5-parity) | Chris346logo | GPL-3.0 | A checklist for DualSense features against the PS5 |
 | [SandBar](https://github.com/SandBar-developer/VIctory-SandBar), [foxhound](https://github.com/readmet3xt-lab/foxhound) | SandBar-developer, readmet3xt-lab | GPL-3.0 | The earlier Causeway (before 2026-12-09) was built on SandBar; its history is still in this repository |
+| Des and Shy larp research pack v5 | Des and Shy | research record, no code | `LARP_SMALL_CARD_HEAPS` design (32 MiB card heaps, a separate card kind for streamed geometry, the spare kept only while used and fitting the budget, 32 MiB texture heaps, 250 ms pressure unmap) and its measured -2.97 ms PRICED_WIN on their 8 GB laptop; half-wave reduce screening method |
 
 ## Add-ons the launcher can fetch
 

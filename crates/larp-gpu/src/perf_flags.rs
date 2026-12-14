@@ -66,6 +66,22 @@ pub(crate) fn carded_first() -> bool {
     env_bool(&ON, "LARP_CARDED_FIRST", "a copy with a card side is listed before it is published")
 }
 
+/// `LARP_SMALL_CARD_HEAPS` (default on; `0` or `off` disables; from the Des and Shy research
+/// pack v5, MEM-SPEC rung 1 item 1.1, measured -2.97 ms on their 8 GB laptop): the card heaps of
+/// placed buffers cut at 32 MiB instead of 128 MiB, streamed geometry's sparse chunks go in a
+/// card kind of their own, the empty spare is kept only while the kind was used and it fits
+/// the budget, streamed textures' heaps are cut at 32 MiB, and an idle streamed-geometry chunk
+/// is unmapped after 250 ms while the card is near its budget.
+#[inline]
+pub(crate) fn small_card_heaps() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_SMALL_CARD_HEAPS",
+        "card heaps and streamed texture heaps cut at 32 MiB; geometry chunks in a card kind of their own; 250 ms pressure unmap",
+    )
+}
+
 /// Idle chunks of streamed geometry that are unmapped order the copy queue's
 /// later writes to the buffer after the unmapping (`LARP_SPARSE_UNMAP_ORDER`).
 #[inline]

@@ -33,6 +33,7 @@ mod advisor;
 mod agility;
 mod census;
 mod copyback;
+mod cpu_guard;
 mod display_mode;
 mod heap_events;
 mod host_dlls;
@@ -212,6 +213,8 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // Fail fast before any x86-64-v3 code can run (from larp-more-better v0.4.1).
+    cpu_guard::check_host_cpu_or_exit();
     agility::choose();
     larp_core::logging::init();
     if let Some(ms) = larp_core::allocator::tune_purge() {
@@ -268,6 +271,11 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
+            // Choose the XInput module before its first call (delay-loaded XInput, from
+            // larp-more-better v0.4.1): a proxy beside larp.exe must not run its DllMain at start.
+            if execute {
+                mods::load_xinput()?;
+            }
             advisor::check();
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }

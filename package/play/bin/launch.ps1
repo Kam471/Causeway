@@ -248,6 +248,8 @@ try {
     $null = $p.Handle
     $p.WaitForExit()
     $exitCode = $p.ExitCode
+    if (($p.ExitCode -band 0xFFFFFFFF) -eq 0xC000001D) { Write-Host "exit 0xC000001D (illegal instruction): this CPU lacks AVX2/FMA/BMI2 that bin\larp.exe was built for (x86-64-v3, Haswell/Zen or newer). The CPU check should have caught this - please report it with zip-logs." }
+    elseif ($p.ExitCode -eq 0x4E4F4350) { Write-Host "larp.exe stopped on its CPU check (exit 0x4E4F4350); the missing features are printed above." }
     if ($env:LARP_COOP_MODE -and $p.ExitCode -ne 0) { Set-Content -LiteralPath (Join-Path $here 'coop-crash.txt') -Encoding ASCII -Value @("time=$((Get-Date).ToUniversalTime().ToString('o'))", "exit=$($p.ExitCode)", "coop=$env:LARP_COOP_MODE") }  # the launcher offers a rejoin for 15 minutes
 } catch {
     Write-Warning "game start failed: $($_.Exception.Message)"
