@@ -392,6 +392,7 @@ export const META: Record<string, Meta> = {
   LARP_WEATHER_ROWS: ['Weather rows in the F10 menu', 'game', 'Set or cycle the weather. Test on a spare save first', B],
   LARP_KEEP_AWAKE: ['Keep the PC awake', 'game', 'The PC and screen never sleep while the game runs', B],
   LARP_PHOTO: ['Photo mode', 'game', 'Saves PNGs to Pictures\\larp photos', INV],
+  LARP_SAVE_WRITER: ['Save writer', 'game', '1 = commits saves on a writer thread. Report = timed inline. Off = inline as before', pick(unset('Inline (off)'), is('Writer thread', '1'), is('Report (timed)', 'report'))],
   LARP_EXIT_GAME: ['Exit game in the pause menu', 'game', 'Adds the entry to the pause menu', B],
   LARP_OWNED: ['Add-ons you own', 'game', 'Store IDs with commas between. The log names the ones asked for', { kind: 'text', unset: 'None' }],
   // experimental multiplayer (Causeway docs/multiplayer.md): off = as always

@@ -140,6 +140,7 @@ A new switch gets a row in `features.ts` and a line in `launch.ps1`; this page i
 | `LARP_WEATHER_FIX` | weather and seasons | weather moves again | on: 1 |
 | `LARP_RAIN_FIX` | rain | rainy weather really rains | on: 1 |
 | `LARP_WEATHER_ROWS` | weather rows in the f10 menu | set or cycle the weather. test on a spare save first | on: 1 |
+| `LARP_SAVE_WRITER` | save writer | 1 = save commits on a writer thread, title call waits for its files, reads wait for earlier commits. report = timed inline. off = inline as before | off |
 | `LARP_KEEP_AWAKE` | keep the pc awake | the pc and screen never sleep while the game runs | on: 1 |
 | `LARP_PHOTO` | photo mode | saves pngs to pictures\\larp photos | off |
 | `LARP_EXIT_GAME` | exit game in the pause menu | adds the entry to the pause menu | on: 1 |

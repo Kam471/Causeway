@@ -27,6 +27,9 @@ pub fn run(
     struct PadReleaseGuard;
     impl Drop for PadReleaseGuard {
         fn drop(&mut self) {
+            // LARP_SAVE_WRITER (soggybiscot 14dec): drain queued saves on every
+            // way out of the run; nothing when off.
+            larp_hle::modules::xgamesave::at_exit();
             larp_hle::modules::gameinput::end();
         }
     }

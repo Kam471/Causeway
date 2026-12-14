@@ -169,6 +169,7 @@ $env:LARP_DS_TOUCHPAD = "map"  # DualSense touchpad: map = pan/pinch on the map,
 # $env:LARP_RUMBLE = "off"  # pad motors off (also an F10 row)
 # $env:LARP_FIRST_PERSON_KEY = "F8"  # first-person toggle key (default F8; off to disable). FOV: F10 row or LARP_FIRST_PERSON_FOV 70-120
 $env:LARP_WEATHER_ROWS = "1"  # adds weather set/cycle rows to F10 (the season catch-up is saved: back up your save first)
+# $env:LARP_SAVE_WRITER = "1"  # soggybiscot 14dec: save commits on a writer thread, the title call waits for its files; off = inline as before, "report" = timed inline. Back up saves first
 # $env:LARP_NO_TEARING = "1"  # no tearing (vsync-style presents)
 $env:LARP_BORDERLESS_EXACT = "1"  # borderless window always covers the whole monitor
 $env:LARP_FF_DEDUP = "1"  # CPU: skip re-sending unchanged viewport/scissor/blend state

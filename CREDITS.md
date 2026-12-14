@@ -32,6 +32,7 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 | [LarpRTX](https://github.com/cixxwastaken/larp-rtx) | cixxwastaken, whysoparasocial, Lakanya | GPL-3.0 | Targeted barriers around the layer's own copies, memory windows kept clear of buffers the card took |
 | [funk-larp](https://github.com/funkyraptorzz/funk-larp) | finn | GPL-3.0 | Heap feed fast path, mimalloc for the layer's own allocations (`LARP_HEAP`) |
 | [larp-duelsense](https://github.com/iPrintScreen/larp-duelsense) | iPrintScreen | GPL-3.0 | DualSense native HID: retried rumble and trigger writes, the player LED |
+| [soggybiscot](https://git.gtahub.st/mackarelghost/soggybiscot) | mackarelghost and contributors | GPL-3.0-or-later | Save writer (`LARP_SAVE_WRITER`), from 14dec (build b124): commits on one FIFO writer thread, bounded queue, reads wait for issued commits, dead-writer fallback and exit drain; their `writer.rs` itself credits VCRR and jaxe's `ASYNC_SAVES` |
 | [XCL](https://github.com/ivall/xcl) | ivall and contributors | GPL-2.0-only | Reference only: how the title behaves under another layer. No code copied |
 
 ## Ideas only, no code copied
@@ -42,7 +43,8 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 | [VIceStation](https://github.com/Nicknrss/VIceStation) | Nicknrss | GPL-3.0 | Driving the launcher with a controller, live session timer |
 | [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) | outcome | none stated | The idea of a HUD shaped for 32:9 screens |
 | [rickestrickster/larp](https://github.com/rickestrickster/larp) | rickestrickster | GPL-3.0 | Research: join wake, record-set guard, buffer counts for frame generation |
-| [jaxe](https://git.gtahub.st/MrEikka/jaxe) | MrEikka | GPL-3.0 | Research: direct heap feed, barrier dedup |
+| [jaxe](https://git.gtahub.st/MrEikka/jaxe) | MrEikka | GPL-3.0 | Research: direct heap feed, barrier dedup; save writer idea (`ASYNC_SAVES`, carried by soggybiscot's writer) |
+| larp research pack (December 14, 2026, v5) | Des and Shy | research notes, no code | Verified soggybiscot 14dec's SAVE_WRITER findings and gave the port checklist; credited with the pack's per-item credits kept |
 | [furrVI-launcher](https://github.com/furrVIco/furrVI-launcher), [Kira-Launcher](https://github.com/realBritakee/Kira-Launcher), [GotTwoApples](https://github.com/TideOPL/GotTwoApples), [Meritline](https://github.com/iamdopamine/Meritline), [SumoNoir-Achievements](https://github.com/Sumo1433/SumoNoir-Achievements) | furrVIco, realBritakee, TideOPL, iamdopamine, Sumo1433 | GPL-3.0 (no licence stated counts as GPL-3.0 under the community rule) | Launcher ideas: onboarding, co-op invite flow, achievements |
 | [hotscarlett](https://git.disroot.org/HotDaduska/hotscarlett) | HotDaduska | GPL-3.0 | Research only |
 | [Parakeet](https://github.com/lowtidev/Parakeet) | lowtidev | GPL-3.0 | Research only |

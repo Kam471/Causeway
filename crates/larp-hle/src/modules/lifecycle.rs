@@ -444,6 +444,9 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // LARP_SAVE_WRITER (soggybiscot 14dec): drain queued saves before the
+    // process ends; nothing when off.
+    super::xgamesave::at_exit();
     // Release any stiff DualSense triggers and stop the pads' motors before
     // terminating (larpcity bb3ce1d).
     super::gameinput::end();
