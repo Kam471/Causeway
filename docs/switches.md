@@ -210,10 +210,9 @@ base fps before frame generation, 12-10 to 12-13). Change the value to try the o
 | `LARP_VISE` | layer default (on when `bin\vise` exists) | 34.8 on vs 32.9 off (4+4 runs); `0` turns it off |
 | `LARP_FAST_FP` | layer default (on) | 35.0 on vs 35.4 off: within noise |
 
-## layer switches added Dec 14 (layer + docs only; launcher rows pending)
+## layer switches added Dec 14 (layer, launch.ps1 and launcher rows)
 
-These are read by the layer directly; they are not yet lines in `package/play/bin/launch.ps1`
-or rows in `launcher/src/features.ts`. The layer's own default applies unless noted.
+These are read by the layer directly. The layer's own default applies unless noted; the launcher rows and launch.ps1 lines for the main ones were added in launcher 1.4.x (Reflex 2 Frame Warp, SAVE_WRITER report/off, view slack, kept-over drop, point samplers, water clear, alias share, medium heaps, RT refit lease opt-in, small-card heaps, soft RT/no-RT).
 
 | Switch | Values | What it does |
 |---|---|---|

@@ -821,7 +821,7 @@ pub fn prepare() -> Result<String, String> {
     // Frame Warp starts off so enabling it live can still find the DLL after prepare.
     let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
     let mut search_dirs: Vec<String> = Vec::new();
-    for extra in [crate::framewarp::latewarp_search_dir(), std::env::var("LARP_LATEWARP_PATH").ok(), model] {
+    for extra in [crate::framewarp::latewarp_search_dir(), std::env::var("LARP_LATEWARP_PATH").ok(), model.clone()] {
         if let Some(t) = extra {
             let t = t.trim();
             if !t.is_empty() && !search_dirs.iter().any(|d| d.eq_ignore_ascii_case(t)) {

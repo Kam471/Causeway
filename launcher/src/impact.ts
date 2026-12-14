@@ -1263,6 +1263,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_FRAME_RATE: { simple: 'The frame rate cap the launcher sets.' },
   LARP_DLSS_PATH: { simple: 'The folder with the DLSS files.' },
   LARP_FSR_PATH: { simple: 'The folder with the FSR files.' },
+  LARP_SAVE_WRITER: { risk: 'watch', speed: 'meh', simple: 'Times inline save commits, or writes saves on a layer writer thread. Experimental: back up saves first.' },
   LARP_RT_REFIT_LEASE: { picture: 'good', pictureText: 'RT shadows stay', simple: 'Builds ray-tracing refits that do not fit in place in layer memory, so vehicle RT shadows stay.' },
   LARP_SMALL_CARD_HEAPS: { simple: 'Uses 32 MiB card heaps and tighter spares to cut memory churn on 8 GB and smaller cards.' },
   LARP_SOFT_RT: { picture: 'good', pictureText: 'ray correct', simple: 'Runs ray walks in software for cards without hardware ray tracing. Slower, but ray correct.' },

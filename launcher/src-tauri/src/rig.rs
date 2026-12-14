@@ -958,7 +958,7 @@ fn list_backups(paths: &Paths) -> Vec<(SystemTime, String)> {
         .flatten()
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
-        .filter(|(_, n)| !n.ends_with(".partial"))
+        .filter(|(_, n)| !n.ends_with(".partial") && !n.contains(".deleting-"))
         .collect();
     names.sort();
     names
@@ -1016,8 +1016,9 @@ pub fn delete_backup(paths: &Paths, name: &str) -> Result<u64> {
     }
     fs::rename(&dir, &hidden).with_context(|| format!("Removing {}", dir.display()))?;
     if let Err(e) = fs::remove_dir_all(&hidden) {
-        let _ = fs::rename(&hidden, &dir);
-        return Err(anyhow::Error::new(e).context(format!("Removing {}", dir.display())));
+        // leave the half-deleted folder under its .deleting name: renaming it back would make it look
+        // like a valid backup again. Listing ignores .deleting folders; a later cleanup can remove it.
+        return Err(anyhow::Error::new(e).context(format!("Removing {} (partly deleted; it is hidden from the backup list)", dir.display())));
     }
     Ok(freed)
 }
@@ -1797,7 +1798,7 @@ mod tests {
         assert_eq!(
             changed,
             [
-                "if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'no-streamline' }  # dir",
+                "$env:LARP_STREAMLINE_DIR = Join-Path $bin 'no-streamline'  # dir",
                 "# if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = \"streamline\" }  # fg",
                 "# $env:LARP_FRAME_GENERATION = \"4\"  # fg",
             ],

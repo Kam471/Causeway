@@ -454,8 +454,16 @@ pub fn rewrite(daily: &Daily, state: &State) -> (Vec<String>, Vec<String>) {
             let orig = &daily.lines[l.index];
             let Some(p) = parse_line(orig) else { continue };
             let new = if pick.is_some_and(|p| p.index == l.index) {
-                // active or commented, top-level or guarded: the guard and the note stay byte for byte
-                format!("{}$env:{} = {}{}", p.prefix, s.name, o.val, p.rest)
+                if p.is_cond && !ieq(&l.val, &o.val) {
+                    // a chosen value that differs from a guarded line's own value must not stay inside the
+                    // guard: when the guard is false the choice would silently never apply
+                    let indent = &orig[..orig.len() - orig.trim_start().len()];
+                    let note = if p.note.is_empty() { String::new() } else { format!("  # {}", p.note) };
+                    format!("{indent}$env:{} = {}{}", s.name, o.val, note)
+                } else {
+                    // active or commented, top-level or guarded: the guard and the note stay byte for byte
+                    format!("{}$env:{} = {}{}", p.prefix, s.name, o.val, p.rest)
+                }
             } else if l.off {
                 continue;
             } else if p.is_cond {
@@ -1215,11 +1223,13 @@ $env:LARP_C = \"1\"
         set(&mut st, &d, "LARP_STREAMLINE_DIR", true, Some("Join-Path $bin 'no-streamline'"));
         set(&mut st, &d, "LARP_FRAME_GENERATOR", true, Some("\"dlss\""));
         let (out, changed) = rewrite(&d, &st);
+        // a chosen value that differs from the guarded line's own value becomes an unconditional line,
+        // so a false guard cannot drop the choice
         assert_eq!(
             changed,
             [
-                "if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'no-streamline' }  # 12-09: Streamline 2.14.16; 'no-streamline' = the layer's NGX path",
-                "if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = \"dlss\" }  # 12-09: frame generation through Streamline",
+                "$env:LARP_STREAMLINE_DIR = Join-Path $bin 'no-streamline'  # 12-09: Streamline 2.14.16; 'no-streamline' = the layer's NGX path",
+                "$env:LARP_FRAME_GENERATOR = \"dlss\"  # 12-09: frame generation through Streamline",
             ]
         );
         let again = Daily::parse(&out.join("\r\n"));
