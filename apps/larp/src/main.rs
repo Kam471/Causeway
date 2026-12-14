@@ -213,6 +213,9 @@ enum Console {
 fn main() -> Result<()> {
     agility::choose();
     larp_core::logging::init();
+    if let Some(ms) = larp_core::allocator::tune_purge() {
+        tracing::info!(purge_delay_ms = ms, "allocator: mimalloc gives freed pages back after this delay (LARP_MIMALLOC_PURGE=0 keeps its own 10 ms)");
+    }
     // The menu's display language: English unless LARP_LANGUAGE names one of
     // the bundled catalogues (the community menu's localisation).
     let language = std::env::var("LARP_LANGUAGE").ok();

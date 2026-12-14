@@ -169,9 +169,7 @@ impl Pending {
         if let Some(why) = left_out(&self.shaders) {
             tracing::info!(pipeline = %self.key, reason = why, "pipeline: left out");
             let _ = self.made.set(None);
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            notify_done();
             return;
         }
         let host = || match &self.base {
@@ -282,9 +280,7 @@ impl Pending {
             super::manifest::SKIPPED.fetch_add(1, Ordering::Relaxed);
         }
         let Some(made) = warmed else {
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            notify_done();
             return;
         };
         // bandaid (`LARP_MESH_WARM=1`, off by default): a mesh pipeline made in play on a pipeline
@@ -315,11 +311,7 @@ impl Pending {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
         }
-        {
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
-        }
+        notify_done();
         #[cfg(feature = "diagnostics")]
         if let Some((count, first, last)) = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).take() {
             tracing::debug!(
@@ -887,6 +879,49 @@ static RELEASED: AtomicU64 = AtomicU64::new(0);
 
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+/// Threads inside a wait on [`DONE`] (entered before the wait's own check of its pipeline, left when it
+/// ends), so that [`notify_done`] takes the lock only when someone sleeps on it (`LARP_DONE_WAKE`).
+static DONE_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts one thread in [`DONE_WAITERS`] while it lives.
+struct DoneWaiter;
+
+impl DoneWaiter {
+    fn enter() -> Self {
+        DONE_WAITERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for DoneWaiter {
+    fn drop(&mut self) {
+        DONE_WAITERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// `LARP_DONE_WAKE` (default on, `0`/`off` restores): a worker that has made a pipeline wakes the
+/// waiters only when there is one, instead of taking the lock every time. Source VIctory-MA 23b77851
+/// (MahanYTT), GPL-3.0.
+fn done_wake() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_DONE_WAKE"))
+}
+
+/// Whether [`notify_done`] must take the lock, given the switch and the waiters counted.
+fn must_wake(switch: bool, waiters: usize) -> bool {
+    !switch || waiters != 0
+}
+
+/// Wakes the threads waiting for a pipeline to be made (call after `made` is set). A full fence orders
+/// that store before the count is read; a waiter counts itself in before it checks `made`.
+fn notify_done() {
+    std::sync::atomic::fence(Ordering::SeqCst);
+    if must_wake(done_wake(), DONE_WAITERS.load(Ordering::SeqCst)) {
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        done.notify_all();
+    }
+}
 
 /// Waiting allowed per title frame, over all threads.
 const WAIT_BUDGET: Duration = Duration::from_millis(500);
@@ -1305,6 +1340,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         make_here(p);
     } else {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
+        let _waiter = DoneWaiter::enter();
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
@@ -1613,6 +1649,7 @@ static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 /// Waits until `p` is made or `left` has passed.
 fn until_made(p: &Pending, left: Duration) {
     let started = Instant::now();
+    let _waiter = DoneWaiter::enter();
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
     while p.made.get().is_none() {
@@ -3308,5 +3345,19 @@ mod commit_guard_resume_tests {
         assert!(!commit_sample_wanted(false, false, false));
         assert!(commit_sample_wanted(true, false, false));
         assert!(commit_sample_wanted(false, true, false));
+    }
+}
+
+#[cfg(test)]
+mod done_wake_tests {
+    use super::must_wake;
+
+    #[test]
+    fn the_lock_is_taken_only_when_a_waiter_is_counted_or_the_switch_is_off() {
+        assert!(!must_wake(true, 0));
+        assert!(must_wake(true, 1));
+        assert!(must_wake(true, 7));
+        assert!(must_wake(false, 0));
+        assert!(must_wake(false, 3));
     }
 }
