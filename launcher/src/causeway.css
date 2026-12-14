@@ -3875,6 +3875,99 @@ input[type='range'] {
   color: var(--ok);
 }
 
+/* ---- recent sessions history card (under the recap): rows, sparkline, expanded detail ---- */
+.cw-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg-elevated));
+}
+.cw-history-rows {
+  display: flex;
+  flex-direction: column;
+}
+.cw-history-rowwrap {
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.cw-history-rowwrap:first-child {
+  border-top: 0;
+}
+.cw-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  width: 100%;
+  padding: 6px 2px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg-muted);
+  text-align: left;
+  cursor: pointer;
+}
+.cw-history-row:hover {
+  color: var(--fg);
+}
+.cw-history-when {
+  font-weight: 600;
+  color: var(--fg);
+}
+.cw-history-outcome {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cw-history-outcome.is-ok {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.cw-history-outcome.is-bad {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.cw-history-outcome.is-warn {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+.cw-history-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 2px 8px 10px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+.cw-history-detail p {
+  margin: 0;
+  line-height: 1.45;
+}
+.cw-history-sparkwrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cw-history-spark {
+  width: 120px;
+  height: 28px;
+  flex: none;
+}
+.cw-history-spark polyline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.cw-history-sparknote {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
 /* compact: tighter rows everywhere on the play page, comfort is the untouched default */
 :root[data-density='compact'] .quick-grid {
   gap: 8px;

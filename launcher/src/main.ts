@@ -85,6 +85,8 @@ import { vramGb } from './autoset-pick'
 import type { Detected } from './autoset-pick'
 import { formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from './recap.ts'
 import type { SessionRecap } from './recap.ts'
+import { HISTORY_COLLAPSED_KEY, historyCollapsedFrom, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
+import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
 import { buildCommandIndex, isPaletteShortcut, moveSelection, paletteMayOpen, searchCommands } from './command.ts'
 import type { CommandItem, SwitchCommandSource } from './command.ts'
@@ -311,6 +313,13 @@ let homeMore = loadFlag(HOME_MORE_KEY, false)
 let recap: SessionRecap | null = null
 let recapLoading = false
 const RECAP_DISMISS_KEY = 'causeway.recapDismissed'
+/** recent sessions for the history card under the recap (null until the backend answers) */
+let history: SessionHistory | null = null
+let sessionsLoading = false
+/** the history card starts expanded; the collapse choice is remembered on this PC only (localStorage) */
+let historyCollapsed = historyCollapsedFrom(store(HISTORY_COLLAPSED_KEY))
+/** which history rows are expanded: in-memory only, keyed like the recap dismiss key */
+const historyOpen = new Set<string>()
 /** comfort/compact spacing, remembered on this PC only */
 let density: Density = storedDensity()
 /** the Ctrl+K command palette overlay (src/command.ts): open state, query, selection, focus return */
@@ -2160,6 +2169,71 @@ async function loadRecap(force = false): Promise<void> {
   if (host) host.innerHTML = recapCardHtml()
 }
 
+async function loadHistory(force = false): Promise<void> {
+  if (sessionsLoading || (history && !force)) return
+  sessionsLoading = true
+  try {
+    history = await invoke<SessionHistory>('session_history')
+  } catch {
+    history = null
+  } finally {
+    sessionsLoading = false
+  }
+  const host = document.querySelector<HTMLElement>('[data-history]')
+  if (host) host.innerHTML = historyCardHtml()
+}
+
+function historyKeyOf(r: SessionRecap): string {
+  return `${r.sourceName}|${r.started}|${r.ended}`
+}
+
+function historyCardHtml(): string {
+  const tools =
+    `<span class="cw-recap-tools">` +
+    `<button type="button" class="btn sm ghost" data-action="history-refresh" title="Read the recent session logs again"${sessionsLoading ? ' disabled' : ''}>${sessionsLoading ? 'Reading...' : 'Refresh'}</button>` +
+    `<button type="button" class="btn sm ghost" data-action="history-copy" title="Copy a plain summary of recent sessions (paths and codes scrubbed)">Copy history</button>` +
+    `<button type="button" class="btn sm ghost" data-action="history-collapse" aria-expanded="${!historyCollapsed}" title="Remembered on this PC">${historyCollapsed ? 'Expand' : 'Collapse'}</button></span>`
+  if (!history) {
+    return `<section class="cw-history" aria-label="Recent sessions"><span class="cw-recap-title">Recent sessions</span><span class="cw-recap-note">Reading the recent session logs...</span>${tools}</section>`
+  }
+  const sessions = visibleHistory(history.sessions)
+  const spark = sparkline(history.sessions)
+  const sparkHtml = spark
+    ? `<div class="cw-history-sparkwrap"><svg class="cw-history-spark" viewBox="0 0 ${spark.width} ${spark.height}" role="img" aria-label="Base fps trend, ${Math.round(spark.min)} to ${Math.round(spark.max)}" preserveAspectRatio="none"><polyline points="${esc(spark.points)}" /></svg><span class="cw-history-sparknote">base fps trend</span></div>`
+    : ''
+  const rows = sessions.map(r => {
+    const row = historyRow(r)
+    const key = historyKeyOf(r)
+    const open = historyOpen.has(key)
+    const bits = [
+      `<span class="cw-history-when">${esc(row.when)}</span>`,
+      `<span>${esc(row.duration)}</span>`,
+      `<span class="cw-history-outcome is-${row.outcomeTone}">${esc(row.outcomeLabel)}</span>`,
+      `<span>${esc(row.fpsText)}</span>`,
+      `<span>${esc(row.fgText)}</span>`,
+      row.result39 > 0 ? `<span>R39 ×${row.result39}</span>` : '',
+      row.rrFallbacks > 0 ? `<span>RR fallback ×${row.rrFallbacks}</span>` : '',
+      row.hitches > 0 ? `<span>${row.hitches} hitch${row.hitches === 1 ? '' : 'es'}</span>` : '',
+    ].join('')
+    const detail = open
+      ? `<div class="cw-history-detail">${historyDetailLines(r).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
+      : ''
+    return `<div class="cw-history-rowwrap"><button type="button" class="cw-history-row" data-action="history-toggle" data-history-key="${esc(key)}" aria-expanded="${open}" title="${open ? 'Hide detail' : 'Show detail'}">${bits}</button>${detail}</div>`
+  }).join('')
+  const note = history.skipped > 0
+    ? `<p class="cw-recap-note">${history.scanned} log${history.scanned === 1 ? '' : 's'} scanned · ${history.skipped} skipped (empty or unreadable)</p>`
+    : ''
+  const body = historyCollapsed
+    ? ''
+    : sessions.length
+      ? `${sparkHtml}<div class="cw-history-rows">${rows}</div>${note}`
+      : `<p class="cw-recap-note">No readable session logs yet. Play once and recent sessions show up here.</p>`
+  return `<section class="cw-history" aria-label="Recent sessions">
+    <div class="cw-recap-head"><span class="cw-recap-title">Recent sessions</span>${sessions.length && !historyCollapsed ? `<span class="cw-recap-note">newest first</span>` : ''}${tools}</div>
+    ${body}
+  </section>`
+}
+
 function densityToggleHtml(): string {
   const seg = (val: Density, label: string) =>
     `<button type="button" class="seg-btn" data-action="density" data-density="${val}" aria-pressed="${density === val}" title="Launcher spacing, remembered on this PC">${label}</button>`
@@ -2441,6 +2515,7 @@ function renderPlay(): string {
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
       <div data-recap>${recapCardHtml()}</div>
+      <div data-history>${historyCardHtml()}</div>
       ${fgWarnHtml()}
       ${coopWarnHtml()}
       ${iniShadowHtml()}
@@ -5380,6 +5455,7 @@ function renderPane(): void {
     case 'play':
       pane.innerHTML = renderPlay()
       void loadRecap()
+      void loadHistory()
       break
     case 'achievements':
       pane.innerHTML = renderAchievements()
@@ -5525,6 +5601,32 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'recap-refresh':
       await loadRecap(true)
+      void loadHistory(true)
+      break
+    case 'history-refresh':
+      await loadHistory(true)
+      break
+    case 'history-collapse':
+      historyCollapsed = !historyCollapsed
+      saveFlag(HISTORY_COLLAPSED_KEY, historyCollapsed)
+      redrawPreservingFocus()
+      break
+    case 'history-toggle': {
+      const key = btn.dataset.historyKey ?? ''
+      if (historyOpen.has(key)) historyOpen.delete(key)
+      else historyOpen.add(key)
+      redrawPreservingFocus()
+      break
+    }
+    case 'history-copy':
+      if (history) {
+        try {
+          await navigator.clipboard.writeText(historyCopyText(history.sessions, reportSecrets()))
+          setNotice('Recent-session history copied. Paths and codes are scrubbed.')
+        } catch {
+          setNotice('Copying was refused by the webview.', true)
+        }
+      }
       break
     case 'recap-dismiss':
       if (recap) storeSet(RECAP_DISMISS_KEY, recapKeyOf(recap))

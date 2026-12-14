@@ -58,6 +58,23 @@ pub struct SessionRecap {
     pub hitches: u32,
 }
 
+/// Recent sessions for the history card: newest first, at most HISTORY_MAX_SESSIONS real
+/// sessions. scanned/skipped count the files looked at and the ones left out (empty,
+/// unreadable, or beyond the cap), so the UI can say "12 shown, 3 skipped" honestly.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHistory {
+    pub sessions: Vec<SessionRecap>,
+    pub scanned: u32,
+    pub skipped: u32,
+}
+
+/// bound the history pass: at most this many real sessions returned ...
+pub const HISTORY_MAX_SESSIONS: usize = 12;
+/// ... found by looking at at most this many newest candidate files (a folder full of empty
+/// partial logs must not turn one Refresh into a full directory audit)
+pub const HISTORY_MAX_CANDIDATES: usize = 40;
+
 static LINE_RX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z?\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+(?:(\S+?):\s)?(.*)$").unwrap()
 });
@@ -298,20 +315,20 @@ fn candidates(paths: &Paths) -> Vec<(String, Option<SystemTime>)> {
     out
 }
 
-/// The recap of the newest session log under play/logs, read-only and shared. A missing,
-/// empty or unreadable log gives an exists:false recap instead of an error.
-pub fn last_session(paths: &Paths) -> SessionRecap {
-    let Some(name) = pick_latest(&candidates(paths)) else {
-        return SessionRecap::default();
-    };
-    let path: PathBuf = if name == "play.log" {
+fn path_for(paths: &Paths, name: &str) -> PathBuf {
+    if name == "play.log" {
         paths.log.clone()
     } else {
-        paths.logs.join(&name)
-    };
-    let Ok(file) = File::open(&path) else {
+        paths.logs.join(name)
+    }
+}
+
+/// Stream one log file through the shared parser: line by line, at most MAX_BYTES, read-only
+/// and shared so a running game is never blocked. An unreadable file gives exists:false.
+fn parse_log_file(path: &std::path::Path, source_name: &str) -> SessionRecap {
+    let Ok(file) = File::open(path) else {
         let mut r = SessionRecap {
-            source_name: name,
+            source_name: source_name.to_owned(),
             ..Default::default()
         };
         r.outcome = "unknown".to_owned();
@@ -328,9 +345,74 @@ pub fn last_session(paths: &Paths) -> SessionRecap {
         }
         acc.ingest(&line);
     }
-    let mut r = acc.finish(&name);
+    let mut r = acc.finish(source_name);
     r.exists = r.lines > 0;
     r
+}
+
+/// The recap of the newest session log under play/logs, read-only and shared. A missing,
+/// empty or unreadable log gives an exists:false recap instead of an error.
+pub fn last_session(paths: &Paths) -> SessionRecap {
+    let Some(name) = pick_latest(&candidates(paths)) else {
+        return SessionRecap::default();
+    };
+    parse_log_file(&path_for(paths, &name), &name)
+}
+
+/// Newest first for the history card: later modified first, a missing stamp last, and on a
+/// tie play.log first (it is the run the daily script may still be writing, as pick_latest).
+pub fn sort_history_candidates(candidates: &mut [(String, Option<SystemTime>)]) {
+    candidates.sort_by(|a, b| {
+        let ord = match (a.1, b.1) {
+            (Some(at), Some(bt)) => bt.cmp(&at),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        ord.then_with(|| match (a.0 == "play.log", b.0 == "play.log") {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => b.0.cmp(&a.0),
+        })
+    });
+}
+
+/// Trim a parsed batch into the history the UI shows: only real sessions (exists), newest
+/// first as given, at most HISTORY_MAX_SESSIONS. first_error is cleared here: history rows
+/// never carry free-form log text, which can hold a user path; the error count stays.
+pub fn finish_history(recaps: Vec<SessionRecap>, scanned: u32) -> SessionHistory {
+    let mut sessions: Vec<SessionRecap> = recaps.into_iter().filter(|r| r.exists).collect();
+    for r in &mut sessions {
+        r.first_error.clear();
+    }
+    sessions.truncate(HISTORY_MAX_SESSIONS);
+    let returned = sessions.len() as u32;
+    SessionHistory {
+        sessions,
+        scanned,
+        skipped: scanned.saturating_sub(returned),
+    }
+}
+
+/// Recent sessions: a read-only, streaming pass over the newest play logs (play.log plus the
+/// rotated play-*.log files), bounded to HISTORY_MAX_CANDIDATES looks and
+/// HISTORY_MAX_SESSIONS real sessions. A missing logs folder is an empty history, never an
+/// error; empty/partial/unreadable files are skipped and counted. Nothing is written.
+pub fn session_history(paths: &Paths) -> SessionHistory {
+    let mut cands = candidates(paths);
+    sort_history_candidates(&mut cands);
+    let mut recaps = Vec::new();
+    let mut scanned: u32 = 0;
+    for (name, _) in cands.into_iter().take(HISTORY_MAX_CANDIDATES) {
+        scanned += 1;
+        let r = parse_log_file(&path_for(paths, &name), &name);
+        let real = r.exists;
+        recaps.push(r);
+        if real && recaps.iter().filter(|x| x.exists).count() >= HISTORY_MAX_SESSIONS {
+            break;
+        }
+    }
+    finish_history(recaps, scanned)
 }
 
 #[cfg(test)]
@@ -416,5 +498,58 @@ mod tests {
         ];
         assert_eq!(pick_latest(&tie).as_deref(), Some("play.log"));
         assert_eq!(pick_latest(&[]), None);
+    }
+
+    #[test]
+    fn history_candidates_sort_newest_first_play_log_wins_ties() {
+        let t = |s: u64| Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s));
+        let mut c = vec![
+            ("play-20260101-090000.log".to_owned(), t(100)),
+            ("play.log".to_owned(), t(200)),
+            ("play-20260102-090000.log".to_owned(), t(300)),
+            ("play-20260103-090000.log".to_owned(), None),
+        ];
+        sort_history_candidates(&mut c);
+        let names: Vec<&str> = c.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["play-20260102-090000.log", "play.log", "play-20260101-090000.log", "play-20260103-090000.log"]);
+        // tie on modified: play.log first, matching pick_latest
+        let mut tie = vec![
+            ("play-20260102-090000.log".to_owned(), t(200)),
+            ("play.log".to_owned(), t(200)),
+        ];
+        sort_history_candidates(&mut tie);
+        assert_eq!(tie[0].0, "play.log");
+    }
+
+    #[test]
+    fn finish_history_keeps_only_real_sessions_and_drops_free_text() {
+        let real = parse_recap(SAMPLE, "play-20260102-100000.log");
+        let err = parse_recap("2026-01-03T09:00:00Z ERROR larp: failed at C:\\example\\x.dll\n", "play.log");
+        // err.outcome is error but it is a real (non-empty) session: kept, text cleared
+        let empty = parse_recap("", "play-20260101-090000.log");
+        let h = finish_history(vec![err, empty, real], 3);
+        assert_eq!(h.scanned, 3);
+        assert_eq!(h.skipped, 1);
+        assert_eq!(h.sessions.len(), 2);
+        assert_eq!(h.sessions[0].outcome, "error");
+        assert_eq!(h.sessions[0].errors, 1);
+        assert_eq!(h.sessions[0].first_error, "");
+        assert_eq!(h.sessions[1].outcome, "clean");
+        assert_eq!(h.sessions[1].source_name, "play-20260102-100000.log");
+        assert!(!h.sessions[1].source_name.contains('\\'));
+    }
+
+    #[test]
+    fn finish_history_caps_and_counts_skipped() {
+        let one = || parse_recap("2026-01-02T10:00:00Z  INFO larp: start\n", "play.log");
+        let many: Vec<SessionRecap> = (0..(HISTORY_MAX_SESSIONS + 3)).map(|_| one()).collect();
+        let h = finish_history(many, (HISTORY_MAX_SESSIONS + 3) as u32);
+        assert_eq!(h.sessions.len(), HISTORY_MAX_SESSIONS);
+        assert_eq!(h.skipped, 3);
+        let none = finish_history(vec![parse_recap("", "play.log")], 1);
+        assert!(none.sessions.is_empty());
+        assert_eq!((none.scanned, none.skipped), (1, 1));
+        let untouched = finish_history(vec![], 0);
+        assert_eq!((untouched.scanned, untouched.skipped), (0, 0));
     }
 }
