@@ -35,6 +35,7 @@ use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
 mod destinations;
+mod prefetch;
 mod same; // LARP_DSTORAGE_SAME: a repeat into a destination that holds it completes at once
 mod stats;
 mod store;
@@ -305,6 +306,8 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     file: std::fs::File,
+    /// The read-ahead's mapping of `file`, made at the first hint (`LARP_DSTORAGE_PREFETCH`).
+    mapping: prefetch::Mapping,
     /// Handles the workers read through, reopened from `file` and given
     /// back after each read. A synchronous handle runs one read at a time,
     /// so workers sharing `file` would wait for each other's reads.
@@ -326,6 +329,7 @@ impl File {
     fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
         File {
             file,
+            mapping: prefetch::Mapping::default(),
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(seeks != Some(false)),
             id,
@@ -754,9 +758,24 @@ fn work(scheduler: &'static Scheduler) {
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
         };
+        let next = if prefetch_on() {
+            lanes.lanes.get(&job.lane).and_then(|l| l.reads.front()).map(|r| r.1.request)
+        } else {
+            None
+        };
         drop(lanes);
+        if let Some(next) = next {
+            job.request.prefetch_next(&next);
+        }
         lanes = run_job(scheduler, job, execute, larp_gpu::mips::landed, panic_guard());
     }
+}
+
+/// `LARP_DSTORAGE_PREFETCH` (on unless `0` or `off`): a worker hints the next queued read of the
+/// same file to the system's file cache before it runs its own. Read once.
+fn prefetch_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_PREFETCH"))
 }
 
 /// `LARP_DSTORAGE_PANIC_GUARD` (on unless `0` or `off`): a request that panics on a
@@ -1177,6 +1196,31 @@ impl QueuedRequest {
             add_ref_instance(file);
         }
         Self { request }
+    }
+
+    /// Hints the file cache to read `next`, the next queued request of this request's own file
+    /// (only that file is pinned by this request's reference). Nothing for a request whose
+    /// decoded bytes the store may already hold, or whose destination is smaller than its
+    /// plain source.
+    fn prefetch_next(&self, next: &Request) {
+        let Some(file) = self.file_source() else {
+            return;
+        };
+        if next.file_source() != Some(file)
+            || next.destination.is_null()
+            || (next.options == 0 && next.source_size > next.destination_size)
+        {
+            return;
+        }
+        // SAFETY: this queued request holds the file reference until `release_file`.
+        let entry = &unsafe { &*file }.state;
+        let Some(id) = entry.id.as_ref() else {
+            return;
+        };
+        if store::wanted(next, Some(id)).is_some_and(|wanted| wanted.may_be_cached()) {
+            return;
+        }
+        entry.mapping.hint(&entry.file, id.size(), next.offset, next.source_size);
     }
 
     /// Releases the held file reference early (outside the scheduler lock and
@@ -2266,6 +2310,7 @@ mod queue_tests {
         std::fs::write(&path, &bytes).unwrap();
         let state = File {
             file: std::fs::File::open(&path).unwrap(),
+            mapping: prefetch::Mapping::default(),
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             len: OnceLock::new(),
