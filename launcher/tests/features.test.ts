@@ -369,6 +369,28 @@ test('FSR auto exposure off is the active value 0, never a commented line', () =
   assert.equal(choicesOf(off, featureOf(off).control)[choiceIndex(choicesOf(off, featureOf(off).control), off.eff)].label, 'Off (fixed exposure)')
 })
 
+test('frame warp with FG: unset is On by default, Off writes an explicit 0', () => {
+  const c = META.LARP_FRAME_WARP_WITH_FG[3]
+  assert.equal(c.kind, 'enum')
+  const choices = (c as Extract<Control, { kind: 'enum' }>).choices
+  assert.deepEqual(choices.map(x => x.label), ['On', 'Off'])
+  // unset (the commented line in the script) is the default-on state: picking On drops the line
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_WITH_FG', choices[0]), { name: 'LARP_FRAME_WARP_WITH_FG', on: false })
+  // Off is the rollback: an active 0 line, never a commented one
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_WITH_FG', choices[1]), { name: 'LARP_FRAME_WARP_WITH_FG', on: true, val: '"0"' })
+  const s = one('# $env:LARP_FRAME_WARP_WITH_FG = "0"  # roll back the FG combo (unset = runs alongside Streamline DLSS-G)')
+  assert.equal(featureOf(s).label, 'Frame Warp with frame generation')
+  assert.equal(choicesOf(s, featureOf(s).control)[choiceIndex(choicesOf(s, featureOf(s).control), s.def)].label, 'On')
+  const off = withEff(s, { on: true, val: '"0"' })
+  assert.equal(choicesOf(off, featureOf(off).control)[choiceIndex(choicesOf(off, featureOf(off).control), off.eff)].label, 'Off')
+  assert.equal(stateText(off, featureOf(off), off.eff), 'Off')
+  // the distortion field opt-in reads the other way: off unless exactly 1
+  const fc = META.LARP_FRAME_WARP_FG_FIELD[3] as Extract<Control, { kind: 'enum' }>
+  assert.deepEqual(fc.choices.map(x => x.label), ['On', 'Off'])
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_FIELD', fc.choices[0]), { name: 'LARP_FRAME_WARP_FG_FIELD', on: true, val: '"1"' })
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_FIELD', fc.choices[1]), { name: 'LARP_FRAME_WARP_FG_FIELD', on: false })
+})
+
 test('FSR pre-exposure is a number clamped to its range', () => {
   const c = META.LARP_FSR_PRE_EXPOSURE[3]
   assert.equal(c.kind, 'number')

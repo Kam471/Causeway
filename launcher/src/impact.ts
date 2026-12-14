@@ -1275,8 +1275,18 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_TEX_MEDIUM_KB: { simple: 'Textures up to this size get medium heaps of their own. 0 puts them with the large ones.' },
   LARP_FRAME_WARP: {
     risk: 'watch',
-    simple: 'Experimental Reflex 2 Frame Warp: warps the picture to newer look input. Needs RTX and your own nvngx_latewarp.dll.',
-    detail: 'Off by default. Adapted from Vodka v0.7.2 (GPL-3.0-or-later): NVIDIA Reflex 2 Frame Warp through NGX Feature 15 (nvngx_latewarp.dll), with the runtime DLL user-supplied in bin\\dlss, bin\\streamline or LARP_FRAME_WARP_DLL. The layer leaves the picture untouched when the file is missing or the switch is off. Latency feature only, not an FPS gain; NVIDIA RTX cards only, not AMD.',
+    simple: 'Experimental Reflex 2 Frame Warp: warps the picture to newer look input, also alongside Streamline frame generation (on by default). Needs RTX and your own nvngx_latewarp.dll.',
+    detail: 'Off by default. Adapted from Vodka v0.7.2 (GPL-3.0-or-later): NVIDIA Reflex 2 Frame Warp through NGX Feature 15 (nvngx_latewarp.dll), with the runtime DLL user-supplied in bin\\dlss, bin\\streamline or LARP_FRAME_WARP_DLL. Runs alongside Streamline frame generation by default; LARP_FRAME_WARP_WITH_FG=0 rolls back to FG-off only, and the layer\'s own NGX/FSR/MVFG generators do not warp. The layer leaves the picture untouched when the file is missing or the switch is off. Camera look latency only, not an FPS gain; NVIDIA RTX cards only, not AMD.',
+  },
+  LARP_FRAME_WARP_WITH_FG: {
+    risk: 'watch',
+    simple: 'Frame Warp also runs when Streamline frame generation is on. On by default; set 0 to roll back to FG off only.',
+    detail: 'On by default (unset): the warped HUD-less picture is what Streamline DLSS-G is tagged with, so warp and generated frames agree. LARP_FRAME_WARP_WITH_FG=0 (or off/false/no) rolls back to warping only with frame generation off; unrecognised values keep it on. The layer\'s own NGX/FSR/MVFG generators do not warp either way. Camera look latency only; nvngx_latewarp.dll still required for Frame Warp itself.',
+  },
+  LARP_FRAME_WARP_FG_FIELD: {
+    risk: 'watch',
+    simple: 'Experimental: DLSS-G gets a rotation distortion field instead of the warped HUD-less picture.',
+    detail: 'Off unless exactly 1. With it, Streamline DLSS-G receives a rotation distortion field and the unwarped HUD-less picture instead of the warped picture; a field creation or tag failure leaves DLSS-G unwarped until a resize. Only for a rotation about the eye. Needs Frame Warp with the FG combo on (LARP_FRAME_WARP_WITH_FG); see LARP_FRAME_WARP.',
   },
   LARP_FSR_VERSION: {
     risk: 'safe',

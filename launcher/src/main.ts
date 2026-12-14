@@ -2015,11 +2015,11 @@ function frameWarpRowHtml(): string {
   const dll = !!snap?.latewarpDll
   const hint = on
     ? dll
-      ? 'On - nvngx_latewarp.dll found. Only runs when frame generation is off (direct present). Experimental'
-      : 'On, but inactive: nvngx_latewarp.dll not found - it needs to be found first. Only runs when frame generation is off (direct present). Put it in play\\bin\\dlss or play\\bin\\streamline'
+      ? 'On - nvngx_latewarp.dll found. Also runs alongside Streamline frame generation (default on). Experimental'
+      : 'On, but inactive: nvngx_latewarp.dll not found - it needs to be found first. Put it in play\\bin\\dlss or play\\bin\\streamline. Camera look latency only, not FPS'
     : dll
-      ? 'Off - nvngx_latewarp.dll found. Only runs when frame generation is off (direct present). Reduces camera look latency, not FPS'
-      : 'Off - needs nvngx_latewarp.dll you supply (not found - it needs to be found first). Only runs when frame generation is off (direct present). Experimental; camera look latency only, not FPS'
+      ? 'Off - nvngx_latewarp.dll found. Runs alongside Streamline frame generation by default. Reduces camera look latency, not FPS'
+      : 'Off - needs nvngx_latewarp.dll you supply (not found - it needs to be found first). Experimental; camera look latency only, not FPS'
   const lock = running()
   return quickRow(
     'Reflex 2 Frame Warp',
@@ -2028,7 +2028,7 @@ function frameWarpRowHtml(): string {
       <button type="button" class="seg-btn" data-seg="val:LARP_FRAME_WARP" data-val="on" aria-pressed="${on}"${lock ? ' disabled' : ''}>On</button>
       <button type="button" class="seg-btn" data-seg="val:LARP_FRAME_WARP" data-val="off" aria-pressed="${!on}"${lock ? ' disabled' : ''}>Off</button>
     </div>`,
-    { mod: !!s.overridden, warn: on && !dll, tip: 'LARP_FRAME_WARP — NVIDIA Reflex 2 Frame Warp (experimental). Runs only when frame generation is off (direct present); needs nvngx_latewarp.dll to be found (you supply it; not bundled).' },
+    { mod: !!s.overridden, warn: on && !dll, tip: 'LARP_FRAME_WARP - NVIDIA Reflex 2 Frame Warp (experimental). Works alongside Streamline frame generation by default (LARP_FRAME_WARP_WITH_FG=0 rolls back to FG-off only); the layer\'s own NGX/FSR/MVFG generators do not warp. Needs nvngx_latewarp.dll to be found (you supply it; not bundled). Camera look latency only, not FPS.' },
   )
 }
 
