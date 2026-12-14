@@ -62,6 +62,19 @@ pub const MANIFEST: &str = r#"[
     "size": 9157016,
     "required_when": "multiplayer",
     "install": { "kind": "game", "target": "bin/mods", "present": ["sixm_host.dll", "sixm.dll"] }
+  },
+  {
+    "id": "variable-weather",
+    "name": "VarIable Weather Everywhere 0.1.1",
+    "why": "More varied weather and storms, by Adstar123. Solo only: it loads when Variable weather is on and co-op is off",
+    "url": "https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/download/v0.1.1/VarIable-Weather-Everywhere-0.1.1.zip",
+    "sha256": "7c6d96a7f056d9ace4f82d54a8d4f2e0f00cdf68ddd7accde417e7edf1d09d7f",
+    "size": 181911,
+    "required_when": "weather",
+    "install": { "kind": "unzip", "target": "mods-weather", "present": ["VarIableWeather.dll"],
+      "only": ["VarIableWeather.dll", "VarIableWeather.ini"], "keep": ["VarIableWeather.ini"],
+      "files": { "VarIableWeather.dll": "89e4a1c916178b8c8a8065964de0eee759e78b3104462e2cc222c21ccbb8738c" } },
+    "uninstall": ["VarIableWeather.dll", "VarIableWeather.ini", "VarIableWeather.log"]
   }
 ]"#;
 
@@ -71,6 +84,8 @@ pub enum RequiredWhen {
     Always,
     Multiplayer,
     Menu,
+    /// the "Variable weather" choice is on and co-op is off
+    Weather,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -92,6 +107,12 @@ pub enum Install {
         /// cover (other than the ones `remove` or `empty` drop anyway) stops the install
         #[serde(default)]
         files: BTreeMap<String, String>,
+        /// when set, only these files of the zip are unpacked; the rest is never written
+        #[serde(default)]
+        only: Vec<String>,
+        /// files never written over once there (a settings file the player edits)
+        #[serde(default)]
+        keep: Vec<String>,
     },
     /// run the download with `args`; `registry` names the check that says it is installed
     Installer {
@@ -125,6 +146,9 @@ pub struct Dep {
     #[serde(default)]
     pub signer: Option<String>,
     pub install: Install,
+    /// files (relative to the unzip target) that "remove" deletes; empty: no remove button
+    #[serde(default)]
+    pub uninstall: Vec<String>,
 }
 
 pub fn parse_manifest(text: &str) -> Result<Vec<Dep>> {
@@ -142,14 +166,14 @@ pub fn parse_manifest(text: &str) -> Result<Vec<Dep>> {
             bail!("{}: the pinned hash is not a sha256", d.id);
         }
         let target = match &d.install {
-            Install::Unzip { target, remove, empty, files, .. } => {
+            Install::Unzip { target, remove, empty, files, only, keep, .. } => {
                 for (f, h) in files {
                     rel_path(f).with_context(|| format!("{}: {f}", d.id))?;
                     if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
                         bail!("{}: the pin of {f} is not a sha256", d.id);
                     }
                 }
-                for r in remove.iter().chain(empty) {
+                for r in remove.iter().chain(empty).chain(only).chain(keep) {
                     rel_path(r).with_context(|| format!("{}: {r}", d.id))?;
                 }
                 Some(target)
@@ -159,6 +183,12 @@ pub fn parse_manifest(text: &str) -> Result<Vec<Dep>> {
         };
         if let Some(t) = target {
             rel_path(t).with_context(|| format!("{}: {t}", d.id))?;
+        }
+        if !d.uninstall.is_empty() && !matches!(d.install, Install::Unzip { .. }) {
+            bail!("{}: only an unpacked add-on can be removed", d.id);
+        }
+        for u in &d.uninstall {
+            rel_path(u).with_context(|| format!("{}: {u}", d.id))?;
         }
     }
     Ok(deps)
@@ -230,11 +260,23 @@ fn read_records() -> Records {
 fn write_record(id: &str, sha: &str) -> Result<()> {
     let mut r = read_records();
     r.installed.insert(id.to_owned(), sha.to_owned());
+    save_records(&r)
+}
+
+fn forget_record(id: &str) -> Result<()> {
+    let mut r = read_records();
+    if r.installed.remove(id).is_none() {
+        return Ok(());
+    }
+    save_records(&r)
+}
+
+fn save_records(r: &Records) -> Result<()> {
     let path = records_path();
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(&path, serde_json::to_vec_pretty(&r)?).context("Writing the add-on record")
+    fs::write(&path, serde_json::to_vec_pretty(r)?).context("Writing the add-on record")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -259,6 +301,8 @@ pub struct DepView {
     /// needed with the switches as they are now
     pub needed: bool,
     pub by_game: bool,
+    /// it has a remove button (installed, and the manifest lists what to delete)
+    pub removable: bool,
 }
 
 /// Which `required_when` hold with the current choices: (multiplayer, in-game menu).
@@ -271,11 +315,12 @@ pub fn switches_on(daily: Option<&Daily>, state: &State) -> (bool, bool) {
     (multiplayer, menu)
 }
 
-pub fn needed(dep: &Dep, multiplayer: bool, menu: bool) -> bool {
+pub fn needed(dep: &Dep, multiplayer: bool, menu: bool, weather: bool) -> bool {
     match dep.required_when {
         RequiredWhen::Always => true,
         RequiredWhen::Multiplayer => multiplayer,
         RequiredWhen::Menu => menu,
+        RequiredWhen::Weather => weather,
     }
 }
 
@@ -311,14 +356,17 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
     let daily = paths.read_daily().ok();
     let state = daily.as_ref().map(|d| paths.load_state(d)).unwrap_or_default();
     let (multiplayer, menu) = switches_on(daily.as_ref(), &state);
+    let weather = daily.as_ref().is_some_and(|d| crate::varweather::chosen(&state) && !crate::varweather::multiplayer_on(d, &state));
     let records = read_records();
     manifest()
         .into_iter()
         .map(|d| {
-            let status = status_of(&d, present(paths, &d), records.installed.get(&d.id).map(String::as_str));
+            let is_present = present(paths, &d);
+            let status = status_of(&d, is_present, records.installed.get(&d.id).map(String::as_str));
             DepView {
-                needed: needed(&d, multiplayer, menu),
+                needed: needed(&d, multiplayer, menu, weather),
                 by_game: matches!(d.install, Install::Game { .. }),
+                removable: is_present && !d.uninstall.is_empty(),
                 id: d.id,
                 name: d.name,
                 why: d.why,
@@ -381,10 +429,10 @@ fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Res
         }
     }
     let result = match &dep.install {
-        Install::Unzip { target, remove, empty, files, .. } => {
+        Install::Unzip { target, remove, empty, files, only, keep, .. } => {
             // the whole zip was checked (its sha256 or its signature): every file in it is known
             let whole = !dep.sha256.trim().is_empty() || dep.signer.as_deref().is_some_and(|s| !s.trim().is_empty());
-            unzip_into(paths, &dl, target, remove, empty, files, whole)
+            unzip_picked(paths, &dl, target, remove, empty, files, whole, only, keep)
         }
         Install::Installer { args, .. } => run_installer(&dl, args),
         Install::Game { .. } => unreachable!(),
@@ -393,6 +441,48 @@ fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Res
     result?;
     write_record(&dep.id, &pin)?;
     Ok(format!("{} installed", dep.name))
+}
+
+/// Deletes the files an add-on lists under `uninstall` (and its folder once empty), then its
+/// record. Never while the game runs, never a protected file.
+pub fn remove(paths: &Paths, id: &str) -> Result<String> {
+    if crate::rig::game_running() {
+        bail!("Close the game first: add-ons are never removed while it runs");
+    }
+    if BUSY.swap(true, Ordering::SeqCst) {
+        bail!("Another download is running");
+    }
+    let result = remove_inner(paths, id);
+    BUSY.store(false, Ordering::SeqCst);
+    result
+}
+
+fn remove_inner(paths: &Paths, id: &str) -> Result<String> {
+    let dep = manifest().into_iter().find(|d| d.id == id).context("Unknown add-on")?;
+    let Install::Unzip { target, .. } = &dep.install else { bail!("{} can't be removed here", dep.name) };
+    if dep.uninstall.is_empty() {
+        bail!("{} can't be removed here", dep.name);
+    }
+    delete_listed(paths, target, &dep.uninstall)?;
+    forget_record(&dep.id)?;
+    Ok(format!("{} removed", dep.name))
+}
+
+/// Deletes `files` (relative to `target`) and then `target` itself when nothing else is in it.
+fn delete_listed(paths: &Paths, target: &str, files: &[String]) -> Result<()> {
+    let dir = paths.play.join(rel_path(target)?);
+    if protected(paths, &dir) {
+        bail!("That folder is never written");
+    }
+    for f in files {
+        let p = dir.join(rel_path(f)?);
+        if p.is_file() && !protected(paths, &p) {
+            fs::remove_file(&p).with_context(|| format!("Deleting {}", p.display()))?;
+        }
+    }
+    // only when nothing else is in it
+    let _ = fs::remove_dir(&dir);
+    Ok(())
 }
 
 /// Windows' own Authenticode check: the signature must be Valid and the signer's organisation
@@ -451,10 +541,28 @@ pub fn unzip_into(
     pins: &BTreeMap<String, String>,
     whole_zip_checked: bool,
 ) -> Result<()> {
+    unzip_picked(paths, zip_path, target, remove, empty, pins, whole_zip_checked, &[], &[])
+}
+
+/// `unzip_into`, plus `only` (when not empty, the zip's other files are never unpacked) and
+/// `keep` (files not written over once the target has them).
+#[allow(clippy::too_many_arguments)]
+pub fn unzip_picked(
+    paths: &Paths,
+    zip_path: &Path,
+    target: &str,
+    remove: &[String],
+    empty: &[String],
+    pins: &BTreeMap<String, String>,
+    whole_zip_checked: bool,
+    only: &[String],
+    keep: &[String],
+) -> Result<()> {
     let target_dir = paths.play.join(rel_path(target)?);
     if protected(paths, &target_dir) {
         bail!("That folder is never written");
     }
+    let kept: Vec<PathBuf> = keep.iter().map(|k| rel_path(k)).collect::<Result<_>>()?;
     let stage = target_dir.with_file_name(format!(
         "{}.causeway-new",
         target_dir.file_name().and_then(|n| n.to_str()).unwrap_or("addon")
@@ -473,6 +581,7 @@ pub fn unzip_into(
         let pinned: Vec<PathBuf> = pins.keys().map(|k| rel_path(k)).collect::<Result<_>>()?;
         let removed: Vec<PathBuf> = remove.iter().map(|k| rel_path(k)).collect::<Result<_>>()?;
         let emptied: Vec<PathBuf> = empty.iter().map(|k| rel_path(k)).collect::<Result<_>>()?;
+        let picked: Vec<PathBuf> = only.iter().map(|k| rel_path(k)).collect::<Result<_>>()?;
         let mut files = Vec::new();
         let mut total = 0u64;
         for (i, rel, is_dir) in names {
@@ -484,6 +593,9 @@ pub fn unzip_into(
                 continue;
             }
             let out = stage.join(&rel);
+            if !picked.is_empty() && (is_dir || !picked.iter().any(|p| same_rel(p, &rel))) {
+                continue;
+            }
             if is_dir {
                 fs::create_dir_all(&out)?;
                 continue;
@@ -541,6 +653,9 @@ pub fn unzip_into(
             let to = target_dir.join(rel);
             if protected(paths, &to) {
                 bail!("The ZIP has a file Causeway never writes");
+            }
+            if to.is_file() && kept.iter().any(|k| same_rel(k, rel)) {
+                continue;
             }
             if let Some(d) = to.parent() {
                 fs::create_dir_all(d)?;
@@ -682,7 +797,7 @@ mod tests {
     fn the_manifest_parses() {
         let deps = manifest();
         let ids: Vec<_> = deps.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["vcredist", "vise", "native-settings", "sixm"]);
+        assert_eq!(ids, ["vcredist", "vise", "native-settings", "sixm", "variable-weather"]);
         let vise = &deps[1];
         assert_eq!(vise.required_when, RequiredWhen::Menu);
         assert!(matches!(&vise.install, Install::Unzip { target, remove, .. } if target == "bin/vise" && remove == &["xinput1_4.dll"]));
@@ -734,7 +849,7 @@ mod tests {
         assert_eq!(status_of(&dep, true, Some(&"b".repeat(64))), Status::Update);
         let sixm = manifest().into_iter().find(|d| d.id == "sixm").unwrap();
         assert_eq!(status_of(&sixm, false, None), Status::ByGame);
-        assert!(needed(&sixm, true, false) && !needed(&sixm, false, true));
+        assert!(needed(&sixm, true, false, false) && !needed(&sixm, false, true, true));
     }
 
     #[test]
@@ -824,6 +939,65 @@ mod tests {
         assert!(e.contains("more than expected"), "{e}");
         assert!(!paths.play.join("bin").join("x").join("big.bin").exists());
         assert!(!paths.play.join("bin").join("x.causeway-new").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn variable_weather_is_pinned_and_unpacks_only_its_two_files() {
+        let d = manifest().into_iter().find(|d| d.id == crate::varweather::ADDON).unwrap();
+        // the whole release zip and the DLL inside it, both checked by hand on 2026-12-14
+        assert_eq!(d.sha256, "7c6d96a7f056d9ace4f82d54a8d4f2e0f00cdf68ddd7accde417e7edf1d09d7f");
+        assert_eq!(pin_of(&d), d.sha256);
+        assert_eq!(d.url, "https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/download/v0.1.1/VarIable-Weather-Everywhere-0.1.1.zip");
+        assert_eq!(d.required_when, RequiredWhen::Weather);
+        assert!(needed(&d, false, true, true) && !needed(&d, true, true, false));
+        let Install::Unzip { target, files, only, keep, present, .. } = &d.install else { panic!("not an unzip") };
+        assert_eq!(target, "mods-weather");
+        assert_eq!(files.get("VarIableWeather.dll").map(String::as_str), Some("89e4a1c916178b8c8a8065964de0eee759e78b3104462e2cc222c21ccbb8738c"));
+        assert_eq!(only, &["VarIableWeather.dll", "VarIableWeather.ini"]);
+        assert_eq!(keep, &["VarIableWeather.ini"]);
+        assert_eq!(present, &["VarIableWeather.dll"]);
+        assert!(d.uninstall.iter().any(|f| f == "VarIableWeather.log"));
+        // never into sixm's folder or the bin folder the daily exe loads mods from
+        assert!(!target.starts_with("bin"));
+    }
+
+    #[test]
+    fn only_and_keep_pick_files_and_spare_the_settings() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("causeway-deps-only-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root.clone());
+        let zip_path = root.join("w.zip");
+        fs::create_dir_all(&root).unwrap();
+        {
+            let mut z = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            for (n, body) in [("W/README.md", "r"), ("W/W.dll", "dll"), ("W/W.ini", "fair_share = 40"), ("W/docs/a.jpg", "j")] {
+                z.start_file(n, o).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let only = ["W.dll".to_owned(), "W.ini".to_owned()];
+        let keep = ["W.ini".to_owned()];
+        let dir = paths.play.join("mods-weather");
+        unzip_picked(&paths, &zip_path, "mods-weather", &[], &[], &BTreeMap::new(), true, &only, &keep).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("W.dll")).unwrap(), "dll");
+        assert_eq!(fs::read_to_string(dir.join("W.ini")).unwrap(), "fair_share = 40");
+        assert!(!dir.join("README.md").exists() && !dir.join("docs").exists());
+        // an update keeps the player's settings
+        fs::write(dir.join("W.ini"), "fair_share = 70").unwrap();
+        unzip_picked(&paths, &zip_path, "mods-weather", &[], &[], &BTreeMap::new(), true, &only, &keep).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("W.ini")).unwrap(), "fair_share = 70");
+        // remove: the listed files, then the folder once empty; anything else stays
+        fs::write(dir.join("W.log"), "log").unwrap();
+        fs::write(dir.join("mine.txt"), "mine").unwrap();
+        delete_listed(&paths, "mods-weather", &["W.dll".into(), "W.ini".into(), "W.log".into()]).unwrap();
+        assert!(!dir.join("W.dll").exists() && !dir.join("W.log").exists() && dir.join("mine.txt").is_file());
+        fs::remove_file(dir.join("mine.txt")).unwrap();
+        delete_listed(&paths, "mods-weather", &["W.dll".into()]).unwrap();
+        assert!(!dir.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -12,6 +12,8 @@ export interface Addon {
   status: AddonStatus
   needed: boolean
   byGame: boolean
+  /** it has a remove button: installed, and its own files are listed (deps.rs `uninstall`) */
+  removable?: boolean
 }
 
 /** gamefiles.rs Report */
@@ -68,6 +70,11 @@ export function percent(done: number, total: number): number | null {
 /** a row gets a download button: missing or update, with a verified hash, not the game's own */
 export function canInstall(a: Addon): boolean {
   return !a.byGame && (a.status === 'missing' || a.status === 'update')
+}
+
+/** a row gets a remove button: installed (or an update waits) and its files are listed */
+export function canRemove(a: Addon): boolean {
+  return !!a.removable && !a.byGame && (a.status === 'installed' || a.status === 'update')
 }
 
 /** what the one onboarding button installs, in manifest order (vise before native settings) */

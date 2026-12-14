@@ -3726,3 +3726,17 @@ input[type='range'] {
 .ach-toolbar .ach-mark + .ach-more {
   margin-left: 0;
 }
+
+/* variable weather (src/varweather.ts): the share stepper and the settings fold */
+.cw-vw .quick-pair {
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.cw-vw .cw-vw-fold {
+  justify-self: start;
+  margin-top: 4px;
+}
+.cw-vw #cw-vw-settings {
+  margin-top: 6px;
+}

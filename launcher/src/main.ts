@@ -45,6 +45,8 @@ import { icons } from './icons'
 import { ONBOARD_KEY, TOUR_STEPS, tourStep } from './onboarding'
 // game files, add-ons and the self-update keep their own state and clicks (src/addons.ts, src/update.ts)
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons } from './addons'
+import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
+import { multiplayerOn } from './varweather-data'
 import { initUpdate, onUpdateInfo, releaseNotesLine, updateAvailable, updateRowHtml } from './update'
 import { newsSub } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
@@ -800,6 +802,8 @@ function apply(call: string, args: Record<string, unknown>): Promise<void> {
     }
     redrawPreservingFocus()
     if (tab === 'profiles' && mode === 'advanced') void loadDiff()
+    // "go back to daily" turns variable weather off too
+    if (call === 'back_to_daily') void refreshVarWeather()
   }
   applyChain = applyChain.then(run, run)
   return applyChain
@@ -1958,6 +1962,7 @@ function renderPlay(): string {
     plain ? '' : extrasRow(),
   ].join('')
   const weather = weatherCardHtml(plain)
+  const varWeather = varWeatherHtml({ coop: multiplayerOn(sw('LARP_NATIVE_MODS')?.eff ?? null, sw('LARP_COOP')?.eff ?? null), locked: running() })
   const mp = multiplayerCardHtml()
   const adjust = `
     <button type="button" class="cw-more" data-action="home-more" aria-expanded="${homeMore}" aria-controls="cw-adjust-body">
@@ -1975,7 +1980,7 @@ function renderPlay(): string {
       <div class="quick-grid">${everyday}</div>
       <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Adjust before you play">
         ${adjust}
-        ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body"><div class="quick-grid">${core}${rows}</div>${weather}${mp}</div>` : ''}
+        ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body"><div class="quick-grid">${core}${rows}</div>${weather}${varWeather}${mp}</div>` : ''}
       </section>
       ${changeCount() || undoState ? dailyBarHtml(plain) : ''}
       <nav class="cw-tiles" id="play-tiles" aria-label="More places">${tilesHtml()}</nav>
@@ -6067,6 +6072,7 @@ async function main(): Promise<void> {
   maybeStartTour()
   maybeShowNews()
   initAddons()
+  initVarWeather()
   initUpdate()
   initDiscord(running, () => {
     const c = sw('LARP_COOP')

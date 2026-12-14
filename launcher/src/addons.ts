@@ -6,7 +6,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-import { STATUS_TEXT, canInstall, formatSize, missingNeeded, percent, plainError } from './addons-data'
+import { STATUS_TEXT, canInstall, canRemove, formatSize, missingNeeded, percent, plainError } from './addons-data'
 import type { Addon, GameReport } from './addons-data'
 import { setBannerNote } from './update'
 import './addons.css'
@@ -68,6 +68,9 @@ function addonRow(a: Addon): string {
   else if (canInstall(a)) {
     const label = err ? 'Try again' : a.status === 'update' ? 'Update' : 'Download'
     control = `<button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}"${busy ? ' disabled' : ''}>${label}</button>`
+  }
+  if (!prog && canRemove(a)) {
+    control += `<button type="button" class="btn sm ghost" data-cw-addon="remove" data-id="${esc(a.id)}"${busy ? ' disabled' : ''}>Remove</button>`
   }
   const size = formatSize(a.size)
   const note = err ? `<p class="cw-addon-err">${esc(err)}</p>` : ok ? `<p class="cw-addon-ok">${esc(ok)}</p>` : ''
@@ -207,7 +210,30 @@ async function install(ids: string[]): Promise<void> {
     }
   } finally {
     busy = ''
+    changed()
     redraw()
+  }
+}
+
+/** tells the other cards (variable weather) that an add-on came or went */
+function changed(): void {
+  window.dispatchEvent(new CustomEvent('cw-addons-changed', { detail: { from: 'addons' } }))
+}
+
+async function removeOne(id: string): Promise<void> {
+  if (busy) return
+  busy = id
+  errors.delete(id)
+  done.delete(id)
+  redraw()
+  try {
+    done.set(id, plainError(await invoke<string>('addon_remove', { id })))
+  } catch (error) {
+    errors.set(id, plainError(error))
+  } finally {
+    busy = ''
+    await loadList()
+    changed()
   }
 }
 
@@ -272,6 +298,7 @@ function onClick(event: MouseEvent): void {
   event.preventDefault()
   const what = btn.dataset.cwAddon
   if (what === 'install' && btn.dataset.id) void install([btn.dataset.id])
+  else if (what === 'remove' && btn.dataset.id) void removeOne(btn.dataset.id)
   else if (what === 'install-missing') void install(missingNeeded(list).map(a => a.id))
   else if (what === 'verify') void fullCheck()
   else if (what === 'verify-stop') void invoke('game_check_cancel')
@@ -289,6 +316,9 @@ export function initAddons(): void {
   if (started) return
   started = true
   document.addEventListener('click', onClick)
+  window.addEventListener('cw-addons-changed', e => {
+    if ((e as CustomEvent).detail?.from !== 'addons') void loadList()
+  })
   void listen<{ id: string; done: number; total: number }>('addon-progress', e => {
     if (!progress.has(e.payload.id)) return
     progress.set(e.payload.id, [e.payload.done, e.payload.total])

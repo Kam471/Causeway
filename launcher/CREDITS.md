@@ -143,6 +143,11 @@ and the add-on downloads the user starts. Every download is checked against a pi
 - **sixm** by traidy2222 (https://github.com/traidy2222/sixm, GPL-3.0-or-later): listed only. the play
   script fetches and checks it itself on the first start with multiplayer on.
 - **Microsoft Visual C++ 2015-2022 redistributable** (x64): downloaded from Microsoft and run by its own installer.
+- **VarIable Weather Everywhere** 0.1.1 by Adstar123 (https://github.com/Adstar123/VarIable-Weather-Everywhere,
+  GPL-3.0-or-later): the "Variable weather" add-on. Its release zip is downloaded when the user asks, checked
+  against its pinned sha256, and only `VarIableWeather.dll` and `VarIableWeather.ini` are unpacked into
+  `play\mods-weather\`. causeway loads it for solo runs only (never in co-op, where sixm's server sets the
+  weather) and edits three keys of its ini. Nothing of it is in causeway.
 - the game file check compares the game folder with `game/xbox-1.0.2.1.json` of the Leonardo repository
   (file sizes and sha256 values only, no game content). it only reads the files.
 - Rust crates added: `ureq` (MIT or Apache-2.0) with rustls, and `zip` (MIT).

@@ -18,6 +18,7 @@ mod rig;
 mod saveimport;
 mod saveshare;
 mod update;
+mod varweather;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -243,7 +244,11 @@ fn set_start(app: State<'_, App>, series_s: Option<bool>, intro: Option<bool>) -
 /// "something broke? go back to daily": no switch choice, no series s, no intro. Profiles stay.
 #[tauri::command(async)]
 fn back_to_daily(app: State<'_, App>) -> Reply<Snapshot> {
-    reply(edit(&app, |_, s| s.back_to_daily()))
+    reply(edit(&app, |_, s| {
+        s.back_to_daily();
+        // variable weather is a choice too: the daily launcher has none
+        varweather::set_chosen(s, false);
+    }))
 }
 
 #[tauri::command(async)]
@@ -788,6 +793,35 @@ fn addon_install(app: State<'_, App>, handle: tauri::AppHandle, id: String) -> R
     }))
 }
 
+/// Deletes an add-on's own files (the ones its manifest entry lists).
+#[tauri::command(async)]
+fn addon_remove(app: State<'_, App>, id: String) -> Reply<String> {
+    reply(deps::remove(&app.paths, &id))
+}
+
+/// The home's "Variable weather" row.
+#[tauri::command(async)]
+fn weather_state(app: State<'_, App>) -> varweather::View {
+    varweather::view(&app.paths)
+}
+
+/// Turns the choice on or off (launcher.json). On needs the add-on installed.
+#[tauri::command(async)]
+fn weather_set(app: State<'_, App>, on: bool) -> Reply<varweather::View> {
+    if on && !varweather::installed(&app.paths) {
+        return Err("Install the weather add-on first".to_owned());
+    }
+    reply(edit(&app, |_, s| varweather::set_chosen(s, on)))?;
+    Ok(varweather::view(&app.paths))
+}
+
+/// One key of VarIableWeather.ini: fair_share, variance or hurricanes.
+#[tauri::command(async)]
+fn weather_setting(app: State<'_, App>, key: String, value: String) -> Reply<varweather::View> {
+    reply(varweather::set_setting(&app.paths, &key, &value))?;
+    Ok(varweather::view(&app.paths))
+}
+
 fn game_dir_of(app: &App) -> Reply<PathBuf> {
     gamefiles::game_dir(&app.paths).ok_or_else(|| "No game folder: play\\game-dir.txt is missing".to_owned())
 }
@@ -988,6 +1022,10 @@ fn main() {
             update_install,
             addons_list,
             addon_install,
+            addon_remove,
+            weather_state,
+            weather_set,
+            weather_setting,
             game_check_quick,
             game_check_full,
             game_check_cancel,
