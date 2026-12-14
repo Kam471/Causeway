@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.10',
+    lines: [
+      'Layer v22: opt-in LARP_SL_REARM_RELEASE non-retaining FG rearm cycle for silent stalls (default off)',
+      'Recovery line adds rearm_armed / rearm_off_ok / rearm_on_ok / rearm_pending counters (counted independently)',
+    ],
+  },
+  {
     version: '1.4.9',
     lines: [
       'Layer v21: FG resume/resize continuity resets (LARP_SL_RESUME_RESET, LARP_SL_RESIZE_RESET, default on)',
