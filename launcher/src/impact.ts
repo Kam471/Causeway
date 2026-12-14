@@ -952,7 +952,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'Retries a failed texture allocator make instead of giving up for the session.',
-    detail: 'Adapted from larpcity 47207067 (PR #4950, saurabhbhoir456; co-authored vanya890, GPL-3.0-or-later): a failed D3D12MA allocator make is retried after an exponential backoff from 1 to 60 seconds instead of being cached as none for the run, and a placed-texture miss while the allocator is not ready is left unsettled for a later frame. Default on in the layer; a "0" or "off" line restores the old permanent cache. Failure path only. Not measured on hardware. No shader-cache impact.',
+    detail: 'Adapted from larpcity 47207067 (PR #4950, saurabhbhoir456; co-authored vanya890, GPL-3.0-or-later): a failed D3D12MA allocator make is retried after an exponential backoff from 1 to 60 seconds instead of being cached as none for the run, and a placed-texture miss while the allocator is not ready is left unsettled for a later frame. A concurrent ask waits for the make already in flight and shares its result, as before. Default on in the layer; a "0" or "off" line restores the old permanent cache. Failure path and concurrent first asks; not measured on hardware. No shader-cache impact.',
   },
   LARP_TEX_BLOCK_STREAMING: {
     fps: 'not measured', risk: 'watch', why: 'On: a fix or small saving from upstream.',

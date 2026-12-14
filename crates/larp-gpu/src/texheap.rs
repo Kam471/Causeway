@@ -39,7 +39,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
@@ -183,23 +183,28 @@ fn retry_due(last_fail_ms: u64, failures: u32, now_ms: u64) -> bool {
 }
 
 /// Owns the reservation while slow host calls run without the mutex. Releases it even if
-/// allocator creation unwinds.
-struct MakingGuard<'a>(&'a Mutex<bool>);
+/// allocator creation unwinds, waking any placement waiting for the make.
+struct MakingGuard<'a>(&'a Mutex<bool>, &'a Condvar);
 
 impl Drop for MakingGuard<'_> {
     fn drop(&mut self) {
         let mut making = self.0.lock().unwrap_or_else(|error| error.into_inner());
         *making = false;
+        drop(making);
+        self.1.notify_all();
     }
 }
 
-/// The allocator cell: one make at a time; with retry on, placements that find a make in
-/// progress return None instead of waiting, and failed makes use an exponential cooldown
-/// from one second to one minute. With retry off, a make blocks waiters and its first
-/// failure is cached for the run, as OnceLock<Option<Allocator>> did.
+/// The allocator cell: one make at a time. With retry on, a concurrent ask waits for the
+/// make in flight and shares its result, matching the old blocking OnceLock; once a make
+/// fails, asks during the exponential cooldown (one second to one minute) return None
+/// without waiting. With retry off, a make blocks waiters and its first failure is cached
+/// for the run, as OnceLock<Option<Allocator>> did.
 struct AllocatorCell {
     allocator: OnceLock<Allocator>,
     making: Mutex<bool>,
+    /// Wakes asks waiting for an in-flight make when its reservation is released.
+    freed: Condvar,
     /// With retry off: a make has failed and none is tried again.
     gave_up: AtomicBool,
     last_fail_ms: AtomicU64,
@@ -211,6 +216,7 @@ impl AllocatorCell {
         Self {
             allocator: OnceLock::new(),
             making: Mutex::new(false),
+            freed: Condvar::new(),
             gave_up: AtomicBool::new(false),
             last_fail_ms: AtomicU64::new(0),
             failures: AtomicU32::new(0),
@@ -225,9 +231,10 @@ impl AllocatorCell {
         self.last_fail_ms.store(now().max(1), Ordering::Release);
     }
 
-    /// The allocator, if it is already made or can be made without blocking a placement on
-    /// another thread's slow factory/device/allocator work. retry: LARP_TEXHEAP_RETRY; off
-    /// restores the old one-shot OnceLock<Option<Allocator>> caching exactly.
+    /// The allocator, if it is already made or can be made. retry: LARP_TEXHEAP_RETRY;
+    /// with retry on a concurrent ask waits for the make in flight and shares its result,
+    /// and a failed make rests before the next try. Off restores the old one-shot
+    /// OnceLock<Option<Allocator>> caching exactly.
     fn get_or_make(&self, retry: bool, now: impl Fn() -> u64, make: impl FnOnce() -> Option<Allocator>) -> Option<&Allocator> {
         if let Some(a) = self.get() {
             return Some(a);
@@ -254,34 +261,36 @@ impl AllocatorCell {
                 }
             };
         }
-        let now_ms = now();
-        if !retry_due(
-            self.last_fail_ms.load(Ordering::Acquire),
-            self.failures.load(Ordering::Relaxed),
-            now_ms,
-        ) {
-            return None;
-        }
-        let mut making = match self.making.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
-        };
-        if *making {
-            return None;
-        }
-        *making = true;
-        drop(making);
-        let _making = MakingGuard(&self.making);
-        if let Some(a) = self.get() {
-            return Some(a);
-        }
         if !retry_due(
             self.last_fail_ms.load(Ordering::Acquire),
             self.failures.load(Ordering::Relaxed),
             now(),
         ) {
             return None;
+        }
+        let mut making = self.making.lock().unwrap_or_else(|error| error.into_inner());
+        while *making {
+            making = self.freed.wait(making).unwrap_or_else(|error| error.into_inner());
+            if let Some(a) = self.get() {
+                return Some(a);
+            }
+        }
+        if let Some(a) = self.get() {
+            return Some(a);
+        }
+        // Check again after waiting: the maker may have failed and set the cooldown.
+        if !retry_due(
+            self.last_fail_ms.load(Ordering::Acquire),
+            self.failures.load(Ordering::Relaxed),
+            now(),
+        ) {
+            return None;
+        }
+        *making = true;
+        drop(making);
+        let _making = MakingGuard(&self.making, &self.freed);
+        if let Some(a) = self.get() {
+            return Some(a);
         }
         match make() {
             Some(a) => {
@@ -726,10 +735,10 @@ mod retry_tests {
         }
     }
 
-    /// Concurrent placements fall back while the first make is in progress; its successful
-    /// allocator is published once for later placements.
+    /// Concurrent placements wait for the first make and share its successful allocator;
+    /// only one make runs, and no ask returns an early None while it is in flight.
     #[test]
-    fn concurrent_arrivals_make_and_publish_once() {
+    fn concurrent_arrivals_wait_for_and_share_the_made_allocator() {
         let cell = Arc::new(AllocatorCell::new());
         let makes = Arc::new(AtomicUsize::new(0));
         let entered = Arc::new(Barrier::new(2));
@@ -770,23 +779,21 @@ mod retry_tests {
         drop(tx);
         let _ = workers_ready.wait();
 
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "a concurrent placement waits for the make in flight instead of returning None"
+        );
+        release.wait();
+        let published = maker.join().unwrap().expect("the first make publishes the allocator");
         let mut arrivals = Vec::new();
         for _ in 0..7 {
-            match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(result) => arrivals.push(result),
-                Err(_) => break,
-            }
+            arrivals.push(rx.recv_timeout(Duration::from_secs(5)).expect("every waiter returns"));
         }
-        release.wait();
-        let published = maker.join().unwrap();
         for worker in workers {
             worker.join().unwrap();
         }
-
-        assert_eq!(arrivals.len(), 7, "all concurrent placements return while the make is still blocked");
-        assert!(arrivals.iter().all(Option::is_none), "placements during the make fall back instead of waiting");
+        assert!(arrivals.iter().all(|got| *got == Some(published)), "every waiter gets the made allocator");
         assert_eq!(makes.load(AtomicOrdering::Relaxed), 1);
-        let published = published.expect("the first make publishes the allocator");
         assert_eq!(Some(published), cell.get().map(|a| a as *const Allocator as usize));
     }
 
@@ -800,10 +807,53 @@ mod retry_tests {
         assert!(cell.get_or_make(true, || 10, made).is_some());
     }
 
-    /// A slow failing make does not hold up other placement threads; after it fails,
-    /// repeated failures back off from one to two seconds.
+    /// A make that unwinds releases the reservation and wakes a waiting placement, which
+    /// then makes the allocator.
     #[test]
-    fn failing_make_does_not_block_placements_and_backs_off() {
+    fn panicking_make_wakes_a_waiting_placement() {
+        let cell = Arc::new(AllocatorCell::new());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let maker_cell = Arc::clone(&cell);
+        let maker = std::thread::spawn(move || {
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = maker_cell.get_or_make(true, || 10, || {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    panic!("injected allocator make panic");
+                });
+            }));
+            assert!(panic.is_err());
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let waiter_cell = Arc::clone(&cell);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let result = waiter_cell
+                .get_or_make(true, || 10, made)
+                .map(|a| a as *const Allocator as usize);
+            done_tx.send(result).unwrap();
+        });
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "the waiter waits for the in-flight make"
+        );
+        release_tx.send(()).unwrap();
+        maker.join().unwrap();
+        let got = done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        waiter.join().unwrap();
+        let got = got.expect("the waiter retried and made the allocator");
+        assert_eq!(Some(got), cell.get().map(|a| a as *const Allocator as usize));
+    }
+
+    /// A slow failing make wakes waiting placements, which see the new backoff and return
+    /// None without making again; repeated failures back off from one to two seconds.
+    #[test]
+    fn failing_make_unblocks_waiters_into_backoff() {
         let cell = Arc::new(AllocatorCell::new());
         let tries = Arc::new(AtomicUsize::new(0));
         let entered = Arc::new(Barrier::new(2));
@@ -844,23 +894,23 @@ mod retry_tests {
         drop(tx);
         let _ = workers_ready.wait();
 
-        let mut returned_while_making = 0;
-        for _ in 0..8 {
-            match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(returned_none) => {
-                    assert!(returned_none, "a placement falls back while the make is busy");
-                    returned_while_making += 1;
-                }
-                Err(_) => break,
-            }
-        }
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "waiters wait for the failing make to finish first"
+        );
         release.wait();
         first.join().unwrap();
+        let mut returned_while_failing = 0;
+        for _ in 0..8 {
+            let returned_none = rx.recv_timeout(Duration::from_secs(5)).expect("every waiter returns");
+            assert!(returned_none, "a waiter gets None once the failed make's backoff is set");
+            returned_while_failing += 1;
+        }
         for worker in workers {
             worker.join().unwrap();
         }
-        assert_eq!(returned_while_making, 8, "all placements fall back without waiting for the make");
-        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        assert_eq!(returned_while_failing, 8);
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1, "waiters did not try again during backoff");
 
         // First failure at t=100: the first retry is due at t=1100.
         assert!(cell

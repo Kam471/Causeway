@@ -95,7 +95,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -432,9 +432,8 @@ pub(crate) struct Hosted {
     title: [u32; 14],
     /// The texture and its bytes on the card, once settled; `None` inside:
     /// the host had no memory after the allocator was ready. An unset cell retries.
-    made: OnceLock<Option<(ID3D12Resource, u64)>>,
-    /// A nonblocking per-object make reservation; never held across host calls.
-    making: Mutex<bool>,
+    /// The cell also carries the make reservation waiters block on.
+    made: HostedCell<(ID3D12Resource, u64)>,
     /// What a make ahead of the first need gave ([`Hosted::make_ahead`]),
     /// which [`Hosted::texture`] takes from here; `None` inside: the host
     /// had no memory for it then, the allocator was unavailable, or the
@@ -495,6 +494,8 @@ static RETIRED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// another description than the one their footprints were worked out from
 /// (must be 0).
 static MADE_BY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Textures the host had no memory for after the allocator was ready (a miss settled
+/// permanently); a retryable miss that leaves a Hosted unsettled is not counted here.
 static NOT_MADE: AtomicU64 = AtomicU64::new(0);
 /// Makes ahead ([`Hosted::make_ahead`]) the host had no memory for (left
 /// to the maker that needs the texture). Written by the one thread that
@@ -550,29 +551,101 @@ fn ahead_or_now<T: Clone>(ahead: &OnceLock<Option<T>>, make: impl FnOnce() -> Op
     }
 }
 
-/// Releases a hosted texture's making reservation even if creation unwinds.
-struct HostedMakingGuard<'a>(&'a Mutex<bool>);
+/// What one retrying hosted-texture make attempt did.
+enum HostedMake<T> {
+    /// Made the value; the maker counted it before returning, published on return.
+    Made(T),
+    /// A real host refusal after the allocator was ready: settle the cell as unmade.
+    Unmade,
+    /// A miss while the allocator was not ready: leave the cell unsettled to retry later.
+    Retry,
+}
 
-impl Drop for HostedMakingGuard<'_> {
+/// One hosted texture's settled result and make reservation. Retry-on: a concurrent ask
+/// waits for the maker in flight and then shares its result, matching the old blocking
+/// `OnceLock::get_or_init`, and only after a retryable miss does the next ask try again.
+/// Switch-off uses `get_or_init_once`, the old path exactly.
+struct HostedCell<T> {
+    made: OnceLock<Option<T>>,
+    making: Mutex<bool>,
+    /// Wakes waiting asks when a make releases the reservation (published or unwound).
+    freed: Condvar,
+}
+
+/// Releases a hosted texture's making reservation and wakes waiters even if creation unwinds.
+struct HostedMakingGuard<'a, T>(&'a HostedCell<T>);
+
+impl<T> Drop for HostedMakingGuard<'_, T> {
     fn drop(&mut self) {
-        let mut making = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let mut making = self.0.making.lock().unwrap_or_else(|error| error.into_inner());
         *making = false;
+        drop(making);
+        self.0.freed.notify_all();
     }
 }
 
-/// Reserves one hosted-texture make without holding the mutex across host calls.
-fn reserve_hosted_make(reservation: &Mutex<bool>) -> Option<HostedMakingGuard<'_>> {
-    let mut state = match reservation.try_lock() {
-        Ok(state) => state,
-        Err(std::sync::TryLockError::WouldBlock) => return None,
-        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
-    };
-    if *state {
-        return None;
+impl<T> HostedCell<T> {
+    const fn new() -> Self {
+        Self { made: OnceLock::new(), making: Mutex::new(false), freed: Condvar::new() }
     }
-    *state = true;
-    drop(state);
-    Some(HostedMakingGuard(reservation))
+
+    /// Waits for any make in flight to release the reservation, then reserves this cell for
+    /// one make outside the mutex, so a concurrent ask blocks for the winner's result.
+    fn reserve_when_free(&self) -> HostedMakingGuard<'_, T> {
+        let mut making = self.making.lock().unwrap_or_else(|error| error.into_inner());
+        while *making {
+            making = self.freed.wait(making).unwrap_or_else(|error| error.into_inner());
+        }
+        *making = true;
+        drop(making);
+        HostedMakingGuard(self)
+    }
+
+    /// The settled value, if the cell settled on one.
+    fn get(&self) -> Option<&T> {
+        self.made.get().and_then(Option::as_ref)
+    }
+
+    /// The settled outcome itself: `Some(None)` is settled unmade, `None` unsettled.
+    fn published(&self) -> Option<&Option<T>> {
+        self.made.get()
+    }
+
+    /// Switch-off path: the old blocking `OnceLock<Option<T>>::get_or_init` exactly.
+    fn get_or_init_once(&self, make: impl FnOnce() -> Option<T>) -> Option<&T> {
+        self.made.get_or_init(make).as_ref()
+    }
+
+    /// Retry-on path: fast read; else wait for any maker in flight, then if the cell is
+    /// still unsettled make one attempt here outside the lock. A waiter woken by a maker
+    /// that succeeded or settled unmade returns that settled result without making again;
+    /// a retryable miss leaves the cell unsettled, so the woken waiter may make its own try
+    /// (the allocator's backoff gates its cost) and later asks retry too.
+    fn get_or_make_retrying(&self, make: impl FnOnce() -> HostedMake<T>) -> Option<&T> {
+        if let Some(made) = self.published() {
+            return made.as_ref();
+        }
+        let _making = self.reserve_when_free();
+        if let Some(made) = self.published() {
+            return made.as_ref();
+        }
+        match make() {
+            HostedMake::Made(value) => {
+                let _ = self.made.set(Some(value));
+                self.published().and_then(Option::as_ref)
+            }
+            HostedMake::Unmade => {
+                let _ = self.made.set(None);
+                None
+            }
+            HostedMake::Retry => None,
+        }
+    }
+
+    /// Takes the settled outcome out when the host retires the texture (`Hosted::drop`).
+    fn take(&mut self) -> Option<Option<T>> {
+        self.made.take()
+    }
 }
 
 /// Whether a failed make can be settled as a permanent per-texture failure.
@@ -589,8 +662,7 @@ impl Hosted {
         Some(Hosted {
             desc,
             title: shape.desc,
-            made: OnceLock::new(),
-            making: Mutex::new(false),
+            made: HostedCell::new(),
             ahead: OnceLock::new(),
             kind,
             ready: AtomicBool::new(false),
@@ -646,17 +718,17 @@ impl Hosted {
         self.present.swap(present, Relaxed)
     }
 
-    /// The texture, made now if none needed it before (`by`: who asks). With
-    /// `LARP_TEXHEAP_RETRY` on, a concurrent need returns without waiting; a make-ahead
-    /// already in the air is waited for. A miss while the allocator is unavailable leaves
-    /// this Hosted unsettled for a later retry; `unmade()` means the host had no
-    /// memory after the allocator was ready. Off: the old `OnceLock` path exactly, where
-    /// a failed make is cached for the run.
+    /// The texture, made now if none needed it before (`by`: who asks). A concurrent need
+    /// waits for the maker in flight (and a make-ahead in the air too) and returns its
+    /// result, as the old `OnceLock` did. With `LARP_TEXHEAP_RETRY` on, a miss while the
+    /// allocator is unavailable leaves this Hosted unsettled for a later retry; `unmade()`
+    /// means the host had no memory after the allocator was ready. Off: the old `OnceLock`
+    /// path exactly, where a failed make is cached for the run.
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
         if !crate::texheap::retry_on() {
             return self
                 .made
-                .get_or_init(|| {
+                .get_or_init_once(|| {
                     let (made, ahead) = self.make_for_need();
                     let Some((texture, bytes)) = made else {
                         NOT_MADE.fetch_add(1, Relaxed);
@@ -667,31 +739,26 @@ impl Hosted {
                     self.count_made(bytes, if ahead { Maker::Ahead } else { by });
                     Some((texture, bytes))
                 })
-                .as_ref()
                 .map(|(texture, _)| texture);
         }
-        if let Some(made) = self.made.get() {
-            return made.as_ref().map(|(texture, _)| texture);
-        }
-        let _making = reserve_hosted_make(&self.making)?;
-        if let Some(made) = self.made.get() {
-            return made.as_ref().map(|(texture, _)| texture);
-        }
-        // Check on both sides: another worker may publish the allocator while
-        // this make is in flight, and that miss must not be cached as permanent.
-        let allocator_was_ready = crate::texheap::allocator_ready();
-        let (made, ahead) = self.make_for_need();
-        let Some((texture, bytes)) = made else {
-            if allocator_failure_is_permanent(allocator_was_ready, crate::texheap::allocator_ready()) {
-                NOT_MADE.fetch_add(1, Relaxed);
-                let _ = self.made.set(None);
-            }
-            return None;
-        };
-        // Counted before the cell has it, so a reader that finds it finds it counted.
-        self.count_made(bytes, if ahead { Maker::Ahead } else { by });
-        let _ = self.made.set(Some((texture, bytes)));
-        self.made.get().and_then(|made| made.as_ref()).map(|(texture, _)| texture)
+        self.made
+            .get_or_make_retrying(|| {
+                // Check on both sides: another worker may publish the allocator while
+                // this make is in flight, and that miss must not be cached as permanent.
+                let allocator_was_ready = crate::texheap::allocator_ready();
+                let (made, ahead) = self.make_for_need();
+                let Some((texture, bytes)) = made else {
+                    if allocator_failure_is_permanent(allocator_was_ready, crate::texheap::allocator_ready()) {
+                        NOT_MADE.fetch_add(1, Relaxed);
+                        return HostedMake::Unmade;
+                    }
+                    return HostedMake::Retry;
+                };
+                // Counted before the cell has it, so a reader that finds it finds it counted.
+                self.count_made(bytes, if ahead { Maker::Ahead } else { by });
+                HostedMake::Made((texture, bytes))
+            })
+            .map(|(texture, _)| texture)
     }
 
     /// One need's make, taking a make-ahead's value if it is there ([`ahead_or_now`])
@@ -777,23 +844,23 @@ impl Hosted {
 
     /// The texture if it was made.
     pub(crate) fn made(&self) -> Option<&ID3D12Resource> {
-        self.made.get()?.as_ref().map(|(texture, _)| texture)
+        self.made.get().map(|(texture, _)| texture)
     }
 
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        self.made.get()?.as_ref().map(|(_, bytes)| *bytes)
+        self.made.get().map(|(_, bytes)| *bytes)
     }
 
     /// Whether a maker settled it: its texture was made, or the host had
     /// no memory for it.
     pub(crate) fn settled(&self) -> bool {
-        self.made.get().is_some()
+        self.made.published().is_some()
     }
 
-    /// The host had no memory for it (it never will).
+    /// The host had no memory for it after the allocator was ready.
     pub(crate) fn unmade(&self) -> bool {
-        matches!(self.made.get(), Some(None))
+        matches!(self.made.published(), Some(None))
     }
 
     /// An entry of the registry holds it from now on.
@@ -857,8 +924,7 @@ impl Hosted {
         Arc::new(Hosted {
             desc,
             title: [0; 14],
-            made: OnceLock::new(),
-            making: Mutex::new(false),
+            made: HostedCell::new(),
             ahead: OnceLock::new(),
             kind: 0,
             ready: AtomicBool::new(false),
@@ -6427,10 +6493,13 @@ mod slots_showing_batch_tests {
 
 #[cfg(test)]
 mod make_ahead_tests {
-    use std::sync::{Mutex, OnceLock, mpsc};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, OnceLock, mpsc};
     use std::time::Duration;
 
-    use super::{ahead_or_now, allocator_failure_is_permanent, reserve_hosted_make, try_ahead};
+    use super::{
+        ahead_or_now, allocator_failure_is_permanent, try_ahead, HostedCell, HostedMake,
+    };
 
     /// How long a test waits for another thread before it fails: far past
     /// any scheduling delay, so a broken wait fails instead of hanging.
@@ -6500,23 +6569,273 @@ mod make_ahead_tests {
         assert!(!allocator_failure_is_permanent(true, false));
     }
 
+    /// The exact retry-on cell path `Hosted::texture` calls: a concurrent first ask waits
+    /// for the in-flight maker and gets the maker's value, never an early `None`.
     #[test]
-    fn hosted_make_reservation_is_nonblocking_and_reusable() {
-        let making = Mutex::new(false);
-        let reservation = reserve_hosted_make(&making).expect("first maker reserves");
-        assert!(reserve_hosted_make(&making).is_none());
-        drop(reservation);
-        assert!(reserve_hosted_make(&making).is_some());
+    fn hosted_texture_waiter_gets_the_makers_value() {
+        let cell = Arc::new(HostedCell::<&'static str>::new());
+        let makes = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let maker_cell = Arc::clone(&cell);
+        let maker_makes = Arc::clone(&makes);
+        let maker = std::thread::spawn(move || {
+            maker_cell
+                .get_or_make_retrying(|| {
+                    maker_makes.fetch_add(1, Ordering::Relaxed);
+                    entered_tx.send(()).expect("the test waits");
+                    release_rx.recv_timeout(BOUND).expect("the test releases the make");
+                    HostedMake::Made("texture")
+                })
+                .copied()
+        });
+        entered_rx.recv_timeout(BOUND).expect("the maker entered");
+
+        let waiter_cell = Arc::clone(&cell);
+        let waiter_makes = Arc::clone(&makes);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).expect("the test waits");
+            let got = waiter_cell
+                .get_or_make_retrying(|| {
+                    waiter_makes.fetch_add(1, Ordering::Relaxed);
+                    HostedMake::Made("second")
+                })
+                .copied();
+            done_tx.send(got).expect("the test waits");
+        });
+        ready_rx.recv_timeout(BOUND).expect("the waiter asks");
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "the waiter must wait for the maker, not return an early None"
+        );
+
+        release_tx.send(()).expect("the test releases the make");
+        assert_eq!(maker.join().expect("the maker ends"), Some("texture"));
+        assert_eq!(done_rx.recv_timeout(BOUND).expect("the waiter returns"), Some("texture"));
+        waiter.join().expect("the waiter ends");
+        assert_eq!(makes.load(Ordering::Relaxed), 1, "only the maker ran");
+        assert_eq!(cell.get(), Some(&"texture"));
     }
 
+    /// A retryable maker miss (allocator not ready) unblocks the waiter without deadlock;
+    /// the waiter takes the next attempt and can succeed.
     #[test]
-    fn hosted_make_reservation_releases_after_unwind() {
-        let making = Mutex::new(false);
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _reservation = reserve_hosted_make(&making).expect("maker reserves");
-            panic!("injected hosted texture make panic");
-        }));
-        assert!(panic.is_err());
-        assert!(reserve_hosted_make(&making).is_some());
+    fn hosted_texture_maker_retryable_miss_unblocks_and_waiter_retries() {
+        let cell = Arc::new(HostedCell::<&'static str>::new());
+        let makes = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let maker_cell = Arc::clone(&cell);
+        let maker_makes = Arc::clone(&makes);
+        let maker = std::thread::spawn(move || {
+            maker_cell
+                .get_or_make_retrying(|| {
+                    maker_makes.fetch_add(1, Ordering::Relaxed);
+                    entered_tx.send(()).expect("the test waits");
+                    release_rx.recv_timeout(BOUND).expect("the test releases the make");
+                    HostedMake::Retry
+                })
+                .copied()
+        });
+        entered_rx.recv_timeout(BOUND).expect("the maker entered");
+
+        let waiter_cell = Arc::clone(&cell);
+        let waiter_makes = Arc::clone(&makes);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).expect("the test waits");
+            let got = waiter_cell
+                .get_or_make_retrying(|| {
+                    waiter_makes.fetch_add(1, Ordering::Relaxed);
+                    HostedMake::Made("after retry")
+                })
+                .copied();
+            done_tx.send(got).expect("the test waits");
+        });
+        ready_rx.recv_timeout(BOUND).expect("the waiter asks");
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "the waiter must wait for the maker"
+        );
+
+        release_tx.send(()).expect("the test releases the make");
+        assert_eq!(maker.join().expect("the maker ends"), None, "the retryable miss settles nothing");
+        assert_eq!(done_rx.recv_timeout(BOUND).expect("the waiter returns"), Some("after retry"));
+        waiter.join().expect("the waiter ends");
+        assert_eq!(makes.load(Ordering::Relaxed), 2);
+        assert_eq!(cell.get(), Some(&"after retry"));
+    }
+
+    /// A permanent maker miss settles every waiter as `None`; waiters do not make again.
+    #[test]
+    fn hosted_texture_permanent_miss_settles_waiters_without_remake() {
+        let cell = Arc::new(HostedCell::<&'static str>::new());
+        let makes = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let maker_cell = Arc::clone(&cell);
+        let maker_makes = Arc::clone(&makes);
+        let maker = std::thread::spawn(move || {
+            maker_cell
+                .get_or_make_retrying(|| {
+                    maker_makes.fetch_add(1, Ordering::Relaxed);
+                    entered_tx.send(()).expect("the test waits");
+                    release_rx.recv_timeout(BOUND).expect("the test releases the make");
+                    HostedMake::Unmade
+                })
+                .copied()
+        });
+        entered_rx.recv_timeout(BOUND).expect("the maker entered");
+
+        let waiter_cell = Arc::clone(&cell);
+        let waiter_makes = Arc::clone(&makes);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).expect("the test waits");
+            let got = waiter_cell
+                .get_or_make_retrying(|| {
+                    waiter_makes.fetch_add(1, Ordering::Relaxed);
+                    panic!("a waiter must not make again after a settled miss")
+                })
+                .copied();
+            done_tx.send(got).expect("the test waits");
+        });
+        ready_rx.recv_timeout(BOUND).expect("the waiter asks");
+        assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err());
+
+        release_tx.send(()).expect("the test releases the make");
+        assert_eq!(maker.join().expect("the maker ends"), None);
+        assert_eq!(done_rx.recv_timeout(BOUND).expect("the waiter returns"), None);
+        waiter.join().expect("the waiter ends");
+        assert_eq!(makes.load(Ordering::Relaxed), 1);
+        assert!(matches!(cell.published(), Some(None)), "settled as unmade");
+    }
+
+    /// A retryable miss leaves the cell unsettled: not settled, not unmade, and a later ask
+    /// makes and publishes it.
+    #[test]
+    fn hosted_texture_unsettled_cell_retries_on_a_later_ask() {
+        let cell = HostedCell::<&'static str>::new();
+        let tries = AtomicUsize::new(0);
+        assert_eq!(
+            cell.get_or_make_retrying(|| {
+                tries.fetch_add(1, Ordering::Relaxed);
+                HostedMake::Retry
+            }),
+            None
+        );
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        assert!(cell.published().is_none(), "unsettled");
+        assert_eq!(
+            cell.get_or_make_retrying(|| {
+                tries.fetch_add(1, Ordering::Relaxed);
+                HostedMake::Made("made later")
+            }),
+            Some(&"made later")
+        );
+        assert_eq!(tries.load(Ordering::Relaxed), 2);
+        assert!(matches!(cell.published(), Some(Some("made later"))));
+    }
+
+    /// A make that unwinds releases the reservation and wakes a waiter, which retries.
+    #[test]
+    fn hosted_texture_make_unwind_wakes_a_waiter() {
+        let cell = Arc::new(HostedCell::<&'static str>::new());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let maker_cell = Arc::clone(&cell);
+        let maker = std::thread::spawn(move || {
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = maker_cell.get_or_make_retrying(|| {
+                    entered_tx.send(()).expect("the test waits");
+                    release_rx.recv_timeout(BOUND).expect("the test releases the make");
+                    panic!("injected hosted texture make panic");
+                });
+            }));
+            assert!(panic.is_err());
+        });
+        entered_rx.recv_timeout(BOUND).expect("the maker entered");
+
+        let waiter_cell = Arc::clone(&cell);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).expect("the test waits");
+            let got = waiter_cell
+                .get_or_make_retrying(|| HostedMake::Made("after unwind"))
+                .copied();
+            done_tx.send(got).expect("the test waits");
+        });
+        ready_rx.recv_timeout(BOUND).expect("the waiter asks");
+        assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err());
+
+        release_tx.send(()).expect("the test releases the make");
+        maker.join().expect("the maker ends after catching its panic");
+        assert_eq!(done_rx.recv_timeout(BOUND).expect("the waiter returns"), Some("after unwind"));
+        waiter.join().expect("the waiter ends");
+        assert_eq!(cell.get(), Some(&"after unwind"));
+    }
+
+    /// Switch off: the old `OnceLock<Option<T>>` semantics exactly — a miss is cached for
+    /// the run, and a concurrent ask blocks and shares the maker's success.
+    #[test]
+    fn hosted_texture_switch_off_keeps_the_old_once_semantics() {
+        let failed = HostedCell::<&'static str>::new();
+        let tries = AtomicUsize::new(0);
+        assert_eq!(
+            failed.get_or_init_once(|| {
+                tries.fetch_add(1, Ordering::Relaxed);
+                None
+            }),
+            None
+        );
+        assert_eq!(
+            failed.get_or_init_once(|| {
+                tries.fetch_add(1, Ordering::Relaxed);
+                Some("never")
+            }),
+            None
+        );
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        assert!(matches!(failed.published(), Some(None)));
+
+        let cell = Arc::new(HostedCell::<&'static str>::new());
+        let makes = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let maker_cell = Arc::clone(&cell);
+        let maker_makes = Arc::clone(&makes);
+        let maker = std::thread::spawn(move || {
+            maker_cell
+                .get_or_init_once(|| {
+                    maker_makes.fetch_add(1, Ordering::Relaxed);
+                    entered_tx.send(()).expect("the test waits");
+                    release_rx.recv_timeout(BOUND).expect("the test releases the make");
+                    Some("made")
+                })
+                .copied()
+        });
+        entered_rx.recv_timeout(BOUND).expect("the maker entered");
+        let waiter_cell = Arc::clone(&cell);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).expect("the test waits");
+            let got = waiter_cell
+                .get_or_init_once(|| panic!("a second make while the first is in flight"))
+                .copied();
+            done_tx.send(got).expect("the test waits");
+        });
+        ready_rx.recv_timeout(BOUND).expect("the waiter asks");
+        assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err());
+        release_tx.send(()).expect("the test releases the make");
+        assert_eq!(maker.join().expect("the maker ends"), Some("made"));
+        assert_eq!(done_rx.recv_timeout(BOUND).expect("the waiter returns"), Some("made"));
+        waiter.join().expect("the waiter ends");
+        assert_eq!(makes.load(Ordering::Relaxed), 1);
     }
 }
