@@ -29,6 +29,15 @@ struct Fields {
 }
 
 impl Fields {
+    /// Whether this sampler is the console's one-tap point sampler:
+    /// CreateSamplerX encodes point sampling as anisotropic point on both
+    /// axes. At 1x this is one point tap; D3D12's anisotropic filter would
+    /// blend neighbouring texels and force linear mip filtering.
+    /// (Legend v0.3.0 / GimzzyLarp V4.8, GPL-3.0-or-later.)
+    fn is_point_1x(&self) -> bool {
+        self.mag == 2 && self.min == 2 && self.anisotropy == 1
+    }
+
     /// Converts console sampler fields into a sanitized D3D12 descriptor.
     ///
     /// `aniso_point_mip`: whether the host supports anisotropic filtering
@@ -37,8 +46,15 @@ impl Fields {
         if !sanitize_on() {
             return self.host_plain();
         }
+        self.sanitized(aniso_point_mip, point_1x_on())
+    }
+
+    /// The sanitized descriptor; `point_1x` lets a one-tap point sampler
+    /// stay a point sampler rather than become anisotropic.
+    fn sanitized(&self, aniso_point_mip: bool, point_1x: bool) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        let aniso = self.mag >= 2 || self.min >= 2;
+        let point_1x = point_1x && self.is_point_1x();
+        let aniso = !point_1x && (self.mag >= 2 || self.min >= 2);
         // The console compares when the instruction says so, with the
         // sampler's function; the host needs a comparison sampler for that.
         // A sampler given a real test (less ... greater-or-equal) is one;
@@ -97,8 +113,14 @@ impl Fields {
 impl Fields {
     /// The descriptor as before the sanitizing port (`LARP_SAMPLER_SANITIZE=0`).
     fn host_plain(&self) -> D3D12_SAMPLER_DESC {
+        self.plain(point_1x_on())
+    }
+
+    /// The plain descriptor, `point_1x` choosing one-tap point handling.
+    fn plain(&self, point_1x: bool) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        let aniso = self.mag >= 2 || self.min >= 2;
+        let point_1x = point_1x && self.is_point_1x();
+        let aniso = !point_1x && (self.mag >= 2 || self.min >= 2);
         const LESS: u32 = 2;
         const GREATER_EQUAL: u32 = 7;
         let compares = (LESS..=GREATER_EQUAL).contains(&self.compare);
@@ -132,6 +154,15 @@ impl Fields {
 fn sanitize_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::said_switch("LARP_SAMPLER_SANITIZE", crate::switch_on("LARP_SAMPLER_SANITIZE"), "sampler sanitizing"))
+}
+
+/// `LARP_SAMPLER_POINT_1X` (default on, `0`/`off` restores): a console point
+/// sampler at 1x anisotropy (both axes anisotropic point, anisotropy 1) is a
+/// single point tap, not an anisotropic filter, in both descriptor paths.
+/// Source: Legend v0.3.0 (4357d25), GimzzyLarp V4.8, GPL-3.0-or-later. Read once.
+fn point_1x_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_SAMPLER_POINT_1X", crate::switch_on("LARP_SAMPLER_POINT_1X"), "sampler one-tap point"))
 }
 
 /// Queries `device` directly for `D3D12_OPTIONS19::AnisoFilterWithPointMipSupported`.
@@ -574,5 +605,68 @@ mod tests {
         w[2] = 1;
         w[13] = 16;
         assert_eq!(console(&w, true).MaxAnisotropy, 1);
+    }
+
+    fn one_tap_fields() -> Fields {
+        Fields {
+            mag: 2,
+            min: 2,
+            mip: 1,
+            mode: 0,
+            address: [1, 1, 1],
+            anisotropy: 1,
+            compare: 0,
+            min_lod: 0.0,
+            max_lod: 12.0,
+            bias: 0.0,
+            border: [0.0; 4],
+        }
+    }
+
+    #[test]
+    fn one_tap_point_is_point_in_both_paths_and_the_switch_restores_anisotropy() {
+        let f = one_tap_fields();
+        assert!(f.is_point_1x());
+        // On: one point tap, anisotropy 1, requested mip filter and LOD range kept.
+        for desc in [f.sanitized(true, true), f.plain(true)] {
+            assert_eq!(desc.Filter, D3D12_FILTER_MIN_MAG_MIP_POINT);
+            assert_eq!(desc.MaxAnisotropy, 1);
+            assert_eq!((desc.MinLOD, desc.MaxLOD), (0.0, 12.0));
+        }
+        let mut linear_mip = f;
+        linear_mip.mip = 2;
+        for desc in [linear_mip.sanitized(true, true), linear_mip.plain(true)] {
+            assert_eq!(desc.Filter, D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR);
+            assert_eq!(desc.MaxAnisotropy, 1);
+        }
+        // Off: the old descriptors (sanitized anisotropic with point mip when
+        // supported, else 0x55; plain always 0x55).
+        assert_eq!(f.sanitized(true, false).Filter.0, 0x54);
+        assert_eq!(f.sanitized(false, false).Filter.0, 0x55);
+        assert_eq!(f.plain(false).Filter.0, 0x55);
+        // Mip filter none clamps MaxLOD to MinLOD in both paths.
+        let mut none = one_tap_fields();
+        none.mip = 0;
+        let (a, b) = (none.sanitized(true, true), none.plain(true));
+        assert_eq!((a.MinLOD, a.MaxLOD), (0.0, 0.0));
+        assert_eq!((b.MinLOD, b.MaxLOD), (0.0, 0.0));
+        // Anisotropic linear or more than one tap stays anisotropic.
+        for (xy, ratio) in [(3u32, 1u32), (3, 4), (3, 16), (2, 4)] {
+            let mut a = one_tap_fields();
+            a.mag = xy;
+            a.min = xy;
+            a.mip = 2;
+            a.anisotropy = ratio;
+            assert!(!a.is_point_1x());
+            let d = a.sanitized(true, true);
+            assert_eq!(d.Filter.0, 0x55);
+            assert_eq!(d.MaxAnisotropy, ratio);
+        }
+        // A comparison test keeps its reduction with one-tap point.
+        let mut c = one_tap_fields();
+        c.compare = 4;
+        let d = c.sanitized(true, true);
+        assert_eq!(d.Filter.0, 0x80);
+        assert_eq!(d.ComparisonFunc, D3D12_COMPARISON_FUNC_LESS_EQUAL);
     }
 }

@@ -15,9 +15,8 @@
 //!   maps (its fallbacks when a view has no address);
 //! - `tex_water_uav_target_create_cpu_view_q`: a water set A or B target's
 //!   CPU pointer;
-//! - `tex_water_targets_a_clear_cpu_q`: set A's ten targets zeroed through
-//!   their pointers; replaced by nothing, a buffer is zeros until its first
-//!   copy;
+//! - `tex_water_targets_a_clear_cpu_q`: set A's ten targets zeroed on the
+//!   card instead of through their readback buffers ([`water_clear`]);
 //! - `tex_water_query_item_create`: a water query item, whose target has
 //!   its buffer from its making (the step below reads it two calls after
 //!   the first dispatch into it);
@@ -84,19 +83,30 @@ const SET_A_TARGETS: usize = 10;
 /// set A was last cleared, oldest first; filled only with [`water_clear`].
 static MADE_TARGETS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
-/// `LARP_WATER_CLEAR=1` (off unless `1`): set A of the water targets (the
-/// shallow-water simulation around the player and near the shore) is zeroed
-/// on the card where the title clears it ([`targets_a_clear`]). The title
-/// zeroes those ten targets through their CPU pointers once, when it has made
-/// them; here those pointers reach only readback buffers, so the card's
-/// textures keep whatever their memory held (a placed texture shares a heap
-/// other textures used) and the simulation starts from that (blocky
-/// shoreline water). Off: nothing, as before. From larp-dilih 1.2.4
-/// (GPL-3.0; on by default there, after DelusionFix v1.6.0 by
-/// DelusionalWizard, the clear by larp-dan).
+/// `LARP_WATER_CLEAR` (default on, `0` or `off` restores): set A of the
+/// water targets (the shallow-water simulation around the player and near
+/// the shore) is zeroed on the card where the title clears it
+/// ([`targets_a_clear`]). The title zeroes those ten targets through their
+/// CPU pointers once, when it has made them; here those pointers reach only
+/// readback buffers, so the card's textures keep whatever their memory held
+/// (a placed texture shares a heap other textures used) and the simulation
+/// starts from that (blocky shoreline water). Off: nothing, as before.
+/// From larp-dilih 1.2.4 (GPL-3.0; on by default there, after DelusionFix
+/// v1.6.0 by DelusionalWizard, the clear by larp-dan); default on here from
+/// GIMZZY V4 via larp frontier (CNF-Inevitable-Build v1.0.10).
+fn parse_water_clear(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(v) => {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        }
+    }
+}
+
 fn water_clear() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_WATER_CLEAR").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| parse_water_clear(std::env::var("LARP_WATER_CLEAR").ok().as_deref()))
 }
 
 /// [`targets_a_clear`] with [`water_clear`]: zeroes the last ten targets made
@@ -119,7 +129,7 @@ fn water_clear_set_a() {
         targets = set_a.len(),
         made = made.len(),
         bytes,
-        "copies back: water set A zeroed on the card (LARP_WATER_CLEAR=1)"
+        "copies back: water set A zeroed on the card (LARP_WATER_CLEAR)"
     );
 }
 
@@ -321,7 +331,7 @@ extern "system" fn target_create(object: u64, format: u64, width: u64, height: u
 /// when it has made them; those pointers are readback buffers, zeros
 /// until their first copy. Its one caller tail-jumps to it.
 extern "system" fn targets_a_clear() -> u64 {
-    // `LARP_WATER_CLEAR=1`: the card's textures are zeroed instead.
+    // `LARP_WATER_CLEAR` (default on): the card's textures are zeroed instead.
     water_clear_set_a();
     0
 }
@@ -643,4 +653,21 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod water_clear_tests {
+    use super::parse_water_clear;
+
+    #[test]
+    fn water_clear_is_on_unless_zero_or_off() {
+        assert!(parse_water_clear(None));
+        assert!(parse_water_clear(Some("")));
+        assert!(parse_water_clear(Some("1")));
+        assert!(parse_water_clear(Some(" on ")));
+        assert!(!parse_water_clear(Some("0")));
+        assert!(!parse_water_clear(Some(" 0 ")));
+        assert!(!parse_water_clear(Some("off")));
+        assert!(!parse_water_clear(Some("OFF")));
+    }
 }

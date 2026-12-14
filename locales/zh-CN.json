@@ -224,6 +224,7 @@
         "perf.1pct_low": "1% 低帧",
         "perf.compiling": "编译中",
         "perf.compiling_detail": "当前 {0}，队列 {1}",
+        "perf.drops_misses": "丢弃 / 未命中",
         "perf.heaps_free": "堆空闲空间",
         "perf.longest": "最长帧",
         "perf.pipelines": "管线数",

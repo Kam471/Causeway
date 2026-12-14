@@ -2633,6 +2633,45 @@ fn elements_inside(first: u64, count: u32, element: u64, width: u64) -> u32 {
     }
 }
 
+/// How many bytes past a buffer view's end a view may reach: the console
+/// lets the fog's ray-tile list views append overflow entries past their
+/// end, while the host refuses a view past its copy and leaves the slot
+/// null (reads zero, so the overflow entries were never rebuilt). A view
+/// may reach this far past its requested count, still clamped to its host
+/// copy by [`elements_inside`]. (GimzzyLarp V4.8, GPL-3.0-or-later.)
+const VIEW_SLACK: u64 = 4096;
+
+/// `LARP_VIEW_SLACK` (default on; `0` or `off` restores): views get
+/// [`VIEW_SLACK`] bytes more, up to their host copy.
+fn parse_slack(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(v) => {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        }
+    }
+}
+
+fn slack_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| parse_slack(std::env::var("LARP_VIEW_SLACK").ok().as_deref()))
+}
+
+/// `count` elements of `element` bytes, and [`VIEW_SLACK`] bytes more when
+/// `on`: the element count is still cut to the host copy afterwards.
+fn with_slack_on(count: u32, element: u64, on: bool) -> u32 {
+    if element == 0 || count == 0 || !on {
+        return count;
+    }
+    count.saturating_add(u32::try_from(VIEW_SLACK / element).unwrap_or(0))
+}
+
+/// `count` elements of `element` bytes, and [`VIEW_SLACK`] bytes more.
+fn with_slack(count: u32, element: u64) -> u32 {
+    with_slack_on(count, element, slack_on())
+}
+
 /// Diagnostics: a buffer view left null, and why (one of [`buffer_null`],
 /// named as `crate::nullviews` names it). Told at each doubling of the
 /// distinct views of a kind.
@@ -2936,6 +2975,9 @@ fn buffer_srv_on(
     }
     let width = on_grid.as_ref().map_or_else(|| shadow.host_shape().0, |g| g.1);
     let unit = if window.is_some() { 4 } else { element };
+    if window.is_none() {
+        buffer.NumElements = with_slack(buffer.NumElements, unit);
+    }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
@@ -3044,6 +3086,9 @@ fn buffer_uav(
     buffer.CounterOffsetInBytes = 0;
     let width = shadow.host_shape().0;
     let unit = if window.is_some() { 4 } else { element };
+    if window.is_none() {
+        buffer.NumElements = with_slack(buffer.NumElements, unit);
+    }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0;
@@ -4703,5 +4748,43 @@ mod shifts_tests {
         // Only dropping the final handle releases the backing buffer.
         drop(stage_side);
         assert!(dropped.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod view_slack_tests {
+    use super::{elements_inside, parse_slack, with_slack_on, VIEW_SLACK};
+
+    #[test]
+    fn view_slack_extends_the_ray_tile_lists_and_clamps_to_the_host_copy() {
+        // The fog's two-class ray-tile list: 7200 R32 entries, 80 written past them.
+        assert_eq!(VIEW_SLACK, 4096);
+        let count = with_slack_on(7200, 4, true);
+        assert_eq!(count, 7200 + 4096 / 4);
+        assert!(count >= 7280);
+        // Still bounded by the host copy: a 64 KiB owned copy, and a copy of the view's size.
+        assert_eq!(elements_inside(0, count, 4, 1 << 16), count);
+        assert_eq!(elements_inside(0, count, 4, 28800), 7200);
+        // Clamped to host_width / unit when first plus count would pass the copy.
+        assert_eq!(elements_inside(8600, count, 4, 1 << 16), 16384 - 8600);
+        // An empty view stays empty; element 0 or a larger element adds nothing.
+        assert_eq!(with_slack_on(0, 4, true), 0);
+        assert_eq!(with_slack_on(16, 0, true), 16);
+        assert_eq!(with_slack_on(16, 8192, true), 16);
+        assert_eq!(with_slack_on(16, 6, true), 16 + 4096 / 6);
+        // Off restores the count before the host copy clamp.
+        assert_eq!(with_slack_on(7200, 4, false), 7200);
+    }
+
+    #[test]
+    fn the_switch_is_on_unless_zero_or_off() {
+        assert!(parse_slack(None));
+        assert!(parse_slack(Some("")));
+        assert!(parse_slack(Some("1")));
+        assert!(parse_slack(Some(" 2 ")));
+        assert!(!parse_slack(Some("0")));
+        assert!(!parse_slack(Some(" 0 ")));
+        assert!(!parse_slack(Some("off")));
+        assert!(!parse_slack(Some("OFF")));
     }
 }
