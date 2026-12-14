@@ -146,21 +146,89 @@ pub fn rumble_enabled() -> bool {
     RUMBLE_ON.load(Ordering::Relaxed)
 }
 
+/// Whether a console-control exit first drains queued saves
+/// (LARP_CONSOLE_ORDERLY, on unless 0 or off; off restores the pad-only
+/// release). From larpcity 6d00aae1 (Dr.Jumbled, GPL-3.0-or-later), adapted:
+/// this tree has no orderly-shutdown hook registry and no crash marker to
+/// clear, so the orderly step is the save drain lifecycle's end already runs.
+#[cfg(any(windows, test))]
+fn console_orderly() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_CONSOLE_ORDERLY"))
+}
+
+/// What a console control event does before Windows' default handler ends
+/// the process: for Ctrl+C (0), Ctrl+Break (1) and closing the console
+/// window (2) it runs orderly (drain queued saves, so a run the player ended
+/// is not lost mid-save), then release (the pads). Other events (log-off,
+/// shut-down) do neither. Runs on the thread Windows makes for the event
+/// while other threads still run: a panic in either step is caught here, so
+/// the other step still runs and nothing unwinds into Windows.
+#[cfg(any(windows, test))]
+fn on_console_ctrl(ctrl_type: u32, orderly: impl FnOnce(), release: impl FnOnce()) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    if ctrl_type > 2 {
+        return;
+    }
+    if catch_unwind(AssertUnwindSafe(orderly)).is_err() {
+        tracing::warn!("console control: draining the queued saves panicked; the pads are still released");
+    }
+    if catch_unwind(AssertUnwindSafe(release)).is_err() {
+        tracing::warn!("console control: releasing the pads panicked");
+    }
+}
+
+#[cfg(test)]
+mod console_ctrl_tests {
+    use super::on_console_ctrl;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn ctrl_c_break_and_close_run_the_orderly_step_then_release_the_pads() {
+        for ctrl_type in [0, 1, 2] {
+            let order = RefCell::new(Vec::new());
+            on_console_ctrl(ctrl_type, || order.borrow_mut().push("orderly"), || order.borrow_mut().push("release"));
+            assert_eq!(*order.borrow(), ["orderly", "release"], "event {ctrl_type}");
+        }
+        for ctrl_type in [5, 6] {
+            let (orderly, release) = (Cell::new(0), Cell::new(0));
+            on_console_ctrl(ctrl_type, || orderly.set(orderly.get() + 1), || release.set(release.get() + 1));
+            assert_eq!((orderly.get(), release.get()), (0, 0), "event {ctrl_type}");
+        }
+    }
+
+    #[test]
+    fn a_panicking_orderly_step_still_releases_the_pads_and_does_not_unwind() {
+        let released = Cell::new(false);
+        on_console_ctrl(0, || panic!("a shutdown step failed"), || released.set(true));
+        assert!(released.get(), "the pads are released after a step panicked");
+    }
+}
+
 /// Releases the pads when Ctrl+C, Ctrl+Break or the console's close reaches the
 /// process, before the default handler ends it (larpcity bb3ce1d).
 #[cfg(windows)]
 fn install_console_ctrl_handler() {
     use windows_sys::Win32::System::Console::{
-        CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+        SetConsoleCtrlHandler,
     };
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     // SAFETY: the console calls this with the event's type on a thread of its
     // own; it only releases the pads and lets the default handler end us.
     unsafe extern "system" fn on_ctrl(ctrl_type: u32) -> i32 {
-        if matches!(ctrl_type, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
-            end();
-        }
-        0 // FALSE: continue to the default handler after the pads are released.
+        on_console_ctrl(
+            ctrl_type,
+            || {
+                if console_orderly() {
+                    // Drain queued saves (the orderly half of lifecycle's end,
+                    // minus its pipeline-cache save, which a console exit
+                    // still skips as before) before the pads are released.
+                    super::xgamesave::at_exit();
+                }
+            },
+            end,
+        );
+        0 // FALSE: Windows' default handler then ends the process.
     }
     INSTALLED.call_once(|| {
         // SAFETY: a process-lifetime handler of the console's type.
@@ -2282,6 +2350,42 @@ mod kbm_return_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pad connecting beside the keyboard's stand-in pad leaves the
+    /// title's gamepad connected (larpcity 61f7309b tasoby, GPL-3.0-or-later,
+    /// adapted as a regression test): this tree merges every host pad and the
+    /// stand-in keys into the one PAD device, so a pad connecting is a state
+    /// change on a device that stays connected, never a disconnect of the
+    /// device the title took as its gamepad. Upstream needed a takeover
+    /// device move for its separate fallback device; here the merged device
+    /// already has the property, and this pins it.
+    #[test]
+    fn a_pad_connecting_beside_the_stand_in_leaves_the_titles_gamepad_connected() {
+        extern "system" fn ignore(_: u64, _: *mut c_void, _: *const Device, _: u64, _: u32, _: u32) {}
+        let devices: [Device; DEVICES] = std::array::from_fn(Device::new);
+        let mut s = State {
+            drop_pause: Default::default(),
+            slots: Default::default(),
+            callbacks: vec![Registration {
+                token: 1,
+                device: 0,
+                kind: GAMEPAD_KIND,
+                status: STATUS_CONNECTED,
+                context: 0,
+                callback: ignore,
+            }],
+            pending: Vec::new(),
+            running: Vec::new(),
+        };
+        let told = |s: &mut State, any_pad: bool| {
+            let events = s.poll(&devices, PadState::default(), Vec::new(), any_pad, false);
+            events.iter().map(|e| (e.device, e.current & STATUS_CONNECTED != 0)).collect::<Vec<(usize, bool)>>()
+        };
+        assert_eq!(told(&mut s, false), [(PAD, true)]);
+        // The title is told of no change: no disconnect, no reconnect.
+        assert_eq!(told(&mut s, true), []);
+        assert_eq!(told(&mut s, true), []);
+    }
 
     /// A resting pad's drift reads as rest with the XInput radii, a stick
     /// and a trigger a player uses stay as they are (thanos 3fdebc2).

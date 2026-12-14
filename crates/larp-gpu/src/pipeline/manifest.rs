@@ -149,6 +149,48 @@ const RUNTIME_ONLY_ALIAS: [&str; 1] = ["LARP_ALIAS_SHARE"];
 /// identity as before.
 const RUNTIME_ONLY_KNOBS: [&str; 2] = ["LARP_FG_MIDFRAME", "LARP_SHADER_SAVE"];
 
+/// Nor do the launcher/menu start options and host fast paths of the
+/// larpcity ports below (tasoby 729379e1, ExzoTikStyle 79b713e0;
+/// GPL-3.0-or-later): the performance panel and its look, the advisor,
+/// stretch and the display mode (which make their own pipelines or are read
+/// only by the presenter), the DualSense and haptics options (read only by
+/// the input module), and the perf_flags host fast paths (list scheduling,
+/// view mirroring, copy batching, heap table lookup). None reaches a title
+/// pipeline's description or a translation's settings, so changing one in
+/// the launcher used to throw the warm manifest away at the next start.
+/// LARP_WARM_MANIFEST_LCITY (on unless 0 or off); off leaves them in
+/// the identity as before. Only variables this tree actually reads are
+/// listed; upstream's LARP_SESSION_WATCH, LARP_OWNED_COPY_STATS,
+/// LARP_TITLE_MEMORY, LARP_SKIP_INTRO and LARP_SKIP_BINK have no reader
+/// here and are not exempted.
+const RUNTIME_ONLY_LCITY: [&str; 19] = [
+    "LARP_PERF_OVERLAY",
+    "LARP_PANEL_SCALE",
+    "LARP_PANEL_CORNER",
+    "LARP_PANEL_OPACITY",
+    "LARP_PANEL_COLOR",
+    "LARP_PANEL_SMALL_DETAIL",
+    "LARP_NO_ADVISOR",
+    "LARP_STRETCH",
+    "LARP_DISPLAY_MODE",
+    "LARP_DS_TRIGGERS",
+    "LARP_DS_TRIGGER_STRENGTH",
+    "LARP_DS_LIGHTBAR",
+    "LARP_DS_HAPTICS",
+    "LARP_HAPTICS_GAIN_DB",
+    "LARP_OPT_COPY_BATCH",
+    "LARP_OPT_VIEW_MIRROR",
+    "LARP_OPT_LIST_REUSE",
+    "LARP_OPT_RELEASE_HELD",
+    "LARP_FAST_HEAP_TABLES",
+];
+
+/// Whether RUNTIME_ONLY_LCITY is left out of the identity.
+fn lcity_left_out() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_WARM_MANIFEST_LCITY"))
+}
+
 /// Whether [`RUNTIME_ONLY_KNOBS`] is left out of the identity.
 fn knobs_left_out() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -642,6 +684,7 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !(inputs_left_out() && RUNTIME_ONLY_INPUT.contains(&key.as_str()))
         && !(alias_left_out() && RUNTIME_ONLY_ALIAS.contains(&key.as_str()))
         && !(knobs_left_out() && RUNTIME_ONLY_KNOBS.contains(&key.as_str()))
+        && !(lcity_left_out() && RUNTIME_ONLY_LCITY.contains(&key.as_str()))
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -813,12 +856,63 @@ mod tests {
             assert!(!affects_blobs(OsStr::new(knob)) || !knobs_left_out(), "{knob}");
             assert!(!RUNTIME_ONLY.contains(&knob), "{knob} is listed twice");
         }
+        for knob in RUNTIME_ONLY_LCITY {
+            assert!(!affects_blobs(OsStr::new(knob)) || !lcity_left_out(), "{knob}");
+            assert!(!RUNTIME_ONLY.contains(&knob), "{knob} is listed twice");
+            assert!(!RUNTIME_ONLY_INPUT.contains(&knob), "{knob} is listed twice");
+            assert!(!RUNTIME_ONLY_ALIAS.contains(&knob), "{knob} is listed twice");
+            assert!(!RUNTIME_ONLY_KNOBS.contains(&knob), "{knob} is listed twice");
+        }
         for place in PLACES {
             assert!(!affects_blobs(OsStr::new(place)), "{place}");
         }
         // Whole names only: a longer name that starts with one still counts.
         assert!(affects_blobs(OsStr::new("LARP_INPUT_SCRIPT_2")));
         assert!(affects_blobs(OsStr::new("LARP_CAPTURE_WORLD")));
+    }
+
+    /// The launcher/menu start options and host fast paths (larpcity
+    /// 729379e1 tasoby, 79b713e0 ExzoTikStyle; GPL-3.0-or-later) change only
+    /// the overlay, the presenter's window, input or host scheduling, so
+    /// changing one keeps the warm manifest. A description input, and a
+    /// longer name sharing a prefix, still change the identity.
+    #[test]
+    fn launcher_and_host_runtime_switches_keep_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for (key, value) in [
+            ("LARP_PERF_OVERLAY", "mini"),
+            ("LARP_PANEL_SCALE", "150"),
+            ("LARP_PANEL_CORNER", "bottom-right"),
+            ("LARP_PANEL_OPACITY", "0"),
+            ("LARP_PANEL_COLOR", "navy"),
+            ("LARP_PANEL_SMALL_DETAIL", "0"),
+            ("LARP_NO_ADVISOR", "1"),
+            ("LARP_STRETCH", "1"),
+            ("LARP_DISPLAY_MODE", "borderless"),
+            ("LARP_DS_TRIGGERS", "0"),
+            ("LARP_DS_TRIGGER_STRENGTH", "weak"),
+            ("LARP_DS_LIGHTBAR", "red"),
+            ("LARP_DS_HAPTICS", "0"),
+            ("LARP_HAPTICS_GAIN_DB", "10"),
+            ("LARP_OPT_COPY_BATCH", "0"),
+            ("LARP_OPT_VIEW_MIRROR", "1"),
+            ("LARP_OPT_LIST_REUSE", "0"),
+            ("LARP_OPT_RELEASE_HELD", "1"),
+            ("LARP_FAST_HEAP_TABLES", "0"),
+        ] {
+            let mut recording = base.clone();
+            recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            assert_eq!(recording.identity(), base.identity(), "{key}={value} changed the identity");
+            let entries = decode(&bytes, &recording.identity())
+                .unwrap_or_else(|| panic!("{key}={value} invalidated the manifest"));
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+        for longer in ["LARP_PANEL_COLOR_2", "LARP_OPT_COPY_BATCH_2", "LARP_SHADER_REPLACE"] {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from(longer), OsString::from("1"))].into_iter()));
+            assert!(decode(&bytes, &changed.identity()).is_none(), "{longer} should change the identity");
+        }
     }
 
     /// A run with its data, captures and input script somewhere else (as a

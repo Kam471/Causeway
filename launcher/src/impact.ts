@@ -1074,6 +1074,24 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Translates two int8 dot instructions instead of refusing the shader.',
     detail: 'Translates two int8 dot instructions instead of refusing the shader. Risk low, and the shader cache rebuilds. From kit 5, on by default in the build; a "0" line turns it off. Not measured on hardware.',
   },
+  LARP_WARM_MANIFEST_LCITY: {
+    fps: 'faster starts', risk: 'safe', why: 'On: a fix or small saving from upstream.',
+    speed: 'good', picture: 'good', pictureText: 'same',
+    simple: 'Changing panel, display or host speed settings no longer throws away the fast start list.',
+    detail: 'Launcher and host runtime switches keep the warm manifest. From larpcity 729379e1 and 79b713e0. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
+  },
+  LARP_WORLD_LOAD_HIGH_CAP: {
+    fps: 'not measured', risk: 'watch', why: 'On: a fix or small saving from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'On PCs with 32 GiB or more RAM, more world loading pipelines stay ready.',
+    detail: 'Raises the world load keep cap to 2048 or 4096 only with enough commit headroom and physical RAM. From larpcity 79b713e0. On by default in the build; a "0" line restores the old 1024 ceiling. Only matters with LARP_KEEP_WORLD_LOAD on. Ported and type-checked, not measured on hardware yet.',
+  },
+  LARP_CONSOLE_ORDERLY: {
+    fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Pressing Ctrl+C or closing the console saves queued saves before the game ends.',
+    detail: 'Console close drains queued saves, then releases the pads. From larpcity 6d00aae1, adapted (this build has no crash marker). On by default in the build; a "0" line restores the pad only release. Ported and type-checked, not measured on hardware yet.',
+  },
   LARP_WARM_MANIFEST_ALIAS: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
