@@ -1335,6 +1335,18 @@ fn write_told(at: usize, len: usize) {
     // Textures of the title's events (`crate::texevents`) there: counted, and
     // uploaded again.
     crate::texevents::ours(at, len);
+    // In the heap fed in the card's memory: the bytes go up to it too.
+    if feed_runtime_writes() {
+        crate::heapfeed::layer_wrote(at, len);
+    }
+}
+
+/// `LARP_FEED_RUNTIME_WRITES` (on): the runtime's own writes into title memory (a file or storage
+/// read, a title copy carried out in memory) are forwarded to the fed heap, as `our_write`'s are.
+/// `0` or `off` restores the old behaviour.
+fn feed_runtime_writes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch_on("LARP_FEED_RUNTIME_WRITES"))
 }
 
 /// [`writing`] and then our own write `write` into title memory `[at, at +
