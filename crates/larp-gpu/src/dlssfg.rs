@@ -2234,6 +2234,24 @@ fn sl_stretched(side: &mut Presenting, window: [u32; 2], format: DXGI_FORMAT) ->
     Some(t)
 }
 
+/// Why one frame a present is stuck, for the warning in `streamline_frame`:
+/// the reason with the higher present count this episode, or the last
+/// `slDLSSGSetOptions` result on a tie (a refused count is only claimed
+/// with a non-zero result to name). `None` >= 2 frames a present.
+fn stuck_why(set_result: i32, presented: u32, refused: u64, one_frame: u64) -> Option<crate::fgresume::Why> {
+    use crate::fgresume::Why;
+    if presented >= 2 {
+        return None;
+    }
+    if refused > one_frame && set_result != 0 {
+        Some(Why::Refused(set_result))
+    } else if one_frame > refused || set_result == 0 {
+        Some(Why::OneFrame)
+    } else {
+        Some(Why::Refused(set_result))
+    }
+}
+
 /// The title presents a frame with DLSS chosen, `count` frames to be
 /// generated to each (0: off): its camera and inputs are given to Streamline
 /// for the present the caller then makes as it always does (false: the
@@ -2272,6 +2290,7 @@ fn streamline_frame(
             generated_each = count,
             format = format.0,
             hdr10,
+            buffers = crate::host::buffers(),
             "DLSS frame generation: on, {count} generated to each frame of the title ({}x); Streamline presents \
              and paces",
             count + 1
@@ -2433,7 +2452,7 @@ fn streamline_frame(
     if state.is_none() && !lagging {
         sl_watch(Some(Why::NoState(state_result)), true);
     }
-    if let Some((status, presented, most)) = state {
+    if let Some((status, presented, most, est_vram_bytes, min_width_or_height)) = state {
         // The panel's shown rate (F9) counts the frames Streamline added to the last present.
         crate::overlay::perf::presented_more(u64::from(presented.saturating_sub(1)));
         // What the menu offers and a count asked for is held to.
@@ -2474,11 +2493,27 @@ fn streamline_frame(
             if stuck >= if tries < SL_STUCK_TRIES { SL_STUCK_AFTER } else { SL_STUCK_AFTER * 10 } {
                 SL_STUCK.store(0, Relaxed);
                 let tries = SL_TRIES.fetch_add(1, Relaxed) + 1;
-                if hdr10 {
-                    static SAID_HDR: AtomicBool = AtomicBool::new(false);
-                    if !SAID_HDR.swap(true, Relaxed) {
-                        tracing::warn!(r#"DLSS frame generation: an HDR10 picture (R10G10B10A2 in the HDR10 colour space) has shown one frame a present in every Streamline run on this rig, where an 8-bit SDR picture showed two; the off and on below is unlikely to help. SDR (LARP_HDR=0) or the NGX generator is the way to generated frames until DLSS-G says why, which LARP_SL_VERBOSE=1 makes it log"#);
-                    }
+                let counts = held(&SL_WATCH).counts();
+                let [_, _, _, _, refused, _, one_frame] = counts;
+                static SAID_STUCK: AtomicBool = AtomicBool::new(false);
+                if !SAID_STUCK.swap(true, Relaxed) {
+                    tracing::warn!(
+                        hdr10,
+                        set_result,
+                        state_result,
+                        status = format_args!("{status:#x}"),
+                        est_vram_mb = crate::streamline::est_vram_mb(est_vram_bytes),
+                        min_width_or_height,
+                        buffers = crate::host::buffers(),
+                        refused,
+                        one_frame,
+                        "DLSS frame generation: Streamline is showing one frame a present ({}); if this \
+                         persists run with LARP_SL_VERBOSE=1 and check the card budget against \
+                         Streamline's allowance",
+                        stuck_why(set_result, presented, refused, one_frame)
+                            .map(|why| why.says())
+                            .unwrap_or_default()
+                    );
                 }
                 crate::streamline::dlssg(false, count);
                 SL_GIVEN_LAST.store(false, Relaxed);
@@ -2486,6 +2521,14 @@ fn streamline_frame(
                     presents = stuck,
                     tries,
                     status = format_args!("{status:#x}"),
+                    hdr10,
+                    set_result,
+                    state_result,
+                    est_vram_mb = crate::streamline::est_vram_mb(est_vram_bytes),
+                    min_width_or_height,
+                    buffers = crate::host::buffers(),
+                    refused,
+                    one_frame,
                     "DLSS frame generation: showed one frame a present that long; switched off to be \
                      switched on again"
                 );
@@ -2500,6 +2543,11 @@ fn streamline_frame(
                 presented_each = presented,
                 most_generated = most,
                 hudless = hudless.is_some(),
+                est_vram_mb = crate::streamline::est_vram_mb(est_vram_bytes),
+                min_width_or_height,
+                set_result,
+                state_result,
+                buffers = crate::host::buffers(),
                 "DLSS frame generation: running"
             );
         }
@@ -2732,5 +2780,34 @@ mod picture_extent_tests {
         assert_eq!((e.top, e.left, e.width, e.height), (0, 0, 5120, 1440));
         let e = picture_in(Some(vp(0.0, 0.0, 5120.0, 1440.0)), [5120, 1440]);
         assert_eq!((e.top, e.left, e.width, e.height), (0, 0, 5120, 1440));
+    }
+}
+
+#[cfg(test)]
+mod stuck_why_tests {
+    use super::*;
+    use crate::fgresume::{OUT_OF_VRAM, Why};
+
+    #[test]
+    fn generating_presents_have_no_stuck_reason() {
+        assert_eq!(stuck_why(0, 2, 0, 0), None);
+        assert_eq!(stuck_why(OUT_OF_VRAM, 4, 10, 0), None);
+    }
+
+    #[test]
+    fn the_dominant_reason_is_the_stuck_reason() {
+        assert_eq!(stuck_why(OUT_OF_VRAM, 1, 247, 0), Some(Why::Refused(OUT_OF_VRAM)));
+        assert_eq!(stuck_why(5, 1, 10, 3), Some(Why::Refused(5)));
+        assert_eq!(stuck_why(0, 1, 0, 10), Some(Why::OneFrame));
+        assert_eq!(stuck_why(0, 1, 3, 10), Some(Why::OneFrame));
+    }
+
+    #[test]
+    fn a_tie_follows_the_last_result() {
+        assert_eq!(stuck_why(OUT_OF_VRAM, 1, 5, 5), Some(Why::Refused(OUT_OF_VRAM)));
+        assert_eq!(stuck_why(OUT_OF_VRAM, 1, 0, 0), Some(Why::Refused(OUT_OF_VRAM)));
+        assert_eq!(stuck_why(0, 1, 0, 0), Some(Why::OneFrame));
+        // Refused counts with a clean last result claim no result.
+        assert_eq!(stuck_why(0, 1, 10, 0), Some(Why::OneFrame));
     }
 }

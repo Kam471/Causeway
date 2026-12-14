@@ -1034,10 +1034,16 @@ pub(crate) fn dlssg_results() -> (i32, i32) {
     (SET_RESULT.load(Relaxed), STATE_RESULT.load(Relaxed))
 }
 
+/// A byte count as MB, as `crate::cardmem` counts them (>> 20).
+pub(crate) fn est_vram_mb(bytes: u64) -> u64 {
+    bytes >> 20
+}
+
 /// DLSS-G's state: its status bits (`DLSSGStatus`, 0 fine), the frames it
-/// presented to each of the title's since the last ask, and the most it
-/// can generate to one.
-pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
+/// presented to each of the title's since the last ask, the most it can
+/// generate to one, its estimated VRAM usage in bytes, and its minimum
+/// width or height.
+pub(crate) fn dlssg_state() -> Option<(u32, u32, u32, u64, u32)> {
     let api = api()?;
     let mut state = DlssgState {
         base: Base::new(Guid(0xcc8ac8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61]), 4),
@@ -1060,7 +1066,13 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
     // Out of memory is a warning: the state is still written (its most is
     // never 0 when it is), and without it every present looks like one frame.
     let filled = result == crate::fgresume::OUT_OF_VRAM && state.num_frames_to_generate_max != 0 && crate::fgresume::on();
-    (result == 0 || filled).then_some((state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max))
+    (result == 0 || filled).then_some((
+        state.status,
+        state.num_frames_actually_presented,
+        state.num_frames_to_generate_max,
+        state.estimated_vram_usage_in_bytes,
+        state.min_width_or_height,
+    ))
 }
 
 #[cfg(test)]
@@ -1086,6 +1098,15 @@ mod port_tests {
         assert_eq!(preference_flags(false) & DISABLE_DEBUG_TEXT, 0);
         assert_eq!(preference_flags(true) & DISABLE_DEBUG_TEXT, DISABLE_DEBUG_TEXT);
         assert_eq!(preference_flags(true) & !DISABLE_DEBUG_TEXT, preference_flags(false));
+    }
+
+    #[test]
+    fn est_vram_mb_counts_mebibytes() {
+        assert_eq!(est_vram_mb(0), 0);
+        assert_eq!(est_vram_mb((1 << 20) - 1), 0);
+        assert_eq!(est_vram_mb(1 << 20), 1);
+        assert_eq!(est_vram_mb((13 << 20) + 999), 13);
+        assert_eq!(est_vram_mb(u64::MAX), u64::MAX >> 20);
     }
 
     #[test]
