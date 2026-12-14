@@ -1,0 +1,109 @@
+// Recent-sessions history helpers: pure rows/sparkline/copy over synthetic recaps (no real log data).
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { historyCollapsedFrom, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory, HISTORY_ROWS_SHOWN } from '../src/history.ts'
+import type { SessionRecap } from '../src/recap.ts'
+
+function base(over: Partial<SessionRecap> = {}): SessionRecap {
+  return {
+    sourceName: 'play.log', exists: true, started: '2026-01-02T10:00:00', ended: '2026-01-02T10:10:00',
+    seconds: 600, outcome: 'clean', cleanEnd: true, errors: 0, warns: 0, firstError: '', lines: 100,
+    resolution: '1920x1080', upscaler: 'dlss-rr', upscalerScale: '0.5', hdr: 'HDR10', rayTracing: 'reduced',
+    fpsMedian: 50, fpsLow: 30, fgPresentedEachLast: 2, fgPresentedEachMax: 3, fgResult39Lines: 0,
+    fgResult39Episodes: 0, fgPausedLines: 0, frameWarpWarped: 0, warpOrbit: null, warpStickPitch: null,
+    warpEdgePad: null, distortionField: 'not_seen', distortionLines: 0, rrFallbacks: 0, hitches: 0,
+    ...over,
+  }
+}
+
+test('a row says when, how long, outcome, base fps, FG, result-39, RR fallbacks and hitches', () => {
+  const row = historyRow(base({ fgResult39Episodes: 2, rrFallbacks: 1, hitches: 4 }))
+  assert.equal(row.when, '2 Jan 10:00')
+  assert.equal(row.duration, '10 min')
+  assert.equal(row.outcomeLabel, 'Clean')
+  assert.equal(row.outcomeTone, 'ok')
+  assert.equal(row.fpsText, '50 fps base')
+  assert.equal(row.fgText, 'FG 2/present')
+  assert.equal(row.result39, 2)
+  assert.equal(row.rrFallbacks, 1)
+  assert.equal(row.hitches, 4)
+  assert.equal(historyRow(base({ outcome: 'error', fpsMedian: null, fgPresentedEachLast: null })).outcomeTone, 'bad')
+  assert.equal(historyRow(base({ fpsMedian: null })).fpsText, 'no base fps logged')
+})
+
+test('visibleHistory caps rows at the newest few', () => {
+  const many = Array.from({ length: 12 }, (_, i) => base({ started: `2026-01-${String(i + 1).padStart(2, '0')}T10:00:00` }))
+  assert.equal(visibleHistory(many).length, HISTORY_ROWS_SHOWN)
+  assert.equal(visibleHistory(many)[0].started, many[0].started)
+  assert.deepEqual(visibleHistory([], 8), [])
+})
+
+test('sparkline plots oldest first and scales to the box', () => {
+  // backend order is newest first: 60 then 30 -> plotted 30 (low, bottom) then 60 (top)
+  const s = sparkline([base({ fpsMedian: 60 }), base({ fpsMedian: 30 })])
+  assert.ok(s)
+  assert.deepEqual(s.values, [30, 60])
+  assert.equal(s.points, '3.0,25.0 117.0,3.0')
+  assert.equal(s.min, 30)
+  assert.equal(s.max, 60)
+})
+
+test('sparkline needs two logged medians and handles a flat series', () => {
+  assert.equal(sparkline([]), null)
+  assert.equal(sparkline([base()]), null)
+  assert.equal(sparkline([base(), base({ fpsMedian: null })]), null)
+  const flat = sparkline([base({ fpsMedian: 50 }), base({ fpsMedian: 50 }), base({ fpsMedian: 50 })])
+  assert.ok(flat)
+  assert.equal(flat.points, '3.0,14.0 60.0,14.0 117.0,14.0')
+})
+
+test('detail lines carry settings, FG mode, result-39, warp tuning/field, RR and hitches — and no free error text', () => {
+  const r = base({
+    outcome: 'error', cleanEnd: false, errors: 2, warns: 3, fgResult39Lines: 4, fgResult39Episodes: 2, fgPausedLines: 1,
+    frameWarpWarped: 120, warpOrbit: 0.25, warpStickPitch: 0.5, warpEdgePad: 8, distortionField: 'unavailable',
+    rrFallbacks: 2, hitches: 5, firstError: 'failed at C:\\Users\\someone\\play\\x.dll',
+  })
+  const text = historyDetailLines(r).join('\n')
+  assert.match(text, /1920x1080/)
+  assert.match(text, /Base fps: median 50, low 30/)
+  assert.match(text, /2 presented each \(last; max 3\)/)
+  assert.match(text, /Result-39 pauses: 2 episode/)
+  assert.match(text, /Frame Warp: 120 warped/)
+  assert.match(text, /Camera tuning: orbit 0\.25/)
+  assert.match(text, /Distortion field: unavailable/)
+  assert.match(text, /Ray Reconstruction fell back/)
+  assert.match(text, /Hitches: 5/)
+  assert.match(text, /Errors: 2/)
+  // history never shows free-form log text, even if a caller hands it over
+  assert.ok(!text.includes('someone'))
+  assert.ok(!text.includes('x.dll'))
+})
+
+test('copy text is newest first and redacts paths, secrets, friend codes and invites', () => {
+  const secretName = 'BuddyName'
+  const sessions = [
+    base({ sourceName: 'play.log', firstError: 'at C:\\Users\\someone\\x.dll ' + secretName }),
+    base({ sourceName: 'play-20260101-090000.log', started: '2026-01-01T09:00:00', outcome: 'interrupted' }),
+  ]
+  const text = historyCopyText(sessions, [secretName, 'ABCD-EFGH', 'sixm-invite-code-123'])
+  assert.ok(text.startsWith('Recent sessions (newest first)'))
+  assert.ok(text.indexOf('2 Jan') < text.indexOf('1 Jan'))
+  assert.ok(!text.includes('someone'))
+  assert.ok(!text.includes(secretName))
+  assert.ok(!text.includes('ABCD-EFGH'))
+  // the invite-shaped token from the secrets must not survive either (redact patterns + secrets list)
+  assert.ok(!text.toLowerCase().includes('invite-code'))
+  assert.match(text, /play-20260101-090000\.log/)
+  const pathy = historyCopyText([base({ sourceName: 'C:\\Users\\someone\\play.log' })], [])
+  assert.ok(!pathy.includes('someone'))
+  assert.ok(pathy.includes('<you>'))
+  assert.match(historyCopyText([]), /no readable session logs/)
+})
+
+test('collapse preference defaults to expanded', () => {
+  assert.equal(historyCollapsedFrom('1'), true)
+  assert.equal(historyCollapsedFrom('0'), false)
+  assert.equal(historyCollapsedFrom(null), false)
+  assert.equal(historyCollapsedFrom(undefined), false)
+  assert.equal(historyCollapsedFrom('yes'), false)
+})

@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test tests/features.test.ts tests/onboarding.test.ts tests/keybind.test.ts tests/addons.test.ts tests/autoset.test.ts tests/friends.test.ts tests/achievements.test.ts tests/wins.test.ts tests/discord.test.ts tests/setupcode.test.ts tests/offline.test.ts tests/advice.test.ts tests/varweather.test.ts tests/shortcut.test.ts tests/recap.test.ts tests/command.test.ts",
+    "test": "node --test tests/features.test.ts tests/onboarding.test.ts tests/keybind.test.ts tests/addons.test.ts tests/autoset.test.ts tests/friends.test.ts tests/achievements.test.ts tests/wins.test.ts tests/discord.test.ts tests/setupcode.test.ts tests/offline.test.ts tests/advice.test.ts tests/varweather.test.ts tests/shortcut.test.ts tests/recap.test.ts tests/command.test.ts tests/history.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {
