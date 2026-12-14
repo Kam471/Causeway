@@ -47,7 +47,7 @@ Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 # $env:LARP_RESOLUTION = "5120x1440"  # the display mode the game asks for; unset = your monitor's own mode
 $env:LARP_CARD_WAIT_WATCH = "1"  # log long card waits (logging only)
 $env:LARP_CARD_RESERVE_MB = "0"  # a 4 GB reserve made it worse (15.7 GB, ~25 freezes); 0 = off
-$env:LARP_ALIAS_SHARE = "1"  # pack the title's alias-pool copies (0 = off if surfaces look wrong)
+$env:LARP_ALIAS_SHARE = "0"  # OFF 12-14 (CNF v1.0.10: water surfaces on small cards): alias share default off now; 1 opts in
 # --- v1.1.0: measured on an RTX 5070 Ti, 12-10 to 12-13 (base fps; =0 / delete the line to change) ---
 $env:LARP_LAND_SPLIT = "1"  # ON 12-10: 37.5 / 36.8 vs 33.6-37.9 base fps (not worse)
 $env:LARP_SCOPED_COPY_BARRIER = "1"  # ON 12-10: with land-split: not worse
@@ -75,6 +75,16 @@ $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep wor
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---
 $env:LARP_KEPT_MIPS_MB = "2048"  # cap the kept mip cache at 2 GiB (sized for a 16 GB card); 0 = keep nothing, remove the line to auto-size
+# --- 1.4 layer ports (12-14): default on where the layer default is on; "0" turns them off ---
+$env:LARP_RT_REFIT_LEASE = "1"  # OP-lite: refits that cannot happen in place build in layer memory, so RT shadows stay standing
+$env:LARP_SMALL_CARD_HEAPS = "1"  # Des and Shy pack v5 design: 32 MiB card heaps and tighter spares for 8 GB cards (LARP_TEX_BLOCK_MB still wins)
+$env:LARP_VIEW_SLACK = "1"  # Gimzzy V4.8: typed views reach 4096 bytes past their count, clamped to the host copy
+$env:LARP_KEPT_OVER_DROP = "1"  # Gimzzy V4.8: drop kept mips oldest first over target, at most 64 MiB a frame
+$env:LARP_SAMPLER_POINT_1X = "1"  # Gimzzy V4.8 / Legend: a 1x point sampler stays a point tap
+$env:LARP_WATER_CLEAR = "1"  # CNF v1.0.10 / Gimzzy V4: clear water targets where the title clears them (0 restores the old way)
+$env:LARP_TEX_MEDIUM_KB = "2048"  # Gimzzy V4.8: medium texture heaps up to this size; 0 puts them with the large ones
+# $env:LARP_SOFT_RT = "1"  # gleb4456: software ray walks for cards without hardware ray tracing (slower; clear the shader cache after flipping)
+# $env:LARP_ALLOW_NO_RT = "1"  # gleb4456: run below ray-tracing tier 1.1 instead of exit 78
 $env:LARP_STALL_S = "5"  # stall reports at 5 s and every thread's stack at 15 s
 $env:LARP_LONG_FRAME_MS = "250"  # a line for each frame over 250 ms (0 = off)
 $env:LARP_AUDIO_BUFFER_MS = "100"  # 60 ms of XMA decoded ahead crackled at ~26 fps; 100 rides the heavy sections
