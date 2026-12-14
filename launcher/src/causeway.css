@@ -3740,3 +3740,40 @@ input[type='range'] {
 .cw-vw #cw-vw-settings {
   margin-top: 6px;
 }
+
+/* desktop Quick Play shortcut row (Settings > Look) */
+.cw-shortcut-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.cw-shortcut-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.cw-shortcut-status {
+  max-width: 320px;
+  font-size: 12px;
+  color: var(--fg-subtle);
+  text-align: right;
+}
+.cw-shortcut-status.is-error {
+  color: var(--danger);
+}
+.cw-shortcut-status[hidden] {
+  display: none;
+}
+@media (max-width: 760px) {
+  .cw-shortcut-actions {
+    align-items: flex-start;
+  }
+  .cw-shortcut-buttons {
+    justify-content: flex-start;
+  }
+  .cw-shortcut-status {
+    text-align: left;
+  }
+}

@@ -17,6 +17,7 @@ mod precompile;
 mod rig;
 mod saveimport;
 mod saveshare;
+mod shortcut;
 mod update;
 mod varweather;
 
@@ -940,6 +941,33 @@ fn build_id(app: State<'_, App>) -> BuildId {
     BuildId { causeway_build: app.build(), game_build }
 }
 
+/// Shared by `--launch` and `--play`: starts the game without a window and records the result
+/// in causeway-launch.txt beside the exe. Returns whether the start succeeded.
+fn launch_without_window() -> bool {
+    let r = rig::launch(&Paths::discover());
+    let text = match &r {
+        Ok(()) => "launched\r\n".to_owned(),
+        Err(e) => format!("Launch failed: {e:#}\r\n"),
+    };
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
+        let _ = std::fs::write(dir.join("causeway-launch.txt"), &text);
+    }
+    r.is_ok()
+}
+
+/// `causeway.exe --play`: the desktop Quick Play shortcut. On success the game starts and this
+/// process exits 0 with no window. If the start fails, the result is in causeway-launch.txt and
+/// the normal launcher opens (spawned with no arguments, so it cannot loop back here) to show
+/// the error; this process still exits 0.
+fn quick_play() -> i32 {
+    if !launch_without_window() {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+    }
+    0
+}
+
 /// `causeway.exe --dry-run`: writes the run copy from launcher.json and prints the changed lines
 /// (to the console it was started from, and to causeway-dryrun.txt beside the exe).
 fn dry_run() -> i32 {
@@ -975,17 +1003,14 @@ fn main() {
         std::process::exit(dry_run());
     }
     // `causeway.exe --launch`: what the play button does, without the window (end-to-end tests).
-    // The result goes to causeway-launch.txt beside the exe.
+    // The result goes to causeway-launch.txt beside the exe; exit 1 on failure as before.
     if std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("--launch")) {
-        let r = rig::launch(&Paths::discover());
-        let text = match &r {
-            Ok(()) => "launched\r\n".to_owned(),
-            Err(e) => format!("Launch failed: {e:#}\r\n"),
-        };
-        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
-            let _ = std::fs::write(dir.join("causeway-launch.txt"), &text);
-        }
-        std::process::exit(if r.is_ok() { 0 } else { 1 });
+        std::process::exit(if launch_without_window() { 0 } else { 1 });
+    }
+    // `causeway.exe --play`: the desktop Quick Play shortcut: start the game with no window, and
+    // open the normal launcher only when the start fails so the user sees the error.
+    if std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("--play")) {
+        std::process::exit(quick_play());
     }
     tauri::Builder::default()
         // first: a second causeway.exe (a clicked causeway:// link) hands its arguments to this one
@@ -1031,6 +1056,8 @@ fn main() {
             rollback,
             read_log,
             open_folder,
+            shortcut::create_desktop_shortcut,
+            shortcut::remove_desktop_shortcut,
             coop_invite,
             coop_status,
             back_to_daily,
