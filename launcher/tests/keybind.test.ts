@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { isKeySwitch, isTypingTarget, keyValue, mouseValue, padIgnoredWhileTyping } from '../src/keybind.ts'
-import { newsSince, readSeen } from '../src/whatsnew.ts'
+import { newsSince, readSeen, recentHighlights } from '../src/whatsnew.ts'
 
 test('the key switches are the text switches named _KEY', () => {
   assert.ok(isKeySwitch('LARP_WALK_KEY', 'text'))
@@ -65,4 +65,22 @@ test('a pad press never types into or acts on a field', () => {
   // A, Y, LB and RB are ignored in a field; B and the d-pad are not
   for (const b of [0, 3, 4, 5]) assert.ok(padIgnoredWhileTyping(b), String(b))
   for (const b of [1, 12, 13, 14, 15]) assert.ok(!padIgnoredWhileTyping(b), String(b))
+})
+
+test('recent highlights name 1.4.5 and 1.4.4 for those versions, newest first', () => {
+  const v145 = recentHighlights('1.4.5')
+  assert.ok(v145.some(l => l.includes('recap')))
+  assert.ok(v145.some(l => l.includes('density')))
+  assert.ok(v145.some(l => l.includes('Ctrl+K')))
+  assert.ok(v145.some(l => l.includes('sixm p11.196')))
+  assert.ok(v145.some(l => l.includes('logs export zip')))
+  assert.ok(v145.some(l => l.includes('settings.ini audit')))
+  const recapAt = v145.findIndex(l => l.includes('recap'))
+  const zipAt = v145.findIndex(l => l.includes('logs export zip'))
+  assert.ok(recapAt >= 0 && zipAt > recapAt, '1.4.5 lines before 1.4.4 lines')
+  assert.ok(recentHighlights('1.4.4').some(l => l.includes('Frame Warp')))
+  assert.ok(!recentHighlights('1.4.4').some(l => l.includes('recap')))
+  assert.deepEqual(recentHighlights('1.3.9'), [])
+  assert.deepEqual(recentHighlights('nonsense'), [])
+  assert.deepEqual(recentHighlights(''), [])
 })
