@@ -169,6 +169,9 @@ export const META: Record<string, Meta> = {
   LARP_FSR_PRE_EXPOSURE: ['FSR pre-exposure', 'picture', "FSR path only. Fixed pre-exposure per frame; 0.25 pairs with auto off", num('', { min: 0.05, max: 4, step: 0.05, unset: "Title's" })],
   LARP_DLSS_RR_PRESET: ['Ray reconstruction model', 'picture', 'Which model ray reconstruction uses. Empty = the default', { kind: 'text', unset: 'Default' }],
   LARP_DLSS_PRESET: ['DLSS model', 'picture', 'K is faster on RTX 50, M a touch sharper', pick(is('K', 'K'), unset('M'))],
+  LARP_RR_SPEC_ALBEDO: ['RR specular albedo', 'picture', 'Ray Reconstruction only. Environment BRDF guide instead of bare F0', pick(unset('Bare F0 (current)'), is('Environment BRDF', 'envbrdf'), is('F0', 'f0'))],
+  LARP_RR_REACTIVE_MASK: ['RR reactive mask', 'picture', 'Ray Reconstruction only. Mask from bright pixels; off by default', B],
+  LARP_RR_MOIRE_FIX: ['RR moire fix', 'picture', 'Ray Reconstruction only, with envbrdf above. Signed angle fix', B],
   LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'On = 50 ms lag. Skip = +9% FPS, 92 ms lag', pick(is('Skip', '0'), unset('On'))],
   // ab-1224..1226 (12-10)
   LARP_LAND_SPLIT: ['Split land drawing', 'performance', 'Land drawn in smaller pieces. Not slower here', B],

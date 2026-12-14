@@ -162,6 +162,9 @@ $env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back
 # $env:LARP_FRAME_WARP_PITCH = "1"  # how much of the stick foretold up/down turn the warp makes (unset = 0, no foretold stick pitch, mouse unaffected; 1 = full; read at launch, restart to change)
 # $env:LARP_FRAME_WARP_EDGE_PAD = "0"  # mirrored margin in output pixels per side for revealed edges (unset = 96, clamped 256 aligned to 8; 0 = no margin, edge scanline repeats; margin is a reflected edge, not the scene beyond it; read at launch, restart to change)
 # $env:LARP_UPSCALER = "dlss-rr"  # DLSS Ray Reconstruction (picture: NVIDIA's AI denoiser for RT reflections/shadows, cleaner but costs a little GPU). Off; uncomment to try. LARP_DLSS_RR_PRESET picks its model
+# $env:LARP_RR_SPEC_ALBEDO = "envbrdf"  # RR only, experimental: specular guide as the pre-integrated environment BRDF instead of bare F0 (from OP-lite aac3f7b). Off (unset/f0 = current bare decode); A/B on reflections
+# $env:LARP_RR_REACTIVE_MASK = "1"  # RR only, experimental: reactive mask guide from bright pixels, saturate((luma-4)/12)*0.85 (from Vodka 08aa0a4 car-glass fix). Off by default; A/B on car paint/glass
+# $env:LARP_RR_MOIRE_FIX = "1"  # RR only, experimental: signed N.V clamped saturate(abs()) inside the env BRDF (from Vodka 8c65543). Pairs with LARP_RR_SPEC_ALBEDO=envbrdf; no effect with bare F0. Off by default
 # $env:LARP_FSR_VERSION = "3.1"  # FSR path only: "3" = first FSR 3.x the runtime lists, "3.1", "4.0.2"; unset = newest offered. A version the runtime lacks falls back to newest (log: "FSR: upscaler version")
 # $env:LARP_FSR_AUTO_EXPOSURE = "0"  # FSR path only: stop FSR auto-exposure (FSR 4 dark shadows on RDNA 3/4); pair with the 0.25 below. Any other value = title auto on
 # $env:LARP_FSR_PRE_EXPOSURE = "0.25"  # FSR path only: fixed pre-exposure per dispatch, replaces the title's; >0 only, invalid ignored. Works alone too (on top of auto exposure)

@@ -9,6 +9,20 @@
 //! from DropItLikeItsHot (`dilih-gpu` `streamline/rr_decode.rs`), the albedo
 //! copy added.
 //!
+//! Three opt-in experiments sit on top of this decode, all off by default
+//! (the decode above, byte for byte, is what runs then):
+//!
+//! - 'LARP_RR_SPEC_ALBEDO=envbrdf' hands over the pre-integrated environment
+//!   BRDF of (F0, roughness, N.V) -- Karis's analytic fit -- instead of the
+//!   bare F0 (from OP-lite aac3f7b; unset/'f0' is the old bare F0).
+//! - 'LARP_RR_REACTIVE_MASK=1' also writes a reactive-mask guide from the
+//!   upscaler's colour, saturate((luma - 4) / 12) * 0.85, handed over as
+//!   'DLSS.Input.Bias.Current.Color.Mask' (from Vodka 08aa0a4's car-glass fix).
+//! - 'LARP_RR_MOIRE_FIX=1' keeps the signed N.V and clamps
+//!   saturate(abs(NoV)) only inside the environment BRDF, so back-facing
+//!   normals do not collapse to grazing angles (from Vodka 8c65543, PR #242).
+//!   It only changes anything together with 'envbrdf' above.
+//!
 //! The math is here twice: in the shader, and in Rust (test only) to check
 //! it against the title's encoding as its pixel shaders do it. Keep the two
 //! alike.
@@ -25,28 +39,45 @@ const GROUP: u32 = 8;
 /// Descriptor heaps in turn: one per evaluation, none rewritten while a
 /// frame in flight may still read it.
 const HEAPS: usize = 16;
-/// Views in a heap: the three targets, then the three outputs.
-const VIEWS: u32 = 6;
+/// Views in a heap: the four inputs (the colour last, for the reactive
+/// mask), then the four outputs.
+const VIEWS: u32 = 8;
+/// Root constants: the size, the specular albedo's form, the experiment
+/// flags, then the camera (see 'constants').
+const WORDS: u32 = 16;
+/// The reactive mask's format (one unorm channel per pixel).
+const REACTIVE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8_UNORM;
 
 /// The state the outputs are in between passes and when handed over.
 const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0,
 );
 
-const ROOT: &str = "RootConstants(num32BitConstants=2, b0), DescriptorTable(SRV(t0, numDescriptors=3), UAV(u0, numDescriptors=3))";
+const ROOT: &str = "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0, numDescriptors=4))";
 
 const SOURCE: &str = r#"
 cbuffer Constants : register(b0)
 {
     uint width;
     uint height;
+    // 0: the decoded F0 (the old bare decode); 1: the environment BRDF.
+    uint spec_envbrdf;
+    // Bit 0: write the reactive mask. Bit 1: the moire fix's signed N.V.
+    uint flags;
+    // The camera's right, up and back axes in the world (it looks down
+    // minus back); in w, 1 / the projection's x and y scales.
+    float4 cam_right;
+    float4 cam_up;
+    float4 cam_back;
 };
 Texture2D<float4> albedo_in : register(t0);
 Texture2D<float4> normals_in : register(t1);
 Texture2D<float4> specular_in : register(t2);
+Texture2D<float4> color_in : register(t3);
 RWTexture2D<float4> albedo_out : register(u0);
 RWTexture2D<float4> normal_roughness_out : register(u1);
 RWTexture2D<float4> specular_out : register(u2);
+RWTexture2D<unorm float> reactive_out : register(u3);
 
 // The title's 24-bit octahedral normal: green, blue, alpha bytes; 12 bits
 // of u, then 12 of v, low byte first.
@@ -63,6 +94,29 @@ float3 oct24(float4 t)
     return normalize(n);
 }
 
+// Karis's analytic fit of the pre-integrated environment BRDF (perceptual
+// roughness), clamped to [0, 1]. The caller hands it N.V already clamped
+// the way the moire fix asks (or not).
+float3 env_brdf(float3 f0, float roughness, float nov)
+{
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * nov)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    return saturate(f0 * ab.x + ab.y);
+}
+
+// The reactive mask from the upscaler's colour (Vodka 08aa0a4): bright
+// pixels (sunlit paint, glass highlights) ask ray reconstruction to trust
+// the current colour there over its history.
+float reactive_mask(float3 c)
+{
+    float3 safe = all(isfinite(c)) ? max(c, 0.0) : float3(0.0, 0.0, 0.0);
+    float luma = dot(safe, float3(0.2126, 0.7152, 0.0722));
+    return saturate((luma - 4.0) / 12.0) * 0.85;
+}
+
 [RootSignature(LARP_RR_ROOT)]
 [numthreads(8, 8, 1)]
 void larp_rr_decode(uint3 id : SV_DispatchThreadID)
@@ -72,12 +126,93 @@ void larp_rr_decode(uint3 id : SV_DispatchThreadID)
     albedo_out[id.xy] = float4(albedo_in[id.xy].rgb, 1.0);
     float4 t = normals_in[id.xy];
     // Red holds smoothness.
-    normal_roughness_out[id.xy] = float4(oct24(t), saturate(1.0 - t.x));
+    float3 n = oct24(t);
+    float roughness = saturate(1.0 - t.x);
+    normal_roughness_out[id.xy] = float4(n, roughness);
+    if ((flags & 1u) != 0u)
+        reactive_out[id.xy] = reactive_mask(color_in[id.xy].rgb);
     float3 s = saturate(specular_in[id.xy].rgb);
     float3 a = 1.0 - s * s;
-    specular_out[id.xy] = float4(1.0 - a * a, 1.0);
+    float3 spec = 1.0 - a * a;
+    if (spec_envbrdf != 0u)
+    {
+        // The pixel's centre in clip space (y up), then the direction from
+        // it to the camera: in view space (-x / sx, -y / sy, 1) for any
+        // depth, turned into the world by the camera's axes. The signed
+        // N.V (Vodka 8c65543); clamped here, at the BRDF's door: with the
+        // moire fix as saturate(abs(NoV)), without it the old saturate.
+        float2 ndc = float2((id.x + 0.5) / width * 2.0 - 1.0, 1.0 - (id.y + 0.5) / height * 2.0);
+        float3 v = normalize(cam_back.xyz - (ndc.x * cam_right.w) * cam_right.xyz - (ndc.y * cam_up.w) * cam_up.xyz);
+        float signed_nov = dot(n, v);
+        float nov = (flags & 2u) != 0u ? saturate(abs(signed_nov)) : saturate(signed_nov);
+        spec = env_brdf(spec, roughness, nov);
+    }
+    specular_out[id.xy] = float4(spec, 1.0);
 }
 "#;
+
+/// The three guide experiments' switches, read once. All off by default:
+/// the decode then writes exactly what it always wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Modes {
+    /// LARP_RR_SPEC_ALBEDO=envbrdf: specular albedo is the environment BRDF.
+    pub envbrdf: bool,
+    /// LARP_RR_REACTIVE_MASK=1: also write the reactive mask.
+    pub reactive: bool,
+    /// LARP_RR_MOIRE_FIX=1: signed N.V, clamped saturate(abs()) in the BRDF.
+    pub moire: bool,
+}
+
+/// The switches from their variable values (testable without the environment).
+fn modes_from(spec: Option<&str>, reactive: Option<&str>, moire: Option<&str>) -> Modes {
+    let one = |v: Option<&str>| v.is_some_and(|v| v.trim() == "1");
+    Modes {
+        envbrdf: spec.is_some_and(|v| v.trim().eq_ignore_ascii_case("envbrdf")),
+        reactive: one(reactive),
+        moire: one(moire),
+    }
+}
+
+fn modes() -> Modes {
+    static MODES: OnceLock<Modes> = OnceLock::new();
+    *MODES.get_or_init(|| {
+        let m = modes_from(
+            std::env::var("LARP_RR_SPEC_ALBEDO").ok().as_deref(),
+            std::env::var("LARP_RR_REACTIVE_MASK").ok().as_deref(),
+            std::env::var("LARP_RR_MOIRE_FIX").ok().as_deref(),
+        );
+        tracing::info!(
+            spec = if m.envbrdf { "envbrdf" } else { "f0" },
+            reactive = m.reactive,
+            moire_fix = m.moire,
+            "DLSS Ray Reconstruction guide experiments (LARP_RR_SPEC_ALBEDO=envbrdf|f0, LARP_RR_REACTIVE_MASK=1, LARP_RR_MOIRE_FIX=1; all off by default)"
+        );
+        m
+    })
+}
+
+/// The pass's root constants for a 'size' scene: the camera as
+/// 'crate::dlssfg::camera_matrices' gives it (row-major, row vectors,
+/// translation in the fourth row: the world-to-view one's first three
+/// columns are the camera's right, up and back axes in the world; the
+/// view-to-clip one's [0][0] and [1][1] are the x and y scales), the
+/// specular form and the flags. Depth plays no part: the direction to the
+/// camera from a pixel of a perspective camera is the same at every depth.
+fn constants(size: [u32; 2], camera: &[[[f32; 4]; 4]; 2], modes: Modes, reactive_active: bool) -> [u32; WORDS as usize] {
+    let [from_world, to_clip] = camera;
+    let inv = |v: f32| if v.is_finite() && v != 0.0 { 1.0 / v } else { 0.0 };
+    let axis = |j: usize, w: f32| [from_world[0][j], from_world[1][j], from_world[2][j], w];
+    let right = axis(0, inv(to_clip[0][0]));
+    let up = axis(1, inv(to_clip[1][1]));
+    let back = axis(2, 0.0);
+    let flags = u32::from(reactive_active) | (u32::from(modes.moire) << 1);
+    let mut words = [0u32; WORDS as usize];
+    words[..4].copy_from_slice(&[size[0], size[1], u32::from(modes.envbrdf), flags]);
+    for (i, v) in right.iter().chain(&up).chain(&back).enumerate() {
+        words[4 + i] = v.to_bits();
+    }
+    words
+}
 
 fn source() -> String {
     format!("#define LARP_RR_ROOT \"{ROOT}\"\n{SOURCE}")
@@ -172,6 +307,8 @@ pub(crate) struct Outputs {
     pub albedo: ID3D12Resource,
     pub normal_roughness: ID3D12Resource,
     pub specular: ID3D12Resource,
+    /// The reactive mask, made only when LARP_RR_REACTIVE_MASK=1.
+    pub reactive: Option<ID3D12Resource>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Outputs {}
@@ -185,14 +322,14 @@ unsafe impl Send for Heaps {}
 static HEAP_LIST: Mutex<Heaps> = Mutex::new(Heaps(Vec::new()));
 static NEXT_HEAP: AtomicUsize = AtomicUsize::new(0);
 
-fn output(device: &ID3D12Device, size: [u32; 2]) -> Result<ID3D12Resource, &'static str> {
+fn output(device: &ID3D12Device, size: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resource, &'static str> {
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Width: u64::from(size[0]),
         Height: size[1],
         DepthOrArraySize: 1,
         MipLevels: 1,
-        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -235,15 +372,34 @@ fn view_format(format: DXGI_FORMAT, srgb: bool) -> DXGI_FORMAT {
 /// `size` scene. Leaves the list's heaps, root signature and pipeline
 /// changed: the caller restores the title's state. The outputs are in
 /// [`READ`] and held by `list`.
+/// A format a shader-resource view can be made with: the colour target's
+/// typeless formats get their float/unorm twin (the reactive mask reads
+/// it as float4 colour).
+fn srv_format(format: DXGI_FORMAT) -> DXGI_FORMAT {
+    match format {
+        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R8G8B8A8_TYPELESS => DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R16_TYPELESS => DXGI_FORMAT_R16_FLOAT,
+        DXGI_FORMAT_R32G32B32A32_TYPELESS => DXGI_FORMAT_R32G32B32A32_FLOAT,
+        DXGI_FORMAT_R32_TYPELESS => DXGI_FORMAT_R32_FLOAT,
+        other => other,
+    }
+}
+
 pub(crate) fn record(
     list: &crate::host::HostList,
     inputs: [&ID3D12Resource; 3],
     albedo_srgb: bool,
+    color: Option<&ID3D12Resource>,
+    camera: &[[[f32; 4]; 4]; 2],
     size: [u32; 2],
 ) -> Result<Arc<Outputs>, &'static str> {
     let pass = pass().ok_or("the guide decode pass is not made (yet)")?;
     let host = crate::host::host().ok_or("no host device")?;
     let device = &host.device;
+    let modes = modes();
+    // The mask is written only when asked and the colour is there to read.
+    let reactive_active = modes.reactive && color.is_some();
     let outputs = {
         let mut slot = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
         match slot.as_ref().filter(|o| o.size == size) {
@@ -251,9 +407,10 @@ pub(crate) fn record(
             None => {
                 let made = Arc::new(Outputs {
                     size,
-                    albedo: output(device, size)?,
-                    normal_roughness: output(device, size)?,
-                    specular: output(device, size)?,
+                    albedo: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
+                    normal_roughness: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
+                    specular: output(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
+                    reactive: reactive_active.then(|| output(device, size, REACTIVE_FORMAT)).transpose()?,
                 });
                 // The old ones go once the lists that named them have run.
                 *slot = Some(made.clone());
@@ -279,12 +436,22 @@ pub(crate) fn record(
         }
         heaps.0[NEXT_HEAP.fetch_add(1, Ordering::Relaxed) % HEAPS].clone()
     };
-    let words = size;
-    let outs = [
+    // A cached set of outputs made without the mask (no colour that
+    // frame) never claims to write one.
+    let reactive_active = reactive_active && outputs.reactive.is_some();
+    let words = constants(size, camera, modes, reactive_active);
+    let outs: [&ID3D12Resource; 4] = [
         &outputs.albedo,
         &outputs.normal_roughness,
         &outputs.specular,
+        // Bound as a null view when the mask is off: never written then.
+        outputs.reactive.as_ref().unwrap_or(&outputs.specular),
     ];
+    let present: Vec<&ID3D12Resource> = outs[..3]
+        .iter()
+        .copied()
+        .chain(outputs.reactive.iter())
+        .collect();
     let l = &list.list;
     // SAFETY: an open list; views of live textures in a heap no frame in
     // flight reads (taken in turn); the outputs go from READ to unordered
@@ -296,23 +463,28 @@ pub(crate) fn record(
         let at = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
             ptr: cpu.ptr + i * step,
         };
-        for (i, input) in inputs.iter().enumerate() {
-            let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                Format: view_format(input.GetDesc().Format, i == 0 && albedo_srgb),
-                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                    Texture2D: D3D12_TEX2D_SRV {
-                        MipLevels: 1,
-                        ..Default::default()
-                    },
+        let srv = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
                 },
-            };
+            },
+        };
+        for (i, input) in inputs.iter().enumerate() {
+            let desc = srv(view_format(input.GetDesc().Format, i == 0 && albedo_srgb));
             device.CreateShaderResourceView(Some(*input), Some(&desc), at(i));
         }
+        // The colour for the reactive mask, a null view when there is none
+        // (or the mask is off): the shader reads it only under its flag.
+        let color_desc = srv(color.map_or(DXGI_FORMAT_R16G16B16A16_FLOAT, |c| srv_format(c.GetDesc().Format)));
+        device.CreateShaderResourceView(color, Some(&color_desc), at(3));
         for (i, out) in outs.iter().enumerate() {
             let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-                Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                Format: if i == 3 { REACTIVE_FORMAT } else { DXGI_FORMAT_R16G16B16A16_FLOAT },
                 ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                     Texture2D: D3D12_TEX2D_UAV {
@@ -321,22 +493,19 @@ pub(crate) fn record(
                     },
                 },
             };
-            device.CreateUnorderedAccessView(
-                Some(*out),
-                None::<&ID3D12Resource>,
-                Some(&desc),
-                at(3 + i),
-            );
+            // The mask's slot is a null view when the mask is off.
+            let resource = if i == 3 && outputs.reactive.is_none() { None } else { Some(*out) };
+            device.CreateUnorderedAccessView(resource, None::<&ID3D12Resource>, Some(&desc), at(4 + i));
         }
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        l.ResourceBarrier(&outs.map(|o| crate::host::transition(o, READ, uav)));
+        l.ResourceBarrier(&present.iter().map(|o| crate::host::transition(o, READ, uav)).collect::<Vec<_>>());
         l.SetDescriptorHeaps(&[Some(heap.clone())]);
         l.SetComputeRootSignature(&pass.root);
         l.SetPipelineState(&pass.pso);
-        l.SetComputeRoot32BitConstants(0, 2, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, WORDS, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(1, heap.GetGPUDescriptorHandleForHeapStart());
         l.Dispatch(size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1);
-        l.ResourceBarrier(&outs.map(|o| crate::host::transition(o, uav, READ)));
+        l.ResourceBarrier(&present.iter().map(|o| crate::host::transition(o, uav, READ)).collect::<Vec<_>>());
     }
     list.hold(Box::new(outputs.clone()));
     Ok(outputs)
@@ -369,6 +538,34 @@ mod tests {
         let t = t.clamp(0.0, 1.0);
         let a = 1.0 - t * t;
         1.0 - a * a
+    }
+
+    /// The shader's environment BRDF of one channel, in Rust.
+    fn env_brdf(f0: f32, roughness: f32, nov: f32) -> f32 {
+        let c0 = [-1.0, -0.0275, -0.572, 0.022];
+        let c1 = [1.0, 0.0425, 1.04, -0.04];
+        let r: Vec<f32> = (0..4).map(|i| roughness * c0[i] + c1[i]).collect();
+        let a004 = (r[0] * r[0]).min((-9.28 * nov).exp2()) * r[0] + r[1];
+        let ab = [-1.04 * a004 + r[2], 1.04 * a004 + r[3]];
+        (f0 * ab[0] + ab[1]).clamp(0.0, 1.0)
+    }
+
+    /// The shader's N.V clamp at the BRDF's door, in Rust.
+    fn nov_for_env_brdf(signed_nov: f32, moire_fix: bool) -> f32 {
+        if moire_fix {
+            signed_nov.abs().clamp(0.0, 1.0)
+        } else {
+            signed_nov.clamp(0.0, 1.0)
+        }
+    }
+
+    /// The shader's reactive mask of one colour, in Rust.
+    fn reactive_mask(c: [f32; 3]) -> f32 {
+        if !c.iter().all(|v| v.is_finite()) {
+            return 0.0;
+        }
+        let luma = 0.2126 * c[0].max(0.0) + 0.7152 * c[1].max(0.0) + 0.0722 * c[2].max(0.0);
+        ((luma - 4.0) / 12.0).clamp(0.0, 1.0) * 0.85
     }
 
     /// The title's encoding of a unit normal: octahedral, 12 bits an axis
@@ -418,6 +615,81 @@ mod tests {
     }
 
     #[test]
+    fn the_switches_default_to_the_old_decode() {
+        assert_eq!(modes_from(None, None, None), Modes::default());
+        assert_eq!(modes_from(Some("f0"), Some("0"), Some("0")), Modes::default());
+        assert_eq!(modes_from(Some("F0"), Some("yes"), Some("on")), Modes::default());
+        assert_eq!(
+            modes_from(Some("envbrdf"), Some("1"), Some(" 1 ")),
+            Modes { envbrdf: true, reactive: true, moire: true }
+        );
+        assert_eq!(
+            modes_from(Some("ENVBRDF"), Some("1"), None),
+            Modes { envbrdf: true, reactive: true, moire: false }
+        );
+    }
+
+    #[test]
+    fn the_environment_brdf_stays_in_range_and_meets_f0_head_on() {
+        for f in 0..=10 {
+            for g in 0..=10 {
+                for c in 0..=10 {
+                    let v = env_brdf(f as f32 / 10.0, g as f32 / 10.0, c as f32 / 10.0);
+                    assert!((0.0..=1.0).contains(&v), "{f} {g} {c}: {v}");
+                }
+            }
+        }
+        // Smooth, seen head on: about F0.
+        assert!((env_brdf(1.0, 0.0, 1.0) - 1.0).abs() < 0.01);
+        assert!((env_brdf(0.04, 0.0, 1.0) - 0.04).abs() < 0.01);
+        // Rough and grazing: below the bare F0 for a metal, and not F0 for a dielectric.
+        assert!(env_brdf(1.0, 1.0, 0.05) < 0.9);
+        assert!((env_brdf(0.04, 0.5, 0.5) - 0.04).abs() > 0.005);
+    }
+
+    #[test]
+    fn the_moire_fix_keeps_back_facing_normals_off_grazing() {
+        // Without it, a back-facing normal collapses to grazing (N.V = 0).
+        assert_eq!(nov_for_env_brdf(-0.5, false), 0.0);
+        // With it, the magnitude survives into the BRDF.
+        assert_eq!(nov_for_env_brdf(-0.5, true), 0.5);
+        assert_eq!(nov_for_env_brdf(0.3, false), 0.3);
+        assert_eq!(nov_for_env_brdf(0.3, true), 0.3);
+        assert_eq!(nov_for_env_brdf(1.4, true), 1.0);
+        assert_eq!(nov_for_env_brdf(-1.4, true), 1.0);
+    }
+
+    #[test]
+    fn the_reactive_mask_only_asks_for_bright_pixels() {
+        assert_eq!(reactive_mask([0.0, 0.0, 0.0]), 0.0);
+        assert_eq!(reactive_mask([4.0, 4.0, 4.0]), 0.0);
+        assert!((reactive_mask([10.0, 10.0, 10.0]) - 0.425).abs() < 1e-6);
+        assert!((reactive_mask([16.0, 16.0, 16.0]) - 0.85).abs() < 1e-6);
+        assert!((reactive_mask([100.0, 100.0, 100.0]) - 0.85).abs() < 1e-6);
+        // Negative and non-finite colour asks for nothing.
+        assert_eq!(reactive_mask([-5.0, -5.0, -5.0]), 0.0);
+        assert_eq!(reactive_mask([f32::NAN, 0.0, 0.0]), 0.0);
+    }
+
+    #[test]
+    fn the_constants_carry_the_camera_axes_and_scales() {
+        // A camera turned a quarter about the world's up (y): right is -z,
+        // back is +x. World to view is the rotation's transpose.
+        let from_world = [[0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let to_clip = [[2.0, 0.0, 0.0, 0.0], [0.0, 4.0, 0.0, 0.0], [0.0, 0.0, 0.1, -1.0], [0.0, 0.0, 0.5, 0.0]];
+        let m = Modes { envbrdf: true, reactive: true, moire: true };
+        let w = constants([1920, 1080], &[from_world, to_clip], m, true);
+        let f = |i: usize| f32::from_bits(w[i]);
+        assert_eq!(&w[..4], &[1920, 1080, 1, 3]);
+        assert_eq!([f(4), f(5), f(6), f(7)], [0.0, 0.0, -1.0, 0.5]);
+        assert_eq!([f(8), f(9), f(10), f(11)], [0.0, 1.0, 0.0, 0.25]);
+        assert_eq!([f(12), f(13), f(14), f(15)], [1.0, 0.0, 0.0, 0.0]);
+        // Defaults: bare F0, no flags.
+        let w = constants([1920, 1080], &[from_world, to_clip], Modes::default(), false);
+        assert_eq!(&w[..4], &[1920, 1080, 0, 0]);
+    }
+
+    #[test]
     fn the_shader_matches_and_views_decode_srgb_albedo_only() {
         let s = source();
         assert!(s.contains(&format!("#define LARP_RR_ROOT \"{ROOT}\"")));
@@ -427,6 +699,14 @@ mod tests {
                 && s.contains("(b.z << 4)")
         );
         assert!(s.contains(&format!("[numthreads({GROUP}, {GROUP}, 1)]")));
+        assert!(ROOT.contains(&format!("num32BitConstants={WORDS},")));
+        assert!(s.contains("-9.28 * nov") && s.contains("float2(-1.04, 1.04)"));
+        assert!(s.contains("saturate((luma - 4.0) / 12.0) * 0.85"));
+        assert!(s.contains("saturate(abs(signed_nov))") && s.contains("saturate(signed_nov)"));
+        assert!(s.contains("register(t3)") && s.contains("register(u3)"));
+        assert_eq!(srv_format(DXGI_FORMAT_R16G16B16A16_TYPELESS), DXGI_FORMAT_R16G16B16A16_FLOAT);
+        assert_eq!(srv_format(DXGI_FORMAT_R8G8B8A8_TYPELESS), DXGI_FORMAT_R8G8B8A8_UNORM);
+        assert_eq!(srv_format(DXGI_FORMAT_R16G16B16A16_FLOAT), DXGI_FORMAT_R16G16B16A16_FLOAT);
         assert_eq!(
             view_format(DXGI_FORMAT_R8G8B8A8_TYPELESS, true),
             DXGI_FORMAT_R8G8B8A8_UNORM_SRGB

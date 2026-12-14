@@ -1591,7 +1591,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let reset = reset || pause_reset_due();
     let mut code = FFX_ERROR;
     let mut ran = false;
-    let (title_depth, title_vectors) = (depth, vectors);
+    let (title_color, title_depth, title_vectors) = (color, depth, vectors);
     let planes: [f32; 2] = [read(desc, 0x19C), read(desc, 0x1A0)];
     let fov: f32 = read(desc, 0x1A4);
     let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
@@ -1677,7 +1677,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         };
         // The guides, decoded on this list right before the evaluation.
         let guides = match &rr_inputs {
-            Some((guides, _)) => match rr_guides(list, guides, render) {
+            Some((guides, camera)) => match rr_guides(list, guides, camera, input_resource(list, title_color), render) {
                 Ok(outputs) => Some(outputs),
                 Err(why) => {
                     // An RR feature without guides is not evaluated: this
@@ -1700,6 +1700,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 map.set_resource(c"DLSS.Input.SpecularAlbedo", outputs.specular.as_raw());
                 // Normals with roughness in their alpha (made packed).
                 map.set_resource(c"GBuffer.Normals", outputs.normal_roughness.as_raw());
+                // The reactive mask, only when the decode wrote one
+                // (LARP_RR_REACTIVE_MASK=1); unset otherwise, as before.
+                if let Some(reactive) = &outputs.reactive {
+                    map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive.as_raw());
+                }
                 let mut kept = feature.camera.lock().unwrap_or_else(|e| e.into_inner());
                 *kept = *camera;
                 // The feature's own copy: it lives as long as the map.
@@ -1831,13 +1836,15 @@ fn rr_inputs(
 fn rr_guides(
     list: &crate::host::HostList,
     guides: &crate::gbuffer::Guides,
+    camera: &[[[f32; 4]; 4]; 2],
+    color: Option<&ID3D12Resource>,
     render: [u32; 2],
 ) -> Result<Arc<crate::rrdecode::Outputs>, &'static str> {
     let [albedo, normals, specular] = guides.targets.map(|t| input_resource(list, t));
     let (Some(albedo), Some(normals), Some(specular)) = (albedo, normals, specular) else {
         return Err("a G-buffer target has no host copy");
     };
-    crate::rrdecode::record(list, [albedo, normals, specular], guides.albedo_srgb, render)
+    crate::rrdecode::record(list, [albedo, normals, specular], guides.albedo_srgb, color, camera, render)
 }
 
 // SAFETY: two integers that name NGX objects; they are used under `LOCK`.

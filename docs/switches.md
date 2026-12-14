@@ -49,6 +49,9 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_RT_PRESET` | faster ray tracing | fast = cheaper rt settings for more fps. off by default while it is tested | on: fast |
 | `LARP_DLSS_RR_PRESET` | ray reconstruction model | which model ray reconstruction uses. empty = the default | not in the script |
 | `LARP_DLSS_PRESET` | dlss model | k is faster on rtx 50, m a touch sharper | on: K |
+| `LARP_RR_SPEC_ALBEDO` | rr specular albedo | ray reconstruction only. envbrdf = the pre-integrated environment BRDF of (specular colour, roughness, facing angle) instead of the bare specular colour (from OP-lite aac3f7b); f0/unset = the current bare decode | off (commented `envbrdf`) |
+| `LARP_RR_REACTIVE_MASK` | rr reactive mask | ray reconstruction only. 1 = also hand DLSS a reactive mask from the upscaler colour, saturate((luma-4)/12)*0.85 (from Vodka 08aa0a4); unset/0 = no mask, as before | off (commented `1`) |
+| `LARP_RR_MOIRE_FIX` | rr moire fix | ray reconstruction only. 1 = keep the signed normal-to-view dot, clamped saturate(abs(NoV)) inside the environment BRDF (from Vodka 8c65543); no effect with bare F0 | off (commented `1`) |
 
 ## frames
 

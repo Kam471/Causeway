@@ -654,6 +654,24 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Picks a faster DLSS upscaler model: more frames for a slightly softer picture.',
     detail: 'Switches the DLSS upscaler from model M to model K, which NVIDIA lists as cheaper on RTX 50 cards. A/b with 2+2 runs: 34.2 vs 29.7 base FPS (+15%). Model M is a touch sharper. K is the usual pick because the gain is large and the difference is small.',
   },
+  LARP_RR_SPEC_ALBEDO: {
+    fps: 'about the same', risk: 'safe', why: 'Off (bare F0) is the current picture; envbrdf is an experiment to A/B.',
+    speed: 'meh', picture: 'meh', pictureText: 'unmeasured in game',
+    simple: 'Ray Reconstruction only: hands DLSS the pre-integrated specular response instead of the raw specular colour.',
+    detail: 'NVIDIA\'s guide wants the environment BRDF of (specular colour, roughness, facing angle), not the bare specular colour; the bare form can grain on reflections. envbrdf computes that fit in the guide decode; f0 (or unset) keeps the current bare decode. From OP-lite aac3f7b, here off by default. Not measured in game yet.',
+  },
+  LARP_RR_REACTIVE_MASK: {
+    fps: 'about the same', risk: 'safe', why: 'Off by default; an experiment for car glass and bright paint under Ray Reconstruction.',
+    speed: 'meh', picture: 'meh', pictureText: 'unmeasured in game',
+    simple: 'Ray Reconstruction only: tells DLSS which bright pixels to trust from this frame.',
+    detail: 'Writes a reactive-mask guide from the upscaler colour: saturate((luma-4)/12)*0.85, so sunlit paint and glass highlights lean on the current frame instead of history. From Vodka 08aa0a4 (the car-glass fix). Needs Ray Reconstruction. Not measured in game yet.',
+  },
+  LARP_RR_MOIRE_FIX: {
+    fps: 'about the same', risk: 'safe', why: 'Off by default; only changes anything together with RR specular albedo = envbrdf.',
+    speed: 'meh', picture: 'meh', pictureText: 'unmeasured in game',
+    simple: 'Ray Reconstruction only: stops back-facing normals collapsing to a grazing angle in the specular guide.',
+    detail: 'Keeps the signed normal-to-view dot and clamps saturate(abs(NoV)) only inside the environment BRDF, so back-facing surfaces do not all read as grazing and shimmer (Vodka 8c65543, PR #242 moire fix). No effect while the specular albedo is bare F0. Not measured in game yet.',
+  },
   LARP_UPSCALER: {
     fps: 'about the same', risk: 'safe', why: 'DLSS on RTX, FSR on AMD and Intel.',
     speed: 'meh', picture: 'good', pictureText: 'cleaner picture',
