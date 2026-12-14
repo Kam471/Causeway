@@ -193,7 +193,13 @@ pub(crate) fn load_xinput() -> anyhow::Result<()> {
     if !proxy.is_file() {
         return Ok(());
     }
-    let bytes = std::fs::read(&proxy)?;
+    let bytes = match std::fs::read(&proxy) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(path = %proxy.display(), error = %e, "XInput proxy could not be read; continuing without it");
+            return Ok(());
+        }
+    };
     if is_vicehook_xinput_proxy(&bytes) {
         let name: Vec<u16> = "xinput1_4.dll\0".encode_utf16().collect();
         // SAFETY: NUL-terminated name; System32 is the only directory searched.
@@ -206,8 +212,10 @@ pub(crate) fn load_xinput() -> anyhow::Result<()> {
             path = %proxy.display(),
             "using system XInput instead of the xinput1_4.dll proxy beside larp.exe (this tree has no native ViceHook loader; the proxy is not loaded)"
         );
-    } else if let Err(code) = load_library(&proxy) {
-        tracing::warn!(path = %proxy.display(), error = code, "XInput proxy failed to load");
+    } else {
+        // This tree does not statically import XInput, so loading an unrelated proxy here only runs
+        // its DllMain early without affecting controller calls. Leave it to the normal loader.
+        tracing::warn!(path = %proxy.display(), "ignoring a non-ViceHook xinput1_4.dll proxy beside larp.exe");
     }
     Ok(())
 }
