@@ -1196,20 +1196,35 @@ pub(crate) fn rearm_on_ok() -> u64 {
 /// the options cache must not answer for a step the machine has not
 /// taken (a refused off leaves the cache holding the old on key, so an
 /// on asked through it would be a false success).
+/// Which recovery counters one machine step counts: a cycle can arm and
+/// have its releasing off accepted on the same present, so these are
+/// independent (not an else-if chain).
+fn rearm_counts(before: RearmState, after: RearmState, action: RearmAction) -> (u64, u64, u64) {
+    let armed = u64::from(before == RearmState::Idle && after != RearmState::Idle);
+    let off_ok = u64::from(
+        (before == RearmState::NeedOff && after == RearmState::AwaitOn)
+            || (action == RearmAction::RearmOff && before == RearmState::Idle && after == RearmState::AwaitOn)
+            || (action == RearmAction::UserOff && before != RearmState::Idle && after == RearmState::Idle),
+    );
+    let on_ok = u64::from(action == RearmAction::Tagged && before == RearmState::AwaitOn && after == RearmState::Idle);
+    (armed, off_ok, on_ok)
+}
+
 fn rearm_step(action: RearmAction, count: u32) -> bool {
     let mut machine = rearm_held();
     let before = machine.state;
     let accepted = machine.step(rearm_release_enabled(), action, count, &mut |on, c, flags| try_set_options(on, c, flags));
     let after = machine.state;
     drop(machine);
-    if before == RearmState::Idle && after != RearmState::Idle {
-        REARM_ARMED.fetch_add(1, Relaxed);
-    } else if (before == RearmState::NeedOff && after == RearmState::AwaitOn)
-        || (action == RearmAction::UserOff && before != RearmState::Idle && after == RearmState::Idle)
-    {
-        REARM_OFF_OK.fetch_add(1, Relaxed);
-    } else if action == RearmAction::Tagged && before == RearmState::AwaitOn && after == RearmState::Idle {
-        REARM_ON_OK.fetch_add(1, Relaxed);
+    let (armed, off_ok, on_ok) = rearm_counts(before, after, action);
+    if armed != 0 {
+        REARM_ARMED.fetch_add(armed, Relaxed);
+    }
+    if off_ok != 0 {
+        REARM_OFF_OK.fetch_add(off_ok, Relaxed);
+    }
+    if on_ok != 0 {
+        REARM_ON_OK.fetch_add(on_ok, Relaxed);
     }
     accepted
 }
@@ -1548,6 +1563,20 @@ mod port_tests {
         assert!(machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
         assert_eq!(machine.state, RearmState::Idle);
         assert_eq!(fake.calls, [(false, 2, 0), (true, 2, RETAIN_RESOURCES_WHEN_OFF)]);
+    }
+
+    #[test]
+    fn rearm_counts_one_change_per_step_including_trigger_and_off_together() {
+        use RearmState::*;
+        assert_eq!(rearm_counts(Idle, NeedOff, RearmAction::RearmOff), (1, 0, 0));
+        assert_eq!(rearm_counts(Idle, AwaitOn, RearmAction::RearmOff), (1, 1, 0));
+        assert_eq!(rearm_counts(NeedOff, NeedOff, RearmAction::Tagged), (0, 0, 0));
+        assert_eq!(rearm_counts(NeedOff, AwaitOn, RearmAction::Tagged), (0, 1, 0));
+        assert_eq!(rearm_counts(AwaitOn, AwaitOn, RearmAction::Tagged), (0, 0, 0));
+        assert_eq!(rearm_counts(AwaitOn, Idle, RearmAction::Tagged), (0, 0, 1));
+        assert_eq!(rearm_counts(AwaitOn, Idle, RearmAction::UserOff), (0, 1, 0));
+        assert_eq!(rearm_counts(NeedOff, Idle, RearmAction::UserOff), (0, 1, 0));
+        assert_eq!(rearm_counts(Idle, Idle, RearmAction::UserOff), (0, 0, 0));
     }
 
     #[test]
