@@ -125,6 +125,7 @@ mod indirect;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
+mod lookedmemo;
 pub mod object;
 pub mod overlay;
 pub mod pipeline;
