@@ -116,9 +116,59 @@ pub fn collect() {
     unsafe { mi_collect(false) };
 }
 
+/// `LARP_MIMALLOC_PURGE` (default `2000`; `0` or `off` leaves `mimalloc`'s own 10 ms alone): how many
+/// milliseconds `mimalloc` waits before it hands freed pages back to Windows, for the heap and for its
+/// arenas alike. Its default gives pages back (decommit) after 10 ms and takes them again (commit, a
+/// page fault each) when a thread allocates next, which the frame's worker threads do over and over; a
+/// longer delay keeps them. A number from `1` to `600000` is that many milliseconds, `-1` never gives
+/// pages back. Idea from Dagorhir's `mimalloc_opt` (no code taken: its terms are AGPL-3.0); the value
+/// is not its code constant, which differs from its documented one. An explicit `MIMALLOC_PURGE_DELAY`
+/// in the environment wins.
+pub fn purge_delay_ms(value: Option<&str>) -> Option<i64> {
+    match value.map(str::trim) {
+        None | Some("") => Some(2000),
+        Some(v) if v == "0" || v.eq_ignore_ascii_case("off") => None,
+        Some(v) => v.parse::<i64>().ok().filter(|n| (-1..=600_000).contains(n) && *n != 0).or(Some(2000)),
+    }
+}
+
+/// Applies [`purge_delay_ms`] to `mimalloc` (call once, early in `main`). The value read: `None` if
+/// nothing was changed.
+pub fn tune_purge() -> Option<i64> {
+    if !use_mimalloc() || std::env::var_os("MIMALLOC_PURGE_DELAY").is_some() {
+        return None;
+    }
+    let delay = purge_delay_ms(std::env::var("LARP_MIMALLOC_PURGE").ok().as_deref())?;
+    // `mi_option_purge_delay` and `mi_option_arena_purge_mult` of `libmimalloc-sys` 0.1.49 (v2).
+    const PURGE_DELAY: i32 = 15;
+    const ARENA_PURGE_MULT: i32 = 24;
+    unsafe extern "C" {
+        fn mi_option_set(option: i32, value: std::ffi::c_long);
+        fn mi_option_get(option: i32) -> std::ffi::c_long;
+    }
+    // SAFETY: `mimalloc` links `libmimalloc-sys`; options are plain statics read at each purge.
+    unsafe {
+        mi_option_set(PURGE_DELAY, delay as std::ffi::c_long);
+        mi_option_set(ARENA_PURGE_MULT, 1);
+        Some(i64::from(mi_option_get(PURGE_DELAY)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_purge_delay_follows_the_switch() {
+        assert_eq!(purge_delay_ms(None), Some(2000));
+        assert_eq!(purge_delay_ms(Some("")), Some(2000));
+        assert_eq!(purge_delay_ms(Some("0")), None);
+        assert_eq!(purge_delay_ms(Some(" OFF ")), None);
+        assert_eq!(purge_delay_ms(Some("500")), Some(500));
+        assert_eq!(purge_delay_ms(Some("-1")), Some(-1));
+        assert_eq!(purge_delay_ms(Some("600001")), Some(2000));
+        assert_eq!(purge_delay_ms(Some("soon")), Some(2000));
+    }
 
     #[test]
     fn alloc_realloc_dealloc_round_trip() {
