@@ -2665,6 +2665,76 @@
   margin-top: 8px;
 }
 
+.cw-coop-recap {
+  margin-top: 10px;
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.cw-coop-recap-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.cw-coop-recap-title {
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.cw-coop-recap-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.cw-coop-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cw-coop-chip.is-ok {
+  color: var(--ok);
+}
+
+.cw-coop-chip.is-warn {
+  color: var(--warn);
+}
+
+.cw-coop-chip.is-bad {
+  color: var(--danger);
+}
+
+.cw-coop-chip.is-wait {
+  color: var(--warn);
+}
+
+.cw-coop-checklist {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.cw-coop-checklist .is-warn {
+  color: var(--warn);
+}
+
+.cw-coop-checklist .is-ok {
+  color: var(--ok);
+}
+
 .cw-coop-help {
   display: grid;
   gap: 2px;

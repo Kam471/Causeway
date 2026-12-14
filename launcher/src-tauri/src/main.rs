@@ -6,6 +6,7 @@
 mod achicons;
 mod autoset;
 mod cachecard;
+mod coop_recap;
 mod deps;
 mod discord;
 mod gamefiles;
@@ -635,6 +636,14 @@ fn coop_crash(app: State<'_, App>) -> Option<rig::CoopCrash> {
     rig::coop_crash(&app.paths)
 }
 
+/// The last co-op session's recap (coop_recap.rs): mode, outcome, crash/rejoin window,
+/// readiness booleans and server-log counts from play\\coop-*.txt and the server log.
+/// Read-only and bounded; codes and player names never leave the backend.
+#[tauri::command(async)]
+fn coop_recap(app: State<'_, App>) -> coop_recap::CoopRecap {
+    coop_recap::recap(&app.paths)
+}
+
 #[tauri::command(async)]
 fn launch_rejoin(app: State<'_, App>) -> Reply<()> {
     let _lock = app.io.lock().unwrap();
@@ -1227,6 +1236,7 @@ fn main() {
             launch_safe,
             next_start,
             coop_crash,
+            coop_recap,
             launch_rejoin,
             precompile_run,
             precompile_cancel,

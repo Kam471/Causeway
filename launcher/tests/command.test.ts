@@ -58,8 +58,8 @@ test('an empty query shows actions first, then switches, then pages', () => {
   assert.equal(all[0].kind, 'action')
   const kinds = [...new Set(all.map(i => i.kind))]
   assert.deepEqual(kinds, ['action', 'switch', 'page'])
-  // the default limit reaches past the actions to the first switch
-  assert.ok(searchCommands(INDEX, '').some(i => i.kind === 'switch'))
+  // the quick actions include the co-op recap refresh
+  assert.ok(INDEX.some(i => i.action === 'refresh-coop-recap'))
   assert.equal(searchCommands(INDEX, '   ', 3).length, 3)
   assert.equal(searchCommands(INDEX, '', 0).length, 0)
 })

@@ -1,0 +1,124 @@
+// Co-op recap formatting/checklist/copy text: node --test tests/coop-recap.test.ts.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  coopModeLabel,
+  coopReadinessChecklist,
+  coopRecapChip,
+  coopRecapLines,
+  coopRecapSummaryText,
+  coopRejoinText,
+} from '../src/coop-recap.ts'
+import type { CoopRecap } from '../src/coop-recap.ts'
+
+function base(over: Partial<CoopRecap> = {}): CoopRecap {
+  return {
+    exists: true, mode: 'host', phase: 'ready', outcome: 'ready', when: '2026-01-02T10:05:00',
+    crashExitCode: null, crashAgeSecs: null, rejoinSecondsLeft: null,
+    hasInvite: true, hasFriendCode: false, statusKind: 'ready', statusBlocked: false,
+    firewallAllowed: true, sdl3Found: true, sixmReady: true, buildChecked: true,
+    joins: 2, leaves: 1, playersMax: 2, serverWarns: 0, serverErrors: 0,
+    serverLines: 9, serverListening: true, sixmPinned: 'p11.196', sixmBuild: 191,
+    ...over,
+  }
+}
+
+test('no recap yet reads the files; no session is calm', () => {
+  assert.deepEqual(coopRecapChip(null), { tone: 'wait', text: 'Reading co-op files' })
+  assert.equal(coopRecapChip(base({ exists: false, outcome: 'none' })).text, 'No co-op session yet')
+  assert.match(coopRecapLines(null)[0], /Reading/)
+  assert.match(coopRecapLines(base({ exists: false, outcome: 'none' }))[0], /No co-op session recorded yet/)
+  assert.equal(coopRejoinText(null), null)
+})
+
+test('outcome chips and mode labels', () => {
+  assert.equal(coopRecapChip(base({ outcome: 'crashed', crashExitCode: -5 })).text, 'Crashed (exit -5)')
+  assert.equal(coopRecapChip(base({ outcome: 'crashed' })).text, 'Crashed')
+  assert.equal(coopRecapChip(base({ outcome: 'crashed' })).tone, 'bad')
+  assert.equal(coopRecapChip(base({ outcome: 'blocked' })).text, 'Did not connect')
+  assert.equal(coopRecapChip(base({ outcome: 'ready' })).text, 'Was ready')
+  assert.equal(coopRecapChip(base({ outcome: 'waiting', statusKind: 'joining' })).text, 'Joining...')
+  assert.equal(coopRecapChip(base({ outcome: 'waiting', statusKind: 'hosting' })).text, 'Waiting to be ready')
+  assert.equal(coopRecapChip(base({ outcome: 'unknown' })).tone, 'info')
+  assert.equal(coopModeLabel('host'), 'Hosting')
+  assert.equal(coopModeLabel('join'), 'Joining a friend')
+  assert.equal(coopModeLabel('rejoin'), 'Rejoining a friend')
+  assert.equal(coopModeLabel('off'), 'Play alone')
+  assert.equal(coopModeLabel('whatever'), 'Play alone')
+})
+
+test('the rejoin window counts down and then ends', () => {
+  assert.equal(coopRejoinText(base({ outcome: 'crashed', rejoinSecondsLeft: 480 })), 'Rejoin window: about 8 min left of 15 min.')
+  assert.equal(coopRejoinText(base({ outcome: 'crashed', rejoinSecondsLeft: 0 })), 'The 15-minute rejoin window has ended.')
+  assert.equal(coopRejoinText(base({ outcome: 'ready', rejoinSecondsLeft: 480 })), null)
+  assert.equal(coopRejoinText(base({ outcome: 'crashed', rejoinSecondsLeft: null })), null)
+})
+
+test('lines carry mode, outcome, counts and the pinned build, never a code', () => {
+  const lines = coopRecapLines(base())
+  assert.ok(lines.includes('Mode: Hosting'))
+  assert.ok(lines.some(l => l.startsWith('Outcome: Was ready')))
+  assert.ok(lines.some(l => l.includes('2 Jan') && l.includes('10:05')))
+  assert.ok(lines.some(l => l.includes('Server log: 2 joins, 1 leave, up to 2 playing')))
+  assert.ok(lines.some(l => l.includes('Invite code: on file (not shown here)')))
+  assert.ok(lines.some(l => l.includes('sixm: p11.196 pinned (build 191)')))
+
+  const warns = coopRecapLines(base({ serverWarns: 1, serverErrors: 3 }))
+  assert.ok(warns.some(l => l.includes('1 warning') && l.includes('3 errors')))
+
+  const crashed = coopRecapLines(base({ outcome: 'crashed', phase: 'crashed', crashExitCode: 42, rejoinSecondsLeft: 60, hasInvite: false }))
+  assert.ok(crashed.some(l => l.includes('Rejoin window: about 1 min left')))
+  assert.ok(crashed.some(l => l.includes('Invite code: none on file')))
+})
+
+test('the checklist covers firewall, UDP 30120, SDL3/DualSense and the save backup', () => {
+  const host = coopReadinessChecklist(base(), 'host')
+  const texts = host.map(i => i.text)
+  assert.ok(texts.some(t => t.includes('sixm p11.196')))
+  assert.ok(texts.some(t => t.includes('UDP 30120') && t.includes('UPnP')))
+  assert.ok(texts.some(t => t.includes('Firewall: sixm-server was allowed')))
+  assert.ok(texts.some(t => t.includes('DualSense') && t.includes('SDL3.dll was found')))
+  assert.ok(texts.some(t => t.includes('Back up') && t.includes('saves')))
+
+  const bad = coopReadinessChecklist(base({ firewallAllowed: false, sdl3Found: false, sixmReady: false }), 'host')
+  assert.ok(bad.some(i => i.tone === 'warn' && i.text.includes('Firewall')))
+  assert.ok(bad.some(i => i.tone === 'warn' && i.text.includes('no SDL3.dll')))
+  // unchecked is a hint, not a failure
+  const unchecked = coopReadinessChecklist(base({ firewallAllowed: null, sdl3Found: null }), 'host')
+  assert.ok(unchecked.some(i => i.tone === 'info' && i.text.includes('Firewall: not checked')))
+  assert.ok(unchecked.some(i => i.tone === 'info' && i.text.includes('DualSense: keep SDL3.dll')))
+
+  // joining: the network line is about the friend's side, and there is no firewall row
+  const join = coopReadinessChecklist(base({ mode: 'join' }), 'join')
+  assert.ok(join.some(i => i.text.includes("friend's network")))
+  assert.equal(join.some(i => i.text.startsWith('Firewall')), false)
+
+  // no recap at all still gives the standing advice
+  const none = coopReadinessChecklist(null)
+  assert.ok(none.some(i => i.text.includes('Back up')))
+  assert.ok(none.some(i => i.text.includes('UDP 30120')))
+})
+
+test('the copy summary is aggregates only: codes, names and paths are scrubbed', () => {
+  const text = coopRecapSummaryText(base(), ['sixm-abcd-efgh-ijkl-mnop', 'SomeFriendName'])
+  assert.match(text, /Last co-op session/)
+  assert.match(text, /Mode: Hosting/)
+  assert.match(text, /Readiness:/)
+  assert.ok(text.endsWith('\n'))
+
+  // even a hostile field cannot smuggle a code or a user path out
+  const hostile = base({ when: 'C:\\Users\\someone\\play sixm-abcd-efgh-ijkl-mnop SomeFriendName' })
+  const out = coopRecapSummaryText(hostile, ['SomeFriendName'])
+  assert.equal(out.includes('sixm-abcd'), false)
+  assert.equal(out.includes('SomeFriendName'), false)
+  assert.equal(out.includes('someone'), false)
+  assert.ok(out.includes('<hidden>') || out.includes('<you>'))
+
+  // no session: one calm line, no checklist
+  const empty = coopRecapSummaryText(base({ exists: false, outcome: 'none' }))
+  assert.match(empty, /No co-op session recorded yet/)
+  assert.equal(empty.includes('Readiness:'), false)
+  assert.match(coopRecapSummaryText(null), /Reading the co-op files/)
+})

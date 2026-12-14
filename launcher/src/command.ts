@@ -10,6 +10,7 @@ export type CommandActionId =
   | 'open-logs'
   | 'copy-support-report'
   | 'refresh-recap'
+  | 'refresh-coop-recap'
   | 'toggle-density'
   | 'check-updates'
   | 'fg-ngx'
@@ -54,6 +55,7 @@ export const QUICK_ACTIONS: Omit<CommandItem, 'kind'>[] = [
   { id: 'action:open-logs', title: 'Open logs folder', subtitle: 'play\\logs in Explorer', keywords: 'open logs folder explorer play.log', action: 'open-logs' },
   { id: 'action:copy-support-report', title: 'Copy support report', subtitle: 'Preview first, then copy; nothing is sent', keywords: 'support report copy help paste', action: 'copy-support-report' },
   { id: 'action:refresh-recap', title: 'Refresh last-session recap', subtitle: 'Read the newest session log again', keywords: 'refresh recap last session summary play log', action: 'refresh-recap' },
+  { id: 'action:refresh-coop-recap', title: 'Refresh co-op recap', subtitle: 'Read the last co-op session files again', keywords: 'coop sixm recap refresh invite crash rejoin multiplayer', action: 'refresh-coop-recap' },
   { id: 'action:toggle-density', title: 'Toggle comfort / compact density', subtitle: 'Launcher spacing, remembered on this PC', keywords: 'density comfort compact spacing toggle ui size', action: 'toggle-density' },
   { id: 'action:check-updates', title: 'Check for updates', subtitle: 'Settings, then the update check', keywords: 'check updates update new version launcher', action: 'check-updates' },
   { id: 'action:fg-ngx', title: 'Switch frame generation to NGX', subtitle: 'For next start; the same fix as the result-39 warning', keywords: 'frame generation fg ngx streamline result 39 dlss next start', action: 'fg-ngx' },

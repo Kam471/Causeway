@@ -91,6 +91,8 @@ code copied. Holding L3 + R3 for a second steps the performance panel like F9 (`
 | `coop-invite.txt` | script | the host's invite code |
 | `coop-crash.txt` | `launch.ps1` | `time=`, `exit=`, `coop=host` or `join`, when a co-op game ended with an error: the launcher offers a rejoin for 15 minutes, and the offer says about how long is left |
 
+The multiplayer card's "Last co-op session" recap reads those files (and `coop-server\server.log`) read-only through the `coop_recap` command: mode, outcome, the crash rejoin window, readiness booleans from `coop-ready.txt`, and join/leave and warning/error counts from the server log. Invite codes and player names never leave the launcher; "Copy co-op summary" copies only those scrubbed aggregates.
+
 ## If a friend cannot get in
 
 The launcher's multiplayer card has a "Cannot connect?" help (sixm's `HOSTING.md`): it opens by
