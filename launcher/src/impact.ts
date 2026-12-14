@@ -1307,7 +1307,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_FRAME_WARP_EDGE_PAD: {
     risk: 'watch',
     simple: 'Mirrored margin around the warp inputs for revealed edges. 96 px by default.',
-    detail: 'Default 96 output pixels per side unless set (tomk134/vodka-fw build 5), read at launch; restart to change. Where the picture moves away from an edge, the warp otherwise repeats the edge scanline and frame generation smears the strip. The margin is a reflection of the picture own edge (not the scene beyond it), so a revealed strip shows mirrored edge texture instead of streaks and can show mirrored edge objects. Clamped to 256 and aligned to 8. Set 0 for no margin (the pre-existing behaviour and rollback). Needs LARP_FRAME_WARP and a margin the layout accepts; a refused margin falls back to the plain warp.',
+    detail: 'Default 96 output pixels per side unless set (tomk134/vodka-fw build 5), read at launch; restart to change. Where the picture moves away from an edge, the warp otherwise repeats the edge scanline and frame generation smears the strip. The margin is a reflection of the picture own edge (not the scene beyond it), so a revealed strip shows mirrored edge texture instead of streaks and can show mirrored edge objects. Clamped to 256 and aligned to 8. Set 0 for no margin (the pre-existing behaviour and rollback). Needs LARP_FRAME_WARP and a margin the layout accepts; a refused margin falls back to the plain warp and is retried at the next resize instead of staying off all session.',
   },
   LARP_FSR_VERSION: {
     risk: 'safe',

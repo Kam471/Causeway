@@ -2504,7 +2504,7 @@ function diffHtml(): string {
     .map(
       d => `
       <div class="cw-diff-row">
-        <span class="cw-diff-no" title="Line ${d.line} of ${esc(scriptName())}">${d.line}</span>
+        <span class="cw-diff-no" title="Line ${d.line} of your launch (the run copy)">${d.line}</span>
         <div class="cw-diff-lines">
           <div class="cw-diff-del" title="${esc(d.before)}">${esc(d.before)}</div>
           <div class="cw-diff-add" title="${esc(d.after)}">${esc(d.after)}</div>

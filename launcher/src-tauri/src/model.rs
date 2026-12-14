@@ -278,6 +278,20 @@ fn optional_on_default(name: &str) -> &'static str {
     }
 }
 
+/// Whether `val` may be chosen for an optional switch: the whitelist above,
+/// or one of the daily script's own values for that name (activating the
+/// script's own line in place stays the script author's choice; the layer
+/// reads and clamps it as it always has). Non-optional switches: always.
+/// Applied on BOTH the absent-line and the daily-line paths, in `set` and
+/// in `rewrite`, so a hand-edited launcher.json cannot smuggle an
+/// out-of-range value past the whitelist just because the daily script
+/// happens to carry the line.
+fn optional_value_ok(daily: &Daily, name: &str, val: &str) -> bool {
+    !is_optional_switch(name)
+        || optional_allowed(name, val)
+        || daily.get(name).is_some_and(|s| s.lines.iter().any(|l| ieq(&l.val, val)))
+}
+
 pub fn optional_run_line(name: &str, val: &str) -> String {
     format!("$env:{name} = {val}  # added by Causeway (Reflex 2 Frame Warp)")
 }
@@ -522,6 +536,9 @@ impl State {
         if on && !safe_value(daily, name, &val) {
             return false;
         }
+        if on && !optional_value_ok(daily, name, &val) {
+            return false;
+        }
         if !on {
             val = d.val.clone();
         }
@@ -562,8 +579,9 @@ pub fn rewrite(daily: &Daily, state: &State) -> (Vec<String>, Vec<String>) {
     for s in &daily.switches {
         let Some(o) = state.overrides.get(&s.name) else { continue };
         // a value that could break out of its line (a damaged or hand-edited launcher.json) is
-        // no choice: the daily lines stay as they are
-        if o.on && !safe_value(daily, &s.name, &o.val) {
+        // no choice: the daily lines stay as they are; the same for an optional switch's
+        // out-of-whitelist value, daily line or not
+        if o.on && (!safe_value(daily, &s.name, &o.val) || !optional_value_ok(daily, &s.name, &o.val)) {
             continue;
         }
         let pick = if o.on {
@@ -626,7 +644,10 @@ pub fn rewrite(daily: &Daily, state: &State) -> (Vec<String>, Vec<String>) {
     (out, lines)
 }
 
-/// One line the run copy has differently from the daily script (1-based line number).
+/// One line the run copy has differently from the daily script. `line` is
+/// the 1-based position in the run copy (`rewrite`'s output): changed
+/// daily lines and injected optional lines share that one coordinate
+/// system, so `out[line - 1]` is always the `after` line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DiffLine {
     pub line: usize,
@@ -649,14 +670,15 @@ pub fn diff(daily: &Daily, state: &State) -> Vec<DiffLine> {
             from += rel + 1;
         }
     }
-    let base: Vec<&String> = out.iter().enumerate().filter(|(i, _)| !inserted.iter().any(|(at, _, _)| at == i)).map(|(_, l)| l).collect();
+    // Base rows keep their run-copy index (injected lines before them are
+    // already counted in it), so every DiffLine numbers the run copy.
+    let base: Vec<(usize, &String)> = out.iter().enumerate().filter(|(i, _)| !inserted.iter().any(|(at, _, _)| at == i)).map(|(i, l)| (i, l)).collect();
     let mut lines: Vec<DiffLine> = base
         .iter()
         .zip(&daily.lines)
-        .enumerate()
-        .filter(|(_, (new, old))| *new != old)
-        .map(|(i, (new, old))| DiffLine {
-            line: i + 1,
+        .filter(|((_, new), old)| *new != *old)
+        .map(|((at, new), old)| DiffLine {
+            line: at + 1,
             name: parse_line(old).map(|p| p.name.to_owned()).unwrap_or_default(),
             before: old.clone(),
             after: (*new).clone(),
@@ -1560,5 +1582,65 @@ $env:LARP_C = \"1\"
         assert!(out[0].starts_with("$env:LARP_FRAME_WARP_WITH_FG = \"0\""), "{}", out[0]);
         assert!(out[1].starts_with("$env:LARP_FRAME_WARP_EDGE_PAD = \"96\""), "{}", out[1]);
         assert!(diff(&d, &st).iter().all(|r| !r.before.is_empty()));
+    }
+
+    #[test]
+    fn optional_whitelist_applies_when_the_daily_line_exists() {
+        let d = Daily::parse(concat!(
+            "# $env:LARP_FRAME_WARP_WITH_FG = \"0\"  # roll back\r\n",
+            "# $env:LARP_FRAME_WARP_FG_FIELD = \"1\"  # field\r\n",
+            "# $env:LARP_FRAME_WARP_ORBIT = \"1\"  # orbit\r\n",
+            "# $env:LARP_FRAME_WARP_EDGE_PAD = \"0\"  # margin\r\n",
+            "$logs = Join-Path $here 'logs'\r\n",
+        ));
+        // Out-of-range or off-whitelist values are refused on the daily-line
+        // path too, and store nothing (as on the absent-line path).
+        for (name, bad) in [(FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"on\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"; calc")] {
+            let mut fresh = State::default();
+            assert!(!fresh.set(&d, name, true, Some(bad.to_owned())), "{name} {bad}");
+            assert!(fresh.overrides.is_empty(), "{name} {bad}");
+        }
+        // In-range values still apply on the daily line, in place.
+        let mut st = State::default();
+        assert!(st.set(&d, FRAME_WARP_EDGE_PAD_SWITCH, true, Some("\"128\"".into())));
+        assert!(st.set(&d, FRAME_WARP_ORBIT_SWITCH, true, Some("\"0.5\"".into())));
+        let (out, _) = rewrite(&d, &st);
+        assert!(out[2].starts_with("$env:LARP_FRAME_WARP_ORBIT = \"0.5\""), "{}", out[2]);
+        assert!(out[3].starts_with("$env:LARP_FRAME_WARP_EDGE_PAD = \"128\""), "{}", out[3]);
+        // A hand-edited launcher.json with a refused value: rewrite keeps the
+        // daily line exactly as written (still commented, no 999 anywhere).
+        let mut dirty = State::default();
+        dirty.overrides.insert(FRAME_WARP_EDGE_PAD_SWITCH.into(), Value { on: true, val: "\"999\"".into() });
+        let (out, _) = rewrite(&d, &dirty);
+        assert!(out.iter().all(|l| !l.contains("999")), "{out:?}");
+        assert!(out[3].starts_with("# $env:LARP_FRAME_WARP_EDGE_PAD"), "{}", out[3]);
+    }
+
+    #[test]
+    fn diff_numbers_every_row_in_the_run_copy() {
+        // A changed daily line below the injection point plus injected lines:
+        // every row's number is its position in the run copy.
+        let d = Daily::parse(concat!(
+            "$env:LARP_ALPHA = \"1\"  # alpha\r\n",
+            "$logs = Join-Path $here 'logs'\r\n",
+            "$env:LARP_BETA = \"full\"  # beta\r\n",
+            "$p = Start-Process -FilePath x\r\n",
+        ));
+        let mut st = State::default();
+        set(&mut st, &d, "LARP_ALPHA", false, None);
+        set(&mut st, &d, "LARP_BETA", true, Some("\"lite\""));
+        assert!(st.set(&d, FRAME_WARP_EDGE_PAD_SWITCH, true, Some("\"96\"".into())));
+        let (out, _) = rewrite(&d, &st);
+        let got = diff(&d, &st);
+        // Run copy: ALPHA(1), injected EDGE_PAD(2), $logs(3), BETA(4), $p(5).
+        // BETA is daily line 3 but run-copy line 4; the old mixed numbering
+        // said 3 for it and 2 for the injected row, unsortable together.
+        assert_eq!(got.iter().map(|l| l.line).collect::<Vec<_>>(), [1, 2, 4]);
+        assert_eq!(got.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["LARP_ALPHA", "LARP_FRAME_WARP_EDGE_PAD", "LARP_BETA"]);
+        for row in &got {
+            assert_eq!(out[row.line - 1], row.after, "row {} ({})", row.line, row.name);
+        }
+        let beta = got.iter().find(|r| r.name == "LARP_BETA").unwrap();
+        assert_eq!(beta.before, "$env:LARP_BETA = \"full\"  # beta");
     }
 }

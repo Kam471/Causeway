@@ -145,6 +145,34 @@ fn opt_out_and_invalid_or_excessive_allocations_fall_back() {
 }
 
 #[test]
+fn a_failure_latches_then_retries_boundedly_and_at_resize() {
+    let mut m = Margin::default();
+    assert!(!m.blocked(), "no failure, no block");
+    m.disable();
+    assert!(m.failed);
+    assert_eq!(m.cooldown, 0);
+    // The plain warp runs while the latch holds, for all but the retry call.
+    for _ in 0..RETRY_AFTER - 1 {
+        assert!(m.blocked());
+        assert!(m.failed);
+    }
+    assert!(!m.blocked(), "one bounded retry is due");
+    assert!(!m.failed);
+    assert_eq!(m.cooldown, 0);
+    // A failing retry re-latches with a fresh cooldown (disable resets it).
+    m.cooldown = 7;
+    m.disable();
+    assert!(m.failed);
+    assert_eq!(m.cooldown, 0);
+    // A resize clears the latch at once instead of waiting out the cooldown.
+    m.cooldown = 7;
+    m.before_resize();
+    assert!(!m.failed);
+    assert_eq!(m.cooldown, 0);
+    assert!(!m.blocked());
+}
+
+#[test]
 fn outstanding_guards_block_descriptor_rewrites_and_target_eviction() {
     let slots: [_; SLOTS] = std::array::from_fn(|_| Arc::new(()));
     let mut held = slots.to_vec();

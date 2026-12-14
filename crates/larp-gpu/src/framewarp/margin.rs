@@ -448,11 +448,21 @@ pub(crate) struct Hold {
     _resources: [ID3D12Resource; 3],
 }
 
+/// Warped frames a failed margin stays on the plain warp before one
+/// bounded retry: a resize retries immediately (see `before_resize`),
+/// and this is the backstop for a refusal (a moment of memory pressure
+/// at the first warp) that never meets a resize. One retry per this many
+/// frames bounds the cost of re-making the shader/targets when the
+/// failure is permanent; the plain warp runs meanwhile.
+const RETRY_AFTER: u32 = 600;
+
 #[derive(Default)]
 pub(super) struct Margin {
     pass: Option<Arc<Pass>>,
     targets: [Option<Arc<Targets>>; 2],
     failed: bool,
+    /// `record` calls skipped since the failure latched.
+    cooldown: u32,
 }
 
 fn free_slot<T>(slots: &[Arc<T>]) -> Option<usize> {
@@ -472,10 +482,32 @@ fn target_slot<T>(slots: &[Option<Arc<T>>], matches: impl Fn(&T) -> bool) -> Opt
 
 impl Margin {
     fn disable(&mut self) {
-        // No retry this session. Only in-flight guards need these now.
+        // Latch the failure: the plain warp runs until a retry is due
+        // (`blocked`) or a resize clears it (`before_resize`). Dropping our
+        // Arcs cannot strand in-flight work: every Hold clones the pass,
+        // targets and slot it dispatched with, and a retry makes fresh
+        // ones rather than touching anything a Hold still leases.
         self.failed = true;
+        self.cooldown = 0;
         self.targets = [None, None];
         self.pass = None;
+    }
+
+    /// Whether this frame must skip the margin (plain warp). A latched
+    /// failure blocks for [`RETRY_AFTER`] calls, then permits exactly one
+    /// retry attempt: the latch clears here and a fresh failure re-latches
+    /// in `disable` with the cooldown reset.
+    fn blocked(&mut self) -> bool {
+        if !self.failed {
+            return false;
+        }
+        self.cooldown += 1;
+        if self.cooldown < RETRY_AFTER {
+            return true;
+        }
+        self.failed = false;
+        self.cooldown = 0;
+        false
     }
 
     pub(super) fn before_resize(&mut self) {
@@ -486,6 +518,12 @@ impl Margin {
                 *entry = None;
             }
         }
+        // A resize is the natural retry point for a latched failure: the
+        // sizes that were refused are gone. The next `record` may re-make
+        // the pass and targets; in-flight Holds keep the old Arcs alive
+        // and target_slot still refuses to evict or rewrite theirs.
+        self.failed = false;
+        self.cooldown = 0;
     }
 
     /// Inputs enter and leave in READ, output in WRITE. None means no
@@ -501,7 +539,7 @@ impl Margin {
         target: &View,
         pad: u32,
     ) -> Option<(bool, Hold)> {
-        if pad == 0 || self.failed {
+        if pad == 0 || self.blocked() {
             return None;
         }
         // SAFETY: the caller owns all three textures for the recording.
