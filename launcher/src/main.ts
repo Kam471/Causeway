@@ -71,7 +71,7 @@ import {
   pcCounts,
   pcFixState,
   fgLogIssue,
-  fgStreamlineHdrConflict,
+  fgNextIssue,
 } from './wins.ts'
 import type { PcCounts, PcFixResult, PrepProgress } from './wins.ts'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
@@ -1987,24 +1987,20 @@ function effVal(name: string): string {
   return s && s.eff.on ? unq(s.eff.val).trim().toLowerCase() : ''
 }
 
-/** a prominent warning when frame generation is requested but will stay off */
+/** a prominent warning when the live log says frame generation is not producing frames */
 function fgWarnHtml(): string {
-  const hdrFix = (label: string): string =>
-    `<button type="button" class="btn sm" data-action="fg-fix-hdr"${running() ? ' disabled title="Close the game first"' : ''}>${icons.revert}<span>${label}</span></button>`
   const ngxFix = (): string =>
     `<button type="button" class="btn sm" data-action="fg-fix-ngx"${running() ? ' disabled title="Close the game first"' : ''}>NGX</button>`
   let text = ''
-  if (fgIssue === 'hdr10') {
-    text = `HDR10 + Streamline DLSS-G showed one frame per present on this rig, so it switched off. Turn HDR off or use the NGX generator — you are only seeing the title's base frames.`
+  if (fgIssue === 'oneframe') {
+    text = `Streamline is showing only the title's frames (one per present), so DLSS frame generation is not producing frames. If it persists, the log's DLSS-G status line says why. Use the NGX generator if it keeps happening. You are only seeing the title's base frames.`
   } else if (fgIssue === 'budget') {
-    text = `Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so no frames are being generated. Try turning HDR off or use NGX while this is happening.`
+    text = `Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so no frames are being generated. Lower the card/stream budget or texture detail, or use the NGX generator.`
   } else if (fgIssue === 'off') {
-    text = `It stopped generating frames and switched off after showing one frame per present. Turn HDR off or use the NGX generator.`
-  } else if (fgStreamlineHdrConflict(featureOn('LARP_HDR'), effVal('LARP_FRAME_GENERATOR'), effVal('LARP_FRAME_GENERATION'))) {
-    text = `Your setup asks for HDR10 + Streamline DLSS-G. Every Streamline run in HDR10 on this rig has shown one frame per present, so the layer switches frame generation off (~30 fps base). Turn HDR off or use the NGX generator.`
+    text = `It stopped generating frames and switched off after showing one frame per present. Streamline is showing only the title's frames (one per present); if it persists, the log's DLSS-G status line says why. Use the NGX generator if it keeps happening.`
   }
   if (!text) return '<div id="cw-fg-warn" hidden></div>'
-  return `<div class="cw-coop-warn cw-fg-warn" id="cw-fg-warn" role="alert"><span class="dot warn" aria-hidden="true"></span><span><b>Frame generation is OFF.</b> ${esc(text)} ${hdrFix('Turn HDR off')} ${ngxFix()}</span></div>`
+  return `<div class="cw-coop-warn cw-fg-warn" id="cw-fg-warn" role="alert"><span class="dot warn" aria-hidden="true"></span><span><b>Frame generation is OFF.</b> ${esc(text)} ${ngxFix()}</span></div>`
 }
 
 function frameWarpOn(): boolean {
@@ -2019,11 +2015,11 @@ function frameWarpRowHtml(): string {
   const dll = !!snap?.latewarpDll
   const hint = on
     ? dll
-      ? 'On — nvngx_latewarp.dll found. Experimental, direct-present path only'
-      : 'On, but inactive: nvngx_latewarp.dll not found. Put it in play\\bin\\dlss or play\\bin\\streamline'
+      ? 'On - nvngx_latewarp.dll found. Only runs when frame generation is off (direct present). Experimental'
+      : 'On, but inactive: nvngx_latewarp.dll not found - it needs to be found first. Only runs when frame generation is off (direct present). Put it in play\\bin\\dlss or play\\bin\\streamline'
     : dll
-      ? 'Off — nvngx_latewarp.dll found. Reduces camera look latency, not FPS'
-      : 'Off — needs nvngx_latewarp.dll you supply (not found). Experimental; camera look latency only, not FPS'
+      ? 'Off - nvngx_latewarp.dll found. Only runs when frame generation is off (direct present). Reduces camera look latency, not FPS'
+      : 'Off - needs nvngx_latewarp.dll you supply (not found - it needs to be found first). Only runs when frame generation is off (direct present). Experimental; camera look latency only, not FPS'
   const lock = running()
   return quickRow(
     'Reflex 2 Frame Warp',
@@ -2032,7 +2028,7 @@ function frameWarpRowHtml(): string {
       <button type="button" class="seg-btn" data-seg="val:LARP_FRAME_WARP" data-val="on" aria-pressed="${on}"${lock ? ' disabled' : ''}>On</button>
       <button type="button" class="seg-btn" data-seg="val:LARP_FRAME_WARP" data-val="off" aria-pressed="${!on}"${lock ? ' disabled' : ''}>Off</button>
     </div>`,
-    { mod: !!s.overridden, warn: on && !dll, tip: 'LARP_FRAME_WARP — NVIDIA Reflex 2 Frame Warp (experimental). Needs nvngx_latewarp.dll you supply; not bundled.' },
+    { mod: !!s.overridden, warn: on && !dll, tip: 'LARP_FRAME_WARP — NVIDIA Reflex 2 Frame Warp (experimental). Runs only when frame generation is off (direct present); needs nvngx_latewarp.dll to be found (you supply it; not bundled).' },
   )
 }
 
@@ -2957,17 +2953,20 @@ async function pollLog(): Promise<void> {
       fgIssue = null
       fgNotified = false
     }
-    for (const p of parsed) {
-      const issue = fgLogIssue(p.text)
-      if (issue === 'hdr10' || (issue && fgIssue === null)) fgIssue = issue
+    const fgBefore = fgIssue
+    for (const p of parsed) fgIssue = fgNextIssue(fgIssue, p.text)
+    if (fgBefore && !fgIssue) {
+      // generation recovered (a running presented_each>=2 line): un-stick the banner and re-arm the notice
+      fgNotified = false
+      if (tab === 'play') redrawPreservingFocus()
     }
     if (running() && fgIssue && !fgNotified) {
       fgNotified = true
       const body =
-        fgIssue === 'hdr10'
-          ? 'HDR10 + Streamline DLSS-G showed one frame per present on this rig, so DLSS frame generation switched off. Turn HDR off or use NGX.'
+        fgIssue === 'oneframe'
+          ? 'Streamline is showing only one frame per present, so DLSS frame generation is not producing frames. If it persists, the log DLSS-G status line says why; use NGX if it keeps happening.'
           : fgIssue === 'budget'
-            ? "Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so frame generation is not running."
+            ? "Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so frame generation is not running. Lower the card/stream budget or texture detail, or use NGX."
             : 'DLSS frame generation switched off. Check the Play page in Causeway.'
       void invoke('notify', { title: 'Causeway: frame generation is OFF', body }).catch(() => undefined)
       if (tab === 'play') redrawPreservingFocus()
@@ -5089,14 +5088,6 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'reset-all':
       await apply('reset_all', {})
       break
-    case 'fg-fix-hdr': {
-      const s = sw('LARP_HDR')
-      const ctl = s ? featureOf(s).control : undefined
-      if (ctl?.kind === 'bool') await setSwitches([boolOp('LARP_HDR', ctl, false)])
-      else await setSwitches([{ name: 'LARP_HDR', on: false }])
-      setNotice('HDR10 turned off. Streamline frame generation can engage on the next start.')
-      break
-    }
     case 'fg-fix-ngx': {
       const dir = variant('LARP_STREAMLINE_DIR', isNoStreamline) ?? "Join-Path $bin 'no-streamline'"
       await setSwitches([

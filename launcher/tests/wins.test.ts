@@ -22,7 +22,9 @@ import {
   supportReport,
   twoCrashes,
   fgLogIssue,
-  fgStreamlineHdrConflict,
+  fgIssueClearedBy,
+  fgIssuePriority,
+  fgNextIssue,
 } from '../src/wins.ts'
 
 test('the chip folds checks, game files and the update', () => {
@@ -218,19 +220,39 @@ test('pc setup: recommended and optional counts, and what waits for a restart', 
   assert.deepEqual(pcCounts([{ ...checks[0], tone: 'ok' }], fixed).restart, [])
 })
 
-test('FG warning: HDR10 with Streamline is flagged only when frame generation is requested', () => {
-  assert.equal(fgStreamlineHdrConflict(true, 'streamline', '4'), true)
-  assert.equal(fgStreamlineHdrConflict(true, '"streamline"', '"2x"'), true)
-  assert.equal(fgStreamlineHdrConflict(false, 'streamline', '4'), false)
-  assert.equal(fgStreamlineHdrConflict(true, 'dlss', '4'), false)
-  assert.equal(fgStreamlineHdrConflict(true, 'streamline', '0'), false)
-  assert.equal(fgStreamlineHdrConflict(true, 'streamline', 'off'), false)
-})
-
 test('FG warning: reads the live failure lines from play.log', () => {
-  assert.equal(fgLogIssue('WARN larp_gpu::dlssfg: DLSS frame generation: an HDR10 picture (R10G10B10A2 in the HDR10 colour space) has shown one frame a present in every Streamline run on this rig'), 'hdr10')
+  // the HDR10 line is a live one-frame-per-present failure, not proof HDR10+Streamline always fails
+  assert.equal(fgLogIssue('WARN larp_gpu::dlssfg: DLSS frame generation: an HDR10 picture (R10G10B10A2 in the HDR10 colour space) has shown one frame a present in every Streamline run on this rig'), 'oneframe')
   assert.equal(fgLogIssue("WARN larp_gpu::dlssfg: DLSS frame generation: still off after 10 s of world frames (Streamline did not switch DLSS-G on, result 39 (the card's memory is over Streamline's budget))"), 'budget')
   assert.equal(fgLogIssue('WARN larp_gpu::dlssfg: DLSS frame generation: showed one frame a present that long; switched off to be switched on again'), 'off')
   assert.equal(fgLogIssue('INFO larp_gpu::dlssfg: DLSS frame generation: running status=0x0 presented_each=1'), null)
   assert.equal(fgLogIssue('INFO larp_gpu::host::meter: 29.1 fps'), null)
+})
+
+test('FG warning: budget outranks off, which outranks oneframe, and nothing lower replaces a higher issue', () => {
+  assert.ok(fgIssuePriority('budget') > fgIssuePriority('off'))
+  assert.ok(fgIssuePriority('off') > fgIssuePriority('oneframe'))
+  assert.ok(fgIssuePriority('oneframe') > fgIssuePriority(null))
+  const oneframe = 'WARN x: DLSS frame generation: an HDR10 picture has shown one frame a present'
+  const budget = 'WARN x: DLSS frame generation: still off after 10 s of world frames (result 39)'
+  const off = 'WARN x: DLSS frame generation: showed one frame a present that long; switched off'
+  assert.equal(fgNextIssue(null, oneframe), 'oneframe')
+  assert.equal(fgNextIssue('oneframe', budget), 'budget')
+  assert.equal(fgNextIssue('budget', oneframe), 'budget')
+  assert.equal(fgNextIssue('budget', off), 'budget')
+  assert.equal(fgNextIssue('off', oneframe), 'off')
+  assert.equal(fgNextIssue('oneframe', off), 'off')
+  assert.equal(fgNextIssue('budget', 'INFO x: something else'), 'budget')
+})
+
+test('FG warning: a generating running line clears a sticky issue, a one-frame running line does not', () => {
+  const generating = 'INFO larp_gpu::dlssfg: DLSS frame generation: running status=0x0 presented_each=4'
+  const oneFrame = 'INFO larp_gpu::dlssfg: DLSS frame generation: running status=0x0 presented_each=1'
+  assert.equal(fgIssueClearedBy(generating), true)
+  assert.equal(fgIssueClearedBy(oneFrame), false)
+  assert.equal(fgIssueClearedBy('INFO x: presented_each=4'), false)
+  assert.equal(fgNextIssue('budget', generating), null)
+  assert.equal(fgNextIssue('oneframe', generating), null)
+  assert.equal(fgNextIssue('budget', oneFrame), 'budget')
+  assert.equal(fgNextIssue(null, generating), null)
 })

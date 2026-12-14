@@ -596,13 +596,32 @@ pub fn reset_ini_rows(paths: &Paths, stamp: &str) -> Result<PathBuf> {
         n += 1;
         backup = ini.with_file_name(format!("{base}-{n}"));
     }
-    fs::copy(&ini, &backup).with_context(|| format!("Saving a copy of settings.ini to {}", backup.display()))?;
+    // byte-verified, synced backup first: settings.ini is never overwritten on an unverified copy
+    if let Err(e) = copy_verified(&ini, &backup) {
+        let _ = fs::remove_file(&backup);
+        if format!("{e:#}").contains("does not match its copy") {
+            bail!("Saving a copy of settings.ini did not match the original, so settings.ini was not changed");
+        }
+        return Err(e).context("Saving a copy of settings.ini");
+    }
     let tmp = state_sibling(&ini, ".tmp");
     {
         use std::io::Write;
         let mut f = fs::File::create(&tmp).with_context(|| format!("Writing {}", tmp.display()))?;
         f.write_all(new.as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
         f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
+    }
+    // the replacement is re-read and must equal exactly what was prepared, before it can be renamed over
+    let prepared = fs::read_to_string(&tmp).with_context(|| format!("Reading {}", tmp.display()))?;
+    if prepared != new {
+        let _ = fs::remove_file(&tmp);
+        bail!("Writing the new settings.ini did not match what was prepared, so settings.ini was not changed");
+    }
+    // one last stamp check immediately before the rename: the file must still be the one that was shown
+    let meta = fs::metadata(&ini).with_context(|| format!("Reading {}", ini.display()))?;
+    if ini_stamp(&meta) != stamp {
+        let _ = fs::remove_file(&tmp);
+        bail!("settings.ini changed since this was shown. Open the page again and check the rows");
     }
     fs::rename(&tmp, &ini).with_context(|| format!("Writing {}", ini.display()))?;
     Ok(backup)
@@ -617,12 +636,29 @@ pub fn next_start(paths: &Paths) -> Option<String> {
 pub fn set_next_start(paths: &Paths, word: &str) -> Result<()> {
     let Some(ini) = game_settings_ini(paths) else { bail!("No settings.ini of the game yet") };
     let text = fs::read_to_string(&ini).with_context(|| format!("Reading {}", ini.display()))?;
+    // the stamp of the file as read: re-checked just before the rename (no stamp arrives with the word)
+    let stamp = ini_stamp(&fs::metadata(&ini).with_context(|| format!("Reading {}", ini.display()))?);
     let new = with_next_start(&text, word);
     if new == text {
         return Ok(());
     }
     let tmp = state_sibling(&ini, ".tmp");
-    fs::write(&tmp, new.as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp).with_context(|| format!("Writing {}", tmp.display()))?;
+        f.write_all(new.as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
+        f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
+    }
+    let prepared = fs::read_to_string(&tmp).with_context(|| format!("Reading {}", tmp.display()))?;
+    if prepared != new {
+        let _ = fs::remove_file(&tmp);
+        bail!("Writing {} did not match what was prepared, so it was not changed", ini.display());
+    }
+    let meta = fs::metadata(&ini).with_context(|| format!("Reading {}", ini.display()))?;
+    if ini_stamp(&meta) != stamp {
+        let _ = fs::remove_file(&tmp);
+        bail!("settings.ini changed since this was shown. Open the page again and check the rows");
+    }
     fs::rename(&tmp, &ini).with_context(|| format!("Writing {}", ini.display()))
 }
 
@@ -893,6 +929,99 @@ pub fn backups_dir(paths: &Paths) -> PathBuf {
     paths.root.join("backups").join("causeway-saves")
 }
 
+/// Byte-for-byte equality of two files: a length precheck, then 64 KiB blocks. A missing or
+/// unreadable file is an error, not a mismatch (pattern adapted from Legend's importer).
+fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
+    use std::io::BufRead;
+    if fs::metadata(a).with_context(|| format!("Reading {}", a.display()))?.len()
+        != fs::metadata(b).with_context(|| format!("Reading {}", b.display()))?.len()
+    {
+        return Ok(false);
+    }
+    let mut ra = std::io::BufReader::with_capacity(64 * 1024, fs::File::open(a).with_context(|| format!("Reading {}", a.display()))?);
+    let mut rb = std::io::BufReader::with_capacity(64 * 1024, fs::File::open(b).with_context(|| format!("Reading {}", b.display()))?);
+    loop {
+        let (ca, cb) = (ra.fill_buf()?, rb.fill_buf()?);
+        if ca.is_empty() || cb.is_empty() {
+            return Ok(ca.is_empty() && cb.is_empty());
+        }
+        if ca != cb {
+            return Ok(false);
+        }
+        let n = ca.len().min(cb.len());
+        ra.consume(n);
+        rb.consume(n);
+    }
+}
+
+/// Err unless `copy` holds exactly the bytes of `original` (the message names the original only).
+fn verify_copy(original: &Path, copy: &Path) -> Result<()> {
+    if !same_bytes(original, copy)? {
+        bail!("{} does not match its copy", original.display());
+    }
+    Ok(())
+}
+
+/// Copy one file, sync it, then byte-verify the copy before it is relied on. On a verify
+/// failure the unverified copy is deleted (best-effort) and an error returned. A copy that
+/// cannot be made at all (for example the destination is a folder) leaves the destination alone.
+fn copy_verified(src: &Path, dst: &Path) -> Result<()> {
+    fs::copy(src, dst).with_context(|| format!("Saving a copy of {}", src.display()))?;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dst)
+        .and_then(|f| f.sync_all())
+        .with_context(|| format!("Saving a copy of {}", src.display()))?;
+    if let Err(e) = verify_copy(src, dst) {
+        let _ = fs::remove_file(dst);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Relative paths of every regular file under `root`, sorted; dirs recurse, anything else skips
+/// (the same semantics as `copy_tree`).
+fn tree_files(root: &Path) -> Result<Vec<PathBuf>> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir).with_context(|| format!("Reading {}", dir.display()))? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                walk(&path, base, out)?;
+            } else if entry.file_type()?.is_file() {
+                out.push(path.strip_prefix(base).unwrap_or(&path).to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Err unless `copy` holds every file of `original` byte-for-byte and no extra files. The
+/// mismatch message carries the relative path only, never file contents.
+fn verify_tree(original: &Path, copy: &Path) -> Result<()> {
+    let want = tree_files(original)?;
+    let got = tree_files(copy)?;
+    for rel in &want {
+        if !got.contains(rel) {
+            bail!("{} is missing from the copy", rel.display());
+        }
+        if !same_bytes(&original.join(rel), &copy.join(rel))? {
+            bail!("{} does not match the original", rel.display());
+        }
+    }
+    for rel in &got {
+        if !want.contains(rel) {
+            bail!("{} is not in the original", rel.display());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
     fs::create_dir_all(to).with_context(|| format!("Making {}", to.display()))?;
     let mut bytes = 0;
@@ -925,7 +1054,9 @@ pub fn backup_saves(paths: &Paths, tag: &str) -> Result<String> {
     }
     // copied under a .partial name first: a half copy must never look like a good backup
     let partial = root.join(format!("{name}.partial"));
-    let done = copy_tree(&from, &partial).and_then(|_| fs::rename(&partial, root.join(&name)).context("Naming the finished backup"));
+    let done = copy_tree(&from, &partial)
+        .and_then(|_| verify_tree(&from, &partial))
+        .and_then(|_| fs::rename(&partial, root.join(&name)).context("Naming the finished backup"));
     if let Err(e) = done {
         // a half copy is never kept: it would only take space, unseen
         let _ = fs::remove_dir_all(&partial);
@@ -1064,7 +1195,9 @@ pub fn copy_newest_backup_to(paths: &Paths, dest: &Path) -> Result<String> {
         target = format!("{name}-{n}");
     }
     let partial = dest.join(format!("{target}.partial"));
-    let done = copy_tree(&root.join(&name), &partial).and_then(|_| fs::rename(&partial, dest.join(&target)).context("Naming the finished copy"));
+    let done = copy_tree(&root.join(&name), &partial)
+        .and_then(|_| verify_tree(&root.join(&name), &partial))
+        .and_then(|_| fs::rename(&partial, dest.join(&target)).context("Naming the finished copy"));
     if let Err(e) = done {
         let _ = fs::remove_dir_all(&partial);
         return Err(e);
@@ -1960,6 +2093,64 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn same_bytes_and_verify_copy() {
+        let root = scratch("same-bytes");
+        fs::create_dir_all(&root).unwrap();
+        let a = root.join("a.bin");
+        let b = root.join("b.bin");
+        fs::write(&a, b"hello world").unwrap();
+        fs::write(&b, b"hello world").unwrap();
+        assert!(same_bytes(&a, &b).unwrap());
+        verify_copy(&a, &b).unwrap();
+        fs::write(&b, b"hello worle").unwrap();
+        assert!(!same_bytes(&a, &b).unwrap());
+        assert!(verify_copy(&a, &b).is_err());
+        fs::write(&b, b"short").unwrap();
+        assert!(!same_bytes(&a, &b).unwrap());
+        assert!(same_bytes(&a, &root.join("missing.bin")).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn verify_tree_catches_flipped_missing_and_extra_files() {
+        let root = scratch("verify-tree");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(src.join("slot")).unwrap();
+        fs::write(src.join("slot").join("save.bin"), b"abc").unwrap();
+        fs::write(src.join("top.txt"), b"top").unwrap();
+        copy_tree(&src, &dst).unwrap();
+        verify_tree(&src, &dst).unwrap();
+        fs::write(dst.join("slot").join("save.bin"), b"axc").unwrap();
+        let err = verify_tree(&src, &dst).unwrap_err();
+        assert!(format!("{err:#}").contains("save.bin"), "{err:#}");
+        fs::write(dst.join("slot").join("save.bin"), b"abc").unwrap();
+        fs::remove_file(dst.join("top.txt")).unwrap();
+        let err = verify_tree(&src, &dst).unwrap_err();
+        assert!(format!("{err:#}").contains("top.txt"), "{err:#}");
+        fs::write(dst.join("top.txt"), b"top").unwrap();
+        fs::write(dst.join("extra.txt"), b"x").unwrap();
+        let err = verify_tree(&src, &dst).unwrap_err();
+        assert!(format!("{err:#}").contains("extra.txt"), "{err:#}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn copy_verified_copies_bytes_and_leaves_a_folder_destination_alone() {
+        let root = scratch("copy-verified");
+        fs::create_dir_all(&root).unwrap();
+        let src = root.join("src.ini");
+        fs::write(&src, b"one = 1\r\n").unwrap();
+        let dst = root.join("dst.ini");
+        copy_verified(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"one = 1\r\n");
+        let folder = root.join("a-folder");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(copy_verified(&src, &folder).is_err());
+        assert!(folder.is_dir() && fs::read_dir(&folder).unwrap().next().is_none(), "the folder was left untouched");
+        let _ = fs::remove_dir_all(root);
+    }
     fn make_backup(paths: &Paths, name: &str, bytes: usize) {
         let dir = backups_dir(paths).join(name);
         fs::create_dir_all(dir.join("slot")).unwrap();
