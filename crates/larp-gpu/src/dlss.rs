@@ -1069,6 +1069,60 @@ fn asked(now: Asked, pre_exposure: f32, frame_ms: f32) {
     );
 }
 
+/// How long without a good evaluation makes the upscaler's history old:
+/// longer than any hitch in play, shorter than a pause or a loading screen.
+const HISTORY_KEPT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether history is too old to build on, `since` the last good evaluation
+/// (`None`: there was none, which needs no reset of its own).
+fn history_is_old(since: Option<std::time::Duration>) -> bool {
+    since.is_some_and(|gap| gap > HISTORY_KEPT)
+}
+
+/// `LARP_DLSS_PAUSE_RESET` (default on, `0` or `off` restores): the title's
+/// own reset flag is the only reset the upscaler gets otherwise. Source:
+/// VIvidia f96e81f (RedLightDOWN), GPL-3.0.
+fn pause_reset_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_DLSS_PAUSE_RESET", crate::switch_on("LARP_DLSS_PAUSE_RESET"), "DLSS history reset after a pause"))
+}
+
+/// When the last good DLSS evaluation ran.
+static LAST_GOOD: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Whether this evaluation should reset the history because the last good
+/// one was more than [`HISTORY_KEPT`] ago.
+fn pause_reset_due() -> bool {
+    if !pause_reset_on() {
+        return false;
+    }
+    let last = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
+    history_is_old(last.map(|at| at.elapsed()))
+}
+
+/// Notes whether the evaluation just made was good.
+fn pause_history_noted(good: bool) {
+    if pause_reset_on() {
+        *LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()) = good.then(std::time::Instant::now);
+    }
+}
+
+#[cfg(test)]
+mod pause_reset_tests {
+    use super::{HISTORY_KEPT, history_is_old};
+    use std::time::Duration;
+
+    #[test]
+    fn history_is_old_after_a_break_and_not_after_a_hitch() {
+        assert!(!history_is_old(None));
+        assert!(!history_is_old(Some(Duration::from_millis(33))));
+        assert!(!history_is_old(Some(Duration::from_millis(520))));
+        assert!(!history_is_old(Some(HISTORY_KEPT)));
+        assert!(history_is_old(Some(HISTORY_KEPT + Duration::from_millis(1))));
+        assert!(history_is_old(Some(Duration::from_secs(30))));
+    }
+}
+
 fn header_type(desc: *const u8) -> u64 {
     // SAFETY: the title passes a description, its type first.
     unsafe { desc.cast::<u64>().read_unaligned() }
@@ -1517,6 +1571,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
+    // `LARP_DLSS_PAUSE_RESET`: history older than a pause or a loading screen is dropped.
+    let reset = reset || pause_reset_due();
     let mut code = FFX_ERROR;
     let mut ran = false;
     let (title_depth, title_vectors) = (depth, vectors);
@@ -1661,6 +1717,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         state.after_foreign(list);
         // The list's run needs the feature: released only after it.
         list.hold(Box::new(feature));
+        pause_history_noted(succeeded(result));
         if succeeded(result) {
             EVALUATED.fetch_add(1, Relaxed);
             RECONSTRUCTED.fetch_add(u64::from(rr), Relaxed);

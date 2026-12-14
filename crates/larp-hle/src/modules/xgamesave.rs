@@ -400,6 +400,65 @@ fn commit(
     Ok(())
 }
 
+/// `LARP_SAVE_RETRY` (default on, `0` or `off` restores): a save whose files
+/// another process holds is tried again. Source: ReVIctory 330fd13
+/// (SovietBearz0r, from MiniXS #501), GPL-3.0.
+fn save_retry_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_SAVE_RETRY"))
+}
+
+/// Tries after the first when a save finds its files held.
+const SAVE_RETRIES: u32 = 8;
+/// Wait between the tries: a virus scanner or the search indexer holds a file
+/// for a moment, not for seconds.
+const SAVE_RETRY_MS: u64 = 290;
+
+/// Whether `error` is one a save may be tried again after: Windows holds a
+/// file it is scanning with `ERROR_ACCESS_DENIED` (5), `ERROR_SHARING_VIOLATION`
+/// (32) or `ERROR_LOCK_VIOLATION` (33). Every other error (a full disk, a
+/// quota) is the save's own.
+fn transient(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// The wait before the next try after `attempt` tries were retried (0 before
+/// the first retry); `None` once the retries are used.
+fn retry_wait(attempt: u32) -> Option<std::time::Duration> {
+    (attempt < SAVE_RETRIES).then(|| std::time::Duration::from_millis(SAVE_RETRY_MS))
+}
+
+/// [`commit`] with the retries [`transient`] and [`retry_wait`] allow. `commit`
+/// removes its staged folder first, so each try writes the whole version again.
+fn commit_retried(
+    dir: &Path,
+    number: u64,
+    name: &str,
+    display: &str,
+    blobs: &[(&str, Source<'_>)],
+) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match commit(dir, number, name, display, blobs) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let Some(wait) = retry_wait(attempt).filter(|_| save_retry_on() && transient(&e)) else {
+                    return Err(e);
+                };
+                attempt += 1;
+                tracing::warn!(
+                    dir = %dir.display(),
+                    error = %e,
+                    attempt,
+                    retries = SAVE_RETRIES,
+                    "game save: a file is held by another process; trying again"
+                );
+                std::thread::sleep(wait);
+            }
+        }
+    }
+}
+
 /// The containers under a provider's root, by exact name; containers in
 /// the old one-file-per-blob layout are converted first.
 fn containers(root: &Path) -> Vec<(String, PathBuf)> {
@@ -470,7 +529,7 @@ fn migrate(root: &Path, name: &str, old: &Path) -> Option<PathBuf> {
             .iter()
             .map(|(n, d)| (n.as_str(), Source::Data(d)))
             .collect();
-        commit(&dir, 1, name, &display, &sources).ok()?;
+        commit_retried(&dir, 1, name, &display, &sources).ok()?;
     }
     std::fs::remove_dir_all(old).ok()?;
     tracing::debug!(container = name, "game save: moved to the versioned layout");
@@ -626,7 +685,7 @@ impl Update {
         let display = self.display.as_deref();
         let display = display.or(current.as_ref().map(|v| v.display.as_str()));
         let Some(number) = current.as_ref().map_or(Some(1), |v| v.highest.checked_add(1)) else { return NO_ACCESS };
-        if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
+        if let Err(e) = commit_retried(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error(&self.dir, &e);
         }
         // The old version is garbage now; a crash here leaves it for later.
@@ -1326,4 +1385,26 @@ fn oversized_blob_read_is_refused_before_allocating() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(refused, Err(NO_ACCESS));
     assert_eq!(kept, Ok(b"abc".to_vec()));
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_file_that_is_held_is_tried_again() {
+    for code in [5, 32, 33] {
+        assert!(transient(&std::io::Error::from_raw_os_error(code)), "error {code}");
+    }
+    // File not found, invalid parameter, disk full, handle disk full.
+    for code in [2, 87, 39, 112] {
+        assert!(!transient(&std::io::Error::from_raw_os_error(code)), "error {code}");
+    }
+    assert!(!transient(&std::io::Error::from(std::io::ErrorKind::TimedOut)));
+}
+
+#[cfg(test)]
+#[test]
+fn a_held_save_is_retried_eight_times_290_ms_apart() {
+    for attempt in 0..SAVE_RETRIES {
+        assert_eq!(retry_wait(attempt), Some(std::time::Duration::from_millis(290)), "try {attempt}");
+    }
+    assert_eq!(retry_wait(SAVE_RETRIES), None);
 }
