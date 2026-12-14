@@ -240,7 +240,29 @@ async function clear(as: ShowAs | null): Promise<void> {
   await invoke('discord_status', { activity: null, showAs: as ?? 'causeway' }).catch(() => {})
 }
 
+let syncing = false
+let syncAgain = false
+
 async function sync(): Promise<void> {
+  // one sync at a time: the 15 s tick and a launcher poke must not send or clear out of order
+  if (syncing) {
+    syncAgain = true
+    return
+  }
+  if (!available[0] && !available[1]) return
+  syncing = true
+  try {
+    await syncOnce()
+  } finally {
+    syncing = false
+    if (syncAgain) {
+      syncAgain = false
+      void sync()
+    }
+  }
+}
+
+async function syncOnce(): Promise<void> {
   if (!available[0] && !available[1]) return
   const o = opts()
   const game = running()
