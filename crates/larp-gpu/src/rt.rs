@@ -181,6 +181,9 @@ struct Copies {
     gpu: u64,
     /// Our pass that writes a bottom level's copy ([`TRIANGLES`]).
     triangles: Pass,
+    /// [`TRIANGLES`] was made with [`paired_triangles`]: a compatible pair of geometries goes in one dispatch
+    /// (`LARP_RT_BATCH_COPIES`).
+    batch_copies: bool,
     /// Our pass that copies a range of the pool to another ([`COPY`]).
     copy: Pass,
     /// [`INSTANCES`], which also writes the instance array.
@@ -290,7 +293,16 @@ fn make_ready() -> Option<Ready> {
 /// triangles need of it, and its offsets stay where they are. Where one cannot be made it is
 /// made whole.
 fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
-    let triangles = pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?;
+    // `LARP_RT_BATCH_COPIES` (default on, `0`/`off` restores): a pass that writes two geometries of a bottom level per
+    // dispatch where they share their vertices; where it cannot be made, the plain pass.
+    let batched = crate::portswitch::env_on("LARP_RT_BATCH_COPIES")
+        .then(|| pass(device, "paired triangle positions", &paired_triangles(), &TRIANGLES_ROOT))
+        .flatten();
+    let batch_copies = batched.is_some();
+    let triangles = match batched {
+        Some(pass) => pass,
+        None => pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?,
+    };
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
     let instances = pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?;
     const WHAT: &str = "ray tracing positions' pool";
@@ -309,7 +321,7 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
     // SAFETY: a live buffer.
     let gpu = unsafe { pool.GetGPUVirtualAddress() };
     *ranges() = Some(Pool::new(size, sparse));
-    Some(Copies { _pool: pool, gpu, triangles, copy, instances })
+    Some(Copies { _pool: pool, gpu, triangles, batch_copies, copy, instances })
 }
 
 /// The first dwords of the counts buffer: the sites' counters, the instance misses, then the
@@ -3864,52 +3876,106 @@ fn instance_array(job: &Job) -> Option<Arc<Range>> {
     made
 }
 
-/// Records [`TRIANGLES`] for each bottom level of `writes` (its job in `jobs`, its range):
-/// one dispatch a geometry, from the geometry descriptions as the build takes them (the
-/// decoded indices and positions in place of the console's formats).
+/// Each row gets one group and its own index view. The second uses the otherwise idle
+/// transform SRV, so only the vertices have to be shared.
+fn paired_indices(
+    t: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC,
+    triangles: u32,
+    next: Option<&D3D12_RAYTRACING_GEOMETRY_DESC>,
+) -> Option<(u32, u64)> {
+    let next = next?;
+    let count = triangles_of(next);
+    // SAFETY: `geometry` only produces triangle descriptions.
+    let other = unsafe { next.Anonymous.Triangles };
+    ((1..=64).contains(&triangles)
+        && (1..=64).contains(&count)
+        && t.Transform3x4 == 0
+        && other.Transform3x4 == 0
+        && t.IndexBuffer != 0
+        && other.IndexBuffer != 0
+        && t.IndexFormat == other.IndexFormat
+        && t.VertexFormat == other.VertexFormat
+        && t.VertexBuffer == other.VertexBuffer
+        && t.VertexCount == other.VertexCount)
+        .then_some((count, other.IndexBuffer))
+}
+
+struct TriangleDispatch {
+    constants: [u32; 16],
+    views: [u64; 3],
+    groups: u32,
+    rows: u32,
+    written: u32,
+}
+
+fn triangle_dispatch(
+    t: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC,
+    pool: u64,
+    geometry: u32,
+    geometries: u32,
+    first: u32,
+    triangles: u32,
+    pair: Option<(u32, u64)>,
+) -> TriangleDispatch {
+    let align = |a: u64| (a & !15, (a & 15) as u32);
+    let index_size = match t.IndexFormat {
+        DXGI_FORMAT_R16_UINT => 2,
+        DXGI_FORMAT_R32_UINT => 4,
+        _ => 0,
+    };
+    // (a view nothing reads, where a geometry has no such buffer: the vertices', or the
+    // pool's)
+    let any = if t.VertexBuffer.StartAddress != 0 { t.VertexBuffer.StartAddress } else { pool };
+    let (vb, vbias) = align(any);
+    let (ib, ibias) = align(if index_size != 0 && t.IndexBuffer != 0 { t.IndexBuffer } else { any });
+    let rows = 1 + u32::from(pair.is_some());
+    let (second, auxiliary) = pair.unwrap_or((0, t.Transform3x4));
+    let (tf, tbias) = align(if auxiliary != 0 { auxiliary } else { any });
+    let groups = triangles.div_ceil(64).clamp(1, MOST_GROUPS);
+    let constants = [
+        triangles,
+        first,
+        geometry,
+        geometries,
+        t.VertexFormat.0 as u32,
+        t.VertexBuffer.StrideInBytes as u32,
+        t.VertexCount,
+        vbias,
+        index_size,
+        ibias,
+        u32::from(t.Transform3x4 != 0),
+        tbias,
+        groups * 64,
+        second,
+        0,
+        0,
+    ];
+    TriangleDispatch { constants, views: [vb, ib, tf], groups, rows, written: triangles + second }
+}
+
+/// Records [`TRIANGLES`] from the geometry descriptions as the build takes them, one
+/// geometry per dispatch or a compatible pair within the same bottom level.
 fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, Arc<Range>)]) {
     l.used_pipeline("[layer: position copies]");
     crate::cardzones::own(l, "layer: position copies for the builds");
     copies.triangles.bind(l);
-    let align = |a: u64| (a & !15, (a & 15) as u32);
     for (k, range) in writes {
         let job = &jobs[*k];
         let geometries = job.geometries.len() as u32;
         let mut first = 0u32;
-        for (g, d) in job.geometries.iter().enumerate() {
+        let mut g = 0;
+        while let Some(d) = job.geometries.get(g) {
             let triangles = triangles_of(d);
             // SAFETY: triangle descriptions (`geometry` makes only those).
             let t = unsafe { d.Anonymous.Triangles };
-            let index_size = match t.IndexFormat {
-                DXGI_FORMAT_R16_UINT => 2,
-                DXGI_FORMAT_R32_UINT => 4,
-                _ => 0,
+            let pair = if copies.batch_copies {
+                paired_indices(&t, triangles, job.geometries.get(g + 1))
+            } else {
+                None
             };
-            // (a view nothing reads, where a geometry has no such buffer: the vertices', or the
-            // pool's)
-            let any = if t.VertexBuffer.StartAddress != 0 { t.VertexBuffer.StartAddress } else { copies.gpu };
-            let (vb, vbias) = align(any);
-            let (ib, ibias) = align(if index_size != 0 && t.IndexBuffer != 0 { t.IndexBuffer } else { any });
-            let (tf, tbias) = align(if t.Transform3x4 != 0 { t.Transform3x4 } else { any });
-            let groups = triangles.div_ceil(64).clamp(1, MOST_GROUPS);
-            let constants = [
-                triangles,
-                first,
-                g as u32,
-                geometries,
-                t.VertexFormat.0 as u32,
-                t.VertexBuffer.StrideInBytes as u32,
-                t.VertexCount,
-                vbias,
-                index_size,
-                ibias,
-                u32::from(t.Transform3x4 != 0),
-                tbias,
-                groups * 64,
-                0,
-                0,
-                0,
-            ];
+            let TriangleDispatch { constants, views: [vb, ib, tf], groups, rows, written } =
+                triangle_dispatch(&t, copies.gpu, g as u32, geometries, first, triangles, pair);
+            let output = copies.gpu + range.at;
             // SAFETY: an open list; the inputs live while the list holds them (their copies, the
             // call's decode buffer), the pool as long as the process.
             unsafe {
@@ -3917,10 +3983,11 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
                 l.list.SetComputeRootShaderResourceView(1, vb);
                 l.list.SetComputeRootShaderResourceView(2, ib);
                 l.list.SetComputeRootShaderResourceView(3, tf);
-                l.list.SetComputeRootUnorderedAccessView(4, copies.gpu + range.at);
-                l.list.Dispatch(groups, 1, 1);
+                l.list.SetComputeRootUnorderedAccessView(4, output);
+                l.list.Dispatch(groups, rows, 1);
             }
-            first += triangles;
+            first += written;
+            g += rows as usize;
         }
         l.hold(Box::new(range.clone()));
         POS[X_WRITTEN].fetch_add(1, Ordering::Relaxed);
@@ -4406,7 +4473,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 ";
 
-/// A bottom level's copy of its triangles' positions ([`Range`]), one geometry a dispatch,
+fn paired_triangles() -> String {
+    format!("#define BATCH_COPIES 1\n{TRIANGLES}")
+}
+
+/// A bottom level's copy of its triangles' positions ([`Range`]), one geometry per row,
 /// from the inputs its build reads: vertices at `vbias` bytes into t0 (stride, count, the DXGI
 /// format the build takes: the decoded format 16 is R32G32B32_FLOAT), indices at `ibias` into
 /// t1 (2 or 4 bytes; 0: none, the vertices in threes), the Transform3x4 at `tbias` into t2
@@ -4417,10 +4488,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// geometry's the count, the last's the total); the threads step by `threads`.
 const TRIANGLES: &str = r"
 cbuffer C : register(b0) {
-    uint triangles; uint first; uint geometry; uint geometries;
+    uint base_triangles; uint base_first; uint base_geometry; uint geometries;
     uint format; uint stride; uint vertices; uint vbias;
     uint index_size; uint ibias; uint transform; uint tbias;
-    uint threads; uint unused0; uint unused1; uint unused2;
+    uint threads; uint next_triangles; uint unused1; uint unused2;
 };
 ByteAddressBuffer vb : register(t0);
 ByteAddressBuffer ib : register(t1);
@@ -4451,7 +4522,14 @@ float3 vertex(uint v) {
     if (format == 51u) return float3(snorm8(byte_at(a)), snorm8(byte_at(a + 1u)), 0.0);
     return float3(0.0, 0.0, 0.0);
 }
-uint index_of(uint k) {
+uint index_of(uint k, bool second) {
+#ifdef BATCH_COPIES
+    [branch] if (second) {
+        uint a = tbias + index_size * k;
+        uint value = tf.Load(a & ~3u);
+        return index_size == 2u ? (value >> ((a & 2u) * 8u)) & 0xFFFFu : value;
+    }
+#endif
     if (index_size == 0u) return k;
     if (index_size == 2u) {
         uint a = ibias + 2u * k;
@@ -4465,6 +4543,14 @@ float3 placed(float3 p, float4 r0, float4 r1, float4 r2) {
 }
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+#ifdef BATCH_COPIES
+    bool second = id.y != 0u;
+#else
+    const bool second = false;
+#endif
+    uint triangles = second ? next_triangles : base_triangles;
+    uint first = base_first + (second ? base_triangles : 0u);
+    uint geometry = base_geometry + (second ? 1u : 0u);
     if (id.x == 0u) {
         if (geometry == 0u) outb.Store(0u, geometries);
         outb.Store(4u + 4u * geometry, first);
@@ -4480,9 +4566,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     uint area = 4u * (geometries + 2u);
     for (uint t = id.x; t < triangles; t += threads) {
-        float3 p0 = placed(vertex(index_of(3u * t)), r0, r1, r2);
-        float3 p1 = placed(vertex(index_of(3u * t + 1u)), r0, r1, r2);
-        float3 p2 = placed(vertex(index_of(3u * t + 2u)), r0, r1, r2);
+        float3 p0 = placed(vertex(index_of(3u * t, second)), r0, r1, r2);
+        float3 p1 = placed(vertex(index_of(3u * t + 1u, second)), r0, r1, r2);
+        float3 p2 = placed(vertex(index_of(3u * t + 2u, second)), r0, r1, r2);
         uint at = area + 36u * (first + t);
         outb.Store3(at, asuint(p0));
         outb.Store3(at + 12u, asuint(p1));
@@ -5686,30 +5772,32 @@ mod live_parts_tests {
         assert_eq!(before_loop.matches("tf.Load4(").count(), 3);
         assert_eq!(in_loop.matches("tf.Load4(").count(), 0);
 
-        // Compile the built-in cs_5_1 shader via D3DCompile to verify syntax and
-        // register bindings without needing a GPU device.
-        let mut code: Option<ID3DBlob> = None;
-        let mut errors: Option<ID3DBlob> = None;
-        // SAFETY: static source string and entry/target literals live for the call.
-        let res = unsafe {
-            D3DCompile(
-                TRIANGLES.as_ptr().cast(),
-                TRIANGLES.len(),
-                PCSTR::null(),
-                None,
-                None,
-                s!("main"),
-                s!("cs_5_1"),
-                0,
-                0,
-                &mut code,
-                Some(&mut errors),
-            )
-        };
-        assert!(res.is_ok(), "TRIANGLES shader failed to compile: {res:?}");
-        let blob = code.expect("compiled DXBC blob");
-        // SAFETY: valid COM blob returned by D3DCompile.
-        assert!(unsafe { blob.GetBufferSize() } > 0);
+        // Compile the built-in cs_5_1 shader (and its `LARP_RT_BATCH_COPIES` variant) via D3DCompile
+        // to verify syntax and register bindings without needing a GPU device.
+        for shader in [TRIANGLES.to_owned(), super::paired_triangles()] {
+            let mut code: Option<ID3DBlob> = None;
+            let mut errors: Option<ID3DBlob> = None;
+            // SAFETY: the source string and entry/target literals live for the call.
+            let res = unsafe {
+                D3DCompile(
+                    shader.as_ptr().cast(),
+                    shader.len(),
+                    PCSTR::null(),
+                    None,
+                    None,
+                    s!("main"),
+                    s!("cs_5_1"),
+                    0,
+                    0,
+                    &mut code,
+                    Some(&mut errors),
+                )
+            };
+            assert!(res.is_ok(), "TRIANGLES shader failed to compile: {res:?}");
+            let blob = code.expect("compiled DXBC blob");
+            // SAFETY: valid COM blob returned by D3DCompile.
+            assert!(unsafe { blob.GetBufferSize() } > 0);
+        }
     }
 }
 
@@ -5873,5 +5961,69 @@ mod range_bound_tests {
         assert_eq!(build_writes(true, None, 64_896), 64_896);
         // a range the arena no longer has admits no build
         assert!(build_writes(false, None, 1) > build_room(None, Some(0)));
+    }
+}
+
+#[cfg(test)]
+mod paired_copies_tests {
+    use super::*;
+
+    fn triangles(index_buffer: u64) -> D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+        D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+            VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: 0x1000, StrideInBytes: 12 },
+            VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+            VertexCount: 6,
+            IndexFormat: DXGI_FORMAT_R16_UINT,
+            IndexBuffer: index_buffer,
+            IndexCount: 3,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn paired_indices_requires_shared_vertices_and_one_group_per_geometry() {
+        let t = triangles(0x2000);
+        let next = D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC { IndexBuffer: 0x3002, IndexCount: 192, ..t };
+        let pair = |count, other| {
+            let d = D3D12_RAYTRACING_GEOMETRY_DESC {
+                Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 { Triangles: other },
+                ..Default::default()
+            };
+            paired_indices(&t, count, Some(&d))
+        };
+        assert_eq!(pair(1, next), Some((64, 0x3002)));
+        assert_eq!(paired_indices(&t, 1, None), None);
+        assert_eq!(pair(0, next), None);
+        assert_eq!(pair(65, next), None);
+        for change in [
+            D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC { IndexCount: 0, ..next },
+            D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC { IndexCount: 195, ..next },
+            D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC { Transform3x4: 0x4000, ..next },
+            D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC { VertexCount: 3, ..next },
+            D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC { IndexFormat: DXGI_FORMAT_R32_UINT, ..next },
+        ] {
+            assert_eq!(pair(1, change), None);
+        }
+    }
+
+    #[test]
+    fn a_pair_is_two_rows_and_a_single_is_one() {
+        let t = triangles(0x2000);
+        let single = triangle_dispatch(&t, 0, 3, 5, 10, 7, None);
+        assert_eq!((single.rows, single.written, single.groups), (1, 7, 1));
+        assert_eq!(single.constants[13], 0);
+        let pair = triangle_dispatch(&t, 0, 3, 5, 10, 7, Some((2, 0x3002)));
+        assert_eq!((pair.rows, pair.written, pair.groups), (2, 9, 1));
+        assert_eq!(pair.constants[13], 2);
+        // The second index buffer is the transform view, 16-byte aligned with its bias in the constants.
+        assert_eq!(pair.views[2], 0x3000);
+        assert_eq!(pair.constants[11], 2);
+    }
+
+    #[test]
+    fn both_variants_name_the_batch_define_once() {
+        assert!(!TRIANGLES.contains("#define BATCH_COPIES"));
+        assert_eq!(paired_triangles().matches("#define BATCH_COPIES 1").count(), 1);
     }
 }

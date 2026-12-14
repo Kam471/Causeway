@@ -584,6 +584,11 @@ pub(crate) struct FileId {
 }
 
 impl FileId {
+    /// The file's size when it was opened.
+    pub(super) fn size(&self) -> u64 {
+        self.size
+    }
+
     pub(crate) fn of(path: &str, file: &std::fs::File) -> Option<FileId> {
         let meta = file.metadata().ok()?;
         let path: Box<str> = path.to_lowercase().into();
@@ -692,6 +697,17 @@ impl Drop for Kept {
 }
 
 impl Wanted<'_> {
+    /// Whether the store may hold this request's result (it is open and the index has it, or is
+    /// being written to). Only asks: nothing is counted.
+    pub(super) fn may_be_cached(&self) -> bool {
+        STORE.get().is_some_and(|store| {
+            store
+                .index
+                .try_read()
+                .map_or(true, |index| index.contains_key(&self.key.hash()))
+        })
+    }
+
     /// Where the stored result is, if there is one (a miss costs no read).
     pub(crate) fn find(&self) -> Option<Loc> {
         if STATE.load(Relaxed) != READY {

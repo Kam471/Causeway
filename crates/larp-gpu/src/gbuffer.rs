@@ -38,6 +38,26 @@ const GUIDE_SLOTS: [usize; 3] = [0, 1, 2];
 /// binding: a menu, a load).
 pub(crate) const FRESH_FRAMES: u64 = 8;
 
+/// What `LARP_RR_FRESH_FRAMES` gives with no number: a G-buffer seen stays good this long, so a black
+/// fade or cut (no G-buffer bound for some frames) does not drop ray reconstruction to the plain
+/// upscaler and back. Source recompdev/tequila 94e3ef8 (author recompdev), GPL-3.0.
+const DEFAULT_FRESH_FRAMES: u64 = 30;
+
+/// The frames a G-buffer seen stays good: `LARP_RR_FRESH_FRAMES=<1..600>`, [`DEFAULT_FRESH_FRAMES`]
+/// when unset, [`FRESH_FRAMES`] (the old value) with `0` or `off`.
+pub(crate) fn fresh_frames_from(value: Option<&str>) -> u64 {
+    match value.map(str::trim) {
+        None | Some("") => DEFAULT_FRESH_FRAMES,
+        Some(v) if v == "0" || v.eq_ignore_ascii_case("off") => FRESH_FRAMES,
+        Some(v) => v.parse::<u64>().map_or(DEFAULT_FRESH_FRAMES, |n| n.clamp(1, 600)),
+    }
+}
+
+fn fresh_frames() -> u64 {
+    static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| fresh_frames_from(std::env::var("LARP_RR_FRESH_FRAMES").ok().as_deref()))
+}
+
 /// Whether a render target set (eight colour formats, then depth's) is the
 /// title's G-buffer: RGBA8 (sRGB or not) in slots 0 to 3 and 5, RG16F in
 /// slot 4, nothing in 6 and 7, with depth. Its blended decal pipelines draw
@@ -62,7 +82,17 @@ pub(crate) fn usable(
     size: [u32; 2],
     render: [u32; 2],
 ) -> Result<(), &'static str> {
-    if now.saturating_sub(seen) > FRESH_FRAMES {
+    usable_within(seen, now, size, render, fresh_frames())
+}
+
+fn usable_within(
+    seen: u64,
+    now: u64,
+    size: [u32; 2],
+    render: [u32; 2],
+    fresh: u64,
+) -> Result<(), &'static str> {
+    if now.saturating_sub(seen) > fresh {
         return Err("no G-buffer bound in the last frames");
     }
     if size[0] < render[0] || size[1] < render[1] {
@@ -165,9 +195,22 @@ mod tests {
 
     #[test]
     fn a_gbuffer_guides_while_fresh_and_large_enough() {
-        assert!(usable(100, 100, [1707, 960], [1707, 960]).is_ok());
-        assert!(usable(100, 100 + FRESH_FRAMES, [2560, 1440], [1707, 960]).is_ok());
-        assert!(usable(100, 101 + FRESH_FRAMES, [2560, 1440], [1707, 960]).is_err());
-        assert!(usable(100, 100, [1280, 720], [1707, 960]).is_err());
+        let ok = |now, size, fresh| usable_within(100, now, size, [1707, 960], fresh).is_ok();
+        assert!(ok(100, [1707, 960], FRESH_FRAMES));
+        assert!(ok(100 + FRESH_FRAMES, [2560, 1440], FRESH_FRAMES));
+        assert!(!ok(101 + FRESH_FRAMES, [2560, 1440], FRESH_FRAMES));
+        assert!(!ok(100, [1280, 720], FRESH_FRAMES));
+        assert!(ok(130, [2560, 1440], DEFAULT_FRESH_FRAMES));
+        assert!(!ok(131, [2560, 1440], DEFAULT_FRESH_FRAMES));
+    }
+
+    #[test]
+    fn the_freshness_switch_reads_a_number_off_or_nothing() {
+        assert_eq!(fresh_frames_from(None), 30);
+        assert_eq!(fresh_frames_from(Some(" 12 ")), 12);
+        assert_eq!(fresh_frames_from(Some("0")), FRESH_FRAMES);
+        assert_eq!(fresh_frames_from(Some("OFF")), FRESH_FRAMES);
+        assert_eq!(fresh_frames_from(Some("9999")), 600);
+        assert_eq!(fresh_frames_from(Some("junk")), 30);
     }
 }

@@ -214,7 +214,7 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
 /// sizes differ, or one sufficiently large domain when equal-sized L3 caches
 /// span multiple CCDs; otherwise all of that class. `None` where the host
 /// does not describe its cores or has several processor groups.
-fn better() -> Option<u64> {
+fn better() -> Option<(u64, u64)> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
     const ENTRY: usize = 56;
@@ -230,7 +230,9 @@ fn better() -> Option<u64> {
         .filter(|cache| cache.1 & fast != 0)
         .collect();
     let under = largest_cache_mask(&caches, fast);
-    Some(if under & fast != 0 { under & fast } else { fast })
+    let preferred = if under & fast != 0 { under & fast } else { fast };
+    // A second equal-class cache domain is not an efficiency core: the class mask is returned too.
+    Some((preferred, fast))
 }
 
 /// What `LARP_CORES` asks for (the module's text).
@@ -267,10 +269,68 @@ fn mode() -> Mode {
 pub fn start() {
     if bound_to().is_some() {
         larp_gpu::on_frame_thread(frame_thread);
+        if background_ecores_mask().is_some() {
+            larp_gpu::on_background_thread(bind_background_ecores);
+        }
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(report);
     }
     recordside::start();
+}
+
+/// The efficiency cores the process may use, when [`spare_cores`] finds some.
+static BACKGROUND_MASK: AtomicU64 = AtomicU64::new(0);
+
+/// The slower-class processors of `allowed` (where there are at least four of
+/// them beside at least four of the fast class), else none.
+fn spare_cores(allowed: u64, fast: u64) -> u64 {
+    let slow = allowed & !fast;
+    if slow.count_ones() >= 4 && (allowed & fast).count_ones() >= 4 { slow } else { 0 }
+}
+
+/// `LARP_BG_ECORES` (default on, `0`/`off` restores): background decompression
+/// and in-world pipeline compile workers run on the efficiency cores. Source
+/// recompdev/tequila (v0.1.0, recompdev) via vodka v0.6.3 360e65a (skuza-oss), GPL-3.0. Read once.
+fn background_ecores_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_BG_ECORES"))
+}
+
+fn background_ecores_mask() -> Option<usize> {
+    if !background_ecores_enabled() {
+        return None;
+    }
+    let bg = BACKGROUND_MASK.load(Relaxed);
+    (bg.count_ones() >= 4).then_some(bg as usize)
+}
+
+/// Binds (`ecores_only = true`) or unbinds (`false`) the current background worker
+/// thread onto the efficiency cores, so background decompression and compiles do not
+/// preempt the title's threads on the fast cores.
+pub(crate) fn bind_background_ecores(ecores_only: bool) {
+    let Some(bg_mask) = background_ecores_mask() else { return };
+    // Restore the worker's original affinity on bulk loads: its inherited mask
+    // may be narrower than the process-wide one.
+    thread_local! { static OLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    let previous = OLD.get();
+    if ecores_only == (previous != 0) {
+        return;
+    }
+    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
+    let old = set(current_thread(), if ecores_only { bg_mask } else { previous });
+    if old == 0 {
+        tracing::debug!("thread placement: background affinity request declined");
+        return;
+    }
+    OLD.set(if ecores_only { old } else { 0 });
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ecores_only && !LOGGED.swap(true, Relaxed) {
+        tracing::info!(
+            ecores = listed(bg_mask as u64),
+            count = bg_mask.count_ones(),
+            "thread placement: background decompression and in-world pipeline workers offloaded to E-cores (LARP_BG_ECORES=1)"
+        );
+    }
 }
 
 /// The processors the title's threads and the layer's frame threads are
@@ -290,7 +350,7 @@ fn chosen() -> Option<usize> {
         tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
         return None;
     }
-    let Some(better) = better() else {
+    let Some((better, fast)) = better() else {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
         return None;
     };
@@ -303,9 +363,11 @@ fn chosen() -> Option<usize> {
         );
         return None;
     }
+    BACKGROUND_MASK.store(spare_cores(allowed as u64, fast), Relaxed);
     tracing::info!(
         bound = listed(wanted),
         free = listed(allowed as u64),
+        background = ?background_ecores_mask().map(|m| listed(m as u64)),
         "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
          as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
          libraries' threads) runs on all of the process's processors"
@@ -761,6 +823,16 @@ pub(crate) fn module() -> HleModule {
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_cores_need_four_slow_and_four_fast_processors() {
+        assert_eq!(spare_cores(0xffff, 0x0fff), 0xf000);
+        assert_eq!(spare_cores(0x7fff, 0x0fff), 0x7000);
+        assert_eq!(spare_cores(0xffff, 0xffff), 0);
+        assert_eq!(spare_cores(0xf001, 0x0fff), 0);
+        assert_eq!(spare_cores(0x00ff, 0x000f), 0x00f0);
+        assert_eq!(spare_cores(0xffff, 0x0007), 0);
+    }
 
     #[test]
     fn symmetric_l3_domains_choose_one_console_sized_domain() {
