@@ -202,6 +202,28 @@ fn border_component(value: f32) -> f32 {
     }
 }
 
+/// `LARP_SAMPLER_UPSCALER_BIAS` (default on, `0` or `off` restores): the
+/// console sampler's second LOD bias is added to the first. Source: VIvidia
+/// f96e81f (RedLightDOWN), GPL-3.0; only that fork reads the word, and the
+/// effect on the picture is not checked on the rig.
+fn upscaler_bias_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_SAMPLER_UPSCALER_BIAS", crate::switch_on("LARP_SAMPLER_UPSCALER_BIAS"), "sampler second LOD bias"))
+}
+
+/// The host's LOD bias for a console sampler's two: VIvidia found the title
+/// puts its upscaler's bias in the second (about -1.58 at two thirds scale,
+/// -2 at half), which was dropped, so textures were soft under an upscaler.
+/// The second is held to the console field's range and the sum to the host's;
+/// a second that is not a number adds nothing.
+fn level_bias(first: f32, second: f32) -> f32 {
+    let second = if second.is_nan() { 0.0 } else { second.clamp(-2.0, 1.9375) };
+    if second == 0.0 {
+        return first;
+    }
+    (first + second).clamp(-16.0, 15.99)
+}
+
 /// The console's sampler description (27 words): flags, magnification,
 /// minification, mip and depth filters, filter mode, three address modes,
 /// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
@@ -218,7 +240,7 @@ pub(crate) fn console(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER
         address: [words[6], words[7], words[8]],
         min_lod: f(9),
         max_lod: f(10),
-        bias: f(11),
+        bias: if upscaler_bias_on() { level_bias(f(11), f(12)) } else { f(11) },
         anisotropy: words[13],
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
@@ -282,6 +304,16 @@ mod tests {
         w[16] = 8;
         assert_eq!(console(&w, true).Filter.0, 0x5);
         assert_eq!(console(&w, true).ComparisonFunc, D3D12_COMPARISON_FUNC_NEVER);
+    }
+
+    #[test]
+    fn the_second_bias_is_added_within_its_range() {
+        assert_eq!(level_bias(0.0, 0.0), 0.0);
+        assert_eq!(level_bias(-0.5, -1.5), -2.0);
+        assert_eq!(level_bias(0.0, -9.0), -2.0);
+        assert_eq!(level_bias(0.0, 9.0), 1.9375);
+        assert_eq!(level_bias(1.0, f32::NAN), 1.0);
+        assert_eq!(level_bias(-15.5, -2.0), -16.0);
     }
 
     #[test]
