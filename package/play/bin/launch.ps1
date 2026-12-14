@@ -72,6 +72,9 @@ $env:LARP_VODKA_MIPS_TRIM_ONCE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 
 $env:LARP_VODKA_SKIP_USED_BY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_TARGETED_BARRIERS = "0"  # OFF 12-13 (kit 6, LarpRTX): on, the game closed ~18 s after start (host command list would not close); off in code too
 $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resolution on, 30.8-33.2 vs 33.2 fps with both off; one start hung with both on
+# $env:LARP_WARM_MANIFEST_LCITY = "0"  # larpcity 729379e1/79b713e0: panel, overlay, display, DualSense, haptics and host fast path switches keep the warm manifest (0 restores the old identity)
+# $env:LARP_WORLD_LOAD_HIGH_CAP = "0"  # larpcity 79b713e0: world load caps 2048/4096 on PCs with 32/48 GiB commit headroom and enough physical RAM (0 restores the 1024 ceiling; only with LARP_KEEP_WORLD_LOAD on)
+# $env:LARP_CONSOLE_ORDERLY = "0"  # larpcity 6d00aae1: Ctrl+C / console close drains queued saves before releasing the pads (0 restores the pad-only release)
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---
