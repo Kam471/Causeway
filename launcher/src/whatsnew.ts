@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.8',
+    lines: [
+      'Last co-op session recap with readiness checklist and scrubbed Copy co-op summary',
+      'History card now reports read failures instead of staying on Reading...',
+      'Layer v20: RR guide decode verified to compile; reactive-mask experiment gating fixed',
+    ],
+  },
+  {
     version: '1.4.7',
     lines: [
       'Recent sessions and trends card on Play with a base-FPS sparkline and Copy history',
