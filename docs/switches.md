@@ -50,6 +50,9 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_DLSS_RR_PRESET` | ray reconstruction model | which model ray reconstruction uses. empty = the default | not in the script |
 | `LARP_DLSS_PRESET` | dlss model | k is faster on rtx 50, m a touch sharper | on: K |
 | `LARP_RR_KEEP_LARGER_GBUFFER` | keep larger g-buffer for ray reconstruction | opt-in (off by default): a smaller same-layout G-buffer bind does not replace a larger seen G-buffer that is still fresh, so DLSS Ray Reconstruction does not briefly fall back to Super Resolution (with its feature recreation, history reset and noisy burst) on a transient smaller pause/menu bind. Only explicit 1/on/true/yes enables it; unset/0/off/false/no is exactly the old behaviour. Assumes the guide targets are the same textures frame to frame; if the title really renders at the smaller size, RR reads the larger bind's stale guides for up to the fresh window instead. No shader-cache impact | off (commented) |
+| `LARP_RR_SPEC_ALBEDO` | rr specular albedo | ray reconstruction only. envbrdf = the pre-integrated environment BRDF of (specular colour, roughness, facing angle) instead of the bare specular colour (from OP-lite aac3f7b); f0/unset = the current bare decode | off (commented `envbrdf`) |
+| `LARP_RR_REACTIVE_MASK` | rr reactive mask | ray reconstruction only. 1 = also hand DLSS a reactive mask from the upscaler colour, saturate((luma-4)/12)*0.85 (from Vodka 08aa0a4); unset/0 = no mask, as before | off (commented `1`) |
+| `LARP_RR_MOIRE_FIX` | rr moire fix | ray reconstruction only. 1 = keep the signed normal-to-view dot, clamped saturate(abs(NoV)) inside the environment BRDF (from Vodka 8c65543); no effect with bare F0 | off (commented `1`) |
 
 ## frames
 
