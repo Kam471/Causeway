@@ -5,6 +5,7 @@
 
 mod achicons;
 mod autoset;
+mod cachecard;
 mod deps;
 mod discord;
 mod gamefiles;
@@ -14,6 +15,7 @@ mod online;
 mod pcsetup;
 mod precompile;
 mod rig;
+mod saveimport;
 mod saveshare;
 mod update;
 
@@ -301,6 +303,48 @@ fn clear_cache(app: State<'_, App>) -> Reply<u64> {
         return Err("The shaders are being prepared: wait for it first".to_owned());
     }
     reply(rig::clear_cache(&app.paths))
+}
+
+/// the shader cache card in settings: old caches, the last prepare, the driver's cache
+#[tauri::command(async)]
+fn cache_card(app: State<'_, App>) -> cachecard::Card {
+    cachecard::card(&app.paths)
+}
+
+#[tauri::command(async)]
+fn cache_clear_old(app: State<'_, App>) -> Reply<u64> {
+    if precompile::active() {
+        return Err("The shaders are being prepared: wait for it first".to_owned());
+    }
+    reply(cachecard::clear_old(&app.paths))
+}
+
+#[tauri::command(async)]
+fn driver_cache_clear() -> Reply<cachecard::Cleared> {
+    if precompile::active() {
+        return Err("The shaders are being prepared: wait for it first".to_owned());
+    }
+    reply(cachecard::clear_driver_cache())
+}
+
+/// opens one of the pages pcsetup::PAGES names (a driver download page) in the browser
+#[tauri::command(async)]
+fn open_page(key: String) -> Reply<()> {
+    reply(pcsetup::open_page(&key))
+}
+
+/// the story slots in a folder of another install, read only
+#[tauri::command(async)]
+fn save_import_scan(app: State<'_, App>, dir: String) -> Reply<Vec<saveimport::Found>> {
+    reply(saveimport::scan(&app.paths, std::path::Path::new(&dir)))
+}
+
+/// one slot of another install into play\data, after a backup
+#[tauri::command(async)]
+fn save_import(app: State<'_, App>, dir: String, folder: String) -> Reply<saveshare::Installed> {
+    // the same lock as launch and restore, so play\data has one writer at a time
+    let _lock = app.io.lock().unwrap();
+    reply(saveimport::import(&app.paths, std::path::Path::new(&dir), &folder))
 }
 
 #[tauri::command(async)]
@@ -668,9 +712,39 @@ fn coop_line(path: &std::path::Path, max: usize) -> Option<String> {
 
 // ---- self-update (update.rs), add-ons (deps.rs) and the game file check (gamefiles.rs) ----
 
+/// `tests`: the test channel (also pre-releases)
 #[tauri::command(async)]
-fn update_check() -> Reply<update::UpdateInfo> {
-    reply(update::check(env!("CARGO_PKG_VERSION")))
+fn update_check(tests: Option<bool>) -> Reply<update::UpdateInfo> {
+    reply(update::check(env!("CARGO_PKG_VERSION"), tests.unwrap_or(false)))
+}
+
+#[derive(Serialize)]
+struct UpdateHistory {
+    history: Vec<update::Installed>,
+    /// the version reinstall previous would put back
+    previous: Option<String>,
+}
+
+#[tauri::command(async)]
+fn update_history() -> UpdateHistory {
+    let history = update::read_history();
+    let previous = update::previous(&history, env!("CARGO_PKG_VERSION"));
+    UpdateHistory { history, previous }
+}
+
+/// The release update_download fetches: the newest (test channel or not), or `version`, which must
+/// be the previous version of the history.
+fn update_target(tests: bool, version: Option<String>) -> Reply<update::UpdateInfo> {
+    let current = env!("CARGO_PKG_VERSION");
+    match version {
+        None => reply(update::check(current, tests)),
+        Some(v) => {
+            if update::previous(&update::read_history(), current).as_deref() != Some(v.as_str()) {
+                return Err("Only the version before this one can be put back".to_owned());
+            }
+            reply(update::check_version(current, &v))
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -682,11 +756,11 @@ struct Progress {
 
 /// Downloads and verifies the setup; returns its path for update_install.
 #[tauri::command(async)]
-fn update_download(handle: tauri::AppHandle) -> Reply<String> {
+fn update_download(handle: tauri::AppHandle, tests: Option<bool>, version: Option<String>) -> Reply<String> {
     if rig::game_running() {
         return Err("Close the game first: Causeway never updates while it runs".to_owned());
     }
-    let info = reply(update::check(env!("CARGO_PKG_VERSION")))?;
+    let info = update_target(tests.unwrap_or(false), version)?;
     let path = reply(update::download(&info, |done, total| {
         let _ = handle.emit("update-progress", Progress { id: "causeway".into(), done, total });
     }))?;
@@ -846,6 +920,10 @@ fn main() {
                 let _ = app.deep_link().register("causeway");
             }
             build_tray(app)?;
+            // the update history: the running version goes on top when it is new (local file only)
+            std::thread::spawn(|| {
+                update::note_running(env!("CARGO_PKG_VERSION"));
+            });
             app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), game_check: Mutex::new(None) });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
@@ -877,6 +955,13 @@ fn main() {
             read_run,
             startup,
             cache_info,
+            cache_card,
+            cache_clear_old,
+            driver_cache_clear,
+            open_page,
+            save_import_scan,
+            save_import,
+            update_history,
             saves_info,
             backup_saves,
             copy_backup_to,

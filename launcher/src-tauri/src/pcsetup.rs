@@ -41,16 +41,22 @@ pub struct Check {
     pub admin: bool,
     /// the fix needs a restart of windows
     pub reboot: bool,
+    /// a page the row offers instead of a fix, a key of PAGES (opened in the browser)
+    pub link: Option<&'static str>,
 }
 
 impl Check {
     fn new(id: &'static str, title: &'static str, tone: Tone, detail: impl Into<String>) -> Check {
-        Check { id, title, tone, detail: detail.into(), fix: None, admin: false, reboot: false }
+        Check { id, title, tone, detail: detail.into(), fix: None, admin: false, reboot: false, link: None }
     }
     fn fix(mut self, label: &'static str, admin: bool, reboot: bool) -> Check {
         self.fix = Some(label);
         self.admin = admin;
         self.reboot = reboot;
+        self
+    }
+    fn link(mut self, key: &'static str) -> Check {
+        self.link = Some(key);
         self
     }
 }
@@ -326,11 +332,169 @@ fn check_firewall(paths: &Paths) -> Option<Check> {
     })
 }
 
+/* ---- the graphics driver ---- */
+
+/// PCI vendor ids as the layer's start banner prints them.
+pub const VENDOR_NVIDIA: u32 = 0x10de;
+pub const VENDOR_AMD: u32 = 0x1002;
+pub const VENDOR_INTEL: u32 = 0x8086;
+
+/// The oldest driver each vendor's row calls fine: (vendor, name, minimum as (major, minor), page key).
+/// Kept conservative on purpose: only a driver that is clearly too old for this build gets a warning.
+/// NVIDIA: the rig and its testers play on the 580 branch and newer (the owner's pc runs a 62x
+/// driver); nothing older is tested with the game layer, its ray tracing or DLSS frame generation.
+/// So below 580 is a warning with a link to the driver page, never a block.
+/// AMD and Intel print driver numbers in other schemes and the layer is not tested on them, so they
+/// get no minimum: their row only names the driver and links the vendor page.
+pub const DRIVER_MIN: &[(u32, &str, Option<(u32, u32)>, &str)] = &[
+    (VENDOR_NVIDIA, "NVIDIA", Some((580, 0)), "driver-nvidia"),
+    (VENDOR_AMD, "AMD", None, "driver-amd"),
+    (VENDOR_INTEL, "Intel", None, "driver-intel"),
+];
+
+/// The only pages causeway opens in the browser: key, address. Nothing from the page picks an address.
+pub const PAGES: &[(&str, &str)] = &[
+    ("driver-nvidia", "https://www.nvidia.com/en-us/drivers/"),
+    ("driver-amd", "https://www.amd.com/en/support/download/drivers.html"),
+    ("driver-intel", "https://www.intel.com/content/www/us/en/download-center/home.html"),
+];
+
+pub fn page_url(key: &str) -> Option<&'static str> {
+    PAGES.iter().find(|(k, _)| *k == key).map(|(_, url)| *url)
+}
+
+/// Opens one of PAGES in the default browser.
+pub fn open_page(key: &str) -> Result<()> {
+    let Some(url) = page_url(key) else { bail!("Unknown page") };
+    let explorer = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("explorer.exe");
+    Command::new(explorer).arg(url).spawn().context("Opening the browser")?;
+    Ok(())
+}
+
+/// `gpu   NVIDIA ... (vendor 0x10de, device 0x2c05), driver 621.24; ...`: (vendor, driver).
+pub fn gpu_driver_of(line: &str) -> Option<(u32, String)> {
+    let line = line.trim_start();
+    if !line.starts_with("gpu") {
+        return None;
+    }
+    let at = line.find("(vendor ")? + "(vendor ".len();
+    let rest = &line[at..];
+    let id = rest.split([',', ')', ' ']).next()?.trim();
+    let vendor = u32::from_str_radix(id.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
+    let after = &rest[rest.find("), driver ")? + "), driver ".len()..];
+    let driver: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+    (!driver.is_empty()).then_some((vendor, driver))
+}
+
+/// "621.24" as (621, 24); "580" as (580, 0). None when it does not start with a number.
+pub fn driver_number(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().map(|m| m.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|m| !m.is_empty()).map_or(Some(0), |m| m.parse().ok())?;
+    Some((major, minor))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum DriverVerdict {
+    /// at or above the vendor's minimum
+    Fine,
+    /// below it: (the minimum's major number)
+    Old(u32),
+    /// no minimum for this vendor, or a number that can not be read
+    Unknown,
+}
+
+pub fn driver_verdict(vendor: u32, driver: &str) -> DriverVerdict {
+    let Some((_, _, Some(min), _)) = DRIVER_MIN.iter().find(|(v, ..)| *v == vendor) else { return DriverVerdict::Unknown };
+    match driver_number(driver) {
+        Some(have) if have >= *min => DriverVerdict::Fine,
+        Some(_) => DriverVerdict::Old(min.0),
+        None => DriverVerdict::Unknown,
+    }
+}
+
+/// The gpu line of the newest log: the layer prints it at every start.
+fn log_gpu(paths: &Paths) -> Option<(u32, String)> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(&paths.log).ok()?.take(256 * 1024).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.lines().find_map(|l| gpu_driver_of(&crate::model::strip_ansi(l)))
+}
+
+fn check_driver(paths: &Paths) -> Check {
+    let title = "Graphics driver";
+    let Some((vendor, driver)) = log_gpu(paths) else {
+        return Check::new("driver", title, Tone::Info, "Read from the game's log: it shows after the first start.");
+    };
+    let entry = DRIVER_MIN.iter().find(|(v, ..)| *v == vendor);
+    let name = entry.map_or("Your", |e| e.1);
+    let page = entry.map(|e| e.3);
+    let check = match driver_verdict(vendor, &driver) {
+        DriverVerdict::Fine => Check::new("driver", title, Tone::Ok, format!("{name} driver {driver}.")),
+        DriverVerdict::Old(min) => Check::new(
+            "driver",
+            title,
+            Tone::Warn,
+            format!("{name} driver {driver} is older than {min}. Old drivers are the most common cause of GPU resets and frame generation trouble."),
+        ),
+        DriverVerdict::Unknown => Check::new("driver", title, Tone::Info, format!("Driver {driver}. No minimum is known for this card.")),
+    };
+    match page {
+        Some(key) => check.link(key),
+        None => check,
+    }
+}
+
+/* ---- the windows gpu timeout (TDR) ---- */
+
+/// Windows' own wait when TdrDelay is not set, in seconds.
+pub const TDR_DEFAULT: u32 = 2;
+/// Below this the row recommends raising it.
+pub const TDR_MIN: u32 = 8;
+/// What the fix sets.
+pub const TDR_SET: u32 = 10;
+
+/// TdrDelay as `reg query` gives it (None: not set, so windows waits TDR_DEFAULT seconds):
+/// Some(seconds) when it is high enough, Err(seconds now) when it is worth raising.
+pub fn tdr_state(value: Option<u32>) -> std::result::Result<u32, u32> {
+    match value {
+        Some(s) if s >= TDR_MIN => Ok(s),
+        Some(s) => Err(s),
+        None => Err(TDR_DEFAULT),
+    }
+}
+
+fn check_tdr() -> Check {
+    let title = "GPU timeout (TDR)";
+    let raw = reg_value(GRAPHICS_KEY, "TdrDelay");
+    let value = raw.as_deref().and_then(dword);
+    match tdr_state(value) {
+        Ok(s) => Check::new("tdr", title, Tone::Ok, format!("Windows waits {s} s before it resets a busy graphics card.")),
+        Err(s) => Check::new(
+            "tdr",
+            title,
+            Tone::Warn,
+            format!(
+                "Windows resets the graphics card after {s} s{}. Long shader builds and ray tracing at high resolution can hit that and crash with device removed. {TDR_SET} s is recommended. Needs a restart of Windows.",
+                if value.is_none() { " (the Windows default)" } else { "" }
+            ),
+        )
+        .fix("Raise to 10 s", true, true),
+    }
+}
+
+fn tdr_fix() -> String {
+    format!("Set-ItemProperty -Path 'Registry::{GRAPHICS_KEY}' -Name TdrDelay -Type DWord -Value {TDR_SET} -ErrorAction Stop")
+}
+
 pub fn run_checks(paths: &Paths) -> Vec<Check> {
     let procs = processes();
     let firewall = check_firewall(paths);
     let mut checks = vec![
+        check_driver(paths),
         check_nvprofile(paths),
+        check_tdr(),
         check_hags(),
         check_pagefile(),
         check_defender(paths),
@@ -384,6 +548,13 @@ pub fn apply(paths: &Paths, id: &str) -> Result<String> {
             }
             Ok("The pagefile is system managed. Restart Windows to use it.".into())
         }
+        "tdr" => {
+            let code = elevated(&tdr_fix())?;
+            if code != 0 {
+                bail!("Windows refused the change (exit {code})");
+            }
+            Ok(format!("The GPU timeout is {TDR_SET} s. Restart Windows to use it."))
+        }
         "firewall" => {
             let code = elevated(&firewall_fix(&paths.exe.to_string_lossy()))?;
             if code != 0 {
@@ -432,6 +603,7 @@ fn fix_step(paths: &Paths, id: &str) -> Result<(String, String)> {
                 "The pagefile is system managed.".into(),
             )
         }
+        "tdr" => (tdr_fix(), format!("The GPU timeout is {TDR_SET} s.")),
         "firewall" => (firewall_fix(&paths.exe.to_string_lossy()), format!("Co-op hosting is allowed for {}.", paths.exe_name())),
         other => bail!("Nothing to fix for {other}"),
     })
@@ -521,6 +693,50 @@ mod tests {
         assert!(outer.starts_with("$ErrorActionPreference = 'Stop'; try { $p = Start-Process powershell.exe -Verb RunAs"));
         assert!(outer.contains("'-Command','exit 0' } catch { exit 1223 }"));
         assert!(outer.ends_with("if (-not $p) { exit 1223 }; exit $p.ExitCode"));
+    }
+
+    #[test]
+    fn the_driver_is_read_from_the_gpu_line() {
+        let line = "gpu            ACME ACME Pixel 9000 (vendor 0x10de, device 0x2c05), driver 621.24; SM 6.8, 15995 MiB own memory";
+        assert_eq!(gpu_driver_of(line), Some((VENDOR_NVIDIA, "621.24".into())));
+        assert_eq!(gpu_driver_of("gpu  Card (vendor 0x1002, device 0x1), driver 32.0.21001.9024; x"), Some((VENDOR_AMD, "32.0.21001.9024".into())));
+        assert_eq!(gpu_driver_of("settings  nothing"), None);
+        assert_eq!(gpu_driver_of("gpu  Card (vendor 0x10de)"), None);
+    }
+
+    #[test]
+    fn drivers_compare_against_the_vendor_minimum() {
+        assert_eq!(driver_number("621.24"), Some((621, 24)));
+        assert_eq!(driver_number("580"), Some((580, 0)));
+        assert_eq!(driver_number("x.1"), None);
+        assert_eq!(driver_verdict(VENDOR_NVIDIA, "621.24"), DriverVerdict::Fine);
+        assert_eq!(driver_verdict(VENDOR_NVIDIA, "580.00"), DriverVerdict::Fine);
+        assert_eq!(driver_verdict(VENDOR_NVIDIA, "579.99"), DriverVerdict::Old(580));
+        assert_eq!(driver_verdict(VENDOR_NVIDIA, "566.36"), DriverVerdict::Old(580));
+        assert_eq!(driver_verdict(VENDOR_NVIDIA, "beta"), DriverVerdict::Unknown);
+        // no minimum for these: never a warning
+        assert_eq!(driver_verdict(VENDOR_AMD, "1.0"), DriverVerdict::Unknown);
+        assert_eq!(driver_verdict(0x1234, "1.0"), DriverVerdict::Unknown);
+    }
+
+    #[test]
+    fn every_driver_row_has_a_known_page() {
+        for (_, _, _, key) in DRIVER_MIN {
+            assert!(page_url(key).is_some_and(|u| u.starts_with("https://")), "{key}");
+        }
+        assert_eq!(page_url("https://example.com"), None);
+    }
+
+    #[test]
+    fn the_tdr_delay_is_read() {
+        assert_eq!(tdr_state(None), Err(2));
+        assert_eq!(tdr_state(Some(2)), Err(2));
+        assert_eq!(tdr_state(Some(7)), Err(7));
+        assert_eq!(tdr_state(Some(8)), Ok(8));
+        assert_eq!(tdr_state(Some(60)), Ok(60));
+        let text = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\r\n    TdrDelay    REG_DWORD    0xa\r\n";
+        assert_eq!(parse_reg_value(text, "TdrDelay").as_deref().and_then(dword), Some(10));
+        assert!(tdr_fix().contains("-Name TdrDelay -Type DWord -Value 10"));
     }
 
     #[test]

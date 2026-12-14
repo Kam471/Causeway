@@ -230,6 +230,11 @@ pub struct Installed {
 /// comes first, always; only a slot with the same SARC number is replaced, never any other.
 /// The caller checks that the game is closed.
 pub fn install(paths: &Paths, unpacked: &Path, manifest: &Manifest) -> Result<Installed> {
+    install_tagged(paths, unpacked, manifest, BACKUP_TAG)
+}
+
+/// install, with the backup named `<tag>-<time>` (the save import uses its own tag).
+pub fn install_tagged(paths: &Paths, unpacked: &Path, manifest: &Manifest, tag: &str) -> Result<Installed> {
     let from = unpacked.join(&manifest.folder);
     if !from.is_dir() || !slot_folder_ok(&manifest.folder) {
         bail!("The unpacked save is not there");
@@ -237,7 +242,7 @@ pub fn install(paths: &Paths, unpacked: &Path, manifest: &Manifest) -> Result<In
     let data = rig::saves_dir(paths);
     fs::create_dir_all(&data).with_context(|| format!("Making {}", data.display()))?;
     // 1. the backup, before anything in play\data changes
-    let backup = rig::backup_saves(paths, BACKUP_TAG)?;
+    let backup = rig::backup_saves(paths, tag)?;
 
     // 2. where this pc keeps its story slots; the sender's user and title when it has none yet
     let title_dir = rig::slot_dirs(&data)

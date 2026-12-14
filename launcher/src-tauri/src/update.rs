@@ -15,6 +15,10 @@ use serde::Serialize;
 use crate::net;
 
 pub const LATEST_URL: &str = "https://api.github.com/repos/Kam471/Causeway/releases/latest";
+/// The release list (newest first, 30 a page): test builds and older versions come from here.
+pub const RELEASES_URL: &str = "https://api.github.com/repos/Kam471/Causeway/releases";
+/// The release of the game's title data: never an update, whatever it carries.
+pub const TITLE_DATA_TAG: &str = "title-data";
 const MAX_SETUP: u64 = 200 * 1024 * 1024;
 const MAX_SUMS: u64 = 64 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -118,6 +122,40 @@ pub fn first_notes_line(body: &str) -> Option<String> {
 
 /// Reads a release json (the `releases/latest` answer) against the running version.
 pub fn read_release(release: &serde_json::Value, current: &str) -> UpdateInfo {
+    read_release_as(release, current, false)
+}
+
+/// The launcher setup asset of a release: `Causeway_<version>_x64-setup.exe`.
+fn is_causeway_setup(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("causeway_") && n.ends_with("_x64-setup.exe")
+}
+
+/// The test channel's pick from the release list (newest first): the first release that is not a
+/// draft, is not the title data, and carries a Causeway_*_x64-setup.exe. Pre-releases count.
+pub fn pick_release(list: &serde_json::Value) -> Option<&serde_json::Value> {
+    list.as_array()?.iter().find(|r| {
+        !r["draft"].as_bool().unwrap_or(false)
+            && !r["tag_name"].as_str().unwrap_or("").eq_ignore_ascii_case(TITLE_DATA_TAG)
+            && r["assets"].as_array().is_some_and(|a| a.iter().any(|x| is_causeway_setup(x["name"].as_str().unwrap_or(""))))
+    })
+}
+
+/// The release in the list that offers launcher `version` (for reinstall previous); never a draft
+/// or the title data.
+pub fn release_of_version<'a>(list: &'a serde_json::Value, version: &str) -> Option<&'a serde_json::Value> {
+    let want = Version::parse(version)?;
+    list.as_array()?.iter().find(|r| {
+        if r["draft"].as_bool().unwrap_or(false) || r["tag_name"].as_str().unwrap_or("").eq_ignore_ascii_case(TITLE_DATA_TAG) {
+            return false;
+        }
+        let tag = r["tag_name"].as_str().unwrap_or("");
+        r["assets"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).filter(|n| is_causeway_setup(n)).any(|n| offered_version(tag, n).as_ref() == Some(&want))
+    })
+}
+
+/// read_release; `older` offers the release even when it is not newer (reinstall previous).
+pub fn read_release_as(release: &serde_json::Value, current: &str, older: bool) -> UpdateInfo {
     let tag = release["tag_name"].as_str().unwrap_or("").to_owned();
     let assets = release["assets"].as_array().cloned().unwrap_or_default();
     let name_of = |a: &serde_json::Value| a["name"].as_str().unwrap_or("").to_owned();
@@ -150,8 +188,13 @@ pub fn read_release(release: &serde_json::Value, current: &str) -> UpdateInfo {
         info.note = Some("The latest release has no version number".to_owned());
         return info;
     };
-    info.latest = Some(format!("{}.{}.{}", offered.nums[0], offered.nums[1], offered.nums[2]));
-    if offered <= have {
+    info.latest = Some(match &offered.pre {
+        Some(pre) => format!("{}.{}.{}-{pre}", offered.nums[0], offered.nums[1], offered.nums[2]),
+        None => format!("{}.{}.{}", offered.nums[0], offered.nums[1], offered.nums[2]),
+    });
+    if older && offered == have {
+        info.note = Some("That is the version running now".to_owned());
+    } else if !older && offered <= have {
         info.note = Some("Causeway is up to date".to_owned());
     } else if info.sums_url.is_empty() {
         info.note = Some("An update is out but has no SHA256SUMS, so it is not offered".to_owned());
@@ -173,9 +216,93 @@ pub fn release_url_ok(url: &str, tag: &str) -> bool {
     url.strip_prefix(&prefix).is_some_and(|file| !file.is_empty() && !file.contains(['/', '\\', '?', '#']) && file != "." && file != "..")
 }
 
-pub fn check(current: &str) -> Result<UpdateInfo> {
-    let json = net::get_json(LATEST_URL)?;
-    Ok(read_release(&json, current))
+/// The update check. `tests`: the test channel, which also offers pre-releases.
+pub fn check(current: &str, tests: bool) -> Result<UpdateInfo> {
+    if !tests {
+        let json = net::get_json(LATEST_URL)?;
+        return Ok(read_release(&json, current));
+    }
+    let list = net::get_json(RELEASES_URL)?;
+    match pick_release(&list) {
+        Some(r) => Ok(read_release(r, current)),
+        None => Ok(UpdateInfo { note: Some("No release has a launcher setup".to_owned()), ..read_release(&serde_json::json!({}), current) }),
+    }
+}
+
+/// The release of an older launcher version, offered for reinstall.
+pub fn check_version(current: &str, version: &str) -> Result<UpdateInfo> {
+    let list = net::get_json(RELEASES_URL)?;
+    let release = release_of_version(&list, version).with_context(|| format!("No release of Causeway {version} with a setup was found"))?;
+    let info = read_release_as(release, current, true);
+    if !info.available {
+        bail!("{}", info.note.clone().unwrap_or_else(|| "That release can not be installed".to_owned()));
+    }
+    Ok(info)
+}
+
+/* ---- update history: the versions this pc ran, newest first ---- */
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
+pub struct Installed {
+    pub version: String,
+    /// local "2026-12-14 09:30" when this version first started
+    pub since: String,
+}
+
+const HISTORY_KEEP: usize = 10;
+
+/// The history with `version` on top: a version already on top stays as it is (same start), a
+/// version seen before moves up with the new time. At most HISTORY_KEEP entries.
+pub fn record(mut history: Vec<Installed>, version: &str, now: &str) -> Vec<Installed> {
+    if history.first().is_some_and(|h| h.version == version) {
+        return history;
+    }
+    history.retain(|h| h.version != version);
+    history.insert(0, Installed { version: version.to_owned(), since: now.to_owned() });
+    history.truncate(HISTORY_KEEP);
+    history
+}
+
+/// The version before the one running: the newest entry that is not `current`.
+pub fn previous(history: &[Installed], current: &str) -> Option<String> {
+    history.iter().find(|h| h.version != current).map(|h| h.version.clone())
+}
+
+fn history_file() -> Result<PathBuf> {
+    Ok(private_base()?.parent().context("No data folder")?.join("update-history.json"))
+}
+
+pub fn read_history() -> Vec<Installed> {
+    history_file()
+        .ok()
+        .and_then(|f| fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice::<Vec<Installed>>(&b).ok())
+        .map(|mut h| {
+            h.retain(|e| Version::parse(&e.version).is_some());
+            h.truncate(HISTORY_KEEP);
+            h
+        })
+        .unwrap_or_default()
+}
+
+/// At every start: the running version goes on top of the history when it is new.
+pub fn note_running(version: &str) -> Vec<Installed> {
+    let before = read_history();
+    let after = record(before.clone(), version, &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+    if after != before {
+        if let Ok(f) = history_file() {
+            if let Some(dir) = f.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            if let Ok(json) = serde_json::to_vec_pretty(&after) {
+                let tmp = f.with_extension("json.tmp");
+                if fs::write(&tmp, json).is_ok() {
+                    let _ = fs::rename(&tmp, &f);
+                }
+            }
+        }
+    }
+    after
 }
 
 /// The sha256 SHA256SUMS gives for `name`: lines of `<hash>  <name>` or `<hash> *<name>`.
@@ -435,6 +562,71 @@ mod tests {
         let r = release("title-data", &["something.zip"]);
         let i = read_release(&r, "0.1.0");
         assert!(!i.available && i.note.is_some());
+    }
+
+    fn listed(tag: &str, assets: &[&str], draft: bool, pre: bool) -> serde_json::Value {
+        let mut r = release(tag, assets);
+        r["draft"] = serde_json::json!(draft);
+        r["prerelease"] = serde_json::json!(pre);
+        r
+    }
+
+    #[test]
+    fn the_test_channel_takes_the_first_usable_release() {
+        let list = serde_json::json!([
+            listed("v1.4.0", &["Causeway_1.4.0_x64-setup.exe", "SHA256SUMS"], true, false),
+            listed("title-data", &["Causeway_9.9.9_x64-setup.exe", "data.zip"], false, false),
+            listed("v1.3.0-beta.1", &["causeway-build.zip"], false, true),
+            listed("v1.3.0-beta.2", &["Causeway_1.3.0-beta.2_x64-setup.exe", "SHA256SUMS"], false, true),
+            listed("v1.2.0", &["Causeway_1.2.0_x64-setup.exe", "SHA256SUMS"], false, false),
+        ]);
+        let r = pick_release(&list).unwrap();
+        assert_eq!(r["tag_name"], "v1.3.0-beta.2");
+        let i = read_release(r, "1.2.0");
+        assert!(i.available);
+        assert_eq!(i.latest.as_deref(), Some("1.3.0-beta.2"));
+        // the beta is older than a finished 1.3.0
+        assert!(!read_release(r, "1.3.0").available);
+        assert!(pick_release(&serde_json::json!([listed("title-data", &["Causeway_1.0.0_x64-setup.exe"], false, false)])).is_none());
+        assert!(pick_release(&serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn an_older_version_is_found_and_offered() {
+        let list = serde_json::json!([
+            listed("v1.2.0", &["Causeway_1.2.0_x64-setup.exe", "SHA256SUMS"], false, false),
+            listed("title-data", &["Causeway_1.1.0_x64-setup.exe", "SHA256SUMS"], false, false),
+            listed("v1.1.0", &["Causeway_1.1.0_x64-setup.exe", "SHA256SUMS"], false, false),
+        ]);
+        let r = release_of_version(&list, "1.1.0").unwrap();
+        assert_eq!(r["tag_name"], "v1.1.0");
+        assert!(!read_release(r, "1.2.0").available);
+        let i = read_release_as(r, "1.2.0", true);
+        assert!(i.available && i.latest.as_deref() == Some("1.1.0"));
+        assert!(!read_release_as(release_of_version(&list, "1.2.0").unwrap(), "1.2.0", true).available);
+        assert!(release_of_version(&list, "1.0.0").is_none());
+        // without sums an older one is not offered either
+        let list = serde_json::json!([listed("v1.0.0", &["Causeway_1.0.0_x64-setup.exe"], false, false)]);
+        assert!(!read_release_as(release_of_version(&list, "1.0.0").unwrap(), "1.2.0", true).available);
+    }
+
+    #[test]
+    fn the_history_keeps_the_versions_in_order() {
+        let h = record(Vec::new(), "1.1.0", "a");
+        let h = record(h, "1.1.0", "b");
+        assert_eq!(h, vec![Installed { version: "1.1.0".into(), since: "a".into() }]);
+        let h = record(h, "1.2.0", "c");
+        assert_eq!(previous(&h, "1.2.0").as_deref(), Some("1.1.0"));
+        // stepping back moves 1.1.0 up; 1.2.0 is then the previous one
+        let h = record(h, "1.1.0", "d");
+        assert_eq!(h.iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), vec!["1.1.0", "1.2.0"]);
+        assert_eq!(previous(&h, "1.1.0").as_deref(), Some("1.2.0"));
+        let mut h = h;
+        for i in 0..20 {
+            h = record(h, &format!("2.0.{i}"), "e");
+        }
+        assert_eq!(h.len(), HISTORY_KEEP);
+        assert_eq!(previous(&[], "1.0.0"), None);
     }
 
     #[test]

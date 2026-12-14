@@ -258,6 +258,9 @@ export const META: Record<string, Meta> = {
   LARP_DSTORAGE_READ_RANGE: ['Bad read guard', 'performance', 'A bad streaming read fails fast', INV],
   LARP_DSTORAGE_STAGING_CLAMP: ['Staging size clamp', 'performance', 'A bad staging size setting clamps', INV],
   LARP_BUFFER_EXTENT: ['Buffer size guard', 'performance', 'Overflowing buffer sizes refused', INV],
+  // ab-1214 kit 8: on in the build, the daily script's "0" line turns them off after its a/b
+  LARP_KEEP_WORLD_LOAD: ['Keep world loading', 'performance', 'Off in the script: no FPS gain, one start hung', INV],
+  LARP_TIMER_RES: ['Fine timer resolution', 'performance', 'Off in the script: no FPS gain in tests', INV],
   LARP_IMAGE_TMP_UNIQUE: ['Safe game image cache', 'game', 'Two launches cannot corrupt the cached image', INV],
   LARP_MOUSE_PACKET_ATOMIC: ['Smoother diagonal mouse', 'input', 'Diagonal mouse moves stay in one frame', INV],
   LARP_PS_SLOT_KEEP: ['DualSense keeps its slot', 'input', 'Keeps the slot and rumble when another pad drops', INV],

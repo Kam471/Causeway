@@ -12,6 +12,8 @@ import { featureOf, stateText } from './features'
 import type { Op } from './features'
 import { changesOnly, detectedMore, detectedText, pickFrameCap, pickNotes, pickProfile, WHY } from './autoset-pick'
 import type { Detected } from './autoset-pick'
+import { pickSig, readPickSeen, REOFFER_KEY, shouldReoffer } from './advice'
+import type { PickSeen } from './advice'
 import type { SwitchValue, SwitchView } from './types'
 import './autoset.css'
 
@@ -180,6 +182,81 @@ async function applyPlan(): Promise<void> {
   redraw()
 }
 
+/* ---- "new recommended settings for your pc" after an update (the idea of clancy-larp's m_reco_new) ---- */
+
+/** the look this start took, kept once the card is answered (or when there is nothing to offer) */
+let reofferNow: PickSeen | null = null
+let reofferShown = false
+
+function remember(seen: PickSeen): void {
+  try {
+    localStorage.setItem(REOFFER_KEY, JSON.stringify(seen))
+  } catch {
+    // a full or blocked storage only means the card may come again
+  }
+}
+
+/** the home's card; empty unless an update changed what auto settings would pick */
+export function reofferHtml(): string {
+  if (!reofferShown) return ''
+  const p = plan()
+  const lock = host?.running() ?? false
+  const list = p?.rows.length
+    ? `<ul class="cw-auto-list">${p.rows.map(r => `<li><span class="cw-auto-k">${esc(r.label)}:</span> <span class="cw-auto-v">${esc(r.from)} to ${esc(r.to)}</span></li>`).join('')}</ul>`
+    : ''
+  return `
+    <section class="cw-safe-offer cw-reoffer" aria-label="New recommended settings">
+      <span class="dot warn" aria-hidden="true"></span>
+      <span class="cw-safe-text">New recommended settings for your PC after the update.${list}</span>
+      <button type="button" class="btn sm primary" data-cw-auto="re-apply"${lock || applying ? ' disabled title="Close the game first"' : ''}>Apply</button>
+      <button type="button" class="btn sm ghost" data-cw-auto="re-keep"${applying ? ' disabled' : ''}>Keep mine</button>
+    </section>`
+}
+
+function drawReoffer(): void {
+  const n = document.getElementById('home-reoffer')
+  if (n && !n.contains(document.activeElement)) n.innerHTML = reofferHtml()
+  else if (n && !reofferShown) n.innerHTML = ''
+}
+
+/** once a start, after the snapshot: looks at the pc only when the launcher or the build changed
+ * since the last look, and shows the card when the pick changed and would change something */
+export async function checkReoffer(version: string, build: string): Promise<void> {
+  if (!host || !version || !build) return
+  const prev = readPickSeen(localStorage.getItem(REOFFER_KEY))
+  if (prev && prev.version === version && prev.build === build) return
+  let d: Detected
+  try {
+    const [got, m] = await Promise.all([invoke<Detected>('autoset_detect'), monitor()])
+    if (m && m.width > 0 && m.height > 0) {
+      got.width = m.width
+      got.height = m.height
+    }
+    d = got
+  } catch {
+    return
+  }
+  if (!found) found = d
+  if (phase === 'idle') phase = 'ready'
+  const names = host.switches().map(s => s.name)
+  const now: PickSeen = { version, build, sig: pickSig(pickProfile(d, names), pickFrameCap(d)) }
+  const changes = plan()?.rows.length ?? 0
+  if (shouldReoffer(prev, now, changes)) {
+    reofferNow = now
+    reofferShown = true
+  } else {
+    remember(now)
+  }
+  redraw()
+  drawReoffer()
+}
+
+function closeReoffer(): void {
+  if (reofferNow) remember(reofferNow)
+  reofferShown = false
+  drawReoffer()
+}
+
 function onClick(event: MouseEvent): void {
   const btn = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-cw-auto]')
   if (!btn || btn.disabled) return
@@ -187,6 +264,12 @@ function onClick(event: MouseEvent): void {
   const what = btn.dataset.cwAuto
   if (what === 'detect') void detect()
   else if (what === 'apply') void applyPlan()
+  else if (what === 're-apply') void applyPlan().then(() => (phase === 'applied' ? closeReoffer() : drawReoffer()))
+  else if (what === 're-keep') {
+    closeReoffer()
+    phase = 'kept'
+    redraw()
+  }
   else if (what === 'keep') {
     phase = 'kept'
     redraw()
