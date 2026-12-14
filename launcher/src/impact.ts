@@ -636,6 +636,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'When Streamline refuses frame generation (result 39, card memory), wait a second before asking again.',
     detail: 'After Streamline refuses to switch DLSS-G on (result 39), the layer re-asks at most once a second for the same count instead of on every present, and no longer switches DLSS-G off and on to clear a refusal. A count change, a menu toggle or a map/pause asks again at once. Off (0) restores the immediate retry. Not measured on this rig yet.',
   },
+  LARP_SL_RESUME_RESET: {
+    fps: 'no cost', risk: 'safe', why: 'On by default: a reset only means DLSS-G starts fresh instead of trusting stale motion.',
+    speed: 'good', ...SAME,
+    simple: 'When frame generation pauses or is refused, it restarts cleanly instead of smearing the old frames.',
+    detail: 'If more than 100 ms passed since the last accepted frame-generation present, or Streamline refused to switch generation on, the next frame resets its motion history instead of chaining onto a stale one. No off/on cycling and no new resources. Off (0) restores the old chaining. Not measured on this rig yet.',
+  },
+  LARP_SL_RESIZE_RESET: {
+    fps: 'no cost', risk: 'safe', why: 'On by default: after a resize the old sizes and counters were simply stale.',
+    speed: 'good', ...SAME,
+    simple: 'After you change resolution or fullscreen size, frame generation learns the new size and starts its stall counting over.',
+    detail: 'A resize or format change refreshes the sizes handed to Streamline (they used to be latched from the first frame) and clears the stuck-frame counters and last-frame marks. Off (0) restores the first-frame latch and the carryover. Not measured on this rig yet.',
+  },
   LARP_AUDIO_MMCSS: {
     fps: 'no cost', risk: 'safe', why: 'On: steadier sound.',
     speed: 'good', ...SAME,

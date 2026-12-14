@@ -2206,6 +2206,105 @@ static SL_WATCH: Mutex<crate::fgresume::Watch> = Mutex::new(crate::fgresume::Wat
 /// `LARP_FG_RESUME`, since the last map or pause).
 static SL_STUCK: AtomicU32 = AtomicU32::new(0);
 static SL_TRIES: AtomicU32 = AtomicU32::new(0);
+/// When the last tagged present was given to Streamline, and accepted
+/// (`LARP_SL_RESUME_RESET`): a tagged gap over 100 ms since it breaks
+/// continuity, so the constants reset as they do after a title reset.
+static SL_LAST_TAGGED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Recovery counters for the periodic running line: stuck-detector
+/// off/on toggles and toggles skipped under a result-39 refusal, presents
+/// whose constants reset under `LARP_SL_RESUME_RESET` (and the long-gap
+/// subset of them), switch-ons Streamline refused (which clear the
+/// continuity above), and resizes that cleared the recovery accounting
+/// under `LARP_SL_RESIZE_RESET`. Measurement only.
+static FG_TOGGLES: AtomicU64 = AtomicU64::new(0);
+static FG_TOGGLES_SKIPPED_39: AtomicU64 = AtomicU64::new(0);
+static SL_RESUME_RESETS: AtomicU64 = AtomicU64::new(0);
+static SL_GAP_RESETS: AtomicU64 = AtomicU64::new(0);
+static SL_REJECTED_ON_CLEARS: AtomicU64 = AtomicU64::new(0);
+static SL_RESIZE_RESETS: AtomicU64 = AtomicU64::new(0);
+
+/// The recovery counters as one compact field on the running line, so a
+/// play log shows whether the backoff, the toggle skip and the continuity
+/// resets fire - without a line per present.
+struct RecoverySnapshot {
+    backoff_suppressed: u64,
+    set_options_calls: u64,
+    toggles: u64,
+    toggles_skipped_39: u64,
+    resume_resets: u64,
+    gap_resets: u64,
+    rejected_on_clears: u64,
+    resize_resets: u64,
+}
+
+impl RecoverySnapshot {
+    fn text(&self) -> String {
+        format!(
+            "backoff_suppressed={} set_calls={} toggles={} skips39={} resume_resets={} gap_resets={} rejected_clears={} resize_resets={}",
+            self.backoff_suppressed,
+            self.set_options_calls,
+            self.toggles,
+            self.toggles_skipped_39,
+            self.resume_resets,
+            self.gap_resets,
+            self.rejected_on_clears,
+            self.resize_resets
+        )
+    }
+}
+
+fn recovery_snapshot() -> RecoverySnapshot {
+    RecoverySnapshot {
+        backoff_suppressed: crate::streamline::backoff_suppressed(),
+        set_options_calls: crate::streamline::set_options_calls(),
+        toggles: FG_TOGGLES.load(Relaxed),
+        toggles_skipped_39: FG_TOGGLES_SKIPPED_39.load(Relaxed),
+        resume_resets: SL_RESUME_RESETS.load(Relaxed),
+        gap_resets: SL_GAP_RESETS.load(Relaxed),
+        rejected_on_clears: SL_REJECTED_ON_CLEARS.load(Relaxed),
+        resize_resets: SL_RESIZE_RESETS.load(Relaxed),
+    }
+}
+
+/// A tagged gap longer than this breaks DLSS-G continuity
+/// (`LARP_SL_RESUME_RESET`, from the reset ideas in larpcity PR #6097).
+const SL_RESUME_GAP: Duration = Duration::from_millis(100);
+
+/// Whether this present's constants reset. Off: exactly the old rule
+/// (the title reset, or no earlier tagged frame). On: the old rule, or a
+/// tagged gap over `SL_RESUME_GAP` since the last accepted tagged present.
+fn resume_reset(enabled: bool, earlier_none: bool, inputs_reset: bool, gap: Option<Duration>) -> bool {
+    inputs_reset || earlier_none || (enabled && gap.is_some_and(|g| g > SL_RESUME_GAP))
+}
+
+/// Whether the earlier tagged frame is kept after asking Streamline to
+/// switch on. On: only where it accepted - a refused or backed-off on is
+/// not a continuous tagged frame, so the next present resets. Off: kept
+/// unconditionally, as before.
+fn keeps_earlier_after_on(enabled: bool, accepted: bool) -> bool {
+    !enabled || accepted
+}
+
+/// The one-frame recovery accounting a resize leaves behind, as plain
+/// values so the rule is testable without the statics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ResizeRecovery {
+    stuck: u32,
+    tries: u32,
+    given_last: bool,
+    has_timestamp: bool,
+}
+
+/// `LARP_SL_RESIZE_RESET`: a resize clears the stuck and tries counters,
+/// the "given last present" flag and the last-tagged timestamp (the
+/// wanted generated count is untouched). Off: everything carries over.
+fn reset_on_resize(enabled: bool, recovery: ResizeRecovery) -> ResizeRecovery {
+    if enabled {
+        ResizeRecovery { stuck: 0, tries: 0, given_last: false, has_timestamp: false }
+    } else {
+        recovery
+    }
+}
 
 /// A present through Streamline: `None` with generated frames, else why
 /// not; `world` where the title drew its world for it. Says what changed.
@@ -2262,6 +2361,7 @@ fn streamline_off() {
     RUNNING.store(0, Relaxed);
     forget_inputs();
     *held(&SL_EARLIER) = None;
+    *held(&SL_LAST_TAGGED) = None;
     *held(&SL_WARPED) = None;
     tracing::info!("DLSS frame generation: off; the title's frames are presented as they are");
 }
@@ -2402,6 +2502,7 @@ fn streamline_frame(
     let off = |earlier: &mut Option<View>, counter: &AtomicU64, why: Why| {
         counter.fetch_add(1, Relaxed);
         *earlier = None;
+        *held(&SL_LAST_TAGGED) = None;
         crate::streamline::dlssg(false, count);
         SL_GIVEN_LAST.store(false, Relaxed);
         sl_watch(Some(why), world);
@@ -2424,7 +2525,16 @@ fn streamline_frame(
         }
         return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed);
     }
-    let reset = inputs.reset || earlier.is_none();
+    let resume_reset_on = crate::streamline::resume_reset_enabled();
+    let now = Instant::now();
+    let gap = held(&SL_LAST_TAGGED).and_then(|t| now.checked_duration_since(t));
+    let reset = resume_reset(resume_reset_on, earlier.is_none(), inputs.reset, gap);
+    if resume_reset_on && reset {
+        SL_RESUME_RESETS.fetch_add(1, Relaxed);
+        if gap.is_some_and(|g| g > SL_RESUME_GAP) {
+            SL_GAP_RESETS.fetch_add(1, Relaxed);
+        }
+    }
     let before = earlier.unwrap_or(view);
     let [right, up, forward, position] = view.axes();
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
@@ -2630,8 +2740,21 @@ fn streamline_frame(
             tracing::debug!(path = ?path, wanted_path = ?wanted_path, whole, "frame warp: FG present not warped (DLSS-G and the host both use the unwarped picture)");
         }
     }
-    crate::streamline::dlssg(true, count);
-    *earlier = Some(view);
+    let accepted = crate::streamline::dlssg(true, count);
+    if keeps_earlier_after_on(resume_reset_on, accepted) {
+        *earlier = Some(view);
+        if resume_reset_on {
+            *held(&SL_LAST_TAGGED) = Some(now);
+        }
+    } else {
+        // Streamline refused (or backed off) this switch-on: this present
+        // is not continuous with the next, so the next one's constants
+        // reset. `SL_GIVEN_LAST` below is still set, as before, so its
+        // state is read and feeds the resume accounting.
+        *earlier = None;
+        *held(&SL_LAST_TAGGED) = None;
+        SL_REJECTED_ON_CLEARS.fetch_add(1, Relaxed);
+    }
     // The state read below is of the present before this one: of none of
     // DLSS-G's where that was made without it (`LARP_FG_RESUME`).
     let resume = crate::fgresume::on();
@@ -2714,6 +2837,7 @@ fn streamline_frame(
                     );
                 }
                 if should_toggle(set_result, presented, crate::streamline::backoff_39_enabled()) {
+                    FG_TOGGLES.fetch_add(1, Relaxed);
                     crate::streamline::dlssg(false, count);
                     SL_GIVEN_LAST.store(false, Relaxed);
                     tracing::warn!(
@@ -2732,6 +2856,7 @@ fn streamline_frame(
                          switched on again"
                     );
                 } else {
+                    FG_TOGGLES_SKIPPED_39.fetch_add(1, Relaxed);
                     // Refused (result 39), not bypassing: an off/on toggle
                     // frees nothing and stalls, so none is made. SL_STUCK
                     // was reset above and the tries counted, which bounds
@@ -2761,6 +2886,7 @@ fn streamline_frame(
                 set_result,
                 state_result,
                 buffers = crate::host::buffers(),
+                recovery = recovery_snapshot().text(),
                 "DLSS frame generation: running"
             );
         }
@@ -2771,11 +2897,39 @@ fn streamline_frame(
 /// The swap chain's buffers are about to be made again: nothing of ours
 /// waits to be shown, and no list of ours that names a buffer still runs.
 pub(crate) fn before_resize() {
+    // `LARP_SL_RESIZE_RESET`: stale one-frame accounting must not carry
+    // over a resize, and the next tagged frame refreshes the stored
+    // Streamline frame sizes (`crate::streamline::set_frame`). With the
+    // rearm-release follow-up off, a failed resize off keeps today's
+    // path: the counters are still cleared here.
+    let resize_reset_on = crate::streamline::resize_reset_enabled();
+    let recovery = reset_on_resize(
+        resize_reset_on,
+        ResizeRecovery {
+            stuck: SL_STUCK.load(Relaxed),
+            tries: SL_TRIES.load(Relaxed),
+            given_last: SL_GIVEN_LAST.load(Relaxed),
+            has_timestamp: held(&SL_LAST_TAGGED).is_some(),
+        },
+    );
+    if resize_reset_on {
+        SL_STUCK.store(recovery.stuck, Relaxed);
+        SL_TRIES.store(recovery.tries, Relaxed);
+        SL_GIVEN_LAST.store(recovery.given_last, Relaxed);
+        if !recovery.has_timestamp {
+            *held(&SL_LAST_TAGGED) = None;
+        }
+        SL_RESIZE_RESETS.fetch_add(1, Relaxed);
+    }
     if crate::streamline::active() && SL_EACH.load(Relaxed) != 0 {
         // Off for the resize (DLSS-G presents on a thread of its own while
         // on); the next frame with inputs turns it on again.
-        crate::streamline::dlssg(false, SL_EACH.load(Relaxed));
+        let off_ok = crate::streamline::dlssg(false, SL_EACH.load(Relaxed));
+        if !off_ok {
+            tracing::debug!("DLSS frame generation: switch-off for a resize was refused; continuing with the resize");
+        }
         *held(&SL_EARLIER) = None;
+        *held(&SL_LAST_TAGGED) = None;
     }
     *held(&SL_WARPED) = None;
     if let Some(p) = held(&SL_SIDE).as_mut() {
@@ -3030,6 +3184,68 @@ mod stuck_why_tests {
         assert!(should_toggle(5, 1, true));
         // Backoff off (LARP_SL_39_BACKOFF=0): today's always-toggle.
         assert!(should_toggle(OUT_OF_VRAM, 1, false));
+    }
+
+    #[test]
+    fn a_tagged_gap_over_100ms_resets_only_when_resume_reset_is_on() {
+        use std::time::Duration;
+        // Off: exactly the old rule (title reset, or no earlier frame); a
+        // long gap alone changes nothing.
+        assert!(!resume_reset(false, false, false, Some(Duration::from_millis(101))));
+        assert!(!resume_reset(false, false, false, Some(Duration::from_secs(5))));
+        assert!(resume_reset(false, true, false, None));
+        assert!(resume_reset(false, false, true, None));
+        // On: 99 ms and exactly 100 ms keep continuity, 101 ms resets.
+        assert!(!resume_reset(true, false, false, Some(Duration::from_millis(99))));
+        assert!(!resume_reset(true, false, false, Some(Duration::from_millis(100))));
+        assert!(resume_reset(true, false, false, Some(Duration::from_millis(101))));
+        // On: no earlier frame (e.g. after a rejected switch-on cleared
+        // it) and a title reset still reset, and no timestamp alone does not.
+        assert!(resume_reset(true, true, false, None));
+        assert!(resume_reset(true, false, true, None));
+        assert!(!resume_reset(true, false, false, None));
+    }
+
+    #[test]
+    fn a_rejected_switch_on_clears_continuity_only_when_resume_reset_is_on() {
+        // Accepted: the earlier frame and timestamp are kept (the next
+        // present measures its gap from this one).
+        assert!(keeps_earlier_after_on(true, true));
+        // Rejected or backed off: cleared, so the next present resets.
+        assert!(!keeps_earlier_after_on(true, false));
+        // Off: the old unconditional keep, accepted or not.
+        assert!(keeps_earlier_after_on(false, true));
+        assert!(keeps_earlier_after_on(false, false));
+    }
+
+    #[test]
+    fn a_resize_clears_stale_recovery_only_when_resize_reset_is_on() {
+        let stale = ResizeRecovery { stuck: 599, tries: 1, given_last: true, has_timestamp: true };
+        assert_eq!(
+            reset_on_resize(true, stale),
+            ResizeRecovery { stuck: 0, tries: 0, given_last: false, has_timestamp: false }
+        );
+        // Off: the old carryover, untouched.
+        assert_eq!(reset_on_resize(false, stale), stale);
+    }
+
+    #[test]
+    fn the_recovery_snapshot_names_every_counter() {
+        let text = RecoverySnapshot {
+            backoff_suppressed: 12,
+            set_options_calls: 34,
+            toggles: 2,
+            toggles_skipped_39: 3,
+            resume_resets: 40,
+            gap_resets: 5,
+            rejected_on_clears: 6,
+            resize_resets: 1,
+        }
+        .text();
+        assert_eq!(
+            text,
+            "backoff_suppressed=12 set_calls=34 toggles=2 skips39=3 resume_resets=40 gap_resets=5 rejected_clears=6 resize_resets=1"
+        );
     }
 
     #[test]
