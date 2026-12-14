@@ -328,7 +328,7 @@ pub extern "system" fn XDspActivate(
         let (ir, ir_floats) = (desc.ir, desc.ir_floats);
         // SAFETY: the title's impulse response, `ir_floats` floats, read
         // (copied) here at activation as the hardware takes it.
-        let ir = (!ir.is_null() && ir_floats != 0)
+        let ir = ir_readable(ir.is_null(), ir_floats, ir_bound_on())
             .then(|| unsafe { std::slice::from_raw_parts(ir, ir_floats as usize) });
         ir.and_then(conv::Convolver::new)
     } else {
@@ -427,6 +427,27 @@ pub(crate) fn module() -> HleModule {
     }
 }
 
+/// At most this many floats of an impulse response are read. The size comes
+/// from the title's description: a wrong one would read past the response,
+/// as far as 16 GiB on, on the title's mixing thread. ReVIctory/VIctory-xmem
+/// measured the title's longest response at 243,712 floats (2.5 s); this is
+/// 5.4 s at 48 kHz.
+const MAX_IR_FLOATS: u32 = 0x8_0000;
+
+/// `LARP_DSP_IR_BOUND` (default on, `0` or `off` restores): an impulse
+/// response over [`MAX_IR_FLOATS`] is not read, so the stream is not
+/// convolved. Source: VIctory-xmem 7120e7a (nightvertex), GPL-3.0.
+fn ir_bound_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DSP_IR_BOUND"))
+}
+
+/// Whether the response a description names is read: not null, not empty and,
+/// with `bounded`, not over [`MAX_IR_FLOATS`].
+fn ir_readable(null: bool, floats: u32, bounded: bool) -> bool {
+    !null && floats != 0 && (!bounded || floats <= MAX_IR_FLOATS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::conv::{BLOCK, Convolver};
@@ -462,4 +483,14 @@ mod tests {
             assert_eq!(a, b, "block {block}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_response_is_read_only_within_its_bound() {
+    assert!(ir_readable(false, MAX_IR_FLOATS, true));
+    assert!(!ir_readable(false, MAX_IR_FLOATS + 1, true));
+    assert!(ir_readable(false, MAX_IR_FLOATS + 1, false));
+    assert!(!ir_readable(true, 0x800, true));
+    assert!(!ir_readable(false, 0, true));
 }
