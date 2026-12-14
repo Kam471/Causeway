@@ -43,6 +43,21 @@ export interface RecapHint {
   text: string
 }
 
+/** one-click fix under a hint; main.ts runs it only when the button is clicked (never silently) */
+export type RecapFixKind = 'fg-ngx' | 'open-switches' | 'open-tab'
+
+export interface RecapFix {
+  id: string
+  label: string
+  kind: RecapFixKind
+  /** open-switches: the switches-page search that lists the rows (a name substring matches its family) */
+  search?: string
+  /** open-tab: the page to open */
+  tab?: string
+  /** shown as the button's tooltip: the exact rollback, where one exists */
+  note?: string
+}
+
 /** result-39 episodes at or after this earn the "kept refusing" hint */
 export const RESULT39_EPISODE_HINT = 2
 /** long frames (hitches) at or after this earn a hint; at HitchBadHint it turns bad */
@@ -129,6 +144,49 @@ export function recapHints(r: SessionRecap): RecapHint[] {
     hints.push({ tone: 'ok', text: 'Clean session, nothing in the log asks for attention.' })
   }
   return hints
+}
+
+/**
+ * Quick fixes for the card's hints, aligned with recapHints' thresholds. Pure mapping only:
+ * 'fg-ngx' is main.ts's existing next-start NGX handler, 'open-switches' pre-filters the
+ * switches page, 'open-tab' opens a page (Play carries the frame cap row). No writes happen here.
+ */
+export function recapFixes(r: SessionRecap): RecapFix[] {
+  if (!r.exists) return []
+  const fixes: RecapFix[] = []
+  const add = (f: RecapFix) => {
+    if (!fixes.some(x => x.kind === f.kind && x.search === f.search && x.tab === f.tab)) fixes.push(f)
+  }
+  if (r.fgResult39Episodes >= RESULT39_EPISODE_HINT || r.fgResult39Lines >= 3) {
+    add({ id: 'result39-ngx', label: 'Switch to NGX frame generation for next start', kind: 'fg-ngx' })
+  }
+  if (r.rrFallbacks > 0) {
+    add({ id: 'rr-upscaler', label: 'Open upscaler switches', kind: 'open-switches', search: 'LARP_UPSCALER' })
+    add({ id: 'rr-rt-preset', label: 'Open ray-tracing preset', kind: 'open-switches', search: 'LARP_RT_PRESET' })
+  }
+  const warpOffDefaults =
+    (r.warpOrbit != null && r.warpOrbit !== 0) || (r.warpStickPitch != null && r.warpStickPitch !== 0) || (r.warpEdgePad != null && r.warpEdgePad !== 96)
+  if (r.frameWarpWarped > 0 && r.distortionField === 'unavailable') {
+    add({
+      id: 'warp-field',
+      label: 'Open Frame Warp switches',
+      kind: 'open-switches',
+      search: 'LARP_FRAME_WARP',
+      note: 'Rollback: turn LARP_FRAME_WARP_FG_FIELD off (0) to go back to no distortion field.',
+    })
+  } else if (r.frameWarpWarped > 0 && (r.distortionField === 'not_seen' || warpOffDefaults)) {
+    add({
+      id: 'warp-switches',
+      label: 'Open Frame Warp switches',
+      kind: 'open-switches',
+      search: 'LARP_FRAME_WARP',
+      note: 'Rollback: turn LARP_FRAME_WARP_FG_FIELD off (0) to go back to no distortion field.',
+    })
+  }
+  if (r.hitches >= HITCH_HINT) {
+    add({ id: 'hitches-frame-cap', label: 'Open Play to lower the frame cap', kind: 'open-tab', tab: 'play' })
+  }
+  return fixes
 }
 
 /** the copy/export summary: plain lines, user paths scrubbed, no log dump */

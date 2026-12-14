@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { formatDuration, formatWhen, recapChips, recapHints, recapSummaryText } from '../src/recap.ts'
+import { formatDuration, formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from '../src/recap.ts'
 import type { SessionRecap } from '../src/recap.ts'
 import { densityFrom, nextDensity } from '../src/density.ts'
 
@@ -90,6 +90,45 @@ test('the summary scrubs user paths and carries the numbers', () => {
   assert.match(text, /Base fps: median 50, low 30/)
   assert.match(text, /Camera tuning: orbit 0\.25/)
   assert.match(text, /Worth knowing:/)
+})
+
+test('quick fixes follow the hints that earn them, and a quiet session has none', () => {
+  assert.deepEqual(recapFixes(base()), [])
+  assert.deepEqual(recapFixes(base({ exists: false })), [])
+  // a single stray line earns neither the hint nor the fix
+  assert.deepEqual(recapFixes(base({ fgResult39Episodes: 1, fgResult39Lines: 1 })), [])
+})
+
+test('result-39 stalls map to the existing NGX next-start fix', () => {
+  const fixes = recapFixes(base({ fgResult39Episodes: 2, fgResult39Lines: 3 }))
+  assert.deepEqual(fixes, [{ id: 'result39-ngx', label: 'Switch to NGX frame generation for next start', kind: 'fg-ngx' }])
+})
+
+test('RR fallback opens the upscaler family and the RT preset; hitches open Play for the frame cap', () => {
+  const fixes = recapFixes(base({ rrFallbacks: 2, hitches: 25 }))
+  assert.deepEqual(fixes.map(f => [f.kind, f.search ?? f.tab]), [
+    ['open-switches', 'LARP_UPSCALER'],
+    ['open-switches', 'LARP_RT_PRESET'],
+    ['open-tab', 'play'],
+  ])
+  // below the hitch threshold there is no frame-cap fix
+  assert.ok(!recapFixes(base({ hitches: 4 })).some(f => f.kind === 'open-tab'))
+})
+
+test('Frame Warp without a distortion field, or off-default tuning, opens the warp switches with the rollback note', () => {
+  const gone = recapFixes(base({ frameWarpWarped: 120, distortionField: 'unavailable' }))
+  assert.equal(gone.length, 1)
+  assert.equal(gone[0].kind, 'open-switches')
+  assert.equal(gone[0].search, 'LARP_FRAME_WARP')
+  assert.match(gone[0].note ?? '', /LARP_FRAME_WARP_FG_FIELD=0|turn LARP_FRAME_WARP_FG_FIELD off/)
+  // off-default tuning (orbit moved) earns the same door even when the field was mentioned
+  const tuned = recapFixes(base({ frameWarpWarped: 10, distortionField: 'mentioned', warpOrbit: 0.5 }))
+  assert.ok(tuned.some(f => f.search === 'LARP_FRAME_WARP'))
+  // default tuning with the field mentioned: nothing to fix
+  assert.deepEqual(recapFixes(base({ frameWarpWarped: 10, distortionField: 'mentioned', warpOrbit: 0, warpEdgePad: 96 })), [])
+  // fixes never duplicate the same door
+  const many = recapFixes(base({ frameWarpWarped: 10, distortionField: 'not_seen', warpOrbit: 1 }))
+  assert.equal(many.filter(f => f.search === 'LARP_FRAME_WARP').length, 1)
 })
 
 test('density parses stored values and toggles', () => {

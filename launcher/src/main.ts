@@ -83,15 +83,17 @@ import {
 import type { PcCounts, PcFixResult, PrepProgress, ReportInput } from './wins.ts'
 import { vramGb } from './autoset-pick'
 import type { Detected } from './autoset-pick'
-import { formatWhen, recapChips, recapHints, recapSummaryText } from './recap.ts'
+import { formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from './recap.ts'
 import type { SessionRecap } from './recap.ts'
-import { applyDensity, rememberDensity, storedDensity } from './density.ts'
+import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
+import { buildCommandIndex, isPaletteShortcut, moveSelection, paletteMayOpen, searchCommands } from './command.ts'
+import type { CommandItem, SwitchCommandSource } from './command.ts'
 import type { Density } from './density.ts'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
 import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reofferHtml } from './autoset'
 import type { TourAction } from './onboarding'
 import { isKeySwitch, isTypingTarget, keyValue, MODIFIER_KEYS, mouseValue, padIgnoredWhileTyping } from './keybind'
-import { newsSince, readSeen, SEEN_KEY } from './whatsnew'
+import { newsSince, readSeen, recentHighlights, SEEN_KEY } from './whatsnew'
 // 1.3: crash advice, live frame time, the cache card's numbers (src/advice.ts)
 import { crashAdvice, driverPage, fpsText, fromFps, parseMeterFps, prepStatsText } from './advice'
 import type { CrashAdvice, LiveFrame, PrepStats } from './advice'
@@ -311,6 +313,11 @@ let recapLoading = false
 const RECAP_DISMISS_KEY = 'causeway.recapDismissed'
 /** comfort/compact spacing, remembered on this PC only */
 let density: Density = storedDensity()
+/** the Ctrl+K command palette overlay (src/command.ts): open state, query, selection, focus return */
+let commandOpen = false
+let commandQuery = ''
+let commandSel = 0
+let commandReturn: HTMLElement | null = null
 let railCollapsed = loadFlag(RAIL_KEY, false)
 let menuOpen = false
 let menuSig = ''
@@ -2173,6 +2180,13 @@ function recapCardHtml(): string {
     : ['No session yet', '']
   const chips = recapChips(r).map(c => `<span class="cw-recap-chip">${esc(c)}</span>`).join('')
   const hints = recapHints(r).map(h => `<p class="cw-recap-hint is-${h.tone}">${esc(h.text)}</p>`).join('')
+  const fixes = recapFixes(r)
+  const fixesHtml = fixes.length
+    ? `<div class="cw-recap-fixes">${fixes.map(f => {
+        const tip = f.kind === 'fg-ngx' && running() ? 'Close the game first' : (f.note ?? '')
+        return `<button type="button" class="btn sm" data-action="recap-fix" data-fix-id="${esc(f.id)}" title="${esc(tip)}"${f.kind === 'fg-ngx' && running() ? ' disabled' : ''}>${esc(f.label)}</button>`
+      }).join('')}</div>`
+    : ''
   const when = r.exists && r.started ? formatWhen(r.started) : ''
   return `<section class="cw-recap" aria-label="Last session">
     <div class="cw-recap-head">
@@ -2182,7 +2196,197 @@ function recapCardHtml(): string {
     </div>
     ${chips ? `<div class="cw-recap-chips">${chips}</div>` : ''}
     ${hints}
+    ${fixesHtml}
   </section>`
+}
+
+/* ---- global command palette (Ctrl+K): overlay in mountShell, search in src/command.ts ---- */
+
+const PAGE_ALIASES: Record<string, string> = {
+  play: 'home start game',
+  achievements: 'trophy unlocks gamerscore progress',
+  friends: 'co-op multiplayer invite join host friends',
+  setup: 'pc setup checks driver pagefile auto recommended fix',
+  settings: 'about updates theme offline density palette studio',
+  switches: 'all switches toggles search find',
+  profiles: 'profiles setups share code diff compare',
+  console: 'log console errors live log runs',
+}
+
+function commandIndexItems(): CommandItem[] {
+  const switches: SwitchCommandSource[] = (snap?.switches ?? []).map(s => {
+    const f = featureOf(s)
+    const group = GROUPS.find(g => g.id === f.group)?.label ?? GROUPS.find(g => g.id === f.home)?.label ?? s.section
+    return { name: s.name, label: f.label, hint: f.hint, section: group, currentValue: stateText(s, f, s.eff) }
+  })
+  return buildCommandIndex(switches, TABS.map(t => ({ id: t.id, label: t.label, keywords: PAGE_ALIASES[t.id] ?? '' })))
+}
+
+function commandResultsNow(): CommandItem[] {
+  return searchCommands(commandIndexItems(), commandQuery, 14)
+}
+
+function drawCommandResults(): void {
+  const host = el('command-results')
+  if (!host) return
+  const items = commandResultsNow()
+  if (commandSel >= items.length) commandSel = Math.max(0, items.length - 1)
+  if (commandSel < 0 && items.length) commandSel = 0
+  const kindLabel = (k: CommandItem['kind']) => (k === 'switch' ? 'Switch' : k === 'page' ? 'Page' : 'Action')
+  host.innerHTML = items.length
+    ? items.map((item, i) => `<button type="button" class="cw-command-row${i === commandSel ? ' is-selected' : ''}" role="option" id="command-opt-${i}" aria-selected="${i === commandSel}" data-command-index="${i}"><span class="cw-command-kind">${kindLabel(item.kind)}</span><span class="cw-command-main"><span class="cw-command-title">${esc(item.title)}</span><span class="cw-command-sub">${esc(item.subtitle)}</span></span></button>`).join('')
+    : `<div class="cw-command-empty">No match. Try a word from a switch name, a page, or an action.</div>`
+  const input = el('command-input')
+  if (input) input.setAttribute('aria-activedescendant', items.length ? 'command-opt-' + commandSel : '')
+  const sel = host.querySelector('.cw-command-row.is-selected')
+  sel?.scrollIntoView?.({ block: 'nearest' })
+}
+
+function paletteBlockedNow(): boolean {
+  return !paletteMayOpen({
+    sheetOpen: el('cw-sheet')?.hidden === false,
+    newsOpen: news !== null || el('news-sheet')?.hidden === false,
+    prepOpen: el('prep-sheet')?.hidden === false,
+    tourOpen: tourIndex >= 0,
+  })
+}
+
+function openCommand(): void {
+  if (commandOpen || binding || paletteBlockedNow()) return
+  if (menuOpen) setPlayMenu(false)
+  commandReturn = document.activeElement as HTMLElement | null
+  commandOpen = true
+  commandQuery = ''
+  commandSel = 0
+  const host = el('command-backdrop')
+  if (host) host.hidden = false
+  const input = el<HTMLInputElement>('command-input')
+  if (input) {
+    input.value = ''
+    drawCommandResults()
+    input.focus()
+    input.select()
+  } else {
+    drawCommandResults()
+  }
+}
+
+function closeCommand(restore = true): void {
+  if (!commandOpen) return
+  commandOpen = false
+  const host = el('command-backdrop')
+  if (host) host.hidden = true
+  if (!restore && host?.contains(document.activeElement)) (document.activeElement as HTMLElement)?.blur?.()
+  if (restore && commandReturn?.isConnected) commandReturn.focus({ preventScroll: true })
+  commandReturn = null
+}
+
+function flashSwitchRow(name: string): void {
+  const row = document.querySelector<HTMLElement>('[data-row-key="' + CSS.escape(name) + '"]')
+  if (!row) return
+  row.scrollIntoView?.({ block: 'center' })
+  row.classList.add('cw-command-flash')
+  window.setTimeout(() => row.classList.remove('cw-command-flash'), 2200)
+}
+
+/** after a jump or a pre-filter: the search box and list follow, even when already on the switches page */
+function refreshSwitchSearchUi(): void {
+  const input = el<HTMLInputElement>('switch-search')
+  if (input) input.value = switchSearch
+  if (el('switch-list')) drawSwitchList()
+}
+
+/** jump to one switch: open its group, show it unfiltered, scroll to it and flash it (never toggles) */
+function jumpToSwitch(name: string): void {
+  const s = sw(name)
+  if (!s) {
+    setNotice('That switch is not in this script: ' + name, true)
+    return
+  }
+  closedGroups.delete(featureOf(s).group)
+  newOnly = false
+  changedOnly = false
+  switchSearch = ''
+  selectTab('switches')
+  refreshSwitchSearchUi()
+  window.setTimeout(() => flashSwitchRow(name), 40)
+}
+
+/** open the switches page pre-filtered, flashing the first row, for the recap quick fixes */
+function openSwitchesSearch(search: string): void {
+  newOnly = false
+  changedOnly = false
+  switchSearch = search
+  selectTab('switches')
+  refreshSwitchSearchUi()
+  window.setTimeout(() => {
+    const row = document.querySelector<HTMLElement>('[data-row-key]')
+    if (row) flashSwitchRow(row.dataset.rowKey ?? '')
+  }, 40)
+}
+
+function openSwitchTag(tag: string): void {
+  if (tag === 'new') {
+    showNewSwitches()
+    return
+  }
+  if (tag === 'changed') {
+    changedOnly = true
+    newOnly = false
+    switchSearch = ''
+  } else {
+    changedOnly = false
+    newOnly = false
+    switchSearch = tag
+  }
+  selectTab('switches')
+  refreshSwitchSearchUi()
+}
+
+/** run one picked item through the handlers the buttons already use */
+async function runCommandItem(item: CommandItem): Promise<void> {
+  const ret = commandReturn
+  closeCommand(false)
+  // the support sheet takes its focus-return from the active element, so give it the pre-palette one
+  if (item.action === 'copy-support-report' && ret?.isConnected) ret.focus({ preventScroll: true })
+  const dummy = document.createElement('button')
+  dummy.type = 'button'
+  try {
+    if (item.kind === 'page' && item.tab) {
+      selectTab(item.tab as Tab)
+    } else if (item.kind === 'switch' && item.switchName) {
+      jumpToSwitch(item.switchName)
+    } else if (item.action === 'export-logs') {
+      await runAction('export-logs', dummy)
+    } else if (item.action === 'open-logs') {
+      await runAction('open-logs', dummy)
+    } else if (item.action === 'copy-support-report') {
+      await runAction('report', dummy)
+    } else if (item.action === 'refresh-recap') {
+      await runAction('recap-refresh', dummy)
+    } else if (item.action === 'toggle-density') {
+      dummy.dataset.density = nextDensity(density)
+      await runAction('density', dummy)
+    } else if (item.action === 'check-updates') {
+      selectTab('settings')
+      const check = document.querySelector<HTMLButtonElement>('[data-cw-update="check"]')
+      if (check) check.click()
+      else setNotice('Updates are in Settings, under About.')
+    } else if (item.action === 'fg-ngx') {
+      if (running()) setNotice('Close the game first, then switch frame generation to NGX.', true)
+      else await runAction('fg-fix-ngx', dummy)
+    } else if (item.action === 'switches-tag') {
+      openSwitchTag(item.tag ?? '')
+    }
+  } catch (error) {
+    setNotice(error, true)
+  }
+}
+
+function runSelectedCommand(): void {
+  const items = commandResultsNow()
+  const item = items[commandSel]
+  if (item) void runCommandItem(item)
 }
 
 function renderPlay(): string {
@@ -2605,7 +2809,7 @@ function renderSwitches(): string {
         <div class="search-wrap">
           <span class="search-icon">${icons.search}</span>
           <input type="text" class="input" id="switch-search" value="${esc(switchSearch)}"
-            placeholder="Find a switch (Ctrl+k)" autocomplete="off" spellcheck="false" aria-label="Filter switches">
+            placeholder="Find a switch... (Ctrl+K searches everything)" autocomplete="off" spellcheck="false" aria-label="Filter switches">
           <button type="button" class="search-clear" data-action="clear-search" aria-label="Clear"${switchSearch ? '' : ' hidden'}>${icons.close}</button>
         </div>
         <div class="cw-tools">
@@ -3234,7 +3438,7 @@ const KEYS: [string, string][] = [
   ['Controller', 'D-pad moves, A picks, B back, LB / RB pages, Y plays'],
   ['Ctrl + M', 'Easy or advanced'],
   ['Ctrl + 1 to 6', 'The first six pages'],
-  ['Ctrl + K', 'Find a switch'],
+  ['Ctrl + K', 'Search switches, pages and actions'],
   ['Ctrl + F', 'Search the log'],
   ['F8 / Shift + F8', 'Next or previous error in the log'],
   ['F5', 'Read the usual script and the logs again'],
@@ -4874,6 +5078,10 @@ function drawNews(): void {
     news.oldBuild !== null ? `<p class="cw-news-line">${icons.chip}<span>Build <b class="cw-accent">${esc(snap.build)}</b>, was ${esc(news.oldBuild)}</span></p>` : '',
     news.oldVersion !== null ? `<p class="cw-news-line">${icons.arrowRight}<span>Causeway ${esc(snap.version)}, was ${esc(news.oldVersion)}</span></p>` : '',
   ].join('')
+  const highlights = news.oldVersion !== null ? recentHighlights(snap.version) : []
+  const highlightsHtml = highlights.length
+    ? `<p class="cw-news-sub">Worth a look in 1.4.4 / 1.4.5</p><ul class="cw-news-list">${highlights.map(h => `<li class="cw-news-row">${esc(h)}</li>`).join('')}</ul>`
+    : ''
   host.innerHTML = `
     <div class="cw-news-head">
       <h2 class="cw-news-title" id="news-title">What's new</h2>
@@ -4885,6 +5093,7 @@ function drawNews(): void {
          <ul class="cw-news-list">${rows}</ul>
          ${more > 0 ? `<p class="cw-news-more">And ${more} more</p>` : ''}`
       : '<p class="cw-news-sub">No new switches came with it.</p>'}
+    ${highlightsHtml}
     <div class="cw-news-foot">
       ${added.length ? `<button type="button" class="btn sm" data-action="news-show">${icons.toggles}<span>See new switches</span></button>` : ''}
       <button type="button" class="btn sm primary" data-action="news-close">Got it</button>
@@ -5342,6 +5551,24 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         setNotice('Last-session summary downloaded.')
       }
       break
+    case 'open-command':
+      openCommand()
+      break
+    case 'command-close':
+      closeCommand()
+      break
+    case 'recap-fix': {
+      const fix = recap ? recapFixes(recapShown() ?? recap).find(f => f.id === btn.dataset.fixId) : undefined
+      if (!fix) break
+      if (fix.kind === 'fg-ngx') {
+        if (!running()) await runAction('fg-fix-ngx', btn)
+      } else if (fix.kind === 'open-switches') {
+        openSwitchesSearch(fix.search ?? '')
+      } else if (fix.kind === 'open-tab' && fix.tab) {
+        selectTab(fix.tab as Tab)
+      }
+      break
+    }
     case 'density': {
       density = btn.dataset.density === 'compact' ? 'compact' : 'comfort'
       rememberDensity(density)
@@ -6042,6 +6269,27 @@ async function refreshAll(): Promise<void> {
 }
 
 function wireEvents(): void {
+  const backdrop = el('command-backdrop')
+  backdrop?.addEventListener('click', event => {
+    if (event.target === backdrop) closeCommand()
+  })
+  const results = el('command-results')
+  results?.addEventListener('click', event => {
+    const b = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-command-index]')
+    if (!b) return
+    event.stopPropagation()
+    commandSel = Number(b.dataset.commandIndex)
+    runSelectedCommand()
+  })
+  results?.addEventListener('mouseover', event => {
+    const b = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-command-index]')
+    if (!b) return
+    const i = Number(b.dataset.commandIndex)
+    if (i !== commandSel) {
+      commandSel = i
+      drawCommandResults()
+    }
+  })
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
     if (target.id === 'drawer-backdrop') {
@@ -6293,7 +6541,11 @@ function wireEvents(): void {
 
   app.addEventListener('input', event => {
     const t = event.target as HTMLInputElement
-    if (t.id === 'switch-search') {
+    if (t.id === 'command-input') {
+      commandQuery = t.value
+      commandSel = 0
+      drawCommandResults()
+    } else if (t.id === 'switch-search') {
       switchSearch = t.value
       const clear = document.querySelector<HTMLButtonElement>('.search-clear')
       if (clear) clear.hidden = !switchSearch
@@ -6347,6 +6599,47 @@ function wireEvents(): void {
     'keydown',
     event => {
       if (tourIndex >= 0 && tourKey(event)) return
+      if (commandOpen) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          closeCommand()
+          return
+        }
+        if (isPaletteShortcut(event)) {
+          event.preventDefault()
+          closeCommand()
+          return
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          commandSel = moveSelection(commandSel, event.key === 'ArrowDown' ? 1 : -1, commandResultsNow().length)
+          drawCommandResults()
+          return
+        }
+        if (event.key === 'Home' || event.key === 'End') {
+          event.preventDefault()
+          const n = commandResultsNow().length
+          commandSel = event.key === 'Home' ? 0 : Math.max(0, n - 1)
+          drawCommandResults()
+          return
+        }
+        if (event.key === 'Tab') {
+          event.preventDefault()
+          const closeBtn = document.querySelector<HTMLButtonElement>('[data-action="command-close"]')
+          const input = el('command-input')
+          if (document.activeElement === closeBtn) input?.focus()
+          else closeBtn?.focus()
+          return
+        }
+        if (event.key === 'Enter' && (event.target as HTMLElement).id === 'command-input') {
+          event.preventDefault()
+          runSelectedCommand()
+          return
+        }
+        // typing goes to the palette's own field; no shortcut behind the overlay fires
+        if (event.ctrlKey || event.metaKey || event.key === 'F5') event.preventDefault()
+        return
+      }
       if (menuOpen) {
         if (event.key === 'Escape') {
           event.preventDefault()
@@ -6406,10 +6699,9 @@ function wireEvents(): void {
         }
         return
       }
-      if (ctrl && key === 'k') {
+      if (isPaletteShortcut(event)) {
         event.preventDefault()
-        if (mode !== 'advanced' || tab !== 'switches') selectTab('switches')
-        el<HTMLInputElement>('switch-search')?.focus()
+        openCommand()
         return
       }
       if (ctrl && key === 'f') {
@@ -6586,6 +6878,7 @@ function mountShell(): void {
                   <h1 class="page-title" id="topbar-title">Play</h1>
                   <p class="page-meta" id="topbar-meta"></p>
                 </div>
+                <button type="button" class="btn sm ghost cw-command-btn" data-action="open-command" title="Search switches, pages and actions (Ctrl+K)">${icons.search}<span>Search</span><kbd>Ctrl K</kbd></button>
                 <div class="cw-playtime" id="home-playtime" hidden>
                   <span class="cw-playtime-label">Play time</span>
                   <span class="cw-playtime-num" id="home-playtime-num"></span>
@@ -6615,6 +6908,17 @@ function mountShell(): void {
     <section class="cw-news" id="news-sheet" role="dialog" aria-labelledby="news-title" hidden></section>
     <section class="cw-news cw-sheet" id="cw-sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden></section>
     <section class="cw-prep" id="prep-sheet" role="dialog" aria-modal="true" aria-labelledby="prep-title" hidden></section>
+    <div class="cw-command-backdrop" id="command-backdrop" hidden>
+      <section class="cw-command" role="dialog" aria-modal="true" aria-label="Search everything">
+        <div class="cw-command-box">
+          <span class="cw-command-icon">${icons.search}</span>
+          <input type="text" class="cw-command-input" id="command-input" placeholder="Search switches, pages and actions..." autocomplete="off" spellcheck="false" aria-label="Search switches, pages and actions" role="combobox" aria-expanded="true" aria-controls="command-results" aria-haspopup="listbox">
+          <button type="button" class="btn sm icon-only ghost" data-action="command-close" aria-label="Close search">${icons.close}</button>
+        </div>
+        <div class="cw-command-results" id="command-results" role="listbox" aria-label="Results"></div>
+        <div class="cw-command-foot"><span>\u2191\u2193 move</span><span>Enter open</span><span>Esc close</span></div>
+      </section>
+    </div>
 
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
     <aside class="palette-drawer cw-info-drawer" id="info-drawer" role="dialog" aria-modal="true" aria-labelledby="info-title" aria-hidden="true">

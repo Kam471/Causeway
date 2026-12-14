@@ -3890,3 +3890,143 @@ input[type='range'] {
   gap: 5px;
   padding: 9px 12px;
 }
+
+/* ---- command palette (Ctrl+K) and recap quick fixes ---- */
+.cw-command-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cw-command-btn kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--fg-muted);
+}
+.cw-command-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 16px;
+  background: rgb(0 0 0 / 0.45);
+}
+.cw-command-backdrop[hidden] {
+  display: none;
+}
+.cw-command {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(620px, 100%);
+  max-height: 64vh;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--raise, var(--surface));
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.5);
+  animation: cw-rise 160ms var(--ease, ease) both;
+}
+.cw-command-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.cw-command-icon {
+  display: inline-flex;
+  color: var(--fg-muted);
+}
+.cw-command-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 16px;
+}
+.cw-command-results {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.cw-command-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cw-command-row.is-selected {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.cw-command-kind {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border-strong));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--fg-muted);
+}
+.cw-command-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.cw-command-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cw-command-sub {
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cw-command-empty {
+  padding: 14px 10px;
+  color: var(--fg-muted);
+}
+.cw-command-foot {
+  display: flex;
+  gap: 14px;
+  padding: 6px 4px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.cw-recap-fixes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cw-command-flash {
+  animation: cw-command-flash 2.2s var(--ease, ease) both;
+}
+@keyframes cw-command-flash {
+  0%, 60% { box-shadow: inset 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  100% { box-shadow: none; }
+}

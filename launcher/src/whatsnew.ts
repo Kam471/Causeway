@@ -44,3 +44,44 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
   if (oldBuild === null && oldVersion === null) return null
   return { oldBuild, oldVersion, added }
 }
+
+/** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
+export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
+  {
+    version: '1.4.5',
+    lines: [
+      'Co-op help: a clearer cannot-connect card and the sixm p11.196 pin',
+      'A last-session recap card on Play, with one-click fixes for what it spots',
+      'Comfort / compact density for the launcher spacing',
+      'Ctrl+K opens a search for every switch, page and action',
+    ],
+  },
+  {
+    version: '1.4.4',
+    lines: [
+      'Frame Warp build-5 defaults, the distortion field on by default (LARP_FRAME_WARP_FG_FIELD=0 rolls back)',
+      'Result-39 backoff so frame generation stops hammering a refused start',
+      'A read-only settings.ini audit banner on Play',
+      'One-file redacted logs export zip',
+    ],
+  },
+]
+
+function versionParts(v: string): number[] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v.trim())
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+}
+
+/** highlight lines for a version and the release before it, newest first; empty for anything unrecognized */
+export function recentHighlights(version: string): string[] {
+  const now = versionParts(version)
+  if (!now) return []
+  const out: string[] = []
+  for (const h of RECENT_HIGHLIGHTS) {
+    const p = versionParts(h.version)
+    if (p && (p[0] < now[0] || (p[0] === now[0] && (p[1] < now[1] || (p[1] === now[1] && p[2] <= now[2]))))) {
+      out.push(...h.lines)
+    }
+  }
+  return out
+}
