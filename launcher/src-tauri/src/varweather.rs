@@ -92,15 +92,27 @@ pub fn mode(daily: &Daily, state: &State, is_installed: bool) -> Mode {
 
 /// The one line the run copy gets after the multiplayer step. `folder` goes in single quotes, so
 /// a quote or a control character in it is refused.
-pub fn run_line(folder: &Path) -> Result<String> {
+pub fn run_line(folder: &Path, mods_only: bool) -> Result<String> {
     let f = folder.display().to_string();
     if f.is_empty() || f.chars().any(|c| c == '\'' || c == '`' || c.is_control()) || f.len() > 400 {
         bail!("The play folder's path can't go in the script, so variable weather can't load");
+    }
+    if mods_only {
+        // a layer with LARP_MODS_ONLY loads the folder without meaning "multiplayer on"
+        return Ok(format!(
+            "if (\"$env:LARP_NATIVE_MODS\".Trim() -ne '1') {{ $env:LARP_MODS = '{f}'; $env:LARP_MODS_ONLY = '1'; $env:LARP_WEATHER_FIX = '0'; \
+Write-Host 'variable weather: on, the weather fix is off this run' }}  {MARK}"
+        ));
     }
     Ok(format!(
         "if (\"$env:LARP_NATIVE_MODS\".Trim() -ne '1') {{ $env:LARP_MODS = '{f}'; $env:LARP_NATIVE_MODS = '1'; $env:LARP_WEATHER_FIX = '0'; \
 if (-not $env:LARP_FIRST_PERSON_KEY) {{ $env:LARP_FIRST_PERSON_KEY = 'F8' }}; Write-Host 'variable weather: on, the weather fix is off this run' }}  {MARK}"
     ))
+}
+
+/// Whether the game exe names this switch (switch names sit in the exe as plain text).
+pub fn exe_knows(exe: &Path, name: &[u8]) -> bool {
+    std::fs::read(exe).map(|b| b.windows(name.len()).any(|w| w == name)).unwrap_or(false)
 }
 
 /// Where the line goes: right after the script's multiplayer step (the first line that is not a
@@ -126,7 +138,7 @@ pub fn apply(paths: &Paths, daily: &Daily, state: &State, lines: &mut Vec<String
     if mode(daily, state, installed(paths)) != Mode::On {
         return Ok(None);
     }
-    let line = run_line(&dir(paths))?;
+    let line = run_line(&dir(paths), exe_knows(&paths.exe, b"LARP_MODS_ONLY"))?;
     insert(lines, line.clone())?;
     Ok(Some(line))
 }
@@ -426,9 +438,27 @@ $p = Start-Process -FilePath (Join-Path $bin 'larp-200-fix.exe') -ArgumentList $
         let mut lines = vec!["# multiplayer.ps1 is not run here".to_owned(), "$p = Start-Process x".to_owned()];
         assert!(insert(&mut lines, "x".into()).is_err());
         assert_eq!(lines.len(), 2);
-        assert!(run_line(Path::new("C:\\it's\\mods-weather")).is_err());
-        assert!(run_line(Path::new("C:\\a`b")).is_err());
-        assert!(run_line(Path::new("C:\\GTA6\\play\\mods-weather")).is_ok());
+        assert!(run_line(Path::new("C:\\it's\\mods-weather"), false).is_err());
+        assert!(run_line(Path::new("C:\\a`b"), true).is_err());
+        assert!(run_line(Path::new("C:\\GTA6\\play\\mods-weather"), false).is_ok());
+    }
+
+    #[test]
+    fn a_layer_with_mods_only_never_turns_multiplayer_on() {
+        let line = run_line(Path::new("C:\\GTA6\\play\\mods-weather"), true).unwrap();
+        assert!(line.contains("$env:LARP_MODS_ONLY = '1'"));
+        assert!(line.contains("$env:LARP_WEATHER_FIX = '0'"));
+        assert!(!line.contains("$env:LARP_NATIVE_MODS = '1'"));
+        let old = run_line(Path::new("C:\\GTA6\\play\\mods-weather"), false).unwrap();
+        assert!(old.contains("$env:LARP_NATIVE_MODS = '1'"));
+        let dir = std::env::temp_dir().join("causeway-vw-exe");
+        let _ = std::fs::create_dir_all(&dir);
+        let exe = dir.join("larp.exe");
+        std::fs::write(&exe, b"MZ....LARP_MODS_ONLY....").unwrap();
+        assert!(exe_knows(&exe, b"LARP_MODS_ONLY"));
+        std::fs::write(&exe, b"MZ....LARP_NATIVE_MODS....").unwrap();
+        assert!(!exe_knows(&exe, b"LARP_MODS_ONLY"));
+        assert!(!exe_knows(&dir.join("missing.exe"), b"LARP_MODS_ONLY"));
     }
 
     #[test]
