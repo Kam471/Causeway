@@ -409,3 +409,4 @@ lc-qol (source: larpcity = larpcity/larp, GPL-3.0, range 712074e..origin/HEAD). 
 ## Ports 12-14b (kit 9)
 
 - `LARP_RT_RANGE_BOUND` (default on, `0`/`off` restores): every ray tracing build is bounded by the range the title gave its destination, not only builds in a reserved block, so a full build made from a refused update cannot overwrite neighbouring structures (NVIDIA Xid 13/109). Source larp-city 668486fa, gamingwithhomie. GPL-3.0.
+- `LARP_INDIRECT_BOUNDS` (default on, `0`/`off` restores): ExecuteIndirect checks its argument and count reads against the buffers' sizes and drops a zero max count, instead of trusting the title's offsets. Zero-flag depth clears, ResolveQueryData overflow and same-texture copies were already guarded in the rig. Source larp-city f9b22d54, ExzoTikStyle. GPL-3.0.
