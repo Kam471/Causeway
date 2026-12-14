@@ -46,6 +46,8 @@ pub enum Target {
     FrameGeneration,
     /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
+    /// Experimental NVIDIA Reflex 2 Frame Warp (`larp_gpu::framewarp`): 0 off, 1 on.
+    FrameWarp,
     /// GIMZZY: whether MFG Unlocker (someone else's mod) is loaded: 0 off, 1 on.
     MfgUnlocker,
     /// GIMZZY: the vehicle camera's auto-centre (`larp_hle::vehicle`): 0 on (the title's own), 1 auto, 2 off.
@@ -115,6 +117,7 @@ impl Target {
             Target::Graphics => Some("default"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR, else MVFG"),
+            Target::FrameWarp => Some("off"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::Rumble => Some("on"),
@@ -135,6 +138,7 @@ impl Target {
             | Target::Exposure
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
             | Target::RayTracing
@@ -417,6 +421,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("streamline", 4.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
+    },
+    Setting {
+        key: "frame_warp",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp (experimental)",
+        about: "Experimental NVIDIA Reflex 2 Frame Warp: reprojects each presented 3D picture to your latest camera aim just before display, keeping overlaid UI planes unwarped, at the cost of some edge/hole artifacts. Needs an RTX 20-series or newer card and a user-supplied nvngx_latewarp.dll in bin\\dlss or bin\\streamline (or LARP_FRAME_WARP_DLL); nothing is bundled. Runs only with frame generation off. Off by default; LARP_FRAME_WARP accepts on/reflex2/latewarp/auto.",
+        target: Target::FrameWarp,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_FRAME_WARP"),
     },
     Setting {
         key: "fullscreen",

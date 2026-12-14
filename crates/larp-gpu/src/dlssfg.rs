@@ -580,6 +580,7 @@ struct Inputs {
     vectors_jittered: bool,
     vectors_at_output: bool,
     camera: Option<Camera>,
+    consumed: crate::framewarp::ConsumedInput,
 }
 
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
@@ -591,6 +592,12 @@ static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
 /// The inputs of the dispatch last submitted, until a present takes them.
 static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
+
+/// Reflex 2 Frame Warp's own pending/submitted inputs (kept apart from frame
+/// generation's so either path can be off without disturbing the other).
+static FW_PENDING: Mutex<Vec<(usize, Option<crate::framewarp::WarpFrameInputs>)>> = Mutex::new(Vec::new());
+static FW_PENDING_ANY: AtomicBool = AtomicBool::new(false);
+static FW_SUBMITTED: Mutex<Option<Option<crate::framewarp::WarpFrameInputs>>> = Mutex::new(None);
 
 // Since the last report.
 /// By generator ([`Generator::index`]).
@@ -675,18 +682,64 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
     Some(made)
 }
 
+fn wants_inputs() -> bool {
+    generated_each() != 0 || crate::framewarp::wants_inputs()
+}
+
+/// Records a Frame Warp input (or an explicit miss) for `title_list`, carrying a
+/// cut forward from an earlier recording of the same list. Returns whether this
+/// frame is a cut (no view should be published).
+fn record_fw_pending(key: usize, mut inputs: Option<crate::framewarp::WarpFrameInputs>) -> bool {
+    let mut pending = held(&FW_PENDING);
+    if let Some(pos) = pending.iter().position(|(k, _)| *k == key) {
+        let (_, prior) = pending.remove(pos);
+        if let Some(next) = inputs.as_mut() {
+            next.reset |= prior.as_ref().is_none_or(|p| p.reset);
+        }
+    }
+    let cut = inputs.as_ref().is_none_or(|i| i.reset);
+    if pending.len() >= 8 {
+        pending.remove(0);
+        UNSUBMITTED.fetch_add(1, Relaxed);
+    }
+    pending.push((key, inputs));
+    FW_PENDING_ANY.store(true, Relaxed);
+    cut
+}
+
+/// An upscaler dispatch whose inputs could not be copied: Frame Warp must not
+/// reuse an older frame's depth with a newer camera.
+fn fw_missed_upscale(title_list: Option<This>) {
+    if !crate::framewarp::active() {
+        return;
+    }
+    if let Some(title_list) = title_list {
+        record_fw_pending(title_list as usize, None);
+    }
+    crate::framewarp::publish_view(None, crate::framewarp::snapshot_consumed());
+}
+
 /// The title's upscaler dispatch was answered on `list`, the host side of
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    if generated_each() == 0 {
+    if !wants_inputs() {
         return;
     }
+    let want_fw = crate::framewarp::active();
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
     let (Some(depth), Some(vectors)) = (crate::resource::host_resource(d.depth), crate::resource::host_resource(d.vectors)) else {
+        if want_fw {
+            fw_missed_upscale(Some(title_list));
+        }
         return;
     };
-    let Some(copies) = input_copies(depth, vectors) else { return };
+    let Some(copies) = input_copies(depth, vectors) else {
+        if want_fw {
+            fw_missed_upscale(Some(title_list));
+        }
+        return;
+    };
     const COPY_SOURCE: u32 = 0x800;
     crate::list::uses(list, d.depth, COPY_SOURCE);
     crate::list::uses(list, d.vectors, COPY_SOURCE);
@@ -721,8 +774,26 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
+        consumed: crate::framewarp::snapshot_consumed(),
     };
     let key = title_list as usize;
+    if want_fw {
+        let view = if inputs.reset {
+            None
+        } else {
+            inputs.camera.as_ref().and_then(|c| View::of(c, inputs.planes, inputs.fov, inputs.depth_inverted))
+        };
+        let fw = view.map(|view| crate::framewarp::WarpFrameInputs {
+            depth: inputs.copies.depth.clone(),
+            depth_size: inputs.render,
+            depth_inverted: inputs.depth_inverted,
+            reset: inputs.reset,
+            view,
+            consumed: inputs.consumed,
+        });
+        let cut = record_fw_pending(key, fw);
+        crate::framewarp::publish_view(view.filter(|_| !cut), inputs.consumed);
+    }
     let mut pending = held(&PENDING);
     // A list recorded again without having been submitted, and lists the
     // title threw away.
@@ -739,20 +810,77 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
 /// on the card's queue now, or held by their queue and run by the next
 /// present at the latest (`crate::queue::release_held`).
 pub(crate) fn submitted(lists: &[This]) {
-    if !PENDING_ANY.load(Relaxed) {
+    let fg_any = PENDING_ANY.load(Relaxed);
+    let fw_any = FW_PENDING_ANY.load(Relaxed);
+    if !fg_any && !fw_any {
         return;
     }
-    let mut pending = held(&PENDING);
-    for &list in lists {
-        if let Some(i) = pending.iter().position(|(k, _)| *k == list as usize) {
-            let (_, mut inputs) = pending.remove(i);
-            let mut submitted = held(&SUBMITTED);
-            // A dispatch no present took: its reset still counts.
-            inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
-            *submitted = Some(inputs);
+    if fg_any {
+        let mut pending = held(&PENDING);
+        for &list in lists {
+            if let Some(i) = pending.iter().position(|(k, _)| *k == list as usize) {
+                let (_, mut inputs) = pending.remove(i);
+                let mut submitted = held(&SUBMITTED);
+                // A dispatch no present took: its reset still counts.
+                inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
+                *submitted = Some(inputs);
+            }
+        }
+        PENDING_ANY.store(!pending.is_empty(), Relaxed);
+    }
+    if fw_any {
+        let mut pending = held(&FW_PENDING);
+        for &list in lists {
+            if let Some(i) = pending.iter().position(|(k, _)| *k == list as usize) {
+                let (_, mut inputs) = pending.remove(i);
+                let mut submitted = held(&FW_SUBMITTED);
+                // A dispatch no present took: its reset (or miss) still counts.
+                if let Some(next) = inputs.as_mut()
+                    && let Some(prior) = submitted.as_ref()
+                {
+                    next.reset |= prior.as_ref().is_none_or(|earlier| earlier.reset);
+                }
+                *submitted = Some(inputs);
+            }
+        }
+        FW_PENDING_ANY.store(!pending.is_empty(), Relaxed);
+    }
+}
+
+/// The submitted upscaler depth + camera inputs for Reflex 2 Frame Warp,
+/// consumed at the direct present path when frame generation is not running.
+pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> {
+    let submitted = held(&FW_SUBMITTED).take();
+    match submitted {
+        Some(None) => {
+            crate::framewarp::missed_present();
+            None
+        }
+        Some(Some(i)) => Some(i),
+        None => None,
+    }
+}
+
+/// Drops pending/submitted Frame Warp inputs (called when the switch turns off).
+pub(crate) fn clear_framewarp_inputs() {
+    held(&FW_PENDING).clear();
+    FW_PENDING_ANY.store(false, Relaxed);
+    *held(&FW_SUBMITTED) = None;
+}
+
+/// Frame Warp runs only with frame generation off in this prototype: a present
+/// handled by frame generation drops the Frame Warp inputs and resets its tracker.
+fn framewarp_with_fg_off() {
+    if crate::framewarp::active() {
+        let _ = held(&FW_SUBMITTED).take();
+        crate::framewarp::missed_present();
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(
+                "frame warp: combining Frame Warp with frame generation is not enabled; Frame Warp runs only with frame generation off"
+            );
         }
     }
-    PENDING_ANY.store(!pending.is_empty(), Relaxed);
 }
 
 /// The title's camera as DLSS Ray Reconstruction takes it (`crate::dlss`),
@@ -766,7 +894,7 @@ pub(crate) fn camera_matrices(planes: [f32; 2], fov: f32, depth_inverted: bool) 
     Some([single(&view.from_world), single(&view.to_clip)])
 }
 
-type M4 = [[f64; 4]; 4];
+pub(crate) type M4 = [[f64; 4]; 4];
 
 fn mul(a: &M4, b: &M4) -> M4 {
     let mut out = [[0.0; 4]; 4];
@@ -785,25 +913,25 @@ fn single(m: &M4) -> [[f32; 4]; 4] {
 /// A camera as the feature wants it. Vectors are rows and a matrix stands
 /// to their right, as in the title: translation in the fourth row.
 #[derive(Clone, Copy)]
-struct View {
+pub(crate) struct View {
     /// Camera space to the world, and back.
-    to_world: M4,
-    from_world: M4,
+    pub(crate) to_world: M4,
+    pub(crate) from_world: M4,
     /// Camera space to clip space without jitter, and back.
-    to_clip: M4,
-    from_clip: M4,
-    near: f32,
-    far: f32,
+    pub(crate) to_clip: M4,
+    pub(crate) from_clip: M4,
+    pub(crate) near: f32,
+    pub(crate) far: f32,
     /// Radians.
-    fov: f32,
-    aspect: f32,
+    pub(crate) fov: f32,
+    pub(crate) aspect: f32,
 }
 
 impl View {
     /// From the title's camera, if it is one: finite, its axes of length
     /// one and at right angles, and its projection the one the dispatch
     /// names.
-    fn of(camera: &Camera, planes: [f32; 2], fov_given: f32, depth_inverted: bool) -> Option<View> {
+    pub(crate) fn of(camera: &Camera, planes: [f32; 2], fov_given: f32, depth_inverted: bool) -> Option<View> {
         let m = camera.matrix;
         let axis = |i: usize| [f64::from(m[i][0]), f64::from(m[i][1]), f64::from(m[i][2])];
         let (right, up, back, at) = (axis(0), axis(1), axis(2), axis(3));
@@ -858,7 +986,7 @@ impl View {
     }
 
     /// This camera's clip space to `other`'s.
-    fn clip_to_clip_of(&self, other: &View) -> M4 {
+    pub(crate) fn clip_to_clip_of(&self, other: &View) -> M4 {
         mul(&mul(&mul(&self.from_clip, &self.to_world), &other.from_world), &other.to_clip)
     }
 
@@ -1612,6 +1740,7 @@ fn forget_inputs() {
     held(&PENDING).clear();
     PENDING_ANY.store(false, Relaxed);
     *held(&SUBMITTED) = None;
+    clear_framewarp_inputs();
     *held(&COPIES) = None;
 }
 
@@ -1701,6 +1830,9 @@ pub(crate) fn present(
                 switch(&mut presenting, host, swap_chain, (window, format), (Generator::Fsr, 0));
             }
         }
+        if target.1 != 0 || generated_each() != 0 {
+            framewarp_with_fg_off();
+        }
         return streamline_frame(host, swap_chain, shown, over, size, window, format, plain, target.1);
     }
     // NGX, FSR or MVFG, shown by the layer; Streamline's goes off first.
@@ -1711,6 +1843,7 @@ pub(crate) fn present(
         // Off, and nothing of ours is left.
         return false;
     }
+    framewarp_with_fg_off();
     let mut presenting = held(&PRESENTING);
     let _zone = larp_tracy::zone!("frame generation: present");
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);

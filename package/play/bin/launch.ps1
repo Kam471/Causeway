@@ -144,6 +144,7 @@ $env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back
 # $env:LARP_ALIAS_DIRECT = "1"  # ab-1218 (VODKA): copy aliased textures in one GPU copy instead of two; off until a visual A/B
 # --- ab-1219 in-game QoL (12-10). ON by default; the commented ones are off on purpose, see their notes. ---
 # $env:LARP_FRAME_GENERATION = "4"  # 4x frame generation (RTX 50 only; "3" = 3x, "2" = 2x). Unset = the F10 row. Measured on an RTX 5070 Ti: base fps 34.5 at 4x vs 35.9 at 2x
+# $env:LARP_FRAME_WARP = "on"  # experimental NVIDIA Reflex 2 Frame Warp (needs a user-supplied nvngx_latewarp.dll in bin\dlss or bin\streamline, or LARP_FRAME_WARP_DLL; direct present path only, frame generation off; off by default)
 # $env:LARP_UPSCALER = "dlss-rr"  # DLSS Ray Reconstruction (picture: NVIDIA's AI denoiser for RT reflections/shadows, cleaner but costs a little GPU). Off; uncomment to try. LARP_DLSS_RR_PRESET picks its model
 $env:LARP_RT_PRESET = "fast"  # 12-10 (DILIH RT defaults: soft shadows + RT structures Low, sun shadows Medium floor). A/B 2+2 runs: 34.3 vs 29.7 base fps (+16%), picture checked. Remove the line for the title's High
 $env:LARP_DLSS_PRESET = "K"  # 12-10: DLSS upscaler model K instead of M (cheaper on RTX 50, NVIDIA guide). A/B 2+2 runs: 34.2 vs 29.7 base fps. Remove the line for M (a touch sharper)

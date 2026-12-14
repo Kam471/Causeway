@@ -141,6 +141,9 @@ pub fn run(
     // The settings file before the hooks that read it: the DualSense's
     // haptics hook the mixer this run only when the pad haptics row says so.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    // Experimental Reflex 2 Frame Warp: read its tuning/LARP_FRAME_WARP controls
+    // (off by default; no filesystem scan or DLL load while off).
+    larp_hle::framewarp::init_from_env();
     // LARP_PROMPTS=live (or follow): one hook draws every look and answers
     // the title's icon lookups as they happen, so the prompts on screen
     // follow the device used last (see below, after the settings file).

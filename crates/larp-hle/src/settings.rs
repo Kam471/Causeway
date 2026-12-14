@@ -253,6 +253,9 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if value.eq_ignore_ascii_case("default") {
         return Some(None);
     }
+    if s.target == Target::FrameWarp {
+        return larp_gpu::framewarp::Mode::parse(value).map(|m| Some(m as usize));
+    }
     if let Some(i) = s
         .choices
         .iter()
@@ -389,6 +392,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::DsTriggerRumble => Some(if text.trim().eq_ignore_ascii_case("wall") { 1.0 } else { 0.0 }),
         // A start switch: on or off as its feature reads the variable.
         Target::Launch => Some(if launch_env_on(s.key, &text) { 1.0 } else { 0.0 }),
+        Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
         // The levels down, 0 to 2, or one of the option's own values.
         Target::TextureDetail => match text.trim() {
             "0" => Some(0.0),
@@ -430,6 +434,7 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::VehicleCamera => crate::vehicle::set_auto_center_mode(crate::vehicle::AutoCenterMode::from_u8(value.map_or(1, |v| v as u8))),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
+        Target::FrameWarp => larp_gpu::framewarp::set_mode(larp_gpu::framewarp::Mode::from_u8(value.map_or(0, |v| v as u8))),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         // The colour is the row's word, not a number; `None` (default) leaves
@@ -464,6 +469,7 @@ fn ours(def: &Setting, value: Option<f64>) {
 fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
+        Target::FrameWarp => larp_gpu::framewarp::status(),
         Target::Fullscreen | Target::VehicleCamera | Target::KeyPrompts | Target::RayTracing | Target::Graphics | Target::FirstPerson | Target::FirstPersonFov | Target::DsLightbar | Target::DsHapticsGain | Target::DsTriggerRumble | Target::Launch => String::new(),
         // Whether the row can change them while the game runs, and whether
         // they play now.
@@ -817,6 +823,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Exposure
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
             | Target::RayTracing
@@ -859,6 +866,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Exposure
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FrameWarp
             | Target::TextureDetail
             | Target::Fullscreen
             | Target::RayTracing
