@@ -314,6 +314,7 @@ export const META: Record<string, Meta> = {
   LARP_F16_RNE_FAST: ['Cheaper half-float convert', 'frames', 'Cheaper half-float conversion', INV],
   LARP_FENCE_NO_INIT: ['Fence waits keep GPU asleep', 'performance', 'CPU fence waits do not start the GPU device early', INV],
   LARP_TEX_BLOCK_STREAMING: ['Bigger texture heaps', 'performance', 'Bigger texture streaming heaps on 16 GB cards', INV],
+  LARP_TEXHEAP_RETRY: ['Texture failure retry', 'performance', 'On by default. A failed texture allocator make retries later, not for the run', INV],
   LARP_UPLOAD_ARENA_SHARED: ['Shared upload buffers', 'performance', 'Texture upload buffers shared and made ahead', INV],
   LARP_PRELOAD_NO_DEPTH: ['Keep shadow pipelines loaded', 'performance', 'Shadow pipelines stay loaded from startup', INV],
   LARP_ALIAS_FLOAT_SPLIT: ['Shoreline fringe fix', 'picture', 'Fixes the blue fringe on shorelines', INV],

@@ -948,6 +948,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'CPU waits no longer wake the graphics device early.',
     detail: 'CPU fence waits do not start the GPU device early. Risk low. From kit 4, on by default in the build; a "0" line turns it off. Not measured on hardware.',
   },
+  LARP_TEXHEAP_RETRY: {
+    fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Retries a failed texture allocator make instead of giving up for the session.',
+    detail: 'Adapted from larpcity 47207067 (PR #4950, saurabhbhoir456; co-authored vanya890, GPL-3.0-or-later): a failed D3D12MA allocator make is retried after an exponential backoff from 1 to 60 seconds instead of being cached as none for the run, and a placed-texture miss while the allocator is not ready is left unsettled for a later frame. Default on in the layer; a "0" or "off" line restores the old permanent cache. Failure path only. Not measured on hardware. No shader-cache impact.',
+  },
   LARP_TEX_BLOCK_STREAMING: {
     fps: 'not measured', risk: 'watch', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

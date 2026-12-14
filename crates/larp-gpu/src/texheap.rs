@@ -38,7 +38,8 @@
 //! (`crate::texevents`).
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
@@ -145,48 +146,217 @@ unsafe impl Send for Allocator {}
 // SAFETY: as above.
 unsafe impl Sync for Allocator {}
 
-static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
+/// LARP_TEXHEAP_RETRY (default on: unset or anything but 0 / off; 0 or off restores the old
+/// permanent failure cache): a failed D3D12 Memory Allocator make is not cached for the run.
+/// It is retried after an exponential backoff, and a placed-texture make that failed while
+/// the allocator was not ready is left unsettled for a later frame.
+/// Source larpcity 47207067 (PR #4950, saurabhbhoir456; co-authored vanya890), GPL-3.0-or-later,
+/// adapted to Causeway's heap sizing and placement paths.
+pub(crate) fn retry_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(
+        &ON,
+        "LARP_TEXHEAP_RETRY",
+        "a failed placed-texture allocator make is retried with backoff (0/off: cached for the run)",
+    )
+}
+
+/// Whether the current run of failed makes has already been logged at error level: retries
+/// log at debug instead, and a successful make resets this so the next failure is loud again.
+static MAKE_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The base rest after a failed allocator make. Repeated failures back off exponentially, so a
+/// permanent failure cannot make the render thread contend on the allocator mutex every second.
+const RETRY_AFTER_MS: u64 = 1000;
+/// Stop increasing the rest after one minute.
+const MAX_RETRY_AFTER_MS: u64 = 60_000;
+
+/// The delay after consecutive failed makes.
+fn retry_delay_ms(failures: u32) -> u64 {
+    let shift = failures.saturating_sub(1).min(6);
+    RETRY_AFTER_MS.saturating_mul(1u64 << shift).min(MAX_RETRY_AFTER_MS)
+}
+
+/// Whether a make may be tried at now_ms, the last failure at last_fail_ms (0: never failed).
+fn retry_due(last_fail_ms: u64, failures: u32, now_ms: u64) -> bool {
+    last_fail_ms == 0 || now_ms.saturating_sub(last_fail_ms) >= retry_delay_ms(failures)
+}
+
+/// Owns the reservation while slow host calls run without the mutex. Releases it even if
+/// allocator creation unwinds.
+struct MakingGuard<'a>(&'a Mutex<bool>);
+
+impl Drop for MakingGuard<'_> {
+    fn drop(&mut self) {
+        let mut making = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        *making = false;
+    }
+}
+
+/// The allocator cell: one make at a time; with retry on, placements that find a make in
+/// progress return None instead of waiting, and failed makes use an exponential cooldown
+/// from one second to one minute. With retry off, a make blocks waiters and its first
+/// failure is cached for the run, as OnceLock<Option<Allocator>> did.
+struct AllocatorCell {
+    allocator: OnceLock<Allocator>,
+    making: Mutex<bool>,
+    /// With retry off: a make has failed and none is tried again.
+    gave_up: AtomicBool,
+    last_fail_ms: AtomicU64,
+    failures: AtomicU32,
+}
+
+impl AllocatorCell {
+    const fn new() -> Self {
+        Self {
+            allocator: OnceLock::new(),
+            making: Mutex::new(false),
+            gave_up: AtomicBool::new(false),
+            last_fail_ms: AtomicU64::new(0),
+            failures: AtomicU32::new(0),
+        }
+    }
+
+    fn get(&self) -> Option<&Allocator> {
+        self.allocator.get()
+    }
+
+    fn record_failure(&self, now: &impl Fn() -> u64) {
+        self.last_fail_ms.store(now().max(1), Ordering::Release);
+    }
+
+    /// The allocator, if it is already made or can be made without blocking a placement on
+    /// another thread's slow factory/device/allocator work. retry: LARP_TEXHEAP_RETRY; off
+    /// restores the old one-shot OnceLock<Option<Allocator>> caching exactly.
+    fn get_or_make(&self, retry: bool, now: impl Fn() -> u64, make: impl FnOnce() -> Option<Allocator>) -> Option<&Allocator> {
+        if let Some(a) = self.get() {
+            return Some(a);
+        }
+        if !retry {
+            // Old behaviour: one make at a time (later callers wait on the mutex for its
+            // result) and a failed make is cached as None for the run.
+            let _making = self.making.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(a) = self.get() {
+                return Some(a);
+            }
+            if self.gave_up.load(Ordering::Acquire) {
+                return None;
+            }
+            return match make() {
+                Some(a) => {
+                    let _ = self.allocator.set(a);
+                    self.get()
+                }
+                None => {
+                    self.gave_up.store(true, Ordering::Release);
+                    self.record_failure(&now);
+                    None
+                }
+            };
+        }
+        let now_ms = now();
+        if !retry_due(
+            self.last_fail_ms.load(Ordering::Acquire),
+            self.failures.load(Ordering::Relaxed),
+            now_ms,
+        ) {
+            return None;
+        }
+        let mut making = match self.making.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        if *making {
+            return None;
+        }
+        *making = true;
+        drop(making);
+        let _making = MakingGuard(&self.making);
+        if let Some(a) = self.get() {
+            return Some(a);
+        }
+        if !retry_due(
+            self.last_fail_ms.load(Ordering::Acquire),
+            self.failures.load(Ordering::Relaxed),
+            now(),
+        ) {
+            return None;
+        }
+        match make() {
+            Some(a) => {
+                self.failures.store(0, Ordering::Relaxed);
+                self.last_fail_ms.store(0, Ordering::Release);
+                let _ = self.allocator.set(a);
+                self.get()
+            }
+            None => {
+                let _ = self
+                    .failures
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |failures| Some(failures.saturating_add(1)));
+                self.record_failure(&now);
+                None
+            }
+        }
+    }
+}
+
+static ALLOCATOR: AllocatorCell = AllocatorCell::new();
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
-    // The card's figures are read before entering `OnceLock::get_or_init`:
-    // they look at the allocator's heaps ([`bytes`]), which are not there yet.
+    ALLOCATOR.get_or_make(retry_on(), crate::host::now_ms, || make_allocator(host))
+}
+
+/// Whether the process-lifetime allocator has been published. False while a make is in
+/// flight or the retry backoff is active.
+pub(crate) fn allocator_ready() -> bool {
+    ALLOCATOR.get().is_some()
+}
+
+fn make_allocator(host: &crate::host::Host) -> Option<Allocator> {
+    // The card's figures are read while no allocator is published: they look at the
+    // allocator's heaps (bytes()), which are not there yet.
     let small = crate::perf_flags::small_card_heaps();
-    let block = if ALLOCATOR.get().is_none() && (streaming_blocks() || small) {
+    let block = if streaming_blocks() || small {
         let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
         select_block_size(override_mb.as_deref(), crate::cardmem::figures(), small)
     } else {
         BLOCK
     };
-    ALLOCATOR
-        .get_or_init(|| {
-            // SAFETY: plain queries and object creation; the allocator
-            // holds the device and the adapter it is given.
-            let made = unsafe {
-                (|| -> windows::core::Result<Allocator> {
-                    let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
-                        .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
-                    let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, allocator_flags(), &mut allocator).ok()?;
-                    BLOCK_USED.store(block, std::sync::atomic::Ordering::Relaxed);
-                    Ok(Allocator(allocator))
-                })()
-            };
-            match made {
-                Ok(allocator) => {
-                    tracing::info!(
-                        "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
-                         layer's pools, a heap made while the card's budget allows",
-                        block >> 20
-                    );
-                    Some(allocator)
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "placed textures: no allocator for their host textures: none is made");
-                    None
-                }
+    // SAFETY: plain queries and object creation; the allocator
+    // holds the device and the adapter it is given.
+    let made = unsafe {
+        (|| -> windows::core::Result<Allocator> {
+            let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
+            let mut allocator = std::ptr::null_mut();
+            larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, allocator_flags(), &mut allocator).ok()?;
+            BLOCK_USED.store(block, std::sync::atomic::Ordering::Relaxed);
+            Ok(Allocator(allocator))
+        })()
+    };
+    match made {
+        Ok(allocator) => {
+            MAKE_FAILURE_LOGGED.store(false, Ordering::Relaxed);
+            tracing::info!(
+                "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the layer's pools, a heap made while the card's budget allows",
+                block >> 20
+            );
+            Some(allocator)
+        }
+        Err(e) => {
+            let repeated = MAKE_FAILURE_LOGGED.swap(true, Ordering::Relaxed);
+            if !retry_on() {
+                // LARP_TEXHEAP_RETRY off: the old one-shot failure, logged as before.
+                tracing::error!(error = %e, "placed textures: no allocator for their host textures: none is made");
+            } else if repeated {
+                tracing::debug!(error = %e, "placed textures: no allocator for their host textures: none is made yet; retrying");
+            } else {
+                tracing::error!(error = %e, "placed textures: no allocator for their host textures: none is made yet; retrying");
             }
-        })
-        .as_ref()
+            None
+        }
+    }
 }
 
 /// A host texture of `desc` (the host's layout) in `state`, placed in a
@@ -251,7 +421,7 @@ pub(crate) fn texture(
 /// textures go lowers the second figure and, as a rule, not the card's
 /// memory in use.
 pub(crate) fn bytes() -> Option<[u64; 2]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let (mut heaps, mut taken) = (0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe { larp_d3d12ma_bytes(allocator.0, &mut heaps, &mut taken) };
@@ -262,7 +432,7 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
 /// allocator's heaps (the rest are heaps of one texture); `None` before
 /// the first texture. A pass over the heaps: for a line, not a frame.
 pub(crate) fn blocks() -> Option<[u64; 3]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let (mut count, mut pooled, mut all, mut taken) = (0u64, 0u64, 0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe {
@@ -354,5 +524,445 @@ mod block_tests {
         assert_eq!(select_block_size(Some("7"), None, false), BLOCK);
         assert_eq!(select_block_size(Some("257"), roomy, false), BLOCK_STREAMING);
         assert_eq!(select_block_size(Some("x"), None, false), BLOCK);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::sync::{Arc, Barrier, mpsc};
+    use std::time::Duration;
+
+    fn made() -> Option<Allocator> {
+        Some(Allocator(std::ptr::null_mut()))
+    }
+
+    #[test]
+    fn backoff_grows_and_clamps() {
+        assert!(retry_due(0, 0, 0));
+        assert!(retry_due(0, u32::MAX, 0));
+        assert!(!retry_due(100, 1, 1099));
+        assert!(retry_due(100, 1, 1100));
+        assert!(!retry_due(1100, 2, 3099));
+        assert!(retry_due(1100, 2, 3100));
+        assert!(!retry_due(3100, 3, 7099));
+        assert!(retry_due(3100, 3, 7100));
+        assert_eq!(retry_delay_ms(0), RETRY_AFTER_MS);
+        assert_eq!(retry_delay_ms(1), 1000);
+        assert_eq!(retry_delay_ms(2), 2000);
+        assert_eq!(retry_delay_ms(3), 4000);
+        assert_eq!(retry_delay_ms(4), 8000);
+        assert_eq!(retry_delay_ms(5), 16_000);
+        assert_eq!(retry_delay_ms(6), 32_000);
+        assert_eq!(retry_delay_ms(7), MAX_RETRY_AFTER_MS);
+        assert_eq!(retry_delay_ms(64), MAX_RETRY_AFTER_MS);
+        assert_eq!(retry_delay_ms(u32::MAX), MAX_RETRY_AFTER_MS);
+    }
+
+    #[test]
+    fn success_on_the_first_try_is_kept() {
+        let cell = AllocatorCell::new();
+        let tries = AtomicUsize::new(0);
+        assert!(cell
+            .get_or_make(true, || 10, || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                made()
+            })
+            .is_some());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        assert!(cell
+            .get_or_make(true, || 20, || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_some());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+    }
+
+    #[test]
+    fn failed_make_is_retried_after_backoff_and_made_one_is_kept() {
+        let cell = AllocatorCell::new();
+        let tries = AtomicUsize::new(0);
+        let now = Cell::new(10);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        // Still resting: no new try is made.
+        now.set(500);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        // Rested: tried again, and this make succeeds and is kept.
+        now.set(1010);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                made()
+            })
+            .is_some());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 2);
+        now.set(2000);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_some());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 2);
+        assert!(cell.get().is_some());
+    }
+
+    #[test]
+    fn slow_failed_make_rests_a_full_rest_from_its_failure() {
+        let cell = AllocatorCell::new();
+        let tries = AtomicUsize::new(0);
+        let now = Cell::new(10);
+        // The make starts at t=10 and fails at t=1510.
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                now.set(now.get() + 1500);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        // 490 ms after the failure (well past a rest from the start): still resting.
+        now.set(2000);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                made()
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        // 999 ms after the failure: still resting.
+        now.set(2509);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                made()
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        // A full rest after the failure: tried again, and kept.
+        now.set(2510);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                made()
+            })
+            .is_some());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 2);
+    }
+
+    #[test]
+    fn failure_at_zero_timestamp_still_rests() {
+        let cell = AllocatorCell::new();
+        let tries = AtomicUsize::new(0);
+        let now = Cell::new(0);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        // The stamp is max(1), so t=1000 is only 999 ms later: still resting.
+        now.set(1000);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                made()
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        now.set(1001);
+        assert!(cell
+            .get_or_make(true, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                made()
+            })
+            .is_some());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 2);
+    }
+
+    #[test]
+    fn repeated_failures_back_off_exponentially() {
+        let cell = AllocatorCell::new();
+        let tries = AtomicUsize::new(0);
+        let now = Cell::new(10);
+        let mut expected_rest = 1000u64;
+        for failure in 1..=8u32 {
+            let failed_at = now.get();
+            assert!(cell
+                .get_or_make(true, || now.get(), || {
+                    tries.fetch_add(1, AtomicOrdering::Relaxed);
+                    None
+                })
+                .is_none());
+            assert_eq!(tries.load(AtomicOrdering::Relaxed), failure as usize);
+            // One millisecond before the rest ends: no new try.
+            now.set(failed_at + expected_rest - 1);
+            assert!(cell
+                .get_or_make(true, || now.get(), || {
+                    tries.fetch_add(1, AtomicOrdering::Relaxed);
+                    made()
+                })
+                .is_none());
+            assert_eq!(tries.load(AtomicOrdering::Relaxed), failure as usize);
+            // At the end of the rest: the next try is made.
+            now.set(failed_at + expected_rest);
+            expected_rest = (expected_rest * 2).min(MAX_RETRY_AFTER_MS);
+        }
+    }
+
+    /// Concurrent placements fall back while the first make is in progress; its successful
+    /// allocator is published once for later placements.
+    #[test]
+    fn concurrent_arrivals_make_and_publish_once() {
+        let cell = Arc::new(AllocatorCell::new());
+        let makes = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let maker_cell = Arc::clone(&cell);
+        let maker_makes = Arc::clone(&makes);
+        let maker_entered = Arc::clone(&entered);
+        let maker_release = Arc::clone(&release);
+        let maker = std::thread::spawn(move || {
+            maker_cell
+                .get_or_make(true, || 10, || {
+                    maker_makes.fetch_add(1, AtomicOrdering::Relaxed);
+                    maker_entered.wait();
+                    maker_release.wait();
+                    made()
+                })
+                .map(|a| a as *const Allocator as usize)
+        });
+        entered.wait();
+
+        let (tx, rx) = mpsc::channel();
+        let workers_ready = Arc::new(Barrier::new(8));
+        let workers: Vec<_> = (0..7)
+            .map(|_| {
+                let cell = Arc::clone(&cell);
+                let tx = tx.clone();
+                let workers_ready = Arc::clone(&workers_ready);
+                std::thread::spawn(move || {
+                    let _ = workers_ready.wait();
+                    let result = cell
+                        .get_or_make(true, || 10, || panic!("a placement must not start a second make"))
+                        .map(|a| a as *const Allocator as usize);
+                    tx.send(result).unwrap();
+                })
+            })
+            .collect();
+        drop(tx);
+        let _ = workers_ready.wait();
+
+        let mut arrivals = Vec::new();
+        for _ in 0..7 {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(result) => arrivals.push(result),
+                Err(_) => break,
+            }
+        }
+        release.wait();
+        let published = maker.join().unwrap();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+
+        assert_eq!(arrivals.len(), 7, "all concurrent placements return while the make is still blocked");
+        assert!(arrivals.iter().all(Option::is_none), "placements during the make fall back instead of waiting");
+        assert_eq!(makes.load(AtomicOrdering::Relaxed), 1);
+        let published = published.expect("the first make publishes the allocator");
+        assert_eq!(Some(published), cell.get().map(|a| a as *const Allocator as usize));
+    }
+
+    #[test]
+    fn panicking_make_releases_the_making_slot() {
+        let cell = AllocatorCell::new();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cell.get_or_make(true, || 10, || panic!("injected allocator make panic"));
+        }));
+        assert!(panic.is_err());
+        assert!(cell.get_or_make(true, || 10, made).is_some());
+    }
+
+    /// A slow failing make does not hold up other placement threads; after it fails,
+    /// repeated failures back off from one to two seconds.
+    #[test]
+    fn failing_make_does_not_block_placements_and_backs_off() {
+        let cell = Arc::new(AllocatorCell::new());
+        let tries = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let first_cell = Arc::clone(&cell);
+        let first_tries = Arc::clone(&tries);
+        let first_entered = Arc::clone(&entered);
+        let first_release = Arc::clone(&release);
+        let first = std::thread::spawn(move || {
+            let _ = first_cell.get_or_make(true, || 100, || {
+                first_tries.fetch_add(1, AtomicOrdering::Relaxed);
+                first_entered.wait();
+                first_release.wait();
+                None
+            });
+        });
+        entered.wait();
+
+        let (tx, rx) = mpsc::channel();
+        let workers_ready = Arc::new(Barrier::new(9));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let cell = Arc::clone(&cell);
+                let tries = Arc::clone(&tries);
+                let tx = tx.clone();
+                let workers_ready = Arc::clone(&workers_ready);
+                std::thread::spawn(move || {
+                    let _ = workers_ready.wait();
+                    let result = cell.get_or_make(true, || 100, || {
+                        tries.fetch_add(1, AtomicOrdering::Relaxed);
+                        None
+                    });
+                    tx.send(result.is_none()).unwrap();
+                })
+            })
+            .collect();
+        drop(tx);
+        let _ = workers_ready.wait();
+
+        let mut returned_while_making = 0;
+        for _ in 0..8 {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(returned_none) => {
+                    assert!(returned_none, "a placement falls back while the make is busy");
+                    returned_while_making += 1;
+                }
+                Err(_) => break,
+            }
+        }
+        release.wait();
+        first.join().unwrap();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(returned_while_making, 8, "all placements fall back without waiting for the make");
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+
+        // First failure at t=100: the first retry is due at t=1100.
+        assert!(cell
+            .get_or_make(true, || 1099, || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        assert!(cell
+            .get_or_make(true, || 1100, || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 2);
+
+        // Second failure at t=1100: the next retry is due after two seconds.
+        assert!(cell
+            .get_or_make(true, || 3099, || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 2);
+        assert!(cell
+            .get_or_make(true, || 3100, || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 3);
+    }
+
+    /// Switch off: a failed make is cached for the run, as the old OnceLock<Option> did.
+    #[test]
+    fn retry_off_caches_a_failure_for_the_run() {
+        let cell = AllocatorCell::new();
+        let tries = AtomicUsize::new(0);
+        let now = Cell::new(10);
+        assert!(cell
+            .get_or_make(false, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        // No cooldown can bring it back while the switch is off.
+        now.set(u64::MAX / 2);
+        assert!(cell
+            .get_or_make(false, || now.get(), || {
+                tries.fetch_add(1, AtomicOrdering::Relaxed);
+                made()
+            })
+            .is_none());
+        assert_eq!(tries.load(AtomicOrdering::Relaxed), 1);
+        assert!(cell.get().is_none());
+    }
+
+    /// Switch off: a successful make is kept and a concurrent caller waits for its result,
+    /// as the old OnceLock::get_or_init did.
+    #[test]
+    fn retry_off_success_is_kept_and_waiters_block_until_made() {
+        let cell = Arc::new(AllocatorCell::new());
+        let makes = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        let maker_cell = Arc::clone(&cell);
+        let maker_makes = Arc::clone(&makes);
+        let maker = std::thread::spawn(move || {
+            maker_cell
+                .get_or_make(false, || 10, || {
+                    maker_makes.fetch_add(1, AtomicOrdering::Relaxed);
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    made()
+                })
+                .map(|a| a as *const Allocator as usize)
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let waiter_cell = Arc::clone(&cell);
+        let waiter = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = waiter_cell
+                .get_or_make(false, || 10, || panic!("the waiter must not make a second allocator"))
+                .map(|a| a as *const Allocator as usize);
+            result_tx.send(result).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // While the make is in flight, the old path blocks the waiter.
+        assert!(result_rx.recv_timeout(Duration::from_millis(250)).is_err());
+
+        release_tx.send(()).unwrap();
+        let published = maker.join().unwrap().expect("the first make publishes the allocator");
+        let waited = result_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        waiter.join().unwrap();
+        assert_eq!(waited, Some(published));
+        assert_eq!(makes.load(AtomicOrdering::Relaxed), 1);
+        assert!(cell.get_or_make(false, || 10, || panic!("cached")).is_some());
     }
 }
