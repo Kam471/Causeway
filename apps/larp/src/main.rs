@@ -35,6 +35,7 @@ mod census;
 mod copyback;
 mod display_mode;
 mod heap_events;
+mod host_dlls;
 mod hooks;
 mod inspect;
 mod mips;

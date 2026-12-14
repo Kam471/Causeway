@@ -325,6 +325,9 @@ pub fn run(
     // hook of the layer, so its plugins (native-settings) patch a title the
     // layer is done with; before the title runs, as VISE's proxy would be.
     larp_hle::vise::start(&larp_hle::runtime::title().settings_file());
+    // Host DLLs (`LARP_LOAD_DLLS` / `VICTORY_LOAD_DLLS`, e.g. VIrage's ScriptHook VI): told about the
+    // mapped title before any title code runs. Unset: nothing.
+    crate::host_dlls::load(image.base(), u64::from(image.info().size_of_image), exe);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
     let code = main
