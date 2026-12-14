@@ -70,10 +70,13 @@ import {
 } from './wins.ts'
 import type { PcCounts, PcFixResult, PrepProgress } from './wins.ts'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
-import { autosetSectionHtml, autosetTourHtml, initAutoset } from './autoset'
+import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reofferHtml } from './autoset'
 import type { TourAction } from './onboarding'
 import { isKeySwitch, isTypingTarget, keyValue, MODIFIER_KEYS, mouseValue, padIgnoredWhileTyping } from './keybind'
 import { newsSince, readSeen, SEEN_KEY } from './whatsnew'
+// 1.3: crash advice, live frame time, the cache card's numbers (src/advice.ts)
+import { crashAdvice, driverPage, fpsText, fromFps, parseMeterFps, prepStatsText } from './advice'
+import type { CrashAdvice, LiveFrame, PrepStats } from './advice'
 import type { News, Seen } from './whatsnew'
 import { RISK_TEXT, explain, pictureTag, speedTag } from './impact'
 import type { Grade, Impact } from './impact'
@@ -279,7 +282,7 @@ let mode: Mode = loadMode()
 let runs: Run[] = []
 let runsLoaded = false
 let diffLines: DiffLine[] | undefined
-let liveFps: number | null = null
+let liveFps: LiveFrame | null = null
 let grouped = loadFlag(GROUPED_KEY, true)
 /** the home shows the most used rows; the rest sit behind "more settings" */
 let homeMore = loadFlag(HOME_MORE_KEY, false)
@@ -465,8 +468,8 @@ function runFacts(r: Run): Fact[] {
   const facts: Fact[] = [{ text: duration(s.seconds) }]
   if (s.fps !== null) {
     facts.push({
-      text: `About ${Math.round(s.fps)} FPS`,
-      tip: `Typical game frames a second, before frame generation${s.fpsLow !== null ? `. Slow stretches: ${Math.round(s.fpsLow)}` : ''}`,
+      text: `About ${fpsText(fromFps(s.fps))}`,
+      tip: `Typical game frames a second and the time of one frame, before frame generation${s.fpsLow !== null ? `. Slow stretches: ${Math.round(s.fpsLow)}` : ''}`,
     })
   }
   facts.push(
@@ -481,9 +484,20 @@ function runFacts(r: Run): Fact[] {
   if (s.errors) facts.push({ text: plural(s.errors, 'error'), tone: 'danger', tip: s.firstError })
   if (s.cleanEnd) facts.push({ text: 'Closed normally', tone: 'ok' })
   else if (r.latest && running()) facts.push({ text: 'Still running', tone: 'ok' })
-  else if (s.cause) facts.push({ text: `Crashed: ${s.cause}`, tone: 'danger', tip: CAUSE_TIPS[s.cause] ?? 'From the first crash sign in the log' })
+  else if (s.cause) facts.push({ text: `Crashed: ${s.cause}`, tone: 'danger', tip: adviceFor(s.cause)?.text ?? CAUSE_TIPS[s.cause] ?? 'From the first crash sign in the log' })
   else facts.push({ text: 'Did not close cleanly', tone: 'warn', tip: 'The log has no goodbye line: a crash, or the console window was closed' })
   return facts
+}
+
+/** the advice for a crash cause; an old driver (pc setup's driver row) comes first for a gpu reset */
+function adviceFor(cause: string): CrashAdvice | null {
+  return crashAdvice(cause, !!pcChecks?.some(c => c.id === 'driver' && c.tone === 'warn'))
+}
+
+/** the button under crash advice: each one runs an existing action (see onAction) */
+function adviceButtonHtml(a: CrashAdvice): string {
+  const off = running() || starting || (a.action === 'prepare' && !!prep)
+  return `<button type="button" class="btn sm" data-action="advice-${a.action}"${off ? ' disabled' : ''}>${esc(a.label)}</button>`
 }
 
 function factsHtml(facts: Fact[]): string {
@@ -566,8 +580,8 @@ function liveTimeText(): string {
 
 function lastRunHtml(): string {
   if (running()) {
-    const fps = liveFps === null ? 'Waiting for the first frames' : `${Math.round(liveFps)} FPS right now`
-    return `<span class="cw-last-label">Now</span><span class="cw-fact is-ok" id="live-fps" title="Game frames a second, before frame generation">${esc(fps)}</span><span class="cw-fact" id="live-time">${esc(liveTimeText())}</span>`
+    const fps = liveFps === null ? 'Waiting for the first frames' : `${fpsText(liveFps)} right now`
+    return `<span class="cw-last-label">Now</span><span class="cw-fact is-ok" id="live-fps" title="Game frames a second and the average time of one frame, before frame generation">${esc(fps)}</span><span class="cw-fact" id="live-time">${esc(liveTimeText())}</span>`
   }
   if (!runsLoaded) return `<span class="cw-last-label">Last run:</span><span class="cw-fact">Reading the logs...</span>`
   const r = runs[0]
@@ -584,20 +598,22 @@ function runVerdictHtml(r: Run): string {
     return `${label}<span class="cw-fact is-warn">Stopped before the game got going</span>${log}`
   }
   const parts: string[] = [esc(duration(s.seconds))]
-  if (s.fps !== null) parts.push(`${Math.round(s.fps)} FPS`)
+  if (s.fps !== null) parts.push(esc(fpsText(fromFps(s.fps))))
   if (s.freezes > 20) parts.push(`<span class="cw-fact is-warn" title="${esc(`longest: ${Math.round(s.longestMs)} ms`)}">${plural(s.freezes, 'freeze')}</span>`)
   if (s.errors) parts.push(`<span class="cw-fact is-danger" title="${esc(s.firstError)}">${plural(s.errors, 'error')}</span>`)
   let next = ''
+  let advice: CrashAdvice | null = null
   if (!s.cleanEnd && !(r.latest && running())) {
     if (s.cause) {
       parts.push(`<span class="cw-fact is-danger">Crashed</span>`)
-      next = CAUSE_TIPS[s.cause] ?? `${s.cause}. The log has the first crash sign.`
+      advice = adviceFor(s.cause)
+      next = advice?.text ?? CAUSE_TIPS[s.cause] ?? `${s.cause}. The log has the first crash sign.`
     } else {
       parts.push(`<span class="cw-fact is-warn" title="A crash, or the console window was closed">Did not close cleanly</span>`)
     }
   }
   const bad = s.errors > 0 || !!s.cause
-  return `${label}<span class="cw-verdict">${parts.join(', ')}</span>${bad ? log : ''}${next ? `<span class="cw-next">${esc(next)}</span>` : ''}`
+  return `${label}<span class="cw-verdict">${parts.join(', ')}</span>${bad ? log : ''}${next ? `<span class="cw-next">${esc(next)}${advice ? ` ${adviceButtonHtml(advice)}` : ''}</span>` : ''}`
 }
 
 let runsLoading = false
@@ -797,6 +813,8 @@ let pendingRollback = ''
 let pendingRestore = ''
 let pendingApplyAll = false
 let pendingClear = false
+/** the cache card's clear buttons (old caches, driver cache) and the save import, waiting for a second click */
+let pendingSecond = ''
 let armed: { button: HTMLButtonElement; html: string } | null = null
 let armTimer = 0
 
@@ -813,6 +831,7 @@ function disarmAll(): void {
   pendingRestore = ''
   pendingApplyAll = false
   pendingClear = false
+  pendingSecond = ''
 }
 
 let closing = false
@@ -1092,7 +1111,7 @@ function updateChrome(): void {
       text.textContent = 'Closing. The game is saving...'
     } else if (running()) {
       dot.classList.add('live')
-      text.textContent = liveFps === null ? 'GTA VI is running' : `Running · ${Math.round(liveFps)} FPS`
+      text.textContent = liveFps === null ? 'GTA VI is running' : `Running · ${fpsText(liveFps)}`
     } else if (starting) {
       dot.classList.add('live')
       text.textContent = 'Starting...'
@@ -1720,13 +1739,13 @@ function tilesHtml(): string {
   // the last session
   let last: string
   const r = runs[0]
-  if (running()) last = card('data-action="see-run"', icons.console, 'Playing now', liveFps === null ? liveTimeText() || 'Waiting for the first frames' : `${Math.round(liveFps)} FPS · ${liveTimeText()}`)
+  if (running()) last = card('data-action="see-run"', icons.console, 'Playing now', liveFps === null ? liveTimeText() || 'Waiting for the first frames' : `${fpsText(liveFps)} · ${liveTimeText()}`)
   else if (!runsLoaded) last = card('data-action="see-run"', icons.console, 'Last session', 'Reading the logs...')
   else if (!r) last = card('data-action="see-run"', icons.console, 'Last session', 'None yet. Press play.')
   else {
     const sm = r.summary
     const parts = sm.started ? [duration(sm.seconds)] : ['Stopped before the game got going']
-    if (sm.fps !== null) parts.push(`${Math.round(sm.fps)} FPS`)
+    if (sm.fps !== null) parts.push(fpsText(fromFps(sm.fps)))
     const got = sm.started ? unlocksBetween(sm.started, sm.ended) : 0
     if (got) parts.push(plural(got, 'unlock'))
     const crash = sm.started && !sm.cleanEnd
@@ -1951,6 +1970,7 @@ function renderPlay(): string {
       <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
+      <div id="home-reoffer">${reofferHtml()}</div>
       ${coopWarnHtml()}
       <div class="quick-grid">${everyday}</div>
       <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Adjust before you play">
@@ -2621,7 +2641,7 @@ function runOptionsHtml(): string {
         const bits = [r.latest ? `Latest run · ${runWhen(r)}` : runWhen(r)]
         if (s.started) bits.push(duration(s.seconds))
         else bits.push('No start')
-        if (s.fps !== null) bits.push(`${Math.round(s.fps)} FPS`)
+        if (s.fps !== null) bits.push(fpsText(fromFps(s.fps)))
         if (s.errors) bits.push(plural(s.errors, 'error'))
         return opt(r.name, bits.join(' · '))
       })
@@ -2800,7 +2820,6 @@ function jumpError(dir: 1 | -1): void {
   next.classList.add('is-jumped')
 }
 
-const LIVE_FPS_RX = /^(\d+(?:\.\d+)?) fps\b/
 
 let logPolling = false
 async function pollLog(): Promise<void> {
@@ -2818,9 +2837,9 @@ async function pollLog(): Promise<void> {
     if (running()) {
       // the live readout (an idea of vodka's hero): the newest "N fps" line of the meter
       for (let i = parsed.length - 1; i >= 0; i--) {
-        const m = parsed[i].target.endsWith('host::meter') ? LIVE_FPS_RX.exec(parsed[i].text) : null
+        const m = parsed[i].target.endsWith('host::meter') ? parseMeterFps(parsed[i].text) : null
         if (!m) continue
-        liveFps = Number(m[1])
+        liveFps = m
         for (const host of document.querySelectorAll<HTMLElement>('[data-last-run]')) host.innerHTML = lastRunHtml()
         updateChrome()
         break
@@ -2964,6 +2983,8 @@ interface PcCheck {
   fix: string | null
   admin: boolean
   reboot: boolean
+  /** a page to open instead of a fix (the driver row) */
+  link?: string | null
 }
 let pcChecks: PcCheck[] | undefined
 let pcLoading = false
@@ -3009,6 +3030,7 @@ function pcChecksHtml(): string {
       const btn = c.fix && state !== 'restart'
         ? `<button type="button" class="btn sm${c.tone === 'info' ? '' : ' primary'}" data-pc-fix="${esc(c.id)}"${pcFixing || (c.id === 'nvprofile' && running()) ? ' disabled' : ''}>${pcFixing === c.id ? 'Working...' : esc(c.fix)}</button>`
         : ''
+      const link = !c.fix && c.link && c.tone !== 'ok' ? `<button type="button" class="btn sm${c.tone === 'warn' || c.tone === 'bad' ? ' primary' : ''}" data-action="driver-page" data-key="${esc(c.link)}" title="Opens the vendor's driver page in your browser">Update your driver</button>` : ''
       const said = done?.text ? `: ${done.text}` : '.'
       const tick =
         state === 'failed'
@@ -3018,7 +3040,7 @@ function pcChecksHtml(): string {
             : state === 'restart'
               ? `<span class="cw-fix-tick">${icons.check}<span>Fixed. Restart Windows, then check again.</span></span>`
               : ''
-      return settingRow(`<span class="dot ${TONE_DOT[c.tone]}"></span>${esc(c.title)}${badge}${chips}`, esc(c.detail) + tick, btn, 'cw-pc-row')
+      return settingRow(`<span class="dot ${TONE_DOT[c.tone]}"></span>${esc(c.title)}${badge}${chips}`, esc(c.detail) + tick, btn + link, 'cw-pc-row')
     })
     .join('')
 }
@@ -3189,6 +3211,16 @@ function renderSetup(): string {
     </div>`
 }
 
+/** a driver download page (pcsetup.rs PAGES), in the browser */
+async function openPage(key: string): Promise<void> {
+  try {
+    await invoke('open_page', { key })
+    setNotice('Opened the driver page in your browser.')
+  } catch (error) {
+    setNotice(`Could not open the page: ${friendly(error)}`, true)
+  }
+}
+
 async function loadPcChecks(force = false): Promise<void> {
   if (pcLoading || (pcChecks && !force)) return
   pcLoading = true
@@ -3268,9 +3300,10 @@ function slotsText(slots: SaveSlot[] | undefined): string {
 let savesInfo: SavesInfo | undefined
 
 function backupWhen(name: string): string {
-  const m = /^(auto|manual|before-restore)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(name)
+  const m = /^(auto|manual|before-restore|before-import|before-friend-save)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(name)
   if (!m) return name
-  return `${m[3]}-${m[4]} ${m[5]}:${m[6]}${m[1] === 'auto' ? ' (before a start)' : m[1] === 'before-restore' ? ' (before a put back)' : ''}`
+  const why: Record<string, string> = { auto: ' (before a start)', 'before-restore': ' (before a put back)', 'before-import': ' (before an import)', 'before-friend-save': " (before a friend's save)" }
+  return `${m[3]}-${m[4]} ${m[5]}:${m[6]}${why[m[1]] ?? ''}`
 }
 
 function savesText(): string {
@@ -3310,12 +3343,86 @@ function saveListHtml(): string {
     .join('')
 }
 
+/* ---- save import from another install (saveimport.rs): pick a folder, see its slots, take one ---- */
+
+interface ImportSlot {
+  folder: string
+  slot: string
+  mission: string
+  percent: number
+  autosave: boolean
+  when: string
+}
+let importDir = ''
+let importSlots: ImportSlot[] | null = null
+let importBusy = false
+
+function saveImportHtml(): string {
+  const lock = running() ? ' disabled title="Close the game first"' : ''
+  const head = settingRow(
+    'Import from another install',
+    importDir
+      ? `<code class="cw-ro">${esc(importDir)}</code> ${importBusy ? 'Working...' : importSlots && !importSlots.length ? 'No story saves found there.' : ''}`
+      : 'Pick the play folder of another Causeway or larp install, its data folder or a saves folder. You see its saves first. One slot goes in, after a backup of yours.',
+    `<button type="button" class="btn sm" data-action="import-pick"${importBusy ? ' disabled' : ''}>${icons.folder}<span>Pick a folder</span></button>`,
+  )
+  const rows = (importSlots ?? []).map(sl =>
+    settingRow(
+      `${sl.autosave ? 'Autosave: ' : ''}${esc(sl.mission)}, ${sl.percent}%`,
+      `${esc(sl.slot)} · ${esc(sl.when)}. A slot of yours with the same number is replaced; it stays in the backup.`,
+      `<button type="button" class="btn sm" data-import="${esc(sl.folder)}"${lock}${importBusy ? ' disabled' : ''}>${icons.copy}<span>Import</span></button>`,
+    ),
+  )
+  return head + rows.join('')
+}
+
+function drawSaveImport(): void {
+  const host = el('save-import')
+  if (host) host.innerHTML = saveImportHtml()
+}
+
+async function importPick(): Promise<void> {
+  const dir = await pickFolder({ directory: true, multiple: false, title: 'Pick the other install or its saves' })
+  if (typeof dir !== 'string') return
+  importDir = dir
+  importSlots = null
+  importBusy = true
+  drawSaveImport()
+  try {
+    importSlots = await invoke<ImportSlot[]>('save_import_scan', { dir })
+  } catch (error) {
+    importSlots = []
+    setNotice(`Could not read that folder: ${friendly(error)}`, true)
+  } finally {
+    importBusy = false
+  }
+  drawSaveImport()
+}
+
+async function importSlot(folder: string): Promise<void> {
+  if (importBusy || !importDir) return
+  importBusy = true
+  drawSaveImport()
+  try {
+    const r = await invoke<{ backup: string; mission: string; percent: number; replaced: boolean }>('save_import', { dir: importDir, folder })
+    setNotice(`Imported ${r.mission}, ${r.percent}%. Your saves from before are in the backup ${r.backup}.`)
+  } catch (error) {
+    setNotice(`Not imported: ${friendly(error)}`, true)
+  } finally {
+    importBusy = false
+  }
+  drawSaveImport()
+  await loadSaves()
+}
+
 async function loadCache(force = false): Promise<void> {
   if (cacheLoading || (cacheInfo && !force)) return
   cacheLoading = true
   const show = () => {
-    const host = el('pc-cache')
-    if (host) host.textContent = cacheText()
+    for (const id of ['pc-cache', 'set-cache']) {
+      const host = el(id)
+      if (host) host.textContent = cacheText()
+    }
   }
   show()
   try {
@@ -3326,6 +3433,67 @@ async function loadCache(force = false): Promise<void> {
     cacheLoading = false
   }
   show()
+}
+
+/* ---- the shader cache card in settings: old caches, the last prepare, the driver's cache ---- */
+
+interface CacheCard {
+  old: { name: string; bytes: number }[]
+  prep: PrepStats | null
+  driver: { files: number; bytes: number } | null
+}
+let cacheCard: CacheCard | undefined
+let cacheCardLoading = false
+
+async function loadCacheCard(force = false): Promise<void> {
+  if (cacheCardLoading || (cacheCard && !force)) return
+  cacheCardLoading = true
+  try {
+    cacheCard = await invoke<CacheCard>('cache_card')
+  } catch {
+    cacheCard = undefined
+  } finally {
+    cacheCardLoading = false
+  }
+  const host = el('cache-card')
+  if (host && !host.contains(document.activeElement)) host.innerHTML = cacheCardRowsHtml()
+}
+
+function cacheCardRowsHtml(): string {
+  const busy = running() || !!prep
+  const lock = busy ? ' disabled title="Close the game first"' : ''
+  const old = cacheCard?.old ?? []
+  const oldText = !cacheCard
+    ? cacheCardLoading ? 'Looking...' : 'Not measured yet.'
+    : old.length
+      ? `${old.map(o => `${o.name}: ${bytesText(o.bytes)}`).join(', ')}. Caches of other builds: the installed build never reads them.`
+      : 'None. Only the installed build has a cache.'
+  const drv = cacheCard?.driver
+  const drvText = !cacheCard
+    ? 'Not measured yet.'
+    : drv
+      ? `${bytesText(drv.bytes)} in ${drv.files.toLocaleString('en')} files. The NVIDIA driver keeps its own copy of compiled shaders; clearing it can fix freezes after a driver update. It builds again by itself.`
+      : 'No NVIDIA driver cache on this PC.'
+  return [
+    settingRow(
+      'Size',
+      `<span id="set-cache">${esc(cacheText())}</span>`,
+      `<button type="button" class="btn sm ghost" data-action="measure-cache" title="Count the files again">${icons.refresh}<span>Measure</span></button>
+       <button type="button" class="btn sm" data-open="cache">${icons.folder}<span>Open</span></button>
+       <button type="button" class="btn sm cw-del" data-action="clear-cache" title="Deletes the cached shaders. The next play or prepare makes them again, which takes a while."${busy ? ' disabled' : ''}>Clear</button>`,
+    ),
+    settingRow('Old caches', esc(oldText), old.length ? `<button type="button" class="btn sm cw-del" data-action="clear-old-caches"${lock}>Delete old</button>` : ''),
+    settingRow('Last prepare', esc(prepStatsText(cacheCard?.prep)), ''),
+    settingRow('Driver cache', esc(drvText), drv ? `<button type="button" class="btn sm cw-del" data-action="clear-driver-cache"${lock}>Clear driver cache</button>` : ''),
+  ].join('')
+}
+
+function cacheCardHtml(): string {
+  return `
+      <div class="adv-section">
+        <h3 class="adv-section-title">Shader cache</h3>
+        <div class="flat-rows" id="cache-card">${cacheCardRowsHtml()}</div>
+      </div>`
 }
 
 /* ============================================================================
@@ -3825,8 +3993,10 @@ function renderSettings(): string {
              <button type="button" class="btn sm" data-open="backups">${icons.folder}<span>Open</span></button>`,
           )}
           <div id="save-list">${saveListHtml()}</div>
+          <div id="save-import">${saveImportHtml()}</div>
         </div>
       </div>
+      ${cacheCardHtml()}
       <div class="adv-section">
         <h3 class="adv-section-title">Look</h3>
         <div class="flat-rows">
@@ -4579,6 +4749,8 @@ function renderPane(): void {
     case 'settings':
       pane.innerHTML = renderSettings()
       void loadSaves()
+      void loadCache()
+      void loadCacheCard()
       startPadCheck()
       break
   }
@@ -4872,6 +5044,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       }
       break
     }
+    case 'import-pick':
+      await importPick()
+      break
     case 'copy-backup-to': {
       btn.disabled = true
       try {
@@ -5038,6 +5213,33 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       }
       await loadCache(true)
       break
+    case 'clear-old-caches':
+    case 'clear-driver-cache': {
+      const what = name
+      if (pendingSecond !== what) {
+        disarmAll()
+        pendingSecond = what
+        armed = { button: btn, html: btn.innerHTML }
+        btn.classList.add('is-armed')
+        btn.innerHTML = `<span>${what === 'clear-old-caches' ? 'Delete them? Click again' : 'Clear it? Click again'}</span>`
+        armTimer = window.setTimeout(disarmAll, 3500)
+        break
+      }
+      disarmAll()
+      try {
+        if (what === 'clear-old-caches') {
+          const freed = await invoke<number>('cache_clear_old')
+          setNotice(`Old caches deleted (${bytesText(freed)}).`)
+        } else {
+          const r = await invoke<{ bytes: number; left: number }>('driver_cache_clear')
+          setNotice(`Driver cache cleared (${bytesText(r.bytes)}).${r.left ? ` ${plural(r.left, 'file')} in use stayed.` : ''}`)
+        }
+      } catch (error) {
+        setNotice(`Not cleared: ${friendly(error)}`, true)
+      }
+      await loadCacheCard(true)
+      break
+    }
     case 'sw-open': {
       const name = btn.dataset.name ?? ''
       const open = !openRows.has(name)
@@ -5090,6 +5292,29 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'prep-keep':
       // the safe choice: the sheet stays and the prepare goes on
+      break
+    // crash advice (src/advice.ts): each button runs what its own page would
+    case 'advice-safe-start':
+      if (!running()) await launch(true)
+      break
+    case 'advice-open-setup':
+      selectTab('setup', true)
+      break
+    case 'advice-prepare':
+      if (!running() && !prep) {
+        const r = await runPrepare('button', null)
+        setNotice(prepNote, r === 'failed')
+        redrawPreservingFocus()
+      }
+      break
+    case 'advice-driver': {
+      const key = pcChecks?.find(c => c.id === 'driver')?.link ?? driverPage(runs.map(r => r.summary.gpu).find(Boolean) ?? '')
+      if (key) await openPage(key)
+      else selectTab('setup', true)
+      break
+    }
+    case 'driver-page':
+      await openPage(btn.dataset.key ?? '')
       break
     case 'prep-cancel':
       if (prep) {
@@ -5289,6 +5514,19 @@ function wireEvents(): void {
         if (button.getAttribute('aria-pressed') !== 'true') await onSegment(d.seg, d.val)
       } else if (d.reset) {
         await apply('reset_switch', { name: d.reset })
+      } else if (d.import) {
+        if (pendingSecond !== `import:${d.import}`) {
+          disarmAll()
+          pendingSecond = `import:${d.import}`
+          armed = { button, html: button.innerHTML }
+          button.classList.add('is-armed')
+          button.innerHTML = `${icons.copy}<span>Back up mine and import? Click again</span>`
+          armTimer = window.setTimeout(disarmAll, 3500)
+          return
+        }
+        const folder = d.import
+        disarmAll()
+        await importSlot(folder)
       } else if (d.restore) {
         if (pendingRestore !== d.restore) {
           disarmAll()
@@ -5886,6 +6124,8 @@ async function main(): Promise<void> {
     setSwitches,
     setFrameRate: fps => apply('set_frame_rate', { fps }),
   })
+  // after an update: new recommended settings, when the pick changed (src/autoset.ts)
+  if (snap && !snap.error) window.setTimeout(() => void checkReoffer(snap?.version ?? '', snap?.build ?? ''), 2500)
 }
 
 void main()

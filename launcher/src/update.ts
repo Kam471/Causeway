@@ -18,6 +18,22 @@ let error = ''
 let setupPath = ''
 let prog: [number, number] = [0, 0]
 let dismissed = false
+/** reinstall previous: the version being put back, null for a normal update */
+let putBack: string | null = null
+let history: { version: string; since: string }[] = []
+let previous: string | null = null
+let armedPrev = false
+let armTimer = 0
+
+/** the test channel: also pre-releases (default off) */
+export const UPDATE_TESTS_KEY = 'causeway.updateTests'
+function tests(): boolean {
+  try {
+    return localStorage.getItem(UPDATE_TESTS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 
 function esc(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!)
@@ -72,7 +88,7 @@ function actionHtml(): string {
 
 function statusLine(): string {
   if (error) return `<p class="cw-addon-err">${esc(error)}</p>`
-  if (phase === 'ready') return '<p class="cw-addon-ok">The update is downloaded and its hash matches.</p>'
+  if (phase === 'ready') return `<p class="cw-addon-ok">${putBack ? `Causeway ${esc(putBack)} is downloaded and its hash matches.` : 'The update is downloaded and its hash matches.'}</p>`
   if (info?.available) return `<p class="cw-addon-ok">Causeway ${esc(info.latest)} is out.</p>`
   if (info?.note) return `<p class="cw-ro">${esc(info.note)}</p>`
   return ''
@@ -117,6 +133,26 @@ function rowInner(): string {
     </div>
     <div class="setting-row">
       <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">Test updates</span></div>
+        <p class="setting-desc">On: also offers test builds from the same GitHub releases. They can break more often. Off: finished releases only.</p>
+      </div>
+      <div class="setting-control-cell">
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="tests"${tests() ? ' checked' : ''}> <span>${tests() ? 'On' : 'Off'}</span></label>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">Update history</span></div>
+        <p class="setting-desc">${history.length ? esc(history.slice(0, 5).map(h => `${h.version} since ${h.since}`).join(' · ')) : 'Versions show here as they start on this PC.'}${previous ? ` Reinstall previous downloads ${esc(previous)} again and checks its SHA256SUMS like an update.` : ''}</p>
+      </div>
+      <div class="setting-control-cell">${
+        previous
+          ? `<button type="button" class="btn sm${armedPrev ? ' is-armed' : ''}" data-cw-update="previous"${phase !== 'idle' ? ' disabled' : ''}>${armedPrev ? `Put back ${esc(previous)}? Click again` : `Reinstall ${esc(previous)}`}</button>`
+          : ''
+      }</div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">Check by itself</span></div>
         <p class="setting-desc">Off: Causeway only checks when you press Check now.</p>
       </div>
@@ -146,10 +182,10 @@ export function cancelledInstall(message: string): boolean {
 
 function bannerHtml(): string {
   const cancelled = phase === 'ready' && cancelledInstall(error)
-  if (dismissed || (error && !cancelled) || !(info?.available || phase === 'ready' || phase === 'downloading' || phase === 'installing')) return ''
+  if (dismissed || (error && !cancelled) || !(info?.available || putBack || phase === 'ready' || phase === 'downloading' || phase === 'installing')) return ''
   return `
     <div class="cw-update-banner" role="status">
-      <span>${cancelled ? esc(UPDATE_CANCELLED) : `Causeway ${esc(info?.latest ?? '')} is out`}</span>
+      <span>${cancelled ? esc(UPDATE_CANCELLED) : putBack ? `Causeway ${esc(putBack)} is ready to put back` : `Causeway ${esc(info?.latest ?? '')} is out`}</span>
       ${actionHtml()}
       <button type="button" class="btn sm ghost" data-cw-update="later">Later</button>
     </div>`
@@ -165,7 +201,13 @@ export function setBannerNote(html: string): void {
 
 function redraw(): void {
   const row = document.getElementById('cw-update-row')
-  if (row) row.innerHTML = rowInner()
+  if (row) {
+    // a controller or keyboard keeps its place: focus goes back to the same control
+    const a = document.activeElement as HTMLElement | null
+    const kept = a && row.contains(a) ? a.dataset.cwUpdate : undefined
+    row.innerHTML = rowInner()
+    if (kept) row.querySelector<HTMLElement>(`[data-cw-update="${kept}"]:not(:disabled)`)?.focus()
+  }
   let host = document.getElementById('cw-update-host')
   if (!host) {
     host = document.createElement('div')
@@ -188,7 +230,7 @@ async function check(manual: boolean): Promise<void> {
   error = ''
   redraw()
   try {
-    info = await invoke<UpdateInfo>('update_check')
+    info = await invoke<UpdateInfo>('update_check', { tests: tests() })
     localStorage.setItem(UPDATE_LAST_KEY, String(Date.now()))
     if (manual) dismissed = false
   } catch (e) {
@@ -198,6 +240,48 @@ async function check(manual: boolean): Promise<void> {
     redraw()
     onInfo?.()
   }
+}
+
+async function loadHistory(): Promise<void> {
+  try {
+    const h = await invoke<{ history: { version: string; since: string }[]; previous: string | null }>('update_history')
+    history = h.history
+    previous = h.previous
+  } catch {
+    history = []
+    previous = null
+  }
+  redraw()
+}
+
+/** reinstall previous: the release of the version before, hash checked like an update */
+async function downloadPrevious(): Promise<void> {
+  if (phase !== 'idle' || !previous) return
+  if (offline()) {
+    error = 'Stay offline is on. Turn it off first'
+    redraw()
+    return
+  }
+  if (await gameRunning()) {
+    error = 'Close the game first: Causeway never updates while it runs'
+    redraw()
+    return
+  }
+  phase = 'downloading'
+  prog = [0, 0]
+  error = ''
+  putBack = previous
+  dismissed = false
+  redraw()
+  try {
+    setupPath = await invoke<string>('update_download', { tests: false, version: previous })
+    phase = 'ready'
+  } catch (e) {
+    error = plainError(e)
+    putBack = null
+    phase = 'idle'
+  }
+  redraw()
 }
 
 async function download(): Promise<void> {
@@ -212,7 +296,8 @@ async function download(): Promise<void> {
   error = ''
   redraw()
   try {
-    setupPath = await invoke<string>('update_download')
+    setupPath = await invoke<string>('update_download', { tests: tests(), version: null })
+    putBack = null
     phase = 'ready'
   } catch (e) {
     // a hash mismatch lands here: the setup was deleted and is never run
@@ -259,6 +344,13 @@ function onClick(event: MouseEvent): void {
     redraw()
     return
   }
+  if (what === 'tests') {
+    localStorage.setItem(UPDATE_TESTS_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    // the next check asks the other channel
+    info = null
+    redraw()
+    return
+  }
   if (what === 'auto') {
     localStorage.setItem(UPDATE_AUTO_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     redraw()
@@ -268,6 +360,21 @@ function onClick(event: MouseEvent): void {
   if (what === 'check') void check(true)
   else if (what === 'download') void download()
   else if (what === 'install') void installNow()
+  else if (what === 'previous') {
+    if (!armedPrev) {
+      armedPrev = true
+      redraw()
+      window.clearTimeout(armTimer)
+      armTimer = window.setTimeout(() => {
+        armedPrev = false
+        redraw()
+      }, 3500)
+      return
+    }
+    armedPrev = false
+    window.clearTimeout(armTimer)
+    void downloadPrevious()
+  }
   else if (what === 'later') {
     dismissed = true
     redraw()
@@ -287,6 +394,7 @@ export function initUpdate(): void {
     redraw()
   }).catch(() => {})
   redraw()
+  void loadHistory()
   if (shouldAutoCheck(localStorage.getItem(UPDATE_AUTO_KEY), localStorage.getItem(UPDATE_LAST_KEY), Date.now(), localStorage.getItem(STAY_OFFLINE_KEY))) {
     window.setTimeout(() => void check(false), 4000)
   }

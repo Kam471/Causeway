@@ -169,3 +169,12 @@ and the add-on downloads the user starts. Every download is checked against a pi
   and TypeScript; nothing of DILIH's C# is copied.
 - Rust crates added: `tauri-plugin-deep-link`, `tauri-plugin-single-instance` and `tauri-plugin-notification`
   (MIT or Apache-2.0), and tauri's `tray-icon` feature.
+
+## driver and gpu timeout rows, save import, crash advice, cache card, test updates
+
+- **clancy-larp's launcher** (`apps/clancy-launcher`, read for ideas only): the driver age and gpu timeout (TDR)
+  rows, the old-cache and driver-cache clean up, crash hints that point at a fix, recommended settings offered
+  again after an update, and the opt-in test builds. No clancy code or text is copied; causeway's is written anew.
+- **VODKA 0.7.1** by skuza and contributors (https://github.com/skuza-oss/vodka, GPL-3.0-or-later): the ideas of
+  the save import from another install, the shader prepare counters, the live frame time next to fps and the
+  update history with a step back. Written anew in Rust and TypeScript.
