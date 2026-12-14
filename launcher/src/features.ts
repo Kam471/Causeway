@@ -169,6 +169,7 @@ export const META: Record<string, Meta> = {
   LARP_FSR_PRE_EXPOSURE: ['FSR pre-exposure', 'picture', "FSR path only. Fixed pre-exposure per frame; 0.25 pairs with auto off", num('', { min: 0.05, max: 4, step: 0.05, unset: "Title's" })],
   LARP_DLSS_RR_PRESET: ['Ray reconstruction model', 'picture', 'Which model ray reconstruction uses. Empty = the default', { kind: 'text', unset: 'Default' }],
   LARP_DLSS_PRESET: ['DLSS model', 'picture', 'K is faster on RTX 50, M a touch sharper', pick(is('K', 'K'), unset('M'))],
+  LARP_RR_KEEP_LARGER_GBUFFER: ['Keep larger G-buffer', 'picture', 'Off by default. On: a smaller bind keeps the fresh larger G-buffer', ZERO],
   LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'On = 50 ms lag. Skip = +9% FPS, 92 ms lag', pick(is('Skip', '0'), unset('On'))],
   // ab-1224..1226 (12-10)
   LARP_LAND_SPLIT: ['Split land drawing', 'performance', 'Land drawn in smaller pieces. Not slower here', B],

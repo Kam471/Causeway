@@ -1624,7 +1624,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // anew: its history starts over (the camera came or went).
         let rr_inputs = ctx.rr.then(|| rr_inputs(render, planes, fov, depth_inverted));
         if let Some(inputs) = &rr_inputs {
-            rr_fell_back(inputs.as_ref().err().copied());
+            let why = inputs.as_ref().err().copied();
+            let seen = if why.is_some() {
+                crate::gbuffer::last_seen().map(|(size, frame)| {
+                    (size, crate::frame::current().saturating_sub(frame))
+                })
+            } else {
+                None
+            };
+            rr_fell_back(why, render, seen);
         }
         let rr_inputs = rr_inputs.and_then(Result::ok);
         let rr = rr_inputs.is_some();
@@ -1783,19 +1791,50 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 /// Why the last dispatch of a ray reconstruction context went to Super
 /// Resolution (`None`: it did not), for [`status`].
 static RR_FELL_BACK: Mutex<Option<&'static str>> = Mutex::new(None);
+/// The last fallback detail logged ((reason, seen size, render size); the
+/// seen size is the stored G-buffer's at that dispatch): a repeated reason
+/// with the same sizes does not log again.
+static RR_FELL_BACK_DETAIL: Mutex<Option<(&'static str, Option<[u32; 2]>, [u32; 2])>> =
+    Mutex::new(None);
 /// A ray reconstruction call failed: Super Resolution for the rest of the run.
 static RR_BROKEN: AtomicBool = AtomicBool::new(false);
 /// Since the last report: evaluations by ray reconstruction.
 static RECONSTRUCTED: AtomicU64 = AtomicU64::new(0);
 
 /// Notes why this dispatch is not ray reconstruction's; a line when that
-/// changes.
-fn rr_fell_back(why: Option<&'static str>) {
+/// changes, plus a detail line (seen G-buffer size, render size, frame
+/// age) once per reason/sizes combination: sizes and ages only, so a
+/// fallback episode shows which bind fell short without per-frame spam.
+fn rr_fell_back(why: Option<&'static str>, render: [u32; 2], seen: Option<([u32; 2], u64)>) {
     let was = std::mem::replace(&mut *RR_FELL_BACK.lock().unwrap_or_else(|e| e.into_inner()), why);
     if was != why {
         match why {
             Some(why) => tracing::info!("DLSS Ray Reconstruction: Super Resolution in its place ({why})"),
             None => tracing::info!("DLSS Ray Reconstruction: it does the upscaling"),
+        }
+    }
+    match why {
+        Some(reason) => {
+            let key = (reason, seen.map(|(size, _)| size), render);
+            let mut detail = RR_FELL_BACK_DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+            if detail.as_ref() != Some(&key) {
+                *detail = Some(key);
+                match seen {
+                    Some((size, age)) => tracing::info!(
+                        seen_size = ?size,
+                        render_size = ?render,
+                        frame_age = age,
+                        "DLSS Ray Reconstruction: the G-buffer seen at this fallback"
+                    ),
+                    None => tracing::info!(
+                        render_size = ?render,
+                        "DLSS Ray Reconstruction: no G-buffer seen at this fallback"
+                    ),
+                }
+            }
+        }
+        None => {
+            *RR_FELL_BACK_DETAIL.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
 }

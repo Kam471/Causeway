@@ -57,6 +57,7 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 | [Parakeet](https://github.com/lowtidev/Parakeet) | lowtidev | GPL-3.0 | Research only |
 | [dualsense-ps5-parity](https://github.com/Chris346logo/dualsense-ps5-parity) | Chris346logo | GPL-3.0 | A checklist for DualSense features against the PS5 |
 | [SandBar](https://github.com/SandBar-developer/VIctory-SandBar), [foxhound](https://github.com/readmet3xt-lab/foxhound) | SandBar-developer, readmet3xt-lab | GPL-3.0 | The earlier Causeway (before 2026-12-09) was built on SandBar; its history is still in this repository |
+| Causeway RR fallback investigation (deep-dive-13) | Causeway | Causeway-original, no code copied | Diagnosis of the brief per-dispatch Ray Reconstruction to Super Resolution fallbacks after pause/map transitions, and the opt-in LARP_RR_KEEP_LARGER_GBUFFER that keeps a fresh larger seen G-buffer over a transient smaller bind |
 | Des and Shy larp research pack v5 | Des and Shy | research record, no code | `LARP_SMALL_CARD_HEAPS` design (32 MiB card heaps, a separate card kind for streamed geometry, the spare kept only while used and fitting the budget, 32 MiB texture heaps, 250 ms pressure unmap) and its measured -2.97 ms PRICED_WIN on their 8 GB laptop; half-wave reduce screening method |
 
 ## Add-ons the launcher can fetch
