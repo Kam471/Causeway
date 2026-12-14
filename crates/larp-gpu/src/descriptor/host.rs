@@ -128,6 +128,12 @@ pub(crate) struct HostHeap {
     /// Lock-free 1-bit-per-slot shadow of `buffers` membership so non-buffer
     /// views skip locking `buffers` and `changed`.
     is_buffer: Box<[std::sync::atomic::AtomicU64]>,
+    /// View heaps: 1 bit per title slot, set while a buffer view slot the
+    /// title freed is held back from its pool (`crate::slotfree`): lists in
+    /// flight may still pick it by an index from before the free, so no
+    /// making lets go of its host slot or its stride until the hold ends
+    /// ([`HostHeap::buffer_slot_freeing`], [`HostHeap::buffer_slot_returning`]).
+    buffer_held: Box<[std::sync::atomic::AtomicU64]>,
     /// Of those and of the slots that left the set: the ones written since
     /// [`HostHeap::buffer_changes`] last took them.
     changed: Mutex<std::collections::HashSet<u32>>,
@@ -559,6 +565,9 @@ impl HostHeap {
             shifts,
             buffers: Mutex::default(),
             is_buffer: (0..(count as usize).div_ceil(64))
+                .map(|_| std::sync::atomic::AtomicU64::new(0))
+                .collect(),
+            buffer_held: (0..if sampler { 0 } else { (count as usize).div_ceil(64) })
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
             changed: Mutex::default(),
@@ -1283,16 +1292,92 @@ impl HostHeap {
         self.changed.lock().unwrap_or_else(|e| e.into_inner()).contains(&index)
     }
 
+    /// Lock-free read of `index`'s bit in `is_buffer` (updated under `buffers`).
+    fn is_buffer_bit(&self, index: u32) -> bool {
+        let bit = 1u64 << (index & 63);
+        self.is_buffer
+            .get((index as usize) >> 6)
+            .is_some_and(|w| w.load(std::sync::atomic::Ordering::Acquire) & bit != 0)
+    }
+
     /// The title gave title slot `index` back to its view pool
     /// (`super::view_slot_freed`): if the slot is among those holding
     /// buffer views, the next [`HostHeap::buffer_changes`] gives it, as it
     /// does a slot written, and whatever looks at it then finds no view
-    /// there. Counted.
+    /// there; a slot held back from the pool ([`HostHeap::buffer_slot_freeing`])
+    /// is given when its hold ends instead. Counted.
     pub(crate) fn buffer_slot_freed(&self, index: u32) {
         use std::sync::atomic::Ordering::Relaxed;
         FREED_SLOTS[0].fetch_add(1, Relaxed);
+        if !self.is_buffer_bit(index) {
+            return;
+        }
         if self.buffers.lock().unwrap_or_else(|e| e.into_inner()).contains(&index) {
             FREED_SLOTS[1].fetch_add(1, Relaxed);
+            if !self.buffer_slot_held(index) {
+                self.changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);
+            }
+        }
+    }
+
+    /// Whether title slot `index` is a buffer view slot the title freed that
+    /// is held back from its pool ([`HostHeap::buffer_slot_freeing`]).
+    pub(crate) fn buffer_slot_held(&self, index: u32) -> bool {
+        let bit = 1u64 << (index & 63);
+        // `make_from` and `buffer_slot_freeing` both hold `made_locks` for
+        // `index`'s stripe, so a making that runs after `buffer_slot_freeing`
+        // (and after `defer` clears the tag) sees the bit under that mutex.
+        // Acquire pairs with `set_buffer_held`'s Release for the heap pass's
+        // unlocked pre-check (`crate::draw`, which also rechecks after `mirror`
+        // takes the stripe lock).
+        self.buffer_held
+            .get((index as usize) >> 6)
+            .is_some_and(|w| w.load(std::sync::atomic::Ordering::Acquire) & bit != 0)
+    }
+
+    /// Sets or clears the hold of title slot `index`; whether it was set.
+    fn set_buffer_held(&self, index: u32, held: bool) -> bool {
+        use std::sync::atomic::Ordering::AcqRel;
+        let bit = 1u64 << (index & 63);
+        let Some(w) = self.buffer_held.get((index as usize) >> 6) else {
+            return false;
+        };
+        // AcqRel: Release pairs with `buffer_slot_held`'s Acquire; Acquire on
+        // return pairs with the Release of the free that set the bit.
+        let was = if held { w.fetch_or(bit, AcqRel) } else { w.fetch_and(!bit, AcqRel) };
+        was & bit != 0
+    }
+
+    /// The title is about to free title slot `index`, and the free is held
+    /// back from its pool until no list in flight can pick the slot
+    /// (`crate::slotfree`; told by `super::view_slot_freeing`): a slot that
+    /// holds a buffer view keeps its host slot, its stride and its place
+    /// among the buffer slots until [`HostHeap::buffer_slot_returning`],
+    /// as a slot that showed a texture keeps it (`crate::texevents::freed_held`).
+    pub(crate) fn buffer_slot_freeing(&self, index: u32) {
+        if index >= self.count {
+            return;
+        }
+        // Acquire the slot's stripe lock so any in-progress making updates
+        // `is_buffer` before we check it, and every later making observes the
+        // hold bit through the same mutex rather than relying on fence
+        // ordering. (`note_buffer` updates `is_buffer` only under this lock.)
+        let _stripe = self.made_locks[(index as usize) & (MADE_STRIPES - 1)]
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.is_buffer_bit(index) {
+            self.set_buffer_held(index, true);
+        }
+    }
+
+    /// `crate::slotfree` is about to give title slot `index` back to the
+    /// title's pool: a hold of [`HostHeap::buffer_slot_freeing`] ends, and a
+    /// buffer view slot is given by the next [`HostHeap::buffer_changes`],
+    /// whose look at it finds no view there and makes it null.
+    pub(crate) fn buffer_slot_returning(&self, index: u32) {
+        let was_held = self.set_buffer_held(index, false);
+        if was_held || self.is_buffer_bit(index) {
             self.changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);
         }
     }
@@ -1352,13 +1437,13 @@ impl HostHeap {
         let mut buffers = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
         let was = if stride.is_some() {
             if let Some(w) = self.is_buffer.get(word) {
-                w.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+                w.fetch_or(bit, std::sync::atomic::Ordering::Release);
             }
             buffers.insert(index);
             true
         } else {
             if let Some(w) = self.is_buffer.get(word) {
-                w.fetch_and(!bit, std::sync::atomic::Ordering::Relaxed);
+                w.fetch_and(!bit, std::sync::atomic::Ordering::Release);
             }
             buffers.remove(&index)
         };
@@ -1707,6 +1792,12 @@ impl HostHeap {
         // before the free (`crate::texevents::freed_held`; made null then
         // by `crate::slotfree`). Asked only of a making that would change
         // the slot.
+        // A buffer view slot the title freed keeps what it shows, and its stride, until the
+        // title's pool has it back, for the lists that may pick it by an index from before the
+        // free ([`HostHeap::buffer_slot_freeing`]; made null after the hold ends).
+        if view.is_none() && self.buffer_slot_held(index) {
+            return None;
+        }
         let current = if view.is_some() { key } else { 0 };
         if (again || prev_made != current) && crate::texevents::freed_held(handle, view.as_ref(), for_draw) {
             return view;
