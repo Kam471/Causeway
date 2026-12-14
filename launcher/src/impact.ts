@@ -1263,6 +1263,16 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_FRAME_RATE: { simple: 'The frame rate cap the launcher sets.' },
   LARP_DLSS_PATH: { simple: 'The folder with the DLSS files.' },
   LARP_FSR_PATH: { simple: 'The folder with the FSR files.' },
+  LARP_WATER_CLEAR: { picture: 'good', pictureText: 'fewer water glitches', simple: 'Clears the water simulation targets where the title clears them, for cleaner water.' },
+  LARP_SAMPLER_POINT_1X: { picture: 'good', pictureText: 'same as console', simple: 'Keeps a console point sampler at 1x anisotropy a true point tap, not a filtered one.' },
+  LARP_VIEW_SLACK: { picture: 'good', pictureText: 'fewer sky squares', simple: 'Lets typed buffer views reach 4096 bytes past their count, still clamped to the host copy.' },
+  LARP_KEPT_OVER_DROP: { simple: 'Drops kept mip textures oldest first while card use is over target, at most 64 MiB a frame.' },
+  LARP_TEX_MEDIUM_KB: { simple: 'Textures up to this size get medium heaps of their own. 0 puts them with the large ones.' },
+  LARP_FRAME_WARP: {
+    risk: 'watch',
+    simple: 'Experimental Reflex 2 Frame Warp: warps the picture to newer look input. Needs RTX and your own nvngx_latewarp.dll.',
+    detail: 'Off by default. Adapted from Vodka v0.7.2 (GPL-3.0-or-later): NVIDIA Reflex 2 Frame Warp through NGX Feature 15 (nvngx_latewarp.dll), with the runtime DLL user-supplied in bin\\dlss, bin\\streamline or LARP_FRAME_WARP_DLL. The layer leaves the picture untouched when the file is missing or the switch is off. Latency feature only, not an FPS gain; NVIDIA RTX cards only, not AMD.',
+  },
   LARP_FSR_VERSION: {
     risk: 'safe',
     simple: 'Picks which FSR upscaler version runs on the FSR path. Auto uses the newest offered.',

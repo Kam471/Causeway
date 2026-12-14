@@ -107,10 +107,15 @@ export const META: Record<string, Meta> = {
   LARP_QUAD_VARIANT_WAIT: ['Wait for quad shader variants', 'picture', 'Off = draw with the base shader meanwhile', B],
   LARP_FIRST_PERSON: ['First person', 'picture', 'Also in the F10 menu, display > camera', B],
   LARP_WATER_TAA_SKIP: ['No blue streaks on shore lines', 'picture', 'Skips the water reflection resolve', B],
+  LARP_WATER_CLEAR: ['Clear water targets', 'picture', 'Zeroes the water simulation targets on the card where the title clears them', B],
+  LARP_SAMPLER_POINT_1X: ['One-tap point samplers', 'picture', 'A console point sampler at 1x anisotropy stays a point tap instead of filtering', B],
 
   // performance
   LARP_CARD_RESERVE_MB: ['Video memory reserve', 'performance', 'Old setting: the current build does not read it', num('MB', { step: 256 })],
-  LARP_ALIAS_SHARE: ['Pack alias copies', 'performance', 'Saves video memory. Turn off if surfaces look wrong', ZERO],
+  LARP_ALIAS_SHARE: ['Pack alias copies', 'performance', 'Off by default. On saves video memory; turn off if surfaces look wrong', ZERO],
+  LARP_VIEW_SLACK: ['View slack past buffer copies', 'performance', 'Views reach up to 4096 bytes past their count, still clamped to the host copy', B],
+  LARP_KEPT_OVER_DROP: ['Drop kept textures when over target', 'performance', 'Kept mip textures go oldest first while over target, at most 64 MiB a frame', B],
+  LARP_TEX_MEDIUM_KB: ['Medium texture heap threshold', 'performance', 'Textures up to this size get medium heaps of their own. 0 = with the large ones', num('KB', { step: 256, unset: '2048' })],
   LARP_KEPT_MIPS_MB: ['Kept texture cache', 'performance', 'Cap on kept texture detail levels. 0 = keep nothing, empty = auto', num('MB', { step: 256, unset: 'Auto' })],
   LARP_RT_FAST_TRACE: ['Ray tracing structures', 'performance', 'How they are built. Same picture either way', pick(is("Game's own", '0'), is('Fast to trace', '1'), is('Every build', '2'))],
   LARP_F16_NATIVE: ['Short 16-bit math', 'performance', 'Same result, shorter shaders. A change rebuilds the shader cache', B],
@@ -350,6 +355,7 @@ export const META: Record<string, Meta> = {
   LARP_HEAP: ['Memory allocator', 'performance', 'Default is mimalloc. System = the OS heap', { kind: 'text', unset: 'mimalloc' }],
   LARP_FRAME_GENERATION: ['Smoother motion', 'frames', 'Frame generation: 2x, 3x or 4x the frames', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
   LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline/DLSS on RTX; FSR/MVFG any card; DLSS FG gives FSR on AMD', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],
+  LARP_FRAME_WARP: ['Reflex 2 Frame Warp', 'frames', 'NVIDIA RTX only, needs nvngx_latewarp.dll you supply. Warps to newer look input', pick(is('On', 'on'), unset('Off'))],
   LARP_STREAMLINE_DIR: ['Streamline folder', 'frames', 'Where the Streamline files are', PATH],
   LARP_SHADER_REPLACE: ['Shader set', 'frames', 'Which rewritten shaders load. A change recompiles them on the first run', { kind: 'variants' }],
   LARP_DLSS_PATH: ['DLSS folder', 'frames', 'Where the DLSS files are', PATH],
@@ -396,7 +402,7 @@ export const META: Record<string, Meta> = {
   LARP_WEATHER_ROWS: ['Weather rows in the F10 menu', 'game', 'Set or cycle the weather. Test on a spare save first', B],
   LARP_KEEP_AWAKE: ['Keep the PC awake', 'game', 'The PC and screen never sleep while the game runs', B],
   LARP_PHOTO: ['Photo mode', 'game', 'Saves PNGs to Pictures\\larp photos', INV],
-  LARP_SAVE_WRITER: ['Save writer', 'game', '1 = commits saves on a writer thread. Report = timed inline. Off = inline as before', pick(unset('Inline (off)'), is('Writer thread', '1'), is('Report (timed)', 'report'))],
+  LARP_SAVE_WRITER: ['Save writer', 'game', '1 = writer thread. Report = timed inline. Off = inline as before', pick(unset('Inline (off)'), is('Writer thread', '1'), is('Report (timed)', 'report'))],
   LARP_EXIT_GAME: ['Exit game in the pause menu', 'game', 'Adds the entry to the pause menu', B],
   LARP_OWNED: ['Add-ons you own', 'game', 'Store IDs with commas between. The log names the ones asked for', { kind: 'text', unset: 'None' }],
   // experimental multiplayer (Causeway docs/multiplayer.md): off = as always
