@@ -2090,9 +2090,23 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
         return None;
     }
     let mut v = T::default();
+    // The vectored-handler copy in place first, with no kernel transition per read
+    // (`LARP_RT_READ_INPLACE`); a fault falls through to the read below.
+    if rt_read_inplace() && crate::safecopy::copy_known(at as *const u8, (&raw mut v).cast::<u8>(), size_of::<T>()) {
+        return Some(v);
+    }
     // SAFETY: `v` is plain data of that many bytes.
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
     crate::host::read_into(at as *const u8, bytes).then_some(v)
+}
+
+/// `LARP_RT_READ_INPLACE` (default on, `0`/`off` restores): the ray tracing builds' small reads of title
+/// memory are copied in place under the vectored handler first, as the arena reads already are
+/// (`LARP_VODKA_ARENA_CACHE`), instead of one `ReadProcessMemory` each. Source VIctory-MA 23b77851
+/// (MahanYTT), GPL-3.0 (VODKA's `rt.rs` has the same change).
+fn rt_read_inplace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_RT_READ_INPLACE"))
 }
 
 /// One structure of a call, as the host builds it.
