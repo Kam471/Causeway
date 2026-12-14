@@ -14,6 +14,7 @@ mod net;
 mod online;
 mod pcsetup;
 mod precompile;
+mod recap;
 mod rig;
 mod saveimport;
 mod saveshare;
@@ -370,6 +371,12 @@ fn runs(app: State<'_, App>) -> Vec<rig::Run> {
 #[tauri::command(async)]
 fn read_run(app: State<'_, App>, name: String) -> Reply<Vec<String>> {
     reply(rig::read_run(&app.paths, &name))
+}
+
+/// the last session's recap for the Play page card: read-only over the newest play log
+#[tauri::command(async)]
+fn last_session(app: State<'_, App>) -> recap::SessionRecap {
+    recap::last_session(&app.paths)
 }
 
 #[tauri::command(async)]
@@ -1137,6 +1144,7 @@ fn main() {
             diff,
             runs,
             read_run,
+            last_session,
             startup,
             cache_info,
             cache_card,
