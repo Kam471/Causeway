@@ -3812,3 +3812,81 @@ input[type='range'] {
   margin-left: 4px;
   vertical-align: middle;
 }
+/* ---- last session recap card + comfort/compact density ---- */
+.cw-recap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-elevated));
+}
+.cw-recap-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.cw-recap-title {
+  font-weight: 700;
+  color: var(--fg);
+}
+.cw-recap-when {
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+.cw-recap-note {
+  color: var(--fg-muted);
+}
+.cw-recap-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+.cw-recap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cw-recap-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border-strong));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.cw-recap-hint {
+  margin: 0;
+  line-height: 1.45;
+  color: var(--fg-muted);
+}
+.cw-recap-hint.is-warn {
+  color: var(--warn);
+}
+.cw-recap-hint.is-bad {
+  color: var(--danger);
+}
+.cw-recap-hint.is-ok {
+  color: var(--ok);
+}
+
+/* compact: tighter rows everywhere on the play page, comfort is the untouched default */
+:root[data-density='compact'] .quick-grid {
+  gap: 8px;
+}
+:root[data-density='compact'] .setting-row {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+:root[data-density='compact'] .cw-home-top {
+  margin-bottom: 8px;
+}
+:root[data-density='compact'] .cw-recap {
+  gap: 5px;
+  padding: 9px 12px;
+}

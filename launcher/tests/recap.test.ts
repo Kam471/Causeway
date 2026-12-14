@@ -1,0 +1,102 @@
+// Last-session recap formatting/hints and the density preference: node --test tests/recap.test.ts.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { formatDuration, formatWhen, recapChips, recapHints, recapSummaryText } from '../src/recap.ts'
+import type { SessionRecap } from '../src/recap.ts'
+import { densityFrom, nextDensity } from '../src/density.ts'
+
+function base(over: Partial<SessionRecap> = {}): SessionRecap {
+  return {
+    sourceName: 'play.log', exists: true, started: '2026-01-02T10:00:00', ended: '2026-01-02T10:10:00',
+    seconds: 600, outcome: 'clean', cleanEnd: true, errors: 0, warns: 0, firstError: '', lines: 100,
+    resolution: '1920x1080', upscaler: 'dlss-rr', upscalerScale: '0.5', hdr: 'HDR10', rayTracing: 'reduced',
+    fpsMedian: 50, fpsLow: 30, fgPresentedEachLast: 2, fgPresentedEachMax: 2, fgResult39Lines: 0,
+    fgResult39Episodes: 0, fgPausedLines: 0, frameWarpWarped: 0, warpOrbit: null, warpStickPitch: null,
+    warpEdgePad: null, distortionField: 'not_seen', distortionLines: 0, rrFallbacks: 0, hitches: 0,
+    ...over,
+  }
+}
+
+test('formatWhen and formatDuration say it plainly', () => {
+  assert.equal(formatWhen('2026-01-02T10:00:00'), '2 Jan 10:00')
+  assert.equal(formatWhen(''), '')
+  assert.equal(formatWhen('whenever'), 'whenever')
+  assert.equal(formatDuration(0), 'under a minute')
+  assert.equal(formatDuration(45), '45 s')
+  assert.equal(formatDuration(720), '12 min')
+  assert.equal(formatDuration(3900), '1 h 5 min')
+  assert.equal(formatDuration(7200), '2 h')
+})
+
+test('a clean quiet session gets one ok hint and friendly chips', () => {
+  const r = base()
+  assert.deepEqual(recapHints(r), [{ tone: 'ok', text: 'Clean session, nothing in the log asks for attention.' }])
+  const chips = recapChips(r)
+  assert.ok(chips.includes('10 min'))
+  assert.ok(chips.includes('1920x1080'))
+  assert.ok(chips.some(c => c.includes('50 fps median')))
+})
+
+test('result-39 episodes earn an actionable hint', () => {
+  const hints = recapHints(base({ fgResult39Episodes: 2, fgResult39Lines: 3 }))
+  const h = hints.find(x => x.text.includes('result 39'))
+  assert.ok(h)
+  assert.equal(h.tone, 'warn')
+  assert.ok(h.text.includes('VRAM'))
+  // a single stray line is not a pattern
+  assert.equal(recapHints(base({ fgResult39Episodes: 1, fgResult39Lines: 1 })).some(x => x.text.includes('result 39')), false)
+})
+
+test('RR fallback, hitches and warp-without-field each get their hint', () => {
+  const r = base({ rrFallbacks: 2, hitches: 25, frameWarpWarped: 120, distortionField: 'unavailable' })
+  const hints = recapHints(r)
+  assert.ok(hints.some(x => x.text.includes('Ray Reconstruction fell back')))
+  assert.ok(hints.some(x => x.tone === 'bad' && x.text.includes('25 long frames')))
+  assert.ok(hints.some(x => x.text.includes('distortion field')))
+  const few = recapHints(base({ hitches: 5 }))
+  assert.ok(few.some(x => x.tone === 'warn' && x.text.includes('5 long frames')))
+  const quiet = recapHints(base({ hitches: 2 }))
+  assert.equal(quiet.some(x => x.text.includes('long frames')), false)
+})
+
+test('warp with no distortion line in the log is informational, not a warning', () => {
+  const hints = recapHints(base({ frameWarpWarped: 10, distortionField: 'not_seen' }))
+  const h = hints.find(x => x.text.includes('Frame Warp warped'))
+  assert.ok(h)
+  assert.equal(h.tone, 'info')
+})
+
+test('animation of an errored session names the first error', () => {
+  const hints = recapHints(base({ outcome: 'error', cleanEnd: false, firstError: 'present failed badly' }))
+  assert.ok(hints[0].tone === 'bad' && hints[0].text.includes('present failed badly'))
+  const cut = recapHints(base({ outcome: 'interrupted', cleanEnd: false }))
+  assert.ok(cut[0].text.includes('stopped without the game closing'))
+})
+
+test('no log at all: one gentle hint, no chips', () => {
+  const r = base({ exists: false, outcome: 'unknown', seconds: 0, resolution: '', upscaler: '', hdr: '', rayTracing: '', fpsMedian: null, fpsLow: null, fgPresentedEachLast: null })
+  assert.deepEqual(recapChips(r), [])
+  assert.equal(recapHints(r)[0].tone, 'info')
+  assert.match(recapSummaryText(r), /no readable session log/)
+})
+
+test('the summary scrubs user paths and carries the numbers', () => {
+  const r = base({ firstError: 'failed at C:\\Users\\someone\\play\\x.dll', outcome: 'error', cleanEnd: false, hitches: 3, frameWarpWarped: 10, warpOrbit: 0.25 })
+  const text = recapSummaryText(r)
+  assert.ok(!text.includes('someone'))
+  assert.ok(text.includes('<you>'))
+  assert.match(text, /Base fps: median 50, low 30/)
+  assert.match(text, /Camera tuning: orbit 0\.25/)
+  assert.match(text, /Worth knowing:/)
+})
+
+test('density parses stored values and toggles', () => {
+  assert.equal(densityFrom('compact'), 'compact')
+  assert.equal(densityFrom('comfort'), 'comfort')
+  assert.equal(densityFrom(null), 'comfort')
+  assert.equal(densityFrom('roomy'), 'comfort')
+  assert.equal(nextDensity('comfort'), 'compact')
+  assert.equal(nextDensity('compact'), 'comfort')
+})

@@ -1,0 +1,167 @@
+// Last-session recap: pure formatting and plain-language hints over the backend's typed recap
+// (src-tauri/src/recap.rs). No DOM and no Tauri here, so node --test can check it.
+
+import { scrubUser } from './wins.ts'
+
+/** the backend's last-session recap, field for field (serde camelCase) */
+export interface SessionRecap {
+  sourceName: string
+  exists: boolean
+  started: string
+  ended: string
+  seconds: number
+  outcome: 'clean' | 'error' | 'interrupted' | 'unknown' | string
+  cleanEnd: boolean
+  errors: number
+  warns: number
+  firstError: string
+  lines: number
+  resolution: string
+  upscaler: string
+  upscalerScale: string
+  hdr: string
+  rayTracing: string
+  fpsMedian: number | null
+  fpsLow: number | null
+  fgPresentedEachLast: number | null
+  fgPresentedEachMax: number | null
+  fgResult39Lines: number
+  fgResult39Episodes: number
+  fgPausedLines: number
+  frameWarpWarped: number
+  warpOrbit: number | null
+  warpStickPitch: number | null
+  warpEdgePad: number | null
+  distortionField: 'unavailable' | 'mentioned' | 'not_seen' | string
+  distortionLines: number
+  rrFallbacks: number
+  hitches: number
+}
+
+export interface RecapHint {
+  tone: 'ok' | 'warn' | 'bad' | 'info'
+  text: string
+}
+
+/** result-39 episodes at or after this earn the "kept refusing" hint */
+export const RESULT39_EPISODE_HINT = 2
+/** long frames (hitches) at or after this earn a hint; at HitchBadHint it turns bad */
+export const HITCH_HINT = 5
+export const HITCH_BAD_HINT = 20
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** "2026-01-02T10:00:00" (as the log writes it, UTC) -> "2 Jan 10:00"; anything else passes through */
+export function formatWhen(started: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(started)
+  if (!m) return started
+  const mon = MONTHS[Number(m[2]) - 1]
+  return mon ? `${Number(m[3])} ${mon} ${m[4]}:${m[5]}` : started
+}
+
+/** seconds -> "45 s", "12 min", "1 h 5 min", "2 h" */
+export function formatDuration(secs: number): string {
+  if (!Number.isFinite(secs) || secs <= 0) return 'under a minute'
+  if (secs < 60) return `${Math.round(secs)} s`
+  const min = Math.round(secs / 60)
+  if (min < 60) return `${min} min`
+  const h = Math.floor(min / 60)
+  const m = min % 60
+  return m ? `${h} h ${m} min` : `${h} h`
+}
+
+/** friendly one-number chips for the card, only for what the log actually said */
+export function recapChips(r: SessionRecap): string[] {
+  if (!r.exists) return []
+  const chips: string[] = []
+  if (r.seconds > 0) chips.push(formatDuration(r.seconds))
+  if (r.resolution) chips.push(r.resolution)
+  if (r.upscaler) chips.push(r.upscalerScale ? `${r.upscaler} @ ${r.upscalerScale}` : r.upscaler)
+  if (r.hdr) chips.push(r.hdr === 'off' ? 'HDR off' : `HDR ${r.hdr}`)
+  if (r.rayTracing) chips.push(`RT ${r.rayTracing}`)
+  if (r.fpsMedian != null) chips.push(r.fpsLow != null ? `${Math.round(r.fpsMedian)} fps median · ${Math.round(r.fpsLow)} low (base)` : `${Math.round(r.fpsMedian)} fps median (base)`)
+  if (r.fpsMedian == null && r.fgPresentedEachLast != null) chips.push(`FG ${r.fgPresentedEachLast} a present`)
+  else if (r.fgPresentedEachLast != null) chips.push(`FG ${r.fgPresentedEachLast}/present`)
+  if (r.frameWarpWarped > 0) chips.push(`Warp ${r.frameWarpWarped.toLocaleString('en')}`)
+  if (r.rrFallbacks > 0) chips.push(`RR fallback ×${r.rrFallbacks}`)
+  if (r.hitches > 0) chips.push(`${r.hitches} hitch${r.hitches === 1 ? '' : 'es'}`)
+  return chips
+}
+
+/** plain-language hints for the known troubles a recap can show; actionable, no log jargon first */
+export function recapHints(r: SessionRecap): RecapHint[] {
+  if (!r.exists) return [{ tone: 'info', text: 'No readable session log yet. Play once and this card fills in from that session.' }]
+  const hints: RecapHint[] = []
+  if (r.outcome === 'error') {
+    hints.push({ tone: 'bad', text: 'That session ended with an error' + (r.firstError ? `: ${r.firstError}` : '') + '. The console and the full log keep the detail.' })
+  } else if (r.outcome === 'interrupted') {
+    hints.push({ tone: 'warn', text: 'That session stopped without the game closing itself (a crash, a kill, or the PC slept). If it happens again, try the safe start.' })
+  }
+  if (r.fgResult39Episodes >= RESULT39_EPISODE_HINT || r.fgResult39Lines >= 3) {
+    hints.push({
+      tone: 'warn',
+      text: `Frame generation kept refusing to start (result 39: the card's memory is over Streamline's budget) in ${r.fgResult39Episodes} episode${r.fgResult39Episodes === 1 ? '' : 's'}. Free up VRAM or lower the output resolution, then play again.`,
+    })
+  }
+  if (r.rrFallbacks > 0) {
+    hints.push({
+      tone: 'warn',
+      text: `Ray Reconstruction fell back to plain Super Resolution ${r.rrFallbacks} time${r.rrFallbacks === 1 ? '' : 's'} (the G-buffer was smaller than the scene). That is expected at some sizes; if ray-traced reflections look noisy, raise the render scale so they match.`,
+    })
+  }
+  if (r.frameWarpWarped > 0 && r.distortionField === 'unavailable') {
+    hints.push({
+      tone: 'warn',
+      text: `Frame Warp warped ${r.frameWarpWarped.toLocaleString('en')} frames, but the distortion field for generated frames was unavailable, so generated frames stayed unwarped. Plain warped frames still worked.`,
+    })
+  } else if (r.frameWarpWarped > 0 && r.distortionField === 'not_seen') {
+    hints.push({
+      tone: 'info',
+      text: `Frame Warp warped ${r.frameWarpWarped.toLocaleString('en')} frames. No distortion-field line appeared in the log, which is expected while that experimental option is off.`,
+    })
+  }
+  if (r.hitches >= HITCH_BAD_HINT) {
+    hints.push({ tone: 'bad', text: `${r.hitches} long frames (hitches) is a lot. If the stutter showed while driving or streaming in, it is worth a lower frame cap or fewer generated frames next time.` })
+  } else if (r.hitches >= HITCH_HINT) {
+    hints.push({ tone: 'warn', text: `${r.hitches} long frames (hitches) slowed that session down at times. One hitch is normal while the world streams in; this many is worth watching.` })
+  }
+  if (r.outcome === 'clean' && hints.length === 0) {
+    hints.push({ tone: 'ok', text: 'Clean session, nothing in the log asks for attention.' })
+  }
+  return hints
+}
+
+/** the copy/export summary: plain lines, user paths scrubbed, no log dump */
+export function recapSummaryText(r: SessionRecap): string {
+  if (!r.exists) return 'Last session: no readable session log yet.'
+  const out: string[] = ['Last session recap']
+  out.push(`When: ${formatWhen(r.started) || 'unknown'} · ${formatDuration(r.seconds)} · ${r.outcome === 'clean' ? 'closed cleanly' : r.outcome}`)
+  const parts: string[] = []
+  if (r.resolution) parts.push(`resolution ${r.resolution}`)
+  if (r.upscaler) parts.push(`upscaler ${r.upscaler}${r.upscalerScale ? ` @ ${r.upscalerScale}` : ''}`)
+  if (r.hdr) parts.push(`HDR ${r.hdr}`)
+  if (r.rayTracing) parts.push(`ray tracing ${r.rayTracing}`)
+  if (parts.length) out.push(parts.join(' · '))
+  if (r.fpsMedian != null) out.push(`Base fps: median ${Math.round(r.fpsMedian)}${r.fpsLow != null ? `, low ${Math.round(r.fpsLow)}` : ''} (before frame generation)`)
+  if (r.fgPresentedEachLast != null) out.push(`Frame generation: ${r.fgPresentedEachLast} presented each (last; max ${r.fgPresentedEachMax ?? r.fgPresentedEachLast})`)
+  if (r.fgResult39Lines > 0) out.push(`Result-39 stalls: ${r.fgResult39Episodes} episode(s), ${r.fgResult39Lines} log line(s), ${r.fgPausedLines} pause line(s)`)
+  if (r.frameWarpWarped > 0) {
+    out.push(`Frame Warp: ${r.frameWarpWarped.toLocaleString('en')} warped`)
+    const tune: string[] = []
+    if (r.warpOrbit != null) tune.push(`orbit ${r.warpOrbit}`)
+    if (r.warpStickPitch != null) tune.push(`stick pitch ${r.warpStickPitch}`)
+    if (r.warpEdgePad != null) tune.push(`edge pad ${r.warpEdgePad}`)
+    if (tune.length) out.push(`Camera tuning: ${tune.join(' · ')}`)
+    out.push(`Distortion field: ${r.distortionField === 'not_seen' ? 'not in the log' : r.distortionField}`)
+  }
+  if (r.rrFallbacks > 0) out.push(`Ray Reconstruction fell back to Super Resolution: ${r.rrFallbacks} time(s)`)
+  if (r.hitches > 0) out.push(`Hitches: ${r.hitches}`)
+  if (r.firstError) out.push(`First error: ${r.firstError}`)
+  const hints = recapHints(r).filter(h => h.tone !== 'ok')
+  if (hints.length) {
+    out.push('')
+    out.push('Worth knowing:')
+    for (const h of hints) out.push(`- ${h.text}`)
+  }
+  return scrubUser(out.join('\n')) + '\n'
+}

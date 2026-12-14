@@ -83,6 +83,10 @@ import {
 import type { PcCounts, PcFixResult, PrepProgress, ReportInput } from './wins.ts'
 import { vramGb } from './autoset-pick'
 import type { Detected } from './autoset-pick'
+import { formatWhen, recapChips, recapHints, recapSummaryText } from './recap.ts'
+import type { SessionRecap } from './recap.ts'
+import { applyDensity, rememberDensity, storedDensity } from './density.ts'
+import type { Density } from './density.ts'
 // auto settings: "recommended for your pc" on pc setup and in the intro (src/autoset.ts)
 import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reofferHtml } from './autoset'
 import type { TourAction } from './onboarding'
@@ -301,6 +305,12 @@ let fgNotified = false
 let grouped = loadFlag(GROUPED_KEY, true)
 /** the home shows the most used rows; the rest sit behind "more settings" */
 let homeMore = loadFlag(HOME_MORE_KEY, false)
+/** the last session's recap for the play-page card (null until the backend answers) */
+let recap: SessionRecap | null = null
+let recapLoading = false
+const RECAP_DISMISS_KEY = 'causeway.recapDismissed'
+/** comfort/compact spacing, remembered on this PC only */
+let density: Density = storedDensity()
 let railCollapsed = loadFlag(RAIL_KEY, false)
 let menuOpen = false
 let menuSig = ''
@@ -2117,6 +2127,64 @@ function frameWarpRowHtml(): string {
   )
 }
 
+/* ---- last session recap card (Play tab): the newest session log, read by the backend ---- */
+
+function recapKeyOf(r: SessionRecap): string {
+  return `${r.sourceName}|${r.started}|${r.ended}`
+}
+
+function recapShown(): SessionRecap | null {
+  if (!recap) return null
+  // while the game runs, the newest log is the session in progress, not a finished one
+  return running() ? { ...recap, outcome: 'in-progress' } : recap
+}
+
+async function loadRecap(force = false): Promise<void> {
+  if (recapLoading || (recap && !force)) return
+  recapLoading = true
+  try {
+    recap = await invoke<SessionRecap>('last_session')
+  } catch {
+    recap = null
+  } finally {
+    recapLoading = false
+  }
+  const host = document.querySelector<HTMLElement>('[data-recap]')
+  if (host) host.innerHTML = recapCardHtml()
+}
+
+function densityToggleHtml(): string {
+  const seg = (val: Density, label: string) =>
+    `<button type="button" class="seg-btn" data-action="density" data-density="${val}" aria-pressed="${density === val}" title="Launcher spacing, remembered on this PC">${label}</button>`
+  return `<div class="segmented cw-recap-density" role="group" aria-label="Launcher density">${seg('comfort', 'Comfort')}${seg('compact', 'Compact')}</div>`
+}
+
+function recapCardHtml(): string {
+  const r = recapShown()
+  if (!r) {
+    return `<section class="cw-recap" aria-label="Last session"><span class="cw-recap-title">Last session</span><span class="cw-recap-note">Reading the last session log...</span><span class="cw-recap-tools">${densityToggleHtml()}</span></section>`
+  }
+  if (store(RECAP_DISMISS_KEY) === recapKeyOf(recap!)) return ''
+  const verdict =
+    r.outcome === 'clean' ? ['Closed cleanly', 'is-ok']
+    : r.outcome === 'error' ? ['Ended with an error', 'is-bad']
+    : r.outcome === 'in-progress' ? ['This session so far', 'is-warn']
+    : r.outcome === 'interrupted' ? ['Did not close cleanly', 'is-warn']
+    : ['No session yet', '']
+  const chips = recapChips(r).map(c => `<span class="cw-recap-chip">${esc(c)}</span>`).join('')
+  const hints = recapHints(r).map(h => `<p class="cw-recap-hint is-${h.tone}">${esc(h.text)}</p>`).join('')
+  const when = r.exists && r.started ? formatWhen(r.started) : ''
+  return `<section class="cw-recap" aria-label="Last session">
+    <div class="cw-recap-head">
+      <span class="cw-recap-title">Last session${when ? ` <span class="cw-recap-when">${esc(when)}</span>` : ''}</span>
+      <span class="cw-fact ${verdict[1]}">${esc(verdict[0])}</span>
+      <span class="cw-recap-tools">${densityToggleHtml()}<button type="button" class="btn sm ghost" data-action="recap-refresh" title="Read the newest session log again"${recapLoading ? ' disabled' : ''}>${recapLoading ? 'Reading...' : 'Refresh'}</button><button type="button" class="btn sm ghost" data-action="recap-copy" title="Copy a plain summary (paths scrubbed)">Copy summary</button><button type="button" class="btn sm ghost" data-action="recap-export" title="Download the summary as a text file">Export</button><button type="button" class="btn sm ghost" data-action="recap-dismiss" aria-label="Dismiss this session's recap, until a newer session ends" title="Dismiss until a newer session ends">Dismiss</button></span>
+    </div>
+    ${chips ? `<div class="cw-recap-chips">${chips}</div>` : ''}
+    ${hints}
+  </section>`
+}
+
 function renderPlay(): string {
   if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
   if (snap.error) {
@@ -2168,6 +2236,7 @@ function renderPlay(): string {
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
+      <div data-recap>${recapCardHtml()}</div>
       ${fgWarnHtml()}
       ${coopWarnHtml()}
       ${iniShadowHtml()}
@@ -5101,6 +5170,7 @@ function renderPane(): void {
   switch (tab) {
     case 'play':
       pane.innerHTML = renderPlay()
+      void loadRecap()
       break
     case 'achievements':
       pane.innerHTML = renderAchievements()
@@ -5244,7 +5314,41 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       saveFlag(HOME_MORE_KEY, homeMore)
       redrawPreservingFocus()
       break
-    case 'older-builds':
+    case 'recap-refresh':
+      await loadRecap(true)
+      break
+    case 'recap-dismiss':
+      if (recap) storeSet(RECAP_DISMISS_KEY, recapKeyOf(recap))
+      redrawPreservingFocus()
+      break
+    case 'recap-copy':
+      if (recap) {
+        try {
+          await navigator.clipboard.writeText(recapSummaryText(recapShown() ?? recap))
+          setNotice('Last-session summary copied. Paths are scrubbed.')
+        } catch {
+          setNotice('Copying was refused by the webview. Use Export instead.', true)
+        }
+      }
+      break
+    case 'recap-export':
+      if (recap) {
+        const url = URL.createObjectURL(new Blob([recapSummaryText(recapShown() ?? recap)], { type: 'text/plain' }))
+        const a = document.createElement('a')
+        a.href = url
+        a.download = 'causeway-last-session.txt'
+        a.click()
+        URL.revokeObjectURL(url)
+        setNotice('Last-session summary downloaded.')
+      }
+      break
+    case 'density': {
+      density = btn.dataset.density === 'compact' ? 'compact' : 'comfort'
+      rememberDensity(density)
+      applyDensity(density)
+      redrawPreservingFocus()
+      break
+    }    case 'older-builds':
       selectTab('settings')
       break
     case 'older-rollbacks':
@@ -6547,6 +6651,7 @@ let startLink = ''
 
 async function main(): Promise<void> {
   applyThemeToDocument(theme)
+  applyDensity(density)
   // `causeway.exe --mode=advanced --tab=console` opens there once; the remembered mode is not changed
   try {
     const start = await invoke<Startup>('startup')

@@ -14,6 +14,7 @@ mod net;
 mod online;
 mod pcsetup;
 mod precompile;
+mod recap;
 mod rig;
 mod saveimport;
 mod saveshare;
@@ -388,6 +389,12 @@ fn export_logs(
     reply(rig::export_logs_zip(&app.paths, &input).map(|p| {
         p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }))
+}
+
+/// the last session's recap for the Play page card: read-only over the newest play log
+#[tauri::command(async)]
+fn last_session(app: State<'_, App>) -> recap::SessionRecap {
+    recap::last_session(&app.paths)
 }
 
 #[tauri::command(async)]
@@ -1184,6 +1191,7 @@ fn main() {
             runs,
             read_run,
             export_logs,
+            last_session,
             startup,
             cache_info,
             cache_card,
