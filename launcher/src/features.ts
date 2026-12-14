@@ -362,7 +362,7 @@ export const META: Record<string, Meta> = {
   LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline/DLSS on RTX; FSR/MVFG any card; DLSS FG gives FSR on AMD', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],
   LARP_FRAME_WARP: ['Reflex 2 Frame Warp', 'frames', 'RTX only; your nvngx_latewarp.dll. Warps with Streamline FG (whole frames)', pick(is('On', 'on'), unset('Off'))],
   LARP_FRAME_WARP_WITH_FG: ['Frame Warp with frame generation', 'frames', 'On by default: warp runs with Streamline FG. 0 rolls back to FG off', pick(unset('On'), is('Off', '0'))],
-  LARP_FRAME_WARP_FG_FIELD: ['Frame Warp distortion field', 'frames', 'Experimental: DLSS-G gets the warped picture plus a rotation field', pick(is('On', '1'), unset('Off'))],
+  LARP_FRAME_WARP_FG_FIELD: ['Frame Warp distortion field', 'frames', 'On by default. DLSS-G gets the warped picture plus a rotation field', pick(unset('On'), is('Off', '0'))],
   LARP_FRAME_WARP_ORBIT: ['Frame Warp orbit', 'frames', '0 = rotation only (default). 1 = follow the inferred orbit', num('', { min: 0, max: 1, step: 0.05, unset: '0' })],
   LARP_FRAME_WARP_PITCH: ['Frame Warp stick pitch', 'frames', '0 = no foretold stick up/down turn (default; mouse unaffected)', num('', { min: 0, max: 1, step: 0.05, unset: '0' })],
   LARP_FRAME_WARP_EDGE_PAD: ['Frame Warp mirrored edge margin', 'frames', 'Mirrored margin in px for revealed edges. 96 by default; 0 = none', num('px', { min: 0, max: 256, step: 8, unset: '96' })],

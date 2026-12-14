@@ -385,11 +385,16 @@ test('frame warp with FG: unset is On by default, Off writes an explicit 0', () 
   const off = withEff(s, { on: true, val: '"0"' })
   assert.equal(choicesOf(off, featureOf(off).control)[choiceIndex(choicesOf(off, featureOf(off).control), off.eff)].label, 'Off')
   assert.equal(stateText(off, featureOf(off), off.eff), 'Off')
-  // the distortion field opt-in reads the other way: off unless exactly 1
+  // the distortion field is on by default (tomk134 build 5): unset = On,
+  // an active 0 line = Off, the old un-fielded warp
   const fc = META.LARP_FRAME_WARP_FG_FIELD[3] as Extract<Control, { kind: 'enum' }>
   assert.deepEqual(fc.choices.map(x => x.label), ['On', 'Off'])
-  assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_FIELD', fc.choices[0]), { name: 'LARP_FRAME_WARP_FG_FIELD', on: true, val: '"1"' })
-  assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_FIELD', fc.choices[1]), { name: 'LARP_FRAME_WARP_FG_FIELD', on: false })
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_FIELD', fc.choices[0]), { name: 'LARP_FRAME_WARP_FG_FIELD', on: false })
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_FIELD', fc.choices[1]), { name: 'LARP_FRAME_WARP_FG_FIELD', on: true, val: '"0"' })
+  const fs = one('# $env:LARP_FRAME_WARP_FG_FIELD = "0"  # field on by default; 0 = old un-fielded warp')
+  assert.equal(choicesOf(fs, featureOf(fs).control)[choiceIndex(choicesOf(fs, featureOf(fs).control), fs.def)].label, 'On')
+  const foff = withEff(fs, { on: true, val: '"0"' })
+  assert.equal(choicesOf(foff, featureOf(foff).control)[choiceIndex(choicesOf(foff, featureOf(foff).control), foff.eff)].label, 'Off')
 })
 
 test('frame warp tuning: ORBIT/PITCH unset is 0, EDGE_PAD unset is 96', () => {

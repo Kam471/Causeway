@@ -161,9 +161,18 @@ fn with_fg_enabled(value: Option<&str>) -> bool {
     !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
 }
 
-/// The experimental rotation-field path is opt-in only (`=1`).
+/// The rotation-field path: on by default (tomk134/vodka-fw build 5, where
+/// `LARP_FRAME_WARP_FG_FIELD=0` turns it off), with the same defensive
+/// parse as [`with_fg_enabled`]: unset or unrecognised keeps it on, and
+/// `0`/`off`/`false`/`no` (trimmed, case-insensitive) rolls back to the
+/// exact old FrameGeneration path (warped HUD-less picture, no field).
+/// The field describes a rotation about the eye only (its orbit radius
+/// is forced to 0 in `WarpPath::radius`), so with FG on, raising
+/// `LARP_FRAME_WARP_ORBIT` above 0 needs `LARP_FRAME_WARP_FG_FIELD=0` to
+/// keep the old orbit warp under FG; the direct path is unaffected. The
+/// default orbit is 0, so the defaults do not conflict.
 fn fg_field_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
 }
 
 fn camera_tuning() -> &'static CameraTuning {
@@ -1957,10 +1966,14 @@ mod tests {
         for value in [Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("no")] {
             assert!(!with_fg_enabled(value), "{value:?}");
         }
-        assert!(!fg_field_enabled(None));
-        assert!(!fg_field_enabled(Some("0")));
-        assert!(fg_field_enabled(Some("1")));
-        assert!(fg_field_enabled(Some(" 1 ")));
+        // The distortion field is on by default (tomk134 build 5), same parse:
+        // unset/unrecognised = on, explicit 0/off/false/no = the old path.
+        for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("anything")] {
+            assert!(fg_field_enabled(value), "{value:?}");
+        }
+        for value in [Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("no")] {
+            assert!(!fg_field_enabled(value), "{value:?}");
+        }
     }
 
     pub(super) fn test_view(pos: [f64; 3], yaw_right: f64, pitch_up: f64) -> View {

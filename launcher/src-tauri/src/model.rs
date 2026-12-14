@@ -214,8 +214,8 @@ pub const FRAME_WARP_RUN_LINE: &str = "$env:LARP_FRAME_WARP = \"on\"  # added by
 /// has no line for it, and written into the generated run copy only (never the
 /// daily script) when the owner picks a non-default choice. `def_val` is the
 /// value a commented daily line would carry, so the absent default reads
-/// exactly like a commented line in a daily script that has one: WITH_FG unset
-/// shows On, FG_FIELD unset shows Off, ORBIT/PITCH unset show 0 (their
+/// exactly like a commented line in a daily script that has one: WITH_FG and
+/// FG_FIELD unset show On, ORBIT/PITCH unset show 0 (their
 /// numeric unset labels) and EDGE_PAD unset shows 96.
 pub struct OptionalSwitch {
     pub name: &'static str,
@@ -229,7 +229,7 @@ pub struct OptionalSwitch {
 pub const OPTIONAL_SWITCHES: &[OptionalSwitch] = &[
     OptionalSwitch { name: FRAME_WARP_SWITCH, note: "Experimental NVIDIA Reflex 2 Frame Warp. Needs nvngx_latewarp.dll you supply; never bundled.", section: "Frame generation and shaders", line_val: "\"on\"", line_off: false, def_val: "\"off\"" },
     OptionalSwitch { name: FRAME_WARP_WITH_FG_SWITCH, note: "Frame Warp with frame generation: on by default (unset); 0 rolls back to FG-off only. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
-    OptionalSwitch { name: FRAME_WARP_FG_FIELD_SWITCH, note: "Experimental: DLSS-G gets the warped picture plus a rotation distortion field. Off unless exactly 1. Read at launch.", section: "Frame generation and shaders", line_val: "\"1\"", line_off: true, def_val: "\"1\"" },
+    OptionalSwitch { name: FRAME_WARP_FG_FIELD_SWITCH, note: "DLSS-G gets the warped picture plus a rotation distortion field. On by default (tomk134 build 5); 0 turns it off (the old un-fielded warp). The field is rotation-only, so raising ORBIT above 0 under FG needs 0 here. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
     OptionalSwitch { name: FRAME_WARP_ORBIT_SWITCH, note: "How much of the inferred orbit the warp follows: 0 (default) is rotation only, 1 is the full orbit. Read at launch.", section: "Frame generation and shaders", line_val: "\"1\"", line_off: true, def_val: "\"1\"" },
     OptionalSwitch { name: FRAME_WARP_PITCH_SWITCH, note: "How much of the stick foretold up/down turn the warp makes: 0 (default) is none, mouse unaffected. Read at launch.", section: "Frame generation and shaders", line_val: "\"1\"", line_off: true, def_val: "\"1\"" },
     OptionalSwitch { name: FRAME_WARP_EDGE_PAD_SWITCH, note: "Mirrored margin in output pixels per side for revealed edges: 96 by default, 0 is no margin. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
@@ -259,8 +259,7 @@ fn optional_allowed(name: &str, val: &str) -> bool {
     let content = quoted_content(val).map(str::trim).unwrap_or("");
     match name {
         FRAME_WARP_SWITCH => ieq(val, "\"on\"") || ieq(val, "\"off\""),
-        FRAME_WARP_WITH_FG_SWITCH => matches!(content.to_ascii_lowercase().as_str(), "0" | "1" | "on" | "off" | "true" | "false" | "yes" | "no"),
-        FRAME_WARP_FG_FIELD_SWITCH => matches!(content, "0" | "1"),
+        FRAME_WARP_WITH_FG_SWITCH | FRAME_WARP_FG_FIELD_SWITCH => matches!(content.to_ascii_lowercase().as_str(), "0" | "1" | "on" | "off" | "true" | "false" | "yes" | "no"),
         FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => content.parse::<f64>().is_ok_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
         FRAME_WARP_EDGE_PAD_SWITCH => content.parse::<u32>().is_ok_and(|n| n <= 256),
         _ => false,
@@ -1513,7 +1512,7 @@ $env:LARP_C = \"1\"
         let d = Daily::parse("$env:LARP_ALPHA = \"1\"\r\n$logs = Join-Path $here 'logs'\r\n$p = Start-Process -FilePath x\r\n");
         // Absent defaults read like the commented daily lines would: WithFg/Field/Orbit/Pitch/EdgePad.
         assert_eq!(optional_default(FRAME_WARP_WITH_FG_SWITCH), Some(Value { on: false, val: "\"0\"".into() }));
-        assert_eq!(optional_default(FRAME_WARP_FG_FIELD_SWITCH), Some(Value { on: false, val: "\"1\"".into() }));
+        assert_eq!(optional_default(FRAME_WARP_FG_FIELD_SWITCH), Some(Value { on: false, val: "\"0\"".into() }));
         assert_eq!(optional_default(FRAME_WARP_ORBIT_SWITCH), Some(Value { on: false, val: "\"1\"".into() }));
         assert_eq!(optional_default(FRAME_WARP_PITCH_SWITCH), Some(Value { on: false, val: "\"1\"".into() }));
         assert_eq!(optional_default(FRAME_WARP_EDGE_PAD_SWITCH), Some(Value { on: false, val: "\"0\"".into() }));
@@ -1556,7 +1555,7 @@ $env:LARP_C = \"1\"
         assert!(st.overrides.is_empty());
         assert!(rewrite(&d, &st).0.iter().all(|l| !l.contains("LARP_FRAME_WARP")));
         // Out-of-range and unsafe values are refused and store nothing.
-        for (name, bad) in [(FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_ORBIT_SWITCH, "\"$(calc)\""), (FRAME_WARP_PITCH_SWITCH, "\"-1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"1.5\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"on\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"0\"; calc")] {
+        for (name, bad) in [(FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_ORBIT_SWITCH, "\"$(calc)\""), (FRAME_WARP_PITCH_SWITCH, "\"-1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"1.5\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"0\"; calc")] {
             let mut fresh = State::default();
             assert!(!fresh.set(&d, name, true, Some(bad.to_owned())), "{name} {bad}");
             assert!(fresh.overrides.is_empty(), "{name} {bad}");
@@ -1588,14 +1587,14 @@ $env:LARP_C = \"1\"
     fn optional_whitelist_applies_when_the_daily_line_exists() {
         let d = Daily::parse(concat!(
             "# $env:LARP_FRAME_WARP_WITH_FG = \"0\"  # roll back\r\n",
-            "# $env:LARP_FRAME_WARP_FG_FIELD = \"1\"  # field\r\n",
+            "# $env:LARP_FRAME_WARP_FG_FIELD = \"0\"  # field\r\n",
             "# $env:LARP_FRAME_WARP_ORBIT = \"1\"  # orbit\r\n",
             "# $env:LARP_FRAME_WARP_EDGE_PAD = \"0\"  # margin\r\n",
             "$logs = Join-Path $here 'logs'\r\n",
         ));
         // Out-of-range or off-whitelist values are refused on the daily-line
         // path too, and store nothing (as on the absent-line path).
-        for (name, bad) in [(FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"on\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"; calc")] {
+        for (name, bad) in [(FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"; calc")] {
             let mut fresh = State::default();
             assert!(!fresh.set(&d, name, true, Some(bad.to_owned())), "{name} {bad}");
             assert!(fresh.overrides.is_empty(), "{name} {bad}");

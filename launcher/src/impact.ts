@@ -1291,8 +1291,8 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   },
   LARP_FRAME_WARP_FG_FIELD: {
     risk: 'watch',
-    simple: 'Experimental: DLSS-G gets the warped HUD-less picture plus a rotation distortion field.',
-    detail: 'Off unless exactly 1 (read at launch; restart to change). With it, Streamline DLSS-G receives the warped HUD-less picture plus a rotation distortion field tagged additionally; a field creation or tag failure leaves DLSS-G unwarped until a resize. Only for a rotation about the eye. Needs Frame Warp with the FG combo on (LARP_FRAME_WARP_WITH_FG); see LARP_FRAME_WARP.',
+    simple: 'On by default: DLSS-G gets the warped picture plus a rotation distortion field.',
+    detail: 'On by default (tomk134/vodka-fw build 5; read at launch, restart to change): Streamline DLSS-G receives the warped HUD-less picture plus a rotation distortion field tagged additionally, so its depth, motion vectors and camera agree with the warped picture; a field creation or tag failure leaves DLSS-G unwarped until a resize (Causeway fallback, unchanged). Only for a rotation about the eye: the field path forces the orbit radius to 0, so if you raise LARP_FRAME_WARP_ORBIT above 0 while FG is on, set this to 0 to keep the old orbit warp under FG (0, off, false or no gives the exact old un-fielded warped picture; the direct, non-FG path is unaffected; the default ORBIT 0 does not conflict). Needs Frame Warp with the FG combo on (LARP_FRAME_WARP_WITH_FG); see LARP_FRAME_WARP.',
   },
   LARP_FRAME_WARP_ORBIT: {
     risk: 'watch',
