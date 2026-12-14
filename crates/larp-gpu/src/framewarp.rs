@@ -122,6 +122,9 @@ static LAST_WARP_DEG_X100: AtomicU32 = AtomicU32::new(0);
 /// `0` = idle/armed, `1` = NVIDIA Reflex 2 (NGX) active.
 static ACTIVE_BACKEND: AtomicU8 = AtomicU8::new(0);
 static TRUSTED_NOW: AtomicBool = AtomicBool::new(false);
+static NGX_FAILED: AtomicBool = AtomicBool::new(false);
+static OUTPUT_FAILED: AtomicBool = AtomicBool::new(false);
+static FIELD_REFUSED: AtomicBool = AtomicBool::new(false);
 static WARPED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
@@ -326,25 +329,76 @@ pub(crate) fn overlay_stats() -> Option<OverlayStats> {
     })
 }
 
+/// Whether the Streamline rotation-field path was refused (latched until a resize).
+pub(crate) fn set_field_refused(refused: bool) {
+    FIELD_REFUSED.store(refused, Ordering::Relaxed);
+}
+
+/// The live facts the F10 status words, taken so the wording itself is testable.
+#[derive(Clone, Copy)]
+struct StatusFacts {
+    dll: bool,
+    trusted: bool,
+    with_fg: bool,
+    own_generator: Option<&'static str>,
+    field_refused: bool,
+    ngx_failed: bool,
+    output_failed: bool,
+    gpu_us: u32,
+    age_ms: f32,
+    deg: f32,
+}
+
+fn status_text(facts: &StatusFacts) -> String {
+    if !facts.dll {
+        return "nvngx_latewarp.dll not found (place in bin\\dlss or bin\\streamline, or set LARP_FRAME_WARP_DLL)".to_owned();
+    }
+    if facts.ngx_failed {
+        return "NVIDIA Reflex 2 (NGX) unavailable: the NGX feature failed to start (see the log)".to_owned();
+    }
+    if facts.output_failed {
+        return "NVIDIA Reflex 2 inactive: the warp output could not be allocated (see the log)".to_owned();
+    }
+    if facts.field_refused {
+        return "NVIDIA Reflex 2 (NGX): distortion field refused; frame-generation presents stay unwarped until a resize".to_owned();
+    }
+    if let Some(generator) = facts.own_generator {
+        return format!("NVIDIA Reflex 2 (NGX): not warping while {generator} generates (only Streamline frame generation warps)");
+    }
+    if !facts.trusted {
+        return "NVIDIA Reflex 2 (calibrating camera...)".to_owned();
+    }
+    let combo = if facts.with_fg { " | with Streamline FG" } else { "" };
+    if facts.gpu_us > 0 {
+        format!("NVIDIA Reflex 2 (NGX){combo} | {} us GPU | input age {:.1} ms | {:.2} deg", facts.gpu_us, facts.age_ms, facts.deg)
+    } else {
+        format!("NVIDIA Reflex 2 (NGX){combo}")
+    }
+}
+
 /// Live status string for the in-game F10 menu.
 pub fn status() -> String {
     if MODE.load(Ordering::Relaxed) == Mode::Off as u8 {
         return String::new();
     }
-    if !dll_available() {
-        return "nvngx_latewarp.dll not found (place in bin\\dlss or bin\\streamline, or set LARP_FRAME_WARP_DLL)".to_owned();
-    }
-    if !TRUSTED_NOW.load(Ordering::Relaxed) {
-        return "NVIDIA Reflex 2 (calibrating camera...)".to_owned();
-    }
-    let gpu_us = LAST_GPU_US.load(Ordering::Relaxed);
-    let age = LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0;
-    let deg = LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0;
-    if gpu_us > 0 {
-        format!("NVIDIA Reflex 2 (NGX) | {gpu_us} us GPU | input age {age:.1} ms | {deg:.2} deg")
-    } else {
-        "NVIDIA Reflex 2 (NGX)".to_owned()
-    }
+    let own_generator = match crate::dlssfg::running() {
+        Some(crate::dlssfg::Generator::Dlss) => Some("DLSS (NGX)"),
+        Some(crate::dlssfg::Generator::Fsr) => Some("FSR"),
+        Some(crate::dlssfg::Generator::Mvfg) => Some("MVFG"),
+        _ => None,
+    };
+    status_text(&StatusFacts {
+        dll: dll_available(),
+        trusted: TRUSTED_NOW.load(Ordering::Relaxed),
+        with_fg: WITH_FG.load(Ordering::Relaxed),
+        own_generator,
+        field_refused: FIELD_REFUSED.load(Ordering::Relaxed),
+        ngx_failed: NGX_FAILED.load(Ordering::Relaxed),
+        output_failed: OUTPUT_FAILED.load(Ordering::Relaxed),
+        gpu_us: LAST_GPU_US.load(Ordering::Relaxed),
+        age_ms: LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0,
+        deg: LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0,
+    })
 }
 
 // ============================================================================
@@ -1479,6 +1533,7 @@ struct FrameWarpEngine {
     timer: Option<GpuTimer>,
     frame_counter: u64,
     last_log: Option<Instant>,
+    out_fail: Option<([u32; 2], i32)>, 
 }
 
 // SAFETY: Accessed strictly under `ENGINE` mutex.
@@ -1496,6 +1551,7 @@ impl FrameWarpEngine {
             timer: None,
             frame_counter: 0,
             last_log: None,
+            out_fail: None,
         }
     }
 
@@ -1536,10 +1592,25 @@ impl FrameWarpEngine {
                 &mut out,
             )
         }
+        .map_err(|e| {
+            if self.out_fail != Some((size, uav_fmt.0)) {
+                self.out_fail = Some((size, uav_fmt.0));
+                tracing::warn!(
+                    width = size[0],
+                    height = size[1],
+                    format = fmt.0,
+                    uav_format = uav_fmt.0,
+                    error = %e,
+                    "frame warp: warp output allocation failed; Frame Warp stays inactive for this size/format (said once per size/format)"
+                );
+            }
+            e
+        })
         .is_err()
         {
             return false;
         }
+        self.out_fail = None;
         self.output = out;
         self.out_size = size;
         self.out_fmt = fmt;
@@ -1656,11 +1727,17 @@ pub(crate) fn record_warp(
         eng.ngx = NgxLatewarpState::new();
     }
     if eng.ngx.is_none() {
+        NGX_FAILED.store(true, Ordering::Relaxed);
+        ACTIVE_BACKEND.store(0, Ordering::Relaxed);
         return None;
     }
+    NGX_FAILED.store(false, Ordering::Relaxed);
     if !eng.ensure_output(&host.device, out_size, color_fmt) {
+        OUTPUT_FAILED.store(true, Ordering::Relaxed);
+        ACTIVE_BACKEND.store(0, Ordering::Relaxed);
         return None;
     }
+    OUTPUT_FAILED.store(false, Ordering::Relaxed);
     let output = eng.output.as_ref()?.clone();
 
     let target_view = orbit_view(&inputs.view, dyaw, dpitch, path.radius(pred.radius));
@@ -1732,6 +1809,8 @@ pub(crate) fn record_warp(
     crate::barriers::record_textures(list, &unread);
 
     if !ok {
+        // The evaluate (or margin) refused: stop claiming NGX in F10 until a warp lands again.
+        ACTIVE_BACKEND.store(0, Ordering::Relaxed);
         SKIPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
         return None;
     }
@@ -1777,6 +1856,40 @@ mod tests {
         assert_eq!(margin_pixels(Some(" 96 ")), 96);
         assert_eq!(margin_pixels(Some("99")), 96);
         assert_eq!(margin_pixels(Some("1024")), 256);
+    }
+
+    #[test]
+    fn status_text_names_each_non_warping_state() {
+        let base = StatusFacts {
+            dll: true,
+            trusted: true,
+            with_fg: true,
+            own_generator: None,
+            field_refused: false,
+            ngx_failed: false,
+            output_failed: false,
+            gpu_us: 42,
+            age_ms: 3.0,
+            deg: 1.5,
+        };
+        let live = status_text(&base);
+        assert!(live.contains("with Streamline FG"), "{live}");
+        assert!(live.contains("42 us GPU"), "{live}");
+        // No DLL outranks everything.
+        assert!(status_text(&StatusFacts { dll: false, ..base }).contains("not found"));
+        // Failures must not read as a live NGX warp.
+        let ngx = status_text(&StatusFacts { ngx_failed: true, ..base });
+        assert!(ngx.contains("unavailable") && !ngx.contains("us GPU"), "{ngx}");
+        let out = status_text(&StatusFacts { output_failed: true, ..base });
+        assert!(out.contains("could not be allocated"), "{out}");
+        let field = status_text(&StatusFacts { field_refused: true, ..base });
+        assert!(field.contains("distortion field refused"), "{field}");
+        let own = status_text(&StatusFacts { own_generator: Some("FSR"), ..base });
+        assert!(own.contains("FSR") && own.contains("not warping"), "{own}");
+        // Calibrating, then plain NGX when trusted with no combo/facts yet.
+        assert!(status_text(&StatusFacts { trusted: false, ..base }).contains("calibrating"));
+        let plain = status_text(&StatusFacts { with_fg: false, gpu_us: 0, ..base });
+        assert_eq!(plain, "NVIDIA Reflex 2 (NGX)");
     }
 
     #[test]

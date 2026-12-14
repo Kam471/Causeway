@@ -2015,7 +2015,7 @@ function frameWarpRowHtml(): string {
   const dll = !!snap?.latewarpDll
   const hint = on
     ? dll
-      ? 'On - nvngx_latewarp.dll found. Also runs alongside Streamline frame generation (default on). Experimental'
+      ? 'On - nvngx_latewarp.dll found. Also runs alongside Streamline FG (default on, whole frames). Experimental'
       : 'On, but inactive: nvngx_latewarp.dll not found - it needs to be found first. Put it in play\\bin\\dlss or play\\bin\\streamline. Camera look latency only, not FPS'
     : dll
       ? 'Off - nvngx_latewarp.dll found. Runs alongside Streamline frame generation by default. Reduces camera look latency, not FPS'

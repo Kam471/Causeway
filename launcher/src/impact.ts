@@ -1281,12 +1281,12 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_FRAME_WARP_WITH_FG: {
     risk: 'watch',
     simple: 'Frame Warp also runs when Streamline frame generation is on. On by default; set 0 to roll back to FG off only.',
-    detail: 'On by default (unset): the warped HUD-less picture is what Streamline DLSS-G is tagged with, so warp and generated frames agree. LARP_FRAME_WARP_WITH_FG=0 (or off/false/no) rolls back to warping only with frame generation off; unrecognised values keep it on. The layer\'s own NGX/FSR/MVFG generators do not warp either way. Camera look latency only; nvngx_latewarp.dll still required for Frame Warp itself.',
+    detail: 'On by default (unset, read at launch; restart to change): the warped HUD-less picture is what Streamline DLSS-G is tagged with, so warp and generated frames agree on whole frames (menus, centred planes and exposure-active presents stay unwarped). LARP_FRAME_WARP_WITH_FG=0 (or off/false/no) rolls back to warping only with frame generation off; unrecognised values keep it on. The layer\'s own NGX/FSR/MVFG generators do not warp either way. Camera look latency only; nvngx_latewarp.dll still required for Frame Warp itself.',
   },
   LARP_FRAME_WARP_FG_FIELD: {
     risk: 'watch',
-    simple: 'Experimental: DLSS-G gets a rotation distortion field instead of the warped HUD-less picture.',
-    detail: 'Off unless exactly 1. With it, Streamline DLSS-G receives a rotation distortion field and the unwarped HUD-less picture instead of the warped picture; a field creation or tag failure leaves DLSS-G unwarped until a resize. Only for a rotation about the eye. Needs Frame Warp with the FG combo on (LARP_FRAME_WARP_WITH_FG); see LARP_FRAME_WARP.',
+    simple: 'Experimental: DLSS-G gets the warped HUD-less picture plus a rotation distortion field.',
+    detail: 'Off unless exactly 1 (read at launch; restart to change). With it, Streamline DLSS-G receives the warped HUD-less picture plus a rotation distortion field tagged additionally; a field creation or tag failure leaves DLSS-G unwarped until a resize. Only for a rotation about the eye. Needs Frame Warp with the FG combo on (LARP_FRAME_WARP_WITH_FG); see LARP_FRAME_WARP.',
   },
   LARP_FSR_VERSION: {
     risk: 'safe',
