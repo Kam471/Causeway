@@ -66,10 +66,15 @@ fn exports_mod_main(path: &Path) -> Option<bool> {
     Some(info.exports.iter().any(|e| e.name.as_deref() == Some("larp_mod_main")))
 }
 
-/// Loads the mods folder when `LARP_NATIVE_MODS=1`. Call once, after the layer's hooks and
-/// before the title's first thread. Every failure is a log line; the title starts regardless.
+/// Loads the mods folder when `LARP_NATIVE_MODS=1` (multiplayer) or `LARP_MODS_ONLY=1` (the same
+/// folder loading for single-player mods, such as the launcher's variable weather: nothing else
+/// reads it, so the in-game menu, first-person key and multiplayer.ps1 stay as with mods off).
+/// Call once, after the layer's hooks and before the title's first thread. Every failure is a
+/// log line; the title starts regardless.
 pub(crate) fn load() {
-    if !asked(std::env::var("LARP_NATIVE_MODS").ok().as_deref()) {
+    if !asked(std::env::var("LARP_NATIVE_MODS").ok().as_deref())
+        && !asked(std::env::var("LARP_MODS_ONLY").ok().as_deref())
+    {
         return;
     }
     let exe_dir = std::env::current_exe()
