@@ -183,6 +183,8 @@ base fps before frame generation, 12-10 to 12-13). Change the value to try the o
 | `LARP_BARRIER_MERGE`, `LARP_RT_BUILD_BARRIERS` | off: 0 | 31.6 on vs 33.6 off together |
 | `LARP_VODKA_*` (11 switches of waves 5-8) | off: 0 | 33.7 on vs 34.5 off as a group, worse 99th percentile |
 | `LARP_TARGETED_BARRIERS` | off: 0 | the game closed ~18 s after every start; off in the layer too (opt-in with 1) |
+| `LARP_KEEP_WORLD_LOAD`, `LARP_TIMER_RES` (kit 8) | off: 0 | kit 8 all on 32.2 vs 35.0 fps (5+5); with these two off 33.2 vs 31.2 for the build before (5+5); one start hung with them on |
+| the other 11 kit 8 switches | layer default (on) | turning them off: 31.2 vs 33.2 fps |
 | `LARP_BY_HASH_DIR` | `bin\by-hash` when present | the shader-fix lists the release zip ships |
 | `LARP_VISE` | layer default (on when `bin\vise` exists) | 34.8 on vs 32.9 off (4+4 runs); `0` turns it off |
 | `LARP_FAST_FP` | layer default (on) | 35.0 on vs 35.4 off: within noise |

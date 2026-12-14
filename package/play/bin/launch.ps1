@@ -64,6 +64,8 @@ $env:LARP_VODKA_MIPS_WAVE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 
 $env:LARP_VODKA_MIPS_TRIM_ONCE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_SKIP_USED_BY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_TARGETED_BARRIERS = "0"  # OFF 12-13 (kit 6, LarpRTX): on, the game closed ~18 s after start (host command list would not close); off in code too
+$env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resolution on, 30.8-33.2 vs 33.2 fps with both off; one start hung with both on
+$env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---
 $env:LARP_KEPT_MIPS_MB = "2048"  # cap the kept mip cache at 2 GiB (sized for a 16 GB card); 0 = no cap
