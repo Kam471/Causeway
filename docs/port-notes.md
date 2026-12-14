@@ -405,3 +405,7 @@ lc-qol (source: larpcity = larpcity/larp, GPL-3.0, range 712074e..origin/HEAD). 
 - `LARP_PAD_DROP_PAUSE` (default on, `0`/`off` restores): when the pad in use drops out, the keyboard's stand-in pad is held back so the title shows its own controller-disconnected screen; the next key or mouse use brings the stand-in back. Source larp-city 09efe789, tasoby. GPL-3.0.
 - `LARP_TIMER_RES` (default on, `0` or `off` off): asks the kernel for a 0.5 ms timer through `NtSetTimerResolution`, on top of the 1 ms `timeBeginPeriod`, so short title sleeps wake without a 1.5 to 2 ms overshoot. Source: motherforge/mothercore a59c696 (author motherforge). GPL-3.0.
 - `LARP_SLOTLESS_DRAW` (default on, `0` or `off` off): a draw whose layout reads no vertex slot and has no index buffer skips the vertex and index buffer pass; the recorded views stay for the next draw that reads some. Source: motherforge/mothercore a59c696 (author motherforge). GPL-3.0.
+
+## Ports 12-14b (kit 9)
+
+- `LARP_RT_RANGE_BOUND` (default on, `0`/`off` restores): every ray tracing build is bounded by the range the title gave its destination, not only builds in a reserved block, so a full build made from a refused update cannot overwrite neighbouring structures (NVIDIA Xid 13/109). Source larp-city 668486fa, gamingwithhomie. GPL-3.0.
