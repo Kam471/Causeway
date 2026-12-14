@@ -14926,6 +14926,9 @@ impl Host {
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
+        // A warped picture a previous present failed to take is stale: drop it;
+        // streamline_frame sets this present's own below.
+        let _ = crate::dlssfg::take_streamline_warped();
         let dlssfg_started = std::time::Instant::now();
         let dlssfg_presented =
             crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now);
@@ -14965,13 +14968,23 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
-            // Experimental native Reflex 2 Frame Warp (direct NGX Feature 15 path):
-            // runs on the shown picture before `over` planes are blended, and only
-            // with frame generation off (dlssfg::present owns FG and disables the combo).
-            // Recorded before the list's own brackets of `shown` (record_warp brackets and
-            // restores `shown` itself from its stored layout).
+            // Experimental native Reflex 2 Frame Warp (NGX Feature 15): with frame
+            // generation on (Streamline), dlssfg already warped the HUD-less picture
+            // it tagged for DLSS-G; SL_WARPED hands that same picture here so the
+            // copy below matches what DLSS-G generates from. Otherwise (FG off, or
+            // a present Streamline declined) warp the shown picture directly,
+            // before `over` planes are blended. Recorded before the list's own
+            // brackets of `shown` (record_warp brackets and restores `shown` itself
+            // from its stored layout).
+            let sl_warped = crate::dlssfg::take_streamline_warped();
             let mut fw_src: Option<ID3D12Resource> = None;
-            if crate::framewarp::active() {
+            // Resting state of fw_src for the barriers around the over planes.
+            let mut fw_rest = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            if let Some(warped) = sl_warped.filter(|_| whole) {
+                copy.hold(Box::new(warped.clone()));
+                fw_rest = crate::dlssfg::PICTURE_REST;
+                fw_src = Some(warped);
+            } else if crate::framewarp::active() {
                 let inputs = crate::dlssfg::take_for_framewarp();
                 if whole
                     && let Some(fw_in) = inputs
@@ -15028,7 +15041,7 @@ impl Host {
                     // shader-readable for the over planes' `under` sampling, then restore it.
                     list.ResourceBarrier(&[transition(
                         warped,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        fw_rest,
                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                     )]);
                 }
@@ -15040,7 +15053,7 @@ impl Host {
                     list.ResourceBarrier(&[transition(
                         warped,
                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        fw_rest,
                     )]);
                 }
             }

@@ -145,7 +145,7 @@ const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_
 /// between the lists that use them: the two they are shown from, a copy
 /// where a picture has the window's size and nothing lies over it, a draw
 /// where not.
-const PICTURE_REST: D3D12_RESOURCE_STATES =
+pub(crate) const PICTURE_REST: D3D12_RESOURCE_STATES =
     D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_COPY_SOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0);
 
 /// The state our copies of the planes over the picture are in between the
@@ -868,8 +868,29 @@ pub(crate) fn clear_framewarp_inputs() {
     *held(&FW_SUBMITTED) = None;
 }
 
-/// Frame Warp runs only with frame generation off in this prototype: a present
-/// handled by frame generation drops the Frame Warp inputs and resets its tracker.
+/// The warped HUD-less picture made inside `streamline_frame` when Frame Warp
+/// runs alongside DLSS-G, consumed by the host present so what Streamline was
+/// given and what the caller copies into the back buffer stay the same picture.
+static SL_WARPED: Mutex<Option<ID3D12Resource>> = Mutex::new(None);
+
+pub(crate) fn take_streamline_warped() -> Option<ID3D12Resource> {
+    held(&SL_WARPED).take()
+}
+
+/// Drops this frame's parallel Frame Warp inputs after a frame-generation
+/// present took the shared submitted inputs: the host must not warp the same
+/// frame again on its direct path (double warp), and an explicit miss still
+/// resets calibration.
+fn drop_framewarp_inputs_for_present() {
+    if let Some(v) = held(&FW_SUBMITTED).take()
+        && v.is_none()
+    {
+        crate::framewarp::missed_present();
+    }
+}
+
+/// Rollback (`LARP_FRAME_WARP_WITH_FG=0`): a present handled by frame generation
+/// drops the Frame Warp inputs and resets its tracker, as before the combo.
 fn framewarp_with_fg_off() {
     if crate::framewarp::active() {
         let _ = held(&FW_SUBMITTED).take();
@@ -1166,6 +1187,19 @@ fn late_pacer_skips_only_superseded_generated_pictures() {
 
 #[cfg(test)]
 #[test]
+fn warped_picture_is_used_only_for_the_path_that_recorded_it() {
+    use crate::framewarp::WarpPath::{FrameGeneration, RotationField};
+    for recorded in [true, false] {
+        assert!(!use_warped_picture(None, true, recorded));
+        assert!(!use_warped_picture(Some(RotationField), false, recorded));
+        assert!(!use_warped_picture(Some(FrameGeneration), false, recorded));
+        assert!(use_warped_picture(Some(FrameGeneration), true, recorded));
+        assert_eq!(use_warped_picture(Some(RotationField), true, recorded), recorded);
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn dlss_is_given_up_only_where_ngx_refuses_the_feature_at_any_size() {
     // FeatureNotSupported, FeatureNotFound.
     assert!(refused_at_any_size(0xBAD0_0001));
@@ -1201,6 +1235,10 @@ struct Presenting {
     feature: Option<Arc<Feature>>,
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
+    /// The rotation distortion field kept for DLSS-G (`WarpPath::RotationField`).
+    warp_field: Option<crate::framewarp::field::Field>,
+    /// The field was refused: no warp on the FG list until a resize.
+    field_refused: bool,
     /// Things lists of ours name, each until our fence passes its value.
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// The pictures still to show of the title's last frame, with their times.
@@ -1254,6 +1292,8 @@ impl Presenting {
             pictures: None,
             feature: None,
             refused: None,
+            warp_field: None,
+            field_refused: false,
             retiring: Vec::new(),
             waiting: VecDeque::new(),
             last: None,
@@ -1830,7 +1870,7 @@ pub(crate) fn present(
                 switch(&mut presenting, host, swap_chain, (window, format), (Generator::Fsr, 0));
             }
         }
-        if target.1 != 0 || generated_each() != 0 {
+        if (target.1 != 0 || generated_each() != 0) && !crate::framewarp::with_fg_active() {
             framewarp_with_fg_off();
         }
         return streamline_frame(host, swap_chain, shown, over, size, window, format, plain, target.1);
@@ -1843,7 +1883,9 @@ pub(crate) fn present(
         // Off, and nothing of ours is left.
         return false;
     }
-    framewarp_with_fg_off();
+    if !crate::framewarp::with_fg_active() {
+        framewarp_with_fg_off();
+    }
     let mut presenting = held(&PRESENTING);
     let _zone = larp_tracy::zone!("frame generation: present");
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);
@@ -1868,6 +1910,10 @@ pub(crate) fn present(
         p.interval = (p.interval + step) / 2;
     }
     let inputs = held(&SUBMITTED).take();
+    // The layer's own generators do not warp (upstream falls back cleanly): this
+    // frame's parallel Frame Warp inputs are spent with the submitted ones, so
+    // the host's direct path cannot warp the frame a second time.
+    drop_framewarp_inputs_for_present();
     // Why this frame is presented as it is, if it is.
     let aside = |p: &mut Presenting, counter: &AtomicU64| {
         counter.fetch_add(1, Relaxed);
@@ -2200,6 +2246,7 @@ fn streamline_off() {
     RUNNING.store(0, Relaxed);
     forget_inputs();
     *held(&SL_EARLIER) = None;
+    *held(&SL_WARPED) = None;
     tracing::info!("DLSS frame generation: off; the title's frames are presented as they are");
 }
 
@@ -2232,6 +2279,17 @@ fn sl_stretched(side: &mut Presenting, window: [u32; 2], format: DXGI_FORMAT) ->
         side.retire(Box::new(old));
     }
     Some(t)
+}
+
+// A field describes this frame's warp only. An unsuccessful warp can still
+// have recorded GPU work, but its output must never reach either picture.
+fn use_warped_picture(path: Option<crate::framewarp::WarpPath>, warped: bool, recorded: bool) -> bool {
+    use crate::framewarp::WarpPath;
+    warped && match path {
+        Some(WarpPath::FrameGeneration) => true,
+        Some(WarpPath::RotationField) => recorded,
+        _ => false,
+    }
 }
 
 /// The title presents a frame with DLSS chosen, `count` frames to be
@@ -2361,6 +2419,12 @@ fn streamline_frame(
     };
     let stretch = size != window;
     let mut tagged = false;
+    let mut warped_for_present: Option<ID3D12Resource> = None;
+    let path = crate::framewarp::generation_path(p.field_refused);
+    let mut work = crate::framewarp::WarpWork::default();
+    let mut field = p.warp_field.take();
+    let mut field_recorded = false;
+    let mut field_failed = false;
     let ran = p.run(host, false, |list| {
         // SAFETY: an open list of ours; the title's picture read where its
         // layout holds a copy's read or bracketed to where one does; our
@@ -2375,12 +2439,45 @@ fn streamline_frame(
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
                     crate::barriers::record_textures(list, &unread);
                 } else {
-                    let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+                    let target = path.and_then(|path| {
+                        let fw_in = crate::framewarp::WarpFrameInputs {
+                            depth: inputs.copies.depth.clone(),
+                            depth_size: inputs.render,
+                            depth_inverted: inputs.depth_inverted,
+                            reset,
+                            view,
+                            consumed: inputs.consumed,
+                        };
+                        crate::framewarp::record_warp(host, list, shown, window, format, &fw_in, path, &mut work)
+                    });
+                    // After the first warp explicitly write a zero field on
+                    // still frames. Never recycle the preceding rotation.
+                    if path == Some(crate::framewarp::WarpPath::RotationField) && (target.is_some() || field.is_some()) {
+                        match crate::framewarp::field::Field::ensure(&mut field, &host.device, window) {
+                            Ok(()) => {
+                                field_recorded = field.as_ref().is_some_and(|f| f.record(list, &view, &target.unwrap_or(view), constants.mvec_scale));
+                                field_failed = !field_recorded;
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "frame warp: could not create the DLSS-G distortion field");
+                                field_failed = true;
+                            }
+                        }
+                    }
+                    let fw_src = work.output.as_ref().filter(|_| use_warped_picture(path, target.is_some(), field_recorded));
+                    let (read, unread) = if fw_src.is_none() {
+                        crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE)
+                    } else {
+                        Default::default()
+                    };
                     crate::barriers::record_textures(list, &read);
                     list.ResourceBarrier(&[transition(kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
-                    list.CopyResource(kept, &shown.texture);
+                    list.CopyResource(kept, fw_src.unwrap_or(&shown.texture));
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_COPY_DEST, PICTURE_REST)]);
                     crate::barriers::record_textures(list, &unread);
+                    if fw_src.is_some() {
+                        warped_for_present = Some(kept.clone());
+                    }
                 }
             }
         }
@@ -2403,6 +2500,11 @@ fn streamline_frame(
                 state: PICTURE_REST.0 as u32,
                 extent: extent(window[0], window[1]),
             }),
+            field.as_ref().filter(|_| field_recorded).map(|f| crate::streamline::Tag {
+                texture: &f.texture,
+                state: crate::framewarp::field::REST.0 as u32,
+                extent: extent(f.size[0], f.size[1]),
+            }),
             picture_in(
                 if picture_extent_on() { crate::planes::aspect_viewport(window) } else { None },
                 window,
@@ -2410,9 +2512,23 @@ fn streamline_frame(
         );
     });
     p.retire(Box::new((hudless.clone(), inputs.copies.clone())));
+    if work.output.is_some() || field_recorded {
+        p.retire(Box::new((work, field.as_ref().filter(|_| field_recorded).cloned())));
+    }
+    if field_failed || (field_recorded && !tagged) {
+        p.field_refused = true;
+        tracing::warn!("frame warp: distortion field unavailable, leaving DLSS-G unwarped until resize");
+    } else {
+        p.warp_field = field;
+    }
     if !ran || !tagged {
+        *held(&SL_WARPED) = None;
         return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed);
     }
+    // This frame's Frame Warp inputs were spent on the FG list above: the host's
+    // direct path must not warp the same frame again into the back buffer.
+    drop_framewarp_inputs_for_present();
+    *held(&SL_WARPED) = warped_for_present;
     crate::streamline::dlssg(true, count);
     *earlier = Some(view);
     // The state read below is of the present before this one: of none of
@@ -2515,9 +2631,12 @@ pub(crate) fn before_resize() {
         // on); the next frame with inputs turns it on again.
         crate::streamline::dlssg(false, SL_EACH.load(Relaxed));
         *held(&SL_EARLIER) = None;
-        if let Some(p) = held(&SL_SIDE).as_ref() {
-            p.wait();
-        }
+    }
+    *held(&SL_WARPED) = None;
+    if let Some(p) = held(&SL_SIDE).as_mut() {
+        p.wait();
+        p.warp_field = None;
+        p.field_refused = false;
     }
     let mut presenting = held(&PRESENTING);
     let Some(p) = presenting.as_mut() else { return };

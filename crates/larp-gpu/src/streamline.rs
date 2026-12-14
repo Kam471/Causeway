@@ -64,6 +64,8 @@ const USE_FRAME_BASED_RESOURCE_TAGGING: u64 = 1 << 7;
 const BUFFER_DEPTH: u32 = 0;
 const BUFFER_MOTION_VECTORS: u32 = 1;
 const BUFFER_HUDLESS: u32 = 2;
+/// The rotation distortion field Frame Warp tags for DLSS-G (SDK kind).
+const BUFFER_DISTORTION: u32 = 50;
 /// The back buffer: tagged with a null resource (Streamline knows the one it
 /// is about to present) only to say what part of it frame generation runs on.
 /// Its number is the SDK's, as the other layers that tag it have it.
@@ -856,6 +858,7 @@ pub(crate) fn tag(
     depth: Tag,
     vectors: Tag,
     hudless: Option<Tag>,
+    distortion: Option<Tag>,
     backbuffer: Extent,
 ) -> bool {
     let Some(api) = api() else { return false };
@@ -886,6 +889,9 @@ pub(crate) fn tag(
         vec![(resource(&depth), BUFFER_DEPTH, depth.extent), (resource(&vectors), BUFFER_MOTION_VECTORS, vectors.extent)];
     if let Some(h) = &hudless {
         resources.push((resource(h), BUFFER_HUDLESS, h.extent));
+    }
+    if let Some(d) = &distortion {
+        resources.push((resource(d), BUFFER_DISTORTION, d.extent));
     }
     let mut tags: Vec<ResourceTag> = resources
         .iter_mut()
