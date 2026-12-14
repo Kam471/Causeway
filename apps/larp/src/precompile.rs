@@ -13,7 +13,7 @@ use larp_hle::modules::d3d12x::{configure_drawn_pipeline_residency, precompile, 
 
 use crate::shader::{MAX_FILE, sources};
 
-pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<usize>, progress: bool) -> Result<()> {
+pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<usize>, progress: bool, translate_only: bool) -> Result<()> {
     precompile::PROGRESS_LINES.store(progress, std::sync::atomic::Ordering::Relaxed);
     let cfg = larp_core::Config::load()?;
     // The cache fill passes over stored blobs, as a `LARP_PRELOAD` run does:
@@ -23,6 +23,14 @@ pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<u
     // As the game does: the replaced programs' blobs are of our code.
     shader_replace::open().map_err(anyhow::Error::msg)?;
     let jobs = precompile::jobs(jobs);
+    if translate_only {
+        let done = precompile::translate_only(jobs, || containers(&paths)).map_err(anyhow::Error::msg)?;
+        println!(
+            "precompile: translate only: {} of {} shader containers ready in {:.0} s; no pipelines made",
+            done.translated, done.containers, done.seconds
+        );
+        return Ok(());
+    }
     // `LARP_PRECOMPILE_STAMP=0`: the stamp does not name the game's files (not walked at all).
     let files = if larp_core::switch_on("LARP_PRECOMPILE_STAMP") { files_stamp(&paths) } else { String::new() };
     let done = precompile::pipelines(used_only, if_needed, jobs, &files, || containers(&paths)).map_err(anyhow::Error::msg)?;

@@ -3713,7 +3713,7 @@ let prepTicker = 0
 
 async function runPrepare(kind: 'play' | 'button', start: string | null): Promise<'ok' | 'cancelled' | 'failed' | 'skipped'> {
   if (!snap || prep) return 'skipped'
-  const flags = kind === 'button' ? { ifNeeded: false, usedOnly: false } : prepFlags(readPrepMode(store(PREP_MODE_KEY)), snap.build, store(PREP_READY_KEY))
+  const flags = kind === 'button' ? { ifNeeded: false, usedOnly: false, translateOnly: false } : prepFlags(readPrepMode(store(PREP_MODE_KEY)), snap.build, store(PREP_READY_KEY))
   if (!flags) return 'skipped'
   prep = { kind, progress: null, shown: kind === 'button', eta: new EtaSmoother(), cancelled: false }
   drawPrep()
@@ -3725,16 +3725,19 @@ async function runPrepare(kind: 'play' | 'button', start: string | null): Promis
   }, 4000)
   prepTicker = window.setInterval(drawPrep, 1000)
   try {
-    const done = await invoke<PrepDone>('precompile_run', { ifNeeded: flags.ifNeeded, usedOnly: flags.usedOnly, start })
+    const done = await invoke<PrepDone>('precompile_run', { ifNeeded: flags.ifNeeded, usedOnly: flags.usedOnly, translateOnly: flags.translateOnly, start })
     if (done.cancelled || prep?.cancelled) {
       prepNote = kind === 'play' ? 'Shaders: cancelled. The game makes what is missing while you play.' : 'Shaders: cancelled. The next play goes on where this stopped.'
       return 'cancelled'
     }
     if (done.code === 0) {
-      // a whole run for this build: the next auto prepare is not --used-only
-      if (!start) storeSet(PREP_READY_KEY, snap?.build ?? '')
-      const drv = driverNow()
-      if (drv) storeSet(PREP_DRIVER_KEY, drv)
+      // a whole run for this build: the next auto prepare is not --used-only. translate-only makes no
+      // pipelines and leaves the pipeline stamp alone, so it does not count as a whole prepare.
+      if (!flags.translateOnly) {
+        if (!start) storeSet(PREP_READY_KEY, snap?.build ?? '')
+        const drv = driverNow()
+        if (drv) storeSet(PREP_DRIVER_KEY, drv)
+      }
       prepNote = done.summary ? prepSummary(done.summary) : 'Shaders are ready.'
       return 'ok'
     }
@@ -3818,8 +3821,8 @@ function prepSectionHtml(): string {
         <div class="flat-rows">
           ${settingRow(
             'Prepare shaders before play',
-            'Auto makes only what changed and answers in seconds when nothing did. On makes everything each time. The game is closed while it runs.',
-            segmented('prep', mode, [['auto', 'Auto'], ['on', 'On'], ['off', 'Off']]),
+            'Auto makes only what is stale and answers in seconds when nothing changed. Fast translates shaders only and makes no pipelines, so the game makes them the first time it needs them. Balanced makes the used and compute pipelines. Full makes all listed pipelines. Off skips preparing. The game is closed while it runs.',
+            segmented('prep', mode, [['auto', 'Auto'], ['fast', 'Fast'], ['balanced', 'Balanced'], ['full', 'Full'], ['off', 'Off']]),
           )}
           ${settingRow(
             'Prepare shaders now',

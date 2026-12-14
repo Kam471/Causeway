@@ -1,4 +1,4 @@
-//! prepare shaders: runs `larp-200-fix.exe precompile --progress [--if-needed] [--used-only] <game files>`
+//! prepare shaders: runs `larp-200-fix.exe precompile --progress [--if-needed] [--used-only | --translate-only] <game files>`
 //! with the game closed, so the game finds its shaders and pipelines in the cache and does not stall.
 //! The protocol (command line, progress lines, exit codes, cancel, log) follows the rig's notes on
 //! DILIH 1.4.1's launcher (Prepare.cs, Shell.cs); this code is written anew for causeway.
@@ -56,7 +56,7 @@ fn quote_ps(s: &str) -> String {
 }
 
 /// The arguments after `precompile`, in order.
-pub fn args(progress: bool, if_needed: bool, used_only: bool, files: &[PathBuf]) -> Vec<String> {
+pub fn args(progress: bool, if_needed: bool, used_only: bool, translate_only: bool, files: &[PathBuf]) -> Vec<String> {
     let mut a = Vec::new();
     if progress {
         a.push("--progress".to_owned());
@@ -64,7 +64,10 @@ pub fn args(progress: bool, if_needed: bool, used_only: bool, files: &[PathBuf])
     if if_needed {
         a.push("--if-needed".to_owned());
     }
-    if used_only {
+    if translate_only {
+        // translate-only makes no pipelines, so --used-only has nothing to restrict: ignore it
+        a.push("--translate-only".to_owned());
+    } else if used_only {
         a.push("--used-only".to_owned());
     }
     // Start-Process joins the list with spaces: paths are quoted for the exe's own parser
@@ -145,7 +148,7 @@ pub struct Done {
 
 /// Writes the precompile copy and runs it hidden. Each line of its output goes to `line`.
 /// Blocks until it ends or is cancelled. `mode` ("safe", "tested") gives it that start's switches.
-pub fn run(paths: &Paths, if_needed: bool, used_only: bool, mode: Option<String>, line: impl Fn(&str) + Send + Sync + 'static) -> Result<Done> {
+pub fn run(paths: &Paths, if_needed: bool, used_only: bool, translate_only: bool, mode: Option<String>, line: impl Fn(&str) + Send + Sync + 'static) -> Result<Done> {
     if rig::game_running() {
         bail!("Close the game first");
     }
@@ -159,11 +162,11 @@ pub fn run(paths: &Paths, if_needed: bool, used_only: bool, mode: Option<String>
         CANCELLED.store(early, Ordering::SeqCst);
     }
     let line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(line);
-    let mut result = run_once(paths, true, if_needed, used_only, mode.as_deref(), line.clone());
+    let mut result = run_once(paths, true, if_needed, used_only, translate_only, mode.as_deref(), line.clone());
     // a larp from before --progress: the same run without it (the bar then comes on stderr)
     let retry = matches!(&result, Ok((done, old)) if *old && done.code != Some(0) && !done.cancelled);
     if retry {
-        result = run_once(paths, false, if_needed, used_only, mode.as_deref(), line);
+        result = run_once(paths, false, if_needed, used_only, translate_only, mode.as_deref(), line);
     }
     *PID.lock().unwrap() = None;
     *CANCEL_AT.lock().unwrap() = None;
@@ -172,7 +175,7 @@ pub fn run(paths: &Paths, if_needed: bool, used_only: bool, mode: Option<String>
 }
 
 /// One run; the bool is true when larp did not know --progress.
-fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, mode: Option<&str>, line: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(Done, bool)> {
+fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, translate_only: bool, mode: Option<&str>, line: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(Done, bool)> {
     if CANCELLED.load(Ordering::SeqCst) {
         return Ok((cancelled_before_start(paths), false));
     }
@@ -182,7 +185,7 @@ fn run_once(paths: &Paths, progress: bool, if_needed: bool, used_only: bool, mod
     let (lines, _) = model::rewrite(&daily, &state);
     let game = crate::gamefiles::game_dir(paths);
     let files: Vec<PathBuf> = game.iter().flat_map(|g| GAME_FILES.iter().map(move |f| g.join(f))).filter(|p| p.is_file()).collect();
-    let Some(lines) = script_lines(&lines, &args(progress, if_needed, used_only, &files), &paths.exe_name()) else {
+    let Some(lines) = script_lines(&lines, &args(progress, if_needed, used_only, translate_only, &files), &paths.exe_name()) else {
         bail!("The daily script changed where it starts the game, so prepare shaders can not find its switches. The rig needs a -Precompile switch in {}", paths.script_name())
     };
     let script = script_path(paths);
@@ -316,7 +319,7 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let a = args(true, true, false, &[PathBuf::from(r"D:\game's\shaders.rpf")]);
+        let a = args(true, true, false, false, &[PathBuf::from(r"D:\game's\shaders.rpf")]);
         let out = script_lines(&run, &a, "larp-200-fix.exe").unwrap();
         assert!(out.iter().any(|l| l.contains("(Join-Path $bin 'larp-200-fix.exe')")), "{out:?}");
         // the release layout: the same tail with its own exe
@@ -326,6 +329,15 @@ mod tests {
         assert!(!out.iter().any(|l| l.contains("Start-Process game")));
         assert!(out.iter().any(|l| l.contains(r#"@('precompile', '--progress', '--if-needed', '"D:\game''s\shaders.rpf"')"#)), "{out:?}");
         assert!(script_lines(&run[..3], &a, "larp.exe").is_none());
+    }
+
+    #[test]
+    fn translate_only_is_passed_and_replaces_used_only() {
+        let a = args(true, true, false, true, &[PathBuf::from(r"D:\game\shaders.rpf")]);
+        assert_eq!(a, ["--progress", "--if-needed", "--translate-only", "\"D:\\game\\shaders.rpf\""]);
+        // translate-only makes no pipelines: a stray usedOnly is ignored
+        assert_eq!(args(false, false, true, true, &[]), ["--translate-only"]);
+        assert_eq!(args(false, false, true, false, &[]), ["--used-only"]);
     }
 
     #[test]
@@ -340,7 +352,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let out = script_lines(&run, &args(true, false, false, &[]), "larp-200-fix.exe").unwrap();
+        let out = script_lines(&run, &args(true, false, false, false, &[]), "larp-200-fix.exe").unwrap();
         // the switch line stays as the game has it; the server start goes, before and after the cut
         assert_eq!(out[0], "$env:LARP_COOP = \"host\"");
         assert_eq!(out[1], "# if (Test-Path (Join-Path $bin 'multiplayer.ps1')) { comment }");
@@ -368,7 +380,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let out = script_lines(&run, &args(true, false, false, &[]), "larp-200-fix.exe").unwrap();
+        let out = script_lines(&run, &args(true, false, false, false, &[]), "larp-200-fix.exe").unwrap();
         assert_eq!(out[0], "$env:LARP_COOP = \"host\"");
         assert!(out.iter().any(|l| l == "$coopServer = $null"), "{out:?}");
         assert!(!out.iter().any(|l| l.contains("multiplayer") || l.contains("catch") || l.contains("Write-Warning") || l.contains("multiplayer-end") || l.contains("multiplayer-start")), "{out:?}");

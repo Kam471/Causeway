@@ -188,6 +188,9 @@ enum Command {
         /// Only the pipelines runs drew with, and the compute pipelines.
         #[arg(long)]
         used_only: bool,
+        /// Translate the shaders only; make no pipelines and leave the pipeline stamp as it is.
+        #[arg(long)]
+        translate_only: bool,
         /// Return at once when nothing changed since the last precompile.
         #[arg(long)]
         if_needed: bool,
@@ -282,7 +285,7 @@ fn main() -> Result<()> {
         Command::ZipLogs => ziplogs::run(),
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
-        Command::Precompile { paths, used_only, if_needed, jobs, progress } => precompile::run(paths, used_only, if_needed, jobs, progress),
+        Command::Precompile { paths, used_only, if_needed, jobs, progress, translate_only } => precompile::run(paths, used_only, if_needed, jobs, progress, translate_only),
     }
 }
 

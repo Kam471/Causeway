@@ -242,25 +242,39 @@ export function countText(p: PrepProgress): string {
 export function prepSummary(line: string): string {
   const t = line.trim()
   if (/^precompile: up to date/i.test(t)) return 'Shaders are up to date.'
+  const only = /^precompile: translate only: (\d+) of (\d+) shader containers ready in (\d+) s; no pipelines made/i.exec(t)
+  if (only) return `Shaders translated only: ${Number(only[1]).toLocaleString('en')} of ${Number(only[2]).toLocaleString('en')} ready, ${only[3]} s. No pipelines made.`
   const m = /^precompile: (\d+) pipelines in (\d+) s .*?: (\d+) compiled, (\d+) already cached/i.exec(t)
   if (m) return `Shaders ready: ${Number(m[3]).toLocaleString('en')} made, ${Number(m[4]).toLocaleString('en')} already there, ${m[2]} s.`
   return t.replace(/^precompile:\s*/i, '')
 }
 
-/** prepare shaders before play: auto (only what is stale), on (everything) or off */
-export type PrepMode = 'auto' | 'on' | 'off'
+/** prepare shaders before play: auto (only what is stale), fast (translate only), balanced (used and compute
+ * pipelines), full (all pipelines) or off */
+export type PrepMode = 'auto' | 'fast' | 'balanced' | 'full' | 'off'
 export const PREP_MODE_KEY = 'causeway.prepMode'
 /** the build the last whole, uncancelled prepare finished for */
 export const PREP_READY_KEY = 'causeway.shadersReady'
 
 export function readPrepMode(raw: string | null): PrepMode {
-  return raw === 'on' || raw === 'off' ? raw : 'auto'
+  if (raw === 'on') return 'full'
+  return raw === 'auto' || raw === 'fast' || raw === 'balanced' || raw === 'full' || raw === 'off' ? raw : 'auto'
 }
 
-/** the flags of the prepare before play: --used-only on the first prepare after a new build */
-export function prepFlags(mode: PrepMode, build: string, readyFor: string | null): { ifNeeded: boolean; usedOnly: boolean } | null {
+export interface PrepFlags {
+  ifNeeded: boolean
+  usedOnly: boolean
+  translateOnly: boolean
+}
+
+/** the flags of the prepare before play: auto uses --used-only on the first prepare after a new build;
+ * fast translates only; balanced makes the used and compute pipelines; full makes all pipelines */
+export function prepFlags(mode: PrepMode, build: string, readyFor: string | null): PrepFlags | null {
   if (mode === 'off') return null
-  return { ifNeeded: mode === 'auto', usedOnly: readyFor !== build }
+  if (mode === 'fast') return { ifNeeded: true, usedOnly: false, translateOnly: true }
+  if (mode === 'balanced') return { ifNeeded: true, usedOnly: true, translateOnly: false }
+  if (mode === 'full') return { ifNeeded: true, usedOnly: false, translateOnly: false }
+  return { ifNeeded: true, usedOnly: readyFor !== build, translateOnly: false }
 }
 
 /* ---- pc setup: what is recommended, what is optional, what waits for a restart ---- */
