@@ -38,6 +38,7 @@ mod mouse;
 mod padcursor;
 mod padwatch;
 pub(crate) use mnk::aim_settings;
+pub(crate) mod strength;
 
 /// The F10 settings menu has the input.
 pub(crate) fn f10_open() -> bool {
@@ -738,13 +739,16 @@ fn take_kbm_activity() -> bool {
 }
 
 /// A pad with the keyboard's stand-in state on top: its buttons added, and
-/// a trigger or stick the keys drive taking the keys' value while held.
+/// a trigger or stick the keys drive taking the keys' value while held. A
+/// trigger keeps the firmer of the pad's and the keys' press, so a key press
+/// scaled by `LARP_KEY_STRENGTH` never hides a real pad's trigger; at full
+/// strength a key press is 1.0 and this is the old behaviour bit for bit.
 fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     let or = |pad: f32, key: f32| if key != 0.0 { key } else { pad };
     PadState {
         buttons: pad.buttons | keys.buttons,
-        left_trigger: or(pad.left_trigger, keys.left_trigger),
-        right_trigger: or(pad.right_trigger, keys.right_trigger),
+        left_trigger: pad.left_trigger.max(keys.left_trigger),
+        right_trigger: pad.right_trigger.max(keys.right_trigger),
         left_x: or(pad.left_x, keys.left_x),
         left_y: or(pad.left_y, keys.left_y),
         right_x: or(pad.right_x, keys.right_x),
@@ -2442,5 +2446,30 @@ mod tests {
         let out = step_pad_wake([Some(heavy_drift), None, None, None], true, &mut awake);
         assert!(!awake);
         assert_eq!(out[0], Some(PadState::default()));
+    }
+
+    /// KEY PRESS STRENGTH scales only what keys and mouse buttons press: a
+    /// real pad's trigger is not scaled, and a firmer pad trigger stays firm
+    /// beside a lighter scaled key press. At full strength a key press is
+    /// digital 1.0 and gives the old result (the key's press or the pad's).
+    #[test]
+    fn key_strength_scales_keys_but_a_real_pad_trigger_keeps_priority() {
+        let p = super::strength::scaled(1.0, 60.0);
+        assert!((p - 0.6).abs() < 1e-6);
+        let keys = PadState { left_trigger: p, right_trigger: p, ..Default::default() };
+        let pad = PadState { left_trigger: 1.0, right_trigger: 0.35, ..Default::default() };
+        let out = with_keys(pad, &keys);
+        assert_eq!(out.left_trigger, 1.0, "the pad's full left trigger stays full");
+        assert!((out.right_trigger - 0.6).abs() < 1e-6, "the key's 60% right trigger presses it");
+        // Unpressed keys leave the pad's own triggers alone.
+        let out = with_keys(pad, &PadState::default());
+        assert_eq!((out.left_trigger, out.right_trigger), (1.0, 0.35));
+        // Full strength: digital key press (1.0) is the old key-or-pad value.
+        let full = PadState { left_trigger: 1.0, right_trigger: 1.0, ..Default::default() };
+        let half = PadState { left_trigger: 0.4, right_trigger: 0.4, ..Default::default() };
+        let out = with_keys(half, &full);
+        assert_eq!((out.left_trigger, out.right_trigger), (1.0, 1.0));
+        let out = with_keys(half, &PadState::default());
+        assert_eq!((out.left_trigger, out.right_trigger), (0.4, 0.4));
     }
 }

@@ -125,13 +125,15 @@ const RUNTIME_ONLY: [&str; 51] = [
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
 /// switching launcher between keyboard and mouse and a pad used to throw the manifest away),
-/// the CPU reverb's bypass and the recording thread count. `LARP_WARM_MANIFEST_INPUTS` (on
-/// unless `0` or `off`); off leaves them in the identity as before.
-const RUNTIME_ONLY_INPUT: [&str; 7] = [
+/// the key press strength, the CPU reverb's bypass and the recording thread count.
+/// `LARP_WARM_MANIFEST_INPUTS` (on unless `0` or `off`); off leaves them in the identity as
+/// before.
+const RUNTIME_ONLY_INPUT: [&str; 8] = [
     "LARP_CONTROLS",
     "LARP_PROMPTS",
     "LARP_MOUSE_CAMERA",
     "LARP_KEYBOARD_DRIVING",
+    "LARP_KEY_STRENGTH",
     "LARP_VEHICLE_AUTO_CENTER",
     "LARP_DSP_REVERB",
     "LARP_SUBRENDER_WORKERS",
@@ -1085,6 +1087,7 @@ mod tests {
             ("LARP_PROMPTS", "xbox"),
             ("LARP_MOUSE_CAMERA", "direct"),
             ("LARP_KEYBOARD_DRIVING", "1"),
+            ("LARP_KEY_STRENGTH", "60"),
             ("LARP_VEHICLE_AUTO_CENTER", "0"),
             ("LARP_DSP_REVERB", "0"),
             ("LARP_SUBRENDER_WORKERS", "6"),

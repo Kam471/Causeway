@@ -178,6 +178,7 @@ $env:LARP_WATER_TAA_SKIP = "1"  # removes the bright blue streaks along shore li
 $env:LARP_KEEP_AWAKE = "1"  # the PC and screen never sleep while the game runs
 $env:LARP_NATIVE_ACTIONS = "1"  # game's own PC actions: wheel = weapons, H headlights, G throw, X shoulder swap, Ctrl dive, RMB aim from cars (mouse+keyboard play)
 $env:LARP_KEYBOARD_DRIVING = "1"  # WASD pedals/steer, Space handbrake, Shift/Ctrl lean, G/Q/H horn/radio/lights at the wheel
+$env:LARP_KEY_STRENGTH = "100"  # Darner 7ddf6d7/de4dd7a (trustno1-coder, GPL-3.0-or-later): keys and mouse buttons press LT/RT at 1-100 percent; 100 = full press as before, lower (e.g. 60) for analog throttle/brake at the wheel; unset/0/off also full
 $env:LARP_FLIGHT_KEYS = "1"  # keyboard flight controls in the pilot seat
 $env:LARP_FLIGHT_MOUSE = "1"  # the mouse pitches and rolls planes/helis
 $env:LARP_WALK_KEY = "L"  # hold to walk (also Mouse4 etc.); LARP_WALK_SCALE 0.1-0.95 sets how slow

@@ -140,6 +140,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_KBM_RETURN` | keyboard takes control back | 1.5 s after the pad goes idle | on: 1 |
 | `LARP_IGNORE_PADS` | hide pads from the game | physical pads are hidden from the game | off |
 | `LARP_KEYBOARD_DRIVING` | keyboard driving | wasd pedals and steering, space handbrake, g q h horn, radio, lights | on: 1 |
+| `LARP_KEY_STRENGTH` | key press strength | keys and mouse buttons press lt / rt at this percent (1 to 100; 100 = full press as before). keyboard driving: w and s are the pedals, so 60 = 60% throttle and brake; real pads are not scaled | on: 100 |
 | `LARP_FLIGHT_KEYS` | keyboard flight controls | in the pilot seat | on: 1 |
 | `LARP_FLIGHT_MOUSE` | mouse flies aircraft | the mouse pitches and rolls planes and helis | on: 1 |
 | `LARP_WALK_KEY` | walk key | hold to walk. a key like l, or mouse4 | on: L |
