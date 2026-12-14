@@ -1260,6 +1260,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Which memory allocator the layer uses. mimalloc by default.',
     detail: 'The layer allocator, mimalloc by default. System = the OS heap. From kit 7a, on by default in the build; see the line in the script. Not measured on hardware.',
   },
+  LARP_KEY_STRENGTH: {
+    fps: 'no change', risk: 'safe', why: 'On at 100: a full press, as before. Lower it for analog throttle and brake.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Lets keys and mouse buttons press the triggers partway, for analog throttle and brake.',
+    detail: 'From Darner (commits 7ddf6d7 and de4dd7a, merged in b60715f; trustno1-coder, GPL-3.0-or-later): LARP_KEY_STRENGTH sets how hard keys and mouse buttons press LT and RT, 1 to 100 percent. 100 is a full press as before; unset, 0 or off is also full. With LARP_KEYBOARD_DRIVING, MoveUp (W) is gas (RT) and MoveDown (S) is brake and reverse (LT), so 60 gives 60 percent throttle. Real pads, menu clicks and the map wheel are not scaled. A taste setting, not measured on hardware; no shader-cache impact.',
+  },
 }
 
 /** switches with no measurement: a plain sentence, and a fix where reading the comment alone

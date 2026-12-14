@@ -400,6 +400,7 @@ export const META: Record<string, Meta> = {
   LARP_FLIGHT_MOUSE: ['Mouse flies aircraft', 'input', 'The mouse pitches and rolls planes and helis', B],
   LARP_WALK_KEY: ['Walk key', 'input', 'Hold to walk. A key like L, or Mouse4', { kind: 'text' }],
   LARP_ADS_SENS: ['Aim sensitivity', 'input', 'Mouse look multiplier while aiming on foot. 0.1 to 2', num('x', { min: 0.1, max: 2, step: 0.05, unset: '1' })],
+  LARP_KEY_STRENGTH: ['Key press strength', 'input', 'Keys and mouse buttons press LT and RT. Lower is analog throttle and brake', num('%', { min: 1, max: 100, step: 5, slider: true, unset: '100' })],
   LARP_MOUSE_SENS_VEHICLE: ['Mouse sensitivity in cars', 'input', 'Mouse look multiplier in cars. 0.05 to 10', num('x', { min: 0.05, max: 10, step: 0.05, unset: '1' })],
   LARP_MOUSE_SWIPE: ['Fast mouse swipes', 'input', 'Fast swipes are no longer dropped', B],
   LARP_LMB_MELEE: ['Left click melee', 'input', 'Left click melees when unarmed', B],

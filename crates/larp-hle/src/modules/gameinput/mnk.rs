@@ -42,6 +42,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
 use super::menumouse::UiMode;
+use super::strength;
 use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP,
     VIEW, X, Y,
@@ -233,6 +234,15 @@ fn stronger(key: f32, mouse: f32) -> f32 {
     if mouse.abs() > key.abs() { mouse } else { key }
 }
 
+/// Which way the keys press the triggers: `bound` is the LT / RT bindings'
+/// axes, `brake` the brake / throttle-down keys' axis and `gas` the gas /
+/// throttle-up keys' axis (digital 0 or 1). Each trigger takes the stronger
+/// of its binding and its pedal key. `LARP_KEY_STRENGTH` then scales both
+/// (`strength::both`).
+fn key_triggers(bound: (f32, f32), brake: f32, gas: f32) -> (f32, f32) {
+    (bound.0.max(brake), bound.1.max(gas))
+}
+
 /// The wheel as two pseudo virtual keys (0x0E and 0x0F are unassigned).
 const WHEEL_UP: u8 = 0x0E;
 const WHEEL_DOWN: u8 = 0x0F;
@@ -402,6 +412,10 @@ struct Bindings {
     flight: bool,
     /// `LARP_FLIGHT_MOUSE`: in the pilot's seat the mouse pitches and rolls.
     flight_mouse: bool,
+    /// `LARP_KEY_STRENGTH`: percent (1 to 100; 100, the default, leaves a
+    /// full press as before) at which keys and mouse buttons press LT and RT
+    /// (`super::strength`).
+    key_strength: f32,
 }
 
 fn key(name: &str) -> Option<u8> {
@@ -470,6 +484,7 @@ fn parse(file: &str) -> Result<Bindings, String> {
         driving: false,
         flight: false,
         flight_mouse: false,
+        key_strength: strength::FULL,
     };
     for (i, line) in file.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -622,6 +637,8 @@ fn apply_env(b: &mut Bindings) {
     if std::env::var("LARP_FLIGHT_MOUSE").is_ok_and(|v| flag(&v) == Some(true)) {
         b.flight_mouse = true;
     }
+    // KEY PRESS STRENGTH: unset, 0 or off keeps the old full press.
+    b.key_strength = strength::current();
 }
 
 /// The bindings, read once (`LARP_MNK_BINDINGS`); `None`: off.
@@ -651,6 +668,7 @@ fn config() -> Option<&'static Bindings> {
                         lmb_melee = b.lmb_melee,
                         vehicle = b.aim.vehicle,
                         aircraft = b.aim.aircraft,
+                        key_strength = %strength::text(b.key_strength),
                         "mouse and keyboard: on, as bindings.ini binds them"
                     );
                     Some(b)
@@ -1007,16 +1025,21 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         .fold(ui_pad.buttons, |v, (_, bit)| v | bit)
         | sprint_buttons;
     // The map's wheel as the triggers zoom: up zooms in (the right trigger),
-    // down out (the left one), one press a notch.
-    let (mut left_trigger, mut right_trigger) = if map_wheel {
+    // down out (the left one), one press a notch. The map's wheel and clicks
+    // are not scaled by `LARP_KEY_STRENGTH`.
+    let map_triggers = if map_wheel {
         match wheel_key {
             Some(WHEEL_UP) => (0.0, 1.0),
             Some(WHEEL_DOWN) => (1.0, 0.0),
             _ => (0.0, 0.0),
         }
     } else {
-        (axes[0].max(ui_pad.left_trigger), axes[1].max(ui_pad.right_trigger))
+        (0.0, 0.0)
     };
+    // What keys and mouse buttons press: the LT / RT bindings, then at the
+    // wheel or in the pilot's seat the pedal and throttle keys. `ui_pad`'s
+    // menu and map wheel triggers are merged below unscaled.
+    let (mut key_left_trigger, mut key_right_trigger) = if map_wheel { (0.0, 0.0) } else { (axes[0], axes[1]) };
     let mut left_x = axes[3] - axes[2];
     let mut left_y = axes[5] - axes[4];
     let wheel_open = crate::mouselook::radial_wheel_active();
@@ -1027,8 +1050,10 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     // `apply_driving_overrides` and `eval_buttons`).
     if driving {
         let on = |vk: u8| u8::from(held(vk)) as f32;
-        left_trigger = left_trigger.max(axes[4]);
-        right_trigger = right_trigger.max(axes[5]);
+        // At the wheel MoveUp (W) is gas (RT) and MoveDown (S) is brake /
+        // reverse (LT); they are key presses and scale with KEY PRESS STRENGTH.
+        (key_left_trigger, key_right_trigger) =
+            key_triggers((key_left_trigger, key_right_trigger), axes[4], axes[5]);
         if !cinematic && !wheel_open {
             if held(1) {
                 buttons |= RIGHT_SHOULDER;
@@ -1065,8 +1090,12 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         let (mv_down, mv_up) = (b.axes[4].as_slice(), b.axes[5].as_slice());
         left_x = (on(FLIGHT.roll_right) - on(FLIGHT.roll_left) + free(mv_right) - free(mv_left)).clamp(-1.0, 1.0);
         left_y = (on(FLIGHT.pitch_down) - on(FLIGHT.pitch_up) + free(mv_up) - free(mv_down)).clamp(-1.0, 1.0);
-        right_trigger = right_trigger.max(on(FLIGHT.throttle_up));
-        left_trigger = left_trigger.max(on(FLIGHT.throttle_down));
+        // W / throttle up presses RT, S / throttle down presses LT, as keys.
+        (key_left_trigger, key_right_trigger) = key_triggers(
+            (key_left_trigger, key_right_trigger),
+            on(FLIGHT.throttle_down),
+            on(FLIGHT.throttle_up),
+        );
         if on(FLIGHT.yaw_left) > 0.0 {
             buttons |= X;
         }
@@ -1081,6 +1110,21 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         }
     }
 
+    // KEY PRESS STRENGTH (`LARP_KEY_STRENGTH`): keys and mouse buttons press
+    // LT and RT at the set percent; 100 leaves them full, as before. Only the
+    // keys' press is scaled: the map wheel's zoom and `ui_pad`'s map clicks
+    // stay full, and a real pad's trigger is merged unscaled in `with_keys`.
+    let (key_left_trigger, key_right_trigger) =
+        strength::both(key_left_trigger, key_right_trigger, b.key_strength);
+    let (left_trigger, right_trigger) = if map_wheel {
+        map_triggers
+    } else {
+        (
+            key_left_trigger.max(ui_pad.left_trigger),
+            key_right_trigger.max(ui_pad.right_trigger),
+        )
+    };
+
     // The weapon-aware extras (`LARP_LMB_MELEE`, `LARP_ADS_SENS`; both off by
     // default): on foot, the left mouse button melees when the player is
     // unarmed, and the look is scaled while aiming (larpcity `mouse.rs`).
@@ -1090,7 +1134,9 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     if b.lmb_melee && on_foot && !wheel_open && unarmed == Some(true) && held(1) {
         buttons |= X;
     }
-    let aiming = on_foot && !wheel_open && unarmed == Some(false) && left_trigger > 0.5;
+    // Any press aims: keys press 0 or 1 times the key strength, which may be
+    // under half (Darner 7ddf6d7 changed its aim check the same way).
+    let aiming = on_foot && !wheel_open && unarmed == Some(false) && left_trigger > 0.0;
     ARMED_AIMING.store(aiming, Relaxed);
     crate::mouselook::set_look_scale(if aiming { b.ads_sens } else { 1.0 });
     // The walk key shortens the left stick on foot, its direction kept.
@@ -1471,6 +1517,39 @@ mod tests {
         assert!(!FLIGHT.claims(b'X'));
         assert_eq!(stronger(0.2, -0.7), -0.7);
         assert_eq!(stronger(0.6, -0.2), 0.6);
+    }
+
+    /// `LARP_KEY_STRENGTH` (Darner 7ddf6d7, de4dd7a): which keys and mouse
+    /// buttons press the triggers in Causeway's bindings, and how a digital
+    /// press becomes an analog one. In keyboard driving MoveUp (W) is the gas
+    /// (RT) and MoveDown (S) the brake / reverse (LT); a mouse button bound to
+    /// LT / RT presses it too. The flight keys W / S press RT / LT.
+    #[test]
+    fn key_triggers_map_the_driving_pedals_and_flight_throttle_and_scale() {
+        let b = parse("LT = Mouse2\nRT = Mouse1\nMoveUp = W, Mouse5\nMoveDown = S\n").unwrap();
+        assert_eq!(b.axes[0], vec![2], "LT binding is Mouse2");
+        assert_eq!(b.axes[1], vec![1], "RT binding is Mouse1");
+        assert_eq!(b.axes[4], vec![b'S'], "MoveDown (brake / reverse) is S");
+        assert_eq!(b.axes[5], vec![b'W', 6], "MoveUp (gas) is W or Mouse5");
+        assert_eq!(b.key_strength, strength::FULL);
+        // At the wheel W (MoveUp, axes[5]) is gas (RT); S (MoveDown,
+        // axes[4]) is brake / reverse (LT); the bindings press LT / RT too.
+        let (lt, rt) = key_triggers((0.0, 0.0), 0.0, 1.0);
+        assert_eq!((lt, rt), (0.0, 1.0), "W presses RT only");
+        let (lt, rt) = key_triggers((0.0, 0.0), 1.0, 0.0);
+        assert_eq!((lt, rt), (1.0, 0.0), "S presses LT only");
+        let (lt, rt) = key_triggers((1.0, 1.0), 1.0, 1.0);
+        assert_eq!((lt, rt), (1.0, 1.0), "pedals and bindings keep the stronger press");
+        // A digital press at 60 percent is an analog 0.6 trigger on LT / RT.
+        let (lt, rt) = strength::both(lt, rt, 60.0);
+        assert!((lt - 0.6).abs() < 1e-6 && (rt - 0.6).abs() < 1e-6);
+        let (lt, rt) = strength::both(1.0, 1.0, strength::FULL);
+        assert_eq!((lt, rt), (1.0, 1.0), "100 percent leaves a full press alone");
+        // Flight throttle keys: W (throttle up) presses RT, S (down) presses LT.
+        assert_eq!(FLIGHT.throttle_up, &[b'W', 0x6B]);
+        assert_eq!(FLIGHT.throttle_down, &[b'S', 0x6D]);
+        let (lt, rt) = key_triggers((0.0, 0.0), 0.0, 1.0);
+        assert_eq!((lt, rt), (0.0, 1.0));
     }
 
     /// `VehicleSensitivity` and `AircraftSensitivity` (the fork's
