@@ -2235,12 +2235,16 @@ struct RecoverySnapshot {
     gap_resets: u64,
     rejected_on_clears: u64,
     resize_resets: u64,
+    rearm_armed: u64,
+    rearm_off_ok: u64,
+    rearm_on_ok: u64,
+    rearm_pending_now: u64,
 }
 
 impl RecoverySnapshot {
     fn text(&self) -> String {
         format!(
-            "backoff_suppressed={} set_calls={} toggles={} skips39={} resume_resets={} gap_resets={} rejected_clears={} resize_resets={}",
+            "backoff_suppressed={} set_calls={} toggles={} skips39={} resume_resets={} gap_resets={} rejected_clears={} resize_resets={} rearm_armed={} rearm_off_ok={} rearm_on_ok={} rearm_pending={}",
             self.backoff_suppressed,
             self.set_options_calls,
             self.toggles,
@@ -2248,7 +2252,11 @@ impl RecoverySnapshot {
             self.resume_resets,
             self.gap_resets,
             self.rejected_on_clears,
-            self.resize_resets
+            self.resize_resets,
+            self.rearm_armed,
+            self.rearm_off_ok,
+            self.rearm_on_ok,
+            self.rearm_pending_now
         )
     }
 }
@@ -2263,6 +2271,10 @@ fn recovery_snapshot() -> RecoverySnapshot {
         gap_resets: SL_GAP_RESETS.load(Relaxed),
         rejected_on_clears: SL_REJECTED_ON_CLEARS.load(Relaxed),
         resize_resets: SL_RESIZE_RESETS.load(Relaxed),
+        rearm_armed: crate::streamline::rearm_armed(),
+        rearm_off_ok: crate::streamline::rearm_off_ok(),
+        rearm_on_ok: crate::streamline::rearm_on_ok(),
+        rearm_pending_now: u64::from(crate::streamline::rearm_pending()),
     }
 }
 
@@ -2809,7 +2821,10 @@ fn streamline_frame(
         if presented >= 2 {
             SL_STUCK.store(0, Relaxed);
             SL_TRIES.store(0, Relaxed);
-        } else if tries < SL_STUCK_TRIES || resume {
+        // While a rearm cycle is pending (LARP_SL_REARM_RELEASE) no new
+        // watchdog cycle is armed and no retry budget is consumed; the
+        // pending off/on under way is the recovery.
+        } else if !crate::streamline::rearm_pending() && (tries < SL_STUCK_TRIES || resume) {
             let stuck = SL_STUCK.fetch_add(1, Relaxed) + 1;
             if stuck >= if tries < SL_STUCK_TRIES { SL_STUCK_AFTER } else { SL_STUCK_AFTER * 10 } {
                 SL_STUCK.store(0, Relaxed);
@@ -2838,8 +2853,20 @@ fn streamline_frame(
                 }
                 if should_toggle(set_result, presented, crate::streamline::backoff_39_enabled()) {
                     FG_TOGGLES.fetch_add(1, Relaxed);
-                    crate::streamline::dlssg(false, count);
-                    SL_GIVEN_LAST.store(false, Relaxed);
+                    if crate::streamline::rearm_release_enabled() && !crate::streamline::rearm_pending() {
+                        // LARP_SL_REARM_RELEASE: this present is the releasing
+                        // off (resources freed, not retained). Continuity is
+                        // cleared at the trigger, so the next tagged presents
+                        // retry the off until it takes, then send on; the
+                        // wanted count (SL_EACH/GENERATED_EACH) is kept.
+                        *earlier = None;
+                        *held(&SL_LAST_TAGGED) = None;
+                        SL_GIVEN_LAST.store(false, Relaxed);
+                        crate::streamline::dlssg_rearm_off(count);
+                    } else {
+                        crate::streamline::dlssg(false, count);
+                        SL_GIVEN_LAST.store(false, Relaxed);
+                    }
                     tracing::warn!(
                         presents = stuck,
                         tries,
@@ -2901,7 +2928,9 @@ pub(crate) fn before_resize() {
     // over a resize, and the next tagged frame refreshes the stored
     // Streamline frame sizes (`crate::streamline::set_frame`). With the
     // rearm-release follow-up off, a failed resize off keeps today's
-    // path: the counters are still cleared here.
+    // path: the counters are still cleared here. With it on, a failed
+    // resize off arms the same pending rearm cycle, so the next tagged
+    // frames retry the releasing off and then send on.
     let resize_reset_on = crate::streamline::resize_reset_enabled();
     let recovery = reset_on_resize(
         resize_reset_on,
@@ -2925,7 +2954,12 @@ pub(crate) fn before_resize() {
         // Off for the resize (DLSS-G presents on a thread of its own while
         // on); the next frame with inputs turns it on again.
         let off_ok = crate::streamline::dlssg(false, SL_EACH.load(Relaxed));
-        if !off_ok {
+        if !off_ok && crate::streamline::rearm_release_enabled() && !crate::streamline::rearm_pending() {
+            // This sends the releasing off now; a refused one is retried
+            // on the next tagged frames, then on is sent (see rearm_step).
+            crate::streamline::dlssg_rearm_off(SL_EACH.load(Relaxed));
+            tracing::debug!("DLSS frame generation: switch-off for a resize was refused; a rearm cycle now retries it");
+        } else if !off_ok {
             tracing::debug!("DLSS frame generation: switch-off for a resize was refused; continuing with the resize");
         }
         *held(&SL_EARLIER) = None;
@@ -3240,11 +3274,15 @@ mod stuck_why_tests {
             gap_resets: 5,
             rejected_on_clears: 6,
             resize_resets: 1,
+            rearm_armed: 2,
+            rearm_off_ok: 3,
+            rearm_on_ok: 4,
+            rearm_pending_now: 1,
         }
         .text();
         assert_eq!(
             text,
-            "backoff_suppressed=12 set_calls=34 toggles=2 skips39=3 resume_resets=40 gap_resets=5 rejected_clears=6 resize_resets=1"
+            "backoff_suppressed=12 set_calls=34 toggles=2 skips39=3 resume_resets=40 gap_resets=5 rejected_clears=6 resize_resets=1 rearm_armed=2 rearm_off_ok=3 rearm_on_ok=4 rearm_pending=1"
         );
     }
 

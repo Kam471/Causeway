@@ -1024,6 +1024,209 @@ pub(crate) fn resize_reset_enabled() -> bool {
     *ON.get_or_init(|| crate::said_switch("LARP_SL_RESIZE_RESET", env_switch("LARP_SL_RESIZE_RESET"), "Streamline: a resize refreshes the DLSS-G frame and clears stale recovery state"))
 }
 
+/// `LARP_SL_REARM_RELEASE` (default off; only an explicit `1`/`on`/`true`/`yes` turns it on;
+/// unset, `0` or anything else is the old behaviour exactly): when the stuck
+/// detector would switch a one-frame DLSS-G off and on again, the off
+/// releases its resources (no `RETAIN_RESOURCES_WHEN_OFF`) and the cycle is
+/// pending state, so a refused off is retried and a refused on is
+/// retried without another off (Causeway-original, from the
+/// non-retaining rearm idea in larpcity PR #6097).
+fn rearm_release_from(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
+pub(crate) fn rearm_release_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = rearm_release_from(std::env::var("LARP_SL_REARM_RELEASE").ok().as_deref());
+        if on {
+            tracing::info!("Streamline: a stuck one-frame DLSS-G rearms with a non-retaining switch-off, retried until it takes (LARP_SL_REARM_RELEASE=1; off by default)");
+        }
+        on
+    })
+}
+
+/// A pending non-retaining rearm (`LARP_SL_REARM_RELEASE`), as a pure state
+/// machine. `NeedOff`: the releasing off has not been accepted yet, so the
+/// next step asks off again, never on. `AwaitOn`: the releasing off was
+/// accepted; the next step asks on (normal retain flags) and a refused
+/// on leaves the machine here, retrying on only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RearmState {
+    Idle,
+    NeedOff,
+    AwaitOn,
+}
+
+/// What is asking the machine for options on this present.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RearmAction {
+    /// A tagged present asking DLSS-G on.
+    Tagged,
+    /// An untagged, user, resize or count-change off (`dlssg(false, ..)`).
+    UserOff,
+    /// The stuck-detector trigger: arm, and this present is the off.
+    RearmOff,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Rearm {
+    state: RearmState,
+}
+
+impl Rearm {
+    const fn new() -> Self {
+        Rearm { state: RearmState::Idle }
+    }
+
+    fn pending(&self) -> bool {
+        self.state != RearmState::Idle
+    }
+
+    /// Arms the cycle where the switch is on, the caller's gate is open
+    /// (the stuck toggle is allowed: never under a result-39 refusal
+    /// with under two presented a present) and no cycle is pending.
+    fn arm(&mut self, enabled: bool, gate_open: bool) -> bool {
+        if enabled && gate_open && self.state == RearmState::Idle {
+            self.state = RearmState::NeedOff;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// One present's options step, through `try_set(on, count, flags) -> result`
+    /// (0: accepted). Returns whether DLSS-G was given on for this
+    /// present. A `NeedOff` step never returns that: at most it moves to
+    /// `AwaitOn`, so a refused off cannot be mistaken for a given on
+    /// through the options cache.
+    fn step<F: FnMut(bool, u32, u32) -> i32>(&mut self, enabled: bool, action: RearmAction, count: u32, try_set: &mut F) -> bool {
+        match (enabled, action, self.state) {
+            (true, RearmAction::RearmOff, _) => {
+                self.arm(true, true);
+                match self.state {
+                    RearmState::NeedOff => {
+                        if try_set(false, count, 0) == 0 {
+                            self.state = RearmState::AwaitOn;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    RearmState::AwaitOn => {
+                        // The off was already accepted; asking off again
+                        // here is a user off, which clears the cycle.
+                        if try_set(false, count, 0) == 0 {
+                            self.state = RearmState::Idle;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    RearmState::Idle => false,
+                }
+            }
+            (true, RearmAction::UserOff, RearmState::NeedOff) | (true, RearmAction::UserOff, RearmState::AwaitOn) => {
+                // While pending, any off releases resources and clears
+                // the cycle only where it was accepted.
+                if try_set(false, count, 0) == 0 {
+                    self.state = RearmState::Idle;
+                    true
+                } else {
+                    false
+                }
+            }
+            (true, RearmAction::Tagged, RearmState::NeedOff) => {
+                if try_set(false, count, 0) == 0 {
+                    self.state = RearmState::AwaitOn;
+                }
+                false
+            }
+            (true, RearmAction::Tagged, RearmState::AwaitOn) => {
+                if try_set(true, count, RETAIN_RESOURCES_WHEN_OFF) == 0 {
+                    self.state = RearmState::Idle;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                // Idle, or the switch off: the normal request, with the
+                // retaining flag exactly as before.
+                let on = action == RearmAction::Tagged;
+                try_set(on, count, RETAIN_RESOURCES_WHEN_OFF) == 0
+            }
+        }
+    }
+}
+
+static REARM: Mutex<Rearm> = Mutex::new(Rearm::new());
+
+fn rearm_held() -> std::sync::MutexGuard<'static, Rearm> {
+    REARM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether a non-retaining rearm cycle is pending (`LARP_SL_REARM_RELEASE`).
+pub(crate) fn rearm_pending() -> bool {
+    rearm_held().pending()
+}
+
+/// Rearm outcomes for the periodic running line (`crate::dlssfg`):
+/// cycles armed, releasing offs accepted (including a user off that
+/// cleared a pending cycle) and switch-ons accepted after one.
+/// Measurement only.
+static REARM_ARMED: AtomicU64 = AtomicU64::new(0);
+static REARM_OFF_OK: AtomicU64 = AtomicU64::new(0);
+static REARM_ON_OK: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn rearm_armed() -> u64 {
+    REARM_ARMED.load(Relaxed)
+}
+
+pub(crate) fn rearm_off_ok() -> u64 {
+    REARM_OFF_OK.load(Relaxed)
+}
+
+pub(crate) fn rearm_on_ok() -> u64 {
+    REARM_ON_OK.load(Relaxed)
+}
+
+/// One machine step through the real options path, counting the
+/// transition it made. `try_set_options` forces the call: while pending
+/// the options cache must not answer for a step the machine has not
+/// taken (a refused off leaves the cache holding the old on key, so an
+/// on asked through it would be a false success).
+fn rearm_step(action: RearmAction, count: u32) -> bool {
+    let mut machine = rearm_held();
+    let before = machine.state;
+    let accepted = machine.step(rearm_release_enabled(), action, count, &mut |on, c, flags| try_set_options(on, c, flags));
+    let after = machine.state;
+    drop(machine);
+    if before == RearmState::Idle && after != RearmState::Idle {
+        REARM_ARMED.fetch_add(1, Relaxed);
+    } else if (before == RearmState::NeedOff && after == RearmState::AwaitOn)
+        || (action == RearmAction::UserOff && before != RearmState::Idle && after == RearmState::Idle)
+    {
+        REARM_OFF_OK.fetch_add(1, Relaxed);
+    } else if action == RearmAction::Tagged && before == RearmState::AwaitOn && after == RearmState::Idle {
+        REARM_ON_OK.fetch_add(1, Relaxed);
+    }
+    accepted
+}
+
+/// Arms a rearm cycle and makes this present its non-retaining off.
+/// Where Streamline is not set up nothing is armed. The caller gates
+/// the trigger (the stuck toggle must be allowed, and no cycle pending).
+pub(crate) fn dlssg_rearm_off(count: u32) -> bool {
+    if api().is_none() {
+        return false;
+    }
+    if !rearm_release_enabled() {
+        return dlssg(false, count);
+    }
+    rearm_step(RearmAction::RearmOff, count)
+}
+
 /// Recovery counters for the periodic running line (`crate::dlssfg`):
 /// switch-ons held back by the result-39 backoff, and the
 /// `slDLSSGSetOptions` calls actually made. Measurement only.
@@ -1068,19 +1271,45 @@ fn state_accepted(result: i32, most: u32, resume_on: bool) -> bool {
 /// refuses a count above 1, the next lower is tried and the one it takes is
 /// remembered ([`stepped_down_max`]).
 pub(crate) fn dlssg(on: bool, count: u32) -> bool {
-    let Some(api) = api() else { return false };
+    if api().is_none() {
+        return false;
+    }
+    // A pending rearm cycle owns the next options request: a tagged
+    // present retries its off, then its on; any off while pending is
+    // the releasing off. Handled before the cache below, so a refused
+    // off (cache still holding the old on key) is never answered as a
+    // given on. With the switch off nothing is ever pending here.
+    if rearm_release_enabled() && rearm_pending() {
+        return rearm_step(if on { RearmAction::Tagged } else { RearmAction::UserOff }, count);
+    }
     if !on {
         // Off for any reason (the menu, a map or pause, a resize): the next
         // on is for a fresh start, so a remembered refusal must not hold it.
         *refused_39_held() = None;
     }
     let stepping = step_down_enabled();
-    let requested = count;
-    let count = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
-    let key = 1 + u32::from(on) * 8 + count;
+    let capped = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
+    let key = 1 + u32::from(on) * 8 + capped;
     if GIVEN.load(Relaxed) == key {
         return true;
     }
+    try_set_options(on, count, RETAIN_RESOURCES_WHEN_OFF) == 0
+}
+
+/// One forced slDLSSGSetOptions request for on at count with flags,
+/// without the GIVEN cache: the step-down ladder, the result-39
+/// backoff (an on held back returns that result without asking) and the
+/// result bookkeeping, exactly as dlssg made it. Returns the
+/// slDLSSGSetOptions result (0: accepted).
+fn try_set_options(on: bool, count: u32, flags: u32) -> i32 {
+    let Some(api) = api() else { return -1 };
+    if !on {
+        *refused_39_held() = None;
+    }
+    let stepping = step_down_enabled();
+    let requested = count;
+    let mut count = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
+    let key = 1 + u32::from(on) * 8 + count;
     // Inside the backoff of the same key's result-39 refusal: ask nothing
     // this present. SET_RESULT still holds that refusal (it is the result
     // of the last slDLSSGSetOptions), so the reason accounting in
@@ -1088,17 +1317,16 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     // success then clears both the record and the result.
     if on && backoff_suppresses(backoff_39_enabled(), *refused_39_held(), key, Instant::now()) {
         BACKOFF_SUPPRESSED.fetch_add(1, Relaxed);
-        return false;
+        return crate::fgresume::OUT_OF_VRAM;
     }
     let frame = *frame_held();
     let viewport = viewport();
-    let mut count = count;
     loop {
         let options = DlssgOptions {
             base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
             mode: u32::from(on),
             num_frames_to_generate: count.max(1),
-            flags: RETAIN_RESOURCES_WHEN_OFF,
+            flags,
             dynamic_res_width: 0,
             dynamic_res_height: 0,
             num_back_buffers: frame.map_or(0, |f| f.back_buffers),
@@ -1129,7 +1357,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
             GIVEN.store(1 + u32::from(on) * 8 + count, Relaxed);
             *refused_39_held() = None;
             tracing::debug!(on, count, "Streamline: DLSS-G options given");
-            return true;
+            return 0;
         }
         if stepping && on && count > 1 {
             count -= 1;
@@ -1141,7 +1369,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
             *refused_39_held() = Some((key, Instant::now()));
         }
         said("slDLSSGSetOptions", result);
-        return false;
+        return result;
     }
 }
 
@@ -1269,6 +1497,161 @@ mod port_tests {
         assert_eq!(refresh_frame(false, None, first), Some(first));
         assert_eq!(refresh_frame(false, Some(first), resized), Some(first));
     }
+
+    /// A fake slDLSSGSetOptions: records (on, count, flags) and returns
+    /// the scripted results in order (0 once they run out).
+    struct FakeSet {
+        calls: Vec<(bool, u32, u32)>,
+        results: std::collections::VecDeque<i32>,
+    }
+
+    impl FakeSet {
+        fn new(results: &[i32]) -> Self {
+            FakeSet { calls: Vec::new(), results: results.iter().copied().collect() }
+        }
+        fn call(&mut self, on: bool, count: u32, flags: u32) -> i32 {
+            self.calls.push((on, count, flags));
+            self.results.pop_front().unwrap_or(0)
+        }
+    }
+
+    #[test]
+    fn rearm_release_is_on_only_for_an_explicit_on_value() {
+        // Default off: unset, 0 and anything else keep the old behaviour.
+        assert!(!rearm_release_from(None));
+        assert!(!rearm_release_from(Some("")));
+        assert!(!rearm_release_from(Some("0")));
+        assert!(!rearm_release_from(Some("off")));
+        assert!(!rearm_release_from(Some("false")));
+        assert!(!rearm_release_from(Some("2")));
+        assert!(!rearm_release_from(Some("enabled")));
+        // Only an explicit on turns it on.
+        assert!(rearm_release_from(Some("1")));
+        assert!(rearm_release_from(Some("on")));
+        assert!(rearm_release_from(Some("ON")));
+        assert!(rearm_release_from(Some(" true ")));
+        assert!(rearm_release_from(Some("yes")));
+    }
+
+    #[test]
+    fn a_pending_rearm_sends_a_releasing_off_then_a_retaining_on() {
+        let mut machine = Rearm::new();
+        let mut fake = FakeSet::new(&[0, 0]);
+        assert!(machine.arm(true, true));
+        assert_eq!(machine.state, RearmState::NeedOff);
+        // NeedOff: a tagged step sends the non-retaining off and is not
+        // a given on for this present, even where the off is accepted.
+        assert!(!machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::AwaitOn);
+        assert_eq!(fake.calls, [(false, 2, 0)]);
+        // AwaitOn: a tagged step sends on with the normal retain flag.
+        assert!(machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::Idle);
+        assert_eq!(fake.calls, [(false, 2, 0), (true, 2, RETAIN_RESOURCES_WHEN_OFF)]);
+    }
+
+    #[test]
+    fn the_trigger_present_is_the_releasing_off() {
+        let mut machine = Rearm::new();
+        let mut fake = FakeSet::new(&[0]);
+        assert!(machine.step(true, RearmAction::RearmOff, 3, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::AwaitOn);
+        assert_eq!(fake.calls, [(false, 3, 0)]);
+    }
+
+    #[test]
+    fn a_refused_releasing_off_stays_needoff_and_retries_off_never_on() {
+        let mut machine = Rearm::new();
+        let mut fake = FakeSet::new(&[5, 0, 0]);
+        assert!(machine.arm(true, true));
+        // The off is refused: still NeedOff, and the step is no success
+        // (it must never come back as a given on through the cache).
+        assert!(!machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::NeedOff);
+        assert_eq!(fake.calls, [(false, 2, 0)]);
+        // The next tagged step retries the off, again not an on.
+        assert!(!machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::AwaitOn);
+        assert_eq!(fake.calls, [(false, 2, 0), (false, 2, 0)]);
+        assert!(machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::Idle);
+    }
+
+    #[test]
+    fn a_refused_on_after_an_accepted_off_retries_on_only() {
+        let mut machine = Rearm::new();
+        let mut fake = FakeSet::new(&[0, 7, 0]);
+        assert!(machine.arm(true, true));
+        assert!(!machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::AwaitOn);
+        // The on is refused: stay AwaitOn...
+        assert!(!machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::AwaitOn);
+        // ...and the next step sends on again, with no second off.
+        assert!(machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::Idle);
+        assert_eq!(fake.calls, [(false, 2, 0), (true, 2, RETAIN_RESOURCES_WHEN_OFF), (true, 2, RETAIN_RESOURCES_WHEN_OFF)]);
+    }
+
+    #[test]
+    fn a_user_off_while_pending_releases_and_clears_only_on_success() {
+        let mut machine = Rearm::new();
+        let mut fake = FakeSet::new(&[5, 0]);
+        assert!(machine.arm(true, true));
+        // Refused: the cycle is still pending, the off released resources.
+        assert!(!machine.step(true, RearmAction::UserOff, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::NeedOff);
+        assert_eq!(fake.calls, [(false, 2, 0)]);
+        // Accepted: the cycle clears.
+        assert!(machine.step(true, RearmAction::UserOff, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::Idle);
+        assert_eq!(fake.calls, [(false, 2, 0), (false, 2, 0)]);
+        // The same from AwaitOn (the off already accepted once).
+        let mut machine = Rearm::new();
+        let mut fake = FakeSet::new(&[0, 0]);
+        assert!(machine.arm(true, true));
+        assert!(!machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::AwaitOn);
+        assert!(machine.step(true, RearmAction::UserOff, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::Idle);
+        assert_eq!(fake.calls, [(false, 2, 0), (false, 2, 0)]);
+    }
+
+    #[test]
+    fn a_refusal_at_the_trigger_does_not_arm_the_rearm() {
+        // The gate is the stuck toggle's verdict (should_toggle in
+        // dlssfg): under a result-39 refusal with under two presented
+        // it is closed, and the machine stays idle. The switch off and
+        // an already pending cycle likewise never arm.
+        let mut machine = Rearm::new();
+        assert!(!machine.arm(true, false));
+        assert_eq!(machine.state, RearmState::Idle);
+        assert!(!machine.arm(false, true));
+        assert_eq!(machine.state, RearmState::Idle);
+        assert!(machine.arm(true, true));
+        assert!(!machine.arm(true, true));
+        assert_eq!(machine.state, RearmState::NeedOff);
+    }
+
+    #[test]
+    fn normal_requests_keep_the_retaining_flag() {
+        // Idle user off: the retaining off, as before, and no cycle.
+        let mut machine = Rearm::new();
+        let mut fake = FakeSet::new(&[0]);
+        assert!(machine.step(true, RearmAction::UserOff, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::Idle);
+        assert_eq!(fake.calls, [(false, 2, RETAIN_RESOURCES_WHEN_OFF)]);
+        // Idle tagged on: the retaining on.
+        let mut fake = FakeSet::new(&[0]);
+        assert!(machine.step(true, RearmAction::Tagged, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(fake.calls, [(true, 2, RETAIN_RESOURCES_WHEN_OFF)]);
+        // Switch off: a rearm trigger is the old retaining off.
+        let mut fake = FakeSet::new(&[0]);
+        assert!(machine.step(false, RearmAction::RearmOff, 2, &mut |on, c, f| fake.call(on, c, f)));
+        assert_eq!(machine.state, RearmState::Idle);
+        assert_eq!(fake.calls, [(false, 2, RETAIN_RESOURCES_WHEN_OFF)]);
+    }
+
 
     #[test]
     fn step_down_cap_applies_only_when_on() {

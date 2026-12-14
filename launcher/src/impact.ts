@@ -648,6 +648,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'After you change resolution or fullscreen size, frame generation learns the new size and starts its stall counting over.',
     detail: 'A resize or format change refreshes the sizes handed to Streamline (they used to be latched from the first frame) and clears the stuck-frame counters and last-frame marks. Off (0) restores the first-frame latch and the carryover. Not measured on this rig yet.',
   },
+  LARP_SL_REARM_RELEASE: {
+    fps: 'not measured', risk: 'watch', why: 'Off by default: unmeasured, and releasing the generator resources may hitch or trip a memory refusal.',
+    speed: 'meh', ...SAME,
+    simple: 'When frame generation sticks at one frame, fully release it and switch it back on, retrying each step.',
+    detail: 'Normally a stuck generator is switched off to be switched on again with its resources kept. With this on, that off releases the resources instead, and the layer remembers the half-done cycle: a refused off is retried, then the switch-on, never a memory refusal (result 39). Off by default until tried in an A/B run; unset or 0 is the old behaviour exactly. Not measured on this rig yet.',
+  },
   LARP_AUDIO_MMCSS: {
     fps: 'no cost', risk: 'safe', why: 'On: steadier sound.',
     speed: 'good', ...SAME,
