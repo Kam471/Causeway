@@ -56,7 +56,9 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 41] = [
+const RUNTIME_ONLY: [&str; 42] = [
+    // MiniXS 8b03945 (larpcity 2252): runtime only.
+    "LARP_PICKS_BUCKETS",
     // MiniXS 2b6a2ae: runtime only.
     "LARP_RT_DEFER_UNMAP",
     // MiniXS 5cdc5e8 residency tiers: runtime only.

@@ -175,6 +175,7 @@ pub mod tablefill;
 mod vmcalls;
 mod watch;
 mod watch_reset;
+mod watchbuckets;
 pub mod wcheap;
 pub mod wcdemand;
 #[cfg(feature = "diagnostics")]

@@ -2072,6 +2072,8 @@ struct Picks {
     by_entry: std::collections::BTreeSet<(u32, u32)>,
     /// The slots of each watched range.
     by_watch: crate::host::FastMap<(u64, u64), std::collections::BTreeSet<u32>>,
+    /// The watched ranges of [`Picks::by_watch`] in buckets (`LARP_PICKS_BUCKETS`; empty when off).
+    watch_index: crate::watchbuckets::WatchIndex,
     /// Per host copy that slots' views read (by the copy's address): what
     /// they read of it ([`Span`]). Kept as slots are taken and put: a pass
     /// refreshes each copy over the span its views cover, and working the
@@ -2145,6 +2147,9 @@ impl Picks {
             at.remove(&slot);
             if at.is_empty() {
                 self.by_watch.remove(&was.watch);
+                if crate::watchbuckets::enabled() {
+                    self.watch_index.remove(was.watch);
+                }
             }
         }
         Some(was)
@@ -2164,7 +2169,11 @@ impl Picks {
             *span.to.entry(*to).or_default() += 1;
             self.views += 1;
         }
+        let fresh = !self.by_watch.contains_key(&picked.watch);
         self.by_watch.entry(picked.watch).or_default().insert(slot);
+        if fresh && crate::watchbuckets::enabled() {
+            self.watch_index.add(picked.watch);
+        }
         self.slots.insert(slot, picked);
     }
 
@@ -4382,9 +4391,18 @@ impl State {
                 let released = slots.len();
                 if !changes.is_empty() {
                     let changes = joined(changes);
-                    for (watch, at) in &picks.by_watch {
-                        if meets(&changes, *watch) {
-                            slots.extend(at.iter().copied());
+                    if crate::watchbuckets::enabled() {
+                        let Picks { by_watch, watch_index, .. } = &mut *picks;
+                        watch_index.meeting(&changes, |watch| {
+                            if let Some(at) = by_watch.get(&watch) {
+                                slots.extend(at.iter().copied());
+                            }
+                        });
+                    } else {
+                        for (watch, at) in &picks.by_watch {
+                            if meets(&changes, *watch) {
+                                slots.extend(at.iter().copied());
+                            }
                         }
                     }
                 }
