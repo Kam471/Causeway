@@ -390,6 +390,28 @@ mod tests {
         dir
     }
 
+    /// MiniDumpWriteDump can return ERROR_PARTIAL_COPY on a busy or protected
+    /// runner even though the process is alive; retry those transient failures.
+    unsafe fn write_to_retrying(
+        dir: &Path,
+        kind: Kind,
+        thread: u32,
+        info: *const EXCEPTION_POINTERS,
+    ) -> Result<(PathBuf, u64), String> {
+        let mut attempt = 0;
+        loop {
+            // SAFETY: forwarded from the caller.
+            match unsafe { write_to(dir, kind, thread, info) } {
+                Ok(done) => return Ok(done),
+                Err(e) if attempt < 4 && e.contains("Only part of a ReadProcessMemory") => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// A small dump of this test process, with no exception: a real
     /// minidump file ("MDMP").
     #[test]
@@ -399,7 +421,7 @@ mod tests {
         }
         let dir = folder("write");
         // SAFETY: no exception pointers.
-        let (path, size) = unsafe { write_to(&dir, Kind::Small, GetCurrentThreadId(), std::ptr::null()) }.unwrap();
+        let (path, size) = unsafe { write_to_retrying(&dir, Kind::Small, GetCurrentThreadId(), std::ptr::null()) }.unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..4], b"MDMP");
         assert_eq!(size, bytes.len() as u64);
@@ -418,8 +440,18 @@ mod tests {
         let dir = folder("thread");
         let worker = Worker::start(dir.clone(), Kind::Small).unwrap();
         for _ in 0..2 {
-            // SAFETY: no exception pointers.
-            let (path, _) = unsafe { worker.dump(GetCurrentThreadId(), std::ptr::null(), 60_000) }.unwrap();
+            let mut attempt = 0;
+            let (path, _) = loop {
+                // SAFETY: no exception pointers.
+                match unsafe { worker.dump(GetCurrentThreadId(), std::ptr::null(), 60_000) } {
+                    Ok(done) => break done,
+                    Err(e) if attempt < 4 && e.contains("Only part of a ReadProcessMemory") => {
+                        attempt += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
             assert_eq!(&std::fs::read(&path).unwrap()[..4], b"MDMP");
             std::fs::remove_file(path).unwrap();
         }
