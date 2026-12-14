@@ -486,6 +486,11 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             return Err(Why::NoHeap);
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
+        // The pool's members are the title's render targets and depth buffers: their heap at the
+        // render targets' priority (`LARP_RESIDENCY_ALIAS_POOL`; larpcity 4650 via MiniXS 5cdc5e8).
+        if crate::residprio::alias_pool() {
+            crate::residprio::set_heap(&host.device, &heap, crate::residprio::Priority::Critical);
+        }
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
         heaps.push(heap);

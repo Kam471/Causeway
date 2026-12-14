@@ -56,7 +56,10 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 38] = [
+const RUNTIME_ONLY: [&str; 40] = [
+    // MiniXS 5cdc5e8 residency tiers: runtime only.
+    "LARP_RESIDENCY_PRIORITY",
+    "LARP_RESIDENCY_ALIAS_POOL",
     // Of the vodka 12-12 ports: runtime knobs and diagnostics, none reaches a pipeline's description.
     "LARP_FENCE_NO_INIT",
     "LARP_TEX_BLOCK_STREAMING",

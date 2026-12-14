@@ -137,6 +137,7 @@ pub mod streamline;
 pub mod vendor;
 pub mod regions;
 mod residency;
+mod residprio;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
