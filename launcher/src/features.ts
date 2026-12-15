@@ -201,6 +201,8 @@ export const META: Record<string, Meta> = {
   LARP_VODKA_SCRATCH_WORDS: ['Smaller scratch', 'performance', 'On by default. From Vodka', INV],
   LARP_BARRIER_MERGE: ['Merged barriers', 'performance', 'On by default. From OceanDrive', INV],
   LARP_CPU_WAVE1: ['Vodka CPU wave 1', 'performance', 'On by default. From Vodka', INV],
+  LARP_REPLAY_DIRTY_FAST: ['Fast replay dirty setters', 'performance', 'On by default. Dirty replay setters skip the full thunk (Vodka)', INV],
+  LARP_DESC_SPIN_YIELD: ['Quick descriptor read give-up', 'performance', 'On by default. Descriptor reads yield at 64 spins, sleep after 128 (Vodka)', INV],
   LARP_FG_RESUME: ['Frame gen comes back', 'frames', 'On by default. After map, pause or a skipped cutscene', INV],
   LARP_SL_39_BACKOFF: ['Wait out a memory refusal', 'frames', 'On by default. A result-39 refusal is re-asked at most once a second', INV],
   LARP_SL_RESUME_RESET: ['Frame gen resume reset', 'frames', 'On by default. Long gaps and refused switch-ons reset DLSS-G continuity', INV],

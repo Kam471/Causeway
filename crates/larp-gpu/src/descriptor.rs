@@ -1812,14 +1812,24 @@ pub(crate) fn writing(handle: u64) -> Writing {
     Writing(stripe)
 }
 
-/// Spin iterations in [`read_record`] before sleeping 1 ms.
+/// Spin iterations in [`read_record`] before yielding and sleeping 1 ms.
 ///
 /// 32 spins (~1 us) caused command-list recording threads to hit 1 ms sleeps
 /// on ordinary, unpreempted writes to other slots in the same stripe, producing
 /// periodic 50-100 ms frame-time spikes on Windows (first measured in #923).
-/// 2048 spins (~tens of us) lets normal writers finish without sleeping while
-/// still backing off to 1 ms when a writer is genuinely preempted.
-const READ_SPINS: u32 = 2048;
+/// The default (vodka 4d323f0) spins up to 128 failed checks, yields to other
+/// runnable threads at 64 so a preempted writer on an SMT sibling is not
+/// starved, and sleeps 1 ms after 128. `LARP_DESC_SPIN_YIELD=0` restores the
+/// old 2048-spin budget (~tens of us) before sleeping.
+const READ_RECORD_YIELD: u32 = 64;
+const READ_RECORD_SPINS: u32 = 128;
+/// The rollback budget (`LARP_DESC_SPIN_YIELD=0`): 2048 spins, no yield.
+const READ_RECORD_SPINS_LEGACY: u32 = 2048;
+
+/// (failed checks before sleeping 1 ms, spin count at which to yield; 0 = no yield).
+fn read_record_budget(yield_on: bool) -> (u32, u32) {
+    if yield_on { (READ_RECORD_SPINS, READ_RECORD_YIELD) } else { (READ_RECORD_SPINS_LEGACY, 0) }
+}
 
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes
@@ -1827,7 +1837,8 @@ const READ_SPINS: u32 = 2048;
 pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     use std::sync::atomic::{Ordering, fence};
     let stripe = stripe(handle);
-    let mut spins_left = READ_SPINS;
+    let (budget, yield_at) = read_record_budget(crate::perf_flags::desc_spin_yield());
+    let mut spins = 0u32;
     #[cfg(feature = "diagnostics")]
     let mut again = false;
     loop {
@@ -1850,9 +1861,13 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
         }
         // A preempted lower-priority writer needs a runnable CPU to finish.
         // Yielding only to other runnable peers can keep all cores busy.
-        if spins_left > 0 {
-            spins_left -= 1;
-            std::hint::spin_loop();
+        if spins < budget {
+            spins += 1;
+            if spins == yield_at {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
         } else {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -2738,6 +2753,51 @@ mod tests {
         assert_eq!(norm_uav[10], uav[10]);
         assert_eq!(norm_uav[11], uav[11]);
         assert_eq!(&norm_uav[12..], &[0; 4]);
+    }
+}
+
+#[cfg(test)]
+mod read_record_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn spin_budget_yields_at_64_and_sleeps_after_128_with_old_budget_behind_the_switch() {
+        assert_eq!(READ_RECORD_YIELD, 64);
+        assert_eq!(READ_RECORD_SPINS, 128);
+        assert_eq!(READ_RECORD_SPINS_LEGACY, 2048);
+        assert_eq!(read_record_budget(true), (128, 64));
+        assert_eq!(read_record_budget(false), (2048, 0));
+    }
+
+    #[repr(align(32))]
+    struct Slot([AtomicU32; 8]);
+
+    #[test]
+    fn concurrent_reads_never_tear_under_writer_stripes() {
+        let slot = Arc::new(Slot(std::array::from_fn(|k| AtomicU32::new(if k == 0 { VIEW_TAG } else { 0 }))));
+        let handle = slot.0.as_ptr() as u64;
+        assert_eq!(handle & 15, 0);
+        let start = Arc::new(Barrier::new(2));
+        let writer_slot = Arc::clone(&slot);
+        let writer_start = Arc::clone(&start);
+        let writer = std::thread::spawn(move || {
+            writer_start.wait();
+            for counter in 1..=4000u32 {
+                let _writing = writing(handle);
+                for (k, word) in writer_slot.0.iter().enumerate() {
+                    word.store(if k == 0 { VIEW_TAG } else { counter }, Ordering::Relaxed);
+                }
+            }
+        });
+        start.wait();
+        for _ in 0..4000 {
+            let [tag, i, generation, a, b, c, d, e] = read_record::<8>(handle);
+            assert_eq!(tag, VIEW_TAG);
+            assert_eq!([i, generation, a, b, c, d, e], [generation; 7]);
+        }
+        writer.join().unwrap();
     }
 }
 

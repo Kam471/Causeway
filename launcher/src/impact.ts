@@ -636,6 +636,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A batch of small CPU savings from Vodka.',
     detail: 'Vodka CPU wave 1: shape tags and draw memo spans. Untested in play yet.',
   },
+  LARP_REPLAY_DIRTY_FAST: {
+    fps: 'not measured', risk: 'watch', why: 'On by default: dirty replay setters skip the full save/restore/TLS thunk.',
+    speed: 'meh', ...SAME,
+    simple: 'Dirty render-state setters on non-recording threads take a shorter hand-written path.',
+    detail: 'From VODKA 24c529a (GPL-3.0-or-later): a setter that only marks every slot dirty is detoured to a small fast thunk that calls the original once, sets the added slots dirty bits and returns without the full replay thunk save/restore, depth and TLS work; recording threads still jump straight to the original. Raw asm covered by a unit test (register and stack arguments, return value, dirty bits, recording slot). Default on in the layer; a "0" or "off" line restores the old full thunk. Not measured on this PC, no shader-cache impact.',
+  },
+  LARP_DESC_SPIN_YIELD: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a descriptor record read yields at 64 spins and sleeps after 128 instead of spinning 2048 times.',
+    speed: 'meh', ...SAME,
+    simple: 'Descriptor record reads give up spinning sooner so a busy writer thread is not starved.',
+    detail: 'From VODKA 4d323f0 (GPL-3.0-or-later; its 2048-spin predecessor was larpcity/larp#1419): a record read that keeps losing the stripe retries up to 128 times, yields once at 64 and then sleeps 1 ms, instead of spinning 2048 times before sleeping. Keeps fast cache-miss retries while not burning an SMT sibling when a writer is preempted. Default on in the layer; a "0" or "off" line restores the 2048-spin budget. Not measured on this PC, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,
