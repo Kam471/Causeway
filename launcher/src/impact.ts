@@ -258,6 +258,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Sound steps decode at the right volume on boundary frames.',
     detail: 'From larpcity PR #6906 by ExzoTikStyle (GPL-3.0-or-later), adapted: the 5-bit extension loop now reads a chunk ending exactly at the frame end, requires a terminating chunk, and uses checked/saturating arithmetic for the step and the dequantisation exponent. Healthy streams decode identically. Default on in the layer; a "0" line restores the old loop exactly. Unit-tested; not measured live yet, no shader-cache impact.',
   },
+  LARP_APU_RETAIN: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: APU streams and XMA sample buffers are kept across activations instead of freed and remade.',
+    speed: 'meh', ...SAME,
+    simple: 'Sound setups are reused instead of rebuilt every time.',
+    detail: 'From larpcity PR #1955 by HolyRoses (GPL-3.0-or-later), adapted: inactive APU streams are kept in bounded per-channel buckets (boxed, reset on reuse) and XMA sample buffers in a context-count-bounded pool allocated lazily, and releasing the contexts drops the pool and the saved decoder carries. Default on in the layer; a "0" line restores fresh streams and buffers on every activation. Unit-tested; not measured live yet, no shader-cache impact.',
+  },
   LARP_STORAGE_USAGE_ERR: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
