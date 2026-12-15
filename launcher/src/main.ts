@@ -98,7 +98,7 @@ import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reoffer
 import type { TourAction } from './onboarding'
 import { isKeySwitch, isTypingTarget, keyValue, MODIFIER_KEYS, mouseValue, padIgnoredWhileTyping } from './keybind'
 import { newsSince, readSeen, recentHighlights, SEEN_KEY } from './whatsnew'
-import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor, layerRelease } from './layer-changelog'
+import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor, layerRelease, layerSummaryLines } from './layer-changelog'
 import type { LayerRelease } from './layer-changelog'
 // 1.3: crash advice, live frame time, the cache card's numbers (src/advice.ts)
 import { crashAdvice, driverPage, fpsText, fromFps, parseMeterFps, prepStatsText } from './advice'
@@ -5290,6 +5290,7 @@ function closeNews(remember: boolean): void {
   if (host) {
     host.hidden = true
     host.innerHTML = ''
+    host.classList.remove('is-expanded')
   }
   if (remember) {
     const now = seenNow()
@@ -5313,49 +5314,42 @@ function layerReleaseHtml(r: LayerRelease, current: boolean): string {
 function drawNews(): void {
   const host = el('news-sheet')
   if (!host || !news || !snap) return
-  const added = news.added.map(n => sw(n)).filter((s): s is SwitchView => !!s)
-  const max = 6
-  const rows = added
-    .slice(0, max)
-    .map(s => {
-      const im = explainSw(s.name, s.note)
-      return `<li class="cw-news-row"><span class="cw-news-name">${esc(featureOf(s).label)}</span><span class="cw-news-tags">${impactTags(im)}</span></li>`
-    })
-    .join('')
-  const more = added.length - max
-  const lines = [
-    news.oldBuild !== null ? `<p class="cw-news-line">${icons.chip}<span>Build <b class="cw-accent">${esc(snap.build)}</b>, was ${esc(news.oldBuild)}</span></p>` : '',
-    news.oldVersion !== null ? `<p class="cw-news-line">${icons.arrowRight}<span>Causeway ${esc(snap.version)}, was ${esc(news.oldVersion)}</span></p>` : '',
-  ].join('')
-  const highlights = news.oldVersion !== null ? recentHighlights(snap.version) : []
-  const highlightsHtml = highlights.length
-    ? `<p class="cw-news-sub">Worth a look in recent versions</p><ul class="cw-news-list">${highlights.map(h => `<li class="cw-news-row">${esc(h)}</li>`).join('')}</ul>`
-    : ''
+  const addedCount = news.added.filter(n => !!sw(n)).length
+  const versionParts = [
+    snap.version ? `Causeway ${esc(snap.version)}${news.oldVersion !== null ? `, was ${esc(news.oldVersion)}` : ''}` : '',
+    snap.build ? `Build ${esc(snap.build)}${news.oldBuild !== null ? `, was ${esc(news.oldBuild)}` : ''}` : '',
+  ].filter(Boolean)
+  const versionLine = versionParts.length ? `<p class="cw-news-line">${versionParts.join(' · ')}</p>` : ''
   const layer = layerNewsFor(snap.build, 2)
-  const layerHtml = layer.current
-    ? '<div class="cw-layer-news"><p class="cw-news-sub">Game layer changelog</p>' +
-      layerReleaseHtml(layer.current, true) +
-      (layerAll ? layer.previous.map(r => layerReleaseHtml(r, false)).join('') : '') +
-      (layer.previous.length ? '<button type="button" class="btn sm" data-action="layer-all">' + (layerAll ? 'Show only the installed build' : 'Show the previous ' + layer.previous.length + ' builds') + '</button>' : '') +
-      '</div>'
+  const expanded = layerAll && !!layer.current
+  const bullets = layer.current ? layerSummaryLines(layer.current, 4) : (news.oldVersion !== null ? recentHighlights(snap.version).slice(0, 4) : [])
+  const bulletsHtml = bullets.length
+    ? `<ul class="cw-news-list cw-news-bullets">${bullets.map(b => `<li class="cw-news-row">${esc(b)}</li>`).join('')}</ul>`
     : ''
-  const layerFoot = layer.current ? '<button type="button" class="btn sm" data-action="layer-all">' + (layerAll ? 'Installed build only' : 'All layer changes') + '</button>' : ''
+  const layerHtml = expanded && layer.current
+    ? '<div class="cw-layer-news">' + layerReleaseHtml(layer.current, true) + layer.previous.map(r => layerReleaseHtml(r, false)).join('') + '</div>'
+    : bulletsHtml
+  const switchLine = addedCount
+    ? `<button type="button" class="btn sm ghost cw-news-switches" data-action="news-show">${icons.toggles}<span>${plural(addedCount, 'new switch', 'new switches')} since last time — See new switches</span></button>`
+    : ''
+  const fullButton = layer.current && !expanded
+    ? '<button type="button" class="btn sm" data-action="layer-all">Full layer changelog</button>'
+    : ''
+  const expandedButtons = expanded
+    ? '<button type="button" class="btn sm" data-action="layer-all">Compact view</button><button type="button" class="btn sm" data-action="news-updates">Updates &amp; news</button>'
+    : ''
+  host.classList.toggle('is-expanded', expanded)
   host.innerHTML = `
     <div class="cw-news-head">
       <h2 class="cw-news-title" id="news-title">What's new</h2>
       <button type="button" class="btn sm icon-only ghost" data-action="news-close" aria-label="Close">${icons.close}</button>
     </div>
-    ${lines}
-    ${added.length
-      ? `<p class="cw-news-sub">${plural(added.length, 'new switch', 'new switches')} since last time</p>
-         <ul class="cw-news-list">${rows}</ul>
-         ${more > 0 ? `<p class="cw-news-more">And ${more} more</p>` : ''}`
-      : '<p class="cw-news-sub">No new switches came with it. The layer notes are below.</p>'}
-    ${highlightsHtml}
-    ${layerHtml}
+    ${versionLine}
+    ${layerHtml || (!addedCount ? '<p class="cw-news-sub">No new switches came with it.</p>' : '')}
+    ${switchLine}
     <div class="cw-news-foot">
-      ${layerFoot}
-      ${added.length ? `<button type="button" class="btn sm" data-action="news-show">${icons.toggles}<span>See new switches</span></button>` : ''}
+      ${fullButton}
+      ${expandedButtons}
       <button type="button" class="btn sm primary" data-action="news-close">Got it</button>
     </div>`
   host.hidden = false
@@ -6227,6 +6221,10 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'layer-all':
       layerAll = !layerAll
       drawNews()
+      break
+    case 'news-updates':
+      closeNews(true)
+      selectTab('updates', true)
       break
     case 'bind-key':
       if (binding === btn.dataset.name) stopBinding()

@@ -210,3 +210,10 @@ export function layerNewsFor(build: string | null | undefined, older = 2): { cur
 export function layerLabel(r: LayerRelease): string {
   return `Layer v${r.version}: ${r.name}`
 }
+
+/** short bullets for a compact card: the summary first, then the top items across groups */
+export function layerSummaryLines(release: LayerRelease | null | undefined, maxBullets = 4): string[] {
+  if (!release) return []
+  const items = release.groups.flatMap(g => g.items)
+  return [release.summary, ...items].slice(0, Math.max(1, maxBullets))
+}

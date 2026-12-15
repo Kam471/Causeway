@@ -2673,9 +2673,44 @@
 
 .cw-news-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
+}
+
+/* what's-new card: narrow and short by default, so it stays clear of the Play hero;
+ * only the expanded full-notes view scrolls. Scoped to #news-sheet so the centred
+ * generic sheet (.cw-news.cw-sheet) keeps its own size and scroll. */
+#news-sheet {
+  width: min(340px, calc(100vw - 32px));
+  max-height: none;
+  overflow: visible;
+}
+
+#news-sheet.is-expanded {
+  max-height: min(72vh, calc(100vh - var(--footer-height, 72px) - 80px));
+  overflow-y: auto;
+}
+
+#news-sheet .cw-news-line {
+  flex-wrap: wrap;
+}
+
+.cw-news-bullets {
+  gap: 4px;
+}
+
+.cw-news-bullets .cw-news-row {
+  padding: 0;
+  background: transparent;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--fg-muted);
+}
+
+.cw-news-switches {
+  align-self: flex-start;
 }
 
 .cw-layer-news {

@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor, layerRelease } from '../src/layer-changelog.ts'
+import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor, layerRelease, layerSummaryLines } from '../src/layer-changelog.ts'
 
 test('parses the installed build marker, with or without the v', () => {
   assert.equal(layerBuildNumber('v29 1ec1db1169d39004'), 29)
@@ -40,4 +40,14 @@ test('selects the installed release and the requested number of older ones', () 
 
 test('card label is short and names the build', () => {
   assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v29: /)
+})
+
+test('summary lines lead with the summary, stay capped, and tolerate no release', () => {
+  const lines = layerSummaryLines(LAYER_RELEASES[0])
+  assert.equal(lines.length, 4)
+  assert.equal(lines[0], LAYER_RELEASES[0].summary)
+  assert.equal(lines[1], LAYER_RELEASES[0].groups[0].items[0])
+  assert.equal(layerSummaryLines(LAYER_RELEASES[0], 2).length, 2)
+  assert.deepEqual(layerSummaryLines(null), [])
+  assert.deepEqual(layerSummaryLines(undefined), [])
 })
