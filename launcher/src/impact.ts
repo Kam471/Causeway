@@ -540,6 +540,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Streamed textures are written to the cache in batches, so driving hitches less while the cache grows.',
     detail: 'On by default (unset; read at launch; from VODKA pull request 2826, skuza-oss/vodka, GPL-3.0-or-later, adapted: Causeway has no upstream append_batch, so its writer drains the entries already queued, at most 32, and groups them): adjacent small records (payloads up to 64 KiB merged with their header) gather toward 256 KiB in one write, a larger payload writes directly after flushing through its header, and the index records go in one write after the data; entries publish only after both succeed, and a filed turn past the cache cap first publishes the pending group. The file format and cache identity are unchanged. 0 or off restores the old one-entry-at-a-time writer exactly. Upstream measured batch writes on another machine; not measured live here yet, no shader-cache impact.',
   },
+  LARP_DSTORAGE_CLOSE_RELEASE: {
+    fps: 'no change', risk: 'safe', why: 'On by default: closing a streaming file frees only its still-queued decoded cache blocks; open files and the saved cache are untouched.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Closing a streaming file frees its queued decoded blocks at once, leaving room for files in use.',
+    detail: 'On by default (unset; read at launch; from VODKA pull request 2967, fantastic-candy, skuza-oss/vodka, GPL-3.0-or-later, adapted: Causeway has no in-memory inflate cache, so the shed blocks are the decoded-result store\'s pending writer queue, at most 256 MiB): each file open carries a generation, entries queued by its reads are tagged with it, and when the last reference (queued reads hold their own) drops, just that generation\'s queued entries are removed and freed outside the queue lock, preserving the order of the survivors and everything already saved to the persistent store. 0 or off restores the old behaviour exactly (queued entries drain normally whenever the file closed). Not measured live here yet, no shader-cache impact (runtime-only in the warm manifest).',
+  },
   LARP_MAP_DRAG_WIDE: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
