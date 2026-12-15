@@ -83,10 +83,10 @@ import {
 import type { PcCounts, PcFixResult, PrepProgress, ReportInput } from './wins.ts'
 import { vramGb } from './autoset-pick'
 import type { Detected } from './autoset-pick'
-import { formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from './recap.ts'
+import { formatWhen, recapChips, recapFixes, recapHints, recapPrimaryIssue, recapStatsLine, recapSummaryText } from './recap.ts'
 import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist, coopSixmInstallItem } from './coop-recap.ts'
 import type { CoopRecap } from './coop-recap.ts'
-import type { SessionRecap } from './recap.ts'
+import type { RecapFix, SessionRecap } from './recap.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
@@ -318,6 +318,8 @@ let homeMore = loadFlag(HOME_MORE_KEY, false)
 let recap: SessionRecap | null = null
 let recapLoading = false
 let recapFailed = false
+/** the recap's Details panel (full stats chips, secondary issues, summary actions): in-memory only, starts closed */
+let recapDetailsOpen = false
 const RECAP_DISMISS_KEY = 'causeway.recapDismissed'
 /** recent sessions for the history card under the recap (null until the backend answers) */
 let history: SessionHistory | null = null
@@ -2345,11 +2347,27 @@ function densityToggleHtml(): string {
   return `<div class="segmented cw-recap-density" role="group" aria-label="Launcher density">${seg('comfort', 'Comfort')}${seg('compact', 'Compact')}</div>`
 }
 
+function recapFixButtonHtml(f: RecapFix): string {
+  const tip = f.kind === 'fg-ngx' && running() ? 'Close the game first' : (f.note ?? '')
+  return `<button type="button" class="btn sm" data-action="recap-fix" data-fix-id="${esc(f.id)}" title="${esc(tip)}"${f.kind === 'fg-ngx' && running() ? ' disabled' : ''}>${esc(f.label)}</button>`
+}
+
+function recapDetailsToggleHtml(): string {
+  return `<button type="button" class="btn sm ghost cw-recap-details-btn" data-action="recap-details-toggle" aria-expanded="${recapDetailsOpen}" aria-controls="cw-recap-details" title="Full stats, every issue, and the summary actions"><span>Details</span>${icons.chevron}</button>`
+}
+
+function recapToolsHtml(withSummary = true): string {
+  return `<span class="cw-recap-tools">${densityToggleHtml()}<button type="button" class="btn sm ghost" data-action="recap-refresh" title="Read the newest session log again"${recapLoading ? ' disabled' : ''}>${recapLoading ? 'Reading...' : 'Refresh'}</button>${withSummary ? '<button type="button" class="btn sm ghost" data-action="recap-copy" title="Copy a plain summary (paths and codes scrubbed)">Copy summary</button><button type="button" class="btn sm ghost" data-action="recap-export" title="Download the summary as a text file">Export</button>' : ''}</span>`
+}
+
 function recapCardHtml(): string {
   const r = recapShown()
   if (!r) {
-    const note = recapFailed ? "Couldn't read the last session log. Refresh to try again." : 'Reading the last session log...'
-    return `<section class="cw-recap" aria-label="Last session"><span class="cw-recap-title">Last session</span><span class="cw-recap-note">${note}</span><span class="cw-recap-tools">${densityToggleHtml()}</span></section>`
+    const note = recapFailed ? "Couldn't read the last session log. Open Details to try again." : 'Reading the last session log...'
+    return `<section class="cw-recap" aria-label="Last session">
+      <div class="cw-recap-head"><span class="cw-recap-title">Last session</span><span class="cw-recap-note">${note}</span><span class="cw-recap-tools">${recapDetailsToggleHtml()}</span></div>
+      ${recapDetailsOpen ? `<div class="cw-recap-panel" id="cw-recap-details">${recapToolsHtml(false)}</div>` : ''}
+    </section>`
   }
   if (store(RECAP_DISMISS_KEY) === recapKeyOf(recap!)) return ''
   const verdict =
@@ -2358,25 +2376,31 @@ function recapCardHtml(): string {
     : r.outcome === 'in-progress' ? ['This session so far', 'is-warn']
     : r.outcome === 'interrupted' ? ['Did not close cleanly', 'is-warn']
     : ['No session yet', '']
+  const hints = recapHints(r)
+  const primary = recapPrimaryIssue(r)
+  const primaryIndex = primary ? hints.findIndex(h => h.tone === 'bad' || h.tone === 'warn') : -1
+  const primaryFixIds = new Set(primary?.fixes.map(f => f.id) ?? [])
+  const primaryHtml = primary
+    ? `<p class="cw-recap-hint is-${primary.tone}">${esc(primary.text)}</p>${primary.fixes.length ? `<div class="cw-recap-fixes">${primary.fixes.map(recapFixButtonHtml).join('')}</div>` : ''}`
+    : ''
+  const stats = recapStatsLine(r)
   const chips = recapChips(r).map(c => `<span class="cw-recap-chip">${esc(c)}</span>`).join('')
-  const hints = recapHints(r).map(h => `<p class="cw-recap-hint is-${h.tone}">${esc(h.text)}</p>`).join('')
-  const fixes = recapFixes(r)
-  const fixesHtml = fixes.length
-    ? `<div class="cw-recap-fixes">${fixes.map(f => {
-        const tip = f.kind === 'fg-ngx' && running() ? 'Close the game first' : (f.note ?? '')
-        return `<button type="button" class="btn sm" data-action="recap-fix" data-fix-id="${esc(f.id)}" title="${esc(tip)}"${f.kind === 'fg-ngx' && running() ? ' disabled' : ''}>${esc(f.label)}</button>`
-      }).join('')}</div>`
+  const detailHints = hints.filter((_, i) => i !== primaryIndex).map(h => `<p class="cw-recap-hint is-${h.tone}">${esc(h.text)}</p>`).join('')
+  const detailFixes = recapFixes(r).filter(f => !primaryFixIds.has(f.id))
+  const detailFixesHtml = detailFixes.length ? `<div class="cw-recap-fixes">${detailFixes.map(recapFixButtonHtml).join('')}</div>` : ''
+  const panel = recapDetailsOpen
+    ? `<div class="cw-recap-panel" id="cw-recap-details">${chips ? `<div class="cw-recap-chips">${chips}</div>` : ''}${detailHints}${detailFixesHtml}${recapToolsHtml()}</div>`
     : ''
   const when = r.exists && r.started ? formatWhen(r.started) : ''
   return `<section class="cw-recap" aria-label="Last session">
     <div class="cw-recap-head">
       <span class="cw-recap-title">Last session${when ? ` <span class="cw-recap-when">${esc(when)}</span>` : ''}</span>
       <span class="cw-fact ${verdict[1]}">${esc(verdict[0])}</span>
-      <span class="cw-recap-tools">${densityToggleHtml()}<button type="button" class="btn sm ghost" data-action="recap-refresh" title="Read the newest session log again"${recapLoading ? ' disabled' : ''}>${recapLoading ? 'Reading...' : 'Refresh'}</button><button type="button" class="btn sm ghost" data-action="recap-copy" title="Copy a plain summary (paths and codes scrubbed)">Copy summary</button><button type="button" class="btn sm ghost" data-action="recap-export" title="Download the summary as a text file">Export</button><button type="button" class="btn sm ghost" data-action="recap-dismiss" aria-label="Dismiss this session's recap, until a newer session ends" title="Dismiss until a newer session ends">Dismiss</button></span>
+      <span class="cw-recap-tools">${recapDetailsToggleHtml()}<button type="button" class="btn sm ghost icon-only cw-recap-dismiss" data-action="recap-dismiss" aria-label="Dismiss this session's recap, until a newer session ends" title="Dismiss until a newer session ends">${icons.close}</button></span>
     </div>
-    ${chips ? `<div class="cw-recap-chips">${chips}</div>` : ''}
-    ${hints}
-    ${fixesHtml}
+    ${stats ? `<p class="cw-recap-stats">${esc(stats)}</p>` : ''}
+    ${primaryHtml}
+    ${panel}
   </section>`
 }
 
@@ -5820,7 +5844,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       }
       break
     case 'recap-dismiss':
+      recapDetailsOpen = false
       if (recap) storeSet(RECAP_DISMISS_KEY, recapKeyOf(recap))
+      redrawPreservingFocus()
+      break
+    case 'recap-details-toggle':
+      recapDetailsOpen = !recapDetailsOpen
       redrawPreservingFocus()
       break
     case 'recap-copy':

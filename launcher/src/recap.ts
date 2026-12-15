@@ -103,6 +103,17 @@ export function recapChips(r: SessionRecap): string[] {
   return chips
 }
 
+/** the one-line stats for a quiet card: only what the log actually said, no invented parts */
+export function recapStatsLine(r: SessionRecap): string {
+  if (!r.exists) return ''
+  const parts: string[] = []
+  if (r.seconds > 0) parts.push(formatDuration(r.seconds))
+  if (r.resolution) parts.push(r.resolution)
+  if (r.fpsMedian != null) parts.push(`${Math.round(r.fpsMedian)} fps median`)
+  if (r.upscaler) parts.push(r.upscalerScale ? `${r.upscaler} @ ${r.upscalerScale}` : r.upscaler)
+  return parts.join(' · ')
+}
+
 /** plain-language hints for the known troubles a recap can show; actionable, no log jargon first */
 export function recapHints(r: SessionRecap): RecapHint[] {
   if (!r.exists) return [{ tone: 'info', text: 'No readable session log yet. Play once and this card fills in from that session.' }]
@@ -187,6 +198,38 @@ export function recapFixes(r: SessionRecap): RecapFix[] {
     add({ id: 'hitches-frame-cap', label: 'Open Play to lower the frame cap', kind: 'open-tab', tab: 'play' })
   }
   return fixes
+}
+
+export interface RecapPrimaryIssue {
+  tone: 'bad' | 'warn'
+  text: string
+  /** the one-click fixes mapped to this issue (none for an outcome hint: no fix is mapped to it) */
+  fixes: RecapFix[]
+}
+
+/**
+ * The single highest-priority issue for the card's quiet default: the first bad/warn hint in
+ * recapHints' order (outcome, then result-39, RR fallback, warp field, hitches), with only the
+ * fixes mapped to that issue. Info and ok hints are not issues here; they stay in Details.
+ */
+export function recapPrimaryIssue(r: SessionRecap): RecapPrimaryIssue | null {
+  if (!r.exists) return null
+  const hint = recapHints(r).find(h => h.tone === 'bad' || h.tone === 'warn')
+  if (!hint) return null
+  const all = recapFixes(r)
+  let fixes: RecapFix[] = []
+  if (r.outcome === 'error' || r.outcome === 'interrupted') {
+    fixes = []
+  } else if (r.fgResult39Episodes >= RESULT39_EPISODE_HINT || r.fgResult39Lines >= 3) {
+    fixes = all.filter(f => f.id === 'result39-ngx')
+  } else if (r.rrFallbacks > 0) {
+    fixes = all.filter(f => f.id === 'rr-upscaler' || f.id === 'rr-rt-preset')
+  } else if (r.frameWarpWarped > 0 && r.distortionField === 'unavailable') {
+    fixes = all.filter(f => f.id === 'warp-field')
+  } else if (r.hitches >= HITCH_HINT) {
+    fixes = all.filter(f => f.id === 'hitches-frame-cap')
+  }
+  return { tone: hint.tone as 'bad' | 'warn', text: hint.text, fixes }
 }
 
 /** the copy/export summary: plain lines through the same redaction as Copy history

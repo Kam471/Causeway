@@ -4056,7 +4056,7 @@ input[type='range'] {
 .cw-recap {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -4113,6 +4113,36 @@ input[type='range'] {
 }
 .cw-recap-hint.is-ok {
   color: var(--ok);
+}
+.cw-recap-stats {
+  margin: 0;
+  color: var(--fg-muted);
+  line-height: 1.45;
+}
+.cw-recap-dismiss {
+  flex: none;
+}
+.cw-recap-details-btn svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.15s var(--ease, ease);
+}
+.cw-recap-details-btn[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.cw-recap-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.cw-recap-panel .cw-recap-tools {
+  margin-left: 0;
+}
+.app-frame.couch .cw-recap-dismiss {
+  width: 44px;
+  height: 44px;
 }
 
 /* ---- recent sessions history card (under the recap): rows, sparkline, expanded detail ---- */
