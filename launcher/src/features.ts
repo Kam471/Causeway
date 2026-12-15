@@ -191,6 +191,7 @@ export const META: Record<string, Meta> = {
   LARP_COALESCE_SENDS: ['Merged sends', 'performance', 'Off: no gain here', B],
   LARP_OPT_FENCE_WAIT: ['Fence wait', 'performance', 'On by default. 0 measured slower', INV],
   LARP_FENCE_LATCH: ['Fence wait latch', 'performance', 'On by default. A reached fence wait stays reached after a rewind', INV],
+  LARP_PIECES_UPLOAD_ACCOUNT: ['Pieces upload accounting', 'performance', 'On by default. Takes deduct only queued bytes; cancels wake waiters', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
   LARP_SL_BUFFERS: ['Streamline buffers', 'frames', 'Number of buffers Streamline may use. 2 is the tested value', num('', { step: 1 })],
   LARP_CORES: ['CPU cores', 'performance', 'Off: free gave no gain', pick(is('Free', 'free'), unset('Game decides'))],
@@ -255,6 +256,7 @@ export const META: Record<string, Meta> = {
   LARP_BY_HASH_DIR: ['Shader fix lists', 'diagnostics', 'Folder with the local fix lists for three shader fixes', { kind: 'text' }],
   // ab-1228 kit 3: on in the build, a "0" line turns them off
   LARP_BVH_GUARD: ['RT setup guard', 'performance', 'Ray tracing setup cannot call a missing function', INV],
+  LARP_BVH_INDEX_GUARD: ['BVH index count guard', 'performance', 'On by default. No index buffer means zero indices, not a null read', INV],
   LARP_RT_DECODE_BOUNDS: ['RT decode bounds', 'performance', 'Ray tracing index decode stays in its buffer', INV],
   LARP_ALIAS_REVALIDATE: ['Stale texture view fix', 'picture', 'Rebuilds stale texture view plans', INV],
   LARP_HEAP_RETRY: ['Memory comes back', 'performance', 'After a low memory moment, heaps return a second later', INV],

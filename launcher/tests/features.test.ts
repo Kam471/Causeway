@@ -110,6 +110,7 @@ const INVERTED = [
   'LARP_DS_PLAYER_LED',
   // ab-1228 kit 3
   'LARP_BVH_GUARD',
+  'LARP_BVH_INDEX_GUARD',
   'LARP_RT_DECODE_BOUNDS',
   'LARP_ALIAS_REVALIDATE',
   'LARP_HEAP_RETRY',
@@ -258,6 +259,8 @@ const INVERTED = [
   'LARP_DESC_SPIN_YIELD',
   // larpcity PR #6859 pickup: on in the build, a commented "0" line restores the old wait
   'LARP_FENCE_LATCH',
+  // larpcity PRs #6856/#6855 pieces pickups: on in the build, a commented "0" line restores the old behaviour
+  'LARP_PIECES_UPLOAD_ACCOUNT',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

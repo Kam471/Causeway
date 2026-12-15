@@ -83,6 +83,8 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_REPLAY_DIRTY_FAST = "0"  # on by default (vodka 24c529a): dirty replay setters off recording threads skip the full save/restore/TLS thunk; uncomment for the old full thunk
 # $env:LARP_DESC_SPIN_YIELD = "0"  # on by default (vodka 4d323f0): descriptor record reads yield at 64 spins and sleep after 128 instead of 2048 spins; uncomment for the old 2048-spin budget
 # $env:LARP_FENCE_LATCH = "0"  # on by default (larpcity PR #6859, ExzoTikStyle): a fence wait that reached its value stays reached if a deferred signal rewinds the value (10 then 5); uncomment for the old raw-value wait
+# $env:LARP_BVH_INDEX_GUARD = "0"  # on by default (larpcity PR #6856, ExzoTikStyle): a drawable with no packed indices and no index buffer counts zero indices instead of reading index metadata at a null address; uncomment for the old unguarded read
+# $env:LARP_PIECES_UPLOAD_ACCOUNT = "0"  # on by default (larpcity PR #6855, ExzoTikStyle): submissions deduct only queued upload bytes and cancelled uploads wake waiters instead of a 1 s timeout; uncomment for the old zeroing accounting
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---
