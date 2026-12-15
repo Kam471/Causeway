@@ -42,8 +42,16 @@ impl PreparedImage {
 ///   its base relocation is made a no-op so the 0 survives a rebase;
 /// * `FORCE_INTEGRITY` cleared, checksum zeroed: the copy is unsigned.
 pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
-    let info = ImageInfo::parse(original)?;
-    let mut bytes = original.to_vec();
+    prepare_owned(original.to_vec())
+}
+
+/// Takes over the caller's allocation and patches it in place, so preparing the
+/// startup executable holds one executable-sized block instead of the original
+/// plus its patched copy (larpcity PR #6868). Same output as prepare: the
+/// hash and the parsed info are taken from the bytes before they are patched.
+pub fn prepare_owned(mut bytes: Vec<u8>) -> Result<PreparedImage, PrepareError> {
+    let original_hash = blake3::hash(&bytes);
+    let info = ImageInfo::parse(&bytes)?;
 
     let fh = layout::file_header_offset(&bytes).ok_or(PrepareError::Patch("no file header"))?;
     let opt =
@@ -109,7 +117,7 @@ pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
     Ok(PreparedImage {
         info,
         bytes,
-        original_hash: blake3::hash(original),
+        original_hash,
     })
 }
 
@@ -171,4 +179,29 @@ fn write(bytes: &mut [u8], at: usize, v: &[u8]) -> Result<(), PrepareError> {
         .ok_or(PrepareError::Patch("header field outside of file"))?
         .copy_from_slice(v);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prepare, prepare_owned};
+    use larp_pe::layout;
+
+    #[test]
+    fn owned_preparation_matches_borrowed() -> Result<(), super::PrepareError> {
+        // A PE32+ header without sections or directories. Preparation sets the DLL flag.
+        let mut original = vec![0; 0x200];
+        original[..2].copy_from_slice(b"MZ");
+        original[layout::DOS_E_LFANEW] = 0x40;
+        original[0x40..0x44].copy_from_slice(b"PE\0\0");
+        original[0x44..0x46].copy_from_slice(&larp_pe::MACHINE_AMD64.to_le_bytes());
+        original[0x54..0x56].copy_from_slice(&240u16.to_le_bytes());
+        original[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes());
+
+        let borrowed = prepare(&original)?;
+        let owned = prepare_owned(original.clone())?;
+        assert_eq!(owned.bytes, borrowed.bytes);
+        assert_eq!(owned.original_hash, borrowed.original_hash);
+        assert_ne!(owned.bytes, original);
+        Ok(())
+    }
 }

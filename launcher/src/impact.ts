@@ -684,6 +684,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Stops a rare hang or hitch when a fence signal is published and rewound before the waiter runs.',
     detail: 'From larpcity PR #6859 by ExzoTikStyle (GPL-3.0-or-later), adapted: each pending fence wait (a blocking title-thread wait or a queue hold) registers its threshold before the layer settles deferred signals, so a 10-then-5 rewind cannot hide a threshold already reached. Current values, direct GPU writes and event handles behave as before; a wait behind queued work does not latch a signal from before it registered. Default on in the layer; a "0" or "off" line restores the old raw-value wait. Not measured on this PC yet, no shader-cache impact.',
   },
+  LARP_STARTUP_EXEC_IN_PLACE: {
+    fps: 'no change', risk: 'safe', why: 'On by default: uses about half the startup memory for the title executable, same patched bytes either way.',
+    speed: 'meh', ...SAME,
+    simple: 'Starts the game with less memory held back for the game file itself.',
+    detail: 'From larpcity PR #6868 by ExzoTikStyle (GPL-3.0-or-later), adapted: the startup executable is patched in the same memory block it was read into, instead of keeping the original and the patched copy side by side (about 115 MB at startup). The patched image is identical; only the duplicate block goes away. Default on in the layer; a "0" or "off" line restores the old two-copy preparation. Not measured on this PC, no shader-cache impact.',
+  },
   LARP_PIECES_UPLOAD_ACCOUNT: {
     fps: 'not measured', risk: 'safe', why: 'On by default: a submission deducts only the bytes it actually queued, and a cancelled upload wakes waiters at once instead of after a one-second timeout.',
     speed: 'meh', ...SAME,

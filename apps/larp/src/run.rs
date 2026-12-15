@@ -35,8 +35,25 @@ pub fn run(
     }
     let _pad_release = PadReleaseGuard;
     let cfg = larp_core::Config::load()?;
-    let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
-    let prepared = larp_loader::prepare(&original)?;
+    // LARP_STARTUP_EXEC_IN_PLACE (on unless 0/off; larpcity PR #6868): patch the
+    // startup executable in its own allocation instead of holding the original
+    // alongside the patched copy (two ~115 MB blocks at startup). Off keeps the
+    // old two-copy path exactly; original then holds the unpatched bytes until
+    // the load below, and is dropped with prepared.
+    let mut original: Option<Vec<u8>> = None;
+    let prepared = if larp_core::switch_on("LARP_STARTUP_EXEC_IN_PLACE") {
+        larp_loader::prepare_owned(
+            std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?,
+        )?
+    } else {
+        let bytes =
+            std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
+        let prepared = larp_loader::prepare(&bytes)?;
+        original = Some(bytes);
+        prepared
+    };
+    // Retained (32 bytes) for read_hud_original callers after prepared drops.
+    let _original_hash = prepared.original_hash;
     let hash = prepared.original_hash.to_hex();
     let build = larp_game::identify(&hash);
     match build {
@@ -63,10 +80,10 @@ pub fn run(
         larp_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
     }
     quiet_title_watchdog(image.base(), &prepared.original_hash);
-    // The program is mapped from the copy `load` wrote: the file's bytes
-    // and their patched copy are not read again, and were held for the
-    // whole run (two blocks of 114.7 MB each for the title, in
-    // physical memory: one run's memory map).
+    // The program is mapped from the copy load wrote. prepared drops
+    // here, and with LARP_STARTUP_EXEC_IN_PLACE off so does the retained
+    // original; on, there is no second copy to hold (the unpatched bytes are
+    // re-read and hash-verified on demand by read_hud_original).
     drop(prepared);
     drop(original);
     larp_hle::runtime::set_main_image(image.base());
@@ -587,6 +604,24 @@ impl LoaderLock {
     }
 }
 
+/// Re-reads the startup executable for a caller that needs the unpatched bytes
+/// and refuses bytes whose BLAKE3 differs from the hash taken at preparation,
+/// so a file changed on disk during startup is never handed over as the
+/// original. Upstream (larpcity PR #6868) calls this only inside its opt-in
+/// virtual HUD branch, before hud_virtual::install; Causeway has no
+/// virtual-HUD branch yet, so this is the verified seam it must use when one
+/// lands (with original_hash retained above) rather than a retained copy.
+#[allow(dead_code)]
+fn read_hud_original(exe: &Path, original_hash: &blake3::Hash) -> Result<Vec<u8>> {
+    let original = std::fs::read(exe)
+        .with_context(|| format!("re-reading {} for virtual HUD", exe.display()))?;
+    anyhow::ensure!(
+        blake3::hash(&original) == *original_hash,
+        "virtual HUD: executable changed on disk during startup, restart the title"
+    );
+    Ok(original)
+}
+
 /// `LARP_KEEP_GRAPHICS_PIPELINES=1` keeps every warmed graphics pipeline
 /// resident (default off: only the ones earlier draws used are kept).
 fn keep_graphics_pipelines(value: Option<&std::ffi::OsStr>) -> bool {
@@ -637,3 +672,31 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
         eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
     }
 }
+
+#[cfg(test)]
+mod hud_original_tests {
+    use super::read_hud_original;
+    use anyhow::Result;
+
+    #[test]
+    fn virtual_hud_reread_requires_the_original_bytes() -> Result<()> {
+        let original = b"unpatched startup executable bytes".to_vec();
+        let exe = std::env::temp_dir().join(format!(
+            "larp-hud-original-{}-startup-exec",
+            std::process::id()
+        ));
+        std::fs::write(&exe, &original)?;
+        let hash = blake3::hash(&original);
+
+        let matching = read_hud_original(&exe, &hash);
+        std::fs::write(&exe, b"changed on disk during startup")?;
+        let changed = read_hud_original(&exe, &hash);
+        std::fs::remove_file(&exe)?;
+
+        assert_eq!(matching?, original);
+        let error = changed.expect_err("changed bytes must not pass as the original");
+        assert!(error.to_string().contains("executable changed"), "{error}");
+        Ok(())
+    }
+}
+
