@@ -487,3 +487,25 @@ fn legacy_reset_keeps_mouse_history_while_v2_clears_it() {
         assert_eq!(t.mouse_history.len(), kept, "{predictor:?}");
     }
 }
+
+#[test]
+fn legacy_calibrating_is_untrusted_even_before_any_mouse_move() {
+    let run = |predictor| {
+        let mut t = PoseTracker::with_predictor(CameraTuning::parse(None, None), predictor);
+        let v = test_view([0.0; 3], 0.0, 0.0);
+        let c0 = ConsumedInput { first: true, frame_ns: 10_000_000, ..Default::default() };
+        t.predict(&v, c0, c0.frame_ns, 0, false);
+        let c1 = ConsumedInput { frame_ns: 30_000_000, ..c0 };
+        let idle = t.predict(&v, c1, 31_000_000, 0, false);
+        t.push_mouse(32_000_000, 3, 0);
+        let c2 = ConsumedInput { frame_ns: 50_000_000, ..c0 };
+        let moved = t.predict(&v, c2, 51_000_000, 0, false);
+        (idle, moved)
+    };
+    let (idle, moved) = run(Predictor::Legacy);
+    assert!(!idle.trusted && idle.calibrating, "legacy idle: pre-v2 wording gate");
+    assert!(!moved.trusted && moved.calibrating, "legacy moved");
+    let (idle, moved) = run(Predictor::V2);
+    assert!(!idle.trusted && !idle.calibrating, "v2 idle is ready, not calibrating");
+    assert!(!moved.trusted && moved.calibrating, "v2 moved is calibrating");
+}

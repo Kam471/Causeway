@@ -444,6 +444,25 @@ test('frame warp tuning: ORBIT/PITCH unset is 0, EDGE_PAD unset is 96', () => {
   assert.equal(stateText(on, featureOf(on), on.eff), '0 px')
 })
 
+test('frame warp predictor: unset is Adaptive (v2), Legacy writes an explicit legacy', () => {
+  const c = META.LARP_FRAME_WARP_PREDICTOR[3]
+  assert.equal(c.kind, 'enum')
+  const choices = (c as Extract<Control, { kind: 'enum' }>).choices
+  assert.deepEqual(choices.map(x => x.label), ['Adaptive (v2)', 'Legacy'])
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_PREDICTOR', choices[0]), { name: 'LARP_FRAME_WARP_PREDICTOR', on: false })
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_PREDICTOR', choices[1]), { name: 'LARP_FRAME_WARP_PREDICTOR', on: true, val: '"legacy"' })
+  const s = one('# $env:LARP_FRAME_WARP_PREDICTOR = "legacy"  # adaptive by default; legacy = exact old predictor')
+  assert.equal(featureOf(s).label, 'Frame Warp predictor')
+  assert.equal(choicesOf(s, featureOf(s).control)[choiceIndex(choicesOf(s, featureOf(s).control), s.def)].label, 'Adaptive (v2)')
+  const legacy = withEff(s, { on: true, val: '"legacy"' })
+  assert.equal(choicesOf(legacy, featureOf(legacy).control)[choiceIndex(choicesOf(legacy, featureOf(legacy).control), legacy.eff)].label, 'Legacy')
+  assert.equal(stateText(legacy, featureOf(legacy), legacy.eff), 'Legacy')
+  // a daily script with no line for it synthesizes the commented-line shape: off, val "legacy"
+  const absent: SwitchView = { name: 'LARP_FRAME_WARP_PREDICTOR', note: '', section: '', lines: [], def: { on: false, val: '"legacy"' }, eff: { on: false, val: '"legacy"' }, overridden: false }
+  assert.equal(featureOf(absent).known, true)
+  assert.equal(stateText(absent, featureOf(absent), absent.def), 'Adaptive (v2)')
+})
+
 test('FSR pre-exposure is a number clamped to its range', () => {
   const c = META.LARP_FSR_PRE_EXPOSURE[3]
   assert.equal(c.kind, 'number')

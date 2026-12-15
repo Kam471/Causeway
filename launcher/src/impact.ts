@@ -1408,7 +1408,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   },
   LARP_FRAME_WARP_PREDICTOR: {
     risk: 'watch',
-    simple: 'Adaptive Frame Warp predictor by default. Legacy rolls back to the exact previous predictor.',
+    simple: 'Adaptive Frame Warp predictor by default. Legacy rolls back to the exact previous predictor, status wording and trace line.',
     detail: 'On by default when Frame Warp runs (VODKA 58888e2, adapted from tomk134/vodka-fw Build 21 0ede3b2 and the chasmlol calibrator; GPL-3.0-or-later; read at launch, restart to change): the stick lead follows the title camera\'s own measured turn rate instead of a fixed stick gain, slow mouse pans lead by their rate while flicks lead by their counts, warp timing is normalized to the even frame pace, sub-visible leads fade out, and stick reversals stop the lead at once. LARP_FRAME_WARP_PREDICTOR=legacy (also v1, 0, off, false or no) restores the exact previous fixed-gain predictor with its uneased calibrator weights; unset or unrecognised values keep the adaptive predictor. Frame Warp defaults are unchanged (ORBIT 0, PITCH 0, EDGE_PAD 96, with-FG and FG field on); needs LARP_FRAME_WARP. No shader-cache change.',
   },
   LARP_FSR_VERSION: {
