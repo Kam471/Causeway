@@ -11,6 +11,8 @@ export interface Addon {
   size: number
   status: AddonStatus
   needed: boolean
+  /** nothing ever requires it: shown in settings, never in the intro check (deps.rs `optional`) */
+  optional?: boolean
   byGame: boolean
   /** it has a remove button: installed, and its own files are listed (deps.rs `uninstall`) */
   removable?: boolean

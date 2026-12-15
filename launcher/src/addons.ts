@@ -79,7 +79,7 @@ function addonRow(a: Addon): string {
       <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">${esc(a.name)}</span>
           <span class="cw-addon-pill">${esc(STATUS_TEXT[a.status])}</span>
-          ${a.needed ? '' : '<span class="cw-addon-pill is-quiet">Not needed now</span>'}
+          ${a.optional ? '<span class="cw-addon-pill is-quiet">Optional</span>' : a.needed ? '' : '<span class="cw-addon-pill is-quiet">Not needed now</span>'}
         </div>
         <p class="setting-desc">${esc(a.why)}${size ? ` · ${size}` : ''}</p>
         ${note}

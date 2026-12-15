@@ -501,3 +501,20 @@ Source: skuza-oss/vodka v0.7.4 (GPL-3.0-or-later), commits 24c529a and 4d323f0. 
 - `LARP_REPLAY_DIRTY_FAST` (default on, `0`/`off` restores): `crates/larp-loader/src/replay.rs` ports upstream's `larp_replay_dirty_thunk`, `end_dirty`, `Entry::thunk`, the `recording_jump!` macro and the stub selection in `replay_install`. Dirty setters (dirty != 0) take a small hand-written thunk: recording threads jump to the original, others build a 0x68-byte frame, forward all register and eight stack arguments, call the original once, then `end_dirty` sets the dirty bits in the added slots' words without touching DEPTH or the TLS bytes. Causeway keeps the pre-change full replay thunk (its `begin`/`pass`/`restore`/`end` signatures and asm) untouched so the switch-off path is the old behaviour exactly; upstream's signature cleanup was not needed for the fast path. The upstream unit test is ported (with the rollback path checked through the old full thunk), plus tests of the switch parsing, thunk selection and stub bytes. As upstream, `REPLAYED`/`replayed()` is gated behind the `diagnostics` feature; release builds do not compile the counter, and no production log line currently prints it (diagnostics builds keep the real count for diagnostics/tests). `apps/larp/src/subrender.rs` already passes each setter's `(start, end, dirty)` and the `replay_dirty` rows, so no wiring change was needed.
 - `LARP_DESC_SPIN_YIELD` (default on, `0`/`off` restores): `crates/larp-gpu/src/descriptor.rs` `read_record` now validates up to 128 times (yielding once at spin 64) before sleeping 1 ms, instead of 2048 pure spins, adapted to Causeway's `read_record` loop from upstream's `read_striped` (which parks differently). The flag lives in `perf_flags`; off restores the 2048-spin budget with no yield. Tests assert the constants and per-switch budget and read a 32-byte slot concurrently with striped writes to check no torn record.
 - safecopy `Step` tracking (no switch; compile-time only): `crates/larp-gpu/src/safecopy.rs` ports upstream's gating of `how::NONE`, `NOT_STEP`, the `STEP` thread-local and `Step`'s `Drop` / `step()` / `step_read()` TLS work behind `#[cfg(feature = "diagnostics")]`, with `#[inline]` on the no-op helpers. Causeway already has the `diagnostics` feature on `larp-gpu` (enabled through `larp-hle/diagnostics` from `larp`'s `diagnostics` feature) and release builds do not enable it, so release copies and fills keep identical behaviour without TLS traffic while diagnostics builds still record the first read's `how`. No switch: the toggle is the existing compile-time feature, as with other diagnostics-only fields in this tree. Credit: VODKA 24c529a, adapted from larpcity/larp#1260.
+
+## Launcher add-on: Frame Warp runtime fetch (VODKA v0.7.5 926b76c)
+
+- The launcher's add-ons list gains one optional entry, "NVIDIA Reflex 2 Frame Warp runtime
+  310.7": a single pinned file (`nvngx_latewarp.dll`, 931952 bytes, sha256
+  4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2) downloaded from
+  `skuza-oss/vodka-runtimes` release `latewarp-310.7` into `play/bin/dlss/`. The idea and the
+  pinned release are from VODKA v0.7.5 (926b76c, skuza-oss/vodka, GPL-3.0-or-later), whose
+  "Get Runtimes" latewarp package this entry follows; the hash was verified against the
+  release asset digest.
+- It is an explicit fetch only: the DLL is never bundled in this repository or the download,
+  nothing downloads it unless the player presses its button in Settings > game files and
+  add-ons, and no switch ever requires it (the intro check ignores it). While the game runs
+  it is refused like every add-on, the download is sha256-checked before use, and the copy
+  is atomic (a synced `.part` file renamed over the target), never over a protected file.
+  Removing it deletes that one file. No `LARP_*` switch is added or changed: this is a
+  launcher add-on, and the existing Frame Warp switches are untouched. No shader-cache impact.
