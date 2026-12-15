@@ -204,6 +204,7 @@ export const META: Record<string, Meta> = {
   LARP_CARD_BARRIERS: ['Card constants copy barriers', 'performance', 'On by default. Scoped copy barriers, no global UAV drain (Vodka)', INV],
   LARP_DESC_TABLE_EPOCH: ['Direct descriptor table refresh', 'performance', 'On by default. Direct view writes refresh cached tables (Vodka)', INV],
   LARP_DESC_REBIND: ['Descriptor refresh extent guard', 'performance', 'On by default. Refreshes clamp to the logical buffer extent (larp PR 6873)', INV],
+  LARP_DESC_SUBMIT_REBIND: ['Submission-time buffer rebind', 'performance', 'Off by default. Buffer views rebind at submission (larp PR 6873); 1 = on', B],
   LARP_DESC_SNAPSHOT_RELEASE: ['Descriptor heap list reuse', 'performance', 'On by default. Heap makes and drops stop leaking list copies (Vodka PR 2886)', INV],
   LARP_ALTENTER_FIX: ['Alt+Enter fullscreen guard', 'display', 'On by default. Stops DXGI Alt+Enter behind the Streamline proxy (Vodka)', INV],
   LARP_FAST_TURN_MV: ['Fast-turn motion vectors', 'frames', 'On by default. Fast mouse turns stop doubling silhouettes (larpcity #3362)', INV],
