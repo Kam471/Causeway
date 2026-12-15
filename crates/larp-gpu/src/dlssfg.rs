@@ -1364,7 +1364,13 @@ impl Presenting {
     /// finished (a new one if none has), runs it on the graphics queue and
     /// signals our fence behind it. False if there was no list or it did
     /// not run.
-    fn run(&mut self, host: &Host, on_fg: bool, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
+    fn run(
+        &mut self,
+        host: &Host,
+        on_fg: bool,
+        reflex: Option<&mut crate::reflex::Presentation>,
+        record: impl FnOnce(&ID3D12GraphicsCommandList),
+    ) -> bool {
         // SAFETY: our fence.
         let finished = unsafe { self.fence.GetCompletedValue() };
         self.retiring.retain(|(value, _)| *value > finished);
@@ -1452,7 +1458,7 @@ impl Presenting {
                 record(&own.list);
                 crate::cardzones::layer_close(&own.list);
                 own.list.Close()?;
-                host.run_own(&own.list, &self.fence, self.sent + 1)
+                host.run_own(&own.list, &self.fence, self.sent + 1, reflex)
             })()
         };
         match ran {
@@ -1502,11 +1508,12 @@ impl Presenting {
 
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
-    fn show(&mut self, host: &Host, shown: Shown) {
+    fn show(&mut self, host: &Host, shown: Shown, mut reflex: Option<&mut crate::reflex::Presentation>) {
         let Some(painting) = self.painting(shown) else { return };
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
-        let ran = self.run(host, false, |list| {
+        let display = reflex.as_deref_mut();
+        let ran = self.run(host, false, display, |list| {
             panel = paint(host, list, &painting);
         });
         if let Some(panel) = panel {
@@ -1514,14 +1521,15 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
-            self.present();
+            self.present(reflex);
         }
     }
 
-    fn present(&self) {
+    fn present(&mut self, reflex: Option<&mut crate::reflex::Presentation>) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
+        let hr = crate::reflex::present(reflex, || unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
+        crate::host::presented(hr);
         PRESENTED.fetch_add(1, Relaxed);
     }
 
@@ -1544,7 +1552,7 @@ impl Presenting {
         }
         for _ in 0..split.kept {
             LATE.fetch_add(1, Relaxed);
-            self.show(host, Shown::Kept);
+            self.show(host, Shown::Kept, None);
         }
         self.waiting.extend(split.retained);
     }
@@ -1922,6 +1930,7 @@ pub(crate) fn present(
     window: [u32; 2],
     format: DXGI_FORMAT,
     plain: bool,
+    reflex: &mut crate::reflex::Presentation,
 ) -> bool {
     let target = wanted();
     let graphics_wait = host.signalled_value(crate::queues::GRAPHICS);
@@ -1938,7 +1947,7 @@ pub(crate) fn present(
         if (target.1 != 0 || generated_each() != 0) && !crate::framewarp::with_fg_active() {
             framewarp_with_fg_off();
         }
-        return streamline_frame(host, swap_chain, shown, over, size, window, format, plain, target.1);
+        return streamline_frame(host, swap_chain, shown, over, size, window, format, plain, target.1, reflex);
     }
     // NGX, FSR or MVFG, shown by the layer; Streamline's goes off first.
     if SL_EACH.load(Relaxed) != 0 {
@@ -2057,7 +2066,7 @@ pub(crate) fn present(
     let mut panel = None;
     let mut painted = false;
     let mut replaced_history = None;
-    let ran = p.run(host, true, |list| {
+    let ran = p.run(host, true, None, |list| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
             feature = made.clone().flatten();
@@ -2236,7 +2245,7 @@ pub(crate) fn present(
         // The title's picture is in ours: shown from there, once.
         p.anew = true;
         p.earlier = None;
-        p.show(host, Shown::Kept);
+        p.show(host, Shown::Kept, Some(reflex));
         return true;
     }
     p.failures = 0;
@@ -2249,9 +2258,12 @@ pub(crate) fn present(
     // even steps of its frame time. With one list it is already in the
     // evaluation's list, submitted and signed once above: only present.
     if !painted {
-        p.show(host, Shown::Generated(0));
+        p.show(host, Shown::Generated(0), Some(reflex));
     } else {
-        p.present();
+        // The evaluation list itself painted the first picture into the
+        // back buffer: its signal already stood, so submission ends here.
+        reflex.submitted();
+        p.present(Some(reflex));
     }
     // The steps start when the card has made that picture (`pacer`). While
     // the midframe wait bound is on, an earlier pending anchor is
@@ -2562,6 +2574,7 @@ fn streamline_frame(
     format: DXGI_FORMAT,
     plain: bool,
     count: u32,
+    reflex: &mut crate::reflex::Presentation,
 ) -> bool {
     let _zone = larp_tracy::zone!("frame generation: Streamline's inputs");
     // DLSS-G takes a 10-bit picture as HDR10 only with this: the swap chain
@@ -2596,7 +2609,13 @@ fn streamline_frame(
     let inputs = held(&SUBMITTED).take();
     // The title drew its world for this present: it dispatched its upscaler.
     let world = inputs.is_some();
-    let frame = crate::reflex::presenting_frame();
+    // On the final-signal path the tag pins the frame, so no mode change
+    // lands between it and the present; off it, the old read.
+    let frame = if crate::reflex::submit_final() {
+        reflex.pin()
+    } else {
+        crate::reflex::presenting_frame()
+    };
     let mut earlier = held(&SL_EARLIER);
     use crate::fgresume::Why;
     let off = |earlier: &mut Option<View>, counter: &AtomicU64, why: Why| {
@@ -2703,7 +2722,7 @@ fn streamline_frame(
     let mut field_recorded = false;
     let mut field_failed = false;
     let mut field_reason: Option<String> = None;
-    let ran = p.run(host, false, |list| {
+    let ran = p.run(host, false, None, |list| {
         // SAFETY: an open list of ours; the title's picture read where its
         // layout holds a copy's read or bracketed to where one does; our
         // picture and input copies in their states of rest, left in them.
@@ -2815,6 +2834,10 @@ fn streamline_frame(
         *held(&SL_WARPED) = None;
         return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed);
     }
+    // The HUD-less list is signalled and tagged: on the final-signal
+    // path the submission ends here (Streamline makes the presented
+    // frames itself; there is no Present call of ours to bracket).
+    reflex.submitted();
     // This frame's Frame Warp inputs were spent on the FG list above: the host's
     // direct path must not warp the same frame again into the back buffer.
     drop_framewarp_inputs_for_present();
@@ -3347,7 +3370,7 @@ fn pacer() {
                     {
                         if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
                         let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
-                        p.show(host, shown);
+                        p.show(host, shown, None);
                     }
                     presenting
                 }

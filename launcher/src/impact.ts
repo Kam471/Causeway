@@ -816,6 +816,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Skipping the reflex wait gives a few more frames, but the controls feel slower.',
     detail: 'NVIDIA Reflex makes the CPU wait so frames do not queue up, which keeps input lag low. Skipping that wait measured +9% FPS, but input lag went from 50 ms to 92 ms. The usual setup keeps the wait on, because that lag is easy to feel.',
   },
+  LARP_REFLEX_RESET_DEFER: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a Reflex mode or limit change waits while a frame token is pinned, instead of landing between its sleep, tag and present; retried at the next frame.',
+    speed: 'meh', ...SAME,
+    simple: 'Changing the Reflex mode cannot split one frame\'s markers across two modes.',
+    detail: 'From larpcity PR #6864 (ExzoTikStyle, GPL-3.0-or-later), adapted: while a pre-tick sleep token or a pinned present token is in flight, giving the asked mode to the driver is deferred (the given mode stays, so the next tick, submit or present retries) instead of landing mid-frame; a change that does land invalidates every frame numbered so far and drops the queued ones, and a marker rechecks its number under the mode lock so no stale frame is marked under the new mode. With nothing in flight the driver sees exactly the old sequence. A "0" or "off" line restores giving the mode at once, exactly as before. Not measured live yet, no shader-cache impact.',
+  },
+  LARP_REFLEX_SUBMIT_FINAL: {
+    fps: 'not measured', risk: 'safe', why: 'Off by default: ends a frame\'s submission only after its final display list has signalled, instead of at the present\'s entry; the marker order is unchanged but the timing moves, so it ships off until measured.',
+    speed: 'meh', ...SAME,
+    simple: 'The driver hears the submission ended only once the last list is actually on its way.',
+    detail: 'From larpcity PR #6864 (ExzoTikStyle, GPL-3.0-or-later), adapted to Causeway\'s older present paths: the frame is reserved at the present, and SubmitEnd is emitted after the final display list\'s signal succeeds (the host copy, or frame generation\'s first generated or kept-fallback list; paced and catch-up pictures carry no frame), then PresentStart/End bracket the swap chain call. A failed signal emits no SubmitEnd and the caller\'s fallback copy ends it instead. Streamline frame generation pins the frame for its tags and ends the submission at its tagged list, since it presents internally. Off by default because the success-path timing changes across the FG/Streamline/Frame Warp paths and none of that could be run here; a "1" line takes it. Not measured live yet, no shader-cache impact.',
+  },
   LARP_DRAW_SCRATCH: cpuOff('reuses each list\'s draw staging buffers', 'thanos-larp'),
   LARP_CONST_WORDS: cpuOff('keeps root constants up to 16 words inline', 'thanos-larp'),
   LARP_BARRIER_BATCH: cpuOff('sends two back to back barriers as one call', 'thanos-larp'),

@@ -174,7 +174,7 @@ pub(crate) const fn version<T>() -> u32 {
 }
 
 /// `NV_LATENCY_MARKER_TYPE`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 enum Kind {
     SimulationStart = 0,
@@ -215,6 +215,98 @@ static WANTED: AtomicU8 = AtomicU8::new(Mode::On as u8);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 const NONE: u8 = u8::MAX;
+
+/// The mode-change lock: held while a change is given to the driver
+/// (from larpcity PR #6864, adapted): a marker takes it to recheck its
+/// frame's number, so a change cannot land between the check and the
+/// driver call. Lock order is this lock, then the submitting lock; no
+/// path takes this lock while holding the submitting one.
+static GIVING: Mutex<()> = Mutex::new(());
+
+/// The last frame a mode change invalidated (0: none yet): a marker for
+/// a frame at or below it is dropped, never sent under the new mode.
+static INVALID_THROUGH: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a `LARP_REFLEX_SUBMIT_FINAL` value leaves the final-signal
+/// submission end on: only `1`, `on`, `true` or `yes` do (it is off by
+/// default: it moves `SubmitEnd` on the success path, after the final
+/// display list is signalled, across the frame-generation, Streamline
+/// and Frame Warp paths, which no run here has verified).
+fn parse_default_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
+/// `LARP_REFLEX_RESET_DEFER` (default on): a mode or limit change is
+/// deferred, retried at the next `api` call, while a frame token is
+/// pinned or in flight, instead of landing between a sleep, a tag and
+/// its present. With no token in flight the driver sees exactly the
+/// old sequence; `0`/`off`/`false`/`no` restores the old give at once.
+pub(crate) fn reset_defer() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_sleep_enabled(std::env::var("LARP_REFLEX_RESET_DEFER").ok().as_deref());
+        if !on {
+            tracing::info!("Reflex: mode changes land at once, even with a frame token in flight (LARP_REFLEX_RESET_DEFER=0)");
+        }
+        on
+    })
+}
+
+/// `LARP_REFLEX_SUBMIT_FINAL`: end a frame's submission only after its
+/// final display list has been signalled, instead of at the present's
+/// entry. Off by default (see `parse_default_off`); `1`/`on` takes the
+/// `Presentation` path, anything else is the old `present_begin` /
+/// `present_end` bracketing exactly.
+pub(crate) fn submit_final() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_default_off(std::env::var("LARP_REFLEX_SUBMIT_FINAL").ok().as_deref());
+        if on {
+            tracing::info!("Reflex: submission ends at the final display list's signal (LARP_REFLEX_SUBMIT_FINAL)");
+        }
+        on
+    })
+}
+
+/// Whether a marker for `frame` may still be sent: frames a mode
+/// change invalidated (at or below `invalid_through`) may not.
+fn marker_allowed(frame: u64, invalid_through: u64) -> bool {
+    frame > invalid_through
+}
+
+/// Whether a mode change may land: only with no token pinned or in flight.
+fn can_reset(users: usize) -> bool {
+    users == 0
+}
+
+/// Whether `SubmitEnd` is due: the final list's signal succeeded, it
+/// was not emitted yet, and the frame is still the presenting one.
+fn submit_end_due(signal_ok: bool, emitted: bool, frame_valid: bool) -> bool {
+    signal_ok && !emitted && frame_valid
+}
+
+/// A frame token reserving the mode: while one is held, a mode change
+/// under `reset_defer` is deferred. Taken under the submitting lock,
+/// the same one a reset checks, so a reset cannot slip between
+/// reading a frame and using it.
+struct Token;
+
+impl Token {
+    fn acquire() -> Option<Self> {
+        let mut submitting = submitting();
+        if !ACTIVE.load(Relaxed) {
+            return None;
+        }
+        submitting.users += 1;
+        Some(Self)
+    }
+}
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        submitting().users -= 1;
+    }
+}
 
 /// Asks for `mode`, from any thread at any time.
 pub fn set(mode: Mode) {
@@ -361,11 +453,31 @@ pub(crate) fn presenting_frame() -> u64 {
 /// Gives the mode asked for to the driver: one thread at a time.
 #[cold]
 fn give(wanted: u8) {
-    static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
     let limit = wanted_limit(wanted);
     if GIVEN.load(Relaxed) == wanted && LIMIT_GIVEN.load(Relaxed) == limit.interval_us {
         return;
+    }
+    if reset_defer() {
+        // Defer while a token is pinned or in flight: GIVEN and
+        // LIMIT_GIVEN stay, so the next api() retries. A reset that
+        // lands invalidates every frame numbered so far and drops the
+        // queued ones, so no stale frame is marked under the new mode;
+        // numbers are never reused (LAST only rises).
+        let invalidated = {
+            let mut submitting = submitting();
+            if !can_reset(submitting.users) {
+                return;
+            }
+            submitting.posted.clear();
+            submitting.current = None;
+            LAST.load(Relaxed)
+        };
+        INVALID_THROUGH.store(invalidated, Relaxed);
+        TICK.store(0, Relaxed);
+        FLIPPED.store(0, Relaxed);
+        BUILT.store(0, Relaxed);
+        PRESENTING.store(0, Relaxed);
     }
     let on = wanted != Mode::Off as u8;
     if crate::streamline::active() {
@@ -536,6 +648,9 @@ type Frame = (u64, bool);
 struct Submitting {
     posted: VecDeque<Frame>,
     current: Option<Frame>,
+    /// Tokens pinning the mode (a pre-tick sleep, a present): a mode
+    /// change is deferred while any is held (`reset_defer`).
+    users: usize,
 }
 
 /// The render thread ends a frame only when the submit thread has made the
@@ -563,6 +678,12 @@ static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: Backend, frame: u64, kind: Kind) {
+    // Held to the end of the call: a mode change cannot land between
+    // the recheck and the driver call (see `GIVING`).
+    let _mode = reset_defer().then(|| GIVING.lock().unwrap_or_else(PoisonError::into_inner));
+    if reset_defer() && !marker_allowed(frame, INVALID_THROUGH.load(Relaxed)) {
+        return;
+    }
     let given = match api {
         Backend::Streamline => crate::streamline::marker(kind as u32, frame),
         Backend::Nvapi(api) => {
@@ -677,6 +798,9 @@ pub fn tick_begin() {
     let depth = LAST.load(Relaxed).saturating_sub(PRESENTED.load(Relaxed));
     let mode = sleep_mode();
     // Numbered first: Streamline's sleep is for the frame about to begin.
+    // The token is taken before the number, in the submitting lock a
+    // reset checks, and held over the sleep and the first marker.
+    let _token = reset_defer().then(Token::acquire).flatten();
     let frame = number();
     if sleeps(mode, depth, LAST_PC_US.load(Relaxed)) {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
@@ -775,6 +899,140 @@ pub(crate) fn present_end(frame: u64) {
         if let Some(api) = api() {
             mark(api, frame, Kind::PresentEnd);
         }
+    }
+}
+
+/// A frame reserved for composition, so its submission can end at the
+/// final display list's signal instead of at the present's entry
+/// (`LARP_REFLEX_SUBMIT_FINAL`, from larpcity PR #6864, adapted to the
+/// atomics this module keeps). Created by [`presentation`] at the
+/// present's start; the final list's sender calls `submitted` after
+/// its signal succeeds, and the swap chain call is bracketed by
+/// [`Presentation::present`]. Frames with no list of their own
+/// (catch-up and paced pictures) carry no `Presentation` at all.
+pub(crate) struct Presentation {
+    frame: u64,
+    token: Option<Token>,
+    submitted: bool,
+    counted: bool,
+}
+
+impl Presentation {
+    fn empty() -> Self {
+        Self { frame: 0, token: None, submitted: false, counted: false }
+    }
+
+    /// The frame, while it is still the presenting one (0: none, or a
+    /// mode change took it).
+    fn id(&self) -> u64 {
+        if self.frame != 0 && PRESENTING.load(Relaxed) == self.frame {
+            self.frame
+        } else {
+            0
+        }
+    }
+
+    /// Pins the mode from Streamline tagging through the present's
+    /// end, returning the frame (0 without one): a reset before
+    /// tagging leaves the tags and the markers without a token. With
+    /// `reset_defer` off this is the old presenting-frame read.
+    pub(crate) fn pin(&mut self) -> u64 {
+        if self.token.is_none() && self.frame != 0 && reset_defer() {
+            self.token = Token::acquire();
+        }
+        self.id()
+    }
+
+    /// Ends submission: once, and only while the frame still stands.
+    /// Callers invoke it only after the final list's signal succeeded,
+    /// so a failed signal leaves no `SubmitEnd` behind.
+    pub(crate) fn submitted(&mut self) {
+        if submit_end_due(true, self.submitted, self.id() != 0)
+            && let Some(api) = api()
+        {
+            mark(api, self.frame, Kind::SubmitEnd);
+        }
+        self.submitted = true;
+    }
+
+    /// Brackets only the swap chain call with the present markers,
+    /// even on a failed result, and releases the frame at the end.
+    pub(crate) fn present<R>(&mut self, call: impl FnOnce() -> R) -> R {
+        if self.pin() == 0 {
+            self.clear();
+            return call();
+        }
+        if let Some(api) = api() {
+            mark(api, self.frame, Kind::PresentStart);
+        }
+        let result = call();
+        if let Some(api) = api() {
+            mark(api, self.frame, Kind::PresentEnd);
+        }
+        self.clear();
+        result
+    }
+
+    fn clear(&mut self) {
+        if self.frame != 0 {
+            if PRESENTING.load(Relaxed) == self.frame {
+                PRESENTING.store(0, Relaxed);
+            }
+            // Counted presented for the depth gate, as `present_end`
+            // counted it: a frame abandoned on an early return from
+            // the present still leaves the pipeline.
+            if !self.counted {
+                PRESENTED.fetch_add(1, Relaxed);
+                self.counted = true;
+            }
+            self.frame = 0;
+        }
+        self.token = None;
+    }
+}
+
+impl Drop for Presentation {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// Reserves the present's frame without ending its submission; empty
+/// (no frame, no markers) while `submit_final` is off, so every caller
+/// on the old path is untouched.
+pub(crate) fn presentation() -> Presentation {
+    if !submit_final() {
+        return Presentation::empty();
+    }
+    let Some(_api) = api() else {
+        return Presentation::empty();
+    };
+    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
+    PRESENTING.store(frame, Relaxed);
+    Presentation { frame, token: None, submitted: false, counted: false }
+}
+
+/// Marks the final list only after its signal succeeds, before the
+/// caller registers its wait: on a failed signal `register` never runs.
+pub(crate) fn before_fence<T, E>(
+    signal: Result<T, E>,
+    reflex: Option<&mut Presentation>,
+    register: impl FnOnce(T) -> Result<(), E>,
+) -> Result<(), E> {
+    let value = signal?;
+    if let Some(frame) = reflex {
+        frame.submitted();
+    }
+    register(value)
+}
+
+/// Brackets `call` with the present markers when it carries a frame;
+/// catch-up and paced pictures have no frame of their own to mark.
+pub(crate) fn present<R>(frame: Option<&mut Presentation>, call: impl FnOnce() -> R) -> R {
+    match frame {
+        Some(frame) => frame.present(call),
+        None => call(),
     }
 }
 
@@ -1010,6 +1268,101 @@ mod tests {
         assert_eq!(span(0, 10), None);
         assert_eq!(span(10, 10), None);
         assert_eq!(span(10, 10_000_010), None);
+    }
+
+    #[test]
+    fn reset_defer_switch_is_default_on_and_0_off_restores() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some(" ON "), Some("yes"), Some("anything")] {
+            assert!(parse_sleep_enabled(on), "{on:?}");
+        }
+        for off in [Some("0"), Some("off"), Some("OFF"), Some(" false "), Some("no")] {
+            assert!(!parse_sleep_enabled(off), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn submit_final_switch_is_default_off_and_only_opt_in_words_turn_it_on() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("anything")] {
+            assert!(!parse_default_off(off), "{off:?}");
+        }
+        for on in [Some("1"), Some("on"), Some(" ON "), Some("true"), Some("yes")] {
+            assert!(parse_default_off(on), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn a_mode_change_blocks_only_the_frames_it_invalidated() {
+        assert!(marker_allowed(7, 0));
+        assert!(marker_allowed(7, 6));
+        assert!(!marker_allowed(6, 6));
+        assert!(!marker_allowed(1, 6));
+        assert!(can_reset(0));
+        assert!(!can_reset(1));
+        assert!(!can_reset(3));
+    }
+
+    #[test]
+    fn submit_end_is_due_once_on_a_good_signal_with_a_live_frame() {
+        assert!(submit_end_due(true, false, true));
+        assert!(!submit_end_due(false, false, true), "a failed signal ends nothing");
+        assert!(!submit_end_due(true, true, true), "once only");
+        assert!(!submit_end_due(true, false, false), "a taken frame ends nothing");
+    }
+
+    #[test]
+    fn submit_end_precedes_the_wait_registration_only_on_success() {
+        // A failed signal: nothing is emitted and the wait's registration
+        // never runs (the old code had already marked SubmitEnd by then).
+        let mut frame = Presentation::empty();
+        let failed = before_fence(Err("signal"), Some(&mut frame), |()| panic!("wait after a failed signal"));
+        assert_eq!(failed, Err("signal"));
+        assert!(!frame.submitted, "a failed signal submitted nothing: the fallback copy may still end it");
+        // A good signal: the frame is submitted and the wait registers
+        // with the signal's value.
+        let mut frame = Presentation::empty();
+        let ok = before_fence(Ok::<_, &'static str>(19), Some(&mut frame), |value| {
+            assert_eq!(value, 19);
+            Ok(())
+        });
+        assert_eq!(ok, Ok(()));
+        assert!(frame.submitted, "the good signal submitted the frame");
+        // No frame (a paced or catch-up picture): the signal alone decides.
+        assert_eq!(before_fence(Ok::<_, ()>(()), None, |()| Ok(())), Ok(()));
+        assert_eq!(before_fence(Err::<(), _>(()), None, |()| panic!("wait after a failed signal")), Err(()));
+    }
+
+    /// Source/flow checks for the wiring the pure tests cannot reach: the
+    /// real D3D12 and Reflex calls need a device and a driver.
+    #[test]
+    fn the_present_paths_carry_the_frame_to_the_final_signal() {
+        let host = include_str!("host.rs");
+        let dlssfg = include_str!("dlssfg.rs");
+        let queue = include_str!("queue.rs");
+
+        // The queue takes the old bracketing only off the new path.
+        let branch = queue.find("submit_final()").expect("queue branches on submit_final");
+        let old = queue.find("present_begin()").expect("old present_begin kept");
+        assert!(branch < old, "the old bracketing stands behind the switch");
+
+        // The host reserves the frame at its present, hands it to frame
+        // generation, and the present's own copy ends it after sending.
+        let reserved = host.find("reflex::presentation()").expect("host reserves the frame");
+        let handed = host.find("dlssfg::present(self, &p.swap_chain").expect("host hands over");
+        assert!(reserved < handed, "reserved before frame generation");
+        assert!(host.contains("execute_own(copy, &mut reflex)"), "the ahead copy carries it");
+        assert!(host.contains("reflex.submitted()"), "the present copy ends submission");
+        let own = &host[host.find("pub(crate) fn run_own").unwrap()..];
+        let own = &own[..own.find("pub(crate) fn run_fg").unwrap()];
+        assert!(own.find("Signal(fence, value)").unwrap() < own.find("before_fence").unwrap(), "SubmitEnd after the signal in run_own");
+        assert!(host.contains("reflex::present(Some(&mut reflex)"), "PresentStart/End bracket the host Present");
+
+        // Frame generation: the first generated (or the kept fallback)
+        // picture's list carries the frame; paced pictures carry none.
+        assert!(dlssfg.contains("Shown::Generated(0), Some(reflex)"), "first generated carries it");
+        assert!(dlssfg.contains("Shown::Kept, Some(reflex)"), "the fallback carries it");
+        assert!(dlssfg.contains("p.show(host, shown, None)"), "paced pictures carry none");
+        // Streamline tagging pins the same frame the markers carry.
+        assert!(dlssfg.contains("reflex.pin()"), "Streamline tags pin the frame");
     }
 }
 

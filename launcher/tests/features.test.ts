@@ -275,6 +275,8 @@ const INVERTED = [
 
   // larpcity PR #6858 pickup: on in the build, a commented 0 line restores the old publishing
   'LARP_SRV_REFUSAL_FIX',
+  // larpcity PR #6864 pickup: on in the build, a commented "0" line restores giving the mode at once
+  'LARP_REFLEX_RESET_DEFER',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

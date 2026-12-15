@@ -1284,9 +1284,17 @@ extern "system" fn present(
             // SAFETY: each plane lists `count` resources.
             .filter_map(|(_, plane)| crate::resource::host_copy(unsafe { *plane.resources }))
             .collect();
-        let reflex = crate::reflex::present_begin();
-        let shown = host.present(&texture, &over, frame);
-        crate::reflex::present_end(reflex);
+        // `LARP_REFLEX_SUBMIT_FINAL`: the frame is reserved inside
+        // `host.present` and its submission ends at the final list's
+        // signal; otherwise the old bracketing stands exactly.
+        let shown = if crate::reflex::submit_final() {
+            host.present(&texture, &over, frame)
+        } else {
+            let reflex = crate::reflex::present_begin();
+            let shown = host.present(&texture, &over, frame);
+            crate::reflex::present_end(reflex);
+            shown
+        };
         #[cfg(feature = "diagnostics")]
         blinks(frame, resource, shown);
         #[cfg(not(feature = "diagnostics"))]
