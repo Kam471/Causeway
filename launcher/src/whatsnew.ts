@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.31',
+    lines: [
+      'Layer v39: ray tracing allocation searches skip free gaps that are too small for the request, and switching frame generation off releases completed input copies and stopped sides',
+      'Crash diagnostics: access violations now show the game image fault offset (larp-image+0x...) without guessing the cause',
+      'Keeps v1.4.30 automatic launcher and layer updates, the Yes / No pipeline-rebuild prompt, the non-modal shader dock, and per-user no-UAC installer',
+    ],
+  },
+  {
     version: '1.4.30',
     lines: [
       'New: automatic launcher updates every launch, installed without an administrator prompt, with a switch to turn it off',

@@ -23,6 +23,20 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 39,
+    name: "Lighter ray tracing searches and cleaner frame-generation shutdown",
+    summary: "Ray tracing free-range searches skip gaps that are known to be too small, frame-generation input copies are released when the feature is switched off, and access violations show the fault offset.",
+    groups: [
+      { title: "Performance and memory", items: [
+        "Ray tracing allocation searches skip free ranges that are already smaller than the request, so large scans do not re-walk every tiny gap; placement order is unchanged and the switch off restores the old scan.",
+        "Switching frame generation off now releases completed input copies on later presents, reaps stopped sides, and keeps shared Frame Warp copies until Frame Warp stops, instead of leaving them for the rest of the session.",
+      ] },
+      { title: "Crash diagnostics", items: [
+        "The launcher shows the game image fault offset (larp-image+0x...) for access violations without guessing a cause, so crash reports are easier to compare.",
+      ] },
+    ],
+  },
+  {
     version: 38,
     name: "Steadier mouse camera, commit-limit survival and crash dump fixes",
     summary: "The direct mouse camera stays fresh through slow frames, commit-limit exhaustion is survived and explained, crash dumps are written out of process, and opt-in descriptor rebinding is available.",
