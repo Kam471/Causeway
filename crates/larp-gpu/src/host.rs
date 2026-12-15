@@ -14961,6 +14961,12 @@ impl Host {
         // streamline_frame sets this present's own below.
         let _ = crate::dlssfg::take_streamline_warped();
         let dlssfg_started = std::time::Instant::now();
+        // Before either present path (Streamline frame generation included):
+        // one relaxed flag load on ordinary frames, and a DXGI query only
+        // after a window event that can precede exclusive fullscreen.
+        if crate::perf_flags::altenter_fix() {
+            leave_dxgi_fullscreen(&p.swap_chain);
+        }
         let dlssfg_presented =
             crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now);
         crate::hitch::note_us(crate::hitch::DLSSFG, dlssfg_started.elapsed().as_micros() as u64);
@@ -15187,6 +15193,10 @@ impl Host {
         // SAFETY: plain object creation for our window.
         unsafe {
             let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            // Kept for the Alt+Enter association below when the fix is on:
+            // Streamline's proxy may accept it without forwarding it to the
+            // system factory (vodka 30e05ef, from Beer-by-Foxhound b001b2f).
+            let plain = crate::perf_flags::altenter_fix().then(|| factory.clone());
             // With Streamline, its proxy: the swap chain made through it is
             // Streamline's, which presents and paces DLSS-G's frames.
             if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
@@ -15245,13 +15255,38 @@ impl Host {
             // state, where a flip-model swap chain presents nothing until
             // its buffers are made again for the screen; ours follow the
             // title's picture. The layer takes the key itself
-            // ([`alt_enter`]). On the factory the swap chain names as its
-            // parent, which is the one whose association counts.
-            let associated = swap_chain
-                .GetParent::<IDXGIFactory1>()
-                .and_then(|parent| parent.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
-            if let Err(e) = associated {
-                tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
+            // ([`alt_enter`]).
+            if crate::perf_flags::altenter_fix() {
+                // Adapted from vodka 30e05ef (Beer-by-Foxhound b001b2f,
+                // GPL-3.0-or-later): address the factory the swap chain was
+                // made through directly -- a Streamline proxy may accept the
+                // association without forwarding it -- and the plain system
+                // factory too when it differs, plus a distinct parent the
+                // swap chain names. LARP_ALTENTER_FIX=0 keeps the old
+                // parent-only association below exactly.
+                let parent = swap_chain.GetParent::<IDXGIFactory1>().ok();
+                let targets = association_targets(
+                    plain.as_ref().map(|f| f.as_raw() as usize),
+                    factory.as_raw() as usize,
+                    parent.as_ref().map(|f| f.as_raw() as usize),
+                );
+                for target in targets {
+                    let (who, result) = match target {
+                        AssociationTarget::Factory => ("the swap chain factory", factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)),
+                        AssociationTarget::Plain => ("the system DXGI factory", plain.as_ref().expect("plain factory kept when the fix is on").MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)),
+                        AssociationTarget::Parent => ("the swap chain parent", parent.as_ref().expect("a parent target has a parent").MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)),
+                    };
+                    if let Err(e) = result {
+                        tracing::warn!(error = %e, "window: could not disable Alt+Enter on {who}");
+                    }
+                }
+            } else {
+                let associated = swap_chain
+                    .GetParent::<IDXGIFactory1>()
+                    .and_then(|parent| parent.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
+                if let Err(e) = associated {
+                    tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
+                }
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
             OUTPUT_SIZE.store(
@@ -15294,6 +15329,104 @@ impl Host {
                 meter: Meter::new(),
             })
         }
+    }
+}
+
+/// Which factories get the no-Alt+Enter association when the fix is on:
+/// always the factory the swap chain was made through, then the plain
+/// system factory and a distinct swap-chain parent, each once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssociationTarget {
+    Factory,
+    Plain,
+    Parent,
+}
+
+fn association_targets(plain: Option<usize>, factory: usize, parent: Option<usize>) -> Vec<AssociationTarget> {
+    let mut targets = vec![AssociationTarget::Factory];
+    if plain.is_some_and(|p| p != 0 && p != factory) {
+        targets.push(AssociationTarget::Plain);
+    }
+    if parent.is_some_and(|p| p != 0 && p != factory && Some(p) != plain) {
+        targets.push(AssociationTarget::Parent);
+    }
+    targets
+}
+
+/// Whether a window event on the shown window can precede DXGI entering
+/// exclusive fullscreen, so the next present should check.
+fn wants_fullscreen_check(hwnd: usize, shown: usize, message: u32) -> bool {
+    shown != 0 && hwnd == shown && matches!(message, WM_ACTIVATE | WM_SIZE)
+}
+
+// The window thread only requests a check. Keep DXGI calls on the presenter
+// thread, with just one relaxed load on frames without window events.
+static CHECK_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn exclusive_after_event(pending: &std::sync::atomic::AtomicBool, query: impl FnOnce() -> Option<bool>) -> bool {
+    if !pending.load(Ordering::Relaxed) {
+        return false;
+    }
+    pending.store(false, Ordering::Relaxed);
+    query() == Some(true)
+}
+
+fn leave_dxgi_fullscreen(swap_chain: &IDXGISwapChain3) {
+    let exclusive = exclusive_after_event(&CHECK_FULLSCREEN, || {
+        let mut full = windows::core::BOOL(0);
+        // SAFETY: a live swap chain and a writable BOOL. Request no output interface.
+        unsafe { swap_chain.GetFullscreenState(Some(&mut full), None) }.ok()?;
+        Some(full.as_bool())
+    });
+    if !exclusive {
+        return;
+    }
+    // SAFETY: the presenter owns the swap chain. Windowed mode takes no target.
+    match unsafe { swap_chain.SetFullscreenState(false, None) } {
+        Ok(()) => tracing::info!("display mode: left DXGI exclusive fullscreen"),
+        Err(e) => tracing::warn!(error = %e, "display mode: could not leave DXGI exclusive fullscreen"),
+    }
+}
+
+#[cfg(test)]
+mod altenter_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{AssociationTarget, association_targets, exclusive_after_event, wants_fullscreen_check, WM_ACTIVATE, WM_SIZE};
+
+    #[test]
+    fn dxgi_recovery_queries_once_per_event_and_requires_exclusive_mode() {
+        let pending = AtomicBool::new(false);
+        for state in [None, Some(false), Some(true)] {
+            assert!(!exclusive_after_event(&pending, || panic!("unexpected DXGI query")));
+            pending.store(true, Ordering::Relaxed);
+            assert_eq!(exclusive_after_event(&pending, || state), state == Some(true));
+            assert!(!pending.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn association_targets_cover_proxy_plain_and_distinct_parent_once_each() {
+        use AssociationTarget::{Factory, Parent, Plain};
+        // No Streamline proxy: the plain factory is the one used.
+        assert_eq!(association_targets(Some(10), 10, Some(10)), [Factory]);
+        assert_eq!(association_targets(Some(10), 10, None), [Factory]);
+        assert_eq!(association_targets(None, 10, None), [Factory]);
+        // Streamline proxy in front: both identities, plus a distinct parent.
+        assert_eq!(association_targets(Some(10), 20, Some(10)), [Factory, Plain]);
+        assert_eq!(association_targets(Some(10), 20, Some(20)), [Factory, Plain]);
+        assert_eq!(association_targets(Some(10), 20, Some(30)), [Factory, Plain, Parent]);
+        assert_eq!(association_targets(Some(0), 20, Some(0)), [Factory]);
+    }
+
+    #[test]
+    fn fullscreen_check_only_for_the_shown_window_on_activate_or_size() {
+        assert!(wants_fullscreen_check(7, 7, WM_ACTIVATE));
+        assert!(wants_fullscreen_check(7, 7, WM_SIZE));
+        assert!(!wants_fullscreen_check(7, 7, 0x000F));
+        assert!(!wants_fullscreen_check(8, 7, WM_SIZE));
+        assert!(!wants_fullscreen_check(0, 0, WM_SIZE));
+        assert!(!wants_fullscreen_check(7, 0, WM_ACTIVATE));
     }
 }
 
@@ -16178,6 +16311,13 @@ extern "system" fn window_proc(
 /// a window of any size, so neither the copy into them nor frame
 /// generation (made for the picture's size) is told anything.
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
+    // The window thread only requests a check; DXGI calls stay on the
+    // presenting thread (vodka 30e05ef, Beer-by-Foxhound b001b2f).
+    if crate::perf_flags::altenter_fix()
+        && wants_fullscreen_check(hwnd as usize, SHOWN_IN.load(Ordering::Acquire), message)
+    {
+        CHECK_FULLSCREEN.store(true, Ordering::Relaxed);
+    }
     // GIMZZY: F2 frees the mouse pointer and shows it over the picture; F2 again leaves it to the window.
     if hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
         const VK_F2: usize = 0x71;

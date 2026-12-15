@@ -324,6 +324,19 @@ pub(crate) fn desc_table_epoch() -> bool {
     env_bool(&ON, "LARP_DESC_TABLE_EPOCH", "direct descriptor writes advance persistent table epochs")
 }
 
+/// Alt+Enter does not put the swap chain into DXGI exclusive fullscreen:
+/// the no-Alt+Enter association is made on the factory actually used (a
+/// Streamline proxy may swallow it) and on the plain system factory too,
+/// and a fullscreen state DXGI reaches anyway (Alt+Tab, minimize/restore)
+/// is left at the next present ('LARP_ALTENTER_FIX', default on; '0' or
+/// 'off' restores the old parent-only association with no recovery; from
+/// vodka 30e05ef, adapted from Beer-by-Foxhound b001b2f, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn altenter_fix() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_ALTENTER_FIX", "Alt+Enter association on the real factory plus exclusive-fullscreen recovery")
+}
+
 /// Whether a value turns an opt-in flag on: only `1`, `on` or `true`
 /// (any case, trimmed). Unset, `0` and anything else leave it off.
 fn opt_in_on(value: Option<&std::ffi::OsStr>) -> bool {
