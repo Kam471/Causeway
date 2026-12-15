@@ -900,6 +900,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Stops DLSS being asked for a bigger picture than it shows.',
     detail: 'DLSS Super Resolution (and Ray Reconstruction) features are made for a render size. Before, that was the largest render size the title declared for its context, even where the title declared it larger than the output picture, and NGX refuses a feature whose render size is larger than its output. Now the feature render size is held to the output size, and never below the size of the dispatch asking for it. For the usual case (largest render size at or under the output) nothing changes. A bad pre-exposure value was already kept from DLSS here (only a finite, above-zero value reaches it, else 1). Off (0) restores the old largest-render-size feature exactly. From larpcity PR 6894 (gamingwithhomie, GPL-3.0-or-later, from VODKA). Not measured on this rig yet.',
   },
+  LARP_SHARPEN_UPSCALED: {
+    fps: 'not measured', risk: 'watch', why: 'On by default: where no sharpening is set, the upscaled picture gets a light 0.2 (DLSS: the sharpening pass and its output-sized copy; FSR: its own RCAS). A sharpening you set yourself is kept either way.',
+    speed: 'meh', picture: 'good', pictureText: 'a touch crisper',
+    simple: 'Makes the upscaled picture a little crisper when you have not picked a sharpening yourself.',
+    detail: 'From larpcity PR #6916 by gamingwithhomie (GPL-3.0-or-later): an upscaled picture is softer than a native one, so where the settings name no strength the layer now sharpens lightly at 0.2 (FSR\'s own RCAS under FSR, NVIDIA Image Scaling\'s pass under DLSS; nothing with the title\'s own upscaler). Upstream measured it on another PC (DLSS, no halo in its captures, frame rate within its run-to-run spread, one output-sized copy texture); not measured on this PC, and upstream did not run the FSR, HDR-output or frame-generation cases, so watch those. This switch only governs the unset case: a value from the settings file or LARP_SHARPENING is kept either way, and off stays a choice there. Switch off (0/off) restores the old unset-is-off behaviour, and the F10 menu then names off as the default again. No shader-cache impact (the pass is compiled at first use, as before).',
+  },
   LARP_RR_SPEC_ALBEDO: {
     fps: 'about the same', risk: 'safe', why: 'Off (bare F0) is the current picture; envbrdf is an experiment to A/B.',
     speed: 'meh', picture: 'meh', pictureText: 'unmeasured in game',

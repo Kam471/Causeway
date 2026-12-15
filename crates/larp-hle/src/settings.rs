@@ -464,7 +464,10 @@ fn ours(def: &Setting, value: Option<f64>) {
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
-        Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
+        // Unset: the light default of PR #6916 while `LARP_SHARPEN_UPSCALED`
+        // is on, the old 0 where it is 0/off; a strength that is set
+        // (settings file or `LARP_SHARPENING`) is kept either way.
+        Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or_else(larp_gpu::sharpen::default_strength)),
         Target::KeyPrompts => {}
         Target::VehicleCamera => crate::vehicle::set_auto_center_mode(crate::vehicle::AutoCenterMode::from_u8(value.map_or(1, |v| v as u8))),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
@@ -1091,6 +1094,29 @@ mod rt_preset_tests {
             assert_eq!(rt_preset(def.key, true), None, "{}", def.key);
             assert_eq!(env_var(def), def.env, "{}", def.key);
         }
+    }
+}
+
+#[cfg(test)]
+mod sharpening_default_tests {
+    use super::SETTINGS;
+    use larp_game::settings::sharpening_default_text;
+
+    /// PR #6916, adapted: the strength used where none is set is one the
+    /// menu offers and (switch on) the one it names as the default; with
+    /// the switch 0/off both the strength and the named default are the
+    /// old `off`, and `off` stays a choice either way.
+    #[test]
+    fn the_sharpening_left_unset_is_the_choice_the_menu_names() {
+        let s = SETTINGS.iter().find(|s| s.key == "upscaler_sharpening").expect("sharpening setting exists");
+        assert_eq!(sharpening_default_text(None), "0.2");
+        let choice = s.choices.iter().find(|c| c.text == "0.2").expect("the named default is one of the choices");
+        assert_eq!(choice.value, larp_gpu::sharpen::DEFAULT);
+        assert_eq!(larp_gpu::sharpen::unset_strength(None), larp_gpu::sharpen::DEFAULT);
+        assert_eq!(sharpening_default_text(Some("0")), "off");
+        assert_eq!(larp_gpu::sharpen::unset_strength(Some("0")), 0.0);
+        assert_eq!(larp_gpu::sharpen::unset_strength(Some("off")), 0.0);
+        assert!(s.choices.iter().any(|c| c.text == "off" && c.value == 0.0), "off stays a choice");
     }
 }
 

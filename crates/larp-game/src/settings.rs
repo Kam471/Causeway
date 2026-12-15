@@ -93,16 +93,33 @@ pub enum Target {
     OutputSize { width_at: usize, height_at: usize },
 }
 
+/// The menu text of the sharpening default for a given
+/// `LARP_SHARPEN_UPSCALED` text: `0.2` while the switch is on (its
+/// default), `off` where it is `0` or `off` (trimmed, any case), the
+/// pre-port behaviour. Pure, so both positions are tested without the
+/// environment; [`Target::layer_default`] reads the variable itself.
+pub fn sharpening_default_text(value: Option<&str>) -> &'static str {
+    match value {
+        Some(v) if { let v = v.trim(); v == "0" || v.eq_ignore_ascii_case("off") } => "off",
+        _ => "0.2",
+    }
+}
+
 impl Target {
     /// The text of what the layer does with one of its own options left
     /// at default; `None` for a field of the title's, whose default is the
     /// title's value.
-    pub const fn layer_default(self) -> Option<&'static str> {
+    pub fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR, else MVFG"),
             Target::UpscalerScale => Some("performance"),
-            Target::Sharpening => Some("off"),
+            // The one layer default a switch can move (`LARP_SHARPEN_UPSCALED`,
+            // larpcity PR #6916): light sharpening by default, off where the
+            // switch is 0/off, so the menu names what an unset option does.
+            Target::Sharpening => Some(sharpening_default_text(
+                std::env::var("LARP_SHARPEN_UPSCALED").ok().as_deref(),
+            )),
             Target::Exposure => Some("0.0 EV"),
             Target::Reflex => Some("on"),
             Target::Fullscreen => Some("off"),
@@ -859,6 +876,16 @@ mod when_tests {
         // say "at once" for it.
         let s = SETTINGS.iter().find(|s| s.key == "rt_local_shadows").expect("the option is there");
         assert!(matches!(s.when, When::Start(_)), "{:?}", s.when);
+    }
+
+    #[test]
+    fn sharpening_default_text_follows_the_upscaled_switch() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("anything")] {
+            assert_eq!(super::sharpening_default_text(on), "0.2", "{on:?}");
+        }
+        for off in [Some("0"), Some(" 0 "), Some("off"), Some("OFF")] {
+            assert_eq!(super::sharpening_default_text(off), "off", "{off:?}");
+        }
     }
 
     #[test]
