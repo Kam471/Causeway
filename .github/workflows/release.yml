@@ -170,7 +170,7 @@ jobs:
       - name: Assert the installer exists
         shell: pwsh
         run: |
-          $setup = Get-ChildItem 'target\release\bundle\nsis\*-setup.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          $setup = Get-ChildItem 'src-tauri\target\release\bundle\nsis\*-setup.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $setup -or $setup.Length -lt 5000000) { throw "NSIS setup missing or too small" }
           $setup | Format-List Name,Length
           $seven = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
