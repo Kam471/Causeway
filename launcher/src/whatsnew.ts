@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.24',
+    lines: [
+      'Layer v32: staging slots are reclaimed when a recording thread exits, and world-load pipeline reservations are serialized so concurrent loads cannot miss a slot',
+      'Launcher: compact Play and Last session (Details behind an expander), What New opens the Updates page instead of covering Play, tighter optional runtime row',
+    ],
+  },
+  {
     version: '1.4.23',
     lines: [
       'Layer v31: 8 GB graphics cards get more texture-streaming headroom, thinning can recover, and kept-texture drops are logged by reason',
