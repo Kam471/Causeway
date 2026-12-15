@@ -539,8 +539,9 @@ counter) and `queue.rs` (`drain_held(all)`, no PIX harness). No shader-cache imp
   `behind_work` ordering are unchanged; the waiters lock is still dropped before
   any queue drain, and the lock order is queue held -> fence waiters (also on
   `FenceWait` cancellation in `Drop`). Switch off registers nothing and waits on
-  the raw value, exactly as before. Tests: fence rewraps (sleeping/not-asleep/
-  switch-off/cancel-peer/direct-write) and two queue-object tests serialized by a
-  local lock (Causeway has no upstream `alone_in_process` spawner). Upstream's
-  process-wide signal-line test isolation and PIX drain tests were not ported;
+  the raw value (old semantics). Tests: fence rewraps (sleeping/not-asleep/
+  switch-off/cancel-peer/direct-write) and queue-object tests that drain for
+  real through `drain_held`, each alone in a child process (a local lock between
+  them would not exclude sibling tests draining the process-wide WAITING list).
+  Upstream's host signal-line flights and PIX drain tests were not ported;
   no live soak yet.

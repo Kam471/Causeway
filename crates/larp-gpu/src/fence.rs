@@ -503,6 +503,8 @@ mod tests {
         let f = Arc::new(TestFence::new(0));
         let waiting = Arc::clone(&f);
         let (send, returned) = std::sync::mpsc::channel();
+        let settled = Arc::new(AtomicBool::new(false));
+        let settled_w = Arc::clone(&settled);
         std::thread::spawn(move || {
             let ptr = waiting.ptr();
             let hr = wait_null_event_with_latch(
@@ -511,12 +513,16 @@ mod tests {
                 || {
                     set(ptr, 10);
                     set(ptr, 5);
+                    settled_w.store(true, Ordering::Release);
                 },
                 false,
             );
             let _ = send.send(hr);
         });
-        // The rewind hides the 10 again: still blocked after a grace period.
+        // Wait until the waiter has actually settled (so the negative
+        // window below cannot pass vacuously on a late-scheduled thread),
+        // then: the rewind hides the 10 again, still blocked.
+        assert!(wait_until_true(&settled, Duration::from_secs(2)));
         assert!(returned.recv_timeout(Duration::from_millis(150)).is_err());
         set(f.ptr(), 10);
         assert_eq!(returned.recv_timeout(Duration::from_secs(2)), Ok(S_OK));
