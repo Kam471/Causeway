@@ -2681,15 +2681,35 @@ mod tests {
         let reading_overlap = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
 
+        let readings_ok = Arc::new(AtomicUsize::new(0));
+        // Sets `stop` on drop (including panic unwind), so a failed
+        // assertion fails the test instead of leaving the reader threads
+        // spinning in `scope`'s join forever.
+        struct StopOnDrop(Arc<AtomicBool>);
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
         std::thread::scope(|scope| {
+            let _stop_on_drop = StopOnDrop(Arc::clone(&stop));
             for t in 0..4 {
                 let remapping = Arc::clone(&remapping);
                 let reading_overlap = Arc::clone(&reading_overlap);
+                let readings_ok = Arc::clone(&readings_ok);
                 let stop = Arc::clone(&stop);
                 scope.spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
+                        // Yield: back-to-back fast readings would otherwise
+                        // starve the remapper of a slot-free instant.
+                        std::thread::yield_now();
                         let addr = if t == 3 { base_b } else { base_a };
-                        if title_memory_reading_now(addr, PAGE).is_some() {
+                        // Bind the reading for the whole check: a bare
+                        // `... .is_some()` temporary drops before the body,
+                        // so the counters would not be covered by it.
+                        if let Some(reading) = title_memory_reading_now(addr, PAGE) {
+                            readings_ok.fetch_add(1, Ordering::SeqCst);
                             if addr == base_a {
                                 reading_overlap.fetch_add(1, Ordering::SeqCst);
                                 assert!(
@@ -2698,6 +2718,7 @@ mod tests {
                                 );
                                 reading_overlap.fetch_sub(1, Ordering::SeqCst);
                             }
+                            drop(reading);
                         }
                     }
                 });
@@ -2710,10 +2731,21 @@ mod tests {
                     "remap entered while overlapping reader active"
                 );
                 remapping.store(true, Ordering::SeqCst);
-                std::hint::spin_loop();
+                std::thread::yield_now();
                 remapping.store(false, Ordering::SeqCst);
+            }
+            // The remaps can outrun the readers' first scheduling, so wait
+            // (bounded) for them to land readings before stopping them:
+            // otherwise the exclusion checks above may have run vacuously.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while readings_ok.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
             }
             stop.store(true, Ordering::Relaxed);
         });
+        assert!(
+            readings_ok.load(Ordering::SeqCst) > 0,
+            "no reader ever held a reading"
+        );
     }
 }
