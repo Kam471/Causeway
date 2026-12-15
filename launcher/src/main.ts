@@ -5352,7 +5352,7 @@ function drawNews(): void {
   const versionLine = versionParts.length ? `<p class="cw-news-line">${versionParts.join(' · ')}</p>` : ''
   const layer = layerNewsFor(snap.build, 2)
   const expanded = layerAll && !!layer.current
-  const bullets = layer.current ? layerSummaryLines(layer.current, 4) : (news.oldVersion !== null ? recentHighlights(snap.version).slice(0, 4) : [])
+  const bullets = layer.current ? layerSummaryLines(layer.current, 2) : (news.oldVersion !== null ? recentHighlights(snap.version).slice(0, 3) : [])
   const bulletsHtml = bullets.length
     ? `<ul class="cw-news-list cw-news-bullets">${bullets.map(b => `<li class="cw-news-row">${esc(b)}</li>`).join('')}</ul>`
     : ''
@@ -5360,7 +5360,7 @@ function drawNews(): void {
     ? '<div class="cw-layer-news">' + layerReleaseHtml(layer.current, true) + layer.previous.map(r => layerReleaseHtml(r, false)).join('') + '</div>'
     : bulletsHtml
   const switchLine = addedCount
-    ? `<button type="button" class="btn sm ghost cw-news-switches" data-action="news-show">${icons.toggles}<span>${plural(addedCount, 'new switch', 'new switches')} since last time — See new switches</span></button>`
+    ? `<button type="button" class="btn sm ghost cw-news-switches" data-action="news-show">${icons.toggles}<span>Review ${plural(addedCount, 'new switch', 'new switches')} from this update</span></button>`
     : ''
   const fullButton = layer.current && !expanded
     ? '<button type="button" class="btn sm" data-action="layer-all">Full layer changelog</button>'
