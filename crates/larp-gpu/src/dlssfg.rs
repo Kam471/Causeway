@@ -2998,6 +2998,88 @@ fn pace_from_made() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
 }
 
+/// Whether `LARP_SL_MIDFRAME_WAIT_BOUND` leaves the bounded armed anchor
+/// wait on: unset, or anything but `0` / `off` / `false` (any case).
+fn midframe_wait_bound_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+/// `LARP_SL_MIDFRAME_WAIT_BOUND` (default on; `0`/`off`/`false` restores
+/// the plain anchor cap): when the pacer is armed on the first generated
+/// picture (`pace_from_made` set the anchor), a fence that never signals
+/// ends the wait at the longest of the plain cap, four title frame
+/// intervals and 250 ms, instead of the plain cap alone. Adapted from
+/// larpcity/larp issue #6879 and its `fix/refresh-midframe-wait` branch
+/// (chrisohearn, 3f1a41e7; GPL-3.0-or-later): upstream's midframe pacer
+/// waits unbounded while armed (`made || (!mid_armed && took >= most)`),
+/// which this tree does not have - here the anchor exists only while
+/// pacing-from-made is armed, so that is the armed case. The scheduled
+/// pictures still shift by at most the plain cap, exactly as before.
+fn midframe_wait_bound() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = midframe_wait_bound_from(std::env::var("LARP_SL_MIDFRAME_WAIT_BOUND").ok().as_deref());
+        crate::said_switch(
+            "LARP_SL_MIDFRAME_WAIT_BOUND",
+            on,
+            "frame generation: an armed anchor wait is bounded by four frame intervals / 250 ms",
+        )
+    })
+}
+
+/// The floor of the armed anchor wait (`LARP_SL_MIDFRAME_WAIT_BOUND`).
+const MIDFRAME_WAIT_FLOOR: Duration = Duration::from_millis(250);
+
+/// How long the pacer may wait for the first generated picture's fence:
+/// the plain cap `most` unless pacing-from-made is armed and the bound
+/// is on, when it is the longest of `most`, four frame intervals and
+/// [`MIDFRAME_WAIT_FLOOR`]. `interval.saturating_mul(4)` saturates
+/// instead of overflowing on a huge interval; a `Duration` has no
+/// non-finite value to clamp.
+fn anchor_wait_limit(interval: Duration, most: Duration, armed: bool, bound_on: bool) -> Duration {
+    if armed && bound_on {
+        interval.saturating_mul(4).max(most).max(MIDFRAME_WAIT_FLOOR)
+    } else {
+        most
+    }
+}
+
+/// What one look at the anchor fence comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnchorWait {
+    Made,
+    Wait,
+    TimedOut,
+}
+
+/// `made` always ends the wait (no behaviour change when the card has
+/// signalled, whenever it signals); otherwise the wait ends at `limit`.
+fn anchor_wait_decision(made: bool, took: Duration, limit: Duration) -> AnchorWait {
+    if made {
+        AnchorWait::Made
+    } else if took >= limit {
+        AnchorWait::TimedOut
+    } else {
+        AnchorWait::Wait
+    }
+}
+
+/// A timed-out anchor wait, as the fields said once per stall in the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AnchorStall {
+    fence: u64,
+    waited: Duration,
+    bound: Duration,
+}
+
+/// The stall to report for this look, if it timed out unverified.
+fn anchor_stall(fence: u64, made: bool, took: Duration, limit: Duration) -> Option<AnchorStall> {
+    match anchor_wait_decision(made, took, limit) {
+        AnchorWait::TimedOut => Some(AnchorStall { fence, waited: took, bound: limit }),
+        AnchorWait::Made | AnchorWait::Wait => None,
+    }
+}
+
 /// Whether the pacer thread runs at `THREAD_PRIORITY_HIGHEST`
 /// (`LARP_FG_PACER_PRIORITY=1`, from LarpCeption `7c8c211`, GPL-3.0): it
 /// shows the title's own picture at 2x (and every waiting one at more), and
@@ -3043,8 +3125,11 @@ fn pacer() {
         // it, the pictures that wait move by the time that took, so that
         // each follows the one before by a whole step. Looked at every half
         // millisecond; at most a quarter of the title's frame time is
-        // waited for or added, so the title's own picture stays ahead of
-        // its next present.
+        // added, so the title's own picture stays ahead of its next
+        // present. While pacing-from-made is armed the wait itself may
+        // run to the `LARP_SL_MIDFRAME_WAIT_BOUND` bound (the longest of
+        // that quarter, four frame intervals and 250 ms) before the
+        // same capped shift is applied.
         if let Some(p) = presenting.as_mut()
             && let Some((value, since)) = p.anchor
         {
@@ -3052,8 +3137,20 @@ fn pacer() {
             let made = unsafe { p.fence.GetCompletedValue() } >= value;
             let took = since.elapsed();
             let most = p.interval / 4;
-            if made || took >= most {
+            let bound_on = midframe_wait_bound();
+            let limit = anchor_wait_limit(p.interval, most, pace_from_made(), bound_on);
+            if anchor_wait_decision(made, took, limit) != AnchorWait::Wait {
                 p.anchor = None;
+                if bound_on
+                    && let Some(stall) = anchor_stall(value, made, took, limit)
+                {
+                    tracing::warn!(
+                        fence = stall.fence,
+                        waited = ?stall.waited,
+                        bound = ?stall.bound,
+                        "frame generation: timed out waiting for the first generated picture"
+                    );
+                }
                 let shift = took.min(most);
                 for (at, _) in p.waiting.iter_mut() {
                     *at += shift;
@@ -3293,5 +3390,96 @@ mod stuck_why_tests {
         assert_eq!(stuck_why(0, 1, 0, 0), Some(Why::OneFrame));
         // Refused counts with a clean last result claim no result.
         assert_eq!(stuck_why(0, 1, 10, 0), Some(Why::OneFrame));
+    }
+}
+
+#[cfg(test)]
+mod midframe_wait_tests {
+    use super::{
+        AnchorStall, AnchorWait, Duration, anchor_stall, anchor_wait_decision, anchor_wait_limit,
+        midframe_wait_bound_from,
+    };
+
+    #[test]
+    fn an_armed_never_signalling_wait_is_bounded() {
+        let interval = Duration::from_micros(33_333);
+        let most = interval / 4;
+        let limit = anchor_wait_limit(interval, most, true, true);
+        assert_eq!(limit, Duration::from_millis(250));
+        assert!(limit > most);
+        assert_eq!(
+            anchor_wait_decision(false, limit - Duration::from_millis(1), limit),
+            AnchorWait::Wait
+        );
+        assert_eq!(anchor_wait_decision(false, limit, limit), AnchorWait::TimedOut);
+        assert_eq!(anchor_wait_decision(false, limit * 2, limit), AnchorWait::TimedOut);
+    }
+
+    #[test]
+    fn an_armed_wait_that_signals_early_returns_made() {
+        let limit = Duration::from_millis(250);
+        assert_eq!(anchor_wait_decision(true, Duration::ZERO, limit), AnchorWait::Made);
+        assert_eq!(anchor_wait_decision(true, Duration::from_millis(1), limit), AnchorWait::Made);
+        // Made wins whenever it lands, even past the bound: no behaviour
+        // change on the made path.
+        assert_eq!(anchor_wait_decision(true, limit * 10, limit), AnchorWait::Made);
+    }
+
+    #[test]
+    fn a_not_armed_wait_keeps_the_plain_cap() {
+        let interval = Duration::from_micros(33_333);
+        let most = interval / 4;
+        assert_eq!(anchor_wait_limit(interval, most, false, true), most);
+        assert_eq!(anchor_wait_decision(false, most, most), AnchorWait::TimedOut);
+    }
+
+    #[test]
+    fn the_switch_off_restores_the_plain_cap_and_parses() {
+        assert!(midframe_wait_bound_from(None));
+        assert!(midframe_wait_bound_from(Some("1")));
+        assert!(midframe_wait_bound_from(Some("on")));
+        for off in ["0", "off", "OFF", " false ", " False"] {
+            assert!(!midframe_wait_bound_from(Some(off)), "{off:?}");
+        }
+        let interval = Duration::from_micros(33_333);
+        let most = interval / 4;
+        assert_eq!(anchor_wait_limit(interval, most, true, false), most);
+        assert_eq!(anchor_wait_limit(interval, most, false, false), most);
+    }
+
+    #[test]
+    fn unusual_intervals_clamp_without_overflow() {
+        // Zero interval: the 250 ms floor alone bounds the armed wait.
+        assert_eq!(
+            anchor_wait_limit(Duration::ZERO, Duration::ZERO, true, true),
+            Duration::from_millis(250)
+        );
+        // Four frame intervals wins over the floor and over the cap.
+        assert_eq!(
+            anchor_wait_limit(Duration::from_millis(100), Duration::from_millis(45), true, true),
+            Duration::from_millis(400)
+        );
+        // A plain cap above both wins over both, as upstream.
+        assert_eq!(
+            anchor_wait_limit(Duration::from_millis(33), Duration::from_millis(500), true, true),
+            Duration::from_millis(500)
+        );
+        // Huge interval: saturating multiplication, no overflow panic.
+        // A Duration has no non-finite (inf/NaN) value to clamp.
+        assert_eq!(
+            anchor_wait_limit(Duration::MAX, Duration::from_secs(500), true, true),
+            Duration::MAX
+        );
+    }
+
+    #[test]
+    fn a_stall_reports_fence_waited_and_bound_once_on_timeout() {
+        let limit = Duration::from_millis(250);
+        assert_eq!(
+            anchor_stall(7, false, Duration::from_millis(260), limit),
+            Some(AnchorStall { fence: 7, waited: Duration::from_millis(260), bound: limit })
+        );
+        assert_eq!(anchor_stall(7, true, Duration::from_millis(260), limit), None);
+        assert_eq!(anchor_stall(7, false, Duration::from_millis(10), limit), None);
     }
 }

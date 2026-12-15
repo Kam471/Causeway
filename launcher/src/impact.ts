@@ -690,6 +690,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'When frame generation sticks at one frame, fully release it and switch it back on, retrying each step.',
     detail: 'Normally a stuck generator is switched off to be switched on again with its resources kept. With this on, that off releases the resources instead, and the layer remembers the half-done cycle: a refused off is retried, then the switch-on, never a memory refusal (result 39). Off by default until tried in an A/B run; unset or 0 is the old behaviour exactly. Not measured on this rig yet.',
   },
+  LARP_SL_MIDFRAME_WAIT_BOUND: {
+    fps: 'no cost', risk: 'safe', why: 'On by default: only a first generated picture whose fence never signals waits longer, then the wait ends and is logged.',
+    speed: 'good', ...SAME,
+    simple: 'If the first generated picture never finishes, frame generation stops waiting for it and moves on.',
+    detail: 'The frame-generation pacer waits for the first generated picture to be made. While pacing from made is armed, a fence that never signals used to end the wait quickly at a quarter frame; now it waits at most the longest of that quarter, four whole frames and 250 ms, logs the fence and the elapsed wait once, then shifts the waiting pictures by the usual capped amount. A picture that does finish is timed exactly as before. Off (0) restores the old quarter-frame cap. Adapted from larpcity issue 6879 (chrisohearn, GPL-3.0-or-later). Not measured on this rig yet.',
+  },
   LARP_AUDIO_MMCSS: {
     fps: 'no cost', risk: 'safe', why: 'On: steadier sound.',
     speed: 'good', ...SAME,

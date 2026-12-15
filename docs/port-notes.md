@@ -550,3 +550,23 @@ counter) and `queue.rs` (`drain_held(all)`, no PIX harness). No shader-cache imp
   local lock (Causeway has no upstream `alone_in_process` spawner). Upstream's
   process-wide signal-line test isolation and PIX drain tests were not ported;
   no live soak yet.
+
+## Ports 12-15 (deep-dive-13 #2: larpcity issue #6879 midframe wait bound)
+
+Source: larpcity/larp issue #6879 by chrisohearn (Chris OHearn), "Bound the
+frame-generation wait when midframe pacing is armed", and its unmerged branch
+fix/refresh-midframe-wait at 3f1a41e7 (GPL-3.0-or-later). No shader-cache impact.
+
+- `LARP_SL_MIDFRAME_WAIT_BOUND` (default on, `0`/`off`/`false` restores): adapted,
+  not cherry-picked. Upstream's pacer waits unbounded while midframe pacing is
+  armed (`made || (!mid_armed && took >= most)`); Causeway's pacer has no
+  midframe pacer - its anchor exists only while pacing-from-made is armed and
+  already ended at a quarter frame interval. The port therefore bounds that
+  armed timeout path at the longest of the plain cap, four frame intervals and
+  250 ms, logs fence + waited + bound once per stall, and keeps the existing
+  capped shift (at most the plain cap) for the waiting pictures. The made path
+  is unchanged whenever the fence signals, and switch-off (or pacing-from-made
+  off, which never sets the anchor) is the old wait exactly. Tests:
+  `midframe_wait_tests` (armed never-signalling bounded, armed early-signal,
+  not-armed plain cap, switch parse/off, zero/large/huge intervals saturating,
+  stall log fields). Upstream's live repro was not done and none was done here.
