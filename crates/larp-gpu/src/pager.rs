@@ -851,39 +851,37 @@ impl State {
     }
 
     /// Commits `pages` pages from `page`, which a hand-out takes from the
-    /// free ones (none of them committed); false if the host refused. Pages
+    /// free ones (none of them committed); why, if the host refused. Pages
     /// kept at their give-back ([`keep_pages`]) are taken back as they are.
-    fn commit(&mut self, page: u32, pages: u32) -> bool {
+    /// With `LARP_COMMIT_LIMIT_SURVIVE` off a commit-limit refusal is
+    /// `Refusal::Room` and said as before, exactly the old behaviour.
+    fn commit(&mut self, page: u32, pages: u32) -> Result<(), Refusal> {
         if self.all_kept(page, pages) {
             self.unkeep(page, pages);
-            return true;
+            return Ok(());
         }
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages committed");
         let started = std::time::Instant::now();
         let Some(len) = (pages as usize).checked_mul(PAGE).filter(|&n| n != 0) else {
-            return false;
+            return Err(Refusal::Room);
         };
         let Some(at) = (page as usize).checked_mul(PAGE).and_then(|off| self.base.checked_add(off)) else {
-            return false;
+            return Err(Refusal::Room);
         };
         // SAFETY: inside the arena's reservation, which is ours.
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
+        // Read before anything else can set the thread's last error.
+        let error = done.is_null().then(std::io::Error::last_os_error);
         add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
-        if done.is_null() {
-            tracing::error!(
-                at = format_args!("{at:#x}"),
-                len = format_args!("{len:#x}"),
-                error = std::io::Error::last_os_error().to_string(),
-                "streamed memory: the host refused to commit pages of the arena; the hand-out is refused"
-            );
-            return false;
+        if let Some(error) = error {
+            return Err(commit_refused(at, len, &error));
         }
         add(COMMITS, 1);
         // The pages of them that were kept are already counted.
         let kept_taken = self.unkeep(page, pages);
         COMMITTED.fetch_add(len as u64 - u64::from(kept_taken) * PAGE as u64, Relaxed);
-        true
+        Ok(())
     }
 
     fn decommit_at(base: usize, page: u32, pages: u32) {
@@ -915,16 +913,16 @@ impl State {
 
     /// A block that holds `bytes`, handed out as `kind`: it counts `bytes`
     /// (a multiple of 64 KiB).
-    fn block(&mut self, bytes: u64, kind: Kind) -> Option<usize> {
+    fn block(&mut self, bytes: u64, kind: Kind) -> Result<usize, Refusal> {
         let order = order_for(bytes);
         let rounded = if harden() {
             if bytes == 0 || order > MAX_ORDER {
                 add(REFUSED_ROOM, 1);
-                return None;
+                return Err(Refusal::Room);
             }
             let Some(rounded) = round64k_checked(bytes) else {
                 add(REFUSED_ROOM, 1);
-                return None;
+                return Err(Refusal::Room);
             };
             rounded
         } else {
@@ -933,21 +931,21 @@ impl State {
         self.settle();
         let Some(page) = self.buddy.take(order) else {
             add(REFUSED_ROOM, 1);
-            return None;
+            return Err(Refusal::Room);
         };
         let Some(committed) = u32::try_from(rounded / PAGE as u64).ok().or_else(|| (!harden()).then(|| (rounded / PAGE as u64) as u32)) else {
             self.buddy.give(page, order);
             add(REFUSED_ROOM, 1);
-            return None;
+            return Err(Refusal::Room);
         };
-        if !self.commit(page, committed) {
+        if let Err(why) = self.commit(page, committed) {
             self.buddy.give(page, order);
-            add(REFUSED_ROOM, 1);
-            return None;
+            refuse(why);
+            return Err(why);
         }
         self.blocks.insert(page, Block { order: order as u8, kind, committed });
         self.counted = self.counted.saturating_add(rounded);
-        Some(self.address(page))
+        Ok(self.address(page))
     }
 
     /// Gives back the block at `address` that was handed out as `kind` for
@@ -1012,7 +1010,7 @@ impl State {
     /// `n` slots (1 to 16) in a small page of the class, from an existing
     /// page if one has them; a new page adds 64 KiB to the title's count,
     /// unless it stands at the budget.
-    fn slots(&mut self, t: &Locked, n: u32, gpu: bool) -> Option<usize> {
+    fn slots(&mut self, t: &Locked, n: u32, gpu: bool) -> Result<usize, Refusal> {
         if n <= 15 {
             let found = (n as usize..=16)
                 .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
@@ -1022,28 +1020,28 @@ impl State {
                 let slot = first_fit(s.used, n).expect("a page indexed by its longest free run has it");
                 s.used |= (((1u32 << n) - 1) as u16) << slot;
                 self.set_small(page, s);
-                return Some(self.address(page) + slot as usize * SLOT);
+                return Ok(self.address(page) + slot as usize * SLOT);
             }
         }
         if t.used() == t.budget() {
             add(REFUSED_BUDGET, 1);
-            return None;
+            return Err(Refusal::Budget);
         }
         self.settle();
         let Some(page) = self.buddy.take(0) else {
             add(REFUSED_ROOM, 1);
-            return None;
+            return Err(Refusal::Room);
         };
-        if !self.commit(page, 1) {
+        if let Err(why) = self.commit(page, 1) {
             self.buddy.give(page, 0);
-            add(REFUSED_ROOM, 1);
-            return None;
+            refuse(why);
+            return Err(why);
         }
         t.set_used(t.used().saturating_add(PAGE as u64));
         self.counted = self.counted.saturating_add(PAGE as u64);
         self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16 });
         add(SMALL_PAGES, 1);
-        Some(self.address(page))
+        Ok(self.address(page))
     }
 
     /// Gives back `n` slots from `address` (the title's
@@ -1114,6 +1112,67 @@ impl State {
         crate::texevents::unmapped(at, PAGE);
         // A fresh page of that class has all 16 slots free.
         FreedSlots::single(s.gpu, MAX_REUSABLE_SLOTS as u32)
+    }
+}
+
+/// Why a hand-out was refused, for its count ([`refuse`]) and for what the
+/// map's refusal tells the title (`alloc_map_under`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// The title's budget has no room for it.
+    Budget,
+    /// The arena has no free range for it, or the host refused its commit
+    /// for a reason other than the commit limit (or the switch is off).
+    Room,
+    /// The host refused its commit at the system's commit limit
+    /// (`larp_core::commit`).
+    CommitLimit,
+}
+
+/// Whether the first commit refused at the limit was said ([`commit_refused`]).
+static COMMIT_LIMIT_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A commit of the arena's `[at, at + len)` the host refused with `error`:
+/// said, and (at the commit limit, switch on) recorded for the crash report.
+/// The first refusal at the limit is said in full; the rest are counted
+/// ([`refuse`]). With the switch off this is the old behaviour exactly:
+/// every refusal said, counted as room.
+fn commit_refused(at: usize, len: usize, error: &std::io::Error) -> Refusal {
+    use larp_core::commit;
+    if !commit::survive_on() || !commit::is_commitment_limit(error) {
+        tracing::error!(
+            at = format_args!("{at:#x}"),
+            len = format_args!("{len:#x}"),
+            error = error.to_string(),
+            "streamed memory: the host refused to commit pages of the arena; the hand-out is refused"
+        );
+        return Refusal::Room;
+    }
+    commit::record_failure(commit::Subsystem::Pager, at, len, commit::ERROR_COMMITMENT_LIMIT);
+    if !COMMIT_LIMIT_SAID.swap(true, Relaxed) {
+        let figures = commit::system_commit_mib();
+        tracing::error!(
+            at = format_args!("{at:#x}"),
+            len = format_args!("{len:#x}"),
+            error = error.to_string(),
+            committed_mib = figures.map(|f| f.committed_mib),
+            limit_mib = figures.map(|f| f.limit_mib),
+            "streamed memory: Windows refused to commit pages of the arena at its commit limit; the hand-out is \
+             refused and the title told to evict streamed data. Close other applications, free disk space on the \
+             page file drive, or increase the Windows paging file size (said once; further refusals are counted \
+             in the per-frame line)"
+        );
+    }
+    Refusal::CommitLimit
+}
+
+/// A hand-out refused for `why` by a commit: counted. (A budget refusal
+/// counts itself where it refuses without trying a commit.)
+fn refuse(why: Refusal) {
+    match why {
+        Refusal::Budget => {}
+        Refusal::Room => add(REFUSED_ROOM, 1),
+        Refusal::CommitLimit => add(REFUSED_COMMIT, 1),
     }
 }
 
@@ -1534,6 +1593,7 @@ unsafe fn alloc_map_under(t: &Locked, map: *mut u8) -> Result<(), RefusalKind> {
         return Err(RefusalKind::Budget);
     };
     let mut done = 0;
+    let mut commit_limit_refused = false;
     for i in 0..count {
         let s = size(i);
         let gpu = i >= virtuals;
@@ -1542,7 +1602,13 @@ unsafe fn alloc_map_under(t: &Locked, map: *mut u8) -> Result<(), RefusalKind> {
         } else {
             st.block(round64k(s), if gpu { Kind::Gpu } else { Kind::Cpu })
         };
-        let Some(at) = at else { break };
+        let at = match at {
+            Ok(at) => at,
+            Err(why) => {
+                commit_limit_refused |= why == Refusal::CommitLimit;
+                break;
+            }
+        };
         // SAFETY: as above.
         unsafe { chunk(map, i).add(1).write_unaligned(at as u64) };
         done += 1;
@@ -1563,6 +1629,16 @@ unsafe fn alloc_map_under(t: &Locked, map: *mut u8) -> Result<(), RefusalKind> {
             }
         }
         add(REFUSED_MAPS, 1);
+        // The host is at its commit limit: tell the title its pool is
+        // starved so its streaming evicts what it holds and the returned
+        // blocks decommit back to the system (the budget path above starves
+        // it the same way; this tree has no streaming pause to wait out, so
+        // there is no pause to spare). The arena's room alone does not
+        // starve it. With the switch off the refusal is `Refusal::Room` and
+        // nothing is starved, exactly as before.
+        if commit_limit_refused {
+            t.starve();
+        }
         return Err(refusal_kind);
     }
     for i in 0..count {
@@ -1760,7 +1836,9 @@ const SYSTEM_NS: usize = 24;
 /// the nanoseconds in them.
 const IN_FLIGHT_ASKS: usize = 25;
 const IN_FLIGHT_NS: usize = 26;
-const COUNTS: usize = 27;
+/// Hand-outs refused at the host's commit limit ([`Refusal::CommitLimit`]).
+const REFUSED_COMMIT: usize = 27;
+const COUNTS: usize = 28;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static BREACHES: AtomicU64 = AtomicU64::new(0);
@@ -1843,7 +1921,8 @@ pub(crate) fn line(frames: f64) {
         "streamed memory per frame (the layer's allocator): handed out {:.1} CPU blocks, {:.1} GPU blocks, {:.1} CPU \
          slot runs, {:.1} GPU slot runs ({:.1} new small pages); given back {:.1} CPU blocks, {:.1} GPU blocks, \
          {:.1} CPU slot runs, {:.1} GPU slot runs ({:.1} small pages emptied, {:.2} trims, {:.2} blocks made small \
-         pages); refused {:.2} for the budget, {:.2} maps undone, {:.2} for room in the arena; blocks given back \
+         pages); refused {:.2} for the budget, {:.2} maps undone, {:.2} for room in the arena, {:.2} at the host's \
+         commit limit; blocks given back \
          under a read {:.2} (resting now {}); now in use {:.1} MB by its count, {:.1} MB by the title's \
          (g_mem_stream_pool_used, budget {:.1} MB), arena committed {:.1} MB ({:.1} commits and {:.1} decommits a \
          frame, {:.3} ms in them); {:.1} asks whether a storage read writes a block, {:.3} ms in them; \
@@ -1865,6 +1944,7 @@ pub(crate) fn line(frames: f64) {
         c[REFUSED_BUDGET],
         c[REFUSED_MAPS],
         c[REFUSED_ROOM],
+        c[REFUSED_COMMIT],
         c[RESTED],
         resting,
         mb(counted),
@@ -2327,5 +2407,20 @@ mod backoff_tests {
         assert_eq!(arena_pages(0), None);
         assert_eq!(arena_pages(PAGE), Some(1));
         assert_eq!(arena_pages(usize::MAX), None);
+    }
+}
+
+#[cfg(test)]
+mod commit_limit_tests {
+    use super::{Refusal, commit_refused};
+
+    #[test]
+    fn only_a_commit_limit_refusal_is_told_apart_from_room() {
+        // ERROR_COMMITMENT_LIMIT is 1455 (winerror.h); 487
+        // (ERROR_INVALID_ADDRESS) is a decoy.
+        let other = std::io::Error::from_raw_os_error(487);
+        assert_eq!(commit_refused(0x1000, 0x1000, &other), Refusal::Room);
+        let limit = std::io::Error::from_raw_os_error(1455);
+        assert_eq!(commit_refused(0x2000, 0x1000, &limit), Refusal::CommitLimit);
     }
 }

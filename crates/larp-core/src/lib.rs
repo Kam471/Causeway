@@ -1,5 +1,6 @@
 //! Shared plumbing for every larp crate and tool.
 //!
+//! * [`commit`]: Windows' commit limit: refusals recorded lock-free for the crash report, and the message that explains them.
 //! * [`config`]: where the user's files live (never inside the repository).
 //! * [`policy`]: the runtime half of rule #1, refusing to write
 //!   game-derived data into the source tree.
@@ -7,6 +8,7 @@
 //! * [`out`]: console lines that do not panic when they cannot be written.
 
 pub mod allocator;
+pub mod commit;
 pub mod config;
 pub mod i18n;
 pub mod logging;

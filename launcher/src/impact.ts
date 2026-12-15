@@ -408,6 +408,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Pipeline caching starts again after the PC runs low on memory.',
     detail: 'Caching resumes after a low memory moment. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_COMMIT_LIMIT_SURVIVE: {
+    fps: 'not measured', risk: 'safe', why: 'On: survives a full Windows commit limit instead of dying unexplained.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'When Windows memory is full, the game retries, evicts streamed data and explains instead of crashing.',
+    detail: 'Refused commits at the Windows commit limit (os error 1455) are retried after a yield, recorded for the crash report, and said once in full with the system commit figures and what to do; the streamed arena tells the title to evict so commit is freed, and the write-combined heap commits still-refused pages on touch. The crash report carries the last refusal, and the crash-dump thread stack is precommitted. From larpcity/larp PR #6784 (aptenstudio, GPL-3.0-or-later), adapted to this tree shapes. On by default; a "0" line restores the old behaviour exactly. Ported and unit-tested, not measured live yet, no shader-cache impact.',
+  },
   LARP_COMMIT_LOAD_FAST: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

@@ -423,6 +423,7 @@ export const META: Record<string, Meta> = {
   LARP_HITCH_MS: ['Long frame log limit', 'diagnostics', 'Logs what a long frame spent its time on. 0 = off', num('ms', { unset: '65' })],
   LARP_CRASH_DUMP: ['Crash dump size', 'diagnostics', 'Small by default. Full = full dump. 0 = none', { kind: 'text', unset: 'Small' }],
   LARP_CRASH_DUMP_OUT_OF_PROCESS: ['Crash dump outside the game', 'diagnostics', 'On by default. A second copy writes the dump; 0 = inside, as before', INV],
+  LARP_COMMIT_LIMIT_SURVIVE: ['Survive a full commit limit', 'diagnostics', 'On by default; 0 = old behaviour at the commit limit', INV],
   LARP_HEAP: ['Memory allocator', 'performance', 'Default is mimalloc. System = the OS heap', { kind: 'text', unset: 'mimalloc' }],
   LARP_FRAME_GENERATION: ['Smoother motion', 'frames', 'Frame generation: 2x, 3x or 4x the frames', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
   LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline/DLSS on RTX; FSR/MVFG any card; DLSS FG gives FSR on AMD', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],

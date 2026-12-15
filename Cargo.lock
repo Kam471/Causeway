@@ -234,6 +234,7 @@ dependencies = [
  "mimalloc",
  "thiserror",
  "tracing-subscriber",
+ "windows-sys",
 ]
 
 [[package]]
