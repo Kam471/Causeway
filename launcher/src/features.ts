@@ -196,6 +196,7 @@ export const META: Record<string, Meta> = {
   LARP_REFLEX_LIMIT: ['Reflex FPS limit', 'frames', 'Off: caps at 35 FPS, no gain', B],
   LARP_ASYNC_COMPUTE: ['Async compute', 'performance', 'Off: no gain here', B],
   LARP_COALESCE_SENDS: ['Merged sends', 'performance', 'Off: no gain here', B],
+  LARP_SUBMIT_FAST: ['Submit fast paths', 'performance', 'Off by default. Fewer locks and allocations on the submit thread; 1 = on', B],
   LARP_OPT_FENCE_WAIT: ['Fence wait', 'performance', 'On by default. 0 measured slower', INV],
   LARP_FENCE_LATCH: ['Fence wait latch', 'performance', 'On by default. A reached fence wait stays reached after a rewind', INV],
   LARP_PIECES_UPLOAD_ACCOUNT: ['Pieces upload accounting', 'performance', 'On by default. Takes deduct only queued bytes; cancels wake waiters', INV],

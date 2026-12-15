@@ -654,6 +654,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Sends GPU work in fewer batches. No gain here.',
     detail: 'Tested with async compute on 12-10: no FPS gain. Off.',
   },
+  LARP_SUBMIT_FAST: {
+    fps: 'not measured', risk: 'watch', why: 'Off: opt-in; not measured here.',
+    speed: 'meh', ...SAME,
+    simple: 'Does some submit-thread work with fewer locks and allocations. Off until tried here.',
+    detail: 'From VODKA pull request 2882 (skuza-oss, GPL-3.0-or-later), adapted behind one switch: waiting-slot drains take fewer locks, the small/copy list pools release finished lists in order, small uploads are sent by reference with prefix tails, a list with no submission steps skips them, and texture and mip scratch is reused. Upstream measured a leaner submit thread on another PC; not measured here. Off by default; only a "1" line turns it on, and anything else is the old behaviour. Unit-tested; no shader-cache impact.',
+  },
   LARP_OPT_FENCE_WAIT: {
     fps: '0: about -10% FPS', risk: 'safe', why: 'On: turning it off measured slower.',
     speed: 'good', ...SAME,
