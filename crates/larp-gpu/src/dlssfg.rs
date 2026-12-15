@@ -1239,13 +1239,17 @@ fn fg_warp_whole_matches_the_hosts_gate() {
 #[cfg(test)]
 #[test]
 fn warped_picture_is_used_only_for_the_path_that_recorded_it() {
-    use crate::framewarp::WarpPath::{FrameGeneration, RotationField};
+    use crate::framewarp::WarpPath::{FrameGeneration, RotationField, WarpedInputs};
     for recorded in [true, false] {
         assert!(!use_warped_picture(None, true, recorded));
         assert!(!use_warped_picture(Some(RotationField), false, recorded));
         assert!(!use_warped_picture(Some(FrameGeneration), false, recorded));
         assert!(use_warped_picture(Some(FrameGeneration), true, recorded));
         assert_eq!(use_warped_picture(Some(RotationField), true, recorded), recorded);
+        // Warped inputs (VODKA PR #2746) consume the warp like FrameGeneration:
+        // the recorded warp IS the shown picture plus the tagged inputs.
+        assert!(!use_warped_picture(Some(WarpedInputs), false, recorded));
+        assert!(use_warped_picture(Some(WarpedInputs), true, recorded));
     }
 }
 
@@ -1290,6 +1294,10 @@ struct Presenting {
     warp_field: Option<crate::framewarp::field::Field>,
     /// The field was refused: no warp on the FG list until a resize.
     field_refused: bool,
+    /// DLSS-G depth/vectors re-projected to the warped camera (VODKA PR #2746).
+    warp_inputs: crate::framewarp::reproject::Reproject,
+    /// Those inputs were refused: the field choice decides until a resize.
+    inputs_refused: bool,
     /// Things lists of ours name, each until our fence passes its value.
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// The pictures still to show of the title's last frame, with their times.
@@ -1345,6 +1353,8 @@ impl Presenting {
             refused: None,
             warp_field: None,
             field_refused: false,
+            warp_inputs: Default::default(),
+            inputs_refused: false,
             retiring: Vec::new(),
             waiting: VecDeque::new(),
             last: None,
@@ -2551,7 +2561,7 @@ fn fg_warp_whole(size: [u32; 2], window: [u32; 2], over_sizes: &[[u32; 2]], expo
 fn use_warped_picture(path: Option<crate::framewarp::WarpPath>, warped: bool, recorded: bool) -> bool {
     use crate::framewarp::WarpPath;
     warped && match path {
-        Some(WarpPath::FrameGeneration) => true,
+        Some(WarpPath::FrameGeneration | WarpPath::WarpedInputs) => true,
         Some(WarpPath::RotationField) => recorded,
         _ => false,
     }
@@ -2654,38 +2664,6 @@ fn streamline_frame(
             SL_GAP_RESETS.fetch_add(1, Relaxed);
         }
     }
-    let before = earlier.unwrap_or(view);
-    let [right, up, forward, position] = view.axes();
-    let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
-    let mut constants = crate::streamline::Constants::default();
-    constants.view_to_clip = single(&view.to_clip);
-    constants.clip_to_view = single(&view.from_clip);
-    constants.clip_to_prev_clip = single(&view.clip_to_clip_of(&before));
-    constants.prev_clip_to_clip = single(&before.clip_to_clip_of(&view));
-    constants.jitter = inputs.jitter;
-    // Streamline wants the vectors normalised (a screen's width is 1): the
-    // upscaler's scale (to pixels of the vectors' texture) over that size,
-    // as Darner gives it.
-    constants.mvec_scale = [
-        scale(inputs.vectors_scale[0]) / inputs.vectors_size[0].max(1) as f32,
-        scale(inputs.vectors_scale[1]) / inputs.vectors_size[1].max(1) as f32,
-    ];
-    constants.position = position;
-    constants.up = up;
-    constants.right = right;
-    constants.forward = forward;
-    constants.near = view.near;
-    constants.far = view.far;
-    constants.fov = view.fov;
-    constants.aspect = view.aspect;
-    constants.depth_inverted = u8::from(inputs.depth_inverted);
-    constants.camera_motion_included = 1;
-    constants.motion_vectors_3d = 0;
-    constants.reset = u8::from(reset);
-    constants.motion_vectors_jittered = u8::from(inputs.vectors_jittered);
-    if !crate::streamline::set_constants(frame, &constants) {
-        return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed);
-    }
     let mut side = held(&SL_SIDE);
     if side.is_none() {
         *side = Presenting::new(host, swap_chain, (window, format));
@@ -2694,7 +2672,9 @@ fn streamline_frame(
     // The HUD-less colour, at the back buffer's size: the title's picture
     // before its interface planes and our panel go over it (a copy where it
     // has the window's size, drawn stretched where not). With it DLSS-G
-    // leaves the interface and the panel out of what it moves.
+    // leaves the interface and the panel out of what it moves. Made before
+    // the constants (VODKA PR #2746) so a warped-inputs warp can be decided
+    // here and the constants name the camera the warped picture shows.
     let hudless: Option<ID3D12Resource> = if size == window {
         p.pictures_for(size, format, 0, &[]).map(|pictures| pictures.kept.clone())
     } else {
@@ -2715,8 +2695,82 @@ fn streamline_frame(
         })
         .collect();
     let whole = fg_warp_whole(size, window, &over_sizes, crate::planes::exposure_active());
-    let wanted_path = crate::framewarp::generation_path(p.field_refused);
+    let wanted_path = crate::framewarp::generation_path(p.field_refused, p.inputs_refused);
     let path = if whole { wanted_path } else { None };
+    let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
+    // Streamline wants the vectors normalised (a screen's width is 1): the
+    // upscaler's scale (to pixels of the vectors' texture) over that size,
+    // as Darner gives it.
+    let mvec_scale = [
+        scale(inputs.vectors_scale[0]) / inputs.vectors_size[0].max(1) as f32,
+        scale(inputs.vectors_scale[1]) / inputs.vectors_size[1].max(1) as f32,
+    ];
+    // Causeway's `reset` (the resume-reset superset of upstream's inputs.reset
+    // with no earlier frame) drives the predictor on every path, as before.
+    let fw_in = crate::framewarp::WarpFrameInputs {
+        depth: inputs.copies.depth.clone(),
+        depth_size: inputs.render,
+        depth_inverted: inputs.depth_inverted,
+        reset,
+        view,
+        consumed: inputs.consumed,
+    };
+    // With warped inputs the warp is decided here, before the constants, which
+    // then name the camera the warped picture shows. Everything that can fail
+    // is readied first. A frame that cannot be readied stays as rendered: its
+    // constants name `view`, exactly as the old paths did.
+    let warped_before = p.warp_inputs.before.take().filter(|_| !fw_in.reset);
+    let mut warped_inputs_now = None;
+    let mut reproject = None;
+    let mut reprojected = None;
+    let mut plan = None;
+    if path == Some(crate::framewarp::WarpPath::WarpedInputs) && hudless.is_some() && !stretch {
+        match p.warp_inputs.ready(
+            &host.device,
+            &inputs.copies.depth,
+            inputs.render,
+            &inputs.copies.vectors,
+            inputs.vectors_size,
+            mvec_scale,
+        ) {
+            Ok(ready) => {
+                plan = ready.as_ref().and_then(|_| {
+                    crate::framewarp::plan_warp(host, window, format, &fw_in, crate::framewarp::WarpPath::WarpedInputs)
+                });
+                reproject = ready;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "frame warp: DLSS-G inputs cannot follow the warp, using the distortion field until resize");
+                p.inputs_refused = true;
+            }
+        }
+    }
+    let fg_view = plan.as_ref().map_or(view, |plan| plan.target);
+    let before = earlier.unwrap_or(fg_view);
+    let [right, up, forward, position] = fg_view.axes();
+    let mut constants = crate::streamline::Constants::default();
+    constants.view_to_clip = single(&fg_view.to_clip);
+    constants.clip_to_view = single(&fg_view.from_clip);
+    constants.clip_to_prev_clip = single(&fg_view.clip_to_clip_of(&before));
+    constants.prev_clip_to_clip = single(&before.clip_to_clip_of(&fg_view));
+    constants.jitter = inputs.jitter;
+    constants.mvec_scale = mvec_scale;
+    constants.position = position;
+    constants.up = up;
+    constants.right = right;
+    constants.forward = forward;
+    constants.near = fg_view.near;
+    constants.far = fg_view.far;
+    constants.fov = fg_view.fov;
+    constants.aspect = fg_view.aspect;
+    constants.depth_inverted = u8::from(inputs.depth_inverted);
+    constants.camera_motion_included = 1;
+    constants.motion_vectors_3d = 0;
+    constants.reset = u8::from(reset);
+    constants.motion_vectors_jittered = u8::from(inputs.vectors_jittered);
+    if !crate::streamline::set_constants(frame, &constants) {
+        return off(&mut earlier, &FAILED[Generator::Dlss.index()], Why::Failed);
+    }
     let mut work = crate::framewarp::WarpWork::default();
     let mut field = p.warp_field.take();
     let mut field_recorded = false;
@@ -2736,17 +2790,25 @@ fn streamline_frame(
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
                     crate::barriers::record_textures(list, &unread);
                 } else {
-                    let target = path.and_then(|path| {
-                        let fw_in = crate::framewarp::WarpFrameInputs {
-                            depth: inputs.copies.depth.clone(),
-                            depth_size: inputs.render,
-                            depth_inverted: inputs.depth_inverted,
-                            reset,
-                            view,
-                            consumed: inputs.consumed,
-                        };
-                        crate::framewarp::record_warp(host, list, shown, window, format, &fw_in, path, &mut work)
-                    });
+                    let target = match path {
+                        Some(crate::framewarp::WarpPath::WarpedInputs) => plan.as_ref().and_then(|plan| {
+                            crate::framewarp::record_planned(host, list, shown, window, &fw_in, plan, &mut work)
+                        }),
+                        Some(path) => crate::framewarp::record_warp(host, list, shown, window, format, &fw_in, path, &mut work),
+                        None => None,
+                    };
+                    if let Some(ready) = reproject.take() {
+                        (warped_inputs_now, reprojected) = ready.record(
+                            &host.device,
+                            list,
+                            &inputs.copies.depth,
+                            &inputs.copies.vectors,
+                            &view,
+                            target.as_ref(),
+                            warped_before,
+                            mvec_scale,
+                        );
+                    }
                     // After the first warp explicitly write a zero field on
                     // still frames. Never recycle the preceding rotation.
                     if path == Some(crate::framewarp::WarpPath::RotationField) && (target.is_some() || field.is_some()) {
@@ -2783,16 +2845,21 @@ fn streamline_frame(
             }
         }
         let extent = |w: u32, h: u32| crate::streamline::Extent { top: 0, left: 0, width: w, height: h };
+        const _: () = assert!(INPUT_REST.0 == crate::framewarp::reproject::REST.0);
+        let (tag_depth, tag_vectors) = match &reprojected {
+            Some(output) => (&output.depth, &output.vectors),
+            None => (&inputs.copies.depth, &inputs.copies.vectors),
+        };
         tagged = crate::streamline::tag(
             frame,
             list,
             crate::streamline::Tag {
-                texture: &inputs.copies.depth,
+                texture: tag_depth,
                 state: INPUT_REST.0 as u32,
                 extent: extent(inputs.render[0], inputs.render[1]),
             },
             crate::streamline::Tag {
-                texture: &inputs.copies.vectors,
+                texture: tag_vectors,
                 state: INPUT_REST.0 as u32,
                 extent: extent(inputs.vectors_size[0], inputs.vectors_size[1]),
             },
@@ -2813,6 +2880,10 @@ fn streamline_frame(
         );
     });
     p.retire(Box::new((hudless.clone(), inputs.copies.clone())));
+    if let Some(output) = reprojected {
+        p.retire(Box::new(output));
+    }
+    p.warp_inputs.before = warped_inputs_now;
     // Unconditional (as Vodka retires): the work and, only when it recorded, the
     // field clone are held to this present's fence on every path, so no queued
     // command can ever name a resource dropped at scope end.
@@ -2865,7 +2936,7 @@ fn streamline_frame(
     }
     let accepted = crate::streamline::dlssg(true, count);
     if keeps_earlier_after_on(resume_reset_on, accepted) {
-        *earlier = Some(view);
+        *earlier = Some(fg_view);
         if resume_reset_on {
             *held(&SL_LAST_TAGGED) = Some(now);
         }
@@ -3096,6 +3167,8 @@ pub(crate) fn before_resize() -> bool {
         p.wait();
         p.warp_field = None;
         p.field_refused = false;
+        p.warp_inputs = Default::default();
+        p.inputs_refused = false;
         crate::framewarp::set_field_refused(false);
     }
     let mut presenting = held(&PRESENTING);
