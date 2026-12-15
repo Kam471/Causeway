@@ -2837,12 +2837,73 @@ fn commit_throttle_enabled() -> bool {
     })
 }
 
+/// Memory headroom thresholds for the bulk compile throttle
+/// ([`wait_for_commit_headroom`]): extra workers pause while Windows commit
+/// headroom is under `commit_low` (resuming at `commit_resume`) or, with
+/// `LARP_RAM_GUARD`, free physical RAM is under `ram_low` (resuming at
+/// `ram_resume`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BulkThresholds {
+    commit_low: u64,
+    commit_resume: u64,
+    ram_low: u64,
+    ram_resume: u64,
+}
+
+const BULK_DEFAULT: BulkThresholds = BulkThresholds {
+    commit_low: 4 << 30,
+    commit_resume: 6 << 30,
+    ram_low: 2 << 30,
+    ram_resume: 3 << 30,
+};
+
+/// On 16 GiB PCs the title and Windows leave about 1-2 GiB of free physical
+/// RAM during startup, so the default thresholds held the startup pipeline
+/// queue to two workers and the title waited minutes for it. Halve them
+/// there: commit headroom is still several GiB and the workers' memory can
+/// be paged (VODKA PR #2915, skuza-oss/vodka, GPL-3.0-or-later).
+const BULK_16G: BulkThresholds = BulkThresholds {
+    commit_low: 2 << 30,
+    commit_resume: 3 << 30,
+    ram_low: 1 << 30,
+    ram_resume: 1536 << 20,
+};
+
+/// Whether a host with `total_bytes` of installed physical RAM takes the
+/// halved thresholds: at most 16 GiB (a 16 GiB PC reports a little under).
+fn bulk_16g_applies(total_bytes: Option<u64>) -> bool {
+    total_bytes.is_some_and(|n| n > 0 && (n >> 30) <= 16)
+}
+
+/// The thresholds for a host: halved on a <=16 GiB host when the switch is on.
+fn bulk_thresholds_for(enabled: bool, total_bytes: Option<u64>) -> BulkThresholds {
+    if enabled && bulk_16g_applies(total_bytes) { BULK_16G } else { BULK_DEFAULT }
+}
+
+/// `LARP_BULK_16G` (default on; `0` or `off` restores the old thresholds on
+/// every host): the bulk compile throttle thresholds for this host, read
+/// once from its installed physical RAM ([`crate::host::physical_memory`]).
+fn bulk_thresholds() -> BulkThresholds {
+    static T: OnceLock<BulkThresholds> = OnceLock::new();
+    *T.get_or_init(|| {
+        let enabled = crate::portswitch::env_on("LARP_BULK_16G");
+        let total = crate::host::physical_memory().map(|m| m.total_bytes);
+        let thresholds = bulk_thresholds_for(enabled, total);
+        if thresholds == BULK_16G {
+            tracing::info!(
+                total_gib = total.map_or(0, |n| n >> 30),
+                "pipelines: a <=16 GiB host; bulk compile throttle thresholds halved so its workers keep building when RAM is low (LARP_BULK_16G=0 to disable)"
+            );
+        }
+        thresholds
+    })
+}
+
 /// Whether the bulk compile throttle is (or stays) engaged at `avail` bytes of
-/// commit headroom: starts below 4 GiB, ends above 6 GiB (vodka 5120b1b, #129).
-fn commit_throttled(was: bool, avail: u64) -> bool {
-    const LOW_BYTES: u64 = 4 << 30;
-    const RESUME_BYTES: u64 = 6 << 30;
-    if was { avail < RESUME_BYTES } else { avail < LOW_BYTES }
+/// commit headroom: starts below `t.commit_low`, ends above `t.commit_resume`
+/// (vodka 5120b1b, #129; halved on <=16 GiB hosts by `LARP_BULK_16G`, VODKA PR #2915).
+fn commit_throttled(was: bool, avail: u64, t: BulkThresholds) -> bool {
+    if was { avail < t.commit_resume } else { avail < t.commit_low }
 }
 
 /// `LARP_RAM_GUARD` (default on; `0`/`off` gives the old behaviour): the bulk compile throttle
@@ -2858,17 +2919,18 @@ fn ram_guard_enabled() -> bool {
 }
 
 /// Whether the throttle is (or stays) engaged at `phys_free` bytes of free physical memory:
-/// starts below 2 GiB, ends above 3 GiB (vodka v0.5.4's levels). Never with the guard off.
-fn ram_throttled(guard: bool, was: bool, phys_free: u64) -> bool {
-    const LOW_BYTES: u64 = 2 << 30;
-    const RESUME_BYTES: u64 = 3 << 30;
-    guard && if was { phys_free < RESUME_BYTES } else { phys_free < LOW_BYTES }
+/// starts below `t.ram_low`, ends above `t.ram_resume` (vodka v0.5.4's levels;
+/// halved on <=16 GiB hosts by `LARP_BULK_16G`, VODKA PR #2915). Never with the guard off.
+fn ram_throttled(guard: bool, was: bool, phys_free: u64, t: BulkThresholds) -> bool {
+    guard && if was { phys_free < t.ram_resume } else { phys_free < t.ram_low }
 }
 
 /// Bulk compile (menu hold) keeps every worker busy; on a PC with many cores and
 /// little commit headroom that can exhaust Windows' commit charge. A worker past
-/// the first two waits here while headroom is below 4 GiB, until it is above 6 GiB
-/// (and, with `LARP_RAM_GUARD`, while free physical memory is below 2 GiB, until it is above 3 GiB).
+/// the first two waits here while headroom is below the thresholds' commit low,
+/// until it is above its resume (and, with `LARP_RAM_GUARD`, while free physical
+/// memory is below its RAM low, until it is above its resume). On a <=16 GiB host
+/// both pairs are halved (`LARP_BULK_16G`, VODKA PR #2915).
 fn wait_for_commit_headroom(worker: usize) {
     const SAMPLE_STRIDE: u64 = 16;
     static CHECKS: AtomicU64 = AtomicU64::new(0);
@@ -2882,9 +2944,10 @@ fn wait_for_commit_headroom(worker: usize) {
         return;
     }
     let guard = ram_guard_enabled();
+    let thresholds = bulk_thresholds();
     let Some(mut sample) = SystemCommit::sample() else { return };
     let mut avail = sample.headroom();
-    if !commit_throttled(already, avail) && !ram_throttled(guard, already, sample.phys_free) {
+    if !commit_throttled(already, avail, thresholds) && !ram_throttled(guard, already, sample.phys_free, thresholds) {
         return;
     }
     THROTTLED.store(true, Ordering::Relaxed);
@@ -2893,10 +2956,12 @@ fn wait_for_commit_headroom(worker: usize) {
             avail_mb = avail >> 20,
             phys_free_mb = sample.phys_free >> 20,
             ram_guard = guard,
+            commit_low_mb = thresholds.commit_low >> 20,
+            ram_low_mb = thresholds.ram_low >> 20,
             "host pipeline workers: low Windows commit headroom or free memory; throttling bulk compile to 2 workers until memory drains"
         );
     }
-    while commit_throttled(true, avail) || ram_throttled(guard, true, sample.phys_free) {
+    while commit_throttled(true, avail, thresholds) || ram_throttled(guard, true, sample.phys_free, thresholds) {
         std::thread::sleep(Duration::from_millis(100));
         match SystemCommit::sample() {
             Some(c) => {
@@ -3478,10 +3543,10 @@ mod tests {
 
     #[test]
     fn commit_throttle_has_hysteresis() {
-        assert!(!commit_throttled(false, 5 << 30));
-        assert!(commit_throttled(false, 3 << 30));
-        assert!(commit_throttled(true, 5 << 30));
-        assert!(!commit_throttled(true, 7 << 30));
+        assert!(!commit_throttled(false, 5 << 30, BULK_DEFAULT));
+        assert!(commit_throttled(false, 3 << 30, BULK_DEFAULT));
+        assert!(commit_throttled(true, 5 << 30, BULK_DEFAULT));
+        assert!(!commit_throttled(true, 7 << 30, BULK_DEFAULT));
     }
 
     #[test]
@@ -3504,12 +3569,49 @@ mod tests {
 
     #[test]
     fn ram_guard_has_hysteresis_and_is_off_when_asked() {
-        assert!(!ram_throttled(true, false, 2500 << 20));
-        assert!(ram_throttled(true, false, 1 << 30));
-        assert!(ram_throttled(true, true, 2500 << 20));
-        assert!(!ram_throttled(true, true, 4 << 30));
-        assert!(!ram_throttled(false, false, 0));
-        assert!(!ram_throttled(false, true, 0));
+        assert!(!ram_throttled(true, false, 2500 << 20, BULK_DEFAULT));
+        assert!(ram_throttled(true, false, 1 << 30, BULK_DEFAULT));
+        assert!(ram_throttled(true, true, 2500 << 20, BULK_DEFAULT));
+        assert!(!ram_throttled(true, true, 4 << 30, BULK_DEFAULT));
+        assert!(!ram_throttled(false, false, 0, BULK_DEFAULT));
+        assert!(!ram_throttled(false, true, 0, BULK_DEFAULT));
+    }
+
+    #[test]
+    fn bulk_16g_thresholds_halve_both_guards_on_small_hosts() {
+        // At most 16 GiB installed takes the halved thresholds (a 16 GiB PC
+        // reports a little under); larger or unknown hosts keep the defaults,
+        // and the switch off restores the defaults on every host.
+        assert!(bulk_16g_applies(Some(16 << 30)));
+        assert!(bulk_16g_applies(Some((16 << 30) - 1)));
+        assert!(bulk_16g_applies(Some(8 << 30)));
+        assert!(!bulk_16g_applies(Some(17 << 30)));
+        assert!(!bulk_16g_applies(Some(32 << 30)));
+        assert!(!bulk_16g_applies(None));
+        assert!(!bulk_16g_applies(Some(0)));
+        assert_eq!(bulk_thresholds_for(true, Some(16 << 30)), BULK_16G);
+        assert_eq!(bulk_thresholds_for(false, Some(16 << 30)), BULK_DEFAULT);
+        assert_eq!(bulk_thresholds_for(true, Some(32 << 30)), BULK_DEFAULT);
+        assert_eq!(bulk_thresholds_for(true, None), BULK_DEFAULT);
+        // Commit pauses below 2 GiB and resumes at 3 GiB on a 16 GiB host.
+        assert!(!commit_throttled(false, BULK_16G.commit_low, BULK_16G));
+        assert!(commit_throttled(false, BULK_16G.commit_low - 1, BULK_16G));
+        assert!(commit_throttled(true, BULK_16G.commit_resume - 1, BULK_16G));
+        assert!(!commit_throttled(true, BULK_16G.commit_resume, BULK_16G));
+        // Free RAM pauses below 1 GiB and resumes at 1.5 GiB there.
+        assert!(!ram_throttled(true, false, BULK_16G.ram_low, BULK_16G));
+        assert!(ram_throttled(true, false, BULK_16G.ram_low - 1, BULK_16G));
+        assert!(ram_throttled(true, true, BULK_16G.ram_resume - 1, BULK_16G));
+        assert!(!ram_throttled(true, true, BULK_16G.ram_resume, BULK_16G));
+        assert!(!ram_throttled(false, false, 0, BULK_16G));
+        // The startup case upstream reports: 1-2 GiB free physical RAM on a
+        // 16 GiB PC no longer pauses the extra workers (it does by default).
+        assert!(!ram_throttled(true, false, 1500 << 20, BULK_16G));
+        assert!(ram_throttled(true, false, 1500 << 20, BULK_DEFAULT));
+        assert!(ram_throttled(true, true, 1500 << 20, BULK_16G));
+        assert!(ram_throttled(true, true, 1500 << 20, BULK_DEFAULT));
+        assert!(!ram_throttled(true, true, 1600 << 20, BULK_16G));
+        assert!(ram_throttled(true, true, 1600 << 20, BULK_DEFAULT));
     }
 
     #[test]
