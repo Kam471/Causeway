@@ -50,23 +50,23 @@ export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
     version: '1.4.24',
     lines: [
-      'Layer v32: staging slots are reclaimed when a recording thread exits, and world-load pipeline reservations are serialized so concurrent loads cannot miss a slot',
-      'Launcher: compact Play and Last session (Details behind an expander), What New opens the Updates page instead of covering Play, tighter optional runtime row',
+      'Layer v32: temporary graphics memory is released again after background upload work finishes, and loading a new area is more reliable when two loads run close together',
+      'Launcher: a tidier Play page — Last session is one short summary with Details when you want more, What\'s new opens the Updates page instead of covering Play, and optional add-ons fit on one compact line',
     ],
   },
   {
     version: '1.4.23',
     lines: [
-      'Layer v31: 8 GB graphics cards get more texture-streaming headroom, thinning can recover, and kept-texture drops are logged by reason',
-      'Launcher: a dedicated Updates & news page, real one-click optional runtime health on Play, game-file repair, larger hint-text contrast and a one-line Play title',
+      'Layer v31: graphics cards with 8 GB of memory now keep a safety margin while streaming, and skipped pieces are logged with a clear reason',
+      'Launcher: a dedicated Updates & news page, one-click optional add-on setup on Play, game-file repair, easier-to-read small text and a one-line Play title',
     ],
   },
   {
     version: '1.4.22',
     lines: [
-      'Plug and play: the setup now carries the play files and layer, provisions a new play folder on first use, and updates them on later starts without touching saves, settings, cache or launcher.json',
+      'Plug and play: the setup now carries the play files and layer, sets up a new play folder on first use, and updates them on later starts without touching saves, settings, cache or launcher.json',
       'What\'s new now includes a game-layer changelog: the installed layer build, what changed, grouped by area, and the previous builds on demand',
-      'Layer v29: Reflex reset deferral, opt-in final SubmitEnd, DirectStorage 1450 retry and a store-header guard',
+      'Layer v29: steadier Reflex setting changes, a safer final Reflex signal, storage reads that recover from low memory and a cache-index guard',
     ],
   },
   {

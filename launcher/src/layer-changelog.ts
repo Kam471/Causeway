@@ -1,5 +1,5 @@
 // Layer changelog: what changed in each installed game-layer build, in plain words.
-// The launcher reads the build name from the play folder marker (v29 <hash>), so the sheet can
+// The launcher reads the build name from the play folder marker (v32 <hash>), so the sheet can
 // say what the player actually got. Data lives here, not on the network; tests in
 // tests/layerchangelog.test.ts. Switches keep their technical names in Advanced only.
 
@@ -11,7 +11,7 @@ export interface LayerGroup {
 }
 
 export interface LayerRelease {
-  /** build number, as in the installed marker (v29 -> 29) */
+  /** build number, as in the installed marker (v32 -> 32) */
   version: number
   /** a short name for the release, not a marketing title */
   name: string
@@ -24,200 +24,201 @@ export interface LayerRelease {
 export const LAYER_RELEASES: LayerRelease[] = [
   {
     version: 32,
-    name: "Staging slots and world-load reservations",
-    summary: "Unused staging slots come back when a recording thread exits, and world-load pipeline reservations no longer race each other.",
+    name: "Longer sessions and safer loading",
+    summary: "Long play sessions free up graphics memory again, and loading a new area no longer trips over another load.",
     groups: [
       { title: "Stability", items: [
-        "When a recording thread exits, the unused staging slots it held are returned instead of being kept forever (on by default).",
-        "World-load pipeline place reservations and worker releases are serialized, so concurrent loads cannot claim or lose the same place (on by default).",
+        "Temporary graphics memory is released again once background upload work is finished, so long sessions are less likely to slow down or run out of memory.",
+        "Fixed a rare loading problem where two world loads starting close together could get in each other's way and stall or crash the load.",
       ] },
     ],
   },
   {
     version: 31,
-    name: "8 GB stream-pool headroom",
-    summary: "Stream pools keep headroom on 8 GB cards, and the kept-drop log line is split so it is easier to read.",
+    name: "Memory fix for 8 GB graphics cards",
+    summary: "Streaming now keeps a safety margin on 8 GB cards, and skipped pieces are logged with a clear reason.",
     groups: [
       { title: "Memory", items: [
-        "Stream pools keep 8 GB headroom instead of assuming more VRAM is free (on by default).",
-        "The kept-drop diagnostic line is split from the main stream log line.",
+        "On 8 GB graphics cards, streaming keeps a safety margin instead of assuming more video memory is free. This reduces stutter and out-of-memory crashes.",
+        "When a stream piece has to be skipped, the log now says so clearly instead of mixing it into the main streaming line.",
       ] },
     ],
   },
   {
     version: 30,
-    name: "Faster world loads and startup",
-    summary: "World loads no longer stall in the commit guard, and the startup executable is prepared in place.",
+    name: "Faster loading and startup",
+    summary: "World loads no longer get stuck in a rare stall, and the game prepares its startup files in place.",
     groups: [
       { title: "Startup and loading", items: [
-        "The commit guard takes a fast path so a world load does not stall waiting on it (on by default).",
-        "The startup executable is prepared in place instead of through a separate copy step (on by default).",
+        "Fixed a rare stall during world loading that could leave a loading screen waiting far longer than it should.",
+        "The startup program is prepared in place instead of being copied first, so the game starts faster and does less disk work.",
       ] },
     ],
   },
   {
     version: 29,
-    name: "Reflex and storage robustness",
-    summary: "Fewer Reflex mode-reset stalls, and a one-shot recover from a DirectStorage memory-pressure error.",
+    name: "Steadier Reflex and storage",
+    summary: "Reflex is less likely to stall when switching modes, and storage reads can recover from low-memory errors.",
     groups: [
       { title: "Stability", items: [
-        "Reflex mode resets wait for an in-flight frame token instead of resetting underneath it (on by default).",
-        "The final Reflex submit marker can be deferred to the last display signal; opt-in until measured.",
-        "A DirectStorage read that hits Windows memory pressure sheds queued decode work once and retries the unread part (on by default).",
-        "A damaged or unreadable store header no longer wipes the shader and pipeline store files.",
+        "Changing Reflex settings no longer resets while a frame is still being processed, avoiding a brief stall (on by default).",
+        "The final Reflex signal can wait for the last display update; off by default until it has been tested.",
+        "A storage read hit by low memory now retries once instead of failing the whole read (on by default).",
+        "A damaged or unreadable cache index no longer wipes the shader and pipeline cache files.",
       ] },
     ],
   },
   {
     version: 28,
     name: "Frame generation and fullscreen polish",
-    summary: "Smoother fast turns and mode changes, safer fullscreen, and clearer handling of refused GPU resources.",
+    summary: "Smoother fast turns and mode changes, safer fullscreen, and fewer graphics glitches.",
     groups: [
       { title: "Frame generation", items: [
-        "Fast mouse turns no longer report a fraction of their real motion, so generated frames stop doubling the player and scenery (on by default).",
-        "MVFG history is retired with its GPU work instead of being dropped in flight; depth is resized to the motion grid (on by default).",
-        "A refused DLSS-G resize keeps the previous generation state and retries instead of clearing it (on by default).",
+        "Fast mouse turns now report their full motion, so generated frames stop doubling the player and surroundings (on by default).",
+        "Frame-generation history is cleaned up properly when its graphics work finishes, and depth is resized to match the motion grid (on by default).",
+        "A refused DLSS-G resize now keeps the previous frame-generation state and retries instead of resetting it (on by default).",
       ] },
       { title: "Graphics and stability", items: [
-        "Alt+Enter and fullscreen recovery work through the factory the swap chain really uses and leave exclusive fullscreen cleanly (on by default).",
-        "MSAA resolves are validated; mismatched sizes fall back to a bounded region resolve instead of an invalid full resolve (on by default).",
-        "A refused buffer view clears its descriptor slot instead of showing the previous buffer; refused constants read zeros (on by default).",
-        "Descriptor refreshes clamp to the buffer's logical extent instead of underflowing for padded views (on by default).",
-        "Small VODKA CPU pickups: in-place draw-span joining, exact SGD5 reserve, mip-drop coalescing, clearer upscaler-missing text, FFX/FSR device-removed guards.",
+        "Alt+Enter and fullscreen recovery now use the correct display path and leave exclusive fullscreen cleanly (on by default).",
+        "Anti-aliasing resolves are checked first; a mismatched size falls back to a safe smaller resolve instead of an invalid one (on by default).",
+        "A refused buffer view now clears its slot instead of showing the previous buffer, and refused constants read as zeros (on by default).",
+        "Refreshing a buffer's view now stays within its actual size instead of reading past it (on by default).",
+        "Small VODKA CPU improvements: faster draw batching, a more accurate reserve size, less texture-format duplication, clearer missing-upscaler messages and safer FSR handling after a graphics device is lost.",
       ] },
     ],
   },
   {
     version: 27,
-    name: "Pacing, fences and upload accounting",
-    summary: "Stricter startup install, correct fence waits across deferred signals, and steadier piece uploads.",
+    name: "Pacing, waits and graphics memory updates",
+    summary: "More reliable startup, frame pacing and graphics memory uploads.",
     groups: [
       { title: "Startup and stability", items: [
-        "The strict subrender install applies every viewport patch before publishing its live state; a failure stops startup instead of running half-patched.",
-        "A fence signal that is published and then rewound cannot hide from a sleeping or not-yet-asleep waiter (on by default).",
-        "The frame-generation wait for an armed pacer is bounded and logged once per stall, and waiting pictures are kept instead of silently dropped (on by default).",
-        "Pieces with no index buffer count zero indices instead of reading near-null memory; piece uploads deduct only queued bytes and wake cancelled waiters at once (on by default).",
+        "The startup graphics setup now applies every patch before going live; if one fails, startup stops cleanly instead of running half-patched.",
+        "A display signal can no longer be missed by a waiting thread, avoiding hangs and timing glitches (on by default).",
+        "Frame generation's wait for the frame pacer is now time-limited and logged once if it stalls, and waiting frames are kept instead of silently dropped (on by default).",
+        "Drawing batches with no index buffer now count zero indices instead of reading near-null memory; uploads track only queued bytes and wake cancelled waits immediately (on by default).",
       ] },
-      { title: "GPU work", items: [
-        "Card-constant copies use scoped barriers instead of draining unrelated UAV work (on by default).",
-        "Direct descriptor writes advance the persistent-table epoch, so cached tables refresh correctly (on by default).",
+      { title: "Graphics work", items: [
+        "Copying card constants no longer stalls unrelated graphics work (on by default).",
+        "Updating graphics lookup tables directly now invalidates cached copies so they refresh correctly (on by default).",
       ] },
     ],
   },
   {
     version: 26,
     name: "Frame Warp predictor v2",
-    summary: "Smoother Frame Warp prediction and lower-overhead replay and descriptor paths.",
+    summary: "Better Frame Warp prediction and lighter replay and graphics lookup handling.",
     groups: [
       { title: "Frame generation", items: [
-        "Adaptive Frame Warp predictor v2 is the default; the legacy predictor is one switch away.",
-        "The replay dirty setter uses a fast thunk, and safecopy step tracking runs only in diagnostics builds.",
-        "Descriptor record reads back off to sleep sooner so a busy writer is not starved (on by default).",
+        "Adaptive Frame Warp predictor v2 is now the default; the older predictor is still available with one switch.",
+        "Replay updates take a faster path, and extra step tracking only runs in diagnostic builds.",
+        "Graphics lookup reads now pause sooner when idle, so a busy writer is not starved (on by default).",
       ] },
     ],
   },
   {
     version: 25,
     name: "VISE 0.6.0 compatibility",
-    summary: "VISE menus attach cleanly without a stuck cursor or a diagnostic overlay.",
+    summary: "VISE menus attach cleanly without a stuck cursor or an extra diagnostic overlay.",
     groups: [
       { title: "Mods and overlays", items: [
         "The layer waits up to 15 seconds for VISE to attach before starting (on by default).",
-        "The VISE 0.6.0 diagnostic status toggle is left off when unset, so no stuck centre cursor or overlay.",
+        "VISE 0.6.0's diagnostic overlay stays off unless enabled, so there is no stuck centre cursor or extra overlay.",
       ] },
     ],
   },
   {
     version: 24,
-    name: "Descriptor heap retry",
-    summary: "A failed host descriptor heap is retried instead of being cached as permanently missing.",
+    name: "Graphics memory retry",
+    summary: "A failed graphics memory block is retried instead of staying unavailable forever.",
     groups: [
       { title: "Stability", items: [
-        "Opt-in retry for a failed descriptor heap make; descriptor-slot exhaustion logs are rate-limited.",
+        "A failed graphics descriptor heap can now be retried instead of being remembered as permanently missing (opt-in).",
+        "Warnings about running out of descriptor slots are now rate-limited instead of filling the log.",
       ] },
     ],
   },
   {
     version: 23,
-    name: "Texture heap retry",
-    summary: "Failed texture allocators and placed textures retry instead of sticking forever.",
+    name: "Texture memory retry",
+    summary: "Failed texture allocations now retry instead of giving up permanently.",
     groups: [
       { title: "Streaming and stability", items: [
-        "A failed texture-heap allocator or placed-texture make retries; concurrent asks wait for the in-flight make and share it (on by default).",
-        "Enhanced DRED barrier breadcrumbs narrow down device-removed ranges.",
+        "If a texture allocator or texture allocation fails, it now retries; simultaneous requests wait for the first attempt and share the result (on by default).",
+        "Extra graphics crash diagnostics now narrow down which sync barrier caused a device removal.",
       ] },
     ],
   },
   {
     version: 22,
-    name: "Opt-in FG rearm",
-    summary: "A non-retaining frame-generation rearm cycle for silent stalls, off by default.",
+    name: "Frame generation recovery (optional)",
+    summary: "An optional frame-generation restart that does not keep stale state, off by default.",
     groups: [
       { title: "Frame generation", items: [
-        "Opt-in LARP_SL_REARM_RELEASE re-arms frame generation without retaining the stale cycle; recovery counters show armed, off, on and pending.",
+        "An optional mode restarts frame generation cleanly instead of reusing stale state, and the recovery counters show each step: armed, off, on and pending.",
       ] },
     ],
   },
   {
     version: 21,
-    name: "FG resume and resize resets",
-    summary: "Frame generation recovers cleanly after a pause or a resolution change.",
+    name: "Frame generation after pause or resize",
+    summary: "Frame generation recovers cleanly after a pause or resolution change.",
     groups: [
       { title: "Frame generation", items: [
-        "A tagged present after a long gap resets the FG continuity state (on by default).",
-        "A resize refreshes the sizes handed to Streamline and clears the stuck counters (on by default).",
-        "The 10-second running log line counts backoff, set calls, toggles, result-39 skips and reset reasons.",
+        "A frame presented after a long gap now resets frame-generation continuity (on by default).",
+        "Changing resolution now refreshes the sizes passed to Streamline and clears stuck recovery counters (on by default).",
+        "The 10-second status log now counts backoffs, setting changes, toggles, skipped retries and reset reasons.",
       ] },
     ],
   },
   {
     version: 20,
     name: "Ray Reconstruction fixes",
-    summary: "RR guide decode is verified to compile and the reactive-mask experiment is gated safely.",
+    summary: "Ray Reconstruction setup is checked at startup, and the experimental mask option stays safely disabled.",
     groups: [
       { title: "Graphics", items: [
-        "The RR guide decode path is compile-checked, so a driver compile failure is caught instead of silently falling back to Super Resolution.",
-        "Reactive-mask experiment gating is fixed; experiments stay off by default.",
+        "Ray Reconstruction's setup path is now compile-checked, so a driver compile error is caught instead of silently falling back to Super Resolution.",
+        "Ray Reconstruction experimental options are properly gated and stay off by default.",
       ] },
     ],
   },
   {
     version: 19,
-    name: "Analog key strength",
-    summary: "Keyboard driving gets analog throttle and brake.",
+    name: "Analog throttle for keyboard driving",
+    summary: "Keyboard drivers get partial throttle and brake for smoother control.",
     groups: [
       { title: "Controls", items: [
-        "LARP_KEY_STRENGTH turns key presses into partial throttle and brake for smoother keyboard driving (100 = full press, as before).",
+        "The LARP_KEY_STRENGTH switch turns key presses into partial throttle and brake for smoother keyboard driving (100 = full press, as before).",
       ] },
     ],
   },
   {
     version: 18,
-    name: "RR diagnostics and host ports",
-    summary: "Ray Reconstruction troubleshooting plus host-side stability ports.",
+    name: "Ray Reconstruction diagnostics and host fixes",
+    summary: "Ray Reconstruction troubleshooting plus stability fixes from larpcity.",
     groups: [
       { title: "Graphics and stability", items: [
-        "Ray Reconstruction G-buffer diagnostics explain a smaller-than-scene G-buffer and per-dispatch fallbacks.",
-        "RR guide experiments are available but off by default.",
-        "Warm-manifest menu exemptions, larger high-RAM world-load tiers and an orderly console exit come from larpcity.",
+        "Ray Reconstruction diagnostics now explain a smaller-than-scene G-buffer and per-draw fallbacks.",
+        "Ray Reconstruction guide experiments are available but off by default.",
+        "Menu exemptions from warm-up, larger high-memory world-load tiers and a clean console exit come from larpcity.",
       ] },
     ],
   },
   {
     version: 17,
     name: "Safer Frame Warp defaults",
-    summary: "Frame Warp now defaults to the safer turn-only setup with an edge margin and distortion field.",
+    summary: "Frame Warp now defaults to the safer turn-only setup with an edge margin and distortion correction.",
     groups: [
       { title: "Frame generation", items: [
-        "Turn-only warp by default (no orbit or pitch translation).",
+        "Turn-only warp by default (no orbit or pitch movement).",
         "A 96 px edge margin and the DLSS-G distortion field are on by default.",
-        "Result-39 backoff stops frame generation hammering a refused start.",
+        "Result-39 backoff stops frame generation from retrying a refused start too aggressively.",
       ] },
     ],
   },
 ]
 
-/** the build number in an installed marker/build name (v29 ..., v28, 29 ...), or null */
+/** the build number in an installed marker/build name (v32 ..., v28, 29 ...), or null */
 export function layerBuildNumber(build: string | null | undefined): number | null {
   if (!build) return null
   const m = /^\s*v?(\d+)\b/i.exec(build)
