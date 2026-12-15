@@ -52,7 +52,7 @@ import { ONBOARD_KEY, TOUR_STEPS, tourStep } from './onboarding'
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons, playRuntimesHtml } from './addons'
 import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
 import { multiplayerOn } from './varweather-data'
-import { initUpdate, onLayerInstalled, onUpdateInfo, releaseNotesLine, setBundledPending, updateAvailable, updateRowHtml } from './update'
+import { initUpdate, onLayerInstalled, onUpdateInfo, promptLayerUpdate, releaseNotesLine, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
 import { STAY_OFFLINE_KEY, newsSub, stayOffline } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
 import { encodeSetup, readSetup, setupEntries } from './setupcode'
@@ -4506,8 +4506,7 @@ function drawPrep(): void {
   const summary = [count, eta].filter(Boolean).join(' \u00b7 ')
   const bucket = pct === null ? 'Working' : `${Math.round(pct)}%`
   const bar = `<div class="cw-prep-bar${pct === null ? ' is-unknown' : ''}" role="progressbar" aria-labelledby="prep-title"${pct === null ? '' : ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"`}><span style="width:${pct ?? 100}%"></span></div>`
-  const first = host.hidden
-  // the dock redraws every second: keep the focus on the same button
+  // the dock redraws every second: keep the focus on the same button, never steal it on first show
   const had = host.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.action : undefined
   if (prep.compact) {
     host.innerHTML = `
@@ -4549,9 +4548,7 @@ function drawPrep(): void {
       </div>`
   }
   host.hidden = false
-  // never onto cancel: Details / Minimize is the safe target
-  const target = first ? (prep.compact ? 'prep-expand' : 'prep-minimize') : had
-  if (target) host.querySelector<HTMLButtonElement>(`[data-action="${target}"]`)?.focus({ preventScroll: true })
+  if (had) host.querySelector<HTMLButtonElement>(`[data-action="${had}"]`)?.focus({ preventScroll: true })
 }
 
 function prepSectionHtml(): string {
@@ -6446,11 +6443,13 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       payloadRepairing = true
       redrawPreservingFocus()
       try {
-        const line = await invoke<string>('payload_repair')
+        const line = await invoke<string>('payload_repair', { allowRebuild: false })
         setNotice(line)
         await reload()
       } catch (error) {
-        setNotice(String(error), true)
+        const text = friendly(error)
+        if (/pipelines have to be rebuilt/i.test(text)) promptLayerUpdate()
+        else setNotice(text, true)
       } finally {
         payloadRepairing = false
         redrawPreservingFocus()
@@ -7433,6 +7432,7 @@ async function main(): Promise<void> {
     void syncWindowMaxState()
     void applyUiScale()
   })
+  syncUpdatePrefs()
   try {
     await reload()
   } catch (error) {

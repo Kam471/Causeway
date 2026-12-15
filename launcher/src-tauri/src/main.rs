@@ -285,12 +285,15 @@ fn edit(app: &App, change: impl FnOnce(&model::Daily, &mut model::State)) -> Res
 
 /// Re-run the bundled payload reconcile on demand (repair/update game files).
 #[tauri::command(async)]
-fn payload_repair(app: State<'_, App>) -> Result<String, String> {
-    if crate::rig::game_running() {
+fn payload_repair(app: State<'_, App>, allow_rebuild: Option<bool>) -> Result<String, String> {
+    if crate::rig::game_running() || crate::precompile::active() {
         return Err("Close the game first, then repair the game files.".to_owned());
     }
     let _lock = app.io.lock().unwrap();
-    match payload::install_payload(&app.paths) {
+    match payload::repair(&app.paths, allow_rebuild.unwrap_or(false)) {
+        Ok(report) if report.status == "deferred-rebuild" => {
+            Err("Pipelines have to be rebuilt before updating the layer".to_owned())
+        }
         Ok(report) => {
             let line = report.line().unwrap_or_else(|| "Game files are up to date.".to_owned());
             *app.payload_status.lock().unwrap() = Some(report.status.clone());
@@ -320,14 +323,12 @@ fn payload_check(app: &App) {
             let pending = report.as_ref().filter(|r| r.status == "deferred-rebuild" || r.status == "deferred-manual").map(|r| PendingLayer {
                 version: r.pending_version,
                 build: r.pending_build.clone(),
-                rebuild: r.status == "deferred-rebuild",
+                rebuild: r.rebuild_required || r.status == "deferred-rebuild",
             });
             *app.payload_status.lock().unwrap() = report.as_ref().map(|r| r.status.clone());
             *app.payload_note.lock().unwrap() = report.as_ref().and_then(|r| r.line());
-            if pending.is_some() || report.is_none() {
-                *app.payload_pending.lock().unwrap() = pending;
-            }
             if !deferred_game {
+                *app.payload_pending.lock().unwrap() = pending;
                 *app.payload_checked.lock().unwrap() = true;
             }
         }
@@ -1124,9 +1125,17 @@ fn update_download(app: State<'_, App>, handle: tauri::AppHandle, tests: Option<
     Ok(path.display().to_string())
 }
 
-/// Runs the verified setup silently and closes causeway; the setup starts it again.
+/// Applies the verified update archive (in place or staged per-user) and closes causeway; the
+/// restart helper starts the new launcher again. A play folder found beside the exe is remembered
+/// in root.txt first, so the per-user copy finds it after a staged handoff.
 #[tauri::command(async)]
-fn update_install(handle: tauri::AppHandle, path: PathBuf) -> Reply<()> {
+fn update_install(app: State<'_, App>, handle: tauri::AppHandle, path: PathBuf) -> Reply<()> {
+    if app.paths.found
+        && let Some(file) = rig::root_file()
+        && !file.is_file()
+    {
+        let _ = rig::write_root_file(&file, &app.paths.root);
+    }
     reply(update::install(&path))?;
     handle.exit(0);
     Ok(())

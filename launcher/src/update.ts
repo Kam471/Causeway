@@ -51,32 +51,48 @@ let layerSkippedBuild: string | null = null
 let layerPromptShownFor: string | null = null
 let autoLayerAttemptedFor: string | null = null
 let promptWasOpen = false
+/** the first check of this launch finished (or was skipped offline): the bundled layer prompt may show */
+let checkAttempted = false
 let onLayerInstalledCb: ((rebuild: boolean) => void) | null = null
 
 /** the test channel: also pre-releases (default off) */
 export const UPDATE_TESTS_KEY = 'causeway.updateTests'
 function tests(): boolean {
+  return readStore(UPDATE_TESTS_KEY) === '1'
+}
+
+function readStore(key: string): string | null {
   try {
-    return localStorage.getItem(UPDATE_TESTS_KEY) === '1'
+    return localStorage.getItem(key)
   } catch {
-    return false
+    return null
+  }
+}
+
+function writeStore(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // kept for this session only
   }
 }
 
 function autoLauncherOn(): boolean {
-  try {
-    return parseAutoLauncherOn(localStorage.getItem(AUTO_LAUNCHER_KEY))
-  } catch {
-    return true
-  }
+  return parseAutoLauncherOn(readStore(AUTO_LAUNCHER_KEY), readStore(UPDATE_AUTO_KEY))
 }
 
 function autoLayerOn(): boolean {
-  try {
-    return parseAutoLayerOn(localStorage.getItem(AUTO_LAYER_KEY))
-  } catch {
-    return true
-  }
+  return parseAutoLayerOn(readStore(AUTO_LAYER_KEY))
+}
+
+const LAYER_SKIP_KEY = 'causeway.layer.skip'
+
+function loadSkippedLayer(): string | null {
+  return readStore(LAYER_SKIP_KEY)
+}
+
+function saveSkippedLayer(key: string): void {
+  writeStore(LAYER_SKIP_KEY, key)
 }
 
 function prepReady(): string | null {
@@ -100,11 +116,7 @@ function esc(value: unknown): string {
 }
 
 function offline(): boolean {
-  try {
-    return stayOffline(localStorage.getItem(STAY_OFFLINE_KEY))
-  } catch {
-    return false
-  }
+  return stayOffline(readStore(STAY_OFFLINE_KEY))
 }
 
 let onInfo: (() => void) | null = null
@@ -123,8 +135,9 @@ export function onLayerInstalled(fn: (rebuild: boolean) => void): void {
 export function setBundledPending(pending: PendingLayer | null): void {
   bundledPending = pending
   if (started) {
-    if (pending) maybeAutoLayer()
-    else redraw()
+    if (pending) {
+      if (checkAttempted) maybeAutoLayer()
+    } else redraw()
   }
 }
 
@@ -134,11 +147,7 @@ export function releaseNotesLine(): string {
 }
 
 function auto(): boolean {
-  try {
-    return localStorage.getItem(UPDATE_AUTO_KEY) !== '0'
-  } catch {
-    return true
-  }
+  return readStore(UPDATE_AUTO_KEY) !== '0'
 }
 
 async function gameBusy(): Promise<boolean> {
@@ -244,7 +253,7 @@ function layerPromptHtml(): string {
 
 const CONSOLE_KEY = 'causeway.showConsole'
 function showConsole(): boolean {
-  try { return localStorage.getItem(CONSOLE_KEY) === '1' } catch { return false }
+  return readStore(CONSOLE_KEY) === '1'
 }
 /** tells the backend once at start and on every change */
 export function syncShowConsole(): void {
@@ -254,6 +263,11 @@ export function syncShowConsole(): void {
 /** mirrors the two automatic update switches to the backend (payload guard before the page loads) */
 function syncPrefs(): void {
   void invoke('set_update_prefs', { prefs: { autoLauncher: autoLauncherOn(), autoLayer: autoLayerOn() } }).catch(() => {})
+}
+
+/** main.ts calls this before the first snapshot load, so the backend guard sees the saved switches */
+export function syncUpdatePrefs(): void {
+  syncPrefs()
 }
 
 function rowInner(): string {
@@ -409,12 +423,12 @@ function redraw(): void {
     host.id = 'cw-update-host'
     document.body.appendChild(host)
   }
-  const keepInsidePrompt = !!(document.activeElement as HTMLElement | null)?.closest?.('.cw-layer-dialog')
+  const active = document.activeElement as HTMLElement | null
+  const promptAction = active?.closest?.('.cw-layer-dialog') ? active.dataset.cwUpdate : undefined
   host.innerHTML = bannerHtml() + bannerExtra + layerPromptHtml()
-  if (layerPrompt && !promptWasOpen) {
-    host.querySelector<HTMLElement>('[data-cw-update="layer-yes"]')?.focus()
-  } else if (layerPrompt && keepInsidePrompt) {
-    ;(document.activeElement as HTMLElement | null)?.focus?.()
+  if (layerPrompt) {
+    if (promptAction) host.querySelector<HTMLElement>(`[data-cw-update="${promptAction}"]`)?.focus()
+    else if (!promptWasOpen) host.querySelector<HTMLElement>('[data-cw-update="layer-yes"]')?.focus()
   }
   promptWasOpen = !!layerPrompt
 }
@@ -443,10 +457,12 @@ async function check(manual: boolean): Promise<void> {
     error = plainError(e)
   } finally {
     phase = 'idle'
+    checkAttempted = true
     redraw()
     onInfo?.()
   }
-  if (!manual && info) void afterCheck()
+  if (!manual && info) await afterCheck()
+  else if (autoLayerOn()) maybeAutoLayer()
 }
 
 async function afterCheck(): Promise<void> {
@@ -467,7 +483,7 @@ async function autoUpdate(): Promise<void> {
   autoQueued = true
   dismissed = false
   await download()
-  if (autoQueued && (phase as Phase) === 'ready' && setupPath) {
+  if (autoQueued && autoLauncherOn() && (phase as Phase) === 'ready' && setupPath) {
     autoQueued = false
     await installNow()
   } else {
@@ -569,12 +585,13 @@ async function installNow(): Promise<void> {
 /* ---- game layer updates ---- */
 
 function maybeAutoLayer(): void {
-  if (!started || !autoLayerOn()) return
+  if (!started || !autoLayerOn() || !checkAttempted) return
   if (layerBusy || phase !== 'idle' || layerPrompt) return
   if (info?.available && autoLauncherOn() && !putBack) return
   const offer = currentLayerOffer()
   if (!offer) return
   const key = offerKey(offer)
+  if (layerSkippedBuild === null) layerSkippedBuild = loadSkippedLayer()
   if (layerSkippedBuild === key || layerPromptShownFor === key || autoLayerAttemptedFor === key) return
   if (offer.rebuild) {
     layerPromptShownFor = key
@@ -606,6 +623,25 @@ function requestLayerUpdate(): void {
   void installLayerOffer(offer, false, false)
 }
 
+/** main.ts: Repair hit the rebuild gate; ask the same Yes / No question as Update layer */
+export function promptLayerUpdate(): void {
+  const offer = currentLayerOffer()
+  if (!offer) return
+  layerPrompt = { ...offer, rebuild: true }
+  layerPromptShownFor = offerKey(offer)
+  redraw()
+}
+
+function dismissLayerPrompt(): void {
+  if (!layerPrompt) return
+  const key = offerKey(layerPrompt)
+  layerSkippedBuild = key
+  saveSkippedLayer(key)
+  layerPrompt = null
+  layerNote = 'Layer update skipped until a newer layer is out.'
+  redraw()
+}
+
 async function installLayerOffer(offer: LayerOffer, allowRebuild: boolean, rebuildAfter: boolean): Promise<void> {
   if (layerBusy) return
   if (offline()) {
@@ -625,7 +661,7 @@ async function installLayerOffer(offer: LayerOffer, allowRebuild: boolean, rebui
   redraw()
   try {
     if (offer.source === 'bundled') {
-      const line = await invoke<string>('payload_repair')
+      const line = await invoke<string>('payload_repair', { allowRebuild })
       layerNote = line || 'Game layer updated.'
       bundledPending = null
     } else {
@@ -657,20 +693,20 @@ function onClick(event: MouseEvent): void {
   if (!el) return
   const what = el.dataset.cwUpdate
   if (what === 'offline') {
-    localStorage.setItem(STAY_OFFLINE_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    writeStore(STAY_OFFLINE_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     error = ''
     redraw()
     window.dispatchEvent(new CustomEvent('causeway-offline'))
     return
   }
   if (what === 'console') {
-    localStorage.setItem(CONSOLE_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    writeStore(CONSOLE_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     syncShowConsole()
     redraw()
     return
   }
   if (what === 'tests') {
-    localStorage.setItem(UPDATE_TESTS_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    writeStore(UPDATE_TESTS_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     // the next check asks the other channel
     info = null
     layerPrompt = null
@@ -678,19 +714,20 @@ function onClick(event: MouseEvent): void {
     return
   }
   if (what === 'auto') {
-    localStorage.setItem(UPDATE_AUTO_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    writeStore(UPDATE_AUTO_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    syncPrefs()
     redraw()
     return
   }
   if (what === 'autoInstall') {
-    localStorage.setItem(AUTO_LAUNCHER_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    writeStore(AUTO_LAUNCHER_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     syncPrefs()
     redraw()
     if (autoLauncherOn() && info?.available) void afterCheck()
     return
   }
   if (what === 'autoLayer') {
-    localStorage.setItem(AUTO_LAYER_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    writeStore(AUTO_LAYER_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     syncPrefs()
     redraw()
     if (autoLayerOn()) maybeAutoLayer()
@@ -712,12 +749,7 @@ function onClick(event: MouseEvent): void {
     redraw()
     void installLayerOffer(offer, true, true)
   }
-  else if (what === 'layer-no') {
-    if (layerPrompt) layerSkippedBuild = offerKey(layerPrompt)
-    layerPrompt = null
-    layerNote = 'Layer update skipped for this session.'
-    redraw()
-  }
+  else if (what === 'layer-no') dismissLayerPrompt()
   else if (what === 'previous') {
     if (!armedPrev) {
       armedPrev = true
@@ -757,15 +789,39 @@ export function initUpdate(): void {
     prog = [e.payload.done, e.payload.total]
     redraw()
   }).catch(() => {})
+  document.addEventListener('keydown', e => {
+    if (!layerPrompt) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      dismissLayerPrompt()
+      return
+    }
+    if (e.key === 'Tab') {
+      const host = document.getElementById('cw-update-host')
+      const buttons = Array.from(host?.querySelectorAll<HTMLElement>('.cw-layer-dialog [data-cw-update]') ?? [])
+      if (!buttons.length) return
+      const at = buttons.indexOf(document.activeElement as HTMLElement)
+      const next = e.shiftKey ? (at <= 0 ? buttons.length - 1 : at - 1) : at < 0 || at >= buttons.length - 1 ? 0 : at + 1
+      e.preventDefault()
+      buttons[next]?.focus()
+    }
+  })
   redraw()
   void loadHistory()
   const anyAuto = autoLauncherOn() || autoLayerOn()
-  window.setTimeout(() => maybeAutoLayer(), 150)
+  if (offline() || !anyAuto) {
+    checkAttempted = true
+    window.setTimeout(() => maybeAutoLayer(), 150)
+  }
   if (anyAuto) {
     window.setTimeout(() => {
       if (!offline()) void check(false)
+      else {
+        checkAttempted = true
+        maybeAutoLayer()
+      }
     }, 1500)
-  } else if (shouldAutoCheck(localStorage.getItem(UPDATE_AUTO_KEY), localStorage.getItem(UPDATE_LAST_KEY), Date.now(), localStorage.getItem(STAY_OFFLINE_KEY))) {
+  } else if (shouldAutoCheck(readStore(UPDATE_AUTO_KEY), readStore(UPDATE_LAST_KEY), Date.now(), readStore(STAY_OFFLINE_KEY))) {
     window.setTimeout(() => void check(false), 4000)
   }
 }

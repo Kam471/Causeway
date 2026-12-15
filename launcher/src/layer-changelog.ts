@@ -23,6 +23,23 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 38,
+    name: "Steadier mouse camera, commit-limit survival and crash dump fixes",
+    summary: "The direct mouse camera stays fresh through slow frames, commit-limit exhaustion is survived and explained, crash dumps are written out of process, and opt-in descriptor rebinding is available.",
+    groups: [
+      { title: "Input", items: [
+        "The direct mouse camera ignores stale queued reads during a slow frame and keeps the look lock and delivery timing steadier; an opt-in raw-input thread alias is available for troubleshooting.",
+        "Native aim and sensitivity can be set in bindings.ini beside the existing keys.",
+      ] },
+      { title: "Stability and memory", items: [
+        "When Windows runs out of commit memory, refused allocations are retried with backoff and the crash report explains the limit instead of failing silently.",
+        "Out-of-process crash dumps use a safer handed-off exception copy, fail cleanly without a helper, and keep partial dumps on metadata errors.",
+        "Watch counters for title memory reads are lock-free, and removal diagnostics were split out to keep the GPU host source within the project size limit.",
+        "An opt-in submission-time descriptor rebind path is available behind a switch; it stays off by default.",
+      ] },
+    ],
+  },
+  {
     version: 37,
     name: "Lower memory churn and lighter background overhead",
     summary: "Descriptor heap snapshots and stale ray tracing tables are released, save and creation bookkeeping skips redundant copies, audio convolution and key polling take lighter paths, and diagnostics are easier to copy.",

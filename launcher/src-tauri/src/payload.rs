@@ -172,6 +172,8 @@ struct Marker {
     version: String,
     sha: String,
     schema: u32,
+    /// bundled layer version number; markers from before layer zip updates have none
+    layer_version: Option<u32>,
 }
 
 fn read_marker(paths: &Paths) -> Option<Marker> {
@@ -181,6 +183,7 @@ fn read_marker(paths: &Paths) -> Option<Marker> {
         version: v.get("launcherVersion")?.as_str()?.to_owned(),
         sha: v.get("layerSha256")?.as_str()?.to_owned(),
         schema: v.get("payloadSchema").and_then(|s| s.as_u64()).unwrap_or(0) as u32,
+        layer_version: v.get("layerVersion").and_then(|s| s.as_u64()).and_then(|n| u32::try_from(n).ok()),
     })
 }
 
@@ -318,6 +321,7 @@ fn write_marker(
     launcher_version: &str,
     layer_sha256: &str,
     layer_size: u64,
+    layer_version: Option<u32>,
 ) -> Result<()> {
     let bin = &paths.bin;
     fs::create_dir_all(bin).with_context(|| format!("Making {}", bin.display()))?;
@@ -325,6 +329,7 @@ fn write_marker(
         "launcherVersion": launcher_version,
         "layerSha256": layer_sha256,
         "layerSize": layer_size,
+        "layerVersion": layer_version,
         "payloadSchema": PAYLOAD_SCHEMA,
     })
     .to_string();
@@ -423,11 +428,23 @@ pub fn install_payload_from_with(
     let layer_src = payload.join("play").join("bin").join("larp.exe");
     let layer_sha = sha256_file(&layer_src)?;
     let layer_size = fs::metadata(&layer_src).map(|m| m.len()).unwrap_or(0);
+    let payload_ver = payload_layer_version(payload).and_then(|s| s.parse::<u32>().ok());
     let marker = read_marker(paths);
     // a newer marker on disk (a newer launcher build or schema already reconciled
     // this folder): this payload is the older one, so put nothing back
     if let Some(m) = &marker
         && (m.schema > PAYLOAD_SCHEMA || compare_versions(&m.version, launcher_version) == Ordering::Greater)
+    {
+        return Ok(PayloadReport {
+            layer_sha256: layer_sha,
+            status: "payload-older".to_owned(),
+            ..Default::default()
+        });
+    }
+    // a newer layer installed from a release zip is never put back to the older bundled layer
+    if paths.play.join("bin").join("larp.exe").is_file()
+        && let (Some(mv), Some(pv)) = (marker.as_ref().and_then(|m| m.layer_version), payload_ver)
+        && mv > pv
     {
         return Ok(PayloadReport {
             layer_sha256: layer_sha,
@@ -537,7 +554,7 @@ pub fn install_payload_from_with(
     } else {
         "current".to_owned()
     };
-    write_marker(paths, launcher_version, &layer_sha, layer_size)?;
+    write_marker(paths, launcher_version, &layer_sha, layer_size, payload_ver)?;
     if let Some(v) = payload_layer_version(payload) {
         // the payload always lays down launch.ps1 + larp.exe, so write the marker the next
         // start will read (the Paths this call holds may still name the old layout)
@@ -551,6 +568,37 @@ pub fn install_payload_from_with(
         }
     }
     Ok(report)
+}
+
+/// Manual Repair / Yes: lays down the bundled payload, refusing to replace a layer that
+/// would need its prepared pipelines rebuilt unless the caller confirmed it. Unlike
+/// ensure_payload this ignores the automatic-update switch (the player asked for it).
+pub fn repair(paths: &Paths, allow_rebuild: bool) -> Result<PayloadReport> {
+    if !allow_rebuild {
+        let payload = locate_payload().ok_or_else(|| {
+            anyhow::anyhow!("The bundled game files were not found in this install. Reinstall Causeway, or use the zip release")
+        })?;
+        if valid_payload(&payload) {
+            let dest_layer = paths.play.join("bin").join("larp.exe");
+            if dest_layer.is_file() {
+                let payload_sha = sha256_file(&payload.join("play").join("bin").join("larp.exe"))?;
+                let dest_sha = sha256_file(&dest_layer).ok();
+                let layer_changes = dest_sha.as_deref() != Some(payload_sha.as_str());
+                if layer_changes && pipelines_prepared(paths) {
+                    let (version, build) = payload_layer_info(&payload, &payload_sha);
+                    return Ok(PayloadReport {
+                        layer_sha256: payload_sha,
+                        status: "deferred-rebuild".to_owned(),
+                        pending_version: version,
+                        pending_build: build,
+                        rebuild_required: true,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+    install_payload(paths)
 }
 
 /// Installs the bundled payload located for this exe (see payload_candidates), when
@@ -594,8 +642,17 @@ pub fn ensure_payload(paths: &Paths) -> Result<Option<PayloadReport>> {
         return install_payload(paths).map(Some);
     }
     let payload_sha = sha256_file(&payload.join("play").join("bin").join("larp.exe"))?;
+    let payload_ver = payload_layer_version(&payload).and_then(|s| s.parse::<u32>().ok());
+    let marker = read_marker(paths);
+    // a newer layer installed from a release zip is not downgraded to this launcher's bundled layer
+    if dest_layer.is_file()
+        && let (Some(mv), Some(pv)) = (marker.as_ref().and_then(|m| m.layer_version), payload_ver)
+        && mv > pv
+    {
+        return Ok(None);
+    }
     if dest_layer.is_file() {
-        if let Some(m) = read_marker(paths)
+        if let Some(m) = &marker
             && m.schema == PAYLOAD_SCHEMA
             && m.version == env!("CARGO_PKG_VERSION")
             && m.sha.eq_ignore_ascii_case(&payload_sha)
@@ -664,6 +721,25 @@ mod tests {
 
     fn cleanup(root: &Path) {
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_newer_layer_is_not_downgraded_by_an_older_bundled_payload() {
+        let root = fresh("payload-downgrade");
+        let payload = fake_payload(&root.join("src"));
+        let dest = Paths::at(root.join("dest"));
+        write(&payload.join("play/bin/larp.exe"), "LAYER-v30");
+        write(&payload.join("layer-version.txt"), "30\n");
+        install_payload_from(&payload, &dest, "1.4.30").unwrap();
+        let marker = fs::read_to_string(dest.bin.join("payload.json")).unwrap();
+        assert!(marker.contains("\"layerVersion\":30"), "{marker}");
+        // the stale bundled layer of the same launcher version is refused and changes nothing
+        write(&payload.join("play/bin/larp.exe"), "LAYER-v29");
+        write(&payload.join("layer-version.txt"), "29\n");
+        let report = install_payload_from(&payload, &dest, "1.4.30").unwrap();
+        assert_eq!(report.status, "payload-older");
+        assert_eq!(fs::read_to_string(dest.bin.join("larp.exe")).unwrap(), "LAYER-v30");
+        cleanup(&root);
     }
 
     #[test]

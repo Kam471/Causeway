@@ -48,6 +48,17 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.30',
+    lines: [
+      'New: automatic launcher updates every launch, installed without an administrator prompt, with a switch to turn it off',
+      'New: automatic game layer updates when no pipeline rebuild is needed; when pipelines must be rebuilt, Causeway asks with a Yes / No prompt first',
+      'New: shader preparation is now a compact, minimizable corner dock so you can keep using the launcher while pipelines build',
+      'Installer now installs per-user with no administrator prompt; existing per-machine installs hand off to the per-user copy on the first automatic update',
+      'Layer v38: steadier mouse camera, commit-limit survival and explanation, approved out-of-process crash-dump fixes, lock-free watch counters, opt-in descriptor rebind',
+      'Crash recovery: Safe start turns copy slabs and one maker off, must-be-zero errors point to the safe-start advice, and the game exit code is saved in the play log',
+    ],
+  },
+  {
     version: '1.4.29',
     lines: [
       'New: Copy full diagnostics — from Ctrl+K, the Console toolbar or Ask for help, one click copies the redacted support report plus the entire selected run log into a single text for troubleshooting',

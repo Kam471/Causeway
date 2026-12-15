@@ -122,8 +122,12 @@ export function shouldAutoCheck(auto: string | null, last: string | null, now: n
   return now - at >= DAY_MS || at > now
 }
 
-/** automatic launcher updates are on unless the switch was turned off */
-export function autoLauncherOn(raw: string | null): boolean {
+/**
+ * Automatic launcher updates are on unless the switch was turned off. When the new switch has
+ * never been saved, an old "Check by itself: Off" choice keeps automatic installs manual.
+ */
+export function autoLauncherOn(raw: string | null, legacyAutoRaw: string | null = null): boolean {
+  if (raw === null) return legacyAutoRaw !== '0'
   return raw !== '0'
 }
 

@@ -7,12 +7,15 @@ You need your own copy of the title's Xbox Series build, version 1.0.2.1 (the fo
 
 1. Download `Causeway_<version>_x64-setup.exe` from the newest
    [release](https://github.com/Kam471/Causeway/releases/latest).
-2. Run it. It installs the launcher to `C:\Program Files\Causeway` and adds a Start menu
-   shortcut. The installer includes the play scripts and the layer: no separate zip is
-   needed. On first use the launcher copies them into your play folder, refreshing them
-   when a newer build arrives and never overwriting saves, settings or `launcher.json`. The installer is not code-signed, so Windows SmartScreen may say the publisher is
-   unknown: choose *More info*, then *Run anyway*. You can check the file against the release's
-   `SHA256SUMS` first.
+2. Run it. It installs the launcher for your Windows user under `%LOCALAPPDATA%\Causeway`
+   with no administrator prompt, and adds a Start menu shortcut. The installer includes the
+   play scripts and the layer: no separate zip is needed. On first use the launcher copies
+   them into your play folder, refreshing them when a newer build arrives and never
+   overwriting saves, settings or `launcher.json`. The installer is not code-signed, so
+   Windows SmartScreen may say the publisher is unknown: choose *More info*, then *Run
+   anyway*. You can check the file against the release's `SHA256SUMS` first. Existing
+   per-machine installs under `C:\Program Files\Causeway` hand off to a per-user copy on
+   their first automatic update.
 3. Open Causeway from the Start menu. The intro asks for:
    - a **play folder**: a new empty folder is fine (the game files are copied in), or the
      folder from an existing zip install. The game build, saves, logs and the shader cache
@@ -21,9 +24,14 @@ You need your own copy of the title's Xbox Series build, version 1.0.2.1 (the fo
 4. Press play. The first start builds every shader before the first frame: this takes a while,
    once per version.
 
-The launcher checks this repository's releases and updates itself and the game build, verifying
-each download against `SHA256SUMS`. Your play folder, saves and settings are kept across updates:
-after an update the bundled scripts and layer are refreshed from the new setup, the rest is yours.
+The launcher checks this repository's releases on every launch and updates itself and the game
+layer automatically, verifying each download against `SHA256SUMS`. Launcher updates install
+without an administrator prompt and restart Causeway. A layer update installs only when no
+prepared pipelines need rebuilding; when they do, Causeway asks with a Yes / No pop-up before
+updating and rebuilding them. Both automatic updates have switches in Updates & news and
+Settings > About to return to manual Download and Restart. Your play folder, saves and settings
+are kept across updates: the layer, scripts and compiled shader replacements are refreshed and
+the rest is yours.
 
 ## The zip (no installer)
 

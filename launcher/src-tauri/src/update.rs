@@ -33,6 +33,9 @@ const ERROR_CANCELLED: i32 = 1223;
 pub const UPDATE_CANCELLED: &str = "Update cancelled";
 /// The folder of the downloaded, verified update archive (a PrivateDir kept for install).
 static CURRENT: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// One update download/install at a time (the launcher page can ask for both kinds).
+static UPDATE_LOCK: Mutex<()> = Mutex::new(());
+const MAX_ZIP_ENTRIES: usize = 20_000;
 /// The version the staged archive carries, for a per-user staged install.
 static CURRENT_VERSION: Mutex<Option<String>> = Mutex::new(None);
 
@@ -219,6 +222,11 @@ pub fn apply_layer_info(info: &mut UpdateInfo, current_layer: &str, rebuild_cach
         info.layer = layer;
         return;
     }
+    if info.sums_url.is_empty() || !release_url_ok(&info.sums_url, &info.tag) {
+        layer.note = Some("The release has no SHA256SUMS, so the layer is not offered".to_owned());
+        info.layer = layer;
+        return;
+    }
     let Some((version, build)) = meta else {
         layer.note = Some(
             if meta_failed {
@@ -387,6 +395,7 @@ pub fn release_url_ok(url: &str, tag: &str) -> bool {
 }
 
 /// The update check. `tests`: the test channel, which also offers pre-releases.
+#[allow(dead_code)]
 pub fn check(current: &str, tests: bool) -> Result<UpdateInfo> {
     check_for(current, "", false, tests)
 }
@@ -607,6 +616,7 @@ fn safe_asset_name(name: &str) -> Option<String> {
 /// Downloads the update archive (the release's zip when it has one, else the setup) and
 /// SHA256SUMS to a fresh PrivateDir and checks the archive against the sum. Returns its path.
 pub fn download(info: &UpdateInfo, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+    let _guard = UPDATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !info.available {
         bail!("No update to download");
     }
@@ -656,6 +666,9 @@ pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<PathBuf> {
     fs::create_dir_all(dest).with_context(|| format!("Making {}", dest.display()))?;
     let f = fs::File::open(zip_path).context("Opening the update archive")?;
     let mut zip = zip::ZipArchive::new(f).context("The update is not a ZIP")?;
+    if zip.len() > MAX_ZIP_ENTRIES {
+        bail!("The update ZIP has more files than expected, so it was not used");
+    }
     let mut entries: Vec<(usize, PathBuf, bool)> = Vec::new();
     let mut names: Vec<(PathBuf, bool)> = Vec::new();
     for i in 0..zip.len() {
@@ -845,7 +858,8 @@ pub fn handoff_if_newer() {
     {
         return;
     }
-    let script = relaunch_script(std::process::id(), &exe);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let script = relaunch_script_with(std::process::id(), &exe, &args);
     let _ = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .stdin(Stdio::null())
@@ -859,7 +873,7 @@ pub fn handoff_if_newer() {
 /// %LOCALAPPDATA%\Causeway\app; then a helper waits for this process to exit and starts the new
 /// launcher. Never while the game runs.
 fn install_zip(zip_path: &Path) -> Result<()> {
-    if crate::rig::game_running() {
+    if crate::rig::game_running() || crate::precompile::active() {
         bail!("Close the game first: Causeway never updates while it runs");
     }
     let dir = CURRENT.lock().unwrap().clone().context("That is not a downloaded update")?;
@@ -884,6 +898,13 @@ fn install_zip(zip_path: &Path) -> Result<()> {
         // the payload first, so a failed exe swap leaves the old launcher whole
         sync_payload_dir(&root, &install_dir.join("resources").join("payload"))?;
         swap_exe(&me, &new_exe)?;
+        // an in-place update of the staged per-user copy keeps its version marker current
+        if let Ok(app) = staged_app_dir()
+            && install_dir == app
+            && Version::parse(&version).is_some()
+        {
+            let _ = write_version_file(&app, &version);
+        }
         me.clone()
     } else {
         let app = staged_app_dir()?;
@@ -898,16 +919,16 @@ fn install_zip(zip_path: &Path) -> Result<()> {
         }
         dest
     };
-    let script = relaunch_script(std::process::id(), &target_exe);
-    let _ = Command::new("powershell.exe")
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let script = relaunch_script_with(std::process::id(), &target_exe, &args);
+    let spawn = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(450));
-        std::process::exit(0);
-    });
+    if spawn.is_err() {
+        bail!("The update is in place, but Causeway could not restart itself; close and open Causeway");
+    }
     Ok(())
 }
 
@@ -920,7 +941,8 @@ pub fn install_layer(
     allow_rebuild: bool,
     progress: impl FnMut(u64, u64),
 ) -> Result<crate::payload::PayloadReport> {
-    if crate::rig::game_running() {
+    let _guard = UPDATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if crate::rig::game_running() || crate::precompile::active() {
         bail!("Close the game first: Causeway never updates while it runs");
     }
     let layer = &info.layer;
@@ -961,9 +983,15 @@ pub fn install_layer(
     {
         bail!("A newer game layer is already installed ({current})");
     }
+    if crate::rig::game_running() || crate::precompile::active() {
+        bail!("Close the game first: Causeway never updates while it runs");
+    }
     let report = crate::payload::install_payload_from(&root, paths, env!("CARGO_PKG_VERSION"))?;
     if report.status == "payload-older" {
         bail!("A newer launcher already owns these game files");
+    }
+    if report.status == "deferred-game-running" {
+        bail!("Close the game first: Causeway never updates while it runs");
     }
     Ok(report)
 }
@@ -1010,12 +1038,23 @@ fn elevate_script(inner: &str) -> String {
     )
 }
 
-/// Not elevated: waits (10 minutes at most) for the elevated setup to end, then starts causeway.
-fn relaunch_script(elevated_pid: u32, me: &Path) -> String {
-    let me = quote_ps(&me.to_string_lossy());
+/// Not elevated: waits (10 minutes at most) for the process to end, then starts causeway with
+/// the same arguments (so a `--play` handoff still starts the game straight away).
+fn relaunch_script_with(pid: u32, exe: &Path, args: &[String]) -> String {
+    let me = quote_ps(&exe.to_string_lossy());
+    let extra = if args.is_empty() {
+        String::new()
+    } else {
+        let list = args.iter().map(|a| quote_ps(a)).collect::<Vec<_>>().join(", ");
+        format!(" -ArgumentList @({list})")
+    };
     format!(
-        "$n = 0; while ((Get-Process -Id {elevated_pid} -ErrorAction SilentlyContinue) -and $n -lt 1200) {{ Start-Sleep -Milliseconds 500; $n++ }}; if (Test-Path -LiteralPath {me}) {{ Start-Process -FilePath {me} }}"
+        "$n = 0; while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and $n -lt 1200) {{ Start-Sleep -Milliseconds 500; $n++ }}; if (Test-Path -LiteralPath {me}) {{ Start-Process -FilePath {me}{extra} }}"
     )
+}
+
+fn relaunch_script(elevated_pid: u32, me: &Path) -> String {
+    relaunch_script_with(elevated_pid, me, &[])
 }
 
 /// Asks windows for permission first (one UAC prompt) and only then commits: an elevated
@@ -1024,6 +1063,7 @@ fn relaunch_script(elevated_pid: u32, me: &Path) -> String {
 /// the prompt is refused nothing runs and the error is UPDATE_CANCELLED: causeway keeps running.
 /// Never while the game runs.
 pub fn install(archive: &Path) -> Result<()> {
+    let _guard = UPDATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
         return install_zip(archive);
     }

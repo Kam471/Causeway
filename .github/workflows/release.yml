@@ -242,6 +242,8 @@ jobs:
           $layerVer = (Get-Content layer-version.txt -Raw).Trim().TrimStart('v','V')
           $layerHash = (Get-FileHash built\layer\larp.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "v$layerVer $($layerHash.Substring(0,16))" | Set-Content (Join-Path $out 'play\bin\larp.build')
+          $layerMeta = @{ layer = [int]$layerVer; build = "v$layerVer $($layerHash.Substring(0,16))" } | ConvertTo-Json -Compress
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\layer.json'), $layerMeta)
           Copy-Item layer-version.txt $out
           Copy-Item LICENSE, CREDITS.md, THIRD-PARTY-NOTICES.txt, COPYRIGHT-GIMZZY.txt, CREDITS-HOMIE.txt $out
           Copy-Item docs\install.md (Join-Path $out 'README.md')
@@ -273,7 +275,7 @@ jobs:
         run: |
           $line = if ($env:KIND -eq 'full') { 'This build includes the title-specific data: every title hook and shader fix is active.' } else { 'Release note: this build ships without title-specific data, so a set of title-specific hooks and per-shader fixes stay off (each logs one line when skipped). The game and all general layer features still run normally. See docs/asset-policy.md for details.' }
           (Get-Content docs\release-notes.md -Raw) + "`n$line`n" | Set-Content notes.md
-          $files = (Get-ChildItem dist\*.zip, dist\*.exe, dist\*.sha256, dist\SHA256SUMS).FullName
+          $files = (Get-ChildItem dist\*.zip, dist\*.exe, dist\*.sha256, dist\SHA256SUMS, dist\layer.json).FullName
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             gh release create "$env:TAG" $files --title "Causeway $env:TAG" --notes-file notes.md --verify-tag
           } else {

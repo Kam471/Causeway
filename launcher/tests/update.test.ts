@@ -8,6 +8,10 @@ test('automatic updates default on and only an explicit 0 disables them', () => 
   assert.equal(autoLauncherOn(null), true)
   assert.equal(autoLauncherOn('1'), true)
   assert.equal(autoLauncherOn('0'), false)
+  // an old 'Check by itself: Off' keeps automatic launcher installs off until the new switch is saved
+  assert.equal(autoLauncherOn(null, '0'), false)
+  assert.equal(autoLauncherOn(null, '1'), true)
+  assert.equal(autoLauncherOn('1', '0'), true)
   assert.equal(autoLayerOn(null), true)
   assert.equal(autoLayerOn('1'), true)
   assert.equal(autoLayerOn('0'), false)
