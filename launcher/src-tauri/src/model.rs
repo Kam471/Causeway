@@ -207,6 +207,7 @@ pub const FRAME_WARP_FG_FIELD_SWITCH: &str = "LARP_FRAME_WARP_FG_FIELD";
 pub const FRAME_WARP_ORBIT_SWITCH: &str = "LARP_FRAME_WARP_ORBIT";
 pub const FRAME_WARP_PITCH_SWITCH: &str = "LARP_FRAME_WARP_PITCH";
 pub const FRAME_WARP_EDGE_PAD_SWITCH: &str = "LARP_FRAME_WARP_EDGE_PAD";
+pub const FRAME_WARP_PREDICTOR_SWITCH: &str = "LARP_FRAME_WARP_PREDICTOR";
 /// the line the run copy gets when Frame Warp is enabled (inserted before the launch section)
 pub const FRAME_WARP_RUN_LINE: &str = "$env:LARP_FRAME_WARP = \"on\"  # added by Causeway (Reflex 2 Frame Warp)";
 
@@ -216,7 +217,8 @@ pub const FRAME_WARP_RUN_LINE: &str = "$env:LARP_FRAME_WARP = \"on\"  # added by
 /// value a commented daily line would carry, so the absent default reads
 /// exactly like a commented line in a daily script that has one: WITH_FG and
 /// FG_FIELD unset show On, ORBIT/PITCH unset show 0 (their
-/// numeric unset labels) and EDGE_PAD unset shows 96.
+/// numeric unset labels), EDGE_PAD unset shows 96 and PREDICTOR unset
+/// shows the adaptive (v2) predictor.
 pub struct OptionalSwitch {
     pub name: &'static str,
     pub note: &'static str,
@@ -233,6 +235,7 @@ pub const OPTIONAL_SWITCHES: &[OptionalSwitch] = &[
     OptionalSwitch { name: FRAME_WARP_ORBIT_SWITCH, note: "How much of the inferred orbit the warp follows: 0 (default) is rotation only, 1 is the full orbit. Read at launch.", section: "Frame generation and shaders", line_val: "\"1\"", line_off: true, def_val: "\"1\"" },
     OptionalSwitch { name: FRAME_WARP_PITCH_SWITCH, note: "How much of the stick foretold up/down turn the warp makes: 0 (default) is none, mouse unaffected. Read at launch.", section: "Frame generation and shaders", line_val: "\"1\"", line_off: true, def_val: "\"1\"" },
     OptionalSwitch { name: FRAME_WARP_EDGE_PAD_SWITCH, note: "Mirrored margin in output pixels per side for revealed edges: 96 by default, 0 is no margin. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
+    OptionalSwitch { name: FRAME_WARP_PREDICTOR_SWITCH, note: "Frame Warp predictor: adaptive camera-rate predictor by default (unset); legacy restores the exact previous fixed-gain predictor, status wording and trace line. Read at launch.", section: "Frame generation and shaders", line_val: "\"legacy\"", line_off: true, def_val: "\"legacy\"" },
 ];
 
 fn optional_info(name: &str) -> Option<&'static OptionalSwitch> {
@@ -262,6 +265,7 @@ fn optional_allowed(name: &str, val: &str) -> bool {
         FRAME_WARP_WITH_FG_SWITCH | FRAME_WARP_FG_FIELD_SWITCH => matches!(content.to_ascii_lowercase().as_str(), "0" | "1" | "on" | "off" | "true" | "false" | "yes" | "no"),
         FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => content.parse::<f64>().is_ok_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
         FRAME_WARP_EDGE_PAD_SWITCH => content.parse::<u32>().is_ok_and(|n| n <= 256),
+        FRAME_WARP_PREDICTOR_SWITCH => matches!(content.to_ascii_lowercase().as_str(), "legacy" | "v1" | "v2" | "0" | "1" | "2" | "on" | "off" | "true" | "false" | "yes" | "no"),
         _ => false,
     }
 }
@@ -273,6 +277,7 @@ fn optional_on_default(name: &str) -> &'static str {
         FRAME_WARP_WITH_FG_SWITCH | FRAME_WARP_FG_FIELD_SWITCH => "\"1\"",
         FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => "\"0\"",
         FRAME_WARP_EDGE_PAD_SWITCH => "\"96\"",
+        FRAME_WARP_PREDICTOR_SWITCH => "\"legacy\"",
         _ => "\"on\"",
     }
 }
@@ -1516,15 +1521,17 @@ $env:LARP_C = \"1\"
         assert_eq!(optional_default(FRAME_WARP_ORBIT_SWITCH), Some(Value { on: false, val: "\"1\"".into() }));
         assert_eq!(optional_default(FRAME_WARP_PITCH_SWITCH), Some(Value { on: false, val: "\"1\"".into() }));
         assert_eq!(optional_default(FRAME_WARP_EDGE_PAD_SWITCH), Some(Value { on: false, val: "\"0\"".into() }));
+        assert_eq!(optional_default(FRAME_WARP_PREDICTOR_SWITCH), Some(Value { on: false, val: "\"legacy\"".into() }));
         let mut st = State::default();
         assert!(st.set(&d, FRAME_WARP_WITH_FG_SWITCH, true, Some("\"0\"".into())));
         assert!(st.set(&d, FRAME_WARP_FG_FIELD_SWITCH, true, Some("\"1\"".into())));
         assert!(st.set(&d, FRAME_WARP_ORBIT_SWITCH, true, Some("\"0.5\"".into())));
         assert!(st.set(&d, FRAME_WARP_PITCH_SWITCH, true, Some("\"1\"".into())));
         assert!(st.set(&d, FRAME_WARP_EDGE_PAD_SWITCH, true, Some("\"0\"".into())));
+        assert!(st.set(&d, FRAME_WARP_PREDICTOR_SWITCH, true, Some("\"legacy\"".into())));
         let (out, changed) = rewrite(&d, &st);
         let logs_at = out.iter().position(|l| l.starts_with("$logs = Join-Path")).unwrap();
-        for (name, val) in [(FRAME_WARP_WITH_FG_SWITCH, "\"0\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"1\""), (FRAME_WARP_ORBIT_SWITCH, "\"0.5\""), (FRAME_WARP_PITCH_SWITCH, "\"1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"")] {
+        for (name, val) in [(FRAME_WARP_WITH_FG_SWITCH, "\"0\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"1\""), (FRAME_WARP_ORBIT_SWITCH, "\"0.5\""), (FRAME_WARP_PITCH_SWITCH, "\"1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\""), (FRAME_WARP_PREDICTOR_SWITCH, "\"legacy\"")] {
             let line = optional_run_line(name, val);
             let at = out.iter().position(|l| l == &line).unwrap_or_else(|| panic!("missing {line}"));
             assert!(at < logs_at, "{line} before the launch section");
@@ -1534,8 +1541,8 @@ $env:LARP_C = \"1\"
         assert_eq!(out[0], "$env:LARP_ALPHA = \"1\"");
         assert_eq!(out[logs_at], "$logs = Join-Path $here 'logs'");
         let df = diff(&d, &st);
-        assert_eq!(df.len(), 5);
-        for (name, val) in [(FRAME_WARP_WITH_FG_SWITCH, "\"0\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"1\""), (FRAME_WARP_ORBIT_SWITCH, "\"0.5\""), (FRAME_WARP_PITCH_SWITCH, "\"1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"")] {
+        assert_eq!(df.len(), 6);
+        for (name, val) in [(FRAME_WARP_WITH_FG_SWITCH, "\"0\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"1\""), (FRAME_WARP_ORBIT_SWITCH, "\"0.5\""), (FRAME_WARP_PITCH_SWITCH, "\"1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\""), (FRAME_WARP_PREDICTOR_SWITCH, "\"legacy\"")] {
             let line = optional_run_line(name, val);
             let row = df.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("diff for {name}"));
             assert_eq!(row.after, line);
@@ -1544,21 +1551,27 @@ $env:LARP_C = \"1\"
         }
         // Prune keeps optional overrides; a profile carries them too.
         st.prune(&d);
-        assert_eq!(st.overrides.len(), 5);
+        assert_eq!(st.overrides.len(), 6);
         assert_eq!(st.save_profile("combo"), Some("combo".to_owned()));
         st.back_to_daily();
         assert!(st.overrides.is_empty());
         assert_eq!(st.apply_profile(&d, "combo"), Some(0));
-        assert_eq!(st.overrides.len(), 5);
+        assert_eq!(st.overrides.len(), 6);
         assert!(st.profile_active(&d, "combo"));
         st.back_to_daily();
         assert!(st.overrides.is_empty());
         assert!(rewrite(&d, &st).0.iter().all(|l| !l.contains("LARP_FRAME_WARP")));
         // Out-of-range and unsafe values are refused and store nothing.
-        for (name, bad) in [(FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_ORBIT_SWITCH, "\"$(calc)\""), (FRAME_WARP_PITCH_SWITCH, "\"-1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"1.5\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"0\"; calc")] {
+        for (name, bad) in [(FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_ORBIT_SWITCH, "\"$(calc)\""), (FRAME_WARP_PITCH_SWITCH, "\"-1\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"1.5\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"0\"; calc"), (FRAME_WARP_PREDICTOR_SWITCH, "\"maybe\""), (FRAME_WARP_PREDICTOR_SWITCH, "\"legacy\"; calc")] {
             let mut fresh = State::default();
             assert!(!fresh.set(&d, name, true, Some(bad.to_owned())), "{name} {bad}");
             assert!(fresh.overrides.is_empty(), "{name} {bad}");
+        }
+        // The layer's own predictor words are accepted (case-insensitively):
+        // legacy words roll back, v2 words name the adaptive predictor.
+        for val in ["\"legacy\"", "\"V1\"", "\"0\"", "\"v2\"", "\"2\"", "\"on\""] {
+            let mut fresh = State::default();
+            assert!(fresh.set(&d, FRAME_WARP_PREDICTOR_SWITCH, true, Some(val.to_owned())), "{val}");
         }
         // A hand-edited launcher.json with a refused value injects nothing.
         let mut dirty = State::default();
@@ -1590,11 +1603,12 @@ $env:LARP_C = \"1\"
             "# $env:LARP_FRAME_WARP_FG_FIELD = \"0\"  # field\r\n",
             "# $env:LARP_FRAME_WARP_ORBIT = \"1\"  # orbit\r\n",
             "# $env:LARP_FRAME_WARP_EDGE_PAD = \"0\"  # margin\r\n",
+            "# $env:LARP_FRAME_WARP_PREDICTOR = \"legacy\"  # predictor\r\n",
             "$logs = Join-Path $here 'logs'\r\n",
         ));
         // Out-of-range or off-whitelist values are refused on the daily-line
         // path too, and store nothing (as on the absent-line path).
-        for (name, bad) in [(FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"; calc")] {
+        for (name, bad) in [(FRAME_WARP_EDGE_PAD_SWITCH, "\"999\""), (FRAME_WARP_ORBIT_SWITCH, "\"2\""), (FRAME_WARP_FG_FIELD_SWITCH, "\"maybe\""), (FRAME_WARP_WITH_FG_SWITCH, "\"maybe\""), (FRAME_WARP_PREDICTOR_SWITCH, "\"maybe\""), (FRAME_WARP_EDGE_PAD_SWITCH, "\"0\"; calc")] {
             let mut fresh = State::default();
             assert!(!fresh.set(&d, name, true, Some(bad.to_owned())), "{name} {bad}");
             assert!(fresh.overrides.is_empty(), "{name} {bad}");
@@ -1603,9 +1617,12 @@ $env:LARP_C = \"1\"
         let mut st = State::default();
         assert!(st.set(&d, FRAME_WARP_EDGE_PAD_SWITCH, true, Some("\"128\"".into())));
         assert!(st.set(&d, FRAME_WARP_ORBIT_SWITCH, true, Some("\"0.5\"".into())));
+        assert!(st.set(&d, FRAME_WARP_PREDICTOR_SWITCH, true, Some("\"legacy\"".into())));
         let (out, _) = rewrite(&d, &st);
         assert!(out[2].starts_with("$env:LARP_FRAME_WARP_ORBIT = \"0.5\""), "{}", out[2]);
         assert!(out[3].starts_with("$env:LARP_FRAME_WARP_EDGE_PAD = \"128\""), "{}", out[3]);
+        assert!(out[4].starts_with("$env:LARP_FRAME_WARP_PREDICTOR = \"legacy\""), "{}", out[4]);
+        assert_eq!(out.iter().filter(|l| l.contains("LARP_FRAME_WARP_PREDICTOR")).count(), 1);
         // A hand-edited launcher.json with a refused value: rewrite keeps the
         // daily line exactly as written (still commented, no 999 anywhere).
         let mut dirty = State::default();

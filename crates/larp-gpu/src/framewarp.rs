@@ -397,6 +397,9 @@ struct StatusFacts {
     dll: bool,
     trusted: bool,
     calibrating: bool,
+    /// The legacy predictor is selected: untrusted reads the exact
+    /// pre-v2 "calibrating camera..." wording (see status_text).
+    legacy: bool,
     with_fg: bool,
     own_generator: Option<&'static str>,
     field_refused: bool,
@@ -427,8 +430,13 @@ fn status_text(facts: &StatusFacts) -> String {
     if let Some(generator) = facts.own_generator {
         return format!("NVIDIA Reflex 2 (NGX): not warping while {generator} generates (only Streamline frame generation warps)");
     }
-    // Only a mouse that has moved can be calibrating (v2 predictor); an
-    // idle or stick-driven frame is ready, not calibrating.
+    // Legacy restores the exact pre-v2 wording: any untrusted frame is
+    // "calibrating camera...", idle or not. Under v2 only a mouse that
+    // has moved can be calibrating; an idle or stick-driven untrusted
+    // frame is ready, not calibrating.
+    if !facts.trusted && facts.legacy {
+        return "NVIDIA Reflex 2 (calibrating camera...)".to_owned();
+    }
     if !facts.trusted && facts.calibrating {
         return "NVIDIA Reflex 2 (calibrating mouse...)".to_owned();
     }
@@ -470,6 +478,7 @@ pub fn status() -> String {
         dll: dll_available(),
         trusted: TRUSTED_NOW.load(Ordering::Relaxed),
         calibrating: CALIBRATING_NOW.load(Ordering::Relaxed),
+        legacy: predictor_from_env() == Predictor::Legacy,
         with_fg: WITH_FG.load(Ordering::Relaxed),
         own_generator,
         field_refused: FIELD_REFUSED.load(Ordering::Relaxed),
@@ -1189,7 +1198,11 @@ impl PoseTracker {
             let trusted = newer.is_some()
                 || [&self.mouse_yaw, &self.mouse_pitch, &self.stick_yaw].iter().any(|a| a.weighted_scale_legacy() != 0.0)
                 || (self.tuning.stick_pitch > 0.0 && self.stick_pitch.weighted_scale_legacy() != 0.0);
-            (trusted, !trusted && !self.mouse_history.is_empty())
+            // Exact rollback: legacy calibrating is simply "untrusted"
+            // (the old unconditional status wording). The v2 mouse-history
+            // test would be sticky here, since legacy resets keep the
+            // history for the whole session.
+            (trusted, !trusted)
         } else {
             // The stick needs no calibration. The mouse does, until its scale is
             // known and held.
@@ -2058,10 +2071,18 @@ pub(crate) fn record_warp(
     LAST_AGE_MS_X10.store((age_ms * 10.0).round() as u32, Ordering::Relaxed);
     LAST_WARP_DEG_X100.store((turn_deg * 100.0).round() as u32, Ordering::Relaxed);
     if TRACE.load(Ordering::Relaxed) {
-        tracing::info!(frame_ns = c.frame_ns, mouse_ns = c.mouse_ts, pad_ns = c.stick_ts,
-            first = c.first, vehicle = c.vehicle, observed = ?pred.observed, raw = ?pred.raw,
-            applied = ?pred.turn, next_frame_residual = ?pred.error, radius = path.radius(pred.radius),
-            newer = pred.newer, trusted = pred.trusted, calibrating = pred.calibrating, age_ms, "frame warp: camera trace (radians)");
+        // Legacy keeps the exact pre-v2 trace line; v2 adds trusted/calibrating.
+        if predictor_from_env() == Predictor::Legacy {
+            tracing::info!(frame_ns = c.frame_ns, mouse_ns = c.mouse_ts, pad_ns = c.stick_ts,
+                first = c.first, vehicle = c.vehicle, observed = ?pred.observed, raw = ?pred.raw,
+                applied = ?pred.turn, next_frame_residual = ?pred.error, radius = path.radius(pred.radius),
+                newer = pred.newer, age_ms, "frame warp: camera trace (radians)");
+        } else {
+            tracing::info!(frame_ns = c.frame_ns, mouse_ns = c.mouse_ts, pad_ns = c.stick_ts,
+                first = c.first, vehicle = c.vehicle, observed = ?pred.observed, raw = ?pred.raw,
+                applied = ?pred.turn, next_frame_residual = ?pred.error, radius = path.radius(pred.radius),
+                newer = pred.newer, trusted = pred.trusted, calibrating = pred.calibrating, age_ms, "frame warp: camera trace (radians)");
+        }
     }
 
     if turn_deg < 0.02 {
@@ -2228,6 +2249,7 @@ mod tests {
             dll: true,
             trusted: true,
             calibrating: false,
+            legacy: false,
             with_fg: true,
             own_generator: None,
             field_refused: false,
@@ -2262,6 +2284,14 @@ mod tests {
         assert!(cal.contains("calibrating mouse"), "{cal}");
         let idle = status_text(&StatusFacts { trusted: false, ..base });
         assert!(idle.contains("ready") && !idle.contains("calibrating"), "{idle}");
+        // Legacy restores the exact old wording in both calibrating states
+        // (before and after any mouse move), never "ready"/"calibrating mouse".
+        for calibrating in [false, true] {
+            let legacy = status_text(&StatusFacts { trusted: false, calibrating, legacy: true, ..base });
+            assert_eq!(legacy, "NVIDIA Reflex 2 (calibrating camera...)", "{legacy}");
+        }
+        // Legacy trusted still reads the plain NGX line.
+        assert_eq!(status_text(&StatusFacts { legacy: true, ..base }), "NVIDIA Reflex 2 (NGX) | with Streamline FG | 42 us GPU | input age 3.0 ms | 1.50 deg");
         let plain = status_text(&StatusFacts { with_fg: false, gpu_us: 0, ..base });
         assert_eq!(plain, "NVIDIA Reflex 2 (NGX)");
     }

@@ -483,9 +483,11 @@ Source for all: recompdev/tequila 94e3ef8 (v0.2.0, author recompdev), a fork of 
   also clears camera rate, frame/warp timing and mouse-rate history, and
   `Prediction.calibrating` (mouse moved, scale unheld) maps to Causeway's
   existing status model as "calibrating mouse..." instead of the old
-  idle "calibrating camera...". Causeway's build-5 defaults (ORBIT 0,
-  PITCH 0, EDGE_PAD 96, WITH_FG/FG_FIELD on), direct/FG/rotation-field
-  paths, NGX flow, trace and overlay/status stats are unchanged; the
+  idle "calibrating camera..." (legacy mode restores the old wording,
+  its exact old trace line and calibrating = untrusted exactly; the
+  startup log gains a predictor field in both modes). Causeway's
+  build-5 defaults (ORBIT 0, PITCH 0, EDGE_PAD 96, WITH_FG/FG_FIELD
+  on), direct/FG/rotation-field paths and NGX flow are unchanged; the
   upstream WarpState overlay rewrite and live reach control were not
   ported. Source: VODKA 58888e2, adapted from tomk134/vodka-fw Build 21
   0ede3b2 and the chasmlol calibrator, GPL-3.0-or-later. No shader changes
