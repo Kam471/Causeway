@@ -279,6 +279,7 @@ $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides whil
 # $env:LARP_FIRST_PERSON = "1"  # ab-1215 (DILIH): first-person view (also in the F10 menu, Display > camera)
 # $env:LARP_AUDIO_GAIN = "1.2"  # ab-1215 (DILIH): game audio volume multiplier
 # $env:LARP_AUDIO_REVERB = "0"  # ab-1215 (DILIH): 0 turns the game's reverb off
+# $env:LARP_DSP_AVX2 = "0"  # on by default (VODKA PR 2866): AVX2+FMA reverb convolution and FFT butterflies where the CPU has them, scalar otherwise; uncomment for the old scalar math
 # $env:LARP_PIPELINE_BUDGET_NEWEST = "1"  # ab-1215 (larp-xmem): the per-frame shader wait budget belongs to the newest frame
 
 # $env:LARP_VISE_WAIT_ATTACH = "0"  # on by default (VIctory-xmem 2ef0455b): wait until VISE finishes attaching before the title starts (15 s max); 0 = old immediate start; VISE 0.3.2+ exports vise_core_get_status, a core without it is skipped

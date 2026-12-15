@@ -120,6 +120,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keeps a ray tracing step from reading past its data.',
     detail: 'Ray tracing index decode stays in its buffer. From upstream kit 3 (larpcity), ab-1228. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_DSP_AVX2: {
+    fps: 'not measured', risk: 'safe', why: 'On: the reverb convolution and its FFT run with AVX2/FMA where the CPU has them, scalar otherwise.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'The reverb math runs faster on CPUs with AVX2; the sound is the same.',
+    detail: 'From VODKA pull request 2866, adapted to the interleaved convolver here: AVX2+FMA FFT butterflies and a 4-partition blocked multiply-accumulate over 8-bin blocks, with silent partitions and silent blocks skipped. On by default in the build; a "0" line restores the old scalar convolution and FFT exactly, and CPUs without AVX2/FMA keep the scalar shape. Unit tested against the scalar shape; not measured live yet, no shader cache impact.',
+  },
   LARP_RT_TABLE_RELEASE: {
     fps: 'not measured', risk: 'safe', why: 'On: a stale ray tracing table is let go between builds instead of lingering.',
     speed: 'meh', picture: 'good', pictureText: 'same',
