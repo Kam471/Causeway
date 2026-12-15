@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 71] = [
+const RUNTIME_ONLY: [&str; 72] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -193,6 +193,10 @@ const RUNTIME_ONLY: [&str; 71] = [
     // (LARP_BULK_16G, VODKA PR #2915): when extra workers pause only;
     // no pipeline description follows from it.
     "LARP_BULK_16G",
+    // Oversized zlib output proved past the destination before it is
+    // reported (LARP_ZLIB_OVERFLOW_PROVE, VODKA PR #2947): failure
+    // diagnosis in DirectStorage only; no pipeline description follows.
+    "LARP_ZLIB_OVERFLOW_PROVE",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

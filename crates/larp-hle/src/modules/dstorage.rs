@@ -1648,15 +1648,44 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
 }
 
 fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    inflate_into_classified(source, out, zlib_overflow_prove()).map_err(|why| {
+        tracing::debug!(why, "dstorage: zlib stream");
+        INVALID_DATA
+    })
+}
+
+/// 'LARP_ZLIB_OVERFLOW_PROVE' (default on; '0'/'off' restores the old
+/// behaviour): a full destination ends in BufError both when the stream
+/// expands past it and when an exact fit is missing its checksum, so the
+/// old failure said neither. With the switch on, one more byte is decoded
+/// into a scratch buffer: only a byte actually produced proves the output
+/// exceeds the destination (from VODKA PR 2947, eaa595feb). The HRESULT
+/// and the bytes written are the same either way; only the diagnosis
+/// (the debug line, and the classified result the tests read) differs.
+fn zlib_overflow_prove() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_ZLIB_OVERFLOW_PROVE"))
+}
+
+const OUTPUT_TOO_LARGE: &str = "output exceeds destination";
+const INCOMPLETE_ZLIB_STREAM: &str = "incomplete zlib stream";
+/// The old single message for a BufError, used with the switch off.
+const AMBIGUOUS_ZLIB_STREAM: &str = "incomplete stream or insufficient output space";
+
+fn inflate_into_classified(
+    source: &[u8],
+    out: &mut [u8],
+    prove_overflow: bool,
+) -> Result<usize, &'static str> {
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
             std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
     }
     INFLATE.with_borrow_mut(|state| {
         state.reset(true);
-        // `Inflate::decompress` cannot distinguish a valid empty stream from
-        // an insufficient buffer when `avail_out == 0`, so use a 1-byte scratch
-        // destination and verify `written <= out_len` afterward.
+        // Inflate::decompress cannot distinguish a valid empty stream from
+        // an insufficient buffer when avail_out is 0, so use a 1-byte scratch
+        // destination and verify written <= out_len afterward.
         let out_len = out.len();
         let mut scratch = [0u8; 1];
         let dest = if out_len == 0 { &mut scratch[..] } else { out };
@@ -1683,10 +1712,36 @@ fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
         let written = state.total_out() as usize;
         match status {
             Ok(zlib_rs::Status::StreamEnd) if written <= out_len => Ok(written),
-            other => {
-                tracing::debug!(?other, "dstorage: zlib stream");
-                Err(INVALID_DATA)
+            Ok(zlib_rs::Status::BufError) if !prove_overflow => Err(AMBIGUOUS_ZLIB_STREAM),
+            Ok(zlib_rs::Status::BufError) => {
+                // An exact fit with a missing checksum also fills the buffer.
+                // Prove overflow by decoding one more byte outside the
+                // destination; an empty destination already produced its
+                // scratch byte, which is proof on its own.
+                if written > out_len {
+                    Err(OUTPUT_TOO_LARGE)
+                } else if written == out_len {
+                    let consumed = state.total_in() as usize;
+                    let remaining = source.get(consumed..).unwrap_or(&[]);
+                    let probed = state.decompress(remaining, &mut [0u8; 1], zlib_rs::InflateFlush::NoFlush);
+                    if state.total_out() as usize > out_len {
+                        Err(OUTPUT_TOO_LARGE)
+                    } else if probed == Ok(zlib_rs::Status::StreamEnd) {
+                        Ok(out_len)
+                    } else {
+                        Err(state.error_message().unwrap_or(INCOMPLETE_ZLIB_STREAM))
+                    }
+                } else {
+                    Err(state.error_message().unwrap_or(INCOMPLETE_ZLIB_STREAM))
+                }
             }
+            Ok(zlib_rs::Status::StreamEnd) => Err(if prove_overflow {
+                OUTPUT_TOO_LARGE
+            } else {
+                AMBIGUOUS_ZLIB_STREAM
+            }),
+            Err(error) => Err(state.error_message().unwrap_or_else(|| error.as_str())),
+            Ok(zlib_rs::Status::Ok) => Err(state.error_message().unwrap_or("zlib stream did not end")),
         }
     })
 }
@@ -2061,6 +2116,65 @@ mod queue_tests {
         assert_eq!(staging_mb("18446744073709551616", true), Some(512));
         assert_eq!(staging_mb("18446744073709551616", false), None);
         assert_eq!(staging_mb("-5", true), None);
+    }
+
+    fn compressed_zlib(decoded_len: usize) -> Vec<u8> {
+        let plain = vec![0x33u8; decoded_len];
+        let mut buffer = vec![0u8; zlib_rs::compress_bound(plain.len())];
+        let (packed, status) =
+            zlib_rs::compress_slice(&mut buffer, &plain, zlib_rs::DeflateConfig::new(6));
+        assert_eq!(status, zlib_rs::ReturnCode::Ok);
+        packed.to_vec()
+    }
+
+    #[test]
+    fn inflate_distinguishes_overflow_from_a_missing_checksum() {
+        // Upstream regression shape (VODKA PR 2947): 334,052 decoded bytes
+        // for a 327,680-byte destination read the same as an exact fit
+        // missing its checksum. Only decode past the destination proves
+        // the first; the second stays incomplete.
+        let data = compressed_zlib(334_052);
+        let no_checksum = &data[..data.len() - 4];
+        for (input, size, reason) in [
+            (&data[..], 327_680, OUTPUT_TOO_LARGE),
+            (&data[..], 334_051, OUTPUT_TOO_LARGE),
+            (&data[..], 0, OUTPUT_TOO_LARGE),
+            (no_checksum, 334_052, INCOMPLETE_ZLIB_STREAM),
+            (&data[..2], 334_052, INCOMPLETE_ZLIB_STREAM),
+        ] {
+            let mut out = vec![0u8; size];
+            assert_eq!(inflate_into_classified(input, &mut out, true), Err(reason));
+        }
+        let mut exact = vec![0u8; 334_052];
+        assert_eq!(inflate_into_classified(&data, &mut exact, true), Ok(334_052));
+        assert!(exact.iter().all(|&b| b == 0x33));
+    }
+
+    #[test]
+    fn proven_overflow_stands_when_the_checksum_is_missing() {
+        // The extra decoded byte is produced before the trailer is ever
+        // needed, so a stream cut at the trailer still proves overflow
+        // instead of looking truncated.
+        let data = compressed_zlib(65_537);
+        let no_checksum = &data[..data.len() - 4];
+        let mut out = vec![0u8; 65_536];
+        assert_eq!(
+            inflate_into_classified(no_checksum, &mut out, true),
+            Err(OUTPUT_TOO_LARGE)
+        );
+    }
+
+    #[test]
+    fn the_old_ambiguous_message_stands_with_the_switch_off() {
+        let data = compressed_zlib(334_052);
+        let no_checksum = &data[..data.len() - 4];
+        for (input, size) in [(&data[..], 327_680), (no_checksum, 334_052)] {
+            let mut out = vec![0u8; size];
+            assert_eq!(
+                inflate_into_classified(input, &mut out, false),
+                Err(AMBIGUOUS_ZLIB_STREAM)
+            );
+        }
     }
 
     use super::*;
