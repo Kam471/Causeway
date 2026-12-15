@@ -138,6 +138,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Each drawing thread keeps its own cache, so they wait less.',
     detail: 'A lock-free cache on each recording thread. From upstream kit 3 (larpcity), ab-1228. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_SUBRENDER_STRICT: {
+    fps: 'no change', risk: 'safe', why: 'Startup ordering only; the success path installs the same hooks.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'A failed recording-thread patch now stops startup cleanly instead of running half-patched.',
+    detail: 'All viewport allocation and sized-free patches land before the viewport copy hooks, the callback state is published only after the final thread-count patch succeeds, and a partial install is returned as an error so pad release and normal startup cleanup run. From larpcity pull request 6860 (ExzoTikStyle), GPL-3.0-or-later, adapted behind a switch. On by default in the build; a "0" line (or off) restores the old hook order, early publication and swallowed failure. Ported and unit-tested, not measured on hardware yet.',
+  },
   LARP_FILL_BATCH: {
     fps: 'not measured yet', risk: 'watch', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
