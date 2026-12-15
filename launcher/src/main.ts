@@ -98,7 +98,7 @@ import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reoffer
 import type { TourAction } from './onboarding'
 import { isKeySwitch, isTypingTarget, keyValue, MODIFIER_KEYS, mouseValue, padIgnoredWhileTyping } from './keybind'
 import { newsSince, readSeen, recentHighlights, SEEN_KEY } from './whatsnew'
-import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor } from './layer-changelog'
+import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor, layerRelease } from './layer-changelog'
 import type { LayerRelease } from './layer-changelog'
 // 1.3: crash advice, live frame time, the cache card's numbers (src/advice.ts)
 import { crashAdvice, driverPage, fpsText, fromFps, parseMeterFps, prepStatsText } from './advice'
@@ -2013,7 +2013,7 @@ function tilesHtml(): string {
     ? `Build ${ln.build}, was ${ln.oldBuild}${ln.added ? ` · ${plural(ln.added, 'new switch', 'new switches')}` : ''}`
     : `Build ${snap?.build ?? ''} · Causeway ${snap?.version ?? ''}`
   const notes = releaseNotesLine()
-  const hasLayer = layerBuildNumber(snap?.build) !== null
+  const hasLayer = layerRelease(layerBuildNumber(snap?.build)) !== undefined
   const whatsNew = newBuild || notes.trim() || hasLayer ? card('data-action="news-reopen"', icons.chip, "What's new", newsSub(buildSub, notes)) : ''
   const next = nextAchievement()
   const ach = next ? card('data-tab="achievements"', icons.trophy, 'Next achievement', `${next.name} · ${next.percent}%`) : ''
@@ -6423,7 +6423,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       if (ln && ln.oldBuild !== null) {
         news = { oldBuild: ln.oldBuild, oldVersion: ln.oldVersion, added: ln.names }
         drawNews()
-      } else if (layerBuildNumber(snap?.build) !== null) {
+      } else if (layerRelease(layerBuildNumber(snap?.build)) !== undefined) {
         // no build change to compare, but the layer changelog is still useful
         news = { oldBuild: null, oldVersion: null, added: [] }
         drawNews()
