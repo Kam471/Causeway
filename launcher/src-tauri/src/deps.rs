@@ -50,6 +50,7 @@ pub const MANIFEST: &str = r#"[
     "size": 276016170,
     "required_when": "optional",
     "install": { "kind": "unzip", "target": "bin/streamline", "prefix": "bin/x64",
+      "present": ["sl.interposer.dll", "nvngx_dlss.dll"],
       "only": ["sl.common.dll", "sl.dlss.dll", "sl.dlss_d.dll", "sl.dlss_g.dll", "sl.interposer.dll", "sl.nis.dll", "sl.nvperf.dll", "sl.pcl.dll", "sl.reflex.dll", "sl.directsr.dll", "nvngx_dlss.dll", "nvngx_dlssd.dll", "nvngx_dlssg.dll", "nvngx_deepdvc.dll"],
       "files": {
         "sl.common.dll": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75",
@@ -77,7 +78,7 @@ pub const MANIFEST: &str = r#"[
     "sha256": "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
     "size": 1168379,
     "required_when": "optional",
-    "install": { "kind": "unzip", "target": "bin", "only": ["SDL3.dll"],
+    "install": { "kind": "unzip", "target": "bin", "present": ["SDL3.dll"], "only": ["SDL3.dll"],
       "files": { "SDL3.dll": "6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1" } }
   },
   {
