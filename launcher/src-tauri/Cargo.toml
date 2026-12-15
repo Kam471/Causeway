@@ -1,6 +1,6 @@
 [package]
 name = "causeway"
-version = "1.4.11"
+version = "1.4.12"
 description = "causeway, a launcher for the daily launch-200-fix.ps1 (a modified version of the vodka launcher)"
 license = "GPL-3.0-or-later"
 edition = "2024"

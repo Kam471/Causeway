@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.12',
+    lines: [
+      'Co-op recap ignores stale server logs; a real joining status outranks a guessed hosting session',
+      'Log reading is byte-capped during read and survives invalid UTF-8; last-session Copy/Export now fully redacted',
+      'Command palette masks LARP_COOP / LARP_COOP_NAME values; recap card shows a failure state',
+    ],
+  },
+  {
     version: '1.4.11',
     lines: [
       'Layer v23: retry a failed texture-heap allocator or placed-texture make instead of caching it forever (LARP_TEXHEAP_RETRY, on by default; 0 restores old)',
