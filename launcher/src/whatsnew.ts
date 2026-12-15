@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.18',
+    lines: [
+      'Layer v26: VODKA 0.7.4 pickups - Frame Warp adaptive predictor v2 (LARP_FRAME_WARP_PREDICTOR=legacy rolls back)',
+      'Replay dirty-setter fast thunk (LARP_REPLAY_DIRTY_FAST), safecopy step tracking only in diagnostics builds, descriptor spin yield (LARP_DESC_SPIN_YIELD)',
+    ],
+  },
+  {
     version: '1.4.17',
     lines: [
       'Layer v25: VISE 0.6.0 loader compatibility - diagnostic overlay and stuck centre cursor hidden by default (VISE_STATUS_TOGGLE_VK=0 when unset)',
