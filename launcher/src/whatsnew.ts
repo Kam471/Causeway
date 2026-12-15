@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.16',
+    lines: [
+      'Co-op sixm check follows LARP_MODS (relocated mods folders) and words Raw sixm honestly when LARP_SIXM_UI=1',
+      'LARP_COOP_NAME is scrubbed from reports/logs even when the switch is off; oversized sixm DLLs classify without hashing',
+    ],
+  },
+  {
     version: '1.4.15',
     lines: [
       'Co-op recap now shows the live installed sixm build state: pinned p11.196, older or different, not downloaded yet, or unknown',
