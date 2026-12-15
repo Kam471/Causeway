@@ -582,6 +582,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A long hitch with nothing queued no longer trips the watchdog and ends the run.',
     detail: 'From VODKA pull request 2983 (skuza-oss/vodka, GPL-3.0-or-later): the thread that feeds the title watchdog twice a second also feeds it while the frame counter has not moved for about two seconds, covering stalls where the queue is empty and no thread waits, which previously ended the run when the watchdog fired at about 30 seconds. The stall still logs. On by default; a "0" line restores feeding only during pipeline waits. Not measured in game here yet.',
   },
+  LARP_LIVE_STATE_REUSE: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: pipelines created live reuse the identical graphics states already held on that thread.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Repeat pipeline states are shared instead of rebuilt during startup.',
+    detail: 'From VODKA pull request 2946 (skuza-oss/vodka, GPL-3.0-or-later): live pipeline creation keeps the eight most recent identical graphics states per creation thread and hands out the shared one, comparing every decoded field. Recorded streams, shader selection, keys and disk formats are unchanged. On by default; a "0" line restores a fresh state per pipeline. Not measured in game here yet.',
+  },
   LARP_DSTORAGE_NORMAL: {
     fps: 'not measured yet', risk: 'watch', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
