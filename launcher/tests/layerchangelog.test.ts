@@ -1,0 +1,43 @@
+// Layer changelog data and build parsing: node --test tests/ (Node strips the types).
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor, layerRelease } from '../src/layer-changelog.ts'
+
+test('parses the installed build marker, with or without the v', () => {
+  assert.equal(layerBuildNumber('v29 1ec1db1169d39004'), 29)
+  assert.equal(layerBuildNumber('v17'), 17)
+  assert.equal(layerBuildNumber('28 291cb54e'), 28)
+  assert.equal(layerBuildNumber('latest (12-15 09:20)'), null)
+  assert.equal(layerBuildNumber(''), null)
+  assert.equal(layerBuildNumber(null), null)
+})
+
+test('has one newest-first entry per build and no duplicate versions', () => {
+  const versions = LAYER_RELEASES.map(r => r.version)
+  assert.equal(new Set(versions).size, versions.length)
+  assert.deepEqual(versions, [...versions].sort((a, b) => b - a))
+  for (const r of LAYER_RELEASES) {
+    assert.ok(r.name.length > 3, r.name)
+    assert.ok(r.summary.length > 10, r.summary)
+    assert.ok(r.groups.length > 0, r.name)
+    for (const g of r.groups) {
+      assert.ok(g.title.length > 2, g.title)
+      assert.ok(g.items.length > 0, g.title)
+      for (const i of g.items) assert.ok(i.length > 10, i)
+    }
+  }
+})
+
+test('selects the installed release and the requested number of older ones', () => {
+  const news = layerNewsFor('v29 1ec1db11', 2)
+  assert.equal(news.current?.version, 29)
+  assert.deepEqual(news.previous.map(r => r.version), [28, 27])
+  assert.deepEqual(layerNewsFor('v1', 2), { current: null, previous: [] })
+  assert.deepEqual(layerNewsFor(null), { current: null, previous: [] })
+  assert.equal(layerRelease(30), undefined)
+})
+
+test('card label is short and names the build', () => {
+  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v29: /)
+})
