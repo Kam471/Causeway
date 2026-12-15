@@ -72,6 +72,234 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/* ---- one bounded background system probe (OS, GPU, CPU, RAM) ---- */
+
+/// How long a caller may wait for the background probe. A slow or missing CIM provider
+/// costs at most this wait once; after that the result stays empty for the session.
+pub const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+const SYSTEM_PROBE_SCRIPT: &str = r#"$ErrorActionPreference = 'SilentlyContinue'
+foreach ($o in Get-CimInstance Win32_OperatingSystem) { "OS`t$($o.Version)`t$($o.BuildNumber)" }
+foreach ($v in Get-CimInstance Win32_VideoController) { $d = ''; try { $d = ([datetime]$v.DriverDate).ToString('yyyy-MM-dd') } catch { }; "GPU`t$($v.Name)`t$($v.DriverVersion)`t$d" }
+foreach ($p in Get-CimInstance Win32_Processor) { "CPU`t$($p.Name)`t$($p.NumberOfCores)`t$($p.NumberOfLogicalProcessors)" }
+"RAM`t$((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory)"
+foreach ($m in Get-CimInstance Win32_PhysicalMemory) { "DIMM`t$($m.Capacity)`t$($m.Speed)`t$($m.ConfiguredClockSpeed)`t$($m.SMBIOSMemoryType)`t$($m.FormFactor)" }
+"#;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DimmInfo {
+    pub capacity_bytes: u64,
+    /// rated speed, MT/s (Win32_PhysicalMemory Speed)
+    pub speed: u32,
+    /// the speed it actually runs at now, MT/s (ConfiguredClockSpeed)
+    pub configured: u32,
+    /// raw SMBIOS memory type: 26 = DDR4, 34 = DDR5
+    pub smbios_type: u32,
+    /// Win32_PhysicalMemory FormFactor: 8 = DIMM, 12 = SODIMM, else not a socketed stick
+    pub form_factor: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuProbe {
+    pub name: String,
+    pub driver_version: String,
+    /// driver date as yyyy-MM-dd, empty when windows did not say
+    pub driver_date: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemProbe {
+    /// windows version and build, e.g. 10.0.22631 (never a user or machine name)
+    pub os_build: String,
+    pub cpu_name: String,
+    pub cores: u32,
+    pub logical: u32,
+    pub ram_bytes: u64,
+    pub gpus: Vec<GpuProbe>,
+    pub dimms: Vec<DimmInfo>,
+}
+
+fn probe_u32(f: &[&str], i: usize) -> u32 { f.get(i).and_then(|s| s.trim().parse().ok()).unwrap_or(0) }
+fn probe_u64(f: &[&str], i: usize) -> u64 { f.get(i).and_then(|s| s.trim().parse().ok()).unwrap_or(0) }
+
+/// One tabbed line per item from SYSTEM_PROBE_SCRIPT. Pure, so tests feed it synthetic text.
+pub fn parse_system_probe(text: &str) -> SystemProbe {
+    let mut p = SystemProbe::default();
+    for line in text.lines() {
+        let f: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+        match f.first().copied() {
+            Some("OS") => {
+                let v = f.get(1).map(|s| s.trim()).unwrap_or("");
+                let b = f.get(2).map(|s| s.trim()).unwrap_or("");
+                p.os_build = if !v.is_empty() { v.to_owned() } else { b.to_owned() };
+            }
+            Some("GPU") => p.gpus.push(GpuProbe {
+                name: f.get(1).map(|s| s.trim()).unwrap_or("").to_owned(),
+                driver_version: f.get(2).map(|s| s.trim()).unwrap_or("").to_owned(),
+                driver_date: f.get(3).map(|s| s.trim()).unwrap_or("").to_owned(),
+            }),
+            Some("CPU") => {
+                if p.cpu_name.is_empty() { p.cpu_name = f.get(1).map(|s| s.trim()).unwrap_or("").to_owned(); }
+                p.cores += probe_u32(&f, 2);
+                p.logical += probe_u32(&f, 3);
+            }
+            Some("RAM") => p.ram_bytes = probe_u64(&f, 1),
+            Some("DIMM") => p.dimms.push(DimmInfo {
+                capacity_bytes: probe_u64(&f, 1),
+                speed: probe_u32(&f, 2),
+                configured: probe_u32(&f, 3),
+                smbios_type: probe_u32(&f, 4),
+                form_factor: probe_u32(&f, 5),
+            }),
+            _ => {}
+        }
+    }
+    p
+}
+
+/// The card the log should name: a real discrete-looking card over a virtual adapter.
+pub fn primary_gpu(p: &SystemProbe) -> Option<&GpuProbe> {
+    fn rank(g: &GpuProbe) -> (bool, bool) {
+        let n = g.name.to_lowercase();
+        let virtual_adapter = n.contains("virtual") || n.contains("parsec") || n.contains("remote display");
+        (!virtual_adapter && crate::autoset::vendor_of(&g.name, "") != "other", is_discrete_gpu(&g.name))
+    }
+    p.gpus.iter().filter(|g| !g.name.is_empty()).max_by_key(|g| rank(g))
+}
+
+struct ProbeState {
+    started: bool,
+    done: bool,
+    rx: Option<std::sync::mpsc::Receiver<SystemProbe>>,
+    result: Option<SystemProbe>,
+}
+
+static SYSTEM_PROBE: std::sync::OnceLock<std::sync::Mutex<ProbeState>> = std::sync::OnceLock::new();
+
+fn probe_state() -> &'static std::sync::Mutex<ProbeState> {
+    SYSTEM_PROBE.get_or_init(|| std::sync::Mutex::new(ProbeState { started: false, done: false, rx: None, result: None }))
+}
+
+fn ensure_probe_started(state: &mut ProbeState) {
+    if state.started { return; }
+    state.started = true;
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.rx = Some(rx);
+    std::thread::spawn(move || {
+        let text = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", SYSTEM_PROBE_SCRIPT]).unwrap_or_default();
+        let _ = tx.send(parse_system_probe(&text));
+    });
+}
+
+fn poll_probe(state: &mut ProbeState, budget: Option<std::time::Duration>) -> Option<SystemProbe> {
+    if state.done { return state.result.clone(); }
+    ensure_probe_started(state);
+    let rx = state.rx.take()?;
+    match budget {
+        None => match rx.try_recv() {
+            Ok(found) => { state.done = true; state.result = Some(found); }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.rx = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => state.done = true,
+        },
+        Some(limit) => match rx.recv_timeout(limit) {
+            Ok(found) => { state.done = true; state.result = Some(found); }
+            // the budget is spent (or the worker died): skip silently from now on
+            Err(_) => state.done = true,
+        },
+    }
+    state.result.clone()
+}
+
+/// Starts the probe in the background (once). Never waits for it.
+pub fn warm_system_probe() {
+    if let Ok(mut state) = probe_state().lock() { ensure_probe_started(&mut state); }
+}
+
+/// The probe result when it is already here; None while it runs or after it timed out.
+/// This is the call the Play path makes: try_lock plus try_recv can never block a launch.
+pub fn cached_system_probe() -> Option<SystemProbe> {
+    let mut state = probe_state().try_lock().ok()?;
+    poll_probe(&mut state, None)
+}
+
+/// Waits up to `budget` for the probe (the PC setup page only, budget 2 s).
+pub fn system_probe_wait(budget: std::time::Duration) -> Option<SystemProbe> {
+    let mut state = probe_state().lock().ok()?;
+    poll_probe(&mut state, Some(budget))
+}
+
+/* ---- memory speed verdict ---- */
+
+pub const SMBIOS_DDR4: u32 = 26;
+pub const SMBIOS_DDR5: u32 = 34;
+pub const FORM_FACTOR_DIMM: u32 = 8;
+pub const FORM_FACTOR_SODIMM: u32 = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemorySpeed {
+    pub configured: u32,
+    pub rated: u32,
+    pub total_bytes: u64,
+    pub warn: bool,
+}
+
+/// The verdict for the socketed sticks: None means say nothing (soldered, unknown,
+/// or windows never reported a configured speed). Warns when the running speed is
+/// clearly below the rated one (< 90%), or at the slow baseline for the generation
+/// (DDR5 at or under 4800, DDR4 at or under 2400 MT/s).
+pub fn memory_speed(dimms: &[DimmInfo]) -> Option<MemorySpeed> {
+    let eligible: Vec<&DimmInfo> = dimms
+        .iter()
+        .filter(|d| d.configured > 0 && (d.form_factor == FORM_FACTOR_DIMM || d.form_factor == FORM_FACTOR_SODIMM))
+        .collect();
+    let slowest = eligible.iter().min_by_key(|d| (d.configured, d.speed)).copied()?;
+    let configured = slowest.configured;
+    let rated = slowest.speed;
+    let warn = (slowest.smbios_type == SMBIOS_DDR5 && configured <= 4800)
+        || (slowest.smbios_type == SMBIOS_DDR4 && configured <= 2400)
+        || (rated > 0 && configured * 100 < rated * 90);
+    Some(MemorySpeed { configured, rated, total_bytes: eligible.iter().map(|d| d.capacity_bytes).sum(), warn })
+}
+
+pub fn memory_speed_detail(m: &MemorySpeed) -> String {
+    let gb = (m.total_bytes + (1u64 << 29)) >> 30;
+    let rated = if m.rated > 0 { format!(" (rated {} MT/s)", m.rated) } else { String::new() };
+    if m.warn {
+        format!("RAM ({gb} GB in socketed sticks) runs at {} MT/s{rated}. Faster memory helps CPU-limited scenes. To try it: restart the PC, enter BIOS setup (usually Del or F2 while it starts), look for XMP on Intel boards or EXPO on AMD boards, enable that memory profile, then save and exit. Windows and Causeway can not change that setting for you.", m.configured)
+    } else {
+        format!("RAM ({gb} GB in socketed sticks) runs at {} MT/s{rated}.", m.configured)
+    }
+}
+
+/* ---- driver age verdict (AMD / Intel discrete only) ---- */
+
+pub const DRIVER_AGE_WARN_DAYS: i64 = 180;
+
+pub fn parse_driver_date(text: &str) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok()
+}
+
+/// A discrete card, not integrated graphics: AMD Radeon RX/Pro/HD, Intel Arc.
+pub fn is_discrete_gpu(name: &str) -> bool {
+    let n = name.to_lowercase();
+    if n.contains("radeon") {
+        return n.contains("radeon rx") || n.contains("radeon pro") || n.contains("radeon hd") || n.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == "rx");
+    }
+    // Intel Arc laptop graphics (130T/140T class) is integrated, not a discrete card
+    n.contains("arc") && !n.contains("130t") && !n.contains("140t")
+}
+
+/// Days since the driver date, when this is an AMD or Intel discrete card older than
+/// DRIVER_AGE_WARN_DAYS. NVIDIA keeps its own minimum logic in driver_verdict; an
+/// unparseable or future date is never a warning.
+pub fn driver_age_days(vendor: u32, gpu_name: &str, driver_date: Option<chrono::NaiveDate>, today: chrono::NaiveDate) -> Option<i64> {
+    if vendor != VENDOR_AMD && vendor != VENDOR_INTEL { return None; }
+    if !is_discrete_gpu(gpu_name) { return None; }
+    let days = (today - driver_date?).num_days();
+    (days > DRIVER_AGE_WARN_DAYS).then_some(days)
+}
+
+
 /// The data of `name` under `key`, as `reg query` prints it.
 fn reg_value(key: &str, name: &str) -> Option<String> {
     parse_reg_value(&run("reg.exe", &["query", key, "/v", name])?, name)
@@ -473,7 +701,7 @@ pub fn driver_verdict(vendor: u32, driver: &str) -> DriverVerdict {
 }
 
 /// The gpu line of the newest log: the layer prints it at every start.
-fn log_gpu(paths: &Paths) -> Option<(u32, String)> {
+pub fn log_gpu(paths: &Paths) -> Option<(u32, String)> {
     use std::io::Read;
     let mut buf = Vec::new();
     std::fs::File::open(&paths.log).ok()?.take(256 * 1024).read_to_end(&mut buf).ok()?;
@@ -489,6 +717,23 @@ fn check_driver(paths: &Paths) -> Check {
     let entry = DRIVER_MIN.iter().find(|(v, ..)| *v == vendor);
     let name = entry.map_or("Your", |e| e.1);
     let page = entry.map(|e| e.3);
+    // AMD/Intel discrete only: a driver date over 180 days old warns (never blocks).
+    // NVIDIA keeps driver_verdict below as its only line; no second hard minimum is added.
+    let aged = cached_system_probe().and_then(|probe| {
+        let gpu = probe.gpus.iter().find(|g| crate::autoset::vendor_of(&g.name, "") == name.to_lowercase());
+        let gpu = gpu?;
+        let date = parse_driver_date(&gpu.driver_date)?;
+        driver_age_days(vendor, &gpu.name, Some(date), chrono::Local::now().date_naive()).map(|days| (gpu.driver_date.clone(), days))
+    });
+    if let Some((date, days)) = aged {
+        let check = Check::new(
+            "driver",
+            title,
+            Tone::Warn,
+            format!("{name} driver {driver} is from {date} ({days} days old). A newer driver from the vendor page often fixes crashes and frame generation trouble."),
+        );
+        return match page { Some(key) => check.link(key), None => check };
+    }
     let check = match driver_verdict(vendor, &driver) {
         DriverVerdict::Fine => Check::new("driver", title, Tone::Ok, format!("{name} driver {driver}.")),
         DriverVerdict::Old(min) => Check::new(
@@ -503,6 +748,19 @@ fn check_driver(paths: &Paths) -> Check {
         Some(key) => check.link(key),
         None => check,
     }
+}
+
+/// Memory speed from the cached probe: no row at all when the probe is missing, timed
+/// out, or the sticks are soldered/unknown (memory_speed decides). Advisory only.
+fn check_memory_speed() -> Option<Check> {
+    let probe = cached_system_probe()?;
+    let speed = memory_speed(&probe.dimms)?;
+    let title = "Memory speed (XMP/EXPO)";
+    Some(if speed.warn {
+        Check::new("memory-speed", title, Tone::Warn, memory_speed_detail(&speed))
+    } else {
+        Check::new("memory-speed", title, Tone::Ok, memory_speed_detail(&speed))
+    })
 }
 
 /* ---- the windows gpu timeout (TDR) ---- */
@@ -560,6 +818,9 @@ fn check_cpu_instructions() -> Check {
 }
 
 pub fn run_checks(paths: &Paths) -> Vec<Check> {
+    // the one bounded wait (2 s, once; the result is cached for the session)
+    warm_system_probe();
+    let _ = system_probe_wait(PROBE_BUDGET);
     let procs = processes();
     let firewall = check_firewall(paths);
     let mut checks = vec![
@@ -573,6 +834,9 @@ pub fn run_checks(paths: &Paths) -> Vec<Check> {
         check_apps(&procs),
         check_disk(paths),
     ];
+    if let Some(memory) = check_memory_speed() {
+        checks.insert(2, memory);
+    }
     checks.extend(firewall);
     checks
 }
@@ -855,5 +1119,93 @@ mod tests {
     #[test]
     fn powershell_quotes_are_doubled() {
         assert_eq!(quote_ps(r"C:\it's"), r"'C:\it''s'");
+    }
+
+    fn dimm(speed: u32, configured: u32, smbios: u32, form: u32) -> DimmInfo {
+        DimmInfo { capacity_bytes: 8 * 1024 * 1024 * 1024, speed, configured, smbios_type: smbios, form_factor: form }
+    }
+
+    #[test]
+    fn memory_speed_warns_only_below_rated_or_baseline() {
+        // at rated speed: fine
+        let fine = memory_speed(&[dimm(6000, 6000, SMBIOS_DDR5, FORM_FACTOR_DIMM)]).unwrap();
+        assert!(!fine.warn && fine.configured == 6000);
+        // clearly below rated (4800 of 6000 = 80%): warn, also the DDR5 baseline
+        assert!(memory_speed(&[dimm(6000, 4800, SMBIOS_DDR5, FORM_FACTOR_DIMM)]).unwrap().warn);
+        // just above 90% with a rated of 6400: fine
+        assert!(!memory_speed(&[dimm(6400, 6000, SMBIOS_DDR5, FORM_FACTOR_DIMM)]).unwrap().warn);
+        // DDR4 at its 2400 baseline warns; 2666 of a 3200 rating (83%) warns too
+        assert!(memory_speed(&[dimm(3200, 2400, SMBIOS_DDR4, FORM_FACTOR_SODIMM)]).unwrap().warn);
+        assert!(memory_speed(&[dimm(3200, 2666, SMBIOS_DDR4, FORM_FACTOR_DIMM)]).unwrap().warn);
+        // the slowest stick decides
+        let mixed = memory_speed(&[dimm(6000, 6000, SMBIOS_DDR5, FORM_FACTOR_DIMM), dimm(6000, 4800, SMBIOS_DDR5, FORM_FACTOR_DIMM)]).unwrap();
+        assert!(mixed.warn && mixed.total_bytes == 16 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn memory_speed_skips_soldered_unknown_and_missing() {
+        assert_eq!(memory_speed(&[]), None);
+        // unknown form factor (0): no verdict, however slow
+        assert_eq!(memory_speed(&[dimm(6000, 4800, SMBIOS_DDR5, 0)]), None);
+        // soldered-style form factor (BGA 22): skipped
+        assert_eq!(memory_speed(&[dimm(6000, 4800, SMBIOS_DDR5, 22)]), None);
+        // LPDDR type on a DIMM-shaped report does not take the DDR5 baseline rule
+        let lp = memory_speed(&[dimm(8533, 8533, 35, FORM_FACTOR_DIMM)]).unwrap();
+        assert!(!lp.warn);
+        // no configured speed reported: nothing to judge
+        assert_eq!(memory_speed(&[dimm(6000, 0, SMBIOS_DDR5, FORM_FACTOR_DIMM)]), None);
+    }
+
+    #[test]
+    fn memory_speed_words_name_xmp_and_expo() {
+        let m = memory_speed(&[dimm(6000, 4800, SMBIOS_DDR5, FORM_FACTOR_DIMM)]).unwrap();
+        let detail = memory_speed_detail(&m);
+        assert!(detail.contains("4800") && detail.contains("6000"), "{detail}");
+        assert!(detail.contains("XMP") && detail.contains("EXPO"), "{detail}");
+        assert!(detail.contains("BIOS"), "{detail}");
+    }
+
+    #[test]
+    fn driver_age_warns_only_for_old_discrete_amd_and_intel() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let old = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let recent = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let edge = chrono::NaiveDate::from_ymd_opt(2026, 6, 16).unwrap(); // 182 days before Dec 15
+        // AMD discrete, old: warns with the day count
+        assert_eq!(driver_age_days(VENDOR_AMD, "AMD Radeon RX 7800 XT", Some(old), today), Some(348));
+        // Intel Arc, old: warns
+        assert!(driver_age_days(VENDOR_INTEL, "Intel(R) Arc(TM) A770 Graphics", Some(old), today).is_some());
+        // recent or just over the line: recent no, 182 days yes
+        assert_eq!(driver_age_days(VENDOR_AMD, "AMD Radeon RX 7800 XT", Some(recent), today), None);
+        assert_eq!(driver_age_days(VENDOR_INTEL, "Intel Arc B580 Graphics", Some(edge), today), Some(182));
+        // NVIDIA keeps its own logic: the age rule never fires for it
+        assert_eq!(driver_age_days(VENDOR_NVIDIA, "NVIDIA GeForce RTX 4070", Some(old), today), None);
+        // integrated graphics are not discrete cards
+        assert_eq!(driver_age_days(VENDOR_INTEL, "Intel(R) UHD Graphics 770", Some(old), today), None);
+        assert_eq!(driver_age_days(VENDOR_AMD, "AMD Radeon(TM) Graphics", Some(old), today), None);
+        assert_eq!(driver_age_days(VENDOR_INTEL, "Intel(R) Arc(TM) 140T Graphics", Some(old), today), None);
+        // no date, or a date in the future: never a warning
+        assert_eq!(driver_age_days(VENDOR_AMD, "AMD Radeon RX 7800 XT", None, today), None);
+        assert_eq!(driver_age_days(VENDOR_AMD, "AMD Radeon RX 7800 XT", Some(today + chrono::Duration::days(3)), today), None);
+        assert_eq!(parse_driver_date("2026-01-02"), chrono::NaiveDate::from_ymd_opt(2026, 1, 2));
+        assert_eq!(parse_driver_date("not a date"), None);
+    }
+
+    #[test]
+    fn the_system_probe_output_is_read() {
+        let text = "OS\t10.0.22631\t22631\r\nGPU\tNVIDIA GeForce RTX 4070\t566.36\t2024-10-01\r\nGPU\tAMD Radeon RX 7800 XT\t32.0.21001.9024\t2025-02-03\r\nCPU\tIntel(R) Core(TM) i7-14700KF\t20\t28\r\nRAM\t34130407424\r\nDIMM\t8589934592\t6000\t4800\t34\t8\r\nDIMM\t8589934592\t6000\t4800\t34\t8\r\n";
+        let p = parse_system_probe(text);
+        assert_eq!(p.os_build, "10.0.22631");
+        assert_eq!(p.cpu_name, "Intel(R) Core(TM) i7-14700KF");
+        assert_eq!((p.cores, p.logical), (20, 28));
+        assert_eq!(p.ram_bytes, 34130407424);
+        assert_eq!(p.gpus.len(), 2);
+        assert_eq!(p.gpus[1].driver_date, "2025-02-03");
+        assert_eq!(p.dimms.len(), 2);
+        assert_eq!(p.dimms[0].configured, 4800);
+        // the discrete card wins over a virtual adapter
+        let with_virtual = parse_system_probe("GPU\tParsec Virtual Display Adapter\t\t\r\nGPU\tAMD Radeon RX 7800 XT\t32.0\t2025-02-03\r\n");
+        assert_eq!(primary_gpu(&with_virtual).unwrap().name, "AMD Radeon RX 7800 XT");
+        assert_eq!(parse_system_probe(""), SystemProbe::default());
     }
 }
