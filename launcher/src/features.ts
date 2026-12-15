@@ -256,6 +256,7 @@ export const META: Record<string, Meta> = {
   LARP_AGILITY_SCAN: ['D3D12 start fix', 'performance', 'Fixes D3D12 refusing to start', INV],
   LARP_LOG_WARN: ['Log setting warning', 'diagnostics', 'Warns about a bad log setting', INV],
   LARP_DSTORAGE_WORKERS_CHECK: ['DirectStorage hang fix', 'performance', 'No hang when DirectStorage workers fail', INV],
+  LARP_DSTORAGE_PRESSURE_RETRY: ['Out-of-memory read retry', 'performance', 'A streaming read short on resources frees queued decodes and retries once', INV],
   LARP_MAP_DRAG_WIDE: ['Map drag fix', 'input', 'Fixes a map drag overflow', INV],
   LARP_RAM_GUARD: ['Pause shaders on low RAM', 'performance', 'Shader builds pause under 2 GB free RAM', INV],
   LARP_DSTORAGE_NORMAL: ['Normal streaming priority', 'performance', 'Texture streaming at normal priority', INV],

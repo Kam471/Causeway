@@ -198,6 +198,36 @@ fn stop_writing_with(store: &Store, writing: &AtomicBool) {
     queue.clear();
 }
 
+/// Drops every queued entry without disabling writing: the decoded bytes
+/// are given back (`Kept` drops `PENDING` as entries fall), the index and
+/// the on-disk store are untouched, and later results queue again. Returns
+/// the queued bytes shed. The entries fall outside the queue lock.
+fn release_queue_with(store: &Store) -> u64 {
+    let old = {
+        let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let shed: u64 = queue.iter().map(|e| e.bytes.0.len() as u64).sum();
+        (shed, std::mem::take(&mut *queue))
+    };
+    let shed = old.0;
+    drop(old.1);
+    shed
+}
+
+/// Transient pressure release behind `LARP_DSTORAGE_PRESSURE_RETRY`
+/// (vodka pull request 2619, adapted: Causeway has no in-memory inflate
+/// cache, so the store's pending writer queue is the disposable decoded
+/// bytes): shed the queue once and keep writing. Unlike
+/// [`stop_writing_with`] this does not touch `WRITING` or the index, so a
+/// later result is stored again; an entry the writer already popped is
+/// written normally, and a `put` landing after the shed simply stays queued.
+pub(crate) fn release_queued() {
+    let Some(store) = STORE.get() else { return };
+    let shed = release_queue_with(store);
+    if shed > 0 {
+        tracing::warn!(shed_bytes = shed, "dstorage store: shed queued decoded results under system-resource pressure");
+    }
+}
+
 /// Marks the store's startup as failed, disables writes, and drains any
 /// entries queued while it was loading, so their decoded buffers are not
 /// held for the rest of the process.
@@ -370,15 +400,69 @@ fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// What a store file's header read at startup found. A short file (including
+/// a new, empty one) reads as `Foreign`, as a clean mismatch does; any other
+/// read error (for example 1450 under pressure) is `Unreadable`.
+enum HeaderVerdict {
+    Ours,
+    Foreign,
+    Unreadable(std::io::Error),
+}
+
+fn header_verdict(read: std::io::Result<[u8; HEADER as usize]>, expected: &[u8; HEADER as usize]) -> HeaderVerdict {
+    match read {
+        Ok(found) if found == *expected => HeaderVerdict::Ours,
+        Ok(_) => HeaderVerdict::Foreign,
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => HeaderVerdict::Foreign,
+        Err(error) => HeaderVerdict::Unreadable(error),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HeaderAction {
+    /// Both headers are ours: open as they stand.
+    Open,
+    /// Empty both files and write a fresh header (a foreign or new store).
+    Empty,
+    /// A header could not be read: fail the store open, files intact.
+    Fail,
+}
+
+fn header_action(data: &HeaderVerdict, index: &HeaderVerdict, guard: bool) -> HeaderAction {
+    let unreadable = matches!(data, HeaderVerdict::Unreadable(_)) || matches!(index, HeaderVerdict::Unreadable(_));
+    if unreadable {
+        // Guard off restores the old behaviour: any unreadable header meant
+        // a foreign store, so both files were emptied.
+        return if guard { HeaderAction::Fail } else { HeaderAction::Empty };
+    }
+    if matches!(data, HeaderVerdict::Ours) && matches!(index, HeaderVerdict::Ours) {
+        HeaderAction::Open
+    } else {
+        HeaderAction::Empty
+    }
+}
+
+/// `LARP_DSTORAGE_PRESSURE_RETRY` also guards this header read (on unless
+/// `0` or `off`): under it a transient read error fails the store open
+/// instead of truncating both files; off, every unreadable header empties
+/// the store as before.
+fn header_guard_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_PRESSURE_RETRY"))
+}
+
 /// Opens the two files (emptied if another identity made them) and reads
 /// the index.
 fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
     let (data, index) = (open_file(&dir.join("data.bin"))?, open_file(&dir.join("index.bin"))?);
     let header = header();
-    let ours = |file: &std::fs::File| {
+    let read_header = |file: &std::fs::File| {
         let mut found = [0u8; HEADER as usize];
-        read_all_at(file, &mut found, 0).is_ok() && found == header
+        read_all_at(file, &mut found, 0).map(|()| found)
     };
+    let data_verdict = header_verdict(read_header(&data), &header);
+    let index_verdict = header_verdict(read_header(&index), &header);
+    let action = header_action(&data_verdict, &index_verdict, header_guard_on());
     let mut files = Files {
         dir: dir.to_path_buf(),
         data,
@@ -389,7 +473,17 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
         by_off: BTreeMap::new(),
         room: None,
     };
-    if !(ours(&files.data) && ours(&index)) {
+    if action == HeaderAction::Fail {
+        // Files are left intact; the caller fails the store open.
+        return Err(match data_verdict {
+            HeaderVerdict::Unreadable(error) => error,
+            _ => match index_verdict {
+                HeaderVerdict::Unreadable(error) => error,
+                _ => std::io::Error::other("dstorage store: header unreadable"),
+            },
+        });
+    }
+    if action == HeaderAction::Empty {
         let had = files.data.metadata()?.len();
         files.data.set_len(0)?;
         index.set_len(0)?;
@@ -1123,6 +1217,62 @@ mod tests {
         assert!(!enqueue_entry(&store, &writing, late));
         assert!(store.queue.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn releasing_the_queue_sheds_its_bytes_and_keeps_writing() {
+        let dir = dir("release-queued");
+        let store = store_in(&dir, 64 << 20);
+        let writing = AtomicBool::new(true);
+        let f = file();
+        let before = PENDING.load(Relaxed);
+        assert!(enqueue_entry(&store, &writing, queued(&f, 0, bytes(1, 4096))));
+        assert!(enqueue_entry(&store, &writing, queued(&f, 0x1000, bytes(2, 8192))));
+        assert_eq!(store.queue.lock().unwrap().len(), 2);
+
+        assert_eq!(release_queue_with(&store), 4096 + 8192, "the shed queued bytes");
+        assert!(store.queue.lock().unwrap().is_empty());
+        // Other tests' entries may pass through `PENDING` concurrently; ours
+        // are gone once it settles back to no more than it was before them.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while PENDING.load(Relaxed) > before && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(PENDING.load(Relaxed) <= before, "the shed bytes were given back");
+        assert!(writing.load(Relaxed), "a shed does not stop writing, unlike fail_open_with");
+
+        // A result decoded after the shed queues (and sheds) again.
+        assert!(enqueue_entry(&store, &writing, queued(&f, 0x9000, bytes(9, 512))));
+        assert_eq!(release_queue_with(&store), 512);
+        assert!(store.queue.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_header_read_error_fails_open_instead_of_emptying_the_store() {
+        let expected = [7u8; HEADER as usize];
+        assert!(matches!(header_verdict(Ok(expected), &expected), HeaderVerdict::Ours));
+        assert!(matches!(
+            header_verdict(Ok([0u8; HEADER as usize]), &expected),
+            HeaderVerdict::Foreign
+        ));
+        // A short file (new or torn) is foreign: emptied as before.
+        let short = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short");
+        assert!(matches!(header_verdict(Err(short), &expected), HeaderVerdict::Foreign));
+        // Any other read error is unreadable: under the guard the store fails
+        // open with both files intact; with the guard off it empties as before.
+        let unreadable = || HeaderVerdict::Unreadable(std::io::Error::from_raw_os_error(1450));
+        assert_eq!(header_action(&unreadable(), &HeaderVerdict::Ours, true), HeaderAction::Fail);
+        assert_eq!(header_action(&HeaderVerdict::Ours, &unreadable(), true), HeaderAction::Fail);
+        assert_eq!(header_action(&unreadable(), &HeaderVerdict::Ours, false), HeaderAction::Empty);
+        assert_eq!(
+            header_action(&HeaderVerdict::Ours, &HeaderVerdict::Ours, true),
+            HeaderAction::Open
+        );
+        assert_eq!(
+            header_action(&HeaderVerdict::Foreign, &HeaderVerdict::Ours, true),
+            HeaderAction::Empty
+        );
     }
 
     #[test]

@@ -95,6 +95,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_FAST_TURN_MV = "0"  # on by default (larpcity PR #3362, moistman7, from SASKOMANDO): the title limit on the camera turn between frames is taken out so fast-turn motion vectors are not far too short; uncomment to leave the limit (old behaviour)
 
 # $env:LARP_SRV_REFUSAL_FIX = "0"  # on by default (larpcity PR #6858, ExzoTikStyle): a refused buffer SRV clears its slot (no stale shift/kept buffer), a refused constant reads zeros and a refused scratch view caches nothing; uncomment for the old slot-left-as-it-was publishing
+# $env:LARP_DSTORAGE_PRESSURE_RETRY = "0"  # on by default (vodka PR #2619, skuza-oss): a streaming read that fails with ERROR_NO_SYSTEM_RESOURCES frees the queued decoded results once and retries the rest of the read once, and a transient store-header read error no longer empties the store; uncomment for the old single try
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---

@@ -275,6 +275,8 @@ const INVERTED = [
 
   // larpcity PR #6858 pickup: on in the build, a commented 0 line restores the old publishing
   'LARP_SRV_REFUSAL_FIX',
+  // deep-dive-13 ds1450: on in the build, a commented "0" line restores the old single-pass read
+  'LARP_DSTORAGE_PRESSURE_RETRY',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
