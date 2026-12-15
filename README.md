@@ -59,7 +59,8 @@ Direct3D 12 path with FSR in place of DLSS; reports either way are welcome.
 |---|---|
 | **Launcher** | One installer, auto updates, settings picked for your PC, easy and advanced modes, profiles, a one-click "back to daily" |
 | **Safety net** | Saves copied before every start with a one-click put back, save details (mission, progress), crash help that names the exit code and the fix |
-| **PC setup** | Checks for the NVIDIA shader heap, GPU scheduling, pagefile, overlays and disk space, each with a one-click fix |
+| **PC setup** | Checks for the NVIDIA shader heap, GPU scheduling, pagefile, overlays, disk space, memory speed (XMP/EXPO) and old AMD/Intel drivers, each with a one-click fix where Windows allows one |
+| **System log** | Every launch writes a redacted `play\logs\system-<time>.log`: OS build, GPU and driver, CPU, RAM and the effective launch options. No user name, machine name, paths or codes |
 | **Frame generation** | NVIDIA Streamline DLSS-G at 2x, 3x or 4x (RTX 50 for 3x and 4x) with Reflex, or the layer's own NGX path |
 | **Speed** | A lighter ray tracing preset, DLSS preset K, pipelines warmed off the frame, less CPU work per submission |
 | **DualSense** | Adaptive triggers, haptics, light bar, touchpad on the map, button prompts that follow the device you touched last |

@@ -1248,6 +1248,9 @@ fn main() {
             std::thread::spawn(|| {
                 update::note_running(env!("CARGO_PKG_VERSION"));
             });
+            // the bounded hardware probe runs in the background from the start, so the
+            // launch-time system log and the PC setup rows read a cache, never a wait
+            pcsetup::warm_system_probe();
             app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None) });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;

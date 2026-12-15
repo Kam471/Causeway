@@ -887,6 +887,185 @@ pub fn safe_tweaks(daily: &Daily, state: &mut State) {
     }
 }
 
+/* ---- redacted per-launch system log (play\logs\system-YYYYMMDD-HHMMSS.log) ---- */
+
+/// Newest system logs kept; older ones are pruned at the next launch.
+pub const SYSTEM_LOG_KEEP: usize = 20;
+/// Hard cap on one system log file, in bytes.
+pub const SYSTEM_LOG_MAX_BYTES: usize = 8192;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemLogInfo {
+    pub stamp: String,
+    pub os_build: String,
+    pub gpu_name: String,
+    pub gpu_driver: String,
+    pub gpu_driver_date: String,
+    pub cpu_name: String,
+    pub cores: u32,
+    pub logical: u32,
+    pub ram_gb: u64,
+    pub ram_configured_mts: u32,
+    pub ram_rated_mts: u32,
+    pub launcher_version: String,
+    pub layer_build: String,
+    pub console: String,
+    pub show_console: bool,
+    pub options: Vec<(String, String)>,
+}
+
+/// One value, safe for the log: single line, no path-like or invite-like token, bounded.
+/// The builder only ever feeds hardware names, versions and curated option words here;
+/// this is the second wall, so a stray path or code token becomes <hidden>.
+fn clean_system_value(value: &str) -> String {
+    let mut out = String::new();
+    for tok in value.split_whitespace() {
+        if out.len() >= 96 { break; }
+        let tok = tok.trim_matches('"').trim_matches('\u{27}');
+        if tok.is_empty() { continue; }
+        let lower = tok.to_lowercase();
+        let hidden = tok.contains('\\') || tok.contains('/') || lower.starts_with("sixm-") || lower.contains("invite");
+        if !out.is_empty() { out.push(' '); }
+        out.push_str(if hidden { "<hidden>" } else { tok });
+    }
+    out.chars().take(96).collect()
+}
+
+fn system_value(value: &str) -> String {
+    let cleaned = clean_system_value(value);
+    if cleaned.is_empty() { "unknown".to_owned() } else { cleaned }
+}
+
+/// The redacted system log text. Pure: fixed lines, every value cleaned and bounded.
+pub fn format_system_log(info: &SystemLogInfo) -> String {
+    let mut lines: Vec<String> = vec![
+        "Causeway system log (hardware and launch choices only; no names, paths or codes)".to_owned(),
+        format!("stamp: {}", system_value(&info.stamp)),
+        format!("os build: {}", system_value(&info.os_build)),
+    ];
+    let mut gpu_driver = system_value(&info.gpu_driver);
+    let date = clean_system_value(&info.gpu_driver_date);
+    if !date.is_empty() && !info.gpu_driver.trim().is_empty() { gpu_driver = format!("{gpu_driver}, {date}"); }
+    lines.push(format!("gpu: {}", system_value(&info.gpu_name)));
+    lines.push(format!("gpu driver: {gpu_driver}"));
+    let mut cpu = system_value(&info.cpu_name);
+    if info.cores > 0 || info.logical > 0 {
+        let parts: Vec<String> = [
+            (info.cores > 0).then(|| format!("{} cores", info.cores)),
+            (info.logical > 0).then(|| format!("{} logical processors", info.logical)),
+        ].into_iter().flatten().collect();
+        cpu = format!("{cpu} ({})", parts.join(", "));
+    }
+    lines.push(format!("cpu: {cpu}"));
+    let mut ram = if info.ram_gb > 0 { format!("{} GB", info.ram_gb) } else { "unknown".to_owned() };
+    if info.ram_configured_mts > 0 { ram = format!("{ram}, configured {} MT/s", info.ram_configured_mts); }
+    if info.ram_rated_mts > 0 { ram = format!("{ram}, rated {} MT/s", info.ram_rated_mts); }
+    lines.push(format!("ram: {ram}"));
+    lines.push(format!("launcher version: {}", system_value(&info.launcher_version)));
+    lines.push(format!("layer build: {}", system_value(&info.layer_build)));
+    lines.push(format!("console: {}", system_value(&info.console)));
+    lines.push(format!("launch console window: {}", if info.show_console { "shown" } else { "hidden" }));
+    lines.push("effective options:".to_owned());
+    if info.options.is_empty() {
+        lines.push("  (none read)".to_owned());
+    } else {
+        for (key, val) in &info.options {
+            lines.push(format!("  {}: {}", clean_system_value(key), system_value(val)));
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    while out.len() > SYSTEM_LOG_MAX_BYTES { out.pop(); }
+    out
+}
+
+/// The key launch options as they effective for this run (after the start tweak).
+pub fn system_log_options(daily: &Daily, state: &State) -> Vec<(String, String)> {
+    let val = |name: &str| {
+        state.effective(daily, name).map(|v| {
+            if !v.on { return "off".to_owned(); }
+            let t = v.val.trim().trim_matches('"').trim_matches('\u{27}').trim().to_owned();
+            if t.is_empty() { "on".to_owned() } else { t }
+        })
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (label, name) in [
+        ("resolution", "LARP_RESOLUTION"),
+        ("upscaler", "LARP_UPSCALER"),
+        ("frame generation", "LARP_FRAME_GENERATION"),
+        ("frame generator", "LARP_FRAME_GENERATOR"),
+        ("ray tracing", "LARP_RAY_TRACING"),
+        ("ray tracing preset", "LARP_RT_PRESET"),
+    ] {
+        if let Some(v) = val(name) { out.push((label.to_owned(), v)); }
+    }
+    out
+}
+
+fn prune_system_logs(logs: &Path) {
+    let Ok(dir) = fs::read_dir(logs) else { return };
+    let mut names: Vec<String> = dir
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("system-") && n.ends_with(".log"))
+        .collect();
+    names.sort();
+    if names.len() > SYSTEM_LOG_KEEP {
+        for name in &names[..names.len() - SYSTEM_LOG_KEEP] {
+            let _ = fs::remove_file(logs.join(name));
+        }
+    }
+}
+
+/// Writes this launch's system log. Never fails the launch: every error is ignored,
+/// and the hardware probe is only the cached background result (never a wait here).
+fn write_system_log(paths: &Paths, daily: &Daily, state: &State) {
+    crate::pcsetup::warm_system_probe();
+    let probe = crate::pcsetup::cached_system_probe();
+    let gpu = probe.as_ref().and_then(|p| crate::pcsetup::primary_gpu(p).cloned());
+    let (gpu_name, gpu_driver, gpu_driver_date) = match &gpu {
+        Some(g) => (g.name.clone(), g.driver_version.clone(), g.driver_date.clone()),
+        None => (String::new(), crate::pcsetup::log_gpu(paths).map(|(_, d)| d).unwrap_or_default(), String::new()),
+    };
+    let mem = probe.as_ref().and_then(|p| crate::pcsetup::memory_speed(&p.dimms));
+    let ram_bytes = probe.as_ref().map(|p| p.ram_bytes).filter(|b| *b > 0).unwrap_or_else(|| mem.map(|m| m.total_bytes).unwrap_or(0));
+    let (cpu_name, cores, logical) = match &probe {
+        Some(p) => (p.cpu_name.clone(), p.cores, p.logical),
+        None => (String::new(), 0, std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0)),
+    };
+    let mut options = vec![("frame cap".to_owned(), paths.frame_rate())];
+    options.extend(system_log_options(daily, state));
+    let now = chrono::Local::now();
+    let info = SystemLogInfo {
+        stamp: now.format("%Y-%m-%d %H:%M:%S").to_string(),
+        os_build: probe.as_ref().map(|p| p.os_build.clone()).unwrap_or_default(),
+        gpu_name,
+        gpu_driver,
+        gpu_driver_date,
+        cpu_name,
+        cores,
+        logical,
+        ram_gb: (ram_bytes + (1u64 << 29)) >> 30,
+        ram_configured_mts: mem.map(|m| m.configured).unwrap_or(0),
+        ram_rated_mts: mem.map(|m| m.rated).unwrap_or(0),
+        launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
+        layer_build: build_name_cached(paths),
+        console: if state.series_s { "Series S".to_owned() } else { "Series X".to_owned() },
+        show_console: SHOW_CONSOLE.load(std::sync::atomic::Ordering::Relaxed),
+        options,
+    };
+    let _ = (|| -> Result<()> {
+        fs::create_dir_all(&paths.logs)?;
+        let stem = format!("system-{}", now.format("%Y%m%d-%H%M%S"));
+        let mut dest = paths.logs.join(format!("{stem}.log"));
+        let mut n = 1;
+        while dest.exists() { n += 1; dest = paths.logs.join(format!("{stem}-{n}.log")); }
+        fs::write(&dest, format_system_log(&info))?;
+        Ok(())
+    })();
+    prune_system_logs(&paths.logs);
+}
+
 /// Starts the game from a run copy made of the daily script and the choices, with `tweak`
 /// applied to a copy of the choices first (never saved).
 pub fn launch_with(paths: &Paths, tweak: impl FnOnce(&Daily, &mut State)) -> Result<()> {
@@ -909,6 +1088,8 @@ pub fn launch_with(paths: &Paths, tweak: impl FnOnce(&Daily, &mut State)) -> Res
     backup_saves(paths, "auto").context("Backing up the saves before the start")?;
     // housekeeping never blocks a start: keep only the newest automatic copies
     let _ = prune_backups(paths, state.backup_keep_auto());
+    // redacted hardware/options log for this launch; failures and a pending probe never block play
+    write_system_log(paths, &daily, &state);
     let mut args = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", paths.run.display());
     if state.intro {
         args.push_str(" -Intro");
@@ -3110,5 +3291,78 @@ mod tests {
         assert_eq!(got[3].about, "");
         // no folder at all is no packs, not an error
         assert!(shader_packs(&Paths::at(root)).is_empty());
+    }
+
+    #[test]
+    fn system_log_format_is_redacted_and_bounded() {
+        let info = SystemLogInfo {
+            stamp: "2026-12-15 10:11:12".into(),
+            os_build: "10.0.22631".into(),
+            gpu_name: "ACME Pixel 9000 C:\\Users\\alice\\secret".into(),
+            gpu_driver: "621.24".into(),
+            gpu_driver_date: "2026-01-02".into(),
+            cpu_name: "ACME CPU 9000 sixm-abcd-1234".into(),
+            cores: 8,
+            logical: 16,
+            ram_gb: 32,
+            ram_configured_mts: 4800,
+            ram_rated_mts: 6000,
+            launcher_version: "9.9.9".into(),
+            layer_build: "ab-0000".into(),
+            console: "Series X".into(),
+            show_console: false,
+            options: vec![("resolution".into(), "2560x1440".into()), ("invite code".into(), "sixm-abcd-1234 C:\\Users\\alice\\pc".into())],
+        };
+        let out = format_system_log(&info);
+        assert!(out.contains("os build: 10.0.22631"), "{out}");
+        assert!(out.contains("gpu driver: 621.24, 2026-01-02"), "{out}");
+        assert!(out.contains("cpu: ACME CPU 9000 <hidden> (8 cores, 16 logical processors)"), "{out}");
+        assert!(out.contains("ram: 32 GB, configured 4800 MT/s, rated 6000 MT/s"), "{out}");
+        assert!(out.contains("resolution: 2560x1440"), "{out}");
+        // no user name, no path, no invite/code token survives
+        assert!(!out.contains("alice") && !out.contains("secret") && !out.contains("sixm-"), "{out}");
+        assert!(!out.contains('\\'), "{out}");
+        assert!(out.len() <= SYSTEM_LOG_MAX_BYTES, "{}", out.len());
+        // empty fields read unknown, never blank secrets
+        let bare = format_system_log(&SystemLogInfo::default());
+        assert!(bare.contains("os build: unknown") && bare.contains("gpu: unknown"), "{bare}");
+    }
+
+    #[test]
+    fn system_log_options_are_the_effective_ones() {
+        let daily = Daily::parse(concat!(
+            "$env:LARP_RESOLUTION = \"1920x1080\"\r\n",
+            "$env:LARP_UPSCALER = \"dlss\"\r\n",
+            "$env:LARP_FRAME_GENERATION = \"4\"\r\n",
+            "$env:LARP_RAY_TRACING = \"reduced\"\r\n",
+        ));
+        let mut state = State::default();
+        state.set(&daily, "LARP_UPSCALER", true, Some("\"fsr\"".into()));
+        state.set(&daily, "LARP_FRAME_GENERATION", false, None);
+        let opts = system_log_options(&daily, &state);
+        assert!(opts.contains(&("resolution".into(), "1920x1080".into())), "{opts:?}");
+        assert!(opts.contains(&("upscaler".into(), "fsr".into())), "{opts:?}");
+        assert!(opts.contains(&("frame generation".into(), "off".into())), "{opts:?}");
+        assert!(opts.contains(&("ray tracing".into(), "reduced".into())), "{opts:?}");
+        assert!(!opts.iter().any(|(k, _)| k == "frame generator"), "{opts:?}");
+    }
+
+    #[test]
+    fn system_log_is_written_to_the_logs_folder() {
+        let root = std::env::temp_dir().join(format!("causeway-test-syslog-{}-{}", std::process::id(), nanos(Some(SystemTime::now()))));
+        let paths = Paths::at(root.clone());
+        let daily = Daily::parse("$env:LARP_RESOLUTION = \"1920x1080\"\r\n");
+        write_system_log(&paths, &daily, &State::default());
+        let mut names: Vec<String> = fs::read_dir(&paths.logs).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.retain(|n| n.starts_with("system-") && n.ends_with(".log"));
+        assert_eq!(names.len(), 1, "{names:?}");
+        let text = fs::read_to_string(paths.logs.join(&names[0])).unwrap();
+        assert!(text.len() <= SYSTEM_LOG_MAX_BYTES, "{}", text.len());
+        assert!(text.contains("launcher version:"), "{text}");
+        assert!(text.contains("frame cap: 60"), "{text}");
+        assert!(text.contains("resolution: 1920x1080"), "{text}");
+        // the temp root path (a user folder) never reaches the file
+        assert!(!text.contains(&root.to_string_lossy().into_owned()), "{text}");
+        let _ = fs::remove_dir_all(&root);
     }
 }
