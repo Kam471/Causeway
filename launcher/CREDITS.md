@@ -136,8 +136,10 @@ causeway now makes network calls, and only these: the update check (`releases/la
 Kam471/Causeway on GitHub, unauthenticated, user agent `causeway-launcher`, nothing about the user)
 and the add-on downloads the user starts. Every download is checked against a pinned sha256 first.
 
-- **VISE** by letilav0 (https://github.com/letilav0/VISE, MIT): downloaded from its own release into
-  `play\bin\vise\` when the user asks. Nothing of it is in causeway.
+- **VISE** by letilav0 (https://github.com/letilav0/VISE, MIT): the v0.6.0 runner bundle, downloaded
+  from its own release into `play\bin\vise\` when the user asks (its single top folder is stripped,
+  the bundled xinput1_4.dll proxy is dropped there, and an update never empties plugins). Nothing
+  of it is in causeway.
 - **native-settings** by rdtg (https://git.gtahub.st/rdtg/native-settings, GPL-3.0): the VISE edition's
   `NativeSettings.asi`, downloaded from its own release into `play\bin\vise\plugins\` when the user asks.
 - **sixm** by traidy2222 (https://github.com/traidy2222/sixm, GPL-3.0-or-later): listed only. the play
