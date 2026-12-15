@@ -1120,7 +1120,10 @@ function pageMeta(): string {
     case 'play':
       if (snap.error) return 'The usual launcher script was not found, so there is nothing to start yet.'
       if (running()) return 'Close the game to change these.'
-      return ''
+      {
+        const sec = playSeconds()
+        return sec === null ? '' : `Play time ${duration(sec)} across the kept session logs.`
+      }
     case 'switches':
       return `${snap.switches.length} switches in ${scriptName()}. Hover a row, or change it, for what it costs.`
     case 'profiles':

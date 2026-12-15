@@ -4328,3 +4328,9 @@ input[type='range'] {
   0%, 60% { box-shadow: inset 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
   100% { box-shadow: none; }
 }
+
+/* the hero keeps its title and Play button; play time lives in the page meta so the title never collides with it */
+.is-home .cw-playtime:not([hidden]) {
+  display: none;
+}
+
