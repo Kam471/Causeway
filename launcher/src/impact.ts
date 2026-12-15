@@ -671,6 +671,7 @@ export const IMPACT: Record<string, Impact> = {
     speed: 'meh', ...SAME,
     simple: 'Stops brief hitches when streamed buffer uploads are cancelled or race a submission.',
     detail: 'From larpcity PR #6855 by ExzoTikStyle (GPL-3.0-or-later), adapted to the local take() and copy queue: take deducts only queued copies from the upload-byte count (concurrent reservations still being prepared survive) and notifies after unlocking when copies were removed; a cancelled or stale upload deducts its reservation and wakes waiters after unlocking. Default on in the layer; a "0" or "off" line restores zeroing across reservations with no cancellation wakeup. Unit-tested; not measured live yet, no shader-cache impact.',
+  },
   LARP_CARD_BARRIERS: {
     fps: 'not measured', risk: 'safe', why: 'On by default: a card-side constants copy waits only on its own buffers instead of draining every UAV write, and GPU-written constants stay visible to the copy.',
     speed: 'meh', ...SAME,
