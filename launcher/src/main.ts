@@ -3888,8 +3888,9 @@ function renderSetup(): string {
       <div class="flat-rows" id="pc-setup">${pcChecksHtml()}</div>
       ${autosetSectionHtml()}
       <div class="adv-section">
-        <h3 class="adv-section-title">Compatibility</h3>
+        <h3 class="adv-section-title">Supported hardware</h3>
         <div class="flat-rows">
+          ${settingRow('Live checks first', 'The checks above read this PC and are authoritative. The lines below are general guidance for cards like yours.', '')}
           ${settingRow('Game layer', `<span>${esc(snap.build)}</span>`, `<button type="button" class="btn sm" data-action="news-reopen">${icons.chip}<span>What's new</span></button>`)}
           ${settingRow('Windows', 'Windows 10 and 11, 64-bit. Linux and macOS are not supported; Wine/CrossOver may work but is not tested here.', '')}
           ${settingRow('Graphics cards', 'NVIDIA RTX 20/30: DLSS, Reflex and Ray Reconstruction. RTX 40/50 add DLSS frame generation (2x/4x). AMD RX 6000/7000/9000 and Intel Arc: FSR and the layer’s own frame generation; some driver paths are less tested.', '')}
