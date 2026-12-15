@@ -2161,8 +2161,27 @@ struct Picked {
     /// The title memory whose host copies decide `copy`
     /// (`descriptor::host::buffer_copy_watched`).
     watch: (u64, u64),
+    /// Loose windows depend on adjacent takes even while no copy is available.
+    window: bool,
     /// The view table's entry the slot's record names, if it names one.
     entry: Option<u32>,
+}
+
+/// Joined once per pass, separately so ordinary writes only meet exact watches.
+struct JoinedChanges {
+    ranges: Vec<(u64, u64)>,
+    taken: Vec<(u64, u64)>,
+}
+
+impl JoinedChanges {
+    fn new(changes: crate::descriptor::stage::Changes) -> Self {
+        Self { ranges: joined(changes.ranges), taken: joined(changes.taken) }
+    }
+
+    fn names(&self, watch: (u64, u64), window: bool) -> bool {
+        meets(&self.ranges, watch)
+            || (window && !self.taken.is_empty() && meets(&self.taken, crate::shadow::window_watch(watch)))
+    }
 }
 
 /// The pass's slots of one host heap, with what names the ones to look at
@@ -2181,8 +2200,10 @@ struct Picks {
     slots: crate::host::FastMap<u32, Picked>,
     /// (entry, slot) of the slots whose record names a table entry.
     by_entry: std::collections::BTreeSet<(u32, u32)>,
-    /// The slots of each watched range.
-    by_watch: crate::host::FastMap<(u64, u64), std::collections::BTreeSet<u32>>,
+    /// Group by exact range and whether adjacent changes can move the backing.
+    by_watch: crate::host::FastMap<((u64, u64), bool), std::collections::BTreeSet<u32>>,
+    /// Backing changes blocked by an earlier list, distinct from title writes.
+    retry: Vec<u32>,
     /// The watched ranges of [`Picks::by_watch`] in buckets (`LARP_PICKS_BUCKETS`; empty when off).
     watch_index: crate::watchbuckets::WatchIndex,
     /// Per host copy that slots' views read (by the copy's address): what
@@ -2356,6 +2377,35 @@ fn forget_heap_at(host_ptr: usize) {
 }
 
 impl Picks {
+    fn resolve(
+        &mut self,
+        _host: &crate::descriptor::host::HostHeap,
+        index: u32,
+        installed: crate::descriptor::host::BufferPick,
+    ) -> Option<Picked> {
+        let ranges = installed.watch?;
+        let watch = ranges.watch;
+        if installed.retry {
+            self.retry.push(index);
+        }
+        // A failed loose lookup has no Shadow to ask. Keep watching the
+        // possible window until a successful lookup proves it registered.
+        let window = installed.shadow.as_ref().is_none_or(|s| s.window());
+        let copy = installed.shadow.and_then(|shadow| {
+            let (address, len) = ranges.checked_read(|address| shadow.offset_in(address))?;
+            Some((shadow, address, address + len))
+        });
+        #[cfg(feature = "diagnostics")]
+        if let Some((shadow, _, _)) = &copy
+            && _host.shows(index, &shadow.buffer) == Some(false)
+        {
+            HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(Picked { window, copy, watch, entry: installed.entry })
+    }
+}
+
+impl Picks {
     fn take(&mut self, slot: u32) -> Option<Picked> {
         let was = self.slots.remove(&slot)?;
         if let Some(entry) = was.entry {
@@ -2370,11 +2420,15 @@ impl Picks {
                 self.views -= 1;
             }
         }
-        if let Some(at) = self.by_watch.get_mut(&was.watch) {
+        let watch = (was.watch, was.window);
+        if let Some(at) = self.by_watch.get_mut(&watch) {
             at.remove(&slot);
             if at.is_empty() {
-                self.by_watch.remove(&was.watch);
-                if crate::watchbuckets::enabled() {
+                self.by_watch.remove(&watch);
+                if crate::watchbuckets::enabled()
+                    && !self.by_watch.contains_key(&(was.watch, true))
+                    && !self.by_watch.contains_key(&(was.watch, false))
+                {
                     self.watch_index.remove(was.watch);
                 }
             }
@@ -2400,12 +2454,25 @@ impl Picks {
             }
             self.views += 1;
         }
-        let fresh = !self.by_watch.contains_key(&picked.watch);
-        self.by_watch.entry(picked.watch).or_default().insert(slot);
+        let fresh = !self.by_watch.contains_key(&(picked.watch, true))
+            && !self.by_watch.contains_key(&(picked.watch, false));
+        self.by_watch.entry((picked.watch, picked.window)).or_default().insert(slot);
         if fresh && crate::watchbuckets::enabled() {
             self.watch_index.add(picked.watch);
         }
         self.slots.insert(slot, picked);
+    }
+
+    fn name_changed(&self, slots: &mut Vec<u32>, changes: crate::descriptor::stage::Changes) {
+        if changes.ranges.is_empty() {
+            return;
+        }
+        let changes = JoinedChanges::new(changes);
+        for (&(watch, window), at) in &self.by_watch {
+            if changes.names(watch, window) {
+                slots.extend(at.iter().copied());
+            }
+        }
     }
 
     /// What a look at a slot no event named found changed, as an index of
@@ -4714,6 +4781,11 @@ impl State {
             return Some(gpu);
         }
         self.heap_tables[0] = asked;
+        let first = if crate::perf_flags::desc_submit_rebind() {
+            host.hold_buffers(list)
+        } else {
+            None
+        };
         // The sweep is once per list, but every bound table must live until
         // execution, including a second heap bound after the first sweep.
         if let Some(buffer) = host.strides_buffer() {
@@ -4721,6 +4793,14 @@ impl State {
         }
         // One key per list, as textures have: no title resource is there.
         const ONCE: usize = crate::heapahead::ASKED;
+        let buffers = if crate::perf_flags::desc_submit_rebind() {
+            match first {
+                Some(buffers) => Some(buffers),
+                None => return Some(gpu),
+            }
+        } else {
+            None
+        };
         if !list.first_use(ONCE) {
             return Some(gpu);
         }
@@ -4739,14 +4819,19 @@ impl State {
         if FRAME.swap(frame, Ordering::Relaxed) == frame {
             return Some(gpu);
         }
-        Self::heap_pass(heap, host, list);
+        Self::heap_pass(heap, host, list, buffers);
         Some(gpu)
     }
 
     /// The pass of [`State::heap_buffers`] over the buffer views of `heap` (its host side `host`): what
     /// it asks to be brought up to date hangs on `list`, to be done when that is submitted. Inside the
     /// first list of a frame that asks, or ahead of the frame in a list of its own (`crate::heapahead`).
-    pub(crate) fn heap_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::host::HostHeap, list: &HostList) {
+    pub(crate) fn heap_pass(
+        heap: &crate::descriptor::Heap,
+        host: &crate::descriptor::host::HostHeap,
+        list: &HostList,
+        buffers: Option<crate::descriptor::host::BufferPass<'_>>,
+    ) {
         let frame = crate::frame::current();
         let started = std::time::Instant::now();
         // Diagnostics: the pass is a phase of its own (`crate::vmcalls`).
@@ -4772,33 +4857,34 @@ impl State {
         let changes = crate::descriptor::stage::changes_in(picks.seq, seq);
         let entries = crate::descriptor::ended_in(picks.ended, ended);
         let mut slots = host.buffer_changes();
+        let written0 = slots.len();
+        let retried = picks.retry.len();
+        slots.append(&mut picks.retry);
         let mut why = [0u64; 5];
         let all = match (picks.passes, changes, entries) {
             (1.., Some(changes), Some(entries)) => {
-                let written = slots.len();
+                let written = written0;
                 for entry in entries {
                     slots.extend(picks.by_entry.range((entry, 0)..=(entry, u32::MAX)).map(|&(_, slot)| slot));
                 }
                 let released = slots.len();
-                if !changes.is_empty() {
-                    let changes = joined(changes);
-                    if crate::watchbuckets::enabled() {
+                if !changes.ranges.is_empty() {
+                    if crate::watchbuckets::enabled() && changes.taken.is_empty() {
+                        let ranges = joined(changes.ranges);
                         let Picks { by_watch, watch_index, .. } = &mut *picks;
-                        watch_index.meeting(&changes, |watch| {
-                            if let Some(at) = by_watch.get(&watch) {
-                                slots.extend(at.iter().copied());
+                        watch_index.meeting(&ranges, |watch| {
+                            for window in [false, true] {
+                                if let Some(at) = by_watch.get(&(watch, window)) {
+                                    slots.extend(at.iter().copied());
+                                }
                             }
                         });
                     } else {
-                        for (watch, at) in &picks.by_watch {
-                            if meets(&changes, *watch) {
-                                slots.extend(at.iter().copied());
-                            }
-                        }
+                        picks.name_changed(&mut slots, changes);
                     }
                 }
                 why[0] = written as u64;
-                why[1] = (released - written) as u64;
+                why[1] = (released - written - retried) as u64;
                 why[2] = (slots.len() - released) as u64;
                 false
             }
@@ -4863,13 +4949,29 @@ impl State {
             let swept = (n >= named)
                 .then(|| (host.buffer_changed(index), crate::descriptor::stage::seq(), crate::descriptor::ended_count()));
             let handle = heap.handle(index);
-            let view = handle.and_then(|handle| host.mirror(index, handle, true));
-            // (Freed and held since the look above: the making left it.)
-            if view.is_none() && host.buffer_slot_held(index) {
+            let picked_path =
+                crate::perf_flags::desc_submit_rebind() && buffers.is_some();
+            let (view, installed) = if picked_path {
+                match (&buffers, handle) {
+                    (Some(buffers), Some(h)) => buffers.pick_buffer(index, h),
+                    _ => (None, crate::descriptor::host::BufferPick::default()),
+                }
+            } else {
+                (
+                    handle.and_then(|h| host.mirror(index, h, true)),
+                    crate::descriptor::host::BufferPick::default(),
+                )
+            };
+            if installed.held {
+                // A free raced the pre-check. Returning the slot names it again.
                 continue;
             }
-            let now = match (&view, handle) {
-                (Some(view), Some(handle)) => {
+            // (Freed and held since the look above: the making left it.)
+            if !picked_path && view.is_none() && host.buffer_slot_held(index) {
+                continue;
+            }
+            let now = match &view {
+                Some(view) => {
                     // Every 64 views while the device lives (a cheap query).
                     if alive
                         && n % 64 == 63
@@ -4887,16 +4989,20 @@ impl State {
                     }
                     // The copy the slot shows (`buffer_copy`), not the one
                     // the view's range alone would find.
-                    crate::descriptor::host::buffer_copy_watched(view).map(|(found, watch)| {
-                        let copy = found.map(|((shadow, address, len), _)| {
-                            #[cfg(feature = "diagnostics")]
-                            if host.shows(index, &shadow.buffer) == Some(false) {
-                                HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
-                            }
-                            (shadow.shared(), address, address + len)
-                        });
-                        Picked { copy, watch, entry: crate::descriptor::entry_at(handle) }
-                    })
+                    if picked_path {
+                        picks.resolve(host, index, installed)
+                    } else {
+                        crate::descriptor::host::buffer_copy_watched(view).map(|(found, watch)| {
+                            let copy = found.map(|((shadow, address, len), _)| {
+                                #[cfg(feature = "diagnostics")]
+                                if host.shows(index, &shadow.buffer) == Some(false) {
+                                    HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
+                                }
+                                (shadow.shared(), address, address + len)
+                            });
+                            Picked { window: false, copy, watch, entry: crate::descriptor::entry_at(handle.unwrap()) }
+                        })
+                    }
                 }
                 _ => None,
             };
@@ -4909,10 +5015,9 @@ impl State {
                 // Named since the pass began, for the next pass: by a
                 // change of the copies of its memory, or by a release that
                 // ended its view. (A log that lost some counts as naming.)
-                let watches = [before.as_ref().map(|p| p.watch), now.as_ref().map(|p| p.watch)];
                 let changed = crate::descriptor::stage::changes_in(seq, seq_then).is_none_or(|told| {
-                    let told = joined(told);
-                    watches.iter().flatten().any(|watch| meets(&told, *watch))
+                    let told = JoinedChanges::new(told);
+                    [before.as_ref(), now.as_ref()].into_iter().flatten().any(|p| told.names(p.watch, p.window))
                 });
                 let released = crate::descriptor::ended_in(ended, ended_then).is_none_or(|gone| {
                     before.as_ref().and_then(|p| p.entry).is_some_and(|entry| gone.contains(&entry))
@@ -8725,6 +8830,94 @@ fn skip_plain_used_by() -> bool {
         !std::env::var("LARP_VODKA_SKIP_USED_BY")
             .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
     })
+}
+
+
+/// Submission-rebind naming tests (larpcity/larp pull request 6873,
+/// ExzoTikStyle, GPL-3.0-or-later, adapted to this tree's concrete,
+/// bucketed Picks: put/take instead of upstream's generic update, and no
+/// defer_taken here).
+#[cfg(test)]
+mod desc_rebind_jump_tests {
+    use super::*;
+
+    #[test]
+    fn window_changes_follow_the_backing_without_widening_the_view() {
+        use crate::descriptor::stage::Changes;
+        // A placed view straddles the boundary. An ordinary write at either
+        // outer edge cannot move it. A take there can, even after deferral.
+        let watch = (0x7f_ff00, 0x80_0100);
+        let mut picks = Picks::default();
+        for (slot, window) in [(7, true), (8, false)] {
+            picks.put(slot, Picked { window, copy: None, watch, entry: None });
+        }
+        let mut slots = Vec::new();
+        for range in [(0x40_0000, 0x40_0001), (0xbf_ffff, 0xc0_0000)] {
+            picks.name_changed(&mut slots, Changes { ranges: vec![range], taken: vec![] });
+            assert!(slots.is_empty());
+            picks.name_changed(&mut slots, Changes { ranges: vec![range], taken: vec![range] });
+            assert_eq!(slots, [7]);
+            slots.clear();
+        }
+        picks.name_changed(&mut slots, Changes { ranges: vec![watch], taken: vec![] });
+        slots.sort_unstable();
+        assert_eq!(slots, [7, 8]);
+        let _ = picks.take(7);
+        slots.clear();
+        let adjacent = (0x40_0000, 0x40_0001);
+        picks.name_changed(&mut slots, Changes { ranges: vec![adjacent], taken: vec![adjacent] });
+        assert!(slots.is_empty());
+    }
+
+    fn isolated(name: &str) -> bool {
+        const CHILD: &str = "LARP_TEST_DESC_REBIND_CHILD";
+        if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new(name)) {
+            return true;
+        }
+        let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, name)
+            .output()
+            .expect("the test binary started again");
+        let report = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && report.contains("test result: ok. 1 passed;"),
+            "{report}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        false
+    }
+
+    #[test]
+    fn only_a_take_or_release_names_an_adjacent_missing_window() {
+        let name = "draw::desc_rebind_jump_tests::only_a_take_or_release_names_an_adjacent_missing_window";
+        if !isolated(name) {
+            return;
+        }
+        let base = 0x5771_0000_0000u64;
+        let watch = (base + 0x20000, base + 0x20800);
+        let adjacent = base + 0x40000;
+        let mut picks = Picks::default();
+        picks.put(7, Picked { window: true, copy: None, watch, entry: None });
+        picks.put(8, Picked { window: false, copy: None, watch, entry: None });
+        let named = |seq| {
+            let changes = crate::descriptor::stage::changes_in(seq, crate::descriptor::stage::seq()).unwrap();
+            let mut slots = Vec::new();
+            picks.name_changed(&mut slots, changes);
+            slots
+        };
+        let seq = crate::descriptor::stage::seq();
+        crate::descriptor::stage::changed(adjacent, adjacent + 1);
+        crate::shadow::register(1, adjacent, 0x10000);
+        assert!(named(seq).is_empty());
+        crate::shadow::unregister(1, adjacent);
+        let seq = crate::descriptor::stage::seq();
+        crate::shadow::register_taken_for_test(2, adjacent, 0x10000);
+        assert_eq!(named(seq), [7]);
+        let seq = crate::descriptor::stage::seq();
+        crate::wcheap::released(adjacent as usize, 0);
+        assert_eq!(named(seq), [7]);
+    }
 }
 
 #[cfg(test)]

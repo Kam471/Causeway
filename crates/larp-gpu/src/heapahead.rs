@@ -161,7 +161,12 @@ fn make(heap: This) -> Option<Detached> {
     if let Some(buffer) = host.strides_buffer() {
         list.keep(buffer);
     }
-    crate::draw::State::heap_pass(heap, host, &list);
+    let buffers = if crate::perf_flags::desc_submit_rebind() {
+        host.hold_buffers(&list)
+    } else {
+        None
+    };
+    crate::draw::State::heap_pass(heap, host, &list, buffers);
     list.close();
     Some(Detached::own(list))
 }

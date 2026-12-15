@@ -593,6 +593,22 @@ pub(crate) fn remake(handle: u64, by: host::By) {
     }
 }
 
+/// After settling, recheck only queued slots in still-live heaps. The
+/// registry pins their record storage through the stripe-protected make.
+pub(crate) fn rebind_pending(fresh: &mut host::Refreshes) {
+    if !crate::perf_flags::desc_submit_rebind() {
+        return;
+    }
+    let live = SHADER_HEAPS.read();
+    for &(_, _, at) in live.iter() {
+        // SAFETY: dropping a registered heap must first take the write lock.
+        let heap = unsafe { &*(at as *const Heap) };
+        if let Some(Some(host)) = heap.host.get() {
+            host.rebind_pending(heap, fresh);
+        }
+    }
+}
+
 /// The title address of the top level that the structure view at `handle`
 /// names, if a shader-visible heap holds one there.
 pub(crate) fn structure_view_at(handle: u64) -> Option<u64> {

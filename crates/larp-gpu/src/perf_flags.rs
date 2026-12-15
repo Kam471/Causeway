@@ -393,6 +393,31 @@ pub(crate) fn desc_rebind() -> bool {
     env_bool(&ON, "LARP_DESC_REBIND", "buffer refreshes clamp to the logical extent")
 }
 
+/// The submission-time half of larpcity/larp pull request 6873
+/// ('LARP_DESC_SUBMIT_REBIND', opt-in; '1' turns it on, unset/'0'/'off'
+/// restore the old behaviour exactly): indexed buffer slots are
+/// revalidated under their making stripe at a draw's pass, a slot another
+/// open list still reads is handed off to the next submission's drain
+/// instead of being rebound under it, swaps replay onto older open lists
+/// at submission, replay refreshes are held apart from recording holds
+/// and released on resubmission, and a placed-alias creation failure is
+/// retried rather than settled as a refusal (deterministic refusals
+/// settle once per (record, backing)). Opt-in, unlike 'LARP_DESC_REBIND':
+/// the adaptation of the upstream handoff to this tree's submission
+/// planning is not measured live yet, so unset, '0' and 'off' all keep
+/// the old slot making, refresh holds and alias outcomes exactly.
+#[inline]
+pub(crate) fn desc_submit_rebind() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_DESC_SUBMIT_REBIND")
+            .and_then(|value| value.to_str().map(|value| value.trim() == "1"))
+            .unwrap_or(false);
+        tracing::info!(on, "perf: indexed buffer views rebind at submission (LARP_DESC_SUBMIT_REBIND)");
+        on
+    })
+}
+
 /// Descriptor heap snapshots are released by reusing each recording
 /// thread's range buffer under a generation counter, instead of leaking
 /// a boxed copy of the range list on every heap make and drop

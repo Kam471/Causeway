@@ -135,3 +135,99 @@ pub(crate) fn pending_retirement_stamp() -> Option<u64> {
 pub(crate) fn submissions() -> (u64, u64) {
     (STARTED.load(Ordering::Acquire), FINISHED.load(Ordering::Acquire))
 }
+
+/// The thread that lands flights ([`late`]): as soon as the card has run
+/// the first flights of the line it takes them, with what follows them,
+/// and does what they left to do ([`Host::relay_land`]); else it waits for
+/// the card, or for a flight. It takes neither the submission lock nor
+/// anything a caller of [`Host::settle`] may hold: resetting the landed
+/// lists is left to [`lander`], looking at what queues hold to
+/// [`late_helper`].
+pub(crate) fn relay_worker() {
+    frame_thread();
+    let Some(host) = host() else {
+        return;
+    };
+    #[cfg(feature = "diagnostics")]
+    crate::copystat::own_thread();
+    // Its merges spread over threads are counted apart from the submitting
+    // thread's refreshes and snapshots.
+    crate::shadow::wide_behind();
+    // SAFETY: a plain event of our own.
+    let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else {
+        fail(format_args!("no event for the thread that lands submissions sent ahead"));
+    };
+    let mut fetch: Option<RelayFetch> = None;
+    loop {
+        let next = {
+            let mut line = line();
+            loop {
+                if line.line.is_empty() {
+                    let _noted = crate::stall::doing(crate::stall::Doing::Idle, 0);
+                    line = RELAY_MOVED.wait(line).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                let fences: Vec<Option<(usize, u64)>> = line
+                    .line
+                    .iter()
+                    .map(|l| match l {
+                        Late::Run(flight) => Some((flight.queue, flight.fence)),
+                        _ => None,
+                    })
+                    .collect();
+                // SAFETY: plain queries.
+                let completed = host.fences.each_ref().map(|f| unsafe { f.GetCompletedValue() });
+                let n = landable(&fences, completed);
+                if n == 0 {
+                    // The first thing is a flight the card has not run.
+                    break Err(fences[0].unwrap_or((crate::queues::GRAPHICS, 0)));
+                }
+                // With `LARP_LAND_SPLIT`: stop after the first queued
+                // signal when a flight follows it, so the signal is set
+                // without merging and reading back that flight first;
+                // the rest of the prefix lands next time round.
+                let n = if land_split() {
+                    let kinds: Vec<LateKind> = line
+                        .line
+                        .iter()
+                        .take(n)
+                        .map(|l| match l {
+                            Late::Run(_) => LateKind::Run,
+                            Late::Write(..) => LateKind::Write,
+                            Late::Signal(..) => LateKind::Signal,
+                        })
+                        .collect();
+                    land_cut(&kinds, n)
+                } else {
+                    n
+                };
+                line.settling = true;
+                let items: Vec<Late> = line.line.drain(..n).collect();
+                line.in_hand = items
+                    .iter()
+                    .filter_map(|l| match l {
+                        Late::Write(at, what, bytes, _) => Some((*at, *what, *bytes)),
+                        _ => None,
+                    })
+                    .collect();
+                break Ok(items);
+            }
+        };
+        match next {
+            Ok(items) => host.relay_land(items, &mut fetch),
+            Err((queue, target)) => {
+                let waiting = std::time::Instant::now();
+                // SAFETY: the flight's queue's fence and this thread's event.
+                let waited = unsafe {
+                    host.fences[queue].SetEventOnCompletion(target, event).map(|()| {
+                        wait_card(event, "the relay");
+                    })
+                };
+                if waited.is_err() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                RELAY_STATS[2].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+            }
+        }
+    }
+}
