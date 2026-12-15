@@ -702,6 +702,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'MVFG frame generation stops smearing old depth and motion after a resolution change.',
     detail: 'From larpcity/larp PR #6863 by ExzoTikStyle (GPL-3.0-or-later), adapted behind this switch: replaced MVFG depth+motion history copies are handed to Presenting::retire so in-flight work finishes before they drop, the MVFG context is sized from the motion-vector grid instead of the depth grid, and depth at a different size is point-resampled onto the motion grid by a small compute pass. Only the layer\'s own MVFG generator changes; DLSS/FSR/Streamline keep their sizing. Default on in the layer; a "0" or "off" line restores the old unretired replacement, render-sized context and unresampled depth. Not measured live yet, no shader-cache impact.',
   },
+  LARP_FAST_TURN_MV: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a fast mouse turn no longer reports a fraction of its real motion, so upscalers and frame generation stop doubling and breaking up what the camera follows.',
+    speed: 'meh', ...SAME,
+    simple: 'Fast camera turns stop smearing and doubling the player and the background in generated frames.',
+    detail: 'From larpcity/larp PR #3362 (moistman7, GPL-3.0-or-later), root-caused by SASKOMANDO (SAS CNF LARP LAUNCHER): the title capped how far the camera could turn between two frames (above about 330 degrees a second it turned the last frame\'s camera only part-way), and the motion vectors are built from that last camera, so a fast turn reported far too little motion. The cap jump is made nops through the existing checked patch helper, before the title runs; slow turns take the same path as before. Default on in the layer; a "0" or "off" line leaves the limit exactly as it was. The patch offset and bytes are title data and live in the local title-data file, not here. Not measured on this PC yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,

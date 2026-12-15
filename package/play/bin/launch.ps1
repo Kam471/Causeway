@@ -91,6 +91,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_DESC_TABLE_EPOCH = "0"  # on by default (vodka 24c529a): direct descriptor record writes advance the persistent tables' epochs so cached lists refresh; uncomment for copy-only publishing
 # $env:LARP_DESC_REBIND = "0"  # on by default (larpcity PR #6873, ExzoTikStyle): a buffer refresh outside the logical extent refreshes nothing instead of underflowing the clamp; uncomment for the old unchecked clamp
 # $env:LARP_ALTENTER_FIX = "0"  # on by default (vodka 30e05ef, Beer-by-Foxhound b001b2f): Alt+Enter association on the real (and plain) DXGI factory plus exclusive-fullscreen recovery at the next present; uncomment for the old parent-only association
+# $env:LARP_FAST_TURN_MV = "0"  # on by default (larpcity PR #3362, moistman7, from SASKOMANDO): the title limit on the camera turn between frames is taken out so fast-turn motion vectors are not far too short; uncomment to leave the limit (old behaviour)
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---
