@@ -1626,7 +1626,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
         let raw = list.list.as_raw();
-        let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
+        let wanted_render = feature_render(ctx.max_render, render, upscale, dlss_input_guards());
         // Ray reconstruction where its guides and the title's camera are
         // there, else Super Resolution. A change of kind is a feature made
         // anew: its history starts over (the camera came or went).
@@ -2082,6 +2082,46 @@ mod tests {
         assert_eq!(sanitize_scalars(f32::NAN, f32::INFINITY), (1.0, 16.667));
         assert_eq!(sanitize_scalars(f32::INFINITY, f32::NEG_INFINITY), (1.0, 16.667));
     }
+
+    #[test]
+    fn only_a_finite_positive_pre_exposure_reaches_dlss() {
+        // Upstream larpcity PR 6894's cases, on this tree's existing
+        // sanitize_scalars (the pre-exposure half was already here).
+        assert_eq!(sanitize_scalars(0.25, 16.0).0, 0.25);
+        assert_eq!(sanitize_scalars(4.0, 16.0).0, 4.0);
+        for bad in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sanitize_scalars(bad, 16.0).0, 1.0, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_feature_renders_at_most_the_output_and_at_least_the_dispatch() {
+        // The usual case: the context's largest render size, under the output.
+        assert_eq!(feature_render([1707, 960], [1280, 720], [2560, 1440], true), [1707, 960]);
+        // A context declared larger than its output: held to the output.
+        assert_eq!(feature_render([3840, 2160], [1707, 960], [2560, 1440], true), [2560, 1440]);
+        // A dispatch past the context's largest: the dispatch's size.
+        assert_eq!(feature_render([1280, 720], [1707, 960], [2560, 1440], true), [1707, 960]);
+        // Native: the output.
+        assert_eq!(feature_render([2560, 1440], [2560, 1440], [2560, 1440], true), [2560, 1440]);
+    }
+
+    #[test]
+    fn feature_render_with_the_guards_off_is_the_old_largest_size() {
+        assert_eq!(feature_render([3840, 2160], [1707, 960], [2560, 1440], false), [3840, 2160]);
+        assert_eq!(feature_render([1707, 960], [1280, 720], [2560, 1440], false), [1707, 960]);
+        assert_eq!(feature_render([1280, 720], [1707, 960], [2560, 1440], false), [1707, 960]);
+    }
+
+    #[test]
+    fn dlss_input_guards_on_unless_turned_off() {
+        assert!(dlss_input_guards_from(None));
+        assert!(dlss_input_guards_from(Some("1")));
+        assert!(dlss_input_guards_from(Some("yes")));
+        for off in ["0", "off", "OFF", " false ", "False"] {
+            assert!(!dlss_input_guards_from(Some(off)), "{off}");
+        }
+    }
 }
 
 /// Replaces non-finite jitter offsets with `0.0` before passing to NGX.
@@ -2108,4 +2148,42 @@ fn sanitize_scalars(pre_exposure: f32, frame_ms: f32) -> (f32, f32) {
         16.667
     };
     (pre, delta)
+}
+
+/// Whether `LARP_DLSS_INPUT_GUARDS` leaves the guards on: unset, or anything
+/// but `0` / `off` / `false` (trimmed, any case).
+fn dlss_input_guards_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+/// `LARP_DLSS_INPUT_GUARDS` (default on; `0`/`off`/`false` restores the old
+/// feature render size exactly): the render size a DLSS feature is made for
+/// is held to the output (NGX refuses a feature whose render size is larger
+/// than its output), and never below the dispatch's own render size.
+/// Adapted from larpcity/larp PR 6894 (gamingwithhomie, GPL-3.0-or-later;
+/// from VODKA). The PR's pre-exposure guard needs no switch here:
+/// [`sanitize_scalars`] already sends only a finite, above-0 pre-exposure
+/// (else 1) and predates this port, so it stays on in both states.
+fn dlss_input_guards() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = dlss_input_guards_from(std::env::var("LARP_DLSS_INPUT_GUARDS").ok().as_deref());
+        crate::said_switch(
+            "LARP_DLSS_INPUT_GUARDS",
+            on,
+            "DLSS: the feature render size is held to the output size",
+        )
+    })
+}
+
+/// The render size a DLSS feature is made for: with the guards on, the
+/// context's largest render size held to the output (an upscaler never
+/// renders more than it shows) and never smaller than this dispatch's
+/// render size; with them off, the old largest-of-context-and-dispatch.
+fn feature_render(max_render: [u32; 2], render: [u32; 2], output: [u32; 2], guards_on: bool) -> [u32; 2] {
+    if guards_on {
+        std::array::from_fn(|i| max_render[i].min(output[i]).max(render[i]))
+    } else {
+        std::array::from_fn(|i| max_render[i].max(render[i]))
+    }
 }
