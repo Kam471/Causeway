@@ -367,6 +367,8 @@ let tourDir = 0
 let news: News | null = null
 /** the sheet's layer section lists every build, not only the installed one */
 let layerAll = false
+/** the game-file repair is running; disables its button until the backend answers */
+let payloadRepairing = false
 /** the switches page shows only the switches marked new */
 let newOnly = false
 /** the key switch waiting for a key press; '' when none */
@@ -2550,10 +2552,10 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       dummy.dataset.density = nextDensity(density)
       await runAction('density', dummy)
     } else if (item.action === 'check-updates') {
-      selectTab('settings')
+      selectTab('updates')
       const check = document.querySelector<HTMLButtonElement>('[data-cw-update="check"]')
       if (check) check.click()
-      else setNotice('Updates are in Settings, under About.')
+      else setNotice('Open Updates & news to check for a new launcher.')
     } else if (item.action === 'fg-ngx') {
       if (running()) setNotice('Close the game first, then switch frame generation to NGX.', true)
       else await runAction('fg-fix-ngx', dummy)
@@ -3852,10 +3854,11 @@ function crashLookup(text: string): string {
 }
 
 function renderUpdates(): string {
-  if (!snap) return ''
+  if (!snap) return '<div class="empty-state">Reading the launcher and layer versions...</div>'
+  if (snap.error) return `<div class="empty-state">${esc(snap.error)}<br><button type="button" class="btn sm" data-action="reload">Try again</button></div>`
   const layer = layerNewsFor(snap.build, 8)
   const known = layerRelease(layerBuildNumber(snap.build))
-  const releases = layer.current ? [layer.current, ...layer.previous] : LAYER_RELEASES.slice(0, 4)
+  const releases = layer.current ? [layer.current, ...layer.previous] : []
   return `
     <div class="settings-shell">
       <div class="adv-section">
@@ -3867,13 +3870,13 @@ function renderUpdates(): string {
         <div class="flat-rows">
           ${settingRow('Installed layer', `<span>${esc(snap.build)}</span>`, `<button type="button" class="btn sm" data-action="news-reopen">${icons.chip}<span>What's new</span></button>`)}
           ${settingRow('Bundled game files', 'The installer carries the play scripts and layer. A launcher update refreshes them on the next start; saves, settings, cache and launcher.json are kept.', `<button type="button" class="btn sm" data-open="play">${icons.folder}<span>Open play folder</span></button>`)}
-          ${settingRow('Repair game files', 'Re-copies the bundled layer and scripts if one is missing or older. Saves, settings, cache and launcher.json are never touched.', `<button type="button" class="btn sm" data-action="payload-repair"${running() ? ' disabled' : ''}>${icons.refresh}<span>Repair</span></button>`)}
+          ${settingRow('Repair game files', 'Re-copies the bundled layer and scripts if one is missing or older. Saves, settings, cache and launcher.json are never touched.', `<button type="button" class="btn sm" data-action="payload-repair"${running() || payloadRepairing ? ' disabled' : ''}>${icons.refresh}<span>${payloadRepairing ? 'Repairing...' : 'Repair'}</span></button>`)}
           ${known ? '' : settingRow('Layer notes', 'This build is newer than the launcher\'s changelog; the raw release notes are in docs/port-notes.md.', '')}
         </div>
       </div>
       <div class="adv-section">
         <h3 class="adv-section-title">What changed in the game layer</h3>
-        <div class="cw-layer-news">${releases.map(r => layerReleaseHtml(r, known?.version === r.version)).join('')}</div>
+        <div class="cw-layer-news">${releases.length ? releases.map(r => layerReleaseHtml(r, known?.version === r.version)).join('') : '<p class="cw-ro">This layer build is newer than this launcher\'s changelog. The raw notes are in docs/port-notes.md.</p>'}</div>
       </div>
     </div>`
 }
@@ -5352,6 +5355,7 @@ function drawNews(): void {
       <button type="button" class="btn sm primary" data-action="news-close">Got it</button>
     </div>`
   host.hidden = false
+  host.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
 }
 
 /** the switches page with only the new switches */
@@ -6338,13 +6342,18 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     }
     case 'payload-repair': {
+      if (payloadRepairing) break
+      payloadRepairing = true
+      redrawPreservingFocus()
       try {
         const line = await invoke<string>('payload_repair')
         setNotice(line)
         await reload()
-        redrawPreservingFocus()
       } catch (error) {
         setNotice(String(error), true)
+      } finally {
+        payloadRepairing = false
+        redrawPreservingFocus()
       }
       break
     }
@@ -7020,6 +7029,11 @@ function wireEvents(): void {
       if (event.key === 'Escape' && paletteOpen) {
         event.preventDefault()
         setPaletteOpen(false)
+        return
+      }
+      if (event.key === 'Escape' && news) {
+        event.preventDefault()
+        closeNews(true)
         return
       }
       const ctrl = event.ctrlKey || event.metaKey

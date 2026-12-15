@@ -276,12 +276,13 @@ fn payload_repair(app: State<'_, App>) -> Result<String, String> {
     if crate::rig::game_running() {
         return Err("Close the game first, then repair the game files.".to_owned());
     }
+    let _lock = app.io.lock().unwrap();
     match payload::install_payload(&app.paths) {
         Ok(report) => {
             *app.payload_status.lock().unwrap() = Some(report.status.clone());
             *app.payload_note.lock().unwrap() = report.line();
             *app.payload_checked.lock().unwrap() = true;
-            Ok(report.line().unwrap_or_else(|| "Game files checked; nothing needed repair.".to_owned()))
+            Ok(report.line().unwrap_or_else(|| "Game files are up to date.".to_owned()))
         }
         Err(e) => Err(format!("{e:#}")),
     }

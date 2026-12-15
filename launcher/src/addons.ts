@@ -304,6 +304,7 @@ function onClick(event: MouseEvent): void {
   else if (what === 'install-missing') void install(missingNeeded(list).map(a => a.id))
   else if (what === 'verify') void fullCheck()
   else if (what === 'verify-stop') void invoke('game_check_cancel')
+  else if (what === 'retry-list') void loadList()
   else if (what === 'hide-note') setBannerNote('')
   else if (what === 'diffs') {
     showDiffs = !showDiffs
@@ -313,14 +314,17 @@ function onClick(event: MouseEvent): void {
 
 /** the optional runtime row on Play: only what is missing or has an update */
 export function playRuntimesHtml(): string {
-  if (!list) return '<div id="cw-play-runtimes" hidden></div>'
+  if (!list) {
+    if (!listError) return '<div id="cw-play-runtimes" hidden></div>'
+    return `<div id="cw-play-runtimes" class="cw-runtimes"><p class="cw-runtimes-head">Optional runtimes</p><p class="cw-runtime-why">Could not read the add-on list: ${esc(listError)}</p><button type="button" class="btn sm" data-cw-addon="retry-list">Try again</button></div>`
+  }
   const wanted = ['streamline', 'frame-warp-runtime', 'sdl3']
   const rows = list.filter(a => wanted.includes(a.id) && (a.status === 'missing' || a.status === 'update'))
   if (!rows.length) return '<div id="cw-play-runtimes" hidden></div>'
   const items = rows.map(a => {
-    const busy = progress.has(a.id)
+    const installing = progress.has(a.id)
     const size = formatSize(a.size)
-    return `<li class="cw-runtime"><span class="cw-runtime-name">${esc(a.name)}</span><span class="cw-runtime-why">${esc(a.why.split('.')[0])}.</span><button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}"${busy ? ' disabled' : ''}>${busy ? 'Installing' : `Install${size ? ` (${size})` : ''}`}</button></li>`
+    return `<li class="cw-runtime"><span class="cw-runtime-name">${esc(a.name)}</span><span class="cw-runtime-why">${esc(a.why.split('.')[0])}.</span><button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}"${installing ? ' disabled' : ''}>${installing ? 'Installing' : `Install${size ? ` (${size})` : ''}`}</button></li>`
   }).join('')
   return `<div id="cw-play-runtimes" class="cw-runtimes"><p class="cw-runtimes-head">Optional runtimes <span class="cw-ro">one click, hash checked</span></p><ul class="cw-runtime-list">${items}</ul></div>`
 }

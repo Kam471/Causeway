@@ -2560,7 +2560,7 @@
   grid-column: 2;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1000px) {
   .cw-runtime {
     grid-template-columns: minmax(0, 1fr);
   }
