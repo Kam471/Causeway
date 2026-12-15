@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.29',
+    lines: [
+      'New: Copy full diagnostics — from Ctrl+K, the Console toolbar or Ask for help, one click copies the redacted support report plus the entire selected run log into a single text for troubleshooting',
+      'Layer v37: descriptor heap snapshots and stale ray tracing tables are released, redundant record copies are skipped, AVX2 reverb/FFT runs with scalar fallback, and idle keyboard polling stops scanning',
+    ],
+  },
+  {
     version: '1.4.28',
     lines: [
       'Layer v36: upscaled picture sharpening defaults to a light 0.2, HDR10/scRGB captures tone-map correctly, map drags release outside the window, and root CBV/pager handling is safer',

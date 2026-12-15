@@ -23,6 +23,23 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 37,
+    name: "Lower memory churn and lighter background overhead",
+    summary: "Descriptor heap snapshots and stale ray tracing tables are released, save and creation bookkeeping skips redundant copies, audio convolution and key polling take lighter paths, and diagnostics are easier to copy.",
+    groups: [
+      { title: "Memory and stability", items: [
+        "Descriptor heap range snapshots are reused per thread under a generation instead of leaking a fresh list on every heap change, and stale ray tracing tables are released between builds.",
+        "Cancelled staging sets with no work return immediately instead of queueing behind a live list, and whole-page streamed-geometry releases take each page list in one pass.",
+        "Record copies for creations already found on disk are skipped after the first scan.",
+      ] },
+      { title: "Audio and input", items: [
+        "Reverb and FFT convolution use an AVX2+FMA split-FFT path with a scalar fallback, and large safecopy reads can use AVX2 non-temporal stores when AVX2 copies are enabled.",
+        "Keyboard polling skips the per-key scan while the PC is idle, such as while playing on a controller.",
+        "An opt-in submit-thread fast-path bundle can batch waiting-slot drains, pool small lists in order and skip step-less deferred work; it stays off by default.",
+      ] },
+    ],
+  },
+  {
     version: 36,
     name: "Picture polish, HDR captures and input fixes",
     summary: "Upscaled games are lightly sharpened by default, HDR screenshots capture more accurately, map drags release cleanly outside the window, and root and pager handling is safer.",

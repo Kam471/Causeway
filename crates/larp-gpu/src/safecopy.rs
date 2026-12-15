@@ -693,4 +693,3 @@ mod nt_tests {
         assert_eq!(rc, 1, "null read must fault and return 1 via VEH");
     }
 }
-

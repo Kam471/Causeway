@@ -1,15 +1,14 @@
-## Causeway v1.4.28
+## Causeway v1.4.29
 
-Layer v36 brings a lightly sharpened default picture for upscaling, accurate HDR10/scRGB capture readback, cleaner world-map drag release, and safer root/pager handling. No title shader source changed, so existing shader caches stay valid.
+Layer v37 lightens memory churn and background overhead, and the launcher adds a one-click full diagnostics copy for easier troubleshooting. No title shader source changed, so existing shader caches stay valid.
 
 ### What's new
 
-- **Light sharpen by default.** When no sharpening strength is configured, the upscaled picture is sharpened at 0.2. Explicit settings-file or switch values stay untouched, and Off remains a choice; the in-game menu text follows the switch.
-- **HDR10 and scRGB captures.** Screenshots and photos now decode PQ and half-float scRGB correctly and tone-map to sRGB instead of the old rough 10-bit reading. Standard 8-bit captures are unchanged.
-- **World-map drag release fixed.** Letting go of a map drag outside the window now stops panning immediately instead of continuing until a later input poll.
-- **Safer root binds.** Root constant-buffer reads reject zero or misaligned addresses, view failures stop the draw instead of uploading stale data, and missing heap stride metadata drops the draw.
-- **Pager epochs.** Release notifications count once per waiter, and missing Frame Warp runtime messages are shorter.
-- Also carries forward v1.4.27: local-time displays across the launcher, bundled compiled shader replacements in both setup and zip, and the translated-shader fallback if the folder is missing.
+- **Copy full diagnostics (new).** In the Console toolbar, the Ask for help row in Settings/PC setup, or Ctrl+K → **Copy full diagnostics**, one click copies a single redacted text containing the support report plus the entire selected run log. Paste it in chat to troubleshoot without hunting through files; user paths, nicknames, friend codes and invite codes are scrubbed.
+- **Descriptor heap snapshots and stale RT tables are released.** Per-thread descriptor heap snapshots are reused under a generation instead of leaking a list per heap change, and obsolete ray tracing tables are retired between builds.
+- **Less bookkeeping churn.** Empty ended staging sets return immediately, whole-page streamed-geometry releases avoid scanning every piece, and creation records already found on disk skip their second copy.
+- **Lighter audio and input paths.** Reverb/FFT convolution uses an AVX2+FMA split-FFT path with scalar fallback, large safecopy reads can use AVX2 non-temporal stores when AVX2 copies are enabled, and keyboard polling skips per-key scans while the PC is idle.
+- **Opt-in submit fast paths.** `LARP_SUBMIT_FAST=1` batches waiting-slot drains, pools small lists in order and skips step-less deferred work; it stays off by default.
 
 ### Downloads
 
