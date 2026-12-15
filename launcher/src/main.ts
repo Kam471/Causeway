@@ -55,6 +55,7 @@ import { multiplayerOn } from './varweather-data'
 import { initUpdate, layerBusyNow, onLayerInstalled, onUpdateInfo, promptLayerUpdate, releaseNotesLine, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
 import { STAY_OFFLINE_KEY, newsSub, stayOffline } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
+import { encodeSettingsCode, parseSettingsCode } from './settings-code'
 import { encodeSetup, readSetup, setupEntries } from './setupcode'
 import type { SetupRead } from './setupcode'
 import { isShortcutOutcome, shortcutErrorMessage, shortcutOutcomeMessage } from './shortcut-data'
@@ -168,6 +169,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'achievements', label: 'Achievements', icon: icons.trophy },
   { id: 'friends', label: 'Friends', icon: friendsIcon },
   { id: 'setup', label: 'PC setup', icon: icons.wrench },
+  { id: 'support', label: 'Support', icon: icons.shield },
   { id: 'settings', label: 'Settings', icon: icons.settings },
   { id: 'switches', label: 'Switches', icon: icons.toggles },
   { id: 'profiles', label: 'Profiles', icon: icons.stack },
@@ -176,7 +178,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 
 /** the pages of easy mode. the rail shows every page in both modes, the others under "more";
  * opening one of those from easy is a visit to advanced */
-const EASY_TABS: Tab[] = ['play', 'updates', 'achievements', 'friends', 'setup', 'settings']
+const EASY_TABS: Tab[] = ['play', 'updates', 'achievements', 'friends', 'setup', 'support', 'settings']
 
 /* the quick controls on the play page and the switches behind them */
 const EXTRAS = [
@@ -1106,6 +1108,8 @@ function pageTitleHtml(): string {
       return 'Profiles and <b>diff</b>'
     case 'setup':
       return 'PC <b>setup</b>'
+    case 'support':
+      return 'Support and <b>tools</b>'
     case 'console':
       return 'console'
     case 'settings':
@@ -1137,6 +1141,8 @@ function pageMeta(): string {
       return consoleMeta()
     case 'setup':
       return 'Windows settings that help the game. Nothing changes until you click a fix.'
+    case 'support':
+      return 'Send a support zip, read the last run, or paste a settings code from someone helping you.'
     case 'settings':
       return 'Older builds, saves, look and folders.'
   }
@@ -2418,6 +2424,7 @@ const PAGE_ALIASES: Record<string, string> = {
   settings: 'about updates theme offline density palette studio',
   switches: 'all switches toggles search find',
   profiles: 'profiles setups share code diff compare',
+  support: 'support help paste settings code export zip logs report diagnostics',
   console: 'log console errors live log runs',
 }
 
@@ -2570,6 +2577,8 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       await runAction('export-logs', dummy)
     } else if (item.action === 'open-logs') {
       await runAction('open-logs', dummy)
+    } else if (item.action === 'support') {
+      selectTab('support', true)
     } else if (item.action === 'copy-support-report') {
       await runAction('report', dummy)
     } else if (item.action === 'copy-diagnostics') {
@@ -3360,6 +3369,118 @@ function drawRunPicker(): void {
   if (strip) strip.innerHTML = runStripHtml()
 }
 
+function renderSupport(): string {
+  return `
+    <div class="settings-shell">
+      <div class="adv-section">
+        <h3 class="adv-section-title">Support bundle</h3>
+        <div class="flat-rows">
+          ${settingRow('Export support zip', 'One file to send: the support report, the newest run log (or the run picked in Console), settings.ini and pc.txt. Names and codes are removed.', `<button type="button" class="btn sm primary" data-action="export-logs">${icons.down}<span>Export support zip</span></button>`)}
+          ${settingRow('Copy support report', 'Short report: launcher, build, GPU, checks, last session and the end of the log. You see it before you copy it.', `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button>`)}
+          ${settingRow('Copy full diagnostics', 'The support report plus the whole selected run log in one text.', `<button type="button" class="btn sm" data-action="copy-diagnostics">${icons.copy}<span>Copy full diagnostics</span></button>`)}
+          ${settingRow('Logs folder', 'Open play\logs to find the exported zip, last-exit.txt and older run logs.', `<button type="button" class="btn sm" data-action="open-logs">${icons.folder}<span>Open logs folder</span></button>`)}
+        </div>
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">Settings code</h3>
+        <div class="flat-rows">
+          ${settingRow('Paste a settings code', 'Paste a CAUSEWAY1: code, JSON or LARP_NAME="value" lines from someone helping you. Applying it replaces your switch choices with the code and leaves saves and settings.ini untouched.', `<button type="button" class="btn sm" data-action="copy-settings-code">${icons.copy}<span>Copy my settings code</span></button>`)}
+        </div>
+        <div class="cw-code-wrap">
+          <textarea id="settings-code" class="input cw-code" rows="4" spellcheck="false" autocomplete="off" placeholder="CAUSEWAY1:... or LARP_HDR=&quot;1&quot;" aria-label="Settings code"></textarea>
+          <div class="cw-code-actions">
+            <button type="button" class="btn sm primary" data-action="apply-settings-code">${icons.check}<span>Apply settings code</span></button>
+            <span class="cw-ro">Replaces switch choices only. Undo last change restores the previous ones.</span>
+          </div>
+        </div>
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">Still stuck?</h3>
+        <div class="flat-rows">
+          ${settingRow('Optional runtimes and add-ons', 'DLSS, Streamline, Frame Warp and SDL3 live in one list in Settings.', `<button type="button" class="btn sm" data-action="open-addons">${icons.down}<span>Open add-ons</span></button>`)}
+          ${settingRow('PC checks and Safe start', 'Check drivers and Windows settings, or start once with Safe start.', `<button type="button" class="btn sm" data-tab="setup">${icons.wrench}<span>Open PC setup</span></button>`)}
+        </div>
+      </div>
+    </div>`
+}
+
+async function copySettingsCode(): Promise<void> {
+  if (!snap) return
+  const overrides: Record<string, { on: boolean; val: string }> = {}
+  for (const x of snap.switches) if (x.overridden) overrides[x.name] = { on: x.eff.on, val: x.eff.val }
+  const code = encodeSettingsCode({
+    overrides,
+    seriesS: snap.seriesS || undefined,
+    intro: snap.intro || undefined,
+  })
+  try {
+    await navigator.clipboard.writeText(code)
+    setNotice('Settings code copied. Paste it to whoever helps you, or into another Causeway Support tab.')
+  } catch {
+    setNotice('Could not copy the settings code. Check the clipboard permission and try again.', true)
+  }
+}
+
+async function applySettingsCode(): Promise<void> {
+  if (!snap || busy) return
+  if (running()) {
+    setNotice('Close the game first, then apply a settings code.', true)
+    return
+  }
+  const input = el<HTMLTextAreaElement>('settings-code')
+  let parsed
+  try {
+    parsed = parseSettingsCode(input?.value ?? '')
+  } catch (error) {
+    setNotice(friendly(error), true)
+    return
+  }
+  const switches: Record<string, { on: boolean; val: string }> = {}
+  let skippedUnknown = 0
+  for (const [name, choice] of Object.entries(parsed.overrides)) {
+    const current = snap.switches.find(s => s.name === name)
+    if (!current) {
+      skippedUnknown++
+      continue
+    }
+    let val = choice.val
+    if (val === undefined || val === '') val = current.eff.val || current.def.val
+    switches[name] = { on: choice.on, val }
+  }
+  if (Object.keys(parsed.overrides).length > 0 && Object.keys(switches).length === 0) {
+    setNotice('None of the switches in that settings code exist in this launcher.', true)
+    return
+  }
+  undoState = captureState()
+  busy = true
+  try {
+    const res = await invoke<{ snapshot: Snapshot; kept: number; skipped: number }>('apply_settings_code', {
+      switches,
+      seriesS: parsed.seriesS ?? null,
+      intro: parsed.intro ?? null,
+    })
+    snap = res.snapshot
+    tidySnap()
+    const skipped = skippedUnknown + res.skipped
+    setNotice(`Settings code applied: ${Object.keys(switches).length} switch(es) in the code${skipped ? `, ${skipped} not in this launcher` : ''}.`)
+    if (input) input.value = ''
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    busy = false
+  }
+  redrawPreservingFocus()
+}
+
+function openAddonsSection(): void {
+  selectTab('settings')
+  const section = el('cw-addons-section')
+  if (section) {
+    section.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    section.querySelector<HTMLElement>('.adv-section-title')?.focus({ preventScroll: true })
+  }
+}
+
 function renderConsole(): string {
   const c = logCounts()
   const pill = (id: LogFilter, label: string) =>
@@ -3929,7 +4050,7 @@ function renderSetup(): string {
           ${settingRow('Graphics cards', 'NVIDIA RTX 20/30: DLSS, Reflex and Ray Reconstruction. RTX 40/50 add DLSS frame generation (2x/4x). AMD RX 6000/7000/9000 and Intel Arc: FSR and the layer’s own frame generation; some driver paths are less tested.', '')}
           ${settingRow('Memory', '16 GB system RAM and 8 GB VRAM recommended. Ray Reconstruction and 4K benefit from 12 GB or more VRAM.', '')}
           ${settingRow('Game build', 'Your own Xbox Series build 1.0.2.1. No game files come with Causeway.', '')}
-          ${settingRow('Optional runtimes', 'Streamline + DLSS, Reflex 2 Frame Warp and SDL3 install from one list with verified hashes; no SDK hunting.', `<button type="button" class="btn sm" data-tab="settings">${icons.down}<span>Open add-ons</span></button>`)}
+          ${settingRow('Optional runtimes', 'Streamline + DLSS, Reflex 2 Frame Warp and SDL3 install from one list with verified hashes; no SDK hunting.', `<button type="button" class="btn sm" data-action="open-addons">${icons.down}<span>Open add-ons</span></button>`)}
         </div>
       </div>
       <div class="adv-section">
@@ -5756,6 +5877,10 @@ function renderPane(): void {
       void loadCache()
       void loadPcChecks()
       break
+    case 'support':
+      pane.innerHTML = renderSupport()
+      void loadRuns()
+      break
     case 'settings':
       pane.innerHTML = renderSettings()
       void loadSaves()
@@ -6406,6 +6531,15 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'copy-diagnostics':
       await copyFullDiagnostics()
+      break
+    case 'apply-settings-code':
+      await applySettingsCode()
+      break
+    case 'copy-settings-code':
+      await copySettingsCode()
+      break
+    case 'open-addons':
+      openAddonsSection()
       break
     case 'folders':
       foldersOpen = !foldersOpen

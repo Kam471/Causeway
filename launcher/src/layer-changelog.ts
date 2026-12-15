@@ -23,6 +23,17 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 42,
+    name: "Steadier HDR picture",
+    summary: "Linear-HDR DLSS output is left unsharpened by default so the light HDR sharpening pass cannot blow bright lamps and windows into bloom bursts; SDR sharpening is unchanged.",
+    groups: [
+      { title: "Picture", items: [
+        "The light default sharpening (0.2) no longer runs on DLSS linear-HDR output: NIS/CAS has no local radiance ceiling and could turn bright lamps and windows into white-blue bloom bursts under HDR10. SDR output stays sharpened lightly by default.",
+        "LARP_SHARPEN_HDR_SAFE=0 (or uncommenting its line in launch.ps1) restores the old linear-HDR sharpening pass exactly.",
+      ] },
+    ],
+  },
+  {
     version: 41,
     name: "Leaner pipeline setup and DirectStorage memory release",
     summary: "Live pipeline creation reuses identical graphics states, pending pipeline records stay compact until kept, and queued decoded DirectStorage blocks are released when a file closes.",

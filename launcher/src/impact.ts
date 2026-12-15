@@ -1032,6 +1032,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Makes the upscaled picture a little crisper when you have not picked a sharpening yourself.',
     detail: 'From larpcity PR #6916 by gamingwithhomie (GPL-3.0-or-later): an upscaled picture is softer than a native one, so where the settings name no strength the layer now sharpens lightly at 0.2 (FSR\'s own RCAS under FSR, NVIDIA Image Scaling\'s pass under DLSS; nothing with the title\'s own upscaler). Upstream measured it on another PC (DLSS, no halo in its captures, frame rate within its run-to-run spread, one output-sized copy texture); not measured on this PC, and upstream did not run the FSR, HDR-output or frame-generation cases, so watch those. This switch only governs the unset case: a value from the settings file or LARP_SHARPENING is kept either way, and off stays a choice there. Switch off (0/off) restores the old unset-is-off behaviour, and the F10 menu then names off as the default again. No shader-cache impact (the pass is compiled at first use, as before).',
   },
+  LARP_SHARPEN_HDR_SAFE: {
+    fps: 'not measured', risk: 'watch', why: 'On by default: DLSS linear-HDR output is left unsharpened after live v41 tests showed the light 0.2 HDR sharpening pass could blow highlights out into bloom/whiteout bursts.',
+    speed: 'meh', picture: 'good', pictureText: 'no HDR bloom bursts',
+    simple: 'Leaves DLSS linear-HDR pictures unsharpened so the HDR sharpening pass cannot blow out bright lights.',
+    detail: 'Observed live on 2026-12-15 with HDR10 output: v41 added the light default sharpening at 0.2, and on linear HDR output (FFX_HDR) the NIS/CAS sharpening pass has no local radiance ceiling; bright lamps/windows bloomed into white-blue bursts. With sharpening off (or this guard on) the bursts were gone; normal SDR sharpening is unchanged. LARP_SHARPEN_HDR_SAFE=0 restores the old linear-HDR sharpening pass. SHADDER v10 independently added HDR-safe sharpening math for the same failure mode; this guard simply leaves linear HDR unsharpened for now.',
+  },
   LARP_RR_SPEC_ALBEDO: {
     fps: 'about the same', risk: 'safe', why: 'Off (bare F0) is the current picture; envbrdf is an experiment to A/B.',
     speed: 'meh', picture: 'meh', pictureText: 'unmeasured in game',

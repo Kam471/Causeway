@@ -380,6 +380,47 @@ fn set_switches(app: State<'_, App>, ops: Vec<Op>) -> Reply<Snapshot> {
     }
 }
 
+#[derive(Deserialize)]
+struct CodeSwitch {
+    on: bool,
+    #[serde(default)]
+    val: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppliedSettings {
+    snapshot: Snapshot,
+    kept: usize,
+    skipped: usize,
+}
+
+#[tauri::command(async)]
+fn apply_settings_code(
+    app: State<'_, App>,
+    switches: std::collections::BTreeMap<String, CodeSwitch>,
+    series_s: Option<bool>,
+    intro: Option<bool>,
+) -> Reply<AppliedSettings> {
+    let map: std::collections::BTreeMap<String, model::Value> = switches
+        .into_iter()
+        .map(|(k, v)| (k, model::Value { on: v.on, val: v.val }))
+        .collect();
+    let result = (|| -> Result<AppliedSettings> {
+        let _lock = app.io.lock().unwrap();
+        let daily = app.paths.read_daily()?;
+        let mut state = app.paths.load_state_for_edit(&daily)?;
+        let skipped = match state.apply_code(&daily, &map, series_s, intro) {
+            Ok(n) => n,
+            Err(e) => anyhow::bail!("{e}"),
+        };
+        let kept = state.overrides.len();
+        app.paths.save_state(&state)?;
+        Ok(AppliedSettings { snapshot: snapshot(&app), kept, skipped })
+    })();
+    reply(result)
+}
+
 #[tauri::command(async)]
 fn reset_switch(app: State<'_, App>, name: String) -> Reply<Snapshot> {
     reply(edit(&app, |_, s| {
@@ -1396,6 +1437,7 @@ fn main() {
             back_to_daily,
             save_profile,
             apply_profile,
+            apply_settings_code,
             delete_profile,
             diff,
             runs,

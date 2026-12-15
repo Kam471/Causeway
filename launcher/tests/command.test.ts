@@ -44,7 +44,7 @@ test('the index carries actions, pages and switches with their targets', () => {
   assert.match(warp.subtitle, /Off/)
   assert.equal(INDEX.find(i => i.tab === 'console')?.kind, 'page')
   const acts = INDEX.filter(i => i.kind === 'action')
-  assert.deepEqual(acts.slice(0, 3).map(a => a.action), ['export-logs', 'open-logs', 'copy-support-report'])
+  assert.deepEqual(acts.slice(0, 4).map(a => a.action), ['support', 'export-logs', 'open-logs', 'copy-support-report'])
   assert.ok(acts.some(a => a.action === 'toggle-density'))
   assert.ok(acts.some(a => a.action === 'check-updates'))
   assert.ok(acts.some(a => a.action === 'switches-tag' && a.tag === 'new'))

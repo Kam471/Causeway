@@ -131,8 +131,8 @@ function sectionInner(): string {
 /** settings: the whole "game files and add-ons" section */
 export function addonsSectionHtml(): string {
   return `
-    <div class="adv-section">
-      <h3 class="adv-section-title">Game files and add-ons</h3>
+    <div class="adv-section" id="cw-addons-section">
+      <h3 class="adv-section-title" tabindex="-1">Game files and add-ons</h3>
       <div id="cw-addons">${sectionInner()}</div>
     </div>`
 }

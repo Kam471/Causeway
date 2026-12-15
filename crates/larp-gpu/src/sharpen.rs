@@ -126,6 +126,28 @@ pub fn default_strength() -> f64 {
     if on { DEFAULT } else { 0.0 }
 }
 
+/// `LARP_SHARPEN_HDR_SAFE`: on unless `0`, `off` or `false` (trimmed, any case).
+/// Off restores the old linear-HDR sharpening pass with its NIS/CAS math.
+fn parse_hdr_safe(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+/// Whether the linear-HDR sharpening guard is on (`LARP_SHARPEN_HDR_SAFE`, read once
+/// and said). Linear HDR DLSS output is left unsharpened while it is on: NIS/CAS have
+/// no local radiance ceiling, and the light default 0.2 could spike highlights into
+/// bloom/whiteout bursts (observed live with FFX_HDR on v41).
+pub fn hdr_safe() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let text = std::env::var("LARP_SHARPEN_HDR_SAFE").ok();
+        crate::said_switch(
+            "LARP_SHARPEN_HDR_SAFE",
+            parse_hdr_safe(text.as_deref()),
+            "linear HDR sharpening guard (DLSS's linear HDR picture is left unsharpened; NIS/CAS have no radiance ceiling)",
+        )
+    })
+}
+
 /// The strength asked for, 0 (off) to 1, as an `f32`'s bits. Nothing until
 /// the settings have asked ([`ask`]), which they do at the start.
 static ASKED: AtomicU32 = AtomicU32::new(0);
@@ -581,6 +603,9 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     if strength <= 0.0 || GIVEN_UP.get().is_some() {
         return;
     }
+    if hdr && hdr_safe() {
+        return;
+    }
     // SAFETY: the host texture of the title's output, alive while the
     // title's resource is, through this call.
     let Some(output) = (unsafe { ID3D12Resource::from_raw_borrowed(&output) }) else { return };
@@ -653,6 +678,9 @@ pub fn status() -> String {
     if strength() <= 0.0 {
         return "Off.".to_owned();
     }
+    if LAST_DLSS.load(Relaxed) != 0 && HDR.load(Relaxed) && hdr_safe() {
+        return "Off for linear HDR (LARP_SHARPEN_HDR_SAFE=0 restores the HDR pass).".to_owned();
+    }
     let name = mode().name();
     if let Some(why) = GIVEN_UP.get() {
         return format!("{name} failed: {why}.");
@@ -697,6 +725,16 @@ mod tests {
         }
         for off in [Some("0"), Some(" 0 "), Some("off"), Some("OFF")] {
             assert_eq!(unset_strength(off), 0.0, "{off:?}: 0/off restores the old unset strength");
+        }
+    }
+
+    #[test]
+    fn linear_hdr_sharpening_is_skipped_by_default_unless_guard_is_off() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes")] {
+            assert!(parse_hdr_safe(on), "{on:?}: on by default");
+        }
+        for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("False")] {
+            assert!(!parse_hdr_safe(off), "{off:?}: turns the guard off");
         }
     }
 

@@ -471,6 +471,38 @@ impl State {
         Some(skipped)
     }
 
+    /// Applies a settings code: replaces the switch overrides with the code's choices, skipping
+    /// switches this daily script does not have, and sets the start choices it names. Every value
+    /// is checked before anything changes; a bad value returns Err and leaves the state as it was.
+    pub fn apply_code(
+        &mut self,
+        daily: &Daily,
+        switches: &BTreeMap<String, Value>,
+        series_s: Option<bool>,
+        intro: Option<bool>,
+    ) -> Result<usize, String> {
+        let mut next = self.clone();
+        next.overrides.clear();
+        let mut skipped = 0usize;
+        for (name, v) in switches {
+            if daily.contains(name) || is_optional_switch(name) {
+                if !next.set(daily, name, v.on, Some(v.val.clone())) {
+                    return Err(format!("That value can't go in the script: {name}"));
+                }
+            } else {
+                skipped += 1;
+            }
+        }
+        if let Some(v) = series_s {
+            next.series_s = v;
+        }
+        if let Some(v) = intro {
+            next.intro = v;
+        }
+        *self = next;
+        Ok(skipped)
+    }
+
     /// The choices are what applying this profile gives.
     pub fn profile_active(&self, daily: &Daily, name: &str) -> bool {
         let mut probe = self.clone();
@@ -1722,4 +1754,30 @@ $env:LARP_C = \"1\"
         let beta = got.iter().find(|r| r.name == "LARP_BETA").unwrap();
         assert_eq!(beta.before, "$env:LARP_BETA = \"full\"  # beta");
     }
+    #[test]
+    fn settings_code_replaces_overrides_skips_unknown_and_is_atomic() {
+        let d = daily();
+        let mut st = State::default();
+        set(&mut st, &d, "LARP_ALPHA", false, None);
+        st.series_s = true;
+        let mut sw = BTreeMap::new();
+        sw.insert("LARP_BETA".to_owned(), Value { on: true, val: "\"lite\"".to_owned() });
+        sw.insert("LARP_MISSING".to_owned(), Value { on: true, val: "\"1\"".to_owned() });
+        assert_eq!(st.apply_code(&d, &sw, Some(false), Some(true)), Ok(1));
+        assert!(!st.overrides.contains_key("LARP_ALPHA"), "old overrides are replaced");
+        assert_eq!(st.overrides.get("LARP_BETA").map(|v| (v.on, v.val.as_str())), Some((true, "\"lite\"")));
+        assert!(!st.series_s && st.intro);
+        let before = st.clone();
+        let mut bad = BTreeMap::new();
+        bad.insert("LARP_BETA".to_owned(), Value { on: true, val: "\"$(calc)\"".to_owned() });
+        assert!(st.apply_code(&d, &bad, Some(true), None).is_err());
+        assert_eq!(st.overrides, before.overrides);
+        assert_eq!(st.series_s, before.series_s);
+        assert_eq!(st.intro, before.intro);
+        let mut bad_opt = BTreeMap::new();
+        bad_opt.insert(FRAME_WARP_EDGE_PAD_SWITCH.to_owned(), Value { on: true, val: "\"999\"".to_owned() });
+        assert!(st.apply_code(&d, &bad_opt, None, None).is_err());
+        assert_eq!(st.overrides, before.overrides);
+    }
+
 }

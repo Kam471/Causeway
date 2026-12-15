@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.34',
+    lines: [
+      'Layer v42: DLSS linear-HDR output is left unsharpened by default so the light HDR sharpening pass cannot blow bright lamps and windows into white-blue bloom bursts; SDR sharpening stays',
+      'New Support tab in the sidebar: Export support zip, Copy support report / full diagnostics, open the logs folder, and paste or copy a settings code in one place',
+      'Optional runtimes → Open add-ons now jumps straight to the add-ons list in Settings instead of the top of the page',
+    ],
+  },
+  {
     version: '1.4.33',
     lines: [
       'Layer v41: live pipeline creation reuses identical graphics states, pending pipeline records stay compact until kept, and closing a DirectStorage file releases its queued decoded blocks',

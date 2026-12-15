@@ -1,5 +1,5 @@
 export type Values = Record<string, string>
-export type Tab = 'play' | 'updates' | 'achievements' | 'friends' | 'switches' | 'profiles' | 'setup' | 'settings' | 'console'
+export type Tab = 'play' | 'updates' | 'achievements' | 'friends' | 'switches' | 'profiles' | 'setup' | 'support' | 'settings' | 'console'
 export type Mode = 'easy' | 'advanced'
 export type LogFilter = 'all' | 'info' | 'warn' | 'error'
 export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'

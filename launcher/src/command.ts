@@ -6,6 +6,7 @@ export type CommandKind = 'switch' | 'page' | 'action'
 
 /** the quick actions the palette can run; main.ts maps each id to the existing handler */
 export type CommandActionId =
+  | 'support'
   | 'export-logs'
   | 'open-logs'
   | 'copy-support-report'
@@ -52,6 +53,7 @@ export interface PageCommandSource {
 
 /** the quick actions, in the order an empty palette shows them */
 export const QUICK_ACTIONS: Omit<CommandItem, 'kind'>[] = [
+  { id: 'action:open-support', title: 'Open Support tab', subtitle: 'Support zip, logs and settings code', keywords: 'support help paste settings code export zip logs', action: 'support' },
   { id: 'action:export-logs', title: 'Export logs zip', subtitle: 'One redacted zip in play\\logs to send', keywords: 'export logs zip support bundle download', action: 'export-logs' },
   { id: 'action:open-logs', title: 'Open logs folder', subtitle: 'play\\logs in Explorer', keywords: 'open logs folder explorer play.log', action: 'open-logs' },
   { id: 'action:copy-support-report', title: 'Copy support report', subtitle: 'Preview first, then copy; nothing is sent', keywords: 'support report copy help paste', action: 'copy-support-report' },

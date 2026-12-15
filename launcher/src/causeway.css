@@ -4558,3 +4558,8 @@ input[type='range'] {
   grid-row: 1;
   grid-column: 2;
 }
+
+/* Support tab: settings code box */
+.cw-code-wrap { padding: 0 0 14px; }
+.cw-code { display: block; width: 100%; min-height: 92px; box-sizing: border-box; margin: 0 0 10px; padding: 10px 12px; font: 12px/1.45 ui-monospace, Consolas, monospace; resize: vertical; }
+.cw-code-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
