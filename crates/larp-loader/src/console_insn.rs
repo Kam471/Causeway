@@ -1384,15 +1384,27 @@ mod tests {
         // SAFETY: our own page; `emulate` on a context of our own.
         unsafe {
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.0.add(46), code.len());
-            let mut ctx: CONTEXT = std::mem::zeroed();
-            for rip in [page.at(6), page.at(9), page.at(46)] {
-                ctx.Rip = rip;
-                assert_eq!(emulate(&mut ctx), -1);
-                assert_eq!(ctx.Rip, rip + 3);
+            // Another test running in parallel may briefly hold the
+            // process-wide patch lock; give the replacement a few tries so
+            // the assertion does not depend on test scheduling.
+            let mut patched = false;
+            for _ in 0..200 {
+                let mut ctx: CONTEXT = std::mem::zeroed();
+                for rip in [page.at(6), page.at(9), page.at(46)] {
+                    ctx.Rip = rip;
+                    assert_eq!(emulate(&mut ctx), -1);
+                    assert_eq!(ctx.Rip, rip + 3);
+                }
+                if std::slice::from_raw_parts(page.0.add(6), 7) == [0x0f, 0x1f, 0x00, 0xf3, 0x90, 0x90, 0xc3] {
+                    patched = true;
+                    break;
+                }
+                std::thread::yield_now();
             }
-            assert_eq!(std::slice::from_raw_parts(page.0.add(6), 7), [0x0f, 0x1f, 0x00, 0xf3, 0x90, 0x90, 0xc3]);
+            assert!(patched, "the wait instructions were replaced");
             assert_eq!(std::slice::from_raw_parts(page.0.add(46), 3), [0x0f, 0x01, 0xfa]);
             // A thread that faulted there before the replacement runs it.
+            let mut ctx: CONTEXT = std::mem::zeroed();
             ctx.Rip = page.at(6);
             assert_eq!(emulate(&mut ctx), -1);
             assert_eq!(ctx.Rip, page.at(6));
