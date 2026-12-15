@@ -73,6 +73,7 @@ import {
   statusChip,
   supportReport,
   localStamp,
+  redact,
   iniAuditLines,
   exportPcText,
   twoCrashes,
@@ -2570,6 +2571,8 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       await runAction('open-logs', dummy)
     } else if (item.action === 'copy-support-report') {
       await runAction('report', dummy)
+    } else if (item.action === 'copy-diagnostics') {
+      await copyFullDiagnostics()
     } else if (item.action === 'refresh-recap') {
       await runAction('recap-refresh', dummy)
     } else if (item.action === 'refresh-coop-recap') {
@@ -3387,6 +3390,7 @@ function renderConsole(): string {
         <div class="console-actions">
           <button type="button" class="filter-pill" id="toggle-autoscroll" data-action="toggle-autoscroll" aria-pressed="${autoScroll}" title="Stay at the newest line"><span>Follow</span></button>
           <button type="button" class="btn sm" data-action="copy-logs" title="Copy the lines shown">${icons.copy}<span>Copy</span></button>
+          <button type="button" class="btn sm" data-action="copy-diagnostics" title="One text to paste: support report plus the whole selected run log, names and codes removed">Copy all</button>
           <button type="button" class="btn sm" data-action="open-logs" title="Open play\\logs">${icons.folder}<span>Logs</span></button>
           <button type="button" class="btn sm" data-action="export-logs" title="One zip to send: the support report, this run's log, settings.ini and pc.txt. User names and codes are removed.">Export zip</button>
         </div>
@@ -3942,8 +3946,8 @@ function renderSetup(): string {
           )}
           ${settingRow(
             'Ask for help',
-            'A short report to paste where you ask: you see it first.',
-            `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button>`,
+            'A short report to paste where you ask, or the report plus the whole selected run log in one text.',
+            `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button> <button type="button" class="btn sm" data-action="copy-diagnostics" title="Support report plus the whole selected run log, redacted">Copy full diagnostics</button>`,
           )}
         </div>
       </div>
@@ -4718,6 +4722,35 @@ async function exportLogsZip(): Promise<void> {
     setNotice(`Export zip made in play\\logs: ${file} — send that one file`)
   } catch (e) {
     setNotice(e, true)
+  }
+}
+
+/** one text for troubleshooting: the redacted support report plus the whole selected run log */
+async function copyFullDiagnostics(): Promise<void> {
+  if (!runsLoaded) await loadRuns()
+  const run = selectedRun() ?? runs[0]
+  const runName = run?.name ?? 'play.log'
+  let logLines: string[]
+  try {
+    logLines = await invoke<string[]>('read_run', { name: runName })
+  } catch (e) {
+    setNotice(e, true)
+    return
+  }
+  let reportLog: string[] = []
+  try {
+    reportLog = (await invoke<string[]>('read_run', { name: 'play.log' })).slice(-20)
+  } catch {
+    reportLog = []
+  }
+  const input = await gatherReportInput(reportLog)
+  const fullLog = redact(logLines.join('\n'), input.secrets ?? [], input.profile ?? '')
+  const text = `${supportReport(input)}\n\n===== FULL LOG: ${runName} (${logLines.length} lines) =====\n${fullLog}\n`
+  try {
+    await navigator.clipboard.writeText(text)
+    setNotice(`Copied full diagnostics: support report + full ${runName} (${logLines.length} lines). Paste it where you ask for help.`)
+  } catch {
+    setNotice('Could not copy the full diagnostics. Use Export zip instead.', true)
   }
 }
 
@@ -6343,6 +6376,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     case 'export-logs':
       await exportLogsZip()
+      break
+    case 'copy-diagnostics':
+      await copyFullDiagnostics()
       break
     case 'folders':
       foldersOpen = !foldersOpen
