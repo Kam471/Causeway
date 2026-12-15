@@ -18,13 +18,13 @@ use serde::Serialize;
 use crate::rig::Paths;
 
 /// The sixm release multiplayer.ps1 pins (its $release), and that release's sixm build.
-pub const SIXM_PINNED: &str = "p11.196";
-pub const SIXM_BUILD: u32 = 191;
+pub const SIXM_PINNED: &str = "p11.197";
+pub const SIXM_BUILD: u32 = 192;
 /// SHA-256 of the installed sixm DLLs at the pinned release (multiplayer.ps1's $modFiles).
 /// The pin-drift test below parses that script (embedded here at compile time) and fails
 /// if these constants and the script ever disagree, so a pin bump moves both or neither.
-pub const SIXM_DLL_SHA256: &str = "E6B7B96011C2012E5DDFB03F555919D36947D41A0C16043B150EEB985B84569D";
-pub const SIXM_HOST_DLL_SHA256: &str = "0E30E4733F943BACE4A039A78007200B9343AC54C699149107429345352525F6";
+pub const SIXM_DLL_SHA256: &str = "ADFD73DA4B73A34AC4D0E7B7AE6355243EE5E29AE243FBAA06F175FD81F9DE55";
+pub const SIXM_HOST_DLL_SHA256: &str = "C4CF84562BBAD1FC62534360F075E04220D77BEB988BF839B5B1EF4598192900";
 #[cfg(test)]
 const MULTIPLAYER_PS1: &str = include_str!("../../../package/play/bin/multiplayer.ps1");
 
@@ -687,7 +687,7 @@ mod tests {
         assert!(!r.exists);
         assert_eq!(r.mode, "off");
         assert_eq!(r.outcome, "none");
-        assert_eq!(r.sixm_pinned, "p11.196");
+        assert_eq!(r.sixm_pinned, "p11.197");
         assert_eq!(r.rejoin_seconds_left, None);
     }
 
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn the_ready_check_becomes_booleans() {
         let r = parse_ready(
-            "build=zzzz (must match your friend's)\nsixm=installed (p11.196)\nDualSense=SDL3.dll found\nfirewall=sixm-server allowed\n",
+            "build=zzzz (must match your friend's)\nsixm=installed (p11.197)\nDualSense=SDL3.dll found\nfirewall=sixm-server allowed\n",
         );
         assert!(r.build_checked);
         assert!(r.sixm_ready);
@@ -789,8 +789,8 @@ mod tests {
     fn the_server_log_is_counted_never_named() {
         let log = [
             "10:00:01 sixm-server on 127.0.0.1:30120 certificate sha256 abcdef0123456789",
-            "10:00:02 127.0.0.1:5000: #1 Hosty (aa11bb) in; 1 players build=191",
-            "10:00:03 203.0.113.9:5001: #2 Guest (cc22dd) in; 2 players build=191",
+            "10:00:02 127.0.0.1:5000: #1 Hosty (aa11bb) in; 1 players build=192",
+            "10:00:03 203.0.113.9:5001: #2 Guest (cc22dd) in; 2 players build=192",
             "10:00:04 #2 Guest old connection out: replaced by a new one",
             "10:00:05 #2 Guest out: left the game",
             "10:00:06 WARN something odd",

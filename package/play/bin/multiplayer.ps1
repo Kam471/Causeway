@@ -19,18 +19,18 @@
 # Any failure is a warning: the game still starts, without multiplayer.
 param([Parameter(Mandatory)][string]$Bin, [string]$Title)
 
-$release = 'p11.196'
+$release = 'p11.197'
 $base = "https://github.com/traidy2222/sixm/releases/download/$release"
-$modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = 'B958DE71DEE7B2E49D0A906DEF6DA8746A8D7709C23A84232077518BAFF8779C' }
+$modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = '56665340166DFB121AAE83D0C6AA5D86560365139A299B8C0AE369F51537C3D7' }
 # The files in the mod zip, so every Causeway player runs the very same sixm (its own updater is
 # off under Causeway, see step 2).
-$modFiles = @{ 'sixm.dll' = 'E6B7B96011C2012E5DDFB03F555919D36947D41A0C16043B150EEB985B84569D'; 'sixm_host.dll' = '0E30E4733F943BACE4A039A78007200B9343AC54C699149107429345352525F6' }
+$modFiles = @{ 'sixm.dll' = 'ADFD73DA4B73A34AC4D0E7B7AE6355243EE5E29AE243FBAA06F175FD81F9DE55'; 'sixm_host.dll' = 'C4CF84562BBAD1FC62534360F075E04220D77BEB988BF839B5B1EF4598192900' }
 # LARP_SIXM_UI=1: sixm as it comes (its browser, console keys, updates); unset: sixm stays underneath.
 $sixmUi = "$env:LARP_SIXM_UI".Trim() -eq '1'
-$serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '36E516D6566A10CB3B99D1FDBBCE190161923397F4E8B3BEF69E4323B46F8943' }
+$serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '1C37B447D53C921D6C84A455ACA75C65368F77D3D57AC156D112E1BE033B6A7A' }
 # The server exe inside that zip, checked the same way: a host folder from an older pin gets the
 # pinned server (and its resources) instead of keeping the old one.
-$serverExeSha256 = 'B91A8D555BAA5F22A4910185AF685384DC4C6EF3DFF6BDE21906795255CF72AC'
+$serverExeSha256 = 'C6A68ACCA2B255F89F8A0C01B27B6BB2BFA9F7F0A132762FA379890B2743FACB'
 
 $play = Split-Path -Parent $Bin
 

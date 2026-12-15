@@ -18,7 +18,7 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
 ## How a start goes
 
 1. `launch.ps1` runs `multiplayer.ps1`. If `bin\mods` has no `sixm_host.dll` and `sixm.dll`, it
-   downloads sixm's mod zip (pinned to `p11.196`, sixm build 191, about 10 MB) from sixm's own
+   downloads sixm's mod zip (pinned to `p11.197`, sixm build 192, about 10 MB) from sixm's own
    GitHub release, checks its SHA-256 and unpacks it with its licence files. If `sixm.dll` or `sixm_host.dll`
    later differs from the pinned build (sixm updated itself), the pinned one is put back, so
    everyone in a co-op game runs the same sixm.
@@ -121,13 +121,16 @@ What sixm syncs in free roam: players, cars and passengers (H rides along), traf
 time of day, weather, outfits, voice. Story mode (`story on` in its console, End) is each player's own
 story: you see each other, but missions are not shared.
 
-What the pinned build (sixm builds 187 to 191, releases `p11.192` to `p11.196`) adds for players:
+What the pinned build (sixm builds 187 to 192, releases `p11.192` to `p11.197`) adds for players:
 races where everyone gets their own car and the start waits for stragglers, Tab completion and
 `/help` in chat commands, hats visibly falling off, other players' car steering fixed, early
 steering-wheel and pedal support, joining a busy server again (a 12 MB join message instead of
-failing at 1 MB), and updates installing before a rejoin instead of after. One correction from
-sixm's build 191 notes: build 190's notes said other players' punches now show; build 191 says
-that was wrong and punches still cannot be seen. Do not rely on melee sync yet.
+failing at 1 MB), and updates installing before a rejoin instead of after. Build 192 adds
+smoother other-player movement, punches that should now show (tested with test players, not yet
+between two real people), a fix for punched players locking up on screen, a talking-players list
+and F11 voice range map, race fixes (no street life during races, cars carried along, room made
+for refused race cars), a sky camera for teleports and server switches, and launcher/server
+improvements. Do not rely on full melee sync yet.
 
 | Switch | Default | What |
 |---|---|---|
