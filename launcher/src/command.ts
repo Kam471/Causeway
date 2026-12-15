@@ -57,7 +57,7 @@ export const QUICK_ACTIONS: Omit<CommandItem, 'kind'>[] = [
   { id: 'action:refresh-recap', title: 'Refresh last-session recap', subtitle: 'Read the newest session log again', keywords: 'refresh recap last session summary play log', action: 'refresh-recap' },
   { id: 'action:refresh-coop-recap', title: 'Refresh co-op recap', subtitle: 'Read the last co-op session files again', keywords: 'coop sixm recap refresh invite crash rejoin multiplayer', action: 'refresh-coop-recap' },
   { id: 'action:toggle-density', title: 'Toggle comfort / compact density', subtitle: 'Launcher spacing, remembered on this PC', keywords: 'density comfort compact spacing toggle ui size', action: 'toggle-density' },
-  { id: 'action:check-updates', title: 'Check for updates', subtitle: 'Settings, then the update check', keywords: 'check updates update new version launcher', action: 'check-updates' },
+  { id: 'action:check-updates', title: 'Check for updates', subtitle: 'Open Updates & news and run the launcher update check', keywords: 'check updates update new version launcher', action: 'check-updates' },
   { id: 'action:fg-ngx', title: 'Switch frame generation to NGX', subtitle: 'For next start; the same fix as the result-39 warning', keywords: 'frame generation fg ngx streamline result 39 dlss next start', action: 'fg-ngx' },
   { id: 'action:switches-new', title: 'Open switches: new only', subtitle: 'Switches added to the script lately', keywords: 'switches new tag filter latest added', action: 'switches-tag', tag: 'new' },
   { id: 'action:switches-changed', title: 'Open switches: changed only', subtitle: 'Switches changed from usual', keywords: 'switches changed tag filter overridden usual', action: 'switches-tag', tag: 'changed' },
