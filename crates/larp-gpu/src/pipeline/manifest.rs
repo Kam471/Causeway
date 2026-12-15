@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 65] = [
+const RUNTIME_ONLY: [&str; 67] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -172,6 +172,12 @@ const RUNTIME_ONLY: [&str; 65] = [
     "LARP_CREATED_RECORD_SKIP",
     // follows from it.
     "LARP_DSP_AVX2",
+    // AVX2 non-temporal safecopy stores (LARP_SAFECOPY_NT, VODKA PR #2869):
+    // copy bookkeeping only; no pipeline description follows from it.
+    "LARP_SAFECOPY_NT",
+    // Idle key-poll gate (LARP_IDLE_KEY_POLL, VODKA PR #2871): read only by
+    // the input module; no pipeline description follows from it.
+    "LARP_IDLE_KEY_POLL",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

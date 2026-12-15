@@ -137,6 +137,91 @@ std::arch::global_asm!(
     "pop rdi",
     "ret",
     ".seh_endproc",
+    // The AVX2 non-temporal routine (VODKA PR #2869): for transfers of
+    // 4096 bytes or more, aligned 32-byte vmovntdq stores with prefetcht0
+    // reads and an sfence, so a large upload-heap copy does not evict hot
+    // title/layer data from L2/L3. Used only when LARP_VODKA_AVX2_COPY is
+    // on (this tree ships that off) and LARP_SAFECOPY_NT is on.
+    ".p2align 4",
+    ".globl larp_read_in_place_avx2_nt",
+    ".def larp_read_in_place_avx2_nt; .scl 2; .type 32; .endef",
+    ".seh_proc larp_read_in_place_avx2_nt",
+    "larp_read_in_place_avx2_nt:",
+    "push rdi",
+    ".seh_pushreg rdi",
+    "push rsi",
+    ".seh_pushreg rsi",
+    ".seh_endprologue",
+    "mov rdi, rcx",
+    "mov rsi, rdx",
+    "mov r9, r8",
+    ".globl larp_read_in_place_avx2_nt_at",
+    "larp_read_in_place_avx2_nt_at:",
+    "mov rax, rdi",
+    "and rax, 31",
+    "jz 1f",
+    "mov rcx, 32",
+    "sub rcx, rax",
+    "cmp rcx, r9",
+    "cmova rcx, r9",
+    "sub r9, rcx",
+    "rep movsb",
+    "1:",
+    "mov rcx, r9",
+    "shr rcx, 7",
+    "jz 3f",
+    "4:",
+    "prefetcht0 byte ptr [rsi + 512]",
+    "prefetcht0 byte ptr [rsi + 576]",
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovdqu ymm1, ymmword ptr [rsi + 32]",
+    "vmovdqu ymm2, ymmword ptr [rsi + 64]",
+    "vmovdqu ymm3, ymmword ptr [rsi + 96]",
+    "vmovntdq ymmword ptr [rdi], ymm0",
+    "vmovntdq ymmword ptr [rdi + 32], ymm1",
+    "vmovntdq ymmword ptr [rdi + 64], ymm2",
+    "vmovntdq ymmword ptr [rdi + 96], ymm3",
+    "add rsi, 128",
+    "add rdi, 128",
+    "dec rcx",
+    "jnz 4b",
+    "3:",
+    "mov rcx, r9",
+    "and rcx, 127",
+    "shr rcx, 5",
+    "jz 5f",
+    "6:",
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovntdq ymmword ptr [rdi], ymm0",
+    "add rsi, 32",
+    "add rdi, 32",
+    "dec rcx",
+    "jnz 6b",
+    "5:",
+    "sfence",
+    "vzeroupper",
+    "mov rcx, r9",
+    "and rcx, 31",
+    "shr rcx, 3",
+    "rep movsq",
+    "mov rcx, r9",
+    "and rcx, 7",
+    "rep movsb",
+    ".globl larp_read_in_place_avx2_nt_end",
+    "larp_read_in_place_avx2_nt_end:",
+    "xor eax, eax",
+    "pop rsi",
+    "pop rdi",
+    "ret",
+    ".globl larp_read_in_place_avx2_nt_fault",
+    "larp_read_in_place_avx2_nt_fault:",
+    "sfence",
+    "vzeroupper",
+    "mov eax, 1",
+    "pop rsi",
+    "pop rdi",
+    "ret",
+    ".seh_endproc",
 );
 
 #[cfg(target_arch = "x86_64")]
@@ -148,10 +233,32 @@ unsafe extern "C" {
     static larp_read_in_place_at: u8;
     static larp_read_in_place_fault: u8;
     fn larp_read_in_place_avx2(dst: *mut u8, src: *const u8, len: usize) -> u32;
+    fn larp_read_in_place_avx2_nt(dst: *mut u8, src: *const u8, len: usize) -> u32;
     /// The AVX2 routine's copy range `[at, end)` and its failure return.
     static larp_read_in_place_avx2_at: u8;
     static larp_read_in_place_avx2_end: u8;
     static larp_read_in_place_avx2_fault: u8;
+    /// The AVX2 non-temporal routine's copy range [at, end) and its failure return.
+    static larp_read_in_place_avx2_nt_at: u8;
+    static larp_read_in_place_avx2_nt_end: u8;
+    static larp_read_in_place_avx2_nt_fault: u8;
+}
+
+/// Whether LARP_SAFECOPY_NT allows the non-temporal stores (VODKA PR
+/// #2869): on unless 0, off, false or no. Pure, for the test.
+#[cfg(target_arch = "x86_64")]
+fn nt_switch_allows(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// LARP_SAFECOPY_NT (default on; 0/off restores the plain AVX2 stores):
+/// whether transfers of 4096 bytes or more use the non-temporal routine.
+/// Read once; the caller also asks avx2_copy, whose switch decides whether
+/// AVX2 copies run at all in this tree.
+#[cfg(target_arch = "x86_64")]
+fn nt_stores() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| nt_switch_allows(std::env::var("LARP_SAFECOPY_NT").ok().as_deref()))
 }
 
 /// `LARP_VODKA_AVX2_COPY` (VODKA a6ec222, 82fd387; default on, `0`/`off`
@@ -177,7 +284,9 @@ fn avx2_copy() -> bool {
 unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
     // SAFETY: the caller's.
     unsafe {
-        if len >= 64 && avx2_copy() {
+        if len >= 4096 && avx2_copy() && nt_stores() {
+            larp_read_in_place_avx2_nt(dst, src, len)
+        } else if len >= 64 && avx2_copy() {
             larp_read_in_place_avx2(dst, src, len)
         } else {
             larp_read_in_place(dst, src, len)
@@ -214,6 +323,14 @@ fn install() {
             );
             if rip >= avx2_at && rip < avx2_end {
                 context.Rip = std::ptr::addr_of!(larp_read_in_place_avx2_fault) as u64;
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            let (nt_at, nt_end) = (
+                std::ptr::addr_of!(larp_read_in_place_avx2_nt_at) as usize,
+                std::ptr::addr_of!(larp_read_in_place_avx2_nt_end) as usize,
+            );
+            if rip >= nt_at && rip < nt_end {
+                context.Rip = std::ptr::addr_of!(larp_read_in_place_avx2_nt_fault) as u64;
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
             EXCEPTION_CONTINUE_SEARCH
@@ -530,3 +647,50 @@ mod tests {
         assert_eq!(step().how(), how::NONE);
     }
 }
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod nt_tests {
+    use super::*;
+
+    #[test]
+    fn nt_switch_is_on_unless_named_off() {
+        assert!(nt_switch_allows(None));
+        assert!(nt_switch_allows(Some("1")));
+        for off in ["0", "off", "OFF", " false ", "no"] {
+            assert!(!nt_switch_allows(Some(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn avx2_nt_copies_every_alignment_and_size() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        install();
+        let src: Vec<u8> = (0..70_000usize).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+        let mut dst = vec![0xAAu8; 70_064];
+        for &len in &[0usize, 1, 7, 31, 32, 63, 64, 127, 128, 129, 255, 4096, 4097, 8192 + 37, 65536 + 19] {
+            for offset in [0usize, 1, 7, 15, 16, 31] {
+                dst[offset..offset + len].fill(0x55);
+                // SAFETY: dst and src both hold len bytes at offset.
+                let rc = unsafe { larp_read_in_place_avx2_nt(dst.as_mut_ptr().add(offset), src.as_ptr().add(offset), len) };
+                assert_eq!(rc, 0, "len={len} offset={offset}");
+                assert_eq!(&dst[offset..offset + len], &src[offset..offset + len], "mismatch len={len} offset={offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_nt_recovers_from_access_violation() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        install();
+        let mut dst = vec![0u8; 8192];
+        // SAFETY: dst holds 8192 bytes; the null source must fault and be
+        // turned into the failure return by the vectored handler.
+        let rc = unsafe { larp_read_in_place_avx2_nt(dst.as_mut_ptr(), std::ptr::null(), 8192) };
+        assert_eq!(rc, 1, "null read must fault and return 1 via VEH");
+    }
+}
+

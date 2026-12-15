@@ -1365,6 +1365,7 @@ static SWALLOWED: AtomicU32 = AtomicU32::new(0);
 /// the cursor hidden over the client area while the look holds it. Every
 /// message but a hidden cursor's goes on to the window as before.
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    super::host::note_window_message(message);
     // Our own menu (F10) open: it notes the mouse's moves, clicks and wheel
     // for its next poll; the message goes on as before.
     if MENU_OPEN.load(Relaxed) {
