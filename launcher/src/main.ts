@@ -2013,7 +2013,8 @@ function tilesHtml(): string {
     ? `Build ${ln.build}, was ${ln.oldBuild}${ln.added ? ` · ${plural(ln.added, 'new switch', 'new switches')}` : ''}`
     : `Build ${snap?.build ?? ''} · Causeway ${snap?.version ?? ''}`
   const notes = releaseNotesLine()
-  const whatsNew = newBuild || notes.trim() ? card('data-action="news-reopen"', icons.chip, "What's new", newsSub(buildSub, notes)) : ''
+  const hasLayer = layerBuildNumber(snap?.build) !== null
+  const whatsNew = newBuild || notes.trim() || hasLayer ? card('data-action="news-reopen"', icons.chip, "What's new", newsSub(buildSub, notes)) : ''
   const next = nextAchievement()
   const ach = next ? card('data-tab="achievements"', icons.trophy, 'Next achievement', `${next.name} · ${next.percent}%`) : ''
   return [last, friend, ach, whatsNew].join('')
@@ -5296,7 +5297,7 @@ function drawNews(): void {
       ? `<p class="cw-news-sub">${plural(added.length, 'new switch', 'new switches')} since last time</p>
          <ul class="cw-news-list">${rows}</ul>
          ${more > 0 ? `<p class="cw-news-more">And ${more} more</p>` : ''}`
-      : '<p class="cw-news-sub">No new switches came with it.</p>'}
+      : '<p class="cw-news-sub">No new switches came with it. The layer notes are below.</p>'}
     ${highlightsHtml}
     ${layerHtml}
     <div class="cw-news-foot">
@@ -6421,6 +6422,10 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       const ln = lastNews()
       if (ln && ln.oldBuild !== null) {
         news = { oldBuild: ln.oldBuild, oldVersion: ln.oldVersion, added: ln.names }
+        drawNews()
+      } else if (layerBuildNumber(snap?.build) !== null) {
+        // no build change to compare, but the layer changelog is still useful
+        news = { oldBuild: null, oldVersion: null, added: [] }
         drawNews()
       } else {
         setNotice(`Build ${snap?.build ?? ''} and Causeway ${snap?.version ?? ''}. Nothing new since the last change.`)

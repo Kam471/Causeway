@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.22',
+    lines: [
+      'Plug and play: the setup now carries the play files and layer, provisions a new play folder on first use, and updates them on later starts without touching saves, settings, cache or launcher.json',
+      'What\'s new now includes a game-layer changelog: the installed layer build, what changed, grouped by area, and the previous builds on demand',
+      'Layer v29: Reflex reset deferral, opt-in final SubmitEnd, DirectStorage 1450 retry and a store-header guard',
+    ],
+  },
+  {
     version: '1.4.21',
     lines: [
       'Layer v28: larpcity MVFG history retire, fast-turn motion vectors, MSAA resolve validation, descriptor refresh guard, strict DLSS-G resize, refused-buffer-SRV clearing (all on; switches restore old)',
