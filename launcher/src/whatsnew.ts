@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.17',
+    lines: [
+      'Layer v25: VISE 0.6.0 loader compatibility - diagnostic overlay and stuck centre cursor hidden by default (VISE_STATUS_TOGGLE_VK=0 when unset)',
+      'Title start waits up to 15 s for VISE to finish attaching (LARP_VISE_WAIT_ATTACH, LARP_VISE_STATUS_DEFAULT; both on, 0 restores old behaviour)',
+    ],
+  },
+  {
     version: '1.4.16',
     lines: [
       'Co-op sixm check follows LARP_MODS (relocated mods folders) and words Raw sixm honestly when LARP_SIXM_UI=1',
