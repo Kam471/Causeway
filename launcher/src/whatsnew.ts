@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.26',
+    lines: [
+      'Layer v34: ray tracing updates are reordered and rechecked for reliability, 4K Frame Warp puts the interface on its own plane, cancelled recordings release pinned memory, and audio buffers are reused',
+      'Reflex reporting is serialized with frame generation and no longer disables Streamline if an optional Reflex call is missing; the Updates page changelog covers v34 in plain English',
+    ],
+  },
+  {
     version: '1.4.25',
     lines: [
       'Layer v33: controller vibrations recover after reconnecting, generated frames stay steadier during fast turns and quick off/on toggles, and saves, audio and crash reports are more reliable',

@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "causeway"
-version = "1.4.25"
+version = "1.4.26"
 dependencies = [
  "anyhow",
  "chrono",

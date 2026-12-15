@@ -1,28 +1,18 @@
 <!-- Update the What's new section below before tagging a release. The release workflow
      prepends this file to the GitHub release notes and appends the title-data kind line. -->
 
-## Causeway v1.4.25
+## Causeway v1.4.26
 
-Layer v33 and a clearer first-run experience. No title shader source changed, so existing shader caches stay valid.
+Layer v34 focused on ray tracing reliability, 4K Frame Warp polish, cleaner audio memory reuse, and safer Reflex reporting. No title shader source changed, so existing shader caches stay valid.
 
 ### What's new
 
-- **Layer v33 - controllers, smoother frame generation and safer saves.** Reconnecting a controller brings haptics back, generated frames move more evenly during fast turns and quick off/on toggles, DLSS inputs are checked, save reads and XMA audio decode edge cases are fixed, and crashes write their dump from a helper process so reports still complete.
-- **Multiplayer add-on updated to sixm p11.197 (build 192).** Smoother other-player movement, punches that should now show in testing, a talking-players list and voice-range map, race fixes, a sky camera for teleports and server switches, and server/launcher improvements. The pinned files and their SHA-256 hashes were verified against sixm's release.
-- **README rebuilt for newcomers.** A quicker start, feature and compatibility tables, one-click add-ons, controls, troubleshooting, requirements, and documentation links, all in plain language.
-- **Layer changelog in plain English.** The Updates and news page now includes readable entries for layers v30 to v33, so you can see what changed without reading technical notes.
-
-### Layer v33 details
-
-- Reconnecting a controller now brings vibrations and trigger feedback back instead of leaving haptics off until restart.
-- Frame generation receives the same smoothed camera motion as the main view during fast turns.
-- Turning DLSS frame generation off and straight back on waits a few frames before re-enabling, avoiding a stuck half-on state.
-- DLSS input sizes and exposure values are checked before use.
-- Readback copies keep their source texture alive until the graphics card finishes.
-- Save reads are rejected safely if a file changes length mid-read, and XMA audio decoding is fixed at the end of a stream.
-- A crash writes its dump from a separate helper process, so a frozen game can still produce a complete crash report.
-- Device-removal logs give accurate advice: a longer TdrDelay is only suggested for timeouts, and NVIDIA's shader heap is named when needed.
-- Every change sits behind its usual `LARP_*` switch; see [docs/switches.md](https://github.com/Kam471/Causeway/blob/main/docs/switches.md).
+- **Ray tracing updates are now checked in the right order.** Updates re-check their sources before recording, catch batch refusals in order, and reacquire fallback spans, so updated objects no longer show stale geometry or lose updates.
+- **4K Frame Warp keeps the interface crisp.** On 4K displays the UI renders on its own plane with a dedicated memory budget, and single-plane frames skip warping instead of stretching.
+- **Memory from abandoned recordings is released.** Cancelled or abandoned draw recordings now drop their pinned card-copy notes promptly instead of holding them until a reset.
+- **Audio buffers are reused.** Deactivated APU streams go into bounded per-channel buckets and XMA decoder buffers use a lazy, bounded pool, reducing allocation churn and stutter in busy scenes.
+- **Reflex reporting is serialized safely.** Streamline Reflex state, sleep, options and marker calls take turns instead of colliding with frame generation, and a missing optional Reflex state call no longer disables Streamline features. An optional per-stage latency line is available with `LARP_LATENCY_REPORT=1`.
+- **Updates page changelog** now includes layer v34 in plain English.
 
 ### Downloads
 

@@ -23,6 +23,23 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 34,
+    name: "Ray tracing, audio and 4K Frame Warp",
+    summary: "Ray tracing updates are more reliable, audio memory is reused smoothly, abandoned graphics work releases memory, and 4K Frame Warp keeps the interface crisp.",
+    groups: [
+      { title: "Graphics and frame generation", items: [
+        "Ray tracing updates now re-check their sources and reserve room in the right order before recording, so updated objects no longer show stale geometry or lose updates.",
+        "On 4K screens, Frame Warp now draws the interface on its own separate layer, keeping menus and HUD crisp, and skips warping when only one layer is present.",
+        "Graphics memory notes from cancelled or abandoned draw recordings are now released promptly instead of staying pinned until a reset.",
+        "Reflex reporting now waits its turn instead of colliding with frame generation calls, and a missing optional Reflex call no longer disables Streamline features.",
+      ] },
+      { title: "Audio and stability", items: [
+        "Audio streams and sound decoder buffers are reused when sounds start and stop, reducing allocation churn and stutter during busy scenes.",
+        "An optional per-stage Reflex latency line is available in diagnostics for checking frame timing.",
+      ] },
+    ],
+  },
+  {
     version: 33,
     name: "Controllers, smoother frame generation and safer saves",
     summary: "Controller vibrations recover after reconnecting, generated frames stay steadier when toggling or turning, and saves, audio and crashes are handled more reliably.",

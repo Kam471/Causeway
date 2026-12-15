@@ -30,9 +30,12 @@ test('has one newest-first entry per build and no duplicate versions', () => {
 })
 
 test('selects the installed release and the requested number of older ones', () => {
-  const news = layerNewsFor('v33 0badcafe', 2)
-  assert.equal(news.current?.version, 33)
-  assert.deepEqual(news.previous.map(r => r.version), [32, 31])
+  const news = layerNewsFor('v34 0badcafe', 2)
+  assert.equal(news.current?.version, 34)
+  assert.deepEqual(news.previous.map(r => r.version), [33, 32])
+  const older33 = layerNewsFor('v33 0badcafe', 2)
+  assert.equal(older33.current?.version, 33)
+  assert.deepEqual(older33.previous.map(r => r.version), [32, 31])
   const older32 = layerNewsFor('v32 42024e72', 2)
   assert.equal(older32.current?.version, 32)
   assert.deepEqual(older32.previous.map(r => r.version), [31, 30])
@@ -41,11 +44,11 @@ test('selects the installed release and the requested number of older ones', () 
   assert.deepEqual(older.previous.map(r => r.version), [28, 27])
   assert.deepEqual(layerNewsFor('v1', 2), { current: null, previous: [] })
   assert.deepEqual(layerNewsFor(null), { current: null, previous: [] })
-  assert.equal(layerRelease(34), undefined)
+  assert.equal(layerRelease(35), undefined)
 })
 
 test('card label is short and names the build', () => {
-  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v33: /)
+  assert.match(layerLabel(LAYER_RELEASES[0]), /^Layer v34: /)
 })
 
 test('summary lines lead with the summary, stay capped, and tolerate no release', () => {
