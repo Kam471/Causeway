@@ -2559,6 +2559,17 @@
   grid-column: 2;
 }
 
+@media (max-width: 900px) {
+  .cw-runtime {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cw-runtime .btn {
+    grid-row: auto;
+    grid-column: 1;
+    justify-self: start;
+  }
+}
+
 .cw-layer-band {
   display: flex;
   flex-wrap: wrap;
