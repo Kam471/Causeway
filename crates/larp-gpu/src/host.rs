@@ -29,6 +29,10 @@ use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
 
 mod small_fast;
+mod removal;
+mod removal_diag;
+
+pub(crate) use removal::{ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -145,57 +149,6 @@ static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RUN_OWN_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static SUBMIT_IN_PROGRESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-struct ActiveGuard(&'static std::sync::atomic::AtomicUsize);
-
-impl ActiveGuard {
-    fn enter(counter: &'static std::sync::atomic::AtomicUsize) -> Self {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Self(counter)
-    }
-}
-
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-fn retirement_stamp_from(active: bool, started: u64, finished: u64) -> Option<u64> {
-    if !active && started <= finished {
-        None
-    } else if active && started <= finished {
-        Some(started + 1)
-    } else {
-        Some(started)
-    }
-}
-
-fn pending_retirement_stamp() -> Option<u64> {
-    let active = RUN_OWN_ACTIVE.load(Ordering::SeqCst) > 0
-        || SUBMIT_IN_PROGRESS.load(Ordering::SeqCst) > 0;
-    let started = STARTED.load(Ordering::SeqCst);
-    let finished = FINISHED.load(Ordering::SeqCst);
-    retirement_stamp_from(active, started, finished)
-}
-
-/// Host submissions started so far, and the number up to which they have
-/// finished: what is noted at the first is read by no list the card may
-/// still run once the second has reached it.
-pub(crate) fn submissions() -> (u64, u64) {
-    (STARTED.load(Ordering::Acquire), FINISHED.load(Ordering::Acquire))
-}
-
-/// Safe quarantine fence value for deferring GPU-visible frees even while a
-/// `Host::submit` or `Host::run_own` is active before `STARTED` advances.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn safe_stamp() -> u64 {
-    let active = RUN_OWN_ACTIVE.load(Ordering::SeqCst) > 0
-        || SUBMIT_IN_PROGRESS.load(Ordering::SeqCst) > 0;
-    let started = STARTED.load(Ordering::SeqCst);
-    let finished = FINISHED.load(Ordering::SeqCst);
-    retirement_stamp_from(active, started, finished).unwrap_or(started)
-}
 
 /// A list of ours sent ahead of a submission, open, and the lease of the
 /// allocator it records from (`crate::allocators`).
@@ -1492,89 +1445,6 @@ fn submitting(phase: u64, lists: usize) {
     SUBMITTING[1].store(lists as u64, Ordering::Relaxed);
     SUBMITTING[2].store(now_us(), Ordering::Relaxed);
     SUBMITTING[0].store(phase, Ordering::Relaxed);
-}
-
-/// What the submitting thread is doing now and for how long (the stall
-/// observer's report, `crate::stall::say`).
-pub(crate) fn submitting_now() -> String {
-    let phase = match SUBMITTING[0].load(Ordering::Relaxed) {
-        0 => "between submissions",
-        1 => "preparing a submission",
-        2 => "waiting for the card to run a submission",
-        _ => "copying back what a submission wrote",
-    };
-    format!(
-        "the submitting thread is {phase} (of {} lists) for {:.1} ms",
-        SUBMITTING[1].load(Ordering::Relaxed),
-        now_us().saturating_sub(SUBMITTING[2].load(Ordering::Relaxed)) as f64 / 1000.0
-    )
-}
-
-/// What was going on when the host device went: whether a submission was
-/// on the card, the pipeline creations running,
-/// and the trail.
-pub(crate) fn removal_context() -> String {
-    use std::fmt::Write;
-    let now = now_us();
-    let ms = |at: u64| now.saturating_sub(at) as f64 / 1000.0;
-    let phase = SUBMITTING[0].load(Ordering::Relaxed);
-    // Submissions sent ahead ([`late`]) run on the card whatever the
-    // submitting thread is doing.
-    let open = STARTED.load(Ordering::Relaxed).saturating_sub(FINISHED.load(Ordering::Relaxed));
-    let card = match (phase, open) {
-        (2, _) => String::new(),
-        (_, 0) => " (nothing of ours was running on the card)".to_owned(),
-        (_, n) => format!(" ({n} submissions started and not finished)"),
-    };
-    let phase = match phase {
-        0 => "between submissions",
-        1 => "preparing a submission",
-        2 => "waiting for the card to run a submission",
-        _ => "copying back what a submission wrote",
-    };
-    let mut text = format!(
-        "the submitting thread was {phase}{card}, of {} lists, for {:.1} ms; {}; retirement requests since startup {} immediate and {} deferred; retirement entries queued for numbered submissions now {}; submissions started {} finished {}",
-        SUBMITTING[1].load(Ordering::Relaxed),
-        ms(SUBMITTING[2].load(Ordering::Relaxed)),
-        crate::pipeline::removal_note(),
-        RETIREMENTS[0].load(Ordering::Relaxed),
-        RETIREMENTS[1].load(Ordering::Relaxed),
-        RETIRED_QUEUED.load(Ordering::Relaxed),
-        STARTED.load(Ordering::Relaxed),
-        FINISHED.load(Ordering::Relaxed),
-    );
-    let trail = TRAIL.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = write!(text, "; the last {} things done, newest last:", trail.len());
-    for (at, thread, what) in trail.iter() {
-        let _ = write!(text, "\n  {:.1} ms before, thread {thread}: {what}", ms(*at));
-    }
-    text
-}
-
-/// Says [`removal_context`] in the log, once: called by whoever finds the
-/// host device removed. Then the flights still in the line, with their
-/// lists' pipelines (those the relay took out of it to land are said
-/// where it finds the removal, [`Host::relay_land`]); not waited for if
-/// another thread holds the line.
-pub(crate) fn log_removal_context() {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SAID.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    tracing::error!("device removal: {}", removal_context());
-    crate::tdr::note_host_removal();
-    let line = match LINE.try_lock() {
-        Ok(line) => line,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            tracing::error!("device removal: the line of flights sent ahead was held by another thread; its flights are not said");
-            return;
-        }
-    };
-    let flights = flights_of(&line);
-    if !flights.is_empty() {
-        say_flights(&flights, "in the line at the removal", 0, true);
-    }
 }
 
 /// Time spent in submissions since the last frame-rate line, in
@@ -11596,133 +11466,6 @@ impl Host {
         bury(this_submission);
         working(was_working);
         None
-    }
-
-    /// With `LARP_D3D12_DRED`: the faulting address and the allocations
-    /// it lies in (by the names we give them) or the title memory copy just
-    /// below it; for each list that did not finish, the command it stopped
-    /// at and what the draws and dispatches in flight there run (the whole
-    /// command in a diagnostics build, the program in one without; or, in
-    /// lists that never started, the pipelines they bind).
-    fn removal_data(&self, runs: &[&HostList]) -> String {
-        if !dred_on() {
-            return dred_next_start().to_owned();
-        }
-        let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
-            // vkd3d-proton has only the settings, as stubs: no data.
-            return "; no device-removed data from this D3D12".to_owned();
-        };
-        let mut text = String::new();
-        let mut fault_va = None;
-        // SAFETY: the outputs are the runtime's, valid while the device
-        // lives; nodes are walked as linked, histories have their counts.
-        unsafe {
-            if let Ok(fault) = dred.GetPageFaultAllocationOutput1()
-                && fault.PageFaultVA != 0
-            {
-                let va = fault.PageFaultVA;
-                fault_va = Some(va);
-                text.push_str(&format!("; page fault at {va:#x}"));
-                for (what, head) in [
-                    ("inside", fault.pHeadExistingAllocationNode),
-                    ("inside freed", fault.pHeadRecentFreedAllocationNode),
-                ] {
-                    let mut names = Vec::new();
-                    let mut node = head;
-                    while let Some(n) = node.as_ref()
-                        && names.len() < 8
-                    {
-                        let name = if n.ObjectNameW.is_null() {
-                            "unnamed".to_owned()
-                        } else {
-                            n.ObjectNameW.to_string().unwrap_or_default()
-                        };
-                        names.push(format!("{name} (type {})", n.AllocationType.0));
-                        node = n.pNext;
-                    }
-                    if !names.is_empty() {
-                        text.push_str(&format!("; {what} {names:?}"));
-                    }
-                }
-                text.push_str(&crate::shadow::near(va));
-                text.push_str(&crate::descriptor::host::near_heaps(va));
-            }
-            // The plain output: the extended one (with marker texts) came
-            // back without stopped lists on this host.
-            let crumbs = match dred.GetAutoBreadcrumbsOutput() {
-                Ok(crumbs) => crumbs,
-                // Without the settings the runtime answers DXGI_ERROR_UNSUPPORTED
-                // (0x887A0004), which reads like the removal's reason: it is not.
-                Err(_) if !dred_on() => {
-                    text.push_str(
-                        "; no breadcrumbs: device-removed data is off (LARP_D3D12_DRED=1 records the command \
-                         each list stopped at and the faulting address)",
-                    );
-                    return text;
-                }
-                Err(e) => {
-                    text.push_str(&format!("; no breadcrumbs ({e})"));
-                    return text;
-                }
-            };
-            // Every list's progress (done/count), in the runtime's order.
-            let mut progress = Vec::new();
-            let mut node = crumbs.pHeadAutoBreadcrumbNode;
-            while let Some(p) = node.as_ref() {
-                let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
-                let ours = p.pCommandList.as_ref().map(|l| l.as_raw());
-                let index = runs.iter().position(|r| Some(r.list.as_raw()) == ours);
-                progress.push(format!("{done}/{} {index:?}", p.BreadcrumbCount));
-                node = p.pNext;
-            }
-            text.push_str(&format!("; breadcrumbs (done/count, list) {progress:?}"));
-            // No list in flight and no faulting address: the GPU was not
-            // stopped in a command of ours. The removal came from outside the
-            // lists (the driver itself, e.g. NVIDIA's shader heap filled, or
-            // a reset), which a switch on what the lists do will not change.
-            if progress.is_empty() && fault_va.is_none() {
-                text.push_str(
-                    "; no list was in flight and no page fault: the device was removed outside our command \
-                     lists (on NVIDIA check the shader heap: larp.exe nv-profile)",
-                );
-            }
-            let mut plain = crumbs.pHeadAutoBreadcrumbNode;
-            while let Some(p) = plain.as_ref() {
-                let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
-                if done < p.BreadcrumbCount && !p.pCommandHistory.is_null() {
-                    let history =
-                        std::slice::from_raw_parts(p.pCommandHistory, p.BreadcrumbCount as usize);
-                    text.push_str(&format!(
-                        "; a list stopped at command {done} of {} (op {})",
-                        p.BreadcrumbCount, history[done as usize].0
-                    ));
-                    let list = p.pCommandList.as_ref().map(|l| l.as_raw());
-                    let run = runs.iter().find(|r| Some(r.list.as_raw()) == list);
-                    // The k-th marker command is the k-th note.
-                    let markers: Vec<(u32, String)> = run.map_or_else(Vec::new, |r| {
-                        let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
-                        history
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
-                            .zip(notes.iter())
-                            .map(|((at, _), (note, range))| {
-                                let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
-                                (at as u32, format!("{note}{}", place.unwrap_or_default()))
-                            })
-                            .collect()
-                    });
-                    if done > 0 {
-                        text.push_str(&in_flight(history, &markers, done as usize));
-                    } else if let Some(r) = run {
-                        let pipelines = r.pipelines.lock().unwrap_or_else(|e| e.into_inner());
-                        text.push_str(&format!(", its pipelines {pipelines:?}"));
-                    }
-                }
-                plain = p.pNext;
-            }
-        }
-        text
     }
 
     /// Moves the debug layer's messages into our log; returns the first
