@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 68] = [
+const RUNTIME_ONLY: [&str; 69] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -155,6 +155,10 @@ const RUNTIME_ONLY: [&str; 68] = [
     // (LARP_RT_TABLE_RELEASE, VODKA PR #2892): instance-table cache
     // bookkeeping only; no pipeline's description follows from it.
     "LARP_RT_TABLE_RELEASE",
+    // Free-range prefix skipping for ray tracing allocations
+    // (LARP_RT_SKIP_SMALL_RUNS, VODKA PR #2954): allocator bookkeeping
+    // only; no pipeline's description follows from it.
+    "LARP_RT_SKIP_SMALL_RUNS",
     // Descriptor heap range snapshots reused per thread under a
     // generation (LARP_DESC_SNAPSHOT_RELEASE, VODKA PR #2886): heap
     // registry bookkeeping only; no pipeline's description follows
