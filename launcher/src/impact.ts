@@ -738,7 +738,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A refused buffer view cannot keep showing the previous buffer in its slot.',
     detail: 'From larpcity PR #6858 (ExzoTikStyle, GPL-3.0-or-later), adapted to Causeway shapes (no stride table; the shift is cleared): byteviews::srv returns Option and nulls the slot on refusal, descriptor/host.rs raw_at/null_raw_at/heap_view/buffer_srv_on clear slot state and publish nothing on refusal, and draw.rs place/constant_slot recycle an unpublished slot to singles (constant_slot falls back to null_constants(); a refused scratch view caches nothing). Success paths are unchanged; a "0" or "off" line restores the old slot-left-as-it-was publishing and the dropped draw on a refused constant exactly. Tests cover the stale-slot reproduction (pure) and the refused-constant recycle (ignored, needs native D3D12); not measured live yet, no shader-cache impact.',
   },
-  LARP_FG_RESUME: {
+  LARP_STREAM_8GB_HEADROOM: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: on a card under 10 GiB with no --stream-budget asked, the title pool is lowered automatically to the process budget and card memory room less 4 GiB (never below 2400 MB), instead of staying at the title size or a third of the room on an 8 GB card.',
+    speed: 'meh', ...SAME,
+    simple: 'Gives an 8 GB card a bigger automatic streaming budget with room left for the rest of the game.',
+    detail: 'From larpcity PR #6865 by aptenstudio (GPL-3.0-or-later), adapted to Causeway shapes: Causeway had no automatic stream budget at all (only an explicit --stream-budget lowered the pool), so the switch on takes the automatic budget upstream already had and gives it the new headroom formula; switch off restores Causeway pre-port exactly (no automatic lowering, kept-drop counts summed in the one old log clause). UMA stays a third of the room; at or over 10 GiB nothing automatic happens; an automatic share at or above the title pool is logged at info now, not warn. Upstream Pressure thinning step is not ported: this tree has no Pressure machine to take its pool-full hold out of. Kept-drop reasons (target versus kept-side ceiling) are counted apart in the log. Not measured on this PC yet, no shader-cache impact (runtime-only in the warm manifest).',
+  },  LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,
     simple: 'Frame generation comes back after the map, pause or a skipped cutscene.',
