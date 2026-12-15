@@ -120,7 +120,7 @@ export function supportReport(i: ReportInput): string {
     const how = i.lastRun.cleanEnd ? 'Closed cleanly' : i.lastRun.cause ? `Ended: ${i.lastRun.cause}` : 'Ended without the game closing it (crash or killed)'
     out.push(`Last run (${i.lastRun.label}): ${how}`)
     if (i.lastRun.firstError) out.push(`First error: ${i.lastRun.firstError}`)
-    out.push('Exit code: only in the launch console, not in the log')
+    out.push('Exit code: last line of play.log (larp.exe exit code ...) and logs\\last-exit.txt')
   } else {
     out.push('Last run: none in the logs')
   }

@@ -368,5 +368,13 @@ try {
     if ($coopServer) { Stop-Process -Id $coopServer.Id -Force -ErrorAction SilentlyContinue }  # the co-op server ends with the game
 }
 if (Test-Path "$log.err") { Get-Content "$log.err" -ErrorAction SilentlyContinue | Add-Content $log; Remove-Item -LiteralPath "$log.err" -ErrorAction SilentlyContinue }
+# The exit code used to exist only in this console, which the launcher hides by default.
+# Record it as the last line of the log (it travels with this run's rotated log) and in
+# logs\last-exit.txt, so a support report can name the crash instead of guessing.
+try {
+    $exitHex = '0x{0:X8}' -f [uint32]($exitCode -band 0xFFFFFFFF)
+    Add-Content -LiteralPath $log -Value "larp.exe exit code $exitCode ($exitHex)" -ErrorAction Stop
+    Set-Content -LiteralPath (Join-Path $logs 'last-exit.txt') -Encoding ASCII -Value @("time=$((Get-Date).ToUniversalTime().ToString('o'))", "exit=$exitCode", "hex=$exitHex")
+} catch { Write-Warning "could not record the exit code: $($_.Exception.Message)" }
 Write-Host "exit $exitCode"
 exit $exitCode

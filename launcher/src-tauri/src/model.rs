@@ -735,7 +735,9 @@ pub struct RunSummary {
 const CAUSES: &[(&[&str], &str)] = &[
     (&["0x887a0005", "device_removed", "0x887a0006", "device_hung", "0x887a0007", "device_reset", "vk_error_device_lost"], "the graphics driver reset (a gpu crash)"),
     (&["out of memory", "out_of_device_memory", "out_of_host_memory", "e_outofmemory"], "it ran out of memory"),
-    (&["panicked at"], "the game layer stopped on an internal error (a panic)"),
+    // "must be zero" is the copyslab/one-maker counters' own error suffix (copyslab.rs:
+    // "(must be zero; said once)"): an internal layer error, so it gets the panic advice.
+    (&["panicked at", "must be zero"], "the game layer stopped on an internal error (a panic)"),
     (&["access violation", "access_violation", "0xc0000005"], "the game crashed (access violation)"),
 ];
 
@@ -1454,6 +1456,8 @@ $env:LARP_C = \"1\"
         let s = summarize_log("thread 'main' panicked at src/a.rs:1:1\n");
         assert_eq!(s.cause, "the game layer stopped on an internal error (a panic)");
         assert_eq!(summarize_log("2026-12-10T08:00:00Z INFO host: fine\n").cause, "");
+        let s = summarize_log("2026-12-10T08:00:00Z ERROR larp_gpu::copyslab: LARP_COPY_SLABS / LARP_ONE_MAKER: a card copy committed: its class's stock ran dry and the slab worker, not making a heap of it, had not answered the low stock in 250 ms (under bound and target) (must be zero; said once)\n");
+        assert_eq!(s.cause, "the game layer stopped on an internal error (a panic)", "a must-be-zero copyslab error names the internal-error cause, so the safe-start advice fires");
     }
 
     #[test]
