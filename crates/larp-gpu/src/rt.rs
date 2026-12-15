@@ -1931,11 +1931,12 @@ fn rt_range_bound() -> bool {
 /// `LARP_RT_UPDATE_REVALIDATE` (default on, `0` or `off` restores): from larpcity pull
 /// request 6887 (ExzoTikStyle, GPL-3.0-or-later), adapted. An update source is revalidated
 /// when its build is recorded (not only when the call reserved its span), and a build that
-/// falls back to a full build reacquires one bounded larger span. Causeway has no
-/// cached-decode path and its refit-lease routing is kept as it is, so upstream batch
-/// refusal reordering is not ported: a refusal here still ends the record at once, and the
-/// room check under the map in `record_jobs` remains the guard that no build writes past
-/// its span or range.
+/// falls back to a full build reacquires one bounded larger span; refusals decided
+/// before recording are marked and cleared in batch order (see `refuse_build`), and
+/// bottom/top runs are recorded in turn so instance tables snapshot published builds.
+/// Causeway has no cached-decode path, so upstream's index-cache identity tie has no
+/// counterpart here. The room check under the map in `record_jobs` remains the guard
+/// that no build writes past its span or range.
 fn rt_update_revalidate() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch_on("LARP_RT_UPDATE_REVALIDATE"))
@@ -1976,7 +1977,9 @@ fn placed(
         if let Some(why) = why {
             C[why].fetch_add(1, Ordering::Relaxed);
         }
-        map().as_mut().and_then(|m| gone(m, dest));
+        if !rt_update_revalidate() {
+            map().as_mut().and_then(|m| gone(m, dest));
+        }
         None
     };
     match range_at(dest) {
@@ -2458,6 +2461,11 @@ struct Job {
     /// The bytes reserved for this job at its destination (see placed), including when a
     /// later job of the same call updates it.
     placed_bytes: u64,
+    /// An ordered refusal: no inputs were prepared for this entry; its destination is
+    /// cleared when recording reaches it ([`recording_jobs`]), not when it was refused.
+    refused: bool,
+    /// The refusal's destination was already cleared (the switch-off marking paths).
+    refusal_cleared: bool,
     /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
     /// taken for ([`placed`]).
     span: Option<(Arc<Span>, u64)>,
@@ -2486,7 +2494,8 @@ impl Job {
     /// The reservation for this job: the source it may update, where an earlier job of
     /// the same call at this destination supersedes the map snapshot (its reserved bytes
     /// and layout), else the mapped source. A leased earlier job supersedes with no
-    /// title-addressed source, so this reserves a full build; the refit-lease routing in
+    /// title-addressed source, so this reserves a full build (a refusal marker prior
+    /// likewise: its layout takes no update); the refit-lease routing in
     /// `built` decides leased jobs before this is reached.
     fn reservation(&self, earlier: &[Job], mapped: impl FnOnce() -> Option<BuildSource>) -> BuildPlan {
         let current = if self.flags & 0x20 == 0 {
@@ -2502,6 +2511,90 @@ impl Job {
         };
         plan_build(current, self.top, self.flags, self.geom_sig, self.dest, self.info.ResultDataMaxSizeInBytes)
     }
+}
+
+impl Job {
+    /// An ordered refusal only. No inputs or resources are prepared for this entry.
+    fn refusal(dest: u64) -> Self {
+        Self { dest, refused: true, ..Default::default() }
+    }
+
+    /// The bytes this job decodes packed indices into: even an all-empty indexed build
+    /// needs a live, aligned index buffer (see `index_binding`).
+    fn index_len(&self) -> u64 {
+        if self.decodes.is_empty() {
+            return 0;
+        }
+        self.decodes.iter().map(|d| decoded_indices(d.2)).sum::<u64>().max(256)
+    }
+}
+
+fn clear_destination(dest: u64) {
+    map().as_mut().and_then(|m| gone(m, dest));
+}
+
+/// Refuse a build at `dest` in batch order: a later refusal must not evict an earlier
+/// job's update source, nor a bottom level an earlier top level's instance table may
+/// still name, so it is marked and cleared when recording reaches it; with no earlier
+/// job depending on it, the destination ends at once. From larpcity pull request 6887
+/// (fix round a1acea10), adapted: with `LARP_RT_UPDATE_REVALIDATE` off the callers keep
+/// the old immediate-clear paths and never mark.
+fn refuse_build(jobs: &mut Vec<Job>, dest: u64, clear: impl FnOnce(u64)) {
+    if jobs.iter().any(|j| j.dest == dest || j.instances.is_some()) {
+        jobs.push(Job::refusal(dest));
+    } else {
+        clear(dest);
+    }
+}
+
+/// Keep the original indices for tables, copies and post-build slots: yields each
+/// non-refused job with its batch index, clearing a refusal's destination as it is
+/// reached. From larpcity pull request 6887 (fix round), adapted with the
+/// switch-off `refusal_cleared` mark.
+fn recording_jobs(jobs: &mut [Job], mut clear: impl FnMut(u64)) -> impl Iterator<Item = (usize, &mut Job)> {
+    jobs.iter_mut().enumerate().filter_map(move |(k, job)| {
+        if job.refused {
+            if !job.refusal_cleared {
+                clear(job.dest);
+                job.refusal_cleared = true;
+            }
+            None
+        } else {
+            Some((k, job))
+        }
+    })
+}
+
+/// The clear of every not-yet-cleared refusal in `jobs`: no list to record the
+/// preceding builds on, so the refused destinations still end.
+fn clear_refusals(jobs: &[Job]) {
+    for job in jobs.iter().filter(|j| j.refused && !j.refusal_cleared) {
+        clear_destination(job.dest);
+    }
+}
+
+/// Each run snapshots its instance tables before recording its builds. Finish
+/// preceding bottom-level builds and refusals first so those snapshots see the
+/// published addresses, offsets and holds. Refusal markers have `top == false`.
+fn build_runs(jobs: &mut [Job]) -> impl Iterator<Item = &mut [Job]> {
+    jobs.chunk_by_mut(|a, b| a.top == b.top)
+}
+
+/// Refuse `job` now: clear its destination at once and mark it (switch-off marking
+/// paths in `place_transforms` and the decoded-buffer failure, where the old paths
+/// retained-and-cleared).
+fn refuse_now(job: &mut Job) {
+    let dest = job.dest;
+    clear_destination(dest);
+    *job = Job::refusal(dest);
+    job.refusal_cleared = true;
+}
+
+/// Where a decoded geometry's index buffer binds: an empty geometry (no triangles to
+/// dispatch) binds at the buffer base, in range, rather than at the offset where its
+/// zero bytes would have sat, which for a trailing empty geometry is one past the end.
+fn index_binding(base: u64, at: u64, triangles: u32) -> u64 {
+    if triangles == 0 { base } else { base + at }
 }
 
 /// In place of the DLL's `BuildRaytracingAccelerationStructureBatched2X(list, count, descs)`:
@@ -2525,6 +2618,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else { continue };
         let posts = post_asks(d);
         if let Some(mut job) = job(dest, d + 8) {
+            if job.refused {
+                continue;
+            }
             job.posts = posts;
             size_job(ready, &mut job);
             // An update writes where its source stands and needs the source's bytes (D3D12: "the
@@ -2616,6 +2712,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 if routed {
                     REFIT[R_ENDED].fetch_add(1, Ordering::Relaxed);
                 }
+                if rt_update_revalidate() {
+                    refuse_build(&mut jobs, dest, clear_destination);
+                }
                 continue;
             };
             let keep = routed;
@@ -2626,7 +2725,12 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                     REFIT[R_LAYER_SCRATCH].fetch_add(1, Ordering::Relaxed);
                     None
                 }
-                None => continue,
+                None => {
+                    if rt_update_revalidate() {
+                        refuse_build(&mut jobs, dest, clear_destination);
+                    }
+                    continue;
+                }
             };
             job.range = block.range;
             job.block = Some(block);
@@ -2634,6 +2738,8 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             job.placed_bytes = need;
             job.scratch = scratch;
             jobs.push(job);
+        } else if rt_update_revalidate() {
+            refuse_build(&mut jobs, dest, clear_destination);
         }
     }
     record(list, jobs, false);
@@ -2655,7 +2761,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
 fn title_scratch(dest: u64, at: u64, all: &[u64], keep: bool) -> Option<(u64, u64)> {
     let refuse = |why: usize| {
         C[why].fetch_add(1, Ordering::Relaxed);
-        if !keep {
+        if !keep && !rt_update_revalidate() {
             map().as_mut().and_then(|m| gone(m, dest));
         }
         None
@@ -2742,11 +2848,16 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
+            if job.refused {
+                continue;
+            }
             job.flags &= !0x20;
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
             jobs.push(job);
+        } else if rt_update_revalidate() {
+            refuse_build(&mut jobs, dest, clear_destination);
         }
     }
     record(list, jobs, true);
@@ -2798,6 +2909,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     };
     // At the destination, in its block, when it fits the range the title gave it.
     let Some((placement, span)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
+        clear_destination(dest);
         return;
     };
     let block = placement.resource;
@@ -2936,7 +3048,9 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         Ok(h) => h,
         Err(r) => {
             r.count();
-            map().as_mut().and_then(|m| gone(m, dest));
+            if !rt_update_revalidate() {
+                map().as_mut().and_then(|m| gone(m, dest));
+            }
             return None;
         }
     };
@@ -2946,12 +3060,16 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
     let refuse = |r: Refusal| -> Option<Job> {
         r.count();
         if !keep {
-            map().as_mut().and_then(|m| gone(m, dest));
+            if !rt_update_revalidate() {
+                map().as_mut().and_then(|m| gone(m, dest));
+            }
             return None;
         }
         let standing = map_read().as_ref().is_some_and(|m| m.contains_key(&dest));
         REFIT[if standing { R_KEPT } else { R_REFUSED_LEFT }].fetch_add(1, Ordering::Relaxed);
-        None
+        // A kept refusal is handed back as a marker the caller drops (it clears
+        // nothing); an unkept one is None, for the caller to refuse in batch order.
+        Some(Job::refusal(dest))
     };
     let mut job = Job {
         dest,
@@ -2973,6 +3091,8 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         scratch: None,
         posts: Vec::new(),
         leased: false,
+        refused: false,
+        refusal_cleared: false,
         #[cfg(feature = "diagnostics")]
         described: Vec::new(),
         #[cfg(feature = "diagnostics")]
@@ -3455,21 +3575,23 @@ fn geometry(
 /// upload memory the jobs that have transforms are taken out (counted: no buffer) and their
 /// structures lose any host structure. In diagnostics builds the title's bytes are read again when the list is submitted, where the mirror read
 /// them before, and compared ([`transforms_checked`]).
-fn place_transforms(l: &HostList, jobs: &mut Vec<Job>) {
+fn place_transforms(l: &HostList, jobs: &mut [Job]) {
     let n: usize = jobs.iter().map(|j| j.transforms.len()).sum();
     if n == 0 {
         return;
     }
     let Some((gpu, data)) = l.scratch(48 * n as u64) else {
         C[C_NO_MEMORY].fetch_add(1, Ordering::Relaxed);
-        let mut m = map();
-        jobs.retain(|j| {
-            if j.transforms.is_empty() {
-                return true;
+        for job in jobs.iter_mut() {
+            if !job.transforms.is_empty() {
+                if rt_update_revalidate() {
+                    let dest = job.dest;
+                    *job = Job::refusal(dest);
+                } else {
+                    refuse_now(job);
+                }
             }
-            m.as_mut().and_then(|m| gone(m, j.dest));
-            false
-        });
+        }
         return;
     };
     let mut at = 0u64;
@@ -3532,7 +3654,7 @@ const T_UNREADABLE: usize = 2;
 
 /// Records `jobs` on the host list of the title's list `list`: the decodes and instance
 /// passes, then the builds and the compacted sizes.
-fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
+fn record(list: usize, mut jobs: Vec<Job>, rehydrate: bool) {
     let copies = COPIES.with(|c| std::mem::take(&mut *c.borrow_mut()));
     if jobs.is_empty() {
         return;
@@ -3542,7 +3664,15 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
         }
-        let passes = record_jobs(ready, l, jobs, rehydrate);
+        let passes = if rt_update_revalidate() {
+            let mut passes = false;
+            for run in build_runs(&mut jobs) {
+                passes |= record_jobs(ready, l, run, rehydrate);
+            }
+            passes
+        } else {
+            record_jobs(ready, l, &mut jobs, rehydrate)
+        };
         if passes {
             // Our passes set the compute root signature and pipeline.
             state.host_compute_lost();
@@ -3550,6 +3680,9 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     });
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+        if rt_update_revalidate() {
+            clear_refusals(&jobs);
+        }
     }
 }
 
@@ -3564,10 +3697,15 @@ fn rt_batch() -> bool {
 }
 
 /// [`record`] on the host list `l`; whether a pass of ours ran.
-fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
+fn record_jobs(ready: &Ready, l: &HostList, jobs: &mut [Job], rehydrate: bool) -> bool {
     let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
-    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return false };
-    place_transforms(l, &mut jobs);
+    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
+        if rt_update_revalidate() {
+            clear_refusals(jobs);
+        }
+        return false;
+    };
+    place_transforms(l, jobs);
     if jobs.is_empty() {
         return false;
     }
@@ -3575,9 +3713,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // the call.
     let decoded: u64 = jobs
         .iter()
-        .flat_map(|j| {
-            let indices = j.decodes.iter().map(|d| decoded_indices(d.2));
-            indices.chain(j.positions.iter().map(|p| (u64::from(p.2) * 12).next_multiple_of(256)))
+        .map(|j| {
+            let indices = if rt_update_revalidate() {
+                j.index_len()
+            } else {
+                j.decodes.iter().map(|d| decoded_indices(d.2)).sum::<u64>()
+            };
+            indices + j.positions.iter().map(|p| (u64::from(p.2) * 12).next_multiple_of(256)).sum::<u64>()
         })
         .sum();
     let mut passes = false;
@@ -3591,8 +3733,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         if jobs.iter().any(|j| !j.decodes.is_empty()) {
             ready.decode.bind(l);
         }
-        for job in &mut jobs {
+        for job in jobs.iter_mut() {
             for &(g, (source, bias), triangles, swap, ib_bytes) in &job.decodes {
+                if rt_update_revalidate() && triangles == 0 {
+                    // An empty geometry dispatches nothing and binds in range, at the base,
+                    // not one past the end where its zero bytes would have sat.
+                    job.geometries[g].Anonymous.Triangles.IndexBuffer = index_binding(base, at, triangles);
+                    continue;
+                }
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
                     let limit = if sane_inputs() { job.geometries[g].Anonymous.Triangles.VertexCount } else { 0 };
@@ -3612,7 +3760,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         if jobs.iter().any(|j| !j.positions.is_empty()) {
             ready.positions.bind(l);
         }
-        for job in &mut jobs {
+        for job in jobs.iter_mut() {
             for &(g, (source, bias), vertices, stride) in &job.positions {
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
@@ -3632,13 +3780,16 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         written.push(out);
     } else if decoded > 0 {
         // No buffer: the structures with packed indices or quantised positions get none.
-        jobs.retain(|j| {
-            if j.decodes.is_empty() && j.positions.is_empty() {
-                return true;
+        for job in jobs.iter_mut() {
+            if !job.decodes.is_empty() || !job.positions.is_empty() {
+                if rt_update_revalidate() {
+                    let dest = job.dest;
+                    *job = Job::refusal(dest);
+                } else {
+                    refuse_now(job);
+                }
             }
-            map().as_mut().and_then(|m| gone(m, j.dest));
-            false
-        });
+        }
     }
     // Top levels: the instances with host addresses, and each instance's copy in the top
     // level's instance array.
@@ -3769,7 +3920,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     #[allow(clippy::type_complexity)]
     let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>)> = Vec::new();
     {
-        for (k, job) in jobs.iter_mut().enumerate() {
+        for (k, job) in recording_jobs(jobs, clear_destination) {
             let instances = tables.iter().find(|t| t.0 == k);
             if job.top && job.count > 0 && job.array.is_none() {
                 // No room for its instance array (counted).
@@ -4158,7 +4309,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if let Some(scratch) = &scratch {
         l.keep(scratch);
     }
-    drop(jobs);
     passes
 }
 
@@ -4308,7 +4458,9 @@ fn instance_array(job: &Job) -> Option<Arc<Range>> {
             }
         }
         None => {
-            map().as_mut().and_then(|m| gone(m, job.dest));
+            if !rt_update_revalidate() {
+                map().as_mut().and_then(|m| gone(m, job.dest));
+            }
         }
     }
     made
@@ -6553,7 +6705,10 @@ mod range_bound_tests {
 
 #[cfg(test)]
 mod update_revalidate_tests {
-    use super::{BuildSource, Job, plan_build, span_grow};
+    use super::{
+        BuildSource, Job, build_runs, geom_signature, index_binding, plan_build, recording_jobs, refuse_build,
+        span_grow,
+    };
 
     fn source(bytes: u64) -> BuildSource {
         BuildSource { layout: (false, true, 0x1, 17), bytes, gpu: 0x10000 }
@@ -6609,7 +6764,148 @@ mod update_revalidate_tests {
         assert_eq!(span_grow(8192, None, Some(8192)), None);
         assert_eq!(span_grow(8192, Some(4096), None), None);
     }
+
+    fn geom_job(triangles: u32, full: u64, posts: bool) -> Job {
+        let mut job = Job { dest: 0x10000, flags: 0x23, count: 1, ..Default::default() };
+        let mut g = super::D3D12_RAYTRACING_GEOMETRY_DESC::default();
+        g.Anonymous.Triangles.IndexFormat = super::DXGI_FORMAT_R16_UINT;
+        g.Anonymous.Triangles.IndexCount = triangles * 3;
+        g.Anonymous.Triangles.VertexCount = 4;
+        job.geometries.push(g);
+        job.geom_sig = geom_signature(false, 1, &job.geometries);
+        job.info.ResultDataMaxSizeInBytes = full;
+        if posts {
+            job.posts.push(0x30000);
+        }
+        job
+    }
+
+    // The built()+record() order of a batch, over a stand-in map: reservations that do
+    // not fit are refused through refuse_build; recording walks recording_jobs, grows
+    // spans within the range, and publishes. Returns the recorded (batch index, source
+    // address, post slot) triples and the standing bytes at the destination, if any.
+    fn update_batch(range: u64, order: &[u32]) -> (Vec<(usize, u64, Option<u32>)>, Option<u64>) {
+        use std::{cell::RefCell, collections::BTreeMap};
+        let a = geom_job(1, 8192, range == 4096);
+        let compacted = BuildSource { layout: (false, true, 0x3, a.geom_sig), bytes: 4096, gpu: a.dest };
+        let entries = RefCell::new(BTreeMap::from([(a.dest, compacted)]));
+        let clear = |dest| {
+            entries.borrow_mut().remove(&dest);
+        };
+        let current = || entries.borrow().get(&a.dest).copied();
+        let mut jobs = Vec::new();
+        for &t in order {
+            let mut job = geom_job(t, if t == 2 && range == 8192 { 12288 } else { 8192 }, range == 4096 && t == 1);
+            let need = job.reservation(&jobs, current).bytes;
+            if need > range {
+                refuse_build(&mut jobs, job.dest, clear);
+            } else {
+                job.placed_bytes = need;
+                jobs.push(job);
+            }
+        }
+        let mut recorded = Vec::new();
+        let mut slots = 0u32;
+        for (k, job) in recording_jobs(&mut jobs, clear) {
+            let mut span = Some(job.placed_bytes);
+            let plan = plan_build(current(), job.top, job.flags, job.geom_sig, job.dest, job.info.ResultDataMaxSizeInBytes);
+            if let Some(grow) = span_grow(plan.bytes, span, Some(range)) {
+                span = Some(grow);
+            }
+            if plan.bytes > span.unwrap_or(u64::MAX).min(range) {
+                clear(job.dest);
+                continue;
+            }
+            let slot = (!job.posts.is_empty() && plan.flags & 0x2 != 0).then(|| {
+                let s = slots;
+                slots += 1;
+                s
+            });
+            recorded.push((k, plan.source, slot));
+            entries.borrow_mut().insert(
+                job.dest,
+                BuildSource { layout: (false, true, 0x3, job.geom_sig), bytes: plan.bytes, gpu: job.dest },
+            );
+        }
+        (recorded, current().map(|s| s.bytes))
+    }
+
+    #[test]
+    fn batch_refusal_preserves_update_then_clears_destination() {
+        // A updates the compacted source; B (changed geometry, oversized) is refused
+        // after A in batch order and clears the destination A just published.
+        assert_eq!(update_batch(8192, &[1, 2]), (vec![(0, 0x10000, None)], None));
+    }
+
+    #[test]
+    fn batch_refusal_allows_a_later_build_to_publish() {
+        assert_eq!(update_batch(8192, &[1, 2, 1]), (vec![(0, 0x10000, None), (2, 0, None)], Some(8192)));
+    }
+
+    #[test]
+    fn batch_refusal_preserves_compacted_update_post_slot() {
+        assert_eq!(update_batch(4096, &[1, 2]), (vec![(0, 0x10000, Some(0))], None));
+    }
+
+    #[test]
+    fn batch_refusal_alone_clears_destination() {
+        assert_eq!(update_batch(8192, &[2]), (vec![], None));
+        assert_eq!(update_batch(8192, &[1]), (vec![(0, 0x10000, None)], Some(4096)));
+    }
+
+    #[test]
+    fn reservation_after_a_refusal_marker_is_a_full_build() {
+        let plan = job(0x21).reservation(&[Job::refusal(0x10000)], || Some(source(4096)));
+        assert!(!plan.updating() && plan.bytes == 8192);
+    }
+
+    #[test]
+    fn mixed_batch_refusal_clears_between_build_runs() {
+        use std::{cell::RefCell, collections::BTreeMap};
+        // BL, a refusal of an unrelated standing BL, then a TL naming instances: the
+        // TL run starts (its table snapshot) only after the BL run recorded and the
+        // refusal cleared, so neither the refused BL nor a stale entry is published to it.
+        let entries = RefCell::new(BTreeMap::from([(0x20000u64, 111u64), (0x90000, 222)]));
+        let clear = |dest| {
+            entries.borrow_mut().remove(&dest);
+        };
+        let bl = geom_job(1, 8192, false);
+        let tl = Job { dest: 0x30000, top: true, count: 2, instances: Some((0x40000, 0)), ..Default::default() };
+        let mut jobs = vec![bl, Job::refusal(0x20000), tl];
+        let mut runs = Vec::new();
+        let mut snapshots = Vec::new();
+        for run in build_runs(&mut jobs) {
+            runs.push(run.len());
+            snapshots.push(entries.borrow().keys().copied().collect::<Vec<_>>());
+            for (_, job) in recording_jobs(run, clear) {
+                if !job.top {
+                    entries.borrow_mut().insert(job.dest, 4096);
+                }
+            }
+        }
+        assert_eq!(runs, vec![2, 1]);
+        assert_eq!(snapshots, vec![vec![0x20000, 0x90000], vec![0x10000, 0x90000]]);
+    }
+
+    #[test]
+    fn empty_index_binding_stays_in_range() {
+        // a trailing empty geometry at the end of the buffer binds at the base instead
+        assert_eq!(index_binding(0x1000, 65_286, 0), 0x1000);
+        assert_eq!(index_binding(0x1000, 0, 0), 0x1000);
+        assert_eq!(index_binding(0x1000, 0x200, 3), 0x1200);
+        // index_len: no decodes reserves nothing; all-empty decodes still reserve a
+        // live 256-byte buffer; the reviewer's mixed case reserves the real bytes.
+        let mut j = Job { dest: 0x10000, ..Default::default() };
+        assert_eq!(j.index_len(), 0);
+        j.decodes.push((0, (0, 0), 0, false, 0));
+        assert_eq!(j.index_len(), 256);
+        let mut mixed = Job { dest: 0x10000, ..Default::default() };
+        mixed.decodes.push((0, (0, 0), 10_881, false, 0));
+        mixed.decodes.push((1, (0, 0), 0, false, 0));
+        assert_eq!(mixed.index_len(), 65_536); // decoded_indices rounds to 256
+    }
 }
+
 
 #[cfg(test)]
 mod paired_copies_tests {
