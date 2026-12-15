@@ -6525,17 +6525,8 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       }
       break
     case 'news-reopen': {
-      const ln = lastNews()
-      if (ln && ln.oldBuild !== null) {
-        news = { oldBuild: ln.oldBuild, oldVersion: ln.oldVersion, added: ln.names }
-        drawNews()
-      } else if (layerRelease(layerBuildNumber(snap?.build)) !== undefined) {
-        // no build change to compare, but the layer changelog is still useful
-        news = { oldBuild: null, oldVersion: null, added: [] }
-        drawNews()
-      } else {
-        setNotice(`Build ${snap?.build ?? ''} and Causeway ${snap?.version ?? ''}. Nothing new since the last change.`)
-      }
+      // The full changelog lives on its own page; do not cover Play with an overlay.
+      selectTab('updates')
       break
     }
     case 'invite-partner': {
