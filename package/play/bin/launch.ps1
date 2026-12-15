@@ -173,6 +173,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_DS_TOUCHPAD = "0"  # 2.0.0: touchpad click as View (map); 0 turns it off
 # $env:LARP_DS_PLAYER_INDEX = "0"  # 2.0.0: player LEDs from the slot; 0 turns them off
 if (Test-Path (Join-Path $bin 'shader-replace-200')) { $env:LARP_SHADER_REPLACE = Join-Path $bin 'shader-replace-200' }  # 2.0.0: the build's compiled shader replacements, when the package has them
+if (-not $env:LARP_SHADER_REPLACE) { $env:LARP_SHADER_REPLACE = "0" }  # no compiled replacements in this copy: fall back to the translator instead of stopping
 if (Test-Path (Join-Path $bin 'streamline')) { $env:LARP_STREAMLINE_DIR = Join-Path $bin 'streamline' }  # 12-09: Streamline 2.14.16 (DLSS-G with hardware flip metering); 'no-streamline' = the layer's NGX path
 if ($env:LARP_STREAMLINE_DIR) { $env:LARP_FRAME_GENERATOR = "streamline" }  # 12-09: frame generation through Streamline when the package has it, else the NGX path
 $env:LARP_LOG = "info"  # log level; "info,larp_hle::modules::gameinput=debug" adds pad diagnostics
