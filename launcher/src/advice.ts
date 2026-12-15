@@ -35,12 +35,17 @@ const ADVICE: Record<string, { text: string; action: CrashAction }> = {
 }
 
 /** one sentence and one button for a crash cause; null for a cause the launcher does not know.
- * driverOld: PC setup found the driver below its minimum, which then comes first for a gpu reset. */
-export function crashAdvice(cause: string, driverOld = false): CrashAdvice | null {
+ * driverOld: PC setup found the driver below its minimum, which then comes first for a gpu reset.
+ * fault: where an access violation in the game image faulted (from VODKA pull request 2951);
+ * with a site known the cause stays unknown - the offset is named, no remedy is guessed. */
+export function crashAdvice(cause: string, driverOld = false, fault = ''): CrashAdvice | null {
   const a = ADVICE[cause]
   if (!a) return null
   if (driverOld && (cause === CAUSE_GPU || cause === CAUSE_ACCESS)) {
     return { text: 'Your graphics driver is older than this build is tested with. Update it first.', action: 'driver', label: LABELS.driver }
+  }
+  if (cause === CAUSE_ACCESS && fault) {
+    return { text: `The game tried to access invalid memory at ${fault}. The cause is unknown.`, action: 'safe-start', label: LABELS['safe-start'] }
   }
   return { ...a, label: LABELS[a.action] }
 }
