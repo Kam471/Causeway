@@ -86,6 +86,7 @@ $env:LARP_KEPT_MIPS_MB = "2048"  # cap the kept mip cache at 2 GiB (sized for a 
 # $env:LARP_RT_REFIT_LEASE = "1"  # OP-lite opt-in (default off until the same-call lease hazard is fixed): refits that cannot happen in place build in layer memory
 $env:LARP_SMALL_CARD_HEAPS = "1"  # Des and Shy pack v5 design: 32 MiB card heaps and tighter spares for 8 GB cards (LARP_TEX_BLOCK_MB still wins)
 # $env:LARP_TEXHEAP_RETRY = "0"  # on by default: a failed placed-texture allocator make is retried with 1 s..60 s backoff, and a texture miss while the allocator is not ready is left for a later frame instead of cached for the run; uncomment for the old permanent failure cache (larpcity 47207067 #4950)
+# $env:LARP_DESCRIPTOR_HEAP_RETRY = "1"  # off by default: a failed host descriptor heap make is retried with 1 s..60 s backoff and queued writes replayed, instead of the failure being cached for the run; uncomment for the retry (larpcity PR #4942, adapted)
 $env:LARP_VIEW_SLACK = "1"  # Gimzzy V4.8: typed views reach 4096 bytes past their count, clamped to the host copy
 $env:LARP_KEPT_OVER_DROP = "1"  # Gimzzy V4.8: drop kept mips oldest first over target, at most 64 MiB a frame
 $env:LARP_SAMPLER_POINT_1X = "1"  # Gimzzy V4.8 / Legend: a 1x point sampler stays a point tap
