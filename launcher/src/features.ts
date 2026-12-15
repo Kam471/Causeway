@@ -297,6 +297,7 @@ export const META: Record<string, Meta> = {
   LARP_OPT_CANON_CMP: ['Merged comparisons', 'frames', 'The optimizer merges equal comparisons', INV],
   LARP_SAVE_COPY_SPACE: ['Save space check', 'game', 'Saves check free space first', INV],
   LARP_SAVE_BLOB_SIZE: ['Save size check', 'game', 'Refuses absurd save sizes', INV],
+  LARP_XGAMESAVE_READ_LENGTH: ['Save read length check', 'game', 'Rejects a save blob that changes length mid-read', INV],
   LARP_STORAGE_USAGE_ERR: ['Honest storage errors', 'game', 'Storage query fails honestly', INV],
   LARP_STORAGE_PROMPT_WRITABLE: ['Real free space', 'game', 'Storage grant matches real free disk', INV],
   LARP_MANIFEST_SIZE_SAT: ['Quota fix', 'game', 'No tiny quota from a huge number', INV],
@@ -448,6 +449,7 @@ export const META: Record<string, Meta> = {
   LARP_AUDIO_LOCK: ['Keep audio memory loaded', 'audio', 'Against crackle in long sessions', B],
   LARP_AUDIO_GAIN: ['Game volume', 'audio', 'A multiplier. 1 = as the game mixes it', num('x', { step: 0.05, unset: '1' })],
   LARP_AUDIO_REVERB: ['Reverb', 'audio', "The game's reverb", INV],
+  LARP_XMA_DECODE_FIX: ['XMA quant step fix', 'audio', 'Fixes the XMA step at the exact bit boundary; stops bad steps on cut-off frames', INV],
 
   // game and world
   LARP_WEATHER_FIX: ['Weather and seasons', 'game', 'Weather moves again', B],

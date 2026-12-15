@@ -246,6 +246,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Refuses a broken save size instead of writing it.',
     detail: 'Refuses absurd save sizes. From upstream kit 3 (larpcity), ab-1228. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_XGAMESAVE_READ_LENGTH: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a save blob that changes length during a read is rejected instead of handed back torn.',
+    speed: 'meh', ...SAME,
+    simple: 'A save that changes size while it is read is refused, not half-read.',
+    detail: 'From larpcity PR #6905 by ExzoTikStyle (GPL-3.0-or-later), adapted: the blob read takes the length from the opened handle, reserves that plus one probe byte fallibly, reads at most one byte past it, and refuses any read whose actual length differs (truncated or grown) before caller buffers are touched. Healthy unchanged blobs read byte-identically. Default on in the layer; a "0" line restores the old unbounded read. Unit-tested; not measured live yet, no shader-cache impact.',
+  },
+  LARP_XMA_DECODE_FIX: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: the XMA quantisation step reads its last extension chunk at the exact bit boundary, and a cut-off step is refused instead of corrupting the channel step.',
+    speed: 'meh', ...SAME,
+    simple: 'Sound steps decode at the right volume on boundary frames.',
+    detail: 'From larpcity PR #6906 by ExzoTikStyle (GPL-3.0-or-later), adapted: the 5-bit extension loop now reads a chunk ending exactly at the frame end, requires a terminating chunk, and uses checked/saturating arithmetic for the step and the dequantisation exponent. Healthy streams decode identically. Default on in the layer; a "0" line restores the old loop exactly. Unit-tested; not measured live yet, no shader-cache impact.',
+  },
   LARP_STORAGE_USAGE_ERR: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
