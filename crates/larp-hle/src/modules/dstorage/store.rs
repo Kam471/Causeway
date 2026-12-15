@@ -1067,7 +1067,10 @@ mod tests {
 
     fn reopen(dir: &Path, cap: u64) -> (Store, Files) {
         let store = store_in(dir, cap);
-        let files = load(&store, dir).unwrap();
+        let mut files = load(&store, dir).unwrap();
+        // tests must not depend on the host's free disk space: the real MIN_FREE floor is
+        // for the player's cache, and this rig can be below 20 GB while many builds exist
+        files.room = Some((Instant::now(), true));
         (store, files)
     }
 

@@ -3887,7 +3887,7 @@ function renderSetup(): string {
         <div class="flat-rows">
           ${settingRow('Game layer', `<span>${esc(snap.build)}</span>`, `<button type="button" class="btn sm" data-action="news-reopen">${icons.chip}<span>What's new</span></button>`)}
           ${settingRow('Windows', 'Windows 10 and 11, 64-bit. Linux and macOS are not supported; Wine/CrossOver may work but is not tested here.', '')}
-          ${settingRow('Graphics cards', 'NVIDIA RTX 20/30/40/50: DLSS, frame generation, Reflex and Ray Reconstruction. AMD RX 6000/7000/9000 and Intel Arc: FSR and the layer’s own frame generation; some driver paths are less tested.', '')}
+          ${settingRow('Graphics cards', 'NVIDIA RTX 20/30: DLSS, Reflex and Ray Reconstruction. RTX 40/50 add DLSS frame generation (2x/4x). AMD RX 6000/7000/9000 and Intel Arc: FSR and the layer’s own frame generation; some driver paths are less tested.', '')}
           ${settingRow('Memory', '16 GB system RAM and 8 GB VRAM recommended. Ray Reconstruction and 4K benefit from 12 GB or more VRAM.', '')}
           ${settingRow('Game build', 'Your own Xbox Series build 1.0.2.1. No game files come with Causeway.', '')}
           ${settingRow('Optional runtimes', 'Streamline + DLSS, Reflex 2 Frame Warp and SDL3 install from one list with verified hashes; no SDK hunting.', `<button type="button" class="btn sm" data-tab="settings">${icons.down}<span>Open add-ons</span></button>`)}
