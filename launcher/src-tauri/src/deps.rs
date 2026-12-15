@@ -42,6 +42,45 @@ pub const MANIFEST: &str = r#"[
     "uninstall": ["bin/dlss/nvngx_latewarp.dll"]
   },
   {
+    "id": "streamline",
+    "name": "NVIDIA Streamline 2.14.16 (DLSS, Frame Generation, Reflex)",
+    "why": "Optional: NVIDIA's Streamline runtime plus DLSS upscaling, Ray Reconstruction and frame-generation DLLs, fetched only when you press Download here. One click instead of hunting NVIDIA SDK zips; never bundled and never required",
+    "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+    "sha256": "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
+    "size": 276016170,
+    "required_when": "optional",
+    "install": { "kind": "unzip", "target": "bin/streamline", "prefix": "bin/x64",
+      "only": ["sl.common.dll", "sl.dlss.dll", "sl.dlss_d.dll", "sl.dlss_g.dll", "sl.interposer.dll", "sl.nis.dll", "sl.nvperf.dll", "sl.pcl.dll", "sl.reflex.dll", "sl.directsr.dll", "nvngx_dlss.dll", "nvngx_dlssd.dll", "nvngx_dlssg.dll", "nvngx_deepdvc.dll"],
+      "files": {
+        "sl.common.dll": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75",
+        "sl.dlss.dll": "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e",
+        "sl.dlss_d.dll": "8dff36fd063094eb1f659e8d4dcd52c7423859a9c4a3df3796084c48412d60ac",
+        "sl.dlss_g.dll": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f",
+        "sl.interposer.dll": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf",
+        "sl.nis.dll": "f9f3873c00e2737b22df1bf7605d4fdc7978dbf2955df4e152c5b52aada13b79",
+        "sl.nvperf.dll": "dc5a820b97943c4d697a9ddec59b0dcde86ecadc093b401cf55980f7f89be43b",
+        "sl.pcl.dll": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770",
+        "sl.reflex.dll": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122",
+        "sl.directsr.dll": "e3bbaf3e5eb906a63b3f00413c2d1c4c585ab3a2ee1946fcfa9ee2d804001c8e",
+        "nvngx_dlss.dll": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
+        "nvngx_dlssd.dll": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+        "nvngx_dlssg.dll": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
+        "nvngx_deepdvc.dll": "306556a9e64b90e9f94a6645c9425980a74a6ee47ae895bc10e3937edfa77419"
+      }
+    }
+  },
+  {
+    "id": "sdl3",
+    "name": "SDL3 3.4.22 (DualSense)",
+    "why": "Optional: SDL3.dll for DualSense/PlayStation pad support, fetched on demand from the official SDL release. One click instead of a separate download; never bundled",
+    "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip",
+    "sha256": "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
+    "size": 1168379,
+    "required_when": "optional",
+    "install": { "kind": "unzip", "target": "bin", "only": ["SDL3.dll"],
+      "files": { "SDL3.dll": "6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1" } }
+  },
+  {
     "id": "vise",
     "name": "VISE 0.6.0",
     "why": "The script host the in-game menu add-ons run in",
@@ -961,7 +1000,12 @@ mod tests {
     fn the_manifest_parses() {
         let deps = manifest();
         let ids: Vec<_> = deps.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["vcredist", "frame-warp-runtime", "vise", "native-settings", "sixm", "variable-weather"]);
+        assert_eq!(ids, ["vcredist", "frame-warp-runtime", "streamline", "sdl3", "vise", "native-settings", "sixm", "variable-weather"]);
+        let sl = deps.iter().find(|d| d.id == "streamline").unwrap();
+        assert_eq!(sl.required_when, RequiredWhen::Optional);
+        assert!(matches!(&sl.install, Install::Unzip { target, prefix, only, .. }
+            if target == "bin/streamline" && prefix.as_deref() == Some("bin/x64") && only.contains(&"nvngx_dlss.dll".to_owned())));
+        assert!(matches!(&deps.iter().find(|d| d.id == "sdl3").unwrap().install, Install::Unzip { target, .. } if target == "bin"));
         let vise = deps.iter().find(|d| d.id == "vise").unwrap();
         assert_eq!(vise.required_when, RequiredWhen::Menu);
         assert!(matches!(&vise.install, Install::Unzip { target, prefix, remove, empty, .. }

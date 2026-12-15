@@ -55,13 +55,13 @@ The zip does not update itself: download the next release and unzip it over the 
 
 ## Optional files
 
-These are not included; each comes from its maker under its own licence. Put them in `play\bin`:
+These are not bundled; each comes from its maker under its own licence. The launcher's Add-ons page installs the pinned versions with one click and checks their SHA-256, so you do not have to visit SDK pages:
 
-- **DLSS**: NVIDIA's `nvngx_dlss.dll` (and `nvngx_dlssg.dll` for frame generation) in `play\bin\dlss`.
-- **Streamline frame generation**: NVIDIA Streamline's runtime files in `play\bin\streamline`.
-  Without it, frame generation uses the layer's own NGX path.
-- **DualSense**: `SDL3.dll` (zlib licence) beside `larp.exe`.
-- **FSR**: AMD FidelityFX runtime in `play\bin\fsr`.
+- **Streamline + DLSS**: one Add-ons entry installs NVIDIA Streamline 2.14.16 and the matching `nvngx_dlss`, `nvngx_dlssd` and `nvngx_dlssg` DLLs into `play\bin\streamline`. The launcher points DLSS at that folder when `play\bin\dlss` has none. Without it, frame generation uses the layer's own NGX path.
+- **Reflex 2 Frame Warp runtime**: the optional `nvngx_latewarp.dll`, in the same Add-ons page.
+- **DualSense**: the Add-ons page installs `SDL3.dll` (zlib licence) into `play\bin`.
+- **FSR**: AMD FidelityFX runtime in `play\bin\fsr`; bring AMD's own files if the Add-ons page does not list it.
+- Manual installs still work: put the files in the same folders.
 
 ## About the download
 

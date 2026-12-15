@@ -158,7 +158,9 @@ $env:LARP_LOG = "info"  # log level; "info,larp_hle::modules::gameinput=debug" a
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'  # this package's shader and pipeline cache
 $env:LARP_DATA_DIR = Join-Path $here 'data'  # this package's saves and settings
 $env:LARP_FRAME_RATE = $opt['frame_rate']
-$env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
+$dlssDir = Join-Path $bin 'dlss'  # 12-15: the one-click Streamline add-on keeps NVIDIA's DLLs in bin\streamline; use that folder when bin\dlss has none
+if (-not (Test-Path (Join-Path $dlssDir 'nvngx_dlss.dll')) -and (Test-Path (Join-Path (Join-Path $bin 'streamline') 'nvngx_dlss.dll'))) { $dlssDir = Join-Path $bin 'streamline' }
+$env:LARP_DLSS_PATH = $dlssDir
 $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
 
 # --- ab-1214 (12-09 evening): fork ports. Lines that are ON cannot change the picture; picture-changing ones stay commented to try ---
