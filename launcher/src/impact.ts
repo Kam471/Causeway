@@ -318,6 +318,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Fixes a crash when the game frees a texture that is still in use.',
     detail: 'Fixes a crash when a texture is freed too early. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_RESOLVE_VALIDATE: {
+    fps: 'no change expected', risk: 'safe', why: 'On: a resolve that does not fit is skipped instead of sent to the card unchecked.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Stops a mismatched texture resolve from reaching the card unchecked.',
+    detail: 'From larpcity PR #6862 by ExzoTikStyle (GPL-3.0-or-later), adapted: an MSAA resolve is sent whole only when both sides are Texture2D, the source is multisampled and the destination single-sampled, the base sizes and depths match and the selected mip sizes match; otherwise it is clipped to the smaller selected mip, and a mismatched or out-of-range resolve is skipped (counted, warned once) before any list use. On by default in the build; a "0" line (or off) restores the old unchecked resolve. Ported and unit-tested, not measured on hardware yet.',
+  },
   LARP_FINALS_FAST: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

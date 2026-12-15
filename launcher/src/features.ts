@@ -228,6 +228,8 @@ export const META: Record<string, Meta> = {
   // ab-1227 kit 2: on in the build, a "0" line turns them off
   LARP_CARD_WAIT_BOUNDED: ['GPU loss message', 'performance', 'A lost GPU ends the game with a message, no hang', INV],
   LARP_BARRIER_HOLD: ['Freed texture crash fix', 'performance', 'Fixes a crash when a texture is freed too early', INV],
+  // deep-dive-13: on in the build (larpcity PR #6862), a "0" line turns it off
+  LARP_RESOLVE_VALIDATE: ['Checked texture resolves', 'performance', 'A resolve that does not fit is skipped instead of sent to the card', INV],
   LARP_FINALS_FAST: ['Cheaper memory upkeep', 'performance', 'Cheaper per-frame memory bookkeeping', INV],
   LARP_RT_COUNTS_VRAM: ['RT counters on the card', 'performance', 'Ray tracing counters live in video memory', INV],
   LARP_COMMIT_GUARD_RESUME: ['Pipeline cache comes back', 'performance', 'Caching resumes after a low memory moment', INV],
