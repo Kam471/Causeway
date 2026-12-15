@@ -499,13 +499,13 @@ fn parse(file: &str) -> Result<Bindings, String> {
                 input.trim().parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(err)?;
             continue;
         }
-        if out.eq_ignore_ascii_case("AimSensitivity") {
+        if out.eq_ignore_ascii_case("AimSensitivity") || out.eq_ignore_ascii_case("aim_sensitivity") {
             b.aim.sensitivity = Some(
                 input.trim().parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(err)?,
             );
             continue;
         }
-        if out.eq_ignore_ascii_case("NativeAim") {
+        if out.eq_ignore_ascii_case("NativeAim") || out.eq_ignore_ascii_case("native_aim") {
             b.aim.native = flag(input).ok_or_else(err)?;
             continue;
         }
@@ -1567,5 +1567,20 @@ mod tests {
         assert_eq!((b.aim.vehicle, b.aim.aircraft), (1.0, 1.0));
         assert!(parse("VehicleSensitivity = 0\n").is_err());
         assert!(parse("AircraftSensitivity = 20\n").is_err());
+    }
+
+    /// PR #6923's `controls.ini` spellings read in `bindings.ini` too:
+    /// `native_aim` and `aim_sensitivity` mean what `NativeAim` and
+    /// `AimSensitivity` mean; as every other key here, the later line wins.
+    #[test]
+    fn native_aim_and_aim_sensitivity_take_their_snake_case_names() {
+        let b = parse("native_aim = 0\naim_sensitivity = 0.002\n").expect("read");
+        assert!(!b.aim.native);
+        assert_eq!(b.aim.sensitivity, Some(0.002));
+        let b = parse("NativeAim = 0\nnative_aim = 1\n").expect("read");
+        assert!(b.aim.native, "the later line wins, as every other binding");
+        let b = parse("LookLeft = J\n").expect("read");
+        assert!(b.aim.native, "unset keeps the native look on");
+        assert_eq!(b.aim.sensitivity, None, "unset keeps the default radians per count");
     }
 }

@@ -185,10 +185,14 @@ const RUNTIME_ONLY: [&str; 67] = [
 /// the key press strength, the CPU reverb's bypass and the recording thread count.
 /// `LARP_WARM_MANIFEST_INPUTS` (on unless `0` or `off`); off leaves them in the identity as
 /// before.
-const RUNTIME_ONLY_INPUT: [&str; 8] = [
+const RUNTIME_ONLY_INPUT: [&str; 10] = [
     "LARP_CONTROLS",
     "LARP_PROMPTS",
     "LARP_MOUSE_CAMERA",
+    // Steadier direct mouse camera and its raw-thread name (larpcity PR
+    // #6923): read only by the mouse look; no pipeline follows from either.
+    "LARP_MOUSE_CAMERA_STEADY",
+    "LARP_MOUSE_RAW_THREAD",
     "LARP_KEYBOARD_DRIVING",
     "LARP_KEY_STRENGTH",
     "LARP_VEHICLE_AUTO_CENTER",

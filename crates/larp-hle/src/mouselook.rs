@@ -35,6 +35,14 @@
 //! (350 ms rather than 100) and lets the two cameras of one engine tick share
 //! them; `LARP_RAWINPUT_THREAD=1` drains `WM_INPUT` on a thread of its own
 //! (LarpCeption d2f1ae8).
+//!
+//! `LARP_MOUSE_CAMERA_STEADY` (on unless `0` or `off`; larpcity PR #6923,
+//! gamingwithhomie, from VODKA) refines the hitch rule: a gap up to 250 ms
+//! (350 ms with the swipe fix) keeps its motion only while the mouse moved
+//! within the last 100 ms, a look whose two scales the title zeroed adds
+//! nothing, and a 5 s delivery summary lands in the log while the mouse
+//! moves. `LARP_MOUSE_RAW_THREAD=1` is PR #6923's opt-in name for the
+//! raw-input thread above.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -56,6 +64,14 @@ const SWIPE_STALE_US: u64 = 350_000;
 /// A second look camera that asks within this time gets the same counts
 /// (Darner's rule).
 const BLEND_US: u64 = 1_500;
+/// With `LARP_MOUSE_CAMERA_STEADY`: a gap this long or longer is a slow frame
+/// (a hitch), not a menu or the map, when the mouse kept moving through it:
+/// the motion is still the camera's. At 20-30 fps a hitch past [`STALE_US`]
+/// happens several times a minute.
+const HITCH_US: u64 = 250_000;
+/// How often the look's delivery summary is logged while the mouse moves
+/// (`LARP_MOUSE_CAMERA_STEADY`).
+const STATS_EVERY_US: u64 = 5_000_000;
 /// With `LARP_MOUSE_SWIPE=1`: one within this long whose engine millisecond
 /// clock is the same tick's gets them too (so not only 1.5 ms by the wall
 /// clock; LarpCeption d2f1ae8).
@@ -69,12 +85,189 @@ fn swipe_fix() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_MOUSE_SWIPE").as_deref().map(str::trim) == Ok("1"))
 }
 
+/// `LARP_MOUSE_CAMERA_STEADY` (on unless `0` or `off`): PR #6923's slow-frame
+/// freshness, look lock and delivery log ([`motion_fresh`], [`look_scales`],
+/// [`LookStats`]). Off restores the old swipe/stale rule and zoom mapping
+/// exactly, and logs no delivery line. Read once.
+fn steady_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MOUSE_CAMERA_STEADY"))
+}
+
+/// Whether motion gathered since the last ask still belongs to the camera:
+/// `gap_us` since that ask, `since_motion_us` since the last packet, and
+/// `cap_us` the hitch ceiling (250 ms, or 350 ms with the swipe fix here).
+/// A short gap always does; a gap up to the cap does when the mouse moved
+/// within [`STALE_US`] (a slow frame while turning); a longer gap (a menu,
+/// the map, a cutscene) never does, so the view does not jump afterwards.
+fn motion_fresh(gap_us: u64, since_motion_us: u64, cap_us: u64) -> bool {
+    gap_us < STALE_US || (gap_us < cap_us && since_motion_us < STALE_US)
+}
+
+/// The look scales the title left in the block (`+0x30` heading, `+0x34`
+/// pitch; less while zoomed or aiming), or `None` when steady and it zeroed
+/// both: the title has locked the look (a minigame or scripted camera), and
+/// the stick moves nothing there, so the mouse must not either. A value out
+/// of range otherwise counts as 1, as before.
+fn look_scales(zoom_x: f32, zoom_y: f32, steady: bool) -> Option<(f32, f32)> {
+    if steady && zoom_x == 0.0 && zoom_y == 0.0 {
+        return None;
+    }
+    let pick = |z: f32| if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 };
+    Some((pick(zoom_x), pick(zoom_y)))
+}
+
+/// Counts of how raw motion reached the look, for one log line every
+/// [`STATS_EVERY_US`] while the mouse moves. A *hole* is an ask that got no
+/// motion between two that did: with the mouse turning steadily, that is a
+/// frame whose motion was still waiting in a message queue, and the next
+/// ask gets two frames' worth (the stall-then-jump of a batched pump).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LookStats {
+    since_us: u64,
+    asks: u32,
+    moving: u32,
+    holes: u32,
+    dropped: u32,
+    max_counts: u32,
+    /// Whether the last two asks got motion (newest in bit 0).
+    recent: u8,
+}
+
+impl LookStats {
+    const NEW: Self = Self { since_us: 0, asks: 0, moving: 0, holes: 0, dropped: 0, max_counts: 0, recent: 0 };
+
+    /// One ask that took `counts` (`|dx| + |dy|`); `dropped`: its motion
+    /// was not fresh and was thrown away.
+    fn note(&mut self, counts: u32, dropped: bool) {
+        self.asks += 1;
+        if dropped {
+            self.dropped += 1;
+        }
+        let moved = counts > 0;
+        if moved {
+            self.moving += 1;
+            self.max_counts = self.max_counts.max(counts);
+            if self.recent & 0b11 == 0b10 {
+                self.holes += 1;
+            }
+        }
+        self.recent = (self.recent << 1) | u8::from(moved);
+    }
+
+    /// The counts so far when [`STATS_EVERY_US`] has passed since the last
+    /// summary and the mouse moved in it; starts the next period then.
+    fn take_due(&mut self, now: u64) -> Option<Self> {
+        if self.since_us == 0 {
+            self.since_us = now;
+            return None;
+        }
+        if now.saturating_sub(self.since_us) < STATS_EVERY_US {
+            return None;
+        }
+        let out = *self;
+        *self = Self { since_us: now, recent: self.recent, ..Self::NEW };
+        (out.moving > 0 || out.dropped > 0).then_some(out)
+    }
+}
+
+/// How the motion reached the look lately (`LookStats`).
+static LOOK_STATS: std::sync::Mutex<LookStats> = std::sync::Mutex::new(LookStats::NEW);
+
+fn note_look_stats(counts: u32, dropped: bool, now: u64) {
+    let due = {
+        let mut s = LOOK_STATS.lock().unwrap_or_else(|e| e.into_inner());
+        s.note(counts, dropped);
+        s.take_due(now)
+    };
+    if let Some(s) = due {
+        tracing::info!(
+            asks = s.asks,
+            with_motion = s.moving,
+            holes = s.holes,
+            dropped = s.dropped,
+            max_counts = s.max_counts,
+            raw_thread = RAWINPUT_THREAD.load(Ordering::Acquire),
+            "mouse camera: delivery over the last 5 s (holes: an ask without motion between two with it)"
+        );
+    }
+}
+
 /// `LARP_RAWINPUT_THREAD=1`: our own thread drains the mouse's raw input
 /// ([`start_raw_input_thread`]), so the title's frame does not hold an 8 kHz
 /// mouse's packets. Off unless set; read once.
 fn rawinput_thread_asked() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_RAWINPUT_THREAD").as_deref().map(str::trim) == Ok("1"))
+    *ON.get_or_init(|| {
+        raw_thread_requested(
+            std::env::var("LARP_RAWINPUT_THREAD").ok().as_deref(),
+            std::env::var("LARP_MOUSE_RAW_THREAD").ok().as_deref(),
+        )
+    })
+}
+
+/// Whether the raw-input thread is asked for: this tree's
+/// `LARP_RAWINPUT_THREAD` (exactly `1`, as before) or PR #6923's
+/// `LARP_MOUSE_RAW_THREAD` (`1`, `on`, `true` or `yes`). Either starts the
+/// same thread; neither is on by default.
+fn raw_thread_requested(rawinput_thread: Option<&str>, mouse_raw_thread: Option<&str>) -> bool {
+    rawinput_thread.map(str::trim) == Some("1")
+        || mouse_raw_thread.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
+/// Where the process's mouse raw input goes, against the raw thread's window.
+#[derive(Debug, PartialEq, Eq)]
+enum MouseOwner {
+    Ours,
+    /// Another window (0: no window, the input follows the focus).
+    Other(usize),
+    Unregistered,
+}
+
+/// The owner of the generic-desktop mouse (page 1, usage 2) among
+/// `(page, usage, target window)` registrations.
+fn mouse_owner(devices: &[(u16, u16, usize)], ours: usize) -> MouseOwner {
+    match devices.iter().find(|&&(page, usage, _)| page == 0x01 && usage == 0x02) {
+        Some(&(_, _, target)) if target == ours => MouseOwner::Ours,
+        Some(&(_, _, target)) => MouseOwner::Other(target),
+        None => MouseOwner::Unregistered,
+    }
+}
+
+/// The process's raw-input registrations (`None`: they could not be read).
+fn registered_devices() -> Option<Vec<(u16, u16, usize)>> {
+    use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
+    let mut list = vec![RAWINPUTDEVICE { usUsagePage: 0, usUsage: 0, dwFlags: 0, hwndTarget: std::ptr::null_mut() }; 8];
+    for _ in 0..3 {
+        let mut count = list.len() as u32;
+        // SAFETY: `list` has room for `count` entries of the size given.
+        let got = unsafe { GetRegisteredRawInputDevices(list.as_mut_ptr(), &mut count, size_of::<RAWINPUTDEVICE>() as u32) };
+        if got != u32::MAX {
+            list.truncate(got as usize);
+            return Some(list.iter().map(|d| (d.usUsagePage, d.usUsage, d.hwndTarget as usize)).collect());
+        }
+        if count as usize <= list.len() {
+            return None;
+        }
+        list.resize(count as usize, list[0]);
+    }
+    None
+}
+
+/// Whether the raw thread still holds the mouse; logs who took it otherwise.
+/// An unreadable list keeps the thread (no registration fight on a guess).
+fn still_ours(ours: usize) -> bool {
+    let Some(devices) = registered_devices() else { return true };
+    match mouse_owner(&devices, ours) {
+        MouseOwner::Ours => true,
+        owner => {
+            tracing::warn!(
+                ?owner,
+                "mouse aiming: another part of the process took the raw mouse input; the raw-input thread stops and the game window reads the mouse again"
+            );
+            false
+        }
+    }
 }
 
 /// Whether the look on `block` is the one the last look was: a second camera
@@ -114,6 +307,8 @@ static STICK_ROUTED: AtomicBool = AtomicBool::new(false);
 /// millisecond clock and the counts it took: a second camera blending in
 /// gets the same counts (`shares_look`).
 static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
+/// When the last raw motion packet arrived (µs since start; 0: never).
+static LAST_MOTION_US: AtomicU64 = AtomicU64::new(0);
 static LATCH: std::sync::Mutex<(usize, u64, u32, i32, i32)> = std::sync::Mutex::new((0, 0, 0, 0, 0));
 /// The window raw input was registered for.
 static RAW_WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -242,11 +437,17 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     };
     let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)) * look_scale() * scale;
     // SAFETY: `block` is the live `LookInputBlock` the look just filled.
-    let zoom = |at: usize| unsafe {
-        let z = (block as *const u8).add(at).cast::<f32>().read_unaligned();
-        if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 }
+    let (zoom_x, zoom_y) = unsafe {
+        (
+            (block as *const u8).add(0x30).cast::<f32>().read_unaligned(),
+            (block as *const u8).add(0x34).cast::<f32>().read_unaligned(),
+        )
     };
-    let (sx, sy) = (zoom(0x30), zoom(0x34));
+    let Some((sx, sy)) = look_scales(zoom_x, zoom_y, steady_fix()) else {
+        // Steady and the title locked the look on this block (both scales
+        // zeroed): add nothing and hold the motion for another block.
+        return;
+    };
     let inv_y = INVERT_Y.load(Ordering::Relaxed);
     // For Frame Warp's online camera calibration: radians per raw mouse count
     // on each axis (the same sign convention as the observed camera delta).
@@ -284,13 +485,31 @@ fn take_delta(block: usize, engine_ms: u32, scale: [f32; 2]) -> (i32, i32) {
     let now = now_us();
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
     let stale = if swipe_fix() { SWIPE_STALE_US } else { STALE_US };
-    if !CAPTURED.load(Ordering::Relaxed)
+    let steady = steady_fix();
+    let blocked = !CAPTURED.load(Ordering::Relaxed)
         || radial_wheel_active()
         || STICK_ROUTED.load(Ordering::Relaxed)
-        || map_wheel_now()
-        || now.saturating_sub(last) > stale
-    {
-        RAW.clear();
+        || map_wheel_now();
+    // Steady: PR #6923's freshness (a hitch keeps its motion only while the
+    // mouse was moving; the swipe fix raises the hitch ceiling from 250 ms
+    // to this tree's 350 ms). Off: the old gap-only rule, exactly.
+    let fresh = if steady {
+        let cap = if swipe_fix() { SWIPE_STALE_US } else { HITCH_US };
+        let since_motion = now.saturating_sub(LAST_MOTION_US.load(Ordering::Relaxed));
+        last != 0 && motion_fresh(now.saturating_sub(last), since_motion, cap)
+    } else {
+        now.saturating_sub(last) <= stale
+    };
+    if blocked || !fresh {
+        if steady && !blocked {
+            // An ask whose motion was not fresh: count what was thrown away
+            // (taking empties the tally, as the old clear did).
+            let (dx, dy) = RAW.take();
+            let counts = dx.unsigned_abs().saturating_add(dy.unsigned_abs());
+            note_look_stats(0, counts > 0, now);
+        } else {
+            RAW.clear();
+        }
         larp_gpu::framewarp::discard_mouse();
         return (0, 0);
     }
@@ -301,6 +520,10 @@ fn take_delta(block: usize, engine_ms: u32, scale: [f32; 2]) -> (i32, i32) {
         return (last_dx, last_dy);
     }
     let (dx, dy) = RAW.take();
+    if steady_fix() {
+        let counts = dx.unsigned_abs().saturating_add(dy.unsigned_abs());
+        note_look_stats(counts, false, now);
+    }
     // Only a fresh drain advances Frame Warp's consumed-input watermark.
     larp_gpu::framewarp::mark_input_consumed(scale);
     *latch = (block, now, engine_ms, dx, dy);
@@ -417,7 +640,8 @@ extern "system" fn raw_input_sink(
     unsafe { wm::DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-/// Starts the thread of `LARP_RAWINPUT_THREAD=1`: a message-only window
+/// Starts the thread of `LARP_RAWINPUT_THREAD=1` (or PR #6923's
+/// `LARP_MOUSE_RAW_THREAD=1`): a message-only window
 /// registered with `RIDEV_INPUTSINK` at the highest priority, so an 8 kHz
 /// mouse's packets are drained as they arrive, not once a title frame
 /// (LarpCeption d2f1ae8). False when it is not in: the title's window has
@@ -478,10 +702,24 @@ fn start_raw_input_thread() -> bool {
             }
             RAWINPUT_THREAD.store(true, Ordering::Release);
             let _ = tx.send(Ok(()));
+            // PR #6923's ownership check (once a second): if another part of
+            // the process took the mouse, stop; the game window registers
+            // again on its next message. A failed timer only loses the check.
+            let _ = wm::SetTimer(window, 1, 1000, None);
             let mut message: wm::MSG = std::mem::zeroed();
             while wm::GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                if message.message == wm::WM_TIMER && message.wParam == 1 {
+                    if !still_ours(window as usize) {
+                        break;
+                    }
+                    continue;
+                }
                 wm::DispatchMessageW(&message);
             }
+            RAWINPUT_THREAD.store(false, Ordering::Release);
+            RAW_WINDOW.store(0, Ordering::Relaxed);
+            let _ = wm::KillTimer(window, 1);
+            let _ = wm::DestroyWindow(window);
         }
     });
     if spawned.is_err() {
@@ -572,6 +810,9 @@ fn raw_input(lparam: isize) {
             STICK_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
             STICK_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
         } else {
+            if mouse.lLastX != 0 || mouse.lLastY != 0 {
+                LAST_MOTION_US.store(now_us(), Ordering::Relaxed);
+            }
             RAW.add(mouse.lLastX, mouse.lLastY);
             larp_gpu::framewarp::record_mouse_counts(mouse.lLastX, mouse.lLastY);
         }
@@ -1534,5 +1775,82 @@ mod tests {
         assert!(!shares_look(0x1000, 0x1000, 5_000, 5_000, 500, true));
         // No engine clock is no tick.
         assert!(!shares_look(0x2000, 0x1000, 0, 0, 12_000, true));
+    }
+
+    /// Steady freshness (PR #6923): a short gap keeps the motion; a hitch
+    /// keeps it only while the mouse was moving; a menu-length gap never
+    /// does. The cap is 250 ms, or this tree's 350 ms swipe ceiling.
+    #[test]
+    fn motion_survives_a_hitch_but_not_a_menu() {
+        assert!(motion_fresh(16_000, 1_000_000, HITCH_US), "an ordinary frame, the mouse just started");
+        assert!(motion_fresh(STALE_US - 1, u64::MAX, HITCH_US));
+        assert!(motion_fresh(180_000, 3_000, HITCH_US), "a 180 ms frame while turning");
+        assert!(motion_fresh(HITCH_US - 1, STALE_US - 1, HITCH_US));
+        assert!(!motion_fresh(180_000, STALE_US, HITCH_US), "a 180 ms frame, the mouse long still");
+        assert!(!motion_fresh(HITCH_US, 0, HITCH_US), "a menu or the map, even while moving");
+        assert!(!motion_fresh(2_000_000, 0, HITCH_US));
+        assert!(motion_fresh(300_000, 3_000, SWIPE_STALE_US), "the swipe ceiling keeps a 300 ms hitch");
+        assert!(!motion_fresh(300_000, 3_000, HITCH_US), "without it, 300 ms is a menu");
+    }
+
+    /// Both scales zeroed is the title's look lock when steady; off keeps
+    /// the old mapping (0 counts as 1) exactly.
+    #[test]
+    fn look_scale_respects_the_titles_lock() {
+        assert_eq!(look_scales(0.0, 0.0, true), None);
+        assert_eq!(look_scales(-0.0, 0.0, true), None);
+        assert_eq!(look_scales(0.0, 0.0, false), Some((1.0, 1.0)));
+        assert_eq!(look_scales(1.0, 1.0, true), Some((1.0, 1.0)));
+        assert_eq!(look_scales(0.35, 0.35, true), Some((0.35, 0.35)), "aiming / zoomed");
+        assert_eq!(look_scales(0.0, 0.5, true), Some((1.0, 0.5)), "one axis alone is not a lock");
+        assert_eq!(look_scales(f32::NAN, 5.0, true), Some((1.0, 1.0)));
+    }
+
+    /// Holes are asks without motion between two with it; a summary comes
+    /// once per period and only when something moved.
+    #[test]
+    fn look_stats_count_holes_and_summarise_per_period() {
+        let mut s = LookStats::NEW;
+        assert_eq!(s.take_due(10), None, "the first call starts the period");
+        for c in [5, 0, 7, 0, 0, 3, 4, 0, 9] {
+            s.note(c, false);
+        }
+        s.note(0, true);
+        assert_eq!(s.asks, 10);
+        assert_eq!(s.moving, 5);
+        assert_eq!(s.holes, 2, "5,0,7 and 4,0,9; 7,0,0,3 is two still asks, not a hole");
+        assert_eq!(s.max_counts, 9);
+        assert_eq!(s.dropped, 1);
+        assert_eq!(s.take_due(10 + STATS_EVERY_US - 1), None);
+        let out = s.take_due(10 + STATS_EVERY_US).expect("due");
+        assert_eq!(out.holes, 2);
+        assert_eq!((s.asks, s.holes, s.moving), (0, 0, 0), "the next period starts empty");
+        s.note(0, false);
+        assert_eq!(s.take_due(10 + 2 * STATS_EVERY_US), None, "nothing moved: no line");
+    }
+
+    /// Either thread name asks for the same thread; the tree's own name
+    /// keeps its exact "1" rule, PR #6923's takes the usual switch words.
+    #[test]
+    fn either_raw_thread_name_asks_for_the_thread() {
+        assert!(!raw_thread_requested(None, None));
+        assert!(raw_thread_requested(Some("1"), None));
+        assert!(!raw_thread_requested(Some("on"), None), "the old name is exactly 1, as before");
+        assert!(!raw_thread_requested(Some("0"), Some("0")));
+        assert!(raw_thread_requested(None, Some("1")));
+        assert!(raw_thread_requested(None, Some(" On ")));
+        assert!(raw_thread_requested(None, Some("yes")));
+        assert!(!raw_thread_requested(None, Some("2")));
+    }
+
+    #[test]
+    fn the_mouse_owner_is_read_from_the_mouse_entry_only() {
+        let ours = 0x1234;
+        assert_eq!(mouse_owner(&[], ours), MouseOwner::Unregistered);
+        assert_eq!(mouse_owner(&[(0x01, 0x06, ours)], ours), MouseOwner::Unregistered, "a keyboard is not the mouse");
+        assert_eq!(mouse_owner(&[(0x01, 0x06, 0x99), (0x01, 0x02, ours)], ours), MouseOwner::Ours);
+        assert_eq!(mouse_owner(&[(0x01, 0x02, 0x99)], ours), MouseOwner::Other(0x99));
+        assert_eq!(mouse_owner(&[(0x01, 0x02, 0)], ours), MouseOwner::Other(0));
+        assert_eq!(mouse_owner(&[(0x0d, 0x02, ours)], ours), MouseOwner::Unregistered, "another usage page");
     }
 }

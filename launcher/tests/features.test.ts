@@ -324,6 +324,8 @@ const INVERTED = [
   'LARP_XMEM_LATE_COMMIT',
   // larpcity PR #6921 pickup: on in the build, a commented "0" line restores the old map drag-until-button-up
   'LARP_MAP_DRAG_RELEASE',
+  // larpcity PR #6923 pickup: on in the build, a commented "0" line restores the old mouse-camera rule
+  'LARP_MOUSE_CAMERA_STEADY',
   // VODKA PRs #2869/#2871 pickups: on in the build, a commented "0" line restores each old path
   'LARP_SAFECOPY_NT',
   'LARP_IDLE_KEY_POLL',
