@@ -40,8 +40,8 @@
 //! What was given up is counted in every build and said with the account's
 //! line ([`line`]).
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
@@ -116,6 +116,101 @@ pub(crate) struct Figures {
     pub(crate) used: u64,
 }
 
+/// One DXGI sample. Keep the local budget used by the pager separate from
+/// the shared segment, which can include ordinary uploads as well as evictions.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Snapshot {
+    /// The local segment, with the launch budget applied.
+    pub(crate) local: Figures,
+    /// DXGI's budget for system memory shared with the card, in bytes.
+    pub(crate) non_local_budget: u64,
+    /// Bytes in use in the same segment at this look.
+    pub(crate) non_local_used: u64,
+    non_local_tight: bool,
+}
+
+/// Treat the last 5% of the shared budget as headroom for required uploads.
+const NON_LOCAL_MARGIN_DIVISOR: u64 = 20;
+
+impl Snapshot {
+    fn from_video_memory(
+        [system, used, non_local_budget, non_local_used]: [u64; 4],
+        asked: u64,
+        uma: Option<bool>,
+        enabled: bool,
+    ) -> Self {
+        Self {
+            local: Figures {
+                budget: if asked == 0 {
+                    system
+                } else {
+                    system.min(asked)
+                },
+                system,
+                used,
+            },
+            non_local_budget,
+            non_local_used,
+            // UMA may report the same RAM in both segments. Only a known
+            // discrete adapter can supply a second pressure signal.
+            non_local_tight: enabled
+                && uma == Some(false)
+                && non_local_budget != 0
+                && non_local_used >= non_local_budget - non_local_budget / NON_LOCAL_MARGIN_DIVISOR,
+        }
+    }
+
+    fn spill_cap(self, used: u64) -> Option<u64> {
+        let threshold = self.local.budget - self.local.budget / 4;
+        (self.non_local_tight && self.local.budget != 0 && used >= threshold).then_some(threshold)
+    }
+
+    fn spill_pressure(self) -> bool {
+        self.spill_cap(self.local.used).is_some()
+    }
+
+    /// Near the local budget, or spilling because both segments are tight.
+    fn is_pressed(self) -> bool {
+        near_budget(&self.local) || self.spill_pressure()
+    }
+
+    // Refusing a copy can send it to the already tight shared segment.
+    // Let one request cross 75% within the normal 80% limit.
+    fn placement_cap(self, used_before_request: u64) -> u64 {
+        self.spill_cap(used_before_request)
+            .unwrap_or_else(|| self.local.budget / 10 * 8)
+    }
+}
+
+/// Whether DXGI non-local (shared) pressure on a discrete adapter tightens
+/// placement and the pressed look: LARP_CARD_NONLOCAL_PRESSURE=0/off
+/// restores Causeway's pre-port behaviour exactly (the local figures alone).
+/// Read once and said. From larpcity/larp PR #6911 (ExzoTikStyle,
+/// GPL-3.0-or-later), adapted: this tree has no upstream Pressure/spare-bytes
+/// machine, so the tight-shared signal rides pressed (the near-budget look
+/// the heaps already read) and may_place's cap instead.
+pub(crate) fn nonlocal_pressure() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_CARD_NONLOCAL_PRESSURE",
+            parse_nonlocal_pressure(std::env::var("LARP_CARD_NONLOCAL_PRESSURE").ok().as_deref()),
+            "DXGI non-local memory pressure on discrete adapters",
+        )
+    })
+}
+
+/// LARP_CARD_NONLOCAL_PRESSURE: on unless 0 or off (trimmed, any case).
+fn parse_nonlocal_pressure(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(v) => {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        }
+    }
+}
+
 impl Figures {
     /// What the layer aims to stay under: the budget less a sixteenth of
     /// it, at least [`MARGIN_LEAST`].
@@ -146,7 +241,7 @@ const HELD: Duration = Duration::from_millis(50);
 struct Look {
     frame: u64,
     at: Option<Instant>,
-    figures: Option<Figures>,
+    figures: Option<Snapshot>,
     heaps: u64,
 }
 
@@ -155,23 +250,23 @@ static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
-fn look() -> (Option<Figures>, u64) {
+fn look() -> (Option<Snapshot>, u64) {
     let frame = crate::frame::current();
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
         return (l.figures, l.heaps);
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
-        system,
-        used,
+    l.figures = crate::host::host().and_then(|h| {
+        h.video_memory().map(|v| {
+            Snapshot::from_video_memory(v, asked, h.uma_classification(), nonlocal_pressure())
+        })
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
-    if l.figures.is_some_and(|f| f.used > f.target()) {
+    if l.figures.is_some_and(|s| s.local.used > s.local.target()) {
         add(LOOKS_OVER, 1);
     }
     note_pressure(l.figures);
@@ -195,11 +290,11 @@ static NEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 static NEAR_USED: AtomicU64 = AtomicU64::new(0);
 static NEAR_BUDGET: AtomicU64 = AtomicU64::new(0);
 
-fn note_pressure(figures: Option<Figures>) {
-    NEAR.store(figures.as_ref().is_some_and(near_budget), Relaxed);
-    if let Some(f) = figures {
-        NEAR_USED.store(f.used, Relaxed);
-        NEAR_BUDGET.store(f.budget, Relaxed);
+fn note_pressure(snapshot: Option<Snapshot>) {
+    NEAR.store(snapshot.is_some_and(Snapshot::is_pressed), Relaxed);
+    if let Some(s) = snapshot {
+        NEAR_USED.store(s.local.used, Relaxed);
+        NEAR_BUDGET.store(s.local.budget, Relaxed);
     }
 }
 
@@ -214,10 +309,15 @@ pub(crate) fn pressure_figures() -> (u64, u64) {
     (NEAR_USED.load(Relaxed), NEAR_BUDGET.load(Relaxed))
 }
 
+/// Both DXGI segments from this frame's look, if the system reported them.
+pub(crate) fn snapshot() -> Option<Snapshot> {
+    look().0
+}
+
 /// The card's memory as the layer goes by it this frame; `None`: the
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
-    look().0
+    snapshot().map(|s| s.local)
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`
@@ -268,7 +368,10 @@ pub fn texture_drop_status() -> String {
 /// what those heaps grew by since the frame's look, stays at or under the
 /// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(f), at_look) = look() else { return true };
+    let (Some(snapshot), at_look) = look() else {
+        return true;
+    };
+    let f = snapshot.local;
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
     f.used + grown + bytes <= f.target()
 }
@@ -280,12 +383,21 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
-    let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    let Some(s) = snapshot() else { return true };
+    let may = placement_allows(s, PLACED_SINCE.load(Relaxed), bytes);
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }
     may
+}
+
+/// Whether a copy of bytes fits under the placement cap when placed_since
+/// bytes were already allowed since the look: the normal four fifths of the
+/// local budget, or three quarters of it once the use before this request
+/// has reached that mark under tight shared memory (Snapshot::placement_cap).
+fn placement_allows(snapshot: Snapshot, placed_since: u64, bytes: u64) -> bool {
+    let used_before = snapshot.local.used.saturating_add(placed_since);
+    used_before.saturating_add(bytes) <= snapshot.placement_cap(used_before)
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -385,9 +497,10 @@ fn count_kept_drop(count: &[AtomicU64; COUNTS], why: KeptDrop, bytes: u64) {
 pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let c: [u64; COUNTS] = std::array::from_fn(|i| COUNT[i].swap(0, Relaxed));
     let mb = |b: u64| b >> 20;
-    let Some(f) = figures() else {
+    let Some(snapshot) = snapshot() else {
         return "; the card's budget: the system reports no figures, so nothing is bounded".to_owned();
     };
+    let f = snapshot.local;
     let mut by = [0u64; CLASSES.len()];
     for (pool, bytes) in a.largest(crate::hostmem::Place::Card) {
         by[class(pool) as usize] += bytes;
@@ -407,7 +520,30 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
             mb(all.saturating_sub(pooled))
         )
     });
-    format!(
+    format_budget_line(
+        snapshot,
+        &classes,
+        &heaps,
+        c,
+        crate::pager::stream_8gb_headroom(),
+        nonlocal_pressure(),
+    )
+}
+
+/// The budget part of line: the local target against the use, then the
+/// counts. With show_non_local the shared segment's sample from the same
+/// look is said too; without it the line is the old one exactly.
+fn format_budget_line(
+    snapshot: Snapshot,
+    classes: &str,
+    heaps: &str,
+    c: [u64; COUNTS],
+    split: bool,
+    show_non_local: bool,
+) -> String {
+    let f = snapshot.local;
+    let mb = |b: u64| b >> 20;
+    let mut text = format!(
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
          is with the required){heaps}; {}",
         mb(f.target()),
@@ -415,8 +551,16 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         if f.budget < f.system { " (--card-budget)" } else { "" },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
-        since_line(&c, crate::pager::stream_8gb_headroom()),
-    )
+        since_line(&c, split),
+    );
+    if show_non_local {
+        text.push_str(&format!(
+            "; non-local memory: {} MB in use of {} MB",
+            mb(snapshot.non_local_used),
+            mb(snapshot.non_local_budget),
+        ));
+    }
+    text
 }
 
 /// The counts `c` of [`line`], taken since the last line. With the split
@@ -545,5 +689,156 @@ mod near_tests {
         assert!(!parse_share_pool(Some("off")));
         assert!(parse_share_pool(Some("1")));
         assert!(parse_share_pool(Some(" 1 ")));
+    }
+}
+
+#[cfg(test)]
+mod nonlocal_tests {
+    use super::*;
+
+    const GB: u64 = 1 << 30;
+    const MB: u64 = 1 << 20;
+
+    fn sample(budget: u64, used: u64, shared_budget: u64, shared_used: u64) -> Snapshot {
+        Snapshot::from_video_memory(
+            [budget, used, shared_budget, shared_used],
+            0,
+            Some(false),
+            true,
+        )
+    }
+
+    fn local_sample(budget: u64, used: u64) -> Snapshot {
+        sample(budget, used, 0, 0)
+    }
+
+    #[test]
+    fn nonlocal_pressure_is_on_unless_zero_or_off() {
+        assert!(parse_nonlocal_pressure(None));
+        assert!(parse_nonlocal_pressure(Some("1")));
+        assert!(!parse_nonlocal_pressure(Some("0")));
+        assert!(!parse_nonlocal_pressure(Some("off")));
+        assert!(!parse_nonlocal_pressure(Some(" OFF ")));
+    }
+
+    #[test]
+    fn a_sample_preserves_both_segments_and_applies_the_asked_budget() {
+        let s = Snapshot::from_video_memory(
+            [12 * GB, 6 * GB, 10 * GB, 9 * GB],
+            8 * GB,
+            Some(false),
+            true,
+        );
+        assert_eq!(
+            (s.local.system, s.local.budget, s.local.used),
+            (12 * GB, 8 * GB, 6 * GB)
+        );
+        assert_eq!((s.non_local_budget, s.non_local_used), (10 * GB, 9 * GB));
+        assert_eq!(s.local.target(), 7680 * MB);
+    }
+
+    #[test]
+    fn tight_shared_memory_allows_one_placement_across_three_quarters() {
+        let s = sample(8 * GB, 5632 * MB, 1000 * MB, 950 * MB);
+        assert!(!s.spill_pressure(), "below 75% local: no spill yet");
+        assert!(
+            !placement_allows(s, 0, GB),
+            "6.5 GiB exceeds the normal 80% limit"
+        );
+        assert!(placement_allows(s, 0, 640 * MB), "6.125 GiB fits under 80%");
+        assert!(
+            !placement_allows(s, 640 * MB, 1),
+            "the previous placement already crossed 75%"
+        );
+    }
+
+    #[test]
+    fn at_three_quarters_local_tight_shared_memory_caps_at_three_quarters() {
+        let s = sample(8 * GB, 6 * GB, 1000 * MB, 950 * MB);
+        assert!(s.spill_pressure());
+        assert!(
+            s.is_pressed(),
+            "pressed although local use is under the near mark"
+        );
+        assert!(!near_budget(&s.local));
+        assert_eq!(s.placement_cap(6 * GB), 6 * GB);
+        assert!(!placement_allows(s, 0, 1));
+        assert!(!placement_allows(s, 0, 32 * MB));
+    }
+
+    #[test]
+    fn one_byte_below_three_quarters_keeps_the_normal_room() {
+        for (budget, used) in [(8 * GB, 6 * GB - 1), (8 * GB + 1, 6 * GB)] {
+            let s = sample(budget, used, GB, GB);
+            assert!(!s.spill_pressure(), "budget {budget} used {used}");
+            assert_eq!(s.placement_cap(used), budget / 10 * 8);
+            assert!(placement_allows(s, 0, 1));
+            let to_threshold = (budget - budget / 4) - used;
+            assert!(
+                !placement_allows(s, to_threshold, 1),
+                "at 75% the cap is 75%"
+            );
+        }
+    }
+
+    #[test]
+    fn tight_shared_memory_needs_95_percent_a_discrete_adapter_and_the_switch() {
+        let cases: [(u64, u64, u64, Option<bool>, bool); 6] = [
+            (6 * GB, 1000 * MB, 950 * MB - 1, Some(false), true),
+            (6 * GB, 0, u64::MAX, Some(false), true),
+            (6 * GB, 1000 * MB, 1100 * MB, Some(true), true),
+            (6 * GB, 1000 * MB, 1100 * MB, None, true),
+            (6 * GB, 1000 * MB, 1100 * MB, Some(false), false),
+            (4 * GB, 1000 * MB, 1100 * MB, Some(false), true),
+        ];
+        for (used, shared_budget, shared_used, uma, enabled) in cases {
+            let s = Snapshot::from_video_memory(
+                [8 * GB, used, shared_budget, shared_used],
+                0,
+                uma,
+                enabled,
+            );
+            assert!(!s.spill_pressure(), "{s:?}");
+            assert!(!s.is_pressed(), "{s:?}");
+            assert_eq!(s.placement_cap(used), 8 * GB / 10 * 8);
+            assert!(placement_allows(s, 0, 32 * MB), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn local_near_budget_alone_still_presses() {
+        assert!(!local_sample(8 * GB, 6 * GB).is_pressed());
+        assert!(local_sample(8 * GB, 8 * GB / 100 * 90).is_pressed());
+        assert!(local_sample(8 * GB, 8 * GB).is_pressed());
+    }
+
+    #[test]
+    fn the_budget_line_says_both_segments_only_when_asked() {
+        let s = Snapshot::from_video_memory(
+            [12 * GB, 6 * GB, 10 * GB, 9 * GB],
+            8 * GB,
+            Some(false),
+            true,
+        );
+        let counts = [17, 4, 5, 6 * MB, 7, 8, 19, 10, 11 * MB, 12, 13 * MB];
+        let on = format_budget_line(s, "cache 0", "; heaps", counts, true, true);
+        let off = format_budget_line(s, "cache 0", "; heaps", counts, true, false);
+        assert!(
+            on.contains(
+                "target 7680 of a budget of 8192 (--card-budget), the use under it by 1536"
+            ),
+            "{on}"
+        );
+        assert!(
+            on.contains(
+                "5 kept textures dropped for it (6 MB) and 12 for the kept side's ceiling (13 MB)"
+            ),
+            "{on}"
+        );
+        assert_eq!(
+            on,
+            format!("{off}; non-local memory: 9216 MB in use of 10240 MB")
+        );
+        assert!(off.ends_with("11 MB less than at 64 KiB"), "{off}");
     }
 }
