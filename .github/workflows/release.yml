@@ -102,7 +102,11 @@ jobs:
             exit 0
           fi
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft and (.name == "title-data" or .tag_name == "title-data")) | .assets[] | select(.name == "title-data.tar.gz.enc") | .id' | head -n 1)
-          if [ -z "$id" ]; then echo "no title-data.tar.gz.enc on a draft release named title-data"; exit 1; fi
+          if [ -z "$id" ]; then
+            echo "kind=stubs" >> "$GITHUB_OUTPUT"
+            echo "title data: key is set but no title-data.tar.gz.enc draft asset was found; building stubs" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # Unix-style path: GNU tar reads the "D:" of a Windows path as a remote host.
           td="$(cygpath -u "$RUNNER_TEMP")/td"
           mkdir -p "$td"
@@ -110,6 +114,13 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$(cygpath -w "$td.enc")" -pass env:KEY | tar -xz -C "$td"
           rm -f "$td.enc"
           test -d "$td/title-data"
+          # The archive may predate a source overlay the tree now expects. A missing overlay must
+          # not fail the whole release: build the playable stub layer and say so in the notes.
+          if [ ! -f "$td/title-data/apps-larp-src-hooks.rs" ] || [ ! -f "$td/title-data/crates-larp-hle-src-joinwake.rs" ]; then
+            echo "kind=stubs" >> "$GITHUB_OUTPUT"
+            echo "title data: archive is incomplete (missing source overlays); building stubs" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "LARP_TITLE_DATA=$(cygpath -w "$td/title-data")" >> "$GITHUB_ENV"
           echo "kind=full" >> "$GITHUB_OUTPUT"
           echo "title data: built in" >> "$GITHUB_STEP_SUMMARY"
