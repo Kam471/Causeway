@@ -2309,14 +2309,26 @@ impl Picks {
 /// `ranges` in order, those that meet joined.
 fn joined(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     ranges.sort_unstable();
-    let mut out: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        match out.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => out.push((start, end)),
+    // Reuse the change snapshot under the heap lock (from vodka a99e7d9,
+    // GPL-3.0-or-later). Write each span only when complete, always
+    // behind the next unread range.
+    let Some(&(mut start, mut end)) = ranges.first() else {
+        return ranges;
+    };
+    let mut kept = 0;
+    for i in 1..ranges.len() {
+        let (from, to) = ranges[i];
+        if from <= end {
+            end = end.max(to);
+        } else {
+            ranges[kept] = (start, end);
+            kept += 1;
+            (start, end) = (from, to);
         }
     }
-    out
+    ranges[kept] = (start, end);
+    ranges.truncate(kept + 1);
+    ranges
 }
 
 /// Whether one of the ranges of [`joined`] meets `[start, end)`.
@@ -8467,6 +8479,23 @@ fn skip_plain_used_by() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_reuses_change_storage_and_keeps_gaps() {
+        let changes = vec![
+            (20, u64::MAX),
+            (8, 10),
+            (0, 4),
+            (1, 2),
+            (4, 8),
+            (0, 4),
+            (19, 21),
+        ];
+        let storage = changes.as_ptr();
+        let joined = super::joined(changes);
+        assert_eq!(joined, [(0, 10), (19, u64::MAX)]);
+        assert_eq!(joined.as_ptr(), storage);
+    }
 
     #[test]
     fn a_draw_with_no_slot_and_no_index_is_slotless() {
