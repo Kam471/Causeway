@@ -249,6 +249,7 @@ export const META: Record<string, Meta> = {
   LARP_VODKA_BYTE_VIEWS: ['Byte views', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
   LARP_VODKA_AVX2_COPY: ['AVX2 copies', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
   LARP_SAFECOPY_NT: ['Streaming copies for big uploads', 'performance', 'Big copies stream past the CPU cache. Needs AVX2 copies on. 0 = plain', INV],
+  LARP_WATCH_LOCKFREE: ['Lock-free memory reads', 'performance', 'On by default. Reads skip the spans lock. 0 = old locked path', INV],
   LARP_VODKA_MIPS_TRIM_ONCE: ['Mip trim once', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
   LARP_VODKA_SKIP_USED_BY: ['Skip used-by', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
   // ab-1227 kit 2: on in the build, a "0" line turns them off

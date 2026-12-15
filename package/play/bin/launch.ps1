@@ -78,6 +78,7 @@ $env:LARP_VODKA_SCRATCH_WORDS = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 3
 $env:LARP_VODKA_BYTE_VIEWS = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_VBIB_DEDUP = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_AVX2_COPY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+# $env:LARP_WATCH_LOCKFREE = "0"  # on by default (VODKA PR #2867, skuza-oss/vodka): a title-memory read that cannot overlap a mapping change registers lock-free and drops without the spans lock; uncomment for the old locked path
 # $env:LARP_SAFECOPY_NT = "0"  # on by default (VODKA PR #2869, skuza-oss/vodka): copies of 4096 bytes or more use AVX2 non-temporal streaming stores so a large upload does not evict hot title/layer data from CPU cache; only with LARP_VODKA_AVX2_COPY on (off above); uncomment for the old plain AVX2 stores
 $env:LARP_VODKA_MIPS_WAVE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_MIPS_TRIM_ONCE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain

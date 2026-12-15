@@ -327,6 +327,8 @@ const INVERTED = [
   // VODKA PRs #2869/#2871 pickups: on in the build, a commented "0" line restores each old path
   'LARP_SAFECOPY_NT',
   'LARP_IDLE_KEY_POLL',
+  // VODKA PR #2867 pickup: on in the build, a commented "0" line restores the locked spans path
+  'LARP_WATCH_LOCKFREE',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

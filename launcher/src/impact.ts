@@ -144,6 +144,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'The game stops asking about every key when no key was touched.',
     detail: 'From VODKA pull request 2871 (skuza-oss/vodka, GPL-3.0-or-later), adapted: the keyboard scan runs only when GetLastInputInfo shows new key or mouse input past a 32 ms settle, a held key, a focus change, a window key or focus message, or a 1 second safety rescan; a failed last-input query always scans. On by default in the layer; a "0" line restores the old scan every poll over the full key range exactly. Runtime only in the warm manifest input group; no shader cache impact. Not measured here.',
   },
+  LARP_WATCH_LOCKFREE: {
+    fps: 'not measured', risk: 'watch', why: 'On: a read that cannot overlap a mapping change takes no lock at all.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Checking title memory while a copy runs no longer queues on one lock.',
+    detail: 'From VODKA pull request 2867 (skuza-oss/vodka, GPL-3.0-or-later), adapted behind this switch: while no mapping change is active, a no-wait title-memory read registers in a 64-slot lock-free counter table (a Dekker SeqCst handshake with the change side) and drops without the spans mutex; a change still waits for every fast reader, and readers take the old mutex path whenever a change is active or waiting. Default on in the layer; a "0" line restores the old locked registration and drop exactly. Unit-tested (switch parse, fast-path exclusion, concurrent readers against remappers); not measured live yet, no shader-cache impact (runtime-only in the warm manifest).',
+  },
   LARP_RT_UPDATE_REVALIDATE: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
