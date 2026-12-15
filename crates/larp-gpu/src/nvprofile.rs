@@ -412,7 +412,17 @@ pub fn ensure() -> Outcome {
 /// said in one line; a failure leaves the steps to the user.
 pub(crate) fn apply() {
     let setting = format_args!("{SETTING:#010x}");
-    match ensure() {
+    let outcome = ensure();
+    // The device-removal report names a heap whose bit is not in the
+    // profile (or was written only now, which the driver may have read
+    // past): told to 'crate::nvheap' once, before the device is made.
+    match &outcome {
+        Outcome::Set { .. } => crate::nvheap::shader_heap_is(crate::nvheap::Heap::Set),
+        Outcome::Written(..) => crate::nvheap::shader_heap_is(crate::nvheap::Heap::Written),
+        Outcome::Refused { .. } => crate::nvheap::shader_heap_is(crate::nvheap::Heap::Unset),
+        Outcome::NotHere(..) => {}
+    }
+    match outcome {
         Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
         Outcome::Set { now, matched } => tracing::info!(
             %setting,

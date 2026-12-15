@@ -167,6 +167,7 @@ mod cullfirst;
 mod pickwatch;
 #[cfg(feature = "diagnostics")]
 mod texlevels;
+pub mod nvheap;
 mod tdr;
 mod texture;
 mod titleviews;

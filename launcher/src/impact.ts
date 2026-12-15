@@ -756,6 +756,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Gives an 8 GB card a bigger automatic streaming budget with room left for the rest of the game.',
     detail: 'From larpcity PR #6865 by aptenstudio (GPL-3.0-or-later), adapted to Causeway shapes: Causeway had no automatic stream budget at all (only an explicit --stream-budget lowered the pool), so the switch on takes the automatic budget upstream already had and gives it the new headroom formula; switch off restores Causeway pre-port exactly (no automatic lowering, kept-drop counts summed in the one old log clause). UMA stays a third of the room; at or over 10 GiB nothing automatic happens; an automatic share at or above the title pool is logged at info now, not warn. Upstream Pressure thinning step is not ported: this tree has no Pressure machine to take its pool-full hold out of. Kept-drop reasons (target versus kept-side ceiling) are counted apart in the log. Not measured on this PC yet, no shader-cache impact (runtime-only in the warm manifest).',
   },
+  LARP_TDR_ADVICE: {
+    fps: 'no cost', risk: 'safe', why: 'On by default: log text only on the device-removal path; advises a longer TdrDelay only for timeout-like reasons and names NVIDIA\'s shader heap when its driver-profile bit is unset.',
+    speed: 'good', ...SAME,
+    simple: 'Crash logs give the right advice instead of telling everyone to raise TdrDelay.',
+    detail: 'From larpcity PR #6875 by gamingwithhomie (GPL-3.0-or-later), adapted: this tree had no removal-time advice and its shader heap is a driver-profile bit set at startup by nvprofile::apply, so crate::nvheap records the startup outcome; a "0"/"off" line restores the old report exactly. Log text only; not measured live, no shader-cache impact.',
+  },
   LARP_STAGE_SLOT_RECLAIM: {
     fps: 'not measured', risk: 'safe', why: 'On by default: when a recording thread exits, the staging descriptor slots it took but never used go back to the free list and its sweep entry is pruned, instead of up to a block of slots per exited thread being held for the whole run.',
     speed: 'meh', ...SAME,
