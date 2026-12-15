@@ -2290,6 +2290,55 @@ static SL_SIDE: Mutex<Option<Presenting>> = Mutex::new(None);
 /// Whether the last present was made with DLSS-G on: Streamline's state is
 /// of the present before, so the first after one without is not read.
 static SL_GIVEN_LAST: AtomicBool = AtomicBool::new(false);
+
+/// Presents DLSS-G stays off after a switch-off before it is asked on again
+/// (vodka pull request 2725, GPL-3.0-or-later, adapted): an off followed by
+/// an on at the very next present (a one-frame pause, or the stuck
+/// watchdog's own toggle below) can leave DLSS-G reporting on while showing
+/// one frame a present, and the toggle then repeats the same cycle. While
+/// held, the present goes out without generation; DLSS-G is already off and
+/// keeps its resources, and no switch-on call is made.
+const SL_OFF_HOLD: u32 = 3;
+static SL_OFF_LEFT: AtomicU32 = AtomicU32::new(0);
+
+/// LARP_FG_OFF_HOLD (default on; 0/off/false/no gives the old immediate
+/// re-enable): the hold-off above.
+fn fg_off_hold_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn fg_off_hold() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = fg_off_hold_from(std::env::var("LARP_FG_OFF_HOLD").ok().as_deref());
+        crate::said_switch(
+            "LARP_FG_OFF_HOLD",
+            on,
+            "frame generation: DLSS-G stays off a few presents after a switch-off before it is asked on again",
+        )
+    })
+}
+
+/// What a switch-off arms: the hold length when on, nothing when off (the
+/// old immediate re-enable).
+fn fg_off_hold_arm(enabled: bool) -> u32 {
+    if enabled { SL_OFF_HOLD } else { 0 }
+}
+
+/// One present reaching the switch-on: (left, held) -- held while a hold
+/// remains, counting this present down. Off, or nothing left: not held and
+/// the count is untouched.
+fn fg_off_hold_step(left: u32, enabled: bool) -> (u32, bool) {
+    if enabled && left > 0 {
+        (left - 1, true)
+    } else {
+        (left, false)
+    }
+}
+
 /// Streamline's presents seen for generated frames, said when they stop and
 /// start ([`crate::fgresume`]).
 static SL_WATCH: Mutex<crate::fgresume::Watch> = Mutex::new(crate::fgresume::Watch::new());
@@ -2467,6 +2516,7 @@ fn sl_watch(why: Option<crate::fgresume::Why>, world: bool) {
 /// Streamline's frame generation off, its resources kept.
 fn streamline_off() {
     crate::streamline::dlssg(false, 1);
+    SL_OFF_LEFT.store(fg_off_hold_arm(fg_off_hold()), Relaxed);
     SL_GIVEN_LAST.store(false, Relaxed);
     SL_EACH.store(0, Relaxed);
     GENERATED_EACH.store(0, Relaxed);
@@ -2863,6 +2913,21 @@ fn streamline_frame(
             tracing::debug!(path = ?path, wanted_path = ?wanted_path, whole, "frame warp: FG present not warped (DLSS-G and the host both use the unwarped picture)");
         }
     }
+    // Held off after a switch-off (LARP_FG_OFF_HOLD, vodka pull request
+    // 2725): the present goes out without generation, as the off paths
+    // above do. A pending rearm cycle (LARP_SL_REARM_RELEASE) owns the
+    // next switch-on and is not held: its off is already the recovery.
+    let hold_on = fg_off_hold();
+    if hold_on && !crate::streamline::rearm_pending() {
+        let (left, held_off) = fg_off_hold_step(SL_OFF_LEFT.load(Relaxed), hold_on);
+        if held_off {
+            SL_OFF_LEFT.store(left, Relaxed);
+            *earlier = None;
+            *held(&SL_LAST_TAGGED) = None;
+            SL_GIVEN_LAST.store(false, Relaxed);
+            return false;
+        }
+    }
     let accepted = crate::streamline::dlssg(true, count);
     if keeps_earlier_after_on(resume_reset_on, accepted) {
         *earlier = Some(view);
@@ -2976,6 +3041,7 @@ fn streamline_frame(
                         crate::streamline::dlssg_rearm_off(count);
                     } else {
                         crate::streamline::dlssg(false, count);
+                        SL_OFF_LEFT.store(fg_off_hold_arm(fg_off_hold()), Relaxed);
                         SL_GIVEN_LAST.store(false, Relaxed);
                     }
                     tracing::warn!(
@@ -3541,6 +3607,27 @@ mod stuck_why_tests {
         // Off: the old unconditional keep, accepted or not.
         assert!(keeps_earlier_after_on(false, true));
         assert!(keeps_earlier_after_on(false, false));
+    }
+
+    #[test]
+    fn the_fg_off_hold_counts_down_present_by_present() {
+        let mut left = fg_off_hold_arm(true);
+        for expected in [SL_OFF_HOLD - 1, SL_OFF_HOLD - 2, 0] {
+            let (next, held_off) = fg_off_hold_step(left, true);
+            assert!(held_off);
+            assert_eq!(next, expected);
+            left = next;
+        }
+        assert_eq!(fg_off_hold_step(left, true), (0, false));
+        assert_eq!(fg_off_hold_arm(false), 0);
+        assert_eq!(fg_off_hold_step(2, false), (2, false));
+        assert!(fg_off_hold_from(None));
+        assert!(fg_off_hold_from(Some("1")));
+        assert!(fg_off_hold_from(Some("anything else")));
+        assert!(!fg_off_hold_from(Some("0")));
+        assert!(!fg_off_hold_from(Some(" OFF ")));
+        assert!(!fg_off_hold_from(Some("false")));
+        assert!(!fg_off_hold_from(Some("no")));
     }
 
     #[test]
