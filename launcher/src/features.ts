@@ -418,6 +418,7 @@ export const META: Record<string, Meta> = {
   LARP_DS_TRIGGERS: ['DualSense triggers', 'input', "The game's adaptive trigger effects", B],
   LARP_DS_TRIGGER_STRENGTH: ['Trigger strength', 'input', '100 = as the game asks', num('%', { min: 10, max: 100, step: 5, slider: true, unset: '100' })],
   LARP_DS_HAPTICS: ['DualSense haptics', 'input', 'Audio haptics on the actuators', B],
+  LARP_PAD_HAPTICS_REARM: ['Pad haptics rearm', 'input', 'Reconnecting the pad restarts haptics capture; stale frames are dropped', INV],
   LARP_DS_TOUCHPAD: ['DualSense touchpad', 'input', 'Map = pan and pinch on the map. Swipes = also the d-pad. Split = also menu', pick(unset('Click opens the map'), is('Off', '0'), is('Map', 'map'), is('Map and swipes', 'on'), is('Split', 'split'))],
   LARP_DS_TRIGGER_RUMBLE: ['Trigger rumble', 'input', 'Wall = a firm trigger wall instead of vibration. Also an F10 row', pick(unset('Vibration'), is('Wall', 'wall'))],
   LARP_RUMBLE: ['Pad motors', 'input', 'Also an F10 row', pick(unset('On'), is('Off', 'off'))],
