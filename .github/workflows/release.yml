@@ -173,6 +173,11 @@ jobs:
           $setup = Get-ChildItem 'target\release\bundle\nsis\*-setup.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $setup -or $setup.Length -lt 5000000) { throw "NSIS setup missing or too small" }
           $setup | Format-List Name,Length
+          $seven = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          if (Test-Path $seven) {
+            $listing = & $seven l $setup.FullName
+            if ($listing -notmatch 'payload\\play\\bin\\larp\.exe' -or $listing -notmatch 'payload\\layer-version\.txt') { throw "installer payload is not in the setup" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: launcher
