@@ -587,6 +587,7 @@ export const IMPACT: Record<string, Impact> = {
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'Repeat pipeline states are shared instead of rebuilt during startup.',
     detail: 'From VODKA pull request 2946 (skuza-oss/vodka, GPL-3.0-or-later): live pipeline creation keeps the eight most recent identical graphics states per creation thread and hands out the shared one, comparing every decoded field. Recorded streams, shader selection, keys and disk formats are unchanged. On by default; a "0" line restores a fresh state per pipeline. Not measured in game here yet.',
+  },
   LARP_PENDING_PIPELINE_BOX: {
     fps: 'not measured', risk: 'safe', why: 'On by default: pending pipeline records stay small until a pipeline is kept, saving memory under pressure.',
     speed: 'meh', picture: 'good', pictureText: 'same',
