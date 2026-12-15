@@ -71,7 +71,9 @@ test('recent highlights name 1.4.5 and 1.4.4 for those versions, newest first', 
   const v145 = recentHighlights('1.4.5')
   assert.ok(v145.some(l => l.includes('recap')))
   assert.ok(v145.some(l => l.includes('density')))
-  assert.ok(v145.some(l => l.includes('Ctrl+K')))
+  // the palette shipped in 1.4.6, not 1.4.5: it must not be claimed under 1.4.5
+  assert.ok(!v145.some(l => l.includes('Ctrl+K')))
+  assert.ok(recentHighlights('1.4.6').some(l => l.includes('Ctrl+K')))
   assert.ok(v145.some(l => l.includes('sixm p11.196')))
   assert.ok(v145.some(l => l.includes('logs export zip')))
   assert.ok(v145.some(l => l.includes('settings.ini audit')))

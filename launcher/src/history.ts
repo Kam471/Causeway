@@ -37,12 +37,21 @@ export function visibleHistory(sessions: SessionRecap[], max = HISTORY_ROWS_SHOW
   return sessions.slice(0, Math.max(0, max))
 }
 
-/** clean/error wording shared by a row; the detail text spells the rest out */
-export function historyOutcome(r: SessionRecap): { label: string; tone: 'ok' | 'bad' | 'warn' | 'muted' } {
+/** clean/error wording shared by a row; the detail text spells the rest out.
+ * A session still being written (the game is running) is not "Interrupted": its log
+ * simply has no ending yet, so it reads "This session so far" like the recap card. */
+export function historyOutcome(r: SessionRecap, inProgress = false): { label: string; tone: 'ok' | 'bad' | 'warn' | 'muted' } {
+  if (inProgress) return { label: 'This session so far', tone: 'warn' }
   if (r.outcome === 'clean') return { label: 'Clean', tone: 'ok' }
   if (r.outcome === 'error') return { label: 'Error', tone: 'bad' }
   if (r.outcome === 'interrupted') return { label: 'Interrupted', tone: 'warn' }
   return { label: 'Unknown', tone: 'muted' }
+}
+
+/** Copy history is only enabled with real sessions in hand: the loading/failed faces
+ * (history null) and an empty ready history have nothing to copy */
+export function historyCanCopy(history: SessionHistory | null): boolean {
+  return !!history?.sessions.length
 }
 
 export interface HistoryRow {
@@ -58,8 +67,8 @@ export interface HistoryRow {
 }
 
 /** the compact one-line facts for a history row, only for what the log actually said */
-export function historyRow(r: SessionRecap): HistoryRow {
-  const o = historyOutcome(r)
+export function historyRow(r: SessionRecap, inProgress = false): HistoryRow {
+  const o = historyOutcome(r, inProgress)
   return {
     when: formatWhen(r.started),
     duration: formatDuration(r.seconds),
@@ -118,8 +127,8 @@ export function sparkline(
  * text: history never carries log lines that could hold a user path (the backend clears
  * them too); counts and settings are enough here.
  */
-export function historyDetailLines(r: SessionRecap): string[] {
-  const o = historyOutcome(r)
+export function historyDetailLines(r: SessionRecap, inProgress = false): string[] {
+  const o = historyOutcome(r, inProgress)
   const head = [formatWhen(r.started) || 'unknown time', formatDuration(r.seconds), o.label.toLowerCase()]
   if (r.sourceName) head.push(r.sourceName)
   const out: string[] = [head.join(' · ')]
@@ -158,8 +167,8 @@ export function historyDetailText(r: SessionRecap, secrets: string[] = []): stri
  * user paths, friend codes and invite codes never appear. Secrets are the caller's
  * reportSecrets() (nicknames, friend codes, invite codes), as in the support report.
  */
-export function historyCopyText(sessions: SessionRecap[], secrets: string[] = []): string {
+export function historyCopyText(sessions: SessionRecap[], secrets: string[] = [], inProgressFirst = false): string {
   if (!sessions.length) return redact('Recent sessions: no readable session logs yet.\n', secrets)
-  const blocks = sessions.map(r => historyDetailLines(r).join('\n'))
+  const blocks = sessions.map((r, i) => historyDetailLines(r, inProgressFirst && i === 0).join('\n'))
   return redact('Recent sessions (newest first)\n\n' + blocks.join('\n\n') + '\n', secrets)
 }

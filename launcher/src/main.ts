@@ -84,10 +84,10 @@ import type { PcCounts, PcFixResult, PrepProgress, ReportInput } from './wins.ts
 import { vramGb } from './autoset-pick'
 import type { Detected } from './autoset-pick'
 import { formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from './recap.ts'
-import { coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist } from './coop-recap.ts'
+import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist } from './coop-recap.ts'
 import type { CoopRecap } from './coop-recap.ts'
 import type { SessionRecap } from './recap.ts'
-import { HISTORY_COLLAPSED_KEY, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
+import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
 import { buildCommandIndex, isPaletteShortcut, moveSelection, paletteCurrentValue, paletteMayOpen, searchCommands } from './command.ts'
@@ -331,6 +331,10 @@ let density: Density = storedDensity()
 let commandOpen = false
 let commandQuery = ''
 let commandSel = 0
+/** the results as last drawn: Enter and row clicks run exactly the highlighted drawn
+ * item, never a list recomputed after the draw (a snapshot reload in between could
+ * otherwise change which item a given index points at) */
+let commandDrawn: CommandItem[] = []
 let commandReturn: HTMLElement | null = null
 let railCollapsed = loadFlag(RAIL_KEY, false)
 let menuOpen = false
@@ -1594,6 +1598,9 @@ function weatherCardHtml(plain: boolean): string {
 
 /** the invite code the co-op host start wrote to play\coop-invite.txt (null: none yet) */
 let coopInvite: string | null = null
+/** the saved friend code (play\coop-friend.txt): held only so reportSecrets() can scrub it
+ * out of reports/exports; never shown. Refreshed best-effort with each co-op recap poll. */
+let coopFriendCode: string | null = null
 let invitePolledAt = 0
 /** join was picked and no code is saved yet: the field shows, nothing is written */
 let coopJoinPicked = false
@@ -1610,6 +1617,9 @@ let coopStatus: string | null = null
 /** the last co-op session's recap (coop_recap command): booleans and counts only, never codes or names */
 let coopRecap: CoopRecap | null = null
 let coopRecapLoading = false
+/** the last co-op recap load failed (distinct from still loading, so the card shows a
+ * failed face with a working Refresh instead of "Reading co-op files..." forever) */
+let coopRecapFailed = false
 const COOP_RECAP_COLLAPSED_KEY = 'causeway.coopRecapCollapsed'
 
 /** the co-op warning of the home, outside the closed settings so it is seen */
@@ -1682,15 +1692,15 @@ function iniShadowHtml(): string {
  * readiness checklist and a scrubbed copy. Collapsed state is remembered on this PC. */
 function coopRecapHtml(mode: string): string {
   const collapsed = store(COOP_RECAP_COLLAPSED_KEY) === '1'
-  const chip = coopRecapChip(coopRecap)
+  const chip = coopRecapChip(coopRecap, coopRecapFailed)
   const tools =
     `<span class="cw-coop-recap-tools">` +
     `<button type="button" class="btn sm ghost" data-action="coop-recap-refresh" title="Read the co-op files again"${coopRecapLoading ? ' disabled' : ''}>${coopRecapLoading ? 'Reading...' : 'Refresh'}</button>` +
-    `<button type="button" class="btn sm ghost" data-action="coop-recap-copy" title="Copy only scrubbed aggregates: no codes, names or paths">Copy co-op summary</button>` +
+    `<button type="button" class="btn sm ghost" data-action="coop-recap-copy" title="Copy only scrubbed aggregates: no codes, names or paths"${coopRecapCanCopy(coopRecap) ? '' : ' disabled'}>Copy co-op summary</button>` +
     `<button type="button" class="btn sm ghost" data-action="coop-recap-toggle" aria-expanded="${!collapsed}" title="Remembered on this PC">${collapsed ? 'Expand' : 'Collapse'}</button></span>`
   const head = `<div class="cw-coop-recap-head"><span class="cw-coop-recap-title">Last co-op session</span><span class="cw-coop-chip is-${chip.tone}">${esc(chip.text)}</span>${tools}</div>`
   if (collapsed) return `<div class="cw-coop-recap" id="cw-coop-recap">${head}</div>`
-  const lines = coopRecapLines(coopRecap).map(l => `<small class="quick-hint">${esc(l)}</small>`).join('')
+  const lines = coopRecapLines(coopRecap, coopRecapFailed).map(l => `<small class="quick-hint">${esc(l)}</small>`).join('')
   const items = coopRecap?.exists ? coopReadinessChecklist(coopRecap, mode) : []
   const checklist = items.length ? `<ul class="cw-coop-checklist">${items.map(i => `<li class="is-${i.tone}">${esc(i.text)}</li>`).join('')}</ul>` : ''
   return `<div class="cw-coop-recap" id="cw-coop-recap">${head}${lines}${checklist}</div>`
@@ -1779,16 +1789,28 @@ function drawMultiplayer(): void {
 async function loadCoopRecap(): Promise<void> {
   if (coopRecapLoading) return
   coopRecapLoading = true
+  const wasFailed = coopRecapFailed
+  coopRecapFailed = false
   try {
     const next = (await invoke<CoopRecap | null>('coop_recap')) ?? null
     coopRecapLoading = false
-    if (JSON.stringify(next) !== JSON.stringify(coopRecap)) {
+    // best-effort: keep the saved friend code current for reportSecrets(); never shown,
+    // and a failure here must not fail the recap itself
+    try {
+      coopFriendCode = (await invoke<string | null>('coop_friend')) ?? null
+    } catch {
+      // keep the last known code (or none); the shape patterns still scrub codes
+    }
+    if (JSON.stringify(next) !== JSON.stringify(coopRecap) || wasFailed) {
       coopRecap = next
       drawMultiplayer()
     }
   } catch {
-    // the card keeps the last recap (or none); the next poll tries again
+    // the card keeps the last recap; with none yet it shows the failed face (Refresh
+    // retries), and the next poll tries again either way
     coopRecapLoading = false
+    coopRecapFailed = true
+    drawMultiplayer()
   }
 }
 
@@ -2245,7 +2267,7 @@ function historyCardHtml(): string {
   const tools =
     `<span class="cw-recap-tools">` +
     `<button type="button" class="btn sm ghost" data-action="history-refresh" title="Read the recent session logs again"${sessionsLoading ? ' disabled' : ''}>${sessionsLoading ? 'Reading...' : 'Refresh'}</button>` +
-    `<button type="button" class="btn sm ghost" data-action="history-copy" title="Copy a plain summary of recent sessions (paths and codes scrubbed)">Copy history</button>` +
+    `<button type="button" class="btn sm ghost" data-action="history-copy" title="Copy a plain summary of recent sessions (paths and codes scrubbed)"${historyCanCopy(history) ? '' : ' disabled'}>Copy history</button>` +
     `<button type="button" class="btn sm ghost" data-action="history-collapse" aria-expanded="${!historyCollapsed}" title="Remembered on this PC">${historyCollapsed ? 'Expand' : 'Collapse'}</button></span>`
   if (!history) {
     const note = historyCardState(history, historyFailed) === 'failed'
@@ -2254,12 +2276,17 @@ function historyCardHtml(): string {
     return `<section class="cw-history" aria-label="Recent sessions"><span class="cw-recap-title">Recent sessions</span><span class="cw-recap-note">${note}</span>${tools}</section>`
   }
   const sessions = visibleHistory(history.sessions)
-  const spark = sparkline(history.sessions)
+  // the sparkline plots the same window the rows show (the newest HISTORY_ROWS_SHOWN),
+  // not every session the backend returned
+  const spark = sparkline(sessions)
+  // while the game runs, the newest log (play.log, still being written) is the session
+  // in progress, not an interrupted one — same override as the recap card
+  const liveFirst = running() && history.sessions[0]?.sourceName === 'play.log'
   const sparkHtml = spark
     ? `<div class="cw-history-sparkwrap"><svg class="cw-history-spark" viewBox="0 0 ${spark.width} ${spark.height}" role="img" aria-label="Base fps trend, ${Math.round(spark.min)} to ${Math.round(spark.max)}" preserveAspectRatio="none"><polyline points="${esc(spark.points)}" /></svg><span class="cw-history-sparknote">base fps trend</span></div>`
     : ''
-  const rows = sessions.map(r => {
-    const row = historyRow(r)
+  const rows = sessions.map((r, i) => {
+    const row = historyRow(r, liveFirst && i === 0)
     const key = historyKeyOf(r)
     const open = historyOpen.has(key)
     const bits = [
@@ -2273,12 +2300,12 @@ function historyCardHtml(): string {
       row.hitches > 0 ? `<span>${row.hitches} hitch${row.hitches === 1 ? '' : 'es'}</span>` : '',
     ].join('')
     const detail = open
-      ? `<div class="cw-history-detail">${historyDetailLines(r).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
+      ? `<div class="cw-history-detail">${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
       : ''
     return `<div class="cw-history-rowwrap"><button type="button" class="cw-history-row" data-action="history-toggle" data-history-key="${esc(key)}" aria-expanded="${open}" title="${open ? 'Hide detail' : 'Show detail'}">${bits}</button>${detail}</div>`
   }).join('')
   const note = history.skipped > 0
-    ? `<p class="cw-recap-note">${history.scanned} log${history.scanned === 1 ? '' : 's'} scanned · ${history.skipped} skipped (empty or unreadable)</p>`
+    ? `<p class="cw-recap-note">${history.scanned} newest log${history.scanned === 1 ? '' : 's'} checked · ${history.skipped} not shown (empty, unreadable, or past the newest shown)</p>`
     : ''
   const body = historyCollapsed
     ? ''
@@ -2362,6 +2389,7 @@ function drawCommandResults(): void {
   const host = el('command-results')
   if (!host) return
   const items = commandResultsNow()
+  commandDrawn = items
   if (commandSel >= items.length) commandSel = Math.max(0, items.length - 1)
   if (commandSel < 0 && items.length) commandSel = 0
   const kindLabel = (k: CommandItem['kind']) => (k === 'switch' ? 'Switch' : k === 'page' ? 'Page' : 'Action')
@@ -2520,8 +2548,7 @@ async function runCommandItem(item: CommandItem): Promise<void> {
 }
 
 function runSelectedCommand(): void {
-  const items = commandResultsNow()
-  const item = items[commandSel]
+  const item = commandDrawn[commandSel]
   if (item) void runCommandItem(item)
 }
 
@@ -4478,7 +4505,14 @@ let ramMb: number | null = null
 
 /** the secrets the report and the export zip leave out (names, friend codes, invite codes) */
 function reportSecrets(): string[] {
-  return [...friendSecrets(), ...(coopInvite ? [coopInvite] : []), ...(sw('LARP_COOP') ? [unq(sw('LARP_COOP')!.eff.val)].filter(v => v && v.toLowerCase() !== 'host') : [])]
+  const coopName = sw('LARP_COOP_NAME')
+  return [
+    ...friendSecrets(),
+    ...(coopInvite ? [coopInvite] : []),
+    ...(coopFriendCode ? [coopFriendCode] : []),
+    ...(sw('LARP_COOP') ? [unq(sw('LARP_COOP')!.eff.val)].filter(v => v && v.toLowerCase() !== 'host') : []),
+    ...(coopName?.eff.on ? [unq(coopName.eff.val)] : []),
+  ]
 }
 
 /** this PC from autoset_detect, cached (also feeds the ini audit's VRAM gate); null when unread */
@@ -5681,9 +5715,11 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     }
     case 'history-copy':
-      if (history) {
+      if (!historyCanCopy(history)) {
+        setNotice(historyFailed ? 'The session logs could not be read. Refresh, then copy.' : 'No recent sessions to copy yet.', true)
+      } else {
         try {
-          await navigator.clipboard.writeText(historyCopyText(history.sessions, reportSecrets()))
+          await navigator.clipboard.writeText(historyCopyText(history!.sessions, reportSecrets(), running() && history!.sessions[0]?.sourceName === 'play.log'))
           setNotice('Recent-session history copied. Paths and codes are scrubbed.')
         } catch {
           setNotice('Copying was refused by the webview.', true)
@@ -5753,6 +5789,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       await apply('reset_all', {})
       break
     case 'fg-fix-ngx': {
+      // like every other switch writer: refuse while the game runs (its callers also
+      // check, but the handler must not depend on them)
+      if (running()) {
+        setNotice('Close the game first, then switch frame generation to NGX.', true)
+        break
+      }
       const dir = variant('LARP_STREAMLINE_DIR', isNoStreamline) ?? "Join-Path $bin 'no-streamline'"
       await setSwitches([
         { name: 'LARP_FRAME_GENERATOR', on: false },
@@ -5795,6 +5837,10 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     }
     case 'coop-recap-copy': {
+      if (!coopRecapCanCopy(coopRecap)) {
+        setNotice(coopRecapFailed && !coopRecap ? "The co-op files could not be read. Refresh, then copy." : 'No co-op session to copy yet.', true)
+        break
+      }
       try {
         await navigator.clipboard.writeText(coopRecapSummaryText(coopRecap, reportSecrets()))
         setNotice('Co-op summary copied. No codes, names or paths.')

@@ -1,7 +1,7 @@
 // Recent-sessions history helpers: pure rows/sparkline/copy over synthetic recaps (no real log data).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory, HISTORY_ROWS_SHOWN } from '../src/history.ts'
+import { historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyOutcome, historyRow, sparkline, visibleHistory, HISTORY_ROWS_SHOWN } from '../src/history.ts'
 import type { SessionRecap } from '../src/recap.ts'
 
 function base(over: Partial<SessionRecap> = {}): SessionRecap {
@@ -105,6 +105,35 @@ test('history card distinguishes loading from a failed load', () => {
   assert.equal(historyCardState(null, true), 'failed')
   assert.equal(historyCardState({ sessions: [], scanned: 0, skipped: 0 }, false), 'ready')
   assert.equal(historyCardState({ sessions: [], scanned: 0, skipped: 0 }, true), 'ready')
+})
+
+test('the running session reads as in progress, not interrupted', () => {
+  const live = base({ outcome: 'interrupted', cleanEnd: false })
+  assert.deepEqual(historyOutcome(live, true), { label: 'This session so far', tone: 'warn' })
+  // even an errored-so-far live log is the session in progress, like the recap card
+  assert.equal(historyOutcome(base({ outcome: 'error' }), true).label, 'This session so far')
+  assert.equal(historyRow(live, true).outcomeLabel, 'This session so far')
+  assert.equal(historyRow(live).outcomeLabel, 'Interrupted')
+  assert.match(historyDetailLines(live, true)[0], /this session so far/)
+  assert.match(historyDetailLines(live)[0], /interrupted/)
+  // and the copy text labels the live newest session the same way when asked
+  assert.match(historyCopyText([live], [], true), /this session so far/)
+})
+
+test('copy is only enabled with sessions in hand', () => {
+  assert.equal(historyCanCopy(null), false)
+  assert.equal(historyCanCopy({ sessions: [], scanned: 0, skipped: 0 }), false)
+  assert.equal(historyCanCopy({ sessions: [base()], scanned: 1, skipped: 0 }), true)
+})
+
+test('the sparkline window is the displayed rows, not every returned session', () => {
+  const many = Array.from({ length: 12 }, (_, i) => base({ fpsMedian: 40 + i }))
+  const shown = visibleHistory(many)
+  const s = sparkline(shown)
+  assert.ok(s)
+  assert.equal(s.values.length, HISTORY_ROWS_SHOWN)
+  // newest 8 shown (fps 40..47 in backend order), plotted oldest first
+  assert.deepEqual(s.values, [47, 46, 45, 44, 43, 42, 41, 40])
 })
 
 test('collapse preference defaults to expanded', () => {
