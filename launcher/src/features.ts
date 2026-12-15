@@ -289,6 +289,7 @@ export const META: Record<string, Meta> = {
   LARP_BULK_16G: ['Pipeline workers on 16 GiB PCs', 'performance', 'Shader builds keep more workers on 16 GiB PCs when memory is low', INV],
   LARP_WATCHDOG_FEED_IDLE: ['Watchdog fed during stalls', 'performance', 'Watchdog fed while no frame begins, so a long hitch is ridden out', INV],
   LARP_LIVE_STATE_REUSE: ['Reused pipeline states', 'performance', 'Identical pipeline states are shared while pipelines are created live', INV],
+  LARP_PENDING_PIPELINE_BOX: ['Compact pending pipelines', 'performance', 'Pending pipeline records stay small until a pipeline is kept', INV],
   LARP_DSTORAGE_NORMAL: ['Normal streaming priority', 'performance', 'Texture streaming at normal priority', INV],
   LARP_SYSTEM_SHADER_CACHE: ['Keep the Windows shader copy', 'performance', 'Off: Windows keeps no second copy. Same FPS', B],
   LARP_ALIAS_OVERLAP_LIMIT: ['Water edge outline fix', 'picture', 'Fixes coloured outlines at water edges', INV],
