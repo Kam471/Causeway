@@ -280,6 +280,7 @@ const INVERTED = [
   // larpcity PR #6859 pickup: on in the build, a commented "0" line restores the old wait
   'LARP_FENCE_LATCH',
   // larpcity PRs #6856/#6855 pieces pickups: on in the build, a commented "0" line restores the old behaviour
+  'LARP_PIECES_RELEASE_TAKE',
   'LARP_PIECES_UPLOAD_ACCOUNT',
   // deep-dive-13 pickup: on in the build, a commented "0" line restores the old paths
   'LARP_CARD_BARRIERS',

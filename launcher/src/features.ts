@@ -200,6 +200,7 @@ export const META: Record<string, Meta> = {
   LARP_OPT_FENCE_WAIT: ['Fence wait', 'performance', 'On by default. 0 measured slower', INV],
   LARP_FENCE_LATCH: ['Fence wait latch', 'performance', 'On by default. A reached fence wait stays reached after a rewind', INV],
   LARP_PIECES_UPLOAD_ACCOUNT: ['Pieces upload accounting', 'performance', 'On by default. Takes deduct only queued bytes; cancels wake waiters', INV],
+  LARP_PIECES_RELEASE_TAKE: ['Fast streamed-geometry release', 'performance', 'On by default. A whole-page release takes each page list once', INV],
   LARP_CARD_BARRIERS: ['Card constants copy barriers', 'performance', 'On by default. Scoped copy barriers, no global UAV drain (Vodka)', INV],
   LARP_DESC_TABLE_EPOCH: ['Direct descriptor table refresh', 'performance', 'On by default. Direct view writes refresh cached tables (Vodka)', INV],
   LARP_DESC_REBIND: ['Descriptor refresh extent guard', 'performance', 'On by default. Refreshes clamp to the logical buffer extent (larp PR 6873)', INV],

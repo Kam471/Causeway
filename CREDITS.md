@@ -112,3 +112,4 @@ These are not part of this repository. Each keeps its own licence.
 | VODKA PR #2886 | fantastic-candy | GPL-3.0-or-later | Stop leaking descriptor heap snapshots: per-thread reused range buffers under a generation instead of a leaked boxed list per heap make/drop (`LARP_DESC_SNAPSHOT_RELEASE`), adapted. |
 | VODKA PR #2855 | skuza-oss/vodka | GPL-3.0-or-later | Empty staging sets given back at once instead of queueing behind a live list (`LARP_STAGE_EMPTY_SET_FAST`), adapted; the upstream sweep reclaim was already covered here by larpcity PR #6885 (`LARP_STAGE_SLOT_RECLAIM`), so only the empty-set piece is ported. |
 | VODKA PR #2874 | skuza-oss/vodka | GPL-3.0-or-later | Creations already on disk skip their record copy in the save queue after the first scan (`LARP_CREATED_RECORD_SKIP`), adapted. |
+| VODKA PR #2844 | skuza-oss/vodka | GPL-3.0-or-later | Whole-page streamed-geometry release take without scanning every piece (`LARP_PIECES_RELEASE_TAKE`), adapted. |

@@ -237,6 +237,22 @@ pub(crate) fn pieces_upload_account() -> bool {
     )
 }
 
+/// A pager release whose edges both sit on whole pages takes each covered
+/// page's piece list once instead of re-checking every piece for overlap
+/// (`LARP_PIECES_RELEASE_TAKE`, default on; `0` or `off` restores the old
+/// overlap-filtered `pieces::State::meeting` scan). From VODKA pull
+/// request 2844 (skuza-oss/vodka, GPL-3.0-or-later), whose `pieces.rs`
+/// matches this tree's shape.
+#[inline]
+pub(crate) fn pieces_release_take() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_PIECES_RELEASE_TAKE",
+        "a whole-page streamed-geometry release takes each page's piece list once",
+    )
+}
+
 #[inline]
 pub(crate) fn opt_release_held() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
