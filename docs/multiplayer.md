@@ -91,7 +91,7 @@ code copied. Holding L3 + R3 for a second steps the performance panel like F9 (`
 | `coop-invite.txt` | script | the host's invite code |
 | `coop-crash.txt` | `launch.ps1` | `time=`, `exit=`, `coop=host` or `join`, when a co-op game ended with an error: the launcher offers a rejoin for 15 minutes, and the offer says about how long is left |
 
-The multiplayer card's "Last co-op session" recap reads those files (and `coop-server\server.log`) read-only through the `coop_recap` command: mode, outcome, the crash rejoin window, readiness booleans from `coop-ready.txt`, and join/leave and warning/error counts from the server log. Invite codes and player names never leave the launcher; "Copy co-op summary" copies only those scrubbed aggregates.
+The multiplayer card's "Last co-op session" recap reads those files (and `coop-server\server.log`) read-only through the `coop_recap` command: mode, outcome, the crash rejoin window, readiness booleans from `coop-ready.txt`, and join/leave and warning/error counts from the server log. It also checks the installed sixm DLLs in `play\bin\mods` read-only: their SHA-256 against the hashes pinned in `multiplayer.ps1` (hashed once, then cached by file size and time, so the card's polling does not rehash them), reported only as pinned, older-or-different, missing or unknown. The checklist shows that state instead of a standing line, and "Copy co-op summary" includes it. Invite codes and player names never leave the launcher; "Copy co-op summary" copies only those scrubbed aggregates. This is a read-only display check: nothing is downloaded, replaced or written back, and there is no new switch for it.
 
 ## If a friend cannot get in
 
@@ -175,6 +175,8 @@ release page. sixm is GPL-3.0-or-later; its licence comes with it.
 
 New release: change `$release`, both zip `Sha256` values, the `$modFiles` DLL hashes and
 `$serverExeSha256` in `package/play/bin/multiplayer.ps1`, and the sixm entry (url, sha256, size)
-in `launcher/src-tauri/src/deps.rs`. Check every hash against the release's `SHA256SUMS.txt`
+in `launcher/src-tauri/src/deps.rs`. The matching pin constants in
+`launcher/src-tauri/src/coop_recap.rs` are checked against `multiplayer.ps1` by a test, so
+they move together. Check every hash against the release's `SHA256SUMS.txt`
 before pinning. A new protocol
 number (`p12`) also changes the file names and the server zip's folder name.
