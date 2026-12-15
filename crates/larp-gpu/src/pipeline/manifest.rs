@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 57] = [
+const RUNTIME_ONLY: [&str; 58] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -141,6 +141,9 @@ const RUNTIME_ONLY: [&str; 57] = [
     // (LARP_STAGE_SLOT_RECLAIM, larpcity PR #6885): descriptor-slot
     // bookkeeping only; no pipeline's description follows from it.
     "LARP_STAGE_SLOT_RECLAIM",
+    // Ray tracing update revalidation (LARP_RT_UPDATE_REVALIDATE, larpcity PR #6887):
+    // build-record bookkeeping only; no pipeline description follows from it.
+    "LARP_RT_UPDATE_REVALIDATE",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

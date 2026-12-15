@@ -129,6 +129,7 @@ $env:LARP_FULLSCREEN = "on"  # borderless over the monitor
 $env:LARP_HDR_PAPER_WHITE = "150"  # quality: SDR UI brightness on the HDR10 output, nits (80..500)
 $env:LARP_RAY_TRACING = "reduced"  # perf: ray-traced dynamic shadows off, RT lighting on (remove to restore medium shadows)
 $env:LARP_RT_FAST_TRACE = "1"  # perf: structures built to be walked, not to be built (same geometry and hits; 0 = the title flags, 2 = every build)
+# $env:LARP_RT_UPDATE_REVALIDATE = "1"  # deep-dive-13 (larpcity PR #6887): ray tracing updates are rechecked when recorded and a fallback full build reacquires its span; on by default, 0/off restores the old reserved-size build
 $env:LARP_F16_NATIVE = "1"  # perf: the 16-bit narrowing by a shorter sequence, bit-identical to the emulation (GIMZZY 3.0 port; first start rebuilds the shader cache)
 $env:LARP_MESH_EXACT = "1"
 $env:LARP_WEATHER_FIX = "1"  # 12-09: weather and seasons move again (sov87/DILIH #209); the season catch-up is saved: data backed up first

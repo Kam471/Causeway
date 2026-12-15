@@ -1887,8 +1887,22 @@ pub(crate) fn freed(at: u64) -> bool {
 /// not hand out), the block's size for a block's own address, else 0; with the block's
 /// reserved buffer and `dest`'s offset in it. `None`: in no block of ours. Calls the arena's
 /// entries, which take a lock of the title's: with no lock of the layer held.
-#[allow(clippy::type_complexity)]
-fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)>)> {
+#[derive(Clone)]
+struct BlockRange {
+    resource: ID3D12Resource,
+    range: u64,
+    sparse: Option<(Arc<Sparse>, u64)>,
+}
+
+impl BlockRange {
+    /// Acquire backing at the original sparse block and offset without calling the title arena.
+    fn sparse_span(&self, bytes: u64) -> Option<Arc<Span>> {
+        let (sparse, offset) = self.sparse.as_ref()?;
+        sparse.span(*offset, bytes).map(Arc::new)
+    }
+}
+
+fn range_at(dest: u64) -> Option<BlockRange> {
     let in_arena = crate::bvh::in_arena(dest);
     let handed = if in_arena { crate::bvh::handed_out(dest) } else { 0 };
     let mut b = blocks();
@@ -1904,7 +1918,7 @@ fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)
     } else {
         0
     };
-    Some((block.resource.clone(), range, block.sparse.clone().map(|s| (s, dest - base))))
+    Some(BlockRange { resource: block.resource.clone(), range, sparse: block.sparse.clone().map(|s| (s, dest - base)) })
 }
 
 /// `LARP_RT_RANGE_BOUND` (on): every build is bounded by the range the title gave its
@@ -1912,6 +1926,19 @@ fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)
 fn rt_range_bound() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch_on("LARP_RT_RANGE_BOUND"))
+}
+
+/// `LARP_RT_UPDATE_REVALIDATE` (default on, `0` or `off` restores): from larpcity pull
+/// request 6887 (ExzoTikStyle, GPL-3.0-or-later), adapted. An update source is revalidated
+/// when its build is recorded (not only when the call reserved its span), and a build that
+/// falls back to a full build reacquires one bounded larger span. Causeway has no
+/// cached-decode path and its refit-lease routing is kept as it is, so upstream batch
+/// refusal reordering is not ported: a refusal here still ends the record at once, and the
+/// room check under the map in `record_jobs` remains the guard that no build writes past
+/// its span or range.
+fn rt_update_revalidate() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch_on("LARP_RT_UPDATE_REVALIDATE"))
 }
 
 /// The bytes a build writes at its destination: an update, the standing structure's size
@@ -1944,7 +1971,7 @@ fn placed(
     dest: u64,
     need: u64,
     what: &'static str,
-) -> Option<(ID3D12Resource, Option<Arc<Span>>, u64)> {
+) -> Option<(BlockRange, Option<Arc<Span>>)> {
     let refuse = |why: Option<usize>| {
         if let Some(why) = why {
             C[why].fetch_add(1, Ordering::Relaxed);
@@ -1953,8 +1980,9 @@ fn placed(
         None
     };
     match range_at(dest) {
-        None | Some((_, 0, _)) => refuse(Some(C_UNPLACED)),
-        Some((_, range, _)) if need > range => {
+        None | Some(BlockRange { range: 0, .. }) => refuse(Some(C_UNPLACED)),
+        Some(block) if need > block.range => {
+            let range = block.range;
             static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
                 tracing::warn!(
@@ -1968,9 +1996,9 @@ fn placed(
             }
             refuse(Some(C_LARGER))
         }
-        Some((block, range, None)) => Some((block, None, range)),
-        Some((block, range, Some((sparse, at)))) => match sparse.span(at, need) {
-            Some(span) => Some((block, Some(Arc::new(span)), range)),
+        Some(block) if block.sparse.is_none() => Some((block, None)),
+        Some(block) => match block.sparse_span(need) {
+            Some(span) => Some((block, Some(span))),
             None => refuse(None),
         },
     }
@@ -2395,6 +2423,7 @@ fn rt_read_inplace() -> bool {
 }
 
 /// One structure of a call, as the host builds it.
+#[derive(Default)]
 struct Job {
     dest: u64,
     top: bool,
@@ -2422,7 +2451,13 @@ struct Job {
     info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
     /// A build's: the [`Block`] its destination lies in ([`placed`]). `None` for a rehydrate's
     /// (a prebuilt structure, in a [`Slab`]).
-    block: Option<ID3D12Resource>,
+    block: Option<BlockRange>,
+    /// The signature of this job inputs (see geom_signature; set by size_job), checked
+    /// against a standing source before an in-place update is reserved or recorded.
+    geom_sig: u64,
+    /// The bytes reserved for this job at its destination (see placed), including when a
+    /// later job of the same call updates it.
+    placed_bytes: u64,
     /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
     /// taken for ([`placed`]).
     span: Option<(Arc<Span>, u64)>,
@@ -2445,6 +2480,28 @@ struct Job {
     /// Bottom level: where each geometry's triangles are in title memory, for the report.
     #[cfg(feature = "diagnostics")]
     sources: Vec<Source>,
+}
+
+impl Job {
+    /// The reservation for this job: the source it may update, where an earlier job of
+    /// the same call at this destination supersedes the map snapshot (its reserved bytes
+    /// and layout), else the mapped source. A leased earlier job supersedes with no
+    /// title-addressed source, so this reserves a full build; the refit-lease routing in
+    /// `built` decides leased jobs before this is reached.
+    fn reservation(&self, earlier: &[Job], mapped: impl FnOnce() -> Option<BuildSource>) -> BuildPlan {
+        let current = if self.flags & 0x20 == 0 {
+            None
+        } else if let Some(prior) = earlier.iter().rev().find(|j| j.dest == self.dest) {
+            (!prior.leased).then_some(BuildSource {
+                layout: (prior.top, prior.flags & 0x1 != 0, prior.flags & !0x20, prior.geom_sig),
+                bytes: prior.placed_bytes,
+                gpu: self.dest,
+            })
+        } else {
+            mapped()
+        };
+        plan_build(current, self.top, self.flags, self.geom_sig, self.dest, self.info.ResultDataMaxSizeInBytes)
+    }
 }
 
 /// In place of the DLL's `BuildRaytracingAccelerationStructureBatched2X(list, count, descs)`:
@@ -2495,7 +2552,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 let prebuilt = mapped.is_some_and(|s| s.5 && !s.6);
                 let leased = mapped.filter(|s| s.6).map(|_| takes_update);
                 // (the arena's entry is read with no lock of this module held, as `placed` does)
-                let title_range = range_at(dest).map(|(_, range, _)| range);
+                let title_range = range_at(dest).map(|b| b.range);
                 (need, what) = match standing {
                     Some(size) => (size, "an update"),
                     None => (full, "an update with no structure, a full build"),
@@ -2518,6 +2575,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                         job.span = None;
                         job.range = 0;
                         job.scratch = None;
+                        job.placed_bytes = full;
                         jobs.push(job);
                         continue;
                     }
@@ -2527,6 +2585,20 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                     }
                     Refit::Title => {}
                 }
+            } else if rt_update_revalidate() {
+                // Revalidated reservation: an earlier job of this call at the same
+                // destination supersedes the map snapshot, and only a source that takes
+                // this update (level, updatable, build flags and geometry signature, at
+                // this address) reserves its standing bytes; anything else reserves a
+                // full build (record_jobs makes the same decision again under the map).
+                let plan = job.reservation(&jobs, || {
+                    map_read().as_ref().and_then(|m| m.get(&dest)).map(BuildSource::from)
+                });
+                (need, what) = (plan.bytes, match (plan.updating(), update) {
+                    (true, _) => "an update",
+                    (_, true) => "an incompatible update, a full build",
+                    _ => "a build",
+                });
             } else {
                 // The old rule (`LARP_RT_REFIT_LEASE` off, or not an update): a structure that
                 // takes updates at the destination needs its standing bytes; anything else a
@@ -2540,7 +2612,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                     None => (full, "a build"),
                 };
             }
-            let Some((block, span, range)) = placed(dest, need, what) else {
+            let Some((block, span)) = placed(dest, need, what) else {
                 if routed {
                     REFIT[R_ENDED].fetch_add(1, Ordering::Relaxed);
                 }
@@ -2556,9 +2628,10 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 }
                 None => continue,
             };
+            job.range = block.range;
             job.block = Some(block);
             job.span = span.map(|s| (s, need));
-            job.range = range;
+            job.placed_bytes = need;
             job.scratch = scratch;
             jobs.push(job);
         }
@@ -2724,9 +2797,10 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         return;
     };
     // At the destination, in its block, when it fits the range the title gave it.
-    let Some((block, span, _)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
+    let Some((placement, span)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
         return;
     };
+    let block = placement.resource;
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         let mut m = map();
         let m = m.get_or_insert_with(BTreeMap::new);
@@ -2892,6 +2966,8 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         array: None,
         info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
         block: None,
+        geom_sig: 0,
+        placed_bytes: 0,
         span: None,
         range: 0,
         scratch: None,
@@ -2975,6 +3051,7 @@ fn size_job(ready: &Ready, job: &mut Job) {
         geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
     }
     let instances = if job.top && job.count > 0 { stand_in } else { 0 };
+    job.geom_sig = geom_signature(job.top, job.count, &job.geometries);
     let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
     // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
     unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
@@ -3219,7 +3296,8 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
             }
         }
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
-        let inputs = host_inputs(h.top, h.flags, h.count, &geometries, instances);
+        let flags = if rt_update_revalidate() { h.flags & !0x20 } else { h.flags };
+        let inputs = host_inputs(h.top, flags, h.count, &geometries, instances);
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
         // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
         unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
@@ -3746,8 +3824,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // structure, [`Lease`]): into the mapped one's range where that is one and large
             // enough (the console's rehydrate is in place too, at the same address), else into
             // a new range, and the mapped one's goes back when the new one replaces it.
+            let current_source = mapped.as_ref().map(|s| BuildSource {
+                layout: (s.0, s.1, s.6, s.7),
+                bytes: s.2,
+                gpu: s.4,
+            });
             let placed = match &job.block {
-                Some(block) => Some((block.clone(), job.dest, None)),
+                Some(block) => Some((block.resource.clone(), job.dest, None)),
                 None => match mapped.filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()) {
                     Some(s) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
@@ -3757,6 +3840,21 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                         .map(|l| (l.resource.clone(), l.gpu, Some(Arc::new(l)))),
                 },
             };
+            // LARP_RT_UPDATE_REVALIDATE: the source may have changed since the call reserved
+            // this span (an earlier build of the call, or a concurrent one, cleared or
+            // replaced it), making this a full build larger than the span. Reacquire one
+            // bounded larger span with no lock of the layer held; the room check under the
+            // map below still refuses anything that does not fit.
+            if rt_update_revalidate()
+                && let Some(block) = &job.block
+            {
+                let plan = plan_build(current_source, job.top, job.flags, geom_sig, job.dest, info.ResultDataMaxSizeInBytes);
+                if let Some(grow) = span_grow(plan.bytes, job.span.as_ref().map(|s| s.1), Some(block.range))
+                    && let Some(span) = block.sparse_span(grow)
+                {
+                    job.span = Some((span, grow));
+                }
+            }
             let mut m = map();
             let m = m.get_or_insert_with(BTreeMap::new);
             let Some((resource, gpu, lease)) = placed else {
@@ -4200,7 +4298,7 @@ fn instance_array(job: &Job) -> Option<Arc<Range>> {
         return Some(r.clone());
     }
     // (the title's arena entries take a lock of its own: with none of ours held)
-    let given = range_at(job.dest).map_or(0, |r| r.1);
+    let given = range_at(job.dest).map_or(0, |b| b.range);
     let most = top_asks().range(..=given).map(|(_, &count)| count).max().unwrap_or(0);
     let made = allocate(u64::from(most.max(job.count)) * 4, 0, true);
     match &made {
@@ -4446,6 +4544,57 @@ fn batch_needs_barrier(
 #[inline]
 fn update_compatible(existing: (bool, bool, u32, u64), top: bool, flags: u32, geom_sig: u64) -> bool {
     existing.0 == top && existing.1 && existing.2 == (flags & !0x20) && existing.3 == geom_sig
+}
+
+/// A standing source, as a build revalidates it: its layout (level, updatable, build
+/// flags, geometry signature), its bytes and its card address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BuildSource {
+    layout: (bool, bool, u32, u64),
+    bytes: u64,
+    gpu: u64,
+}
+
+impl From<&Structure> for BuildSource {
+    fn from(s: &Structure) -> Self {
+        Self { layout: (s.top, s.updatable, s.build_flags, s.geom_sig), bytes: s.size, gpu: s.gpu }
+    }
+}
+
+impl BuildSource {
+    fn can_update(self, top: bool, flags: u32, sig: u64, gpu: u64) -> bool {
+        flags & 0x20 != 0 && self.gpu == gpu && update_compatible(self.layout, top, flags, sig)
+    }
+}
+
+#[allow(dead_code)] // source is read by the pure-plan tests; production reads bytes/updating
+struct BuildPlan {
+    flags: u32,
+    source: u64,
+    bytes: u64,
+}
+
+impl BuildPlan {
+    fn updating(&self) -> bool {
+        self.flags & 0x20 != 0
+    }
+}
+
+/// The command mode and destination extent for the source currently at `gpu`: an update of
+/// a source that takes it writes the source bytes there; anything else is a full build
+/// (the update flag cleared) of the full size. From larpcity pull request 6887, adapted.
+fn plan_build(current: Option<BuildSource>, top: bool, flags: u32, sig: u64, gpu: u64, full: u64) -> BuildPlan {
+    match current {
+        Some(s) if s.can_update(top, flags, sig, gpu) => BuildPlan { flags, source: gpu, bytes: s.bytes },
+        _ => BuildPlan { flags: flags & !0x20, source: 0, bytes: full },
+    }
+}
+
+/// The bytes a reserved span must grow to for `plan_bytes`, bounded by the range the title
+/// gave the destination: `Some` only when the plan exceeds the span and fits the range.
+fn span_grow(plan_bytes: u64, span: Option<u64>, range: Option<u64>) -> Option<u64> {
+    let span = span?;
+    (plan_bytes > span && range.is_some_and(|r| plan_bytes <= r)).then_some(plan_bytes)
 }
 
 /// Stable signature of an RT structure's geometry/instance layout for validating in-place
@@ -6399,6 +6548,66 @@ mod range_bound_tests {
         assert_eq!(build_writes(true, None, 64_896), 64_896);
         // a range the arena no longer has admits no build
         assert!(build_writes(false, None, 1) > build_room(None, Some(0)));
+    }
+}
+
+#[cfg(test)]
+mod update_revalidate_tests {
+    use super::{BuildSource, Job, plan_build, span_grow};
+
+    fn source(bytes: u64) -> BuildSource {
+        BuildSource { layout: (false, true, 0x1, 17), bytes, gpu: 0x10000 }
+    }
+
+    fn job(flags: u32) -> Job {
+        let mut job = Job { dest: 0x10000, flags, geom_sig: 17, placed_bytes: 4096, ..Default::default() };
+        job.info.ResultDataMaxSizeInBytes = 8192;
+        job
+    }
+
+    #[test]
+    fn plan_revalidates_the_update_source() {
+        // a compatible source at this address: update in place at its bytes
+        let plan = plan_build(Some(source(4096)), false, 0x21, 17, 0x10000, 8192);
+        assert!(plan.updating() && plan.source == 0x10000 && plan.bytes == 4096 && plan.flags == 0x21);
+        // no source: a full build, the update flag cleared
+        let plan = plan_build(None, false, 0x21, 17, 0x10000, 8192);
+        assert!(!plan.updating() && plan.source == 0 && plan.bytes == 8192 && plan.flags == 0x1);
+        // a source at another address (a slab lease maps the same title address elsewhere)
+        let plan = plan_build(Some(BuildSource { gpu: 0x90000, ..source(4096) }), false, 0x21, 17, 0x10000, 8192);
+        assert!(!plan.updating() && plan.bytes == 8192);
+        // geometry or build-flag mismatch: a full build
+        assert!(!plan_build(Some(source(4096)), false, 0x21, 18, 0x10000, 8192).updating());
+        assert!(!plan_build(Some(source(4096)), false, 0x23, 17, 0x10000, 8192).updating());
+        // not an update at all: a full build whatever stands there
+        assert!(!plan_build(Some(source(4096)), false, 0x1, 17, 0x10000, 8192).updating());
+    }
+
+    #[test]
+    fn reservation_prefers_an_earlier_job_of_the_call() {
+        let later = job(0x21);
+        // an earlier job reserved the compacted 4096: the map snapshot (here 9999) is stale
+        let plan = later.reservation(&[job(0x21)], || Some(source(9999)));
+        assert!(plan.updating() && plan.bytes == 4096);
+        // an earlier leased job supersedes with no title-addressed source: a full build
+        let mut leased = job(0x21);
+        leased.leased = true;
+        let plan = later.reservation(&[leased], || Some(source(4096)));
+        assert!(!plan.updating() && plan.bytes == 8192);
+        // no earlier job: the mapped source decides
+        let plan = later.reservation(&[], || Some(source(4096)));
+        assert!(plan.updating() && plan.bytes == 4096);
+        let plan = later.reservation(&[], || None);
+        assert!(!plan.updating() && plan.bytes == 8192);
+    }
+
+    #[test]
+    fn span_grow_is_bounded_by_the_title_range() {
+        assert_eq!(span_grow(8192, Some(4096), Some(8192)), Some(8192));
+        assert_eq!(span_grow(8192, Some(4096), Some(4096)), None);
+        assert_eq!(span_grow(4096, Some(4096), Some(8192)), None);
+        assert_eq!(span_grow(8192, None, Some(8192)), None);
+        assert_eq!(span_grow(8192, Some(4096), None), None);
     }
 }
 
