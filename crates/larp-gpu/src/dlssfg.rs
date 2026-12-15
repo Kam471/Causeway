@@ -1492,20 +1492,26 @@ impl Presenting {
 
     /// The title's next frame is here: of what still waits, the generated
     /// pictures are let go and the title's own picture is shown now.
+    /// While the midframe wait bound is on and an anchor wait is pending,
+    /// the anchor and the generated pictures are retained instead (the
+    /// title's own picture is still shown now): the pacer shifts them
+    /// when the wait resolves and `take_due` counts the superseded ones.
+    /// Bound off: exactly the old clearing and letting go.
     fn catch_up(&mut self, host: &Host) {
-        self.anchor = None;
-        let waiting = std::mem::take(&mut self.waiting);
-        for (_, shown) in waiting {
-            match shown {
-                Shown::Generated(_) => {
-                    DROPPED.fetch_add(1, Relaxed);
-                }
-                Shown::Kept => {
-                    LATE.fetch_add(1, Relaxed);
-                    self.show(host, Shown::Kept);
-                }
-            }
+        let bound_on = midframe_wait_bound();
+        self.anchor = anchor_after_catch_up(bound_on, self.anchor);
+        let split = catch_up_split(
+            std::mem::take(&mut self.waiting),
+            catch_up_keeps_generated(bound_on, self.anchor.is_some()),
+        );
+        if split.dropped != 0 {
+            DROPPED.fetch_add(split.dropped, Relaxed);
         }
+        for _ in 0..split.kept {
+            LATE.fetch_add(1, Relaxed);
+            self.show(host, Shown::Kept);
+        }
+        self.waiting.extend(split.retained);
     }
 
     /// Waits until every list of ours has run (bounded: a removed device
@@ -1819,6 +1825,11 @@ fn switch(
             // The last frame's own picture before the caller presents this
             // one; then nothing of ours runs when all of it is released.
             p.catch_up(host);
+            // Generated pictures a bounded anchor wait retained are let
+            // go with the presenting side here, counted as dropped.
+            if !p.waiting.is_empty() {
+                DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+            }
             p.wait();
         }
         forget_inputs();
@@ -2175,8 +2186,10 @@ pub(crate) fn present(
     } else {
         p.present();
     }
-    // The steps start when the card has made that picture (`pacer`).
-    p.anchor = pace_from_made().then_some((p.sent, now));
+    // The steps start when the card has made that picture (`pacer`). While
+    // the midframe wait bound is on, an earlier pending anchor is
+    // retained, so its age reaches the bound under continued presenting.
+    p.anchor = anchor_at_present(midframe_wait_bound(), pace_from_made(), p.anchor, (p.sent, now));
     let step = p.interval / (each + 1);
     for k in 1..each {
         p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
@@ -3015,6 +3028,10 @@ fn midframe_wait_bound_from(value: Option<&str>) -> bool {
 /// which this tree does not have - here the anchor exists only while
 /// pacing-from-made is armed, so that is the armed case. The scheduled
 /// pictures still shift by at most the plain cap, exactly as before.
+/// While the bound is on, the earliest pending anchor is retained across
+/// presents (in `catch_up` and at the per-present anchor set), so
+/// continuing to present cannot restart the wait; generated waiting
+/// pictures stay queued until it resolves.
 fn midframe_wait_bound() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -3052,8 +3069,11 @@ enum AnchorWait {
     TimedOut,
 }
 
-/// `made` always ends the wait (no behaviour change when the card has
-/// signalled, whenever it signals); otherwise the wait ends at `limit`.
+/// `made` always ends the wait, whenever it signals; otherwise the wait
+/// ends at `limit`. A signal landing after the plain cap ends the wait
+/// then, and superseded generated pictures are skipped and counted as
+/// any late pictures are; a signal within the plain cap is timed
+/// exactly as before.
 fn anchor_wait_decision(made: bool, took: Duration, limit: Duration) -> AnchorWait {
     if made {
         AnchorWait::Made
@@ -3078,6 +3098,66 @@ fn anchor_stall(fence: u64, made: bool, took: Duration, limit: Duration) -> Opti
         AnchorWait::TimedOut => Some(AnchorStall { fence, waited: took, bound: limit }),
         AnchorWait::Made | AnchorWait::Wait => None,
     }
+}
+
+/// The anchor `catch_up` (run at every present) leaves behind: while the
+/// bound is on, a pending anchor survives, so its age reaches the bound
+/// under continuous presenting; off, it is cleared exactly as before.
+fn anchor_after_catch_up(bound_on: bool, pending: Option<(u64, Instant)>) -> Option<(u64, Instant)> {
+    if bound_on { pending } else { None }
+}
+
+/// The anchor a present leaves behind. Pacing-from-made off: none, as
+/// before. Bound on: the earliest pending anchor is retained (fence
+/// values are monotonic, so its completion is the first signal worth
+/// waiting on) and a fresh one is set only when none is pending. Bound
+/// off: the fresh anchor replaces any pending one, exactly as before.
+fn anchor_at_present(
+    bound_on: bool,
+    pace_armed: bool,
+    pending: Option<(u64, Instant)>,
+    fresh: (u64, Instant),
+) -> Option<(u64, Instant)> {
+    if !pace_armed {
+        None
+    } else if bound_on {
+        Some(pending.unwrap_or(fresh))
+    } else {
+        Some(fresh)
+    }
+}
+
+/// Whether `catch_up` keeps generated waiting pictures queued while an
+/// anchor wait is pending and bounded, instead of letting them go: the
+/// pacer then shifts them at the resolution and `take_due` shows the
+/// newest due one, counting the superseded ones.
+fn catch_up_keeps_generated(bound_on: bool, anchor_pending: bool) -> bool {
+    bound_on && anchor_pending
+}
+
+/// What a `catch_up` does with the pictures that still wait: the
+/// generated ones retained for the pacer (while bounded and pending),
+/// how many were let go, and how many of the title's own pictures it
+/// shows now.
+struct CatchUp {
+    retained: VecDeque<(Instant, Shown)>,
+    dropped: u64,
+    kept: u64,
+}
+
+/// Splits one `catch_up`'s waiting pictures: `Kept` is shown now (never
+/// retained - its texture is rewritten by the next frame), `Generated`
+/// is retained only while `keep_generated`, else let go.
+fn catch_up_split(waiting: VecDeque<(Instant, Shown)>, keep_generated: bool) -> CatchUp {
+    let mut split = CatchUp { retained: VecDeque::new(), dropped: 0, kept: 0 };
+    for (at, shown) in waiting {
+        match shown {
+            Shown::Generated(_) if keep_generated => split.retained.push_back((at, shown)),
+            Shown::Generated(_) => split.dropped += 1,
+            Shown::Kept => split.kept += 1,
+        }
+    }
+    split
 }
 
 /// Whether the pacer thread runs at `THREAD_PRIORITY_HIGHEST`
@@ -3396,8 +3476,9 @@ mod stuck_why_tests {
 #[cfg(test)]
 mod midframe_wait_tests {
     use super::{
-        AnchorStall, AnchorWait, Duration, anchor_stall, anchor_wait_decision, anchor_wait_limit,
-        midframe_wait_bound_from,
+        AnchorStall, AnchorWait, Duration, Instant, Shown, VecDeque, anchor_after_catch_up,
+        anchor_at_present, anchor_stall, anchor_wait_decision, anchor_wait_limit, catch_up_keeps_generated,
+        catch_up_split, midframe_wait_bound_from, take_due,
     };
 
     #[test]
@@ -3481,5 +3562,99 @@ mod midframe_wait_tests {
         );
         assert_eq!(anchor_stall(7, true, Duration::from_millis(260), limit), None);
         assert_eq!(anchor_stall(7, false, Duration::from_millis(10), limit), None);
+    }
+
+    #[test]
+    fn continuous_presenting_keeps_the_earliest_anchor_until_the_bound() {
+        // Regression (adv-fgwait): catch_up at every present plus a fresh
+        // anchor per present reset the stall clock, so the bound could
+        // never fire while presenting continued. With the bound on, the
+        // earliest pending anchor must survive every intervening present
+        // until its age reaches the limit, and then time out once.
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(33);
+        let limit = anchor_wait_limit(interval, interval / 4, true, true);
+        assert_eq!(limit, Duration::from_millis(250));
+        let mut pending = anchor_at_present(true, true, None, (41, t0));
+        for i in 1..=8u32 {
+            let now = t0 + interval * i;
+            // The next present runs catch_up first, then sets its anchor.
+            pending = anchor_after_catch_up(true, pending);
+            pending = anchor_at_present(true, true, pending, (41 + u64::from(i), now));
+            assert_eq!(pending, Some((41, t0)), "present {i} must not refresh the pending anchor");
+            let took = now.duration_since(t0);
+            let want = if took < limit { AnchorWait::Wait } else { AnchorWait::TimedOut };
+            assert_eq!(anchor_wait_decision(false, took, limit), want, "present {i}");
+        }
+        let took = interval * 8;
+        assert_eq!(
+            anchor_stall(41, false, took, limit),
+            Some(AnchorStall { fence: 41, waited: took, bound: limit })
+        );
+    }
+
+    #[test]
+    fn switch_off_clears_and_refreshes_the_anchor_as_before() {
+        let t0 = Instant::now();
+        let fresh = (43, t0 + Duration::from_millis(33));
+        // catch_up: bound on retains a pending anchor, off clears it.
+        assert_eq!(anchor_after_catch_up(true, Some((41, t0))), Some((41, t0)));
+        assert_eq!(anchor_after_catch_up(true, None), None);
+        assert_eq!(anchor_after_catch_up(false, Some((41, t0))), None);
+        // Present: bound on retains the earliest pending anchor, takes
+        // the fresh one only when none is pending; bound off always
+        // takes the fresh one; pacing-from-made off takes none.
+        assert_eq!(anchor_at_present(true, true, Some((41, t0)), fresh), Some((41, t0)));
+        assert_eq!(anchor_at_present(true, true, None, fresh), Some(fresh));
+        assert_eq!(anchor_at_present(false, true, Some((41, t0)), fresh), Some(fresh));
+        assert_eq!(anchor_at_present(true, false, Some((41, t0)), fresh), None);
+        assert_eq!(anchor_at_present(false, false, None, fresh), None);
+    }
+
+    #[test]
+    fn catch_up_retains_generated_pictures_while_the_bound_wait_is_pending() {
+        assert!(catch_up_keeps_generated(true, true));
+        assert!(!catch_up_keeps_generated(true, false));
+        assert!(!catch_up_keeps_generated(false, true));
+        assert!(!catch_up_keeps_generated(false, false));
+
+        let t0 = Instant::now();
+        let batch = || {
+            VecDeque::from([
+                (t0 + Duration::from_millis(8), Shown::Generated(1)),
+                (t0 + Duration::from_millis(16), Shown::Generated(2)),
+                (t0 + Duration::from_millis(24), Shown::Kept),
+            ])
+        };
+        let kept = catch_up_split(batch(), true);
+        assert_eq!((kept.kept, kept.dropped, kept.retained.len()), (1, 0, 2));
+        let dropped = catch_up_split(batch(), false);
+        assert_eq!((dropped.kept, dropped.dropped, dropped.retained.len()), (1, 2, 0));
+
+        // Across repeated presents the retained generated pictures stay
+        // queued (the title's own picture is shown each time) until the
+        // bound resolves; take_due then shows the newest due one and
+        // counts every superseded one, instead of catch_up silently
+        // letting them all go before the bound.
+        let interval = Duration::from_millis(33);
+        let mut queue = VecDeque::new();
+        let mut dropped_by_catch_up = 0u64;
+        for present in 0..3u32 {
+            let base = t0 + interval * present;
+            queue.push_back((base + Duration::from_millis(8), Shown::Generated(1)));
+            queue.push_back((base + Duration::from_millis(16), Shown::Generated(2)));
+            queue.push_back((base + Duration::from_millis(24), Shown::Kept));
+            let split = catch_up_split(std::mem::take(&mut queue), true);
+            dropped_by_catch_up += split.dropped;
+            assert_eq!(split.kept, 1, "present {present} shows its kept picture");
+            queue = split.retained;
+        }
+        assert_eq!(dropped_by_catch_up, 0);
+        assert_eq!(queue.len(), 6);
+        let Some((shown, skipped)) = take_due(&mut queue, t0 + Duration::from_millis(250)) else {
+            panic!("a due generated picture");
+        };
+        assert!(shown == Shown::Generated(2));
+        assert_eq!(skipped, 5);
     }
 }

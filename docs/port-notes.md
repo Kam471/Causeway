@@ -570,3 +570,14 @@ fix/refresh-midframe-wait at 3f1a41e7 (GPL-3.0-or-later). No shader-cache impact
   `midframe_wait_tests` (armed never-signalling bounded, armed early-signal,
   not-armed plain cap, switch parse/off, zero/large/huge intervals saturating,
   stall log fields). Upstream's live repro was not done and none was done here.
+- Follow-up (adv-fgwait): that first version's bound was unreachable while presenting continued, because
+  catch_up cleared the anchor at every present and a fresh anchor replaced it unconditionally, resetting
+  the stall clock each present (and catch_up let the generated waiting pictures go). While the bound is
+  on, catch_up now retains the earliest pending anchor and the generated waiting pictures (the title's
+  own picture is still shown at once), and a present sets a fresh anchor only when none is pending, so
+  the age reaches the bound and the warn fires once per stall. Bound off is the old clear/refresh/let-go
+  exactly; give-up (pause/failure) still clears the anchor and counts the queued pictures, and the FG-off
+  teardown counts retained generated pictures as dropped. Regression tests simulate repeated presents
+  (anchor retained to the bound with its stall fields; retained queue resolved by take_due with the
+  superseded count). A signal landing after the plain cap ends the wait when it lands, with superseded
+  generated pictures skipped and counted as any late pictures are.
