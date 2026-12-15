@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.23',
+    lines: [
+      'Layer v31: 8 GB graphics cards get more texture-streaming headroom, thinning can recover, and kept-texture drops are logged by reason',
+      'Launcher: a dedicated Updates & news page, real one-click optional runtime health on Play, game-file repair, larger hint-text contrast and a one-line Play title',
+    ],
+  },
+  {
     version: '1.4.22',
     lines: [
       'Plug and play: the setup now carries the play files and layer, provisions a new play folder on first use, and updates them on later starts without touching saves, settings, cache or launcher.json',
