@@ -241,6 +241,7 @@ export const META: Record<string, Meta> = {
   LARP_FINALS_FAST: ['Cheaper memory upkeep', 'performance', 'Cheaper per-frame memory bookkeeping', INV],
   LARP_RT_COUNTS_VRAM: ['RT counters on the card', 'performance', 'Ray tracing counters live in video memory', INV],
   LARP_COMMIT_GUARD_RESUME: ['Pipeline cache comes back', 'performance', 'Caching resumes after a low memory moment', INV],
+  LARP_COMMIT_LOAD_FAST: ['Fast world-load start', 'performance', 'No long black screen while the world loads', INV],
   LARP_SL_PICTURE_EXTENT: ['Frame gen skips black bars', 'frames', 'Frame gen ignores black bars', INV],
   LARP_INDIRECT_SPLIT4: ['Indirect light tiles fix', 'picture', 'Fixes stale lighting tiles above 1440p render', INV],
   LARP_COMPACT_EXPORTS: ['Mirror makeup fix', 'picture', 'Fixes dark glossy faces in mirrors. Rebuilds the shader cache', INV],

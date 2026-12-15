@@ -538,6 +538,15 @@ fn commit_guard_resumes() -> bool {
     *ON.get_or_init(|| crate::portswitch::env_on("LARP_COMMIT_GUARD_RESUME"))
 }
 
+/// Whether the fast commit readings are on (`LARP_COMMIT_LOAD_FAST`, on;
+/// `0` or `off` restores both old paths: the `K32GetPerformanceInfo` sampler
+/// and a guard refresh at every stride multiple, cap or not). From
+/// larpcity/larp PR #6845 (SergeAx, GPL-3.0-or-later).
+fn commit_load_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_COMMIT_LOAD_FAST"))
+}
+
 /// Whether the drawn-pipeline retention is paused after a reading of
 /// `headroom_bytes`, given whether it was (`paused`): it pauses below the
 /// floor, and resumes only from [`DRAWN_RESUME_COMMIT_HEADROOM_BYTES`] up.
@@ -823,7 +832,12 @@ fn preload_allowed(kind: PreloadKind) -> bool {
     true
 }
 
-/// Windows' commit charge and limit, from `K32GetPerformanceInfo`.
+/// Windows' commit charge and limit: from `GlobalMemoryStatusEx` on the
+/// fast path, from `K32GetPerformanceInfo` when it is off. The performance
+/// call also counts every process, thread and handle (about 4 ms a call
+/// with a few hundred processes upstream), so pipeline creations must not
+/// be made to pay for it; the memory-status call gives the same commit
+/// total and limit in about a microsecond there. All callers gain.
 struct SystemCommit {
     used: u64,
     limit: u64,
@@ -831,8 +845,54 @@ struct SystemCommit {
     phys_free: u64,
 }
 
+/// The commit a performance-information reading describes, in bytes.
+/// `None` when the page size or the commit limit is zero.
+fn commit_from_performance(commit_total: u64, commit_limit: u64, phys_avail: u64, page_size: u64) -> Option<SystemCommit> {
+    if page_size == 0 || commit_limit == 0 {
+        return None;
+    }
+    Some(SystemCommit {
+        used: commit_total.saturating_mul(page_size),
+        limit: commit_limit.saturating_mul(page_size),
+        phys_free: phys_avail.saturating_mul(page_size),
+    })
+}
+
+/// The commit a memory-status reading describes, in bytes: the page-file
+/// total is the commit limit and what is available of it is the headroom.
+/// `None` when the total is zero.
+fn commit_from_memory_status(total_page_file: u64, avail_page_file: u64, avail_phys: u64) -> Option<SystemCommit> {
+    if total_page_file == 0 {
+        return None;
+    }
+    Some(SystemCommit {
+        used: total_page_file.saturating_sub(avail_page_file),
+        limit: total_page_file,
+        phys_free: avail_phys,
+    })
+}
+
 impl SystemCommit {
     fn sample() -> Option<Self> {
+        if commit_load_fast() {
+            Self::sample_fast()
+        } else {
+            Self::sample_performance()
+        }
+    }
+
+    fn sample_fast() -> Option<Self> {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: a sized structure the call fills in.
+        if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+            return None;
+        }
+        commit_from_memory_status(m.ullTotalPageFile, m.ullAvailPageFile, m.ullAvailPhys)
+    }
+
+    fn sample_performance() -> Option<Self> {
         use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
         let size = size_of::<PERFORMANCE_INFORMATION>() as u32;
         let mut info = PERFORMANCE_INFORMATION {
@@ -840,14 +900,15 @@ impl SystemCommit {
             ..Default::default()
         };
         // SAFETY: the buffer and its size describe a writable PERFORMANCE_INFORMATION.
-        if unsafe { K32GetPerformanceInfo(&mut info, size) } == 0 || info.PageSize == 0 || info.CommitLimit == 0 {
+        if unsafe { K32GetPerformanceInfo(&mut info, size) } == 0 {
             return None;
         }
-        Some(Self {
-            used: (info.CommitTotal as u64).saturating_mul(info.PageSize as u64),
-            limit: (info.CommitLimit as u64).saturating_mul(info.PageSize as u64),
-            phys_free: (info.PhysicalAvailable as u64).saturating_mul(info.PageSize as u64),
-        })
+        commit_from_performance(
+            info.CommitTotal as u64,
+            info.CommitLimit as u64,
+            info.PhysicalAvailable as u64,
+            info.PageSize as u64,
+        )
     }
 
     fn headroom(&self) -> u64 {
@@ -1807,13 +1868,24 @@ fn world_load_admits(p: &Pending) -> bool {
     }
     let cap = WORLD_LOAD_CAP.load(Ordering::Relaxed);
     let marked = WORLD_LOAD_MARKED.load(Ordering::Relaxed);
-    if marked.is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
+    if world_load_reads_commit(marked, cap, commit_load_fast()) {
         refresh_drawn_commit_guard();
     }
     if !world_load_may_mark(marked, cap, DRAWN_COMMIT_LOW.load(Ordering::Relaxed)) {
         return false;
     }
     take_world_load_place(&WORLD_LOAD_MARKED, cap)
+}
+
+/// Whether [`world_load_admits`] reads the commit guard first. On the
+/// fast path (`LARP_COMMIT_LOAD_FAST`, from larpcity/larp PR #6845 by
+/// SergeAx, GPL-3.0-or-later): at every [`DRAWN_COMMIT_CHECK_STRIDE`]th
+/// place, and not once the cap is reached, where the count stands still
+/// and every creation would otherwise read it under `GUARD_REFRESH` one
+/// at a time. Off: the old reading, every stride multiple whatever the
+/// cap.
+fn world_load_reads_commit(marked: u64, cap: usize, fast: bool) -> bool {
+    marked.is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) && (!fast || under_world_load_cap(marked, cap))
 }
 
 /// Counts one more creation in `marked` if that leaves it within `cap`,
@@ -3158,6 +3230,44 @@ mod tests {
         assert_eq!(commit.headroom(), 4 << 30);
         let over_limit = SystemCommit { used: 65 << 30, ..commit };
         assert_eq!(over_limit.headroom(), 0);
+    }
+
+    #[test]
+    fn a_full_world_load_stops_reading_the_commit_on_the_fast_path() {
+        // Fast path (upstream PR #6845's truth table, plus every cap).
+        for cap in [256usize, 512, 1024, 2048, 4096] {
+            assert!(world_load_reads_commit(0, cap, true), "cap {cap}");
+            assert!(world_load_reads_commit(64, cap, true), "cap {cap}");
+            assert!(!world_load_reads_commit(65, cap, true), "cap {cap}");
+            assert!(!world_load_reads_commit(cap as u64, cap, true), "cap {cap}");
+            assert!(!world_load_reads_commit(cap as u64 + 64, cap, true), "cap {cap}");
+        }
+        // Off restores the old reading exactly: every stride multiple,
+        // the cap included.
+        assert!(world_load_reads_commit(0, 1024, false));
+        assert!(world_load_reads_commit(64, 1024, false));
+        assert!(!world_load_reads_commit(65, 1024, false));
+        assert!(world_load_reads_commit(1024, 1024, false));
+    }
+
+    #[test]
+    fn the_memory_status_and_performance_readings_describe_the_same_commit() {
+        let page = 4096u64;
+        let by_perf = commit_from_performance(1000, 2000, 400, page).expect("a reading");
+        let by_memory =
+            commit_from_memory_status(2000 * page, 1000 * page, 400 * page).expect("a reading");
+        assert_eq!(by_perf.used, by_memory.used);
+        assert_eq!(by_perf.limit, by_memory.limit);
+        assert_eq!(by_perf.headroom(), by_memory.headroom());
+        assert_eq!(by_perf.phys_free, by_memory.phys_free);
+
+        assert!(commit_from_performance(1000, 2000, 400, 0).is_none());
+        assert!(commit_from_performance(1000, 0, 400, page).is_none());
+        assert!(commit_from_memory_status(0, 0, 400 * page).is_none());
+        // Available past the total saturates the charge at zero.
+        let over = commit_from_memory_status(100 * page, 200 * page, 0).expect("a reading");
+        assert_eq!(over.used, 0);
+        assert_eq!(over.headroom(), over.limit);
     }
 
     fn shader(stage: &'static str, name: &str) -> Arc<Shader> {
