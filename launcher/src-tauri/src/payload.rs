@@ -50,11 +50,31 @@ pub struct PayloadReport {
     pub layer_updated: bool,
     /// hex sha-256 of the bundled layer exe
     pub layer_sha256: String,
-    /// installed, updated, current, payload-older, deferred-game-running or payload-missing
+    /// installed, updated, current, payload-older, deferred-game-running, deferred-rebuild,
+    /// deferred-manual or payload-missing
     pub status: String,
+    /// candidate layer build ("v38 <sha16>") when a bundled layer update is pending
+    pub pending_build: Option<String>,
+    /// candidate layer version number when a bundled layer update is pending
+    pub pending_version: Option<u32>,
+    /// the pipelines were prepared on this PC, so a layer change needs a rebuild first
+    pub rebuild_required: bool,
 }
 
 impl PayloadReport {
+    fn pending_line(&self) -> String {
+        let what = match (self.pending_version, &self.pending_build) {
+            (Some(v), _) => format!("Layer v{v} is available"),
+            (None, Some(b)) => format!("Game layer {b} is available"),
+            _ => "A game layer update is available".to_owned(),
+        };
+        if self.status == "deferred-rebuild" {
+            format!("{what}, but the pipelines have to be rebuilt first.")
+        } else {
+            format!("{what}. Update it from Updates and news.")
+        }
+    }
+
     /// One plain line for the play page, when anything changed or needs attention.
     pub fn line(&self) -> Option<String> {
         match self.status.as_str() {
@@ -65,6 +85,7 @@ impl PayloadReport {
                     .to_owned(),
             ),
             "deferred-game-running" => Some("Game files will update when the game is closed.".to_owned()),
+            "deferred-rebuild" | "deferred-manual" => Some(self.pending_line()),
             "payload-missing" => Some(
                 "This install carries no bundled game files. Reinstall Causeway, or use the zip release."
                     .to_owned(),
@@ -227,6 +248,56 @@ fn payload_layer_version(payload: &Path) -> Option<String> {
     let text = fs::read_to_string(payload.join("layer-version.txt")).ok()?;
     let v = text.trim().trim_start_matches(['v', 'V']);
     (!v.is_empty() && v.len() <= 16 && v.chars().all(|c| c.is_ascii_digit())).then(|| v.to_owned())
+}
+
+/// The layer version number and build stamp ("v38 <first 16 hex>") a payload carries.
+fn payload_layer_info(payload: &Path, sha: &str) -> (Option<u32>, Option<String>) {
+    let v = payload_layer_version(payload);
+    let version = v.as_deref().and_then(|s| s.parse::<u32>().ok());
+    let build = v.map(|s| format!("v{} {}", s, &sha[..16.min(sha.len())]));
+    (version, build)
+}
+
+/// Whether a whole prepare shaders run left its pipeline stamp in the play cache. A new layer
+/// binary changes the larp stamp, so installing it means those pipelines are rebuilt first.
+pub fn pipelines_prepared(paths: &Paths) -> bool {
+    if paths.play.join("cache").join("pipelines").join("precompiled.txt").is_file() {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(&paths.play) else { return false };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("cache") && e.path().join("pipelines").join("precompiled.txt").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+/// What to do with a bundled layer that differs from the one in the play folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerGate {
+    Apply,
+    DeferredRebuild,
+    DeferredManual,
+}
+
+/// Automatic layer updates install when no prepared pipelines would need rebuilding; a prepared
+/// cache defers for a Yes/No prompt, and manual mode defers to the Updates page.
+pub fn layer_gate(layer_changes: bool, auto_layer: bool, prepared: bool) -> LayerGate {
+    if !layer_changes {
+        LayerGate::Apply
+    } else if !auto_layer {
+        LayerGate::DeferredManual
+    } else if prepared {
+        LayerGate::DeferredRebuild
+    } else {
+        LayerGate::Apply
+    }
+}
+
+fn is_shader_replace_key(key: &str) -> bool {
+    key.starts_with("play/bin/shader-replace-200/")
 }
 
 /// Whether any file the payload would lay down is missing on disk (the preserved
@@ -436,7 +507,7 @@ pub fn install_payload_from_with(
             if is_layer {
                 report.layer_installed = true;
             }
-        } else if newer && (is_layer || REFRESH.contains(&key.as_str())) {
+        } else if newer && (is_layer || REFRESH.contains(&key.as_str()) || is_shader_replace_key(&key)) {
             let differs = if is_layer {
                 dest_layer_sha.as_deref() != Some(layer_sha.as_str())
             } else {
@@ -519,19 +590,41 @@ pub fn ensure_payload(paths: &Paths) -> Result<Option<PayloadReport>> {
             "The layer (play\\bin\\larp.exe) is missing and this install carries no bundled game files. Reinstall Causeway, or use the zip release"
         );
     };
-    if dest_layer.is_file()
-        && let Some(m) = read_marker(paths)
-    {
-        let payload_sha = sha256_file(&payload.join("play").join("bin").join("larp.exe"))?;
-        if m.schema == PAYLOAD_SCHEMA
+    if !valid_payload(&payload) {
+        return install_payload(paths).map(Some);
+    }
+    let payload_sha = sha256_file(&payload.join("play").join("bin").join("larp.exe"))?;
+    if dest_layer.is_file() {
+        if let Some(m) = read_marker(paths)
+            && m.schema == PAYLOAD_SCHEMA
             && m.version == env!("CARGO_PKG_VERSION")
             && m.sha.eq_ignore_ascii_case(&payload_sha)
             && !any_payload_file_missing(&payload, paths)
         {
             return Ok(None);
         }
+        let dest_sha = sha256_file(&dest_layer).ok();
+        let layer_changes = dest_sha.as_deref() != Some(payload_sha.as_str());
+        if layer_changes {
+            let prepared = pipelines_prepared(paths);
+            let gate = layer_gate(true, crate::update::prefs().auto_layer, prepared);
+            if gate != LayerGate::Apply {
+                let (version, build) = payload_layer_info(&payload, &payload_sha);
+                let status = match gate {
+                    LayerGate::DeferredRebuild => "deferred-rebuild",
+                    _ => "deferred-manual",
+                };
+                return Ok(Some(PayloadReport {
+                    layer_sha256: payload_sha,
+                    status: status.to_owned(),
+                    pending_version: version,
+                    pending_build: build,
+                    rebuild_required: prepared,
+                    ..Default::default()
+                }));
+            }
+        }
     }
-    let _ = &payload;
     Ok(Some(install_payload(paths)?))
 }
 
@@ -571,6 +664,67 @@ mod tests {
 
     fn cleanup(root: &Path) {
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pipelines_prepared_finds_cache_stamps() {
+        let root = fresh("payload-prepared");
+        let paths = Paths::at(root.clone());
+        assert!(!pipelines_prepared(&paths));
+        write(&paths.play.join("cache/pipelines/precompiled.txt"), "translation x\n");
+        assert!(pipelines_prepared(&paths));
+        cleanup(&root);
+        let root = fresh("payload-prepared-2");
+        let paths = Paths::at(root.clone());
+        write(&root.join("play/cache-1209/pipelines/precompiled.txt"), "translation x\n");
+        assert!(pipelines_prepared(&paths));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn layer_gate_defers_rebuild_and_manual() {
+        assert_eq!(layer_gate(false, true, true), LayerGate::Apply);
+        assert_eq!(layer_gate(true, true, false), LayerGate::Apply);
+        assert_eq!(layer_gate(true, true, true), LayerGate::DeferredRebuild);
+        assert_eq!(layer_gate(true, false, false), LayerGate::DeferredManual);
+        assert_eq!(layer_gate(true, false, true), LayerGate::DeferredManual);
+    }
+
+    #[test]
+    fn report_lines_for_deferred_layer() {
+        let r = PayloadReport {
+            status: "deferred-rebuild".into(),
+            pending_version: Some(38),
+            pending_build: Some("v38 abc".into()),
+            rebuild_required: true,
+            ..Default::default()
+        };
+        let line = r.line().unwrap();
+        assert!(line.contains("Layer v38"), "{line}");
+        assert!(line.contains("rebuilt"), "{line}");
+        let r = PayloadReport {
+            status: "deferred-manual".into(),
+            pending_version: Some(38),
+            pending_build: Some("v38 abc".into()),
+            ..Default::default()
+        };
+        assert!(r.line().unwrap().contains("Updates and news"));
+    }
+
+    #[test]
+    fn shader_replacements_refresh_when_the_payload_is_newer() {
+        let root = fresh("payload-shader-refresh");
+        let p = fake_payload(&root);
+        write(&p.join("play/bin/shader-replace-200/a.dxil"), "v1");
+        let dest = Paths::at(root.join("dest"));
+        install_payload_from(&p, &dest, VERSION).unwrap();
+        assert_eq!(fs::read_to_string(dest.bin.join("shader-replace-200/a.dxil")).unwrap(), "v1");
+        write(&p.join("play/bin/larp.exe"), "LAYER-v2");
+        write(&p.join("play/bin/shader-replace-200/a.dxil"), "v2");
+        let report = install_payload_from(&p, &dest, "9.9.10").unwrap();
+        assert!(report.layer_updated, "{report:?}");
+        assert_eq!(fs::read_to_string(dest.bin.join("shader-replace-200/a.dxil")).unwrap(), "v2");
+        cleanup(&root);
     }
 
     #[test]

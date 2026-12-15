@@ -1,16 +1,29 @@
-// The self-update: settings > about shows the version, a "check now" button and the automatic
-// check switch; a small banner offers a new version. The backend (update.rs) downloads the setup
-// with SHA256SUMS from the latest Kam471/Causeway release and uses it only when the hash matches.
-// Never while the game runs. main.ts places updateRowHtml() in about and calls initUpdate().
+// The update page: automatic launcher and game layer updates every launch, manual download and
+// restart, the layer Yes/No prompt when pipelines need rebuilding, the test channel, history.
+// The backend (update.rs) verifies every download against SHA256SUMS; the layer goes through the
+// payload installer (saves, settings, cache and launcher.json are kept). Never while the game runs.
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-import { UPDATE_AUTO_KEY, UPDATE_LAST_KEY, formatSize, percent, plainError, shouldAutoCheck } from './addons-data'
-import type { UpdateInfo } from './addons-data'
+import {
+  AUTO_LAUNCHER_KEY, AUTO_LAYER_KEY, UPDATE_AUTO_KEY, UPDATE_LAST_KEY,
+  autoLauncherOn as parseAutoLauncherOn, autoLayerOn as parseAutoLayerOn,
+  formatSize, layerNeedsRebuild, layerOfferName, percent, plainError, shouldAutoCheck,
+} from './addons-data'
+import type { PendingLayer, UpdateInfo } from './addons-data'
 import { STAY_OFFLINE_KEY, stayOffline } from './offline-data'
+import { PREP_MODE_KEY, PREP_READY_KEY } from './wins'
 
 type Phase = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing'
+type LayerSource = 'bundled' | 'release'
+
+interface LayerOffer {
+  source: LayerSource
+  version: number | null
+  build: string | null
+  rebuild: boolean
+}
 
 let info: UpdateInfo | null = null
 let phase: Phase = 'idle'
@@ -24,6 +37,21 @@ let history: { version: string; since: string }[] = []
 let previous: string | null = null
 let armedPrev = false
 let armTimer = 0
+/** a download started by the automatic every-launch update installs as soon as it is verified */
+let autoQueued = false
+
+/** the layer update in flight, its progress and message */
+let layerBusy = false
+let layerProg: [number, number] = [0, 0]
+let layerError = ''
+let layerNote = ''
+let bundledPending: PendingLayer | null = null
+let layerPrompt: LayerOffer | null = null
+let layerSkippedBuild: string | null = null
+let layerPromptShownFor: string | null = null
+let autoLayerAttemptedFor: string | null = null
+let promptWasOpen = false
+let onLayerInstalledCb: ((rebuild: boolean) => void) | null = null
 
 /** the test channel: also pre-releases (default off) */
 export const UPDATE_TESTS_KEY = 'causeway.updateTests'
@@ -32,6 +60,38 @@ function tests(): boolean {
     return localStorage.getItem(UPDATE_TESTS_KEY) === '1'
   } catch {
     return false
+  }
+}
+
+function autoLauncherOn(): boolean {
+  try {
+    return parseAutoLauncherOn(localStorage.getItem(AUTO_LAUNCHER_KEY))
+  } catch {
+    return true
+  }
+}
+
+function autoLayerOn(): boolean {
+  try {
+    return parseAutoLayerOn(localStorage.getItem(AUTO_LAYER_KEY))
+  } catch {
+    return true
+  }
+}
+
+function prepReady(): string | null {
+  try {
+    return localStorage.getItem(PREP_READY_KEY)
+  } catch {
+    return null
+  }
+}
+
+function prepModeRaw(): string | null {
+  try {
+    return localStorage.getItem(PREP_MODE_KEY)
+  } catch {
+    return null
   }
 }
 
@@ -54,21 +114,71 @@ export function onUpdateInfo(fn: () => void): void {
   onInfo = fn
 }
 
+/** main.ts: runs after a layer install landed; reloads the snapshot and, with rebuild, prepares shaders */
+export function onLayerInstalled(fn: (rebuild: boolean) => void): void {
+  onLayerInstalledCb = fn
+}
+
+/** main.ts, after every snapshot load: the bundled layer update waiting for a choice, if any */
+export function setBundledPending(pending: PendingLayer | null): void {
+  bundledPending = pending
+  if (started) {
+    if (pending) maybeAutoLayer()
+    else redraw()
+  }
+}
+
 /** the first line of the latest release's notes, "" when the check has not run or the release has none */
 export function releaseNotesLine(): string {
   return info?.notesLine ?? ''
 }
 
 function auto(): boolean {
-  return localStorage.getItem(UPDATE_AUTO_KEY) !== '0'
+  try {
+    return localStorage.getItem(UPDATE_AUTO_KEY) !== '0'
+  } catch {
+    return true
+  }
 }
 
-async function gameRunning(): Promise<boolean> {
+async function gameBusy(): Promise<boolean> {
   try {
-    return (await invoke<{ running: boolean }>('status')).running
+    const st = await invoke<{ running: boolean; preparing?: boolean }>('status')
+    return !!st.running || !!st.preparing
   } catch {
     return false
   }
+}
+
+function offerKey(offer: LayerOffer): string {
+  return offer.build ?? (offer.version ? `v${offer.version}` : offer.source)
+}
+
+function releaseOffer(): LayerOffer | null {
+  const l = info?.layer
+  if (!l?.available) return null
+  return {
+    source: 'release',
+    version: l.version,
+    build: l.build,
+    rebuild: layerNeedsRebuild(prepReady(), l.build, l.rebuild, prepModeRaw()),
+  }
+}
+
+function bundledOffer(p: PendingLayer): LayerOffer {
+  return {
+    source: 'bundled',
+    version: p.version,
+    build: p.build,
+    rebuild: p.rebuild || layerNeedsRebuild(prepReady(), p.build, false, prepModeRaw()),
+  }
+}
+
+function currentLayerOffer(): LayerOffer | null {
+  const b = bundledPending ? bundledOffer(bundledPending) : null
+  const r = releaseOffer()
+  if (b && r) return (r.version ?? 0) > (b.version ?? 0) ? r : b
+  return b ?? r
 }
 
 function actionHtml(): string {
@@ -94,6 +204,44 @@ function statusLine(): string {
   return ''
 }
 
+function layerStatusHtml(): string {
+  if (layerError) return `<p class="cw-addon-err">${esc(layerError)}</p>`
+  if (layerBusy) {
+    const p = percent(layerProg[0], layerProg[1])
+    return `<p class="cw-addon-ok">Updating the game layer...</p><div class="cw-addon-bar${p === null ? ' is-unknown' : ''}" role="progressbar"><span style="width:${p ?? 100}%"></span></div>`
+  }
+  if (layerNote) return `<p class="cw-addon-ok">${esc(layerNote)}</p>`
+  const offer = currentLayerOffer()
+  if (offer) {
+    const name = layerOfferName(offer.version, offer.build)
+    return `<p class="cw-addon-ok">${esc(name)} is out.${offer.rebuild ? ' Pipelines have to be rebuilt.' : ''}</p>`
+  }
+  if (info?.layer?.note) return `<p class="cw-ro">${esc(info.layer.note)}</p>`
+  return ''
+}
+
+function layerActionHtml(): string {
+  if (layerBusy) return '<span class="cw-ro">Updating layer</span>'
+  if (currentLayerOffer()) return '<button type="button" class="btn sm primary" data-cw-update="layer-update">Update layer</button>'
+  return ''
+}
+
+function layerPromptHtml(): string {
+  if (!layerPrompt) return ''
+  const name = layerOfferName(layerPrompt.version, layerPrompt.build)
+  return `
+    <div class="cw-layer-dialog-backdrop">
+      <div class="cw-layer-dialog" role="dialog" aria-modal="true" aria-labelledby="cw-layer-dialog-title">
+        <h2 id="cw-layer-dialog-title">${esc(name)} is available</h2>
+        <p>Pipelines have to be rebuilt to use it. Update the layer now and rebuild the pipelines?</p>
+        <div class="cw-layer-dialog-buttons">
+          <button type="button" class="btn primary" data-cw-update="layer-yes">Yes, update and rebuild</button>
+          <button type="button" class="btn" data-cw-update="layer-no">No</button>
+        </div>
+      </div>
+    </div>`
+}
+
 const CONSOLE_KEY = 'causeway.showConsole'
 function showConsole(): boolean {
   try { return localStorage.getItem(CONSOLE_KEY) === '1' } catch { return false }
@@ -103,15 +251,54 @@ export function syncShowConsole(): void {
   void invoke('set_show_console', { on: showConsole() }).catch(() => {})
 }
 
+/** mirrors the two automatic update switches to the backend (payload guard before the page loads) */
+function syncPrefs(): void {
+  void invoke('set_update_prefs', { prefs: { autoLauncher: autoLauncherOn(), autoLayer: autoLayerOn() } }).catch(() => {})
+}
+
 function rowInner(): string {
+  const autoLauncher = autoLauncherOn()
+  const autoLayer = autoLayerOn()
+  const launcherDesc = autoLauncher
+    ? 'Causeway checks GitHub on every launch, downloads the new version, checks its SHA256 hash and restarts into it. No administrator prompt. Nothing about you is sent.'
+    : 'Causeway asks GitHub once a day for a new version and never updates while the game runs. Download and Restart to update stay manual. Nothing about you is sent.'
+  const layerAction = layerActionHtml()
   return `
     <div class="setting-row">
       <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">Updates</span></div>
-        <p class="setting-desc">Causeway asks GitHub once a day for a new version and never updates while the game runs. Nothing about you is sent.</p>
+        <p class="setting-desc">${launcherDesc}</p>
         ${statusLine()}
       </div>
       <div class="setting-control-cell">${actionHtml()}</div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">Install launcher updates automatically</span></div>
+        <p class="setting-desc">On: every launch updates Causeway without asking and restarts it. Off: checking and installing are up to you here.</p>
+      </div>
+      <div class="setting-control-cell">
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="autoInstall"${autoLauncher ? ' checked' : ''}> <span>${autoLauncher ? 'On' : 'Off'}</span></label>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">Update the game layer automatically</span></div>
+        <p class="setting-desc">On: a new layer installs at launch when no shader or pipeline rebuild is needed. When pipelines have to be rebuilt, Causeway asks with a Yes / No choice first. Off: layer updates wait for you on this page. Saves, settings, cache and launcher.json are always kept.</p>
+        ${layerStatusHtml()}
+      </div>
+      <div class="setting-control-cell">
+        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="autoLayer"${autoLayer ? ' checked' : ''}> <span>${autoLayer ? 'On' : 'Off'}</span></label>
+        ${layerAction}
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <div class="setting-label-row"><span class="setting-label">Game layer</span></div>
+        <p class="setting-desc">The layer is refreshed from the latest release zip, with its scripts and compiled shader replacements. A prepared pipeline cache is rebuilt only after you say Yes.</p>
+        ${layerStatusHtml()}
+      </div>
+      <div class="setting-control-cell">${layerAction || `<button type="button" class="btn sm" data-cw-update="check">Check now</button>`}</div>
     </div>
     <div class="setting-row">
       <div class="setting-info">
@@ -154,7 +341,7 @@ function rowInner(): string {
     <div class="setting-row">
       <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">Check by itself</span></div>
-        <p class="setting-desc">Off: Causeway only checks when you press Check now.</p>
+        <p class="setting-desc">When both automatic updates are off: checks once a day. Off: Causeway only checks when you press Check now.</p>
       </div>
       <div class="setting-control-cell">
         <label class="cw-update-toggle"><input type="checkbox" data-cw-update="auto"${auto() ? ' checked' : ''}> <span>${auto() ? 'On' : 'Off'}</span></label>
@@ -167,7 +354,7 @@ export function updateAvailable(): boolean {
   return !!info?.available
 }
 
-/** settings > about: the update rows */
+/** settings > about and Updates & news: the update rows */
 export function updateRowHtml(): string {
   return `<div id="cw-update-row">${rowInner()}</div>`
 }
@@ -183,11 +370,19 @@ export function cancelledInstall(message: string): boolean {
 function bannerHtml(): string {
   const cancelled = phase === 'ready' && cancelledInstall(error)
   if (dismissed || (error && !cancelled) || !(info?.available || putBack || phase === 'ready' || phase === 'downloading' || phase === 'installing')) return ''
+  const label = cancelled
+    ? esc(UPDATE_CANCELLED)
+    : putBack
+      ? `Causeway ${esc(putBack)} is ready to put back`
+      : phase === 'installing' || (phase === 'downloading' && autoQueued)
+        ? `Updating Causeway to ${esc(info?.latest ?? '')}`
+        : `Causeway ${esc(info?.latest ?? '')} is out`
+  const later = autoLauncherOn() && !putBack && !cancelled ? '' : '<button type="button" class="btn sm ghost" data-cw-update="later">Later</button>'
   return `
     <div class="cw-update-banner" role="status">
-      <span>${cancelled ? esc(UPDATE_CANCELLED) : putBack ? `Causeway ${esc(putBack)} is ready to put back` : `Causeway ${esc(info?.latest ?? '')} is out`}</span>
+      <span>${label}</span>
       ${actionHtml()}
-      <button type="button" class="btn sm ghost" data-cw-update="later">Later</button>
+      ${later}
     </div>`
 }
 
@@ -214,7 +409,14 @@ function redraw(): void {
     host.id = 'cw-update-host'
     document.body.appendChild(host)
   }
-  host.innerHTML = bannerHtml() + bannerExtra
+  const keepInsidePrompt = !!(document.activeElement as HTMLElement | null)?.closest?.('.cw-layer-dialog')
+  host.innerHTML = bannerHtml() + bannerExtra + layerPromptHtml()
+  if (layerPrompt && !promptWasOpen) {
+    host.querySelector<HTMLElement>('[data-cw-update="layer-yes"]')?.focus()
+  } else if (layerPrompt && keepInsidePrompt) {
+    ;(document.activeElement as HTMLElement | null)?.focus?.()
+  }
+  promptWasOpen = !!layerPrompt
 }
 
 async function check(manual: boolean): Promise<void> {
@@ -231,7 +433,11 @@ async function check(manual: boolean): Promise<void> {
   redraw()
   try {
     info = await invoke<UpdateInfo>('update_check', { tests: tests() })
-    localStorage.setItem(UPDATE_LAST_KEY, String(Date.now()))
+    try {
+      localStorage.setItem(UPDATE_LAST_KEY, String(Date.now()))
+    } catch {
+      // kept for this session only
+    }
     if (manual) dismissed = false
   } catch (e) {
     error = plainError(e)
@@ -239,6 +445,33 @@ async function check(manual: boolean): Promise<void> {
     phase = 'idle'
     redraw()
     onInfo?.()
+  }
+  if (!manual && info) void afterCheck()
+}
+
+async function afterCheck(): Promise<void> {
+  if (!info) return
+  if (autoLauncherOn() && info.available && !putBack) {
+    if (await gameBusy()) return
+    await autoUpdate()
+    return
+  }
+  if (autoLayerOn()) maybeAutoLayer()
+}
+
+/** every-launch launcher update: check the archive, then install it and restart into it */
+async function autoUpdate(): Promise<void> {
+  if (phase !== 'idle' || !info?.available || !autoLauncherOn() || putBack) return
+  if (offline()) return
+  if (await gameBusy()) return
+  autoQueued = true
+  dismissed = false
+  await download()
+  if (autoQueued && (phase as Phase) === 'ready' && setupPath) {
+    autoQueued = false
+    await installNow()
+  } else {
+    autoQueued = false
   }
 }
 
@@ -262,7 +495,7 @@ async function downloadPrevious(): Promise<void> {
     redraw()
     return
   }
-  if (await gameRunning()) {
+  if (await gameBusy()) {
     error = 'Close the game first: Causeway never updates while it runs'
     redraw()
     return
@@ -272,6 +505,7 @@ async function downloadPrevious(): Promise<void> {
   error = ''
   putBack = previous
   dismissed = false
+  autoQueued = false
   redraw()
   try {
     setupPath = await invoke<string>('update_download', { tests: false, version: previous })
@@ -286,21 +520,27 @@ async function downloadPrevious(): Promise<void> {
 
 async function download(): Promise<void> {
   if (phase !== 'idle') return
-  if (await gameRunning()) {
+  if (offline()) {
+    error = 'Stay offline is on. Turn it off first'
+    redraw()
+    return
+  }
+  if (await gameBusy()) {
     error = 'Close the game first: Causeway never updates while it runs'
     redraw()
     return
   }
   phase = 'downloading'
-  prog = [0, info?.setupSize ?? 0]
+  prog = [0, info?.zipSize ?? info?.setupSize ?? 0]
   error = ''
+  dismissed = false
   redraw()
   try {
     setupPath = await invoke<string>('update_download', { tests: tests(), version: null })
     putBack = null
     phase = 'ready'
   } catch (e) {
-    // a hash mismatch lands here: the setup was deleted and is never run
+    // a hash mismatch lands here: the archive was deleted and is never run
     error = plainError(e)
     phase = 'idle'
   }
@@ -309,7 +549,7 @@ async function download(): Promise<void> {
 
 async function installNow(): Promise<void> {
   if (phase !== 'ready' || !setupPath) return
-  if (await gameRunning()) {
+  if (await gameBusy()) {
     error = 'Close the game first: Causeway never updates while it runs'
     redraw()
     return
@@ -319,11 +559,96 @@ async function installNow(): Promise<void> {
   try {
     await invoke('update_install', { path: setupPath })
   } catch (e) {
-    // a refused administrator prompt lands here too: causeway keeps running, nothing was changed
     const text = plainError(e)
     error = cancelledInstall(text) ? UPDATE_CANCELLED : text
     phase = 'ready'
     redraw()
+  }
+}
+
+/* ---- game layer updates ---- */
+
+function maybeAutoLayer(): void {
+  if (!started || !autoLayerOn()) return
+  if (layerBusy || phase !== 'idle' || layerPrompt) return
+  if (info?.available && autoLauncherOn() && !putBack) return
+  const offer = currentLayerOffer()
+  if (!offer) return
+  const key = offerKey(offer)
+  if (layerSkippedBuild === key || layerPromptShownFor === key || autoLayerAttemptedFor === key) return
+  if (offer.rebuild) {
+    layerPromptShownFor = key
+    layerPrompt = offer
+    redraw()
+    return
+  }
+  autoLayerAttemptedFor = key
+  void installLayerOffer(offer, false, false)
+}
+
+function requestLayerUpdate(): void {
+  if (layerBusy) return
+  if (offline()) {
+    layerError = 'Stay offline is on. Turn it off first'
+    redraw()
+    return
+  }
+  const offer = currentLayerOffer()
+  if (!offer) return
+  layerError = ''
+  layerNote = ''
+  if (offer.rebuild) {
+    layerPromptShownFor = offerKey(offer)
+    layerPrompt = offer
+    redraw()
+    return
+  }
+  void installLayerOffer(offer, false, false)
+}
+
+async function installLayerOffer(offer: LayerOffer, allowRebuild: boolean, rebuildAfter: boolean): Promise<void> {
+  if (layerBusy) return
+  if (offline()) {
+    layerError = 'Stay offline is on. Turn it off first'
+    redraw()
+    return
+  }
+  if (await gameBusy()) {
+    layerError = 'Close the game first: Causeway never updates while it runs'
+    redraw()
+    return
+  }
+  layerBusy = true
+  layerError = ''
+  layerNote = ''
+  layerProg = [0, 0]
+  redraw()
+  try {
+    if (offer.source === 'bundled') {
+      const line = await invoke<string>('payload_repair')
+      layerNote = line || 'Game layer updated.'
+      bundledPending = null
+    } else {
+      const res = await invoke<{ build: string; line: string; status: string }>('layer_update', { tests: tests(), allowRebuild })
+      layerNote = res.line || 'Game layer updated.'
+      if (info) info = { ...info, layer: info.layer ? { ...info.layer, available: false, note: 'The game layer is up to date' } : info.layer }
+    }
+    layerBusy = false
+    layerPrompt = null
+    layerPromptShownFor = offerKey(offer)
+    autoLayerAttemptedFor = offerKey(offer)
+    redraw()
+    onInfo?.()
+    onLayerInstalledCb?.(rebuildAfter)
+  } catch (e) {
+    layerBusy = false
+    layerError = plainError(e)
+    redraw()
+    if (!allowRebuild && /pipelines have to be rebuilt/i.test(layerError)) {
+      layerPromptShownFor = offerKey(offer)
+      layerPrompt = offer
+      redraw()
+    }
   }
 }
 
@@ -348,6 +673,7 @@ function onClick(event: MouseEvent): void {
     localStorage.setItem(UPDATE_TESTS_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     // the next check asks the other channel
     info = null
+    layerPrompt = null
     redraw()
     return
   }
@@ -356,10 +682,42 @@ function onClick(event: MouseEvent): void {
     redraw()
     return
   }
+  if (what === 'autoInstall') {
+    localStorage.setItem(AUTO_LAUNCHER_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    syncPrefs()
+    redraw()
+    if (autoLauncherOn() && info?.available) void afterCheck()
+    return
+  }
+  if (what === 'autoLayer') {
+    localStorage.setItem(AUTO_LAYER_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    syncPrefs()
+    redraw()
+    if (autoLayerOn()) maybeAutoLayer()
+    return
+  }
   event.preventDefault()
   if (what === 'check') void check(true)
-  else if (what === 'download') void download()
+  else if (what === 'download') {
+    autoQueued = false
+    void download()
+  }
   else if (what === 'install') void installNow()
+  else if (what === 'layer-update') requestLayerUpdate()
+  else if (what === 'layer-yes') {
+    const offer = layerPrompt
+    if (!offer) return
+    layerPrompt = null
+    layerPromptShownFor = offerKey(offer)
+    redraw()
+    void installLayerOffer(offer, true, true)
+  }
+  else if (what === 'layer-no') {
+    if (layerPrompt) layerSkippedBuild = offerKey(layerPrompt)
+    layerPrompt = null
+    layerNote = 'Layer update skipped for this session.'
+    redraw()
+  }
   else if (what === 'previous') {
     if (!armedPrev) {
       armedPrev = true
@@ -383,19 +741,31 @@ function onClick(event: MouseEvent): void {
 
 let started = false
 
-/** once, from main(): the clicks, the download progress and the daily check */
+/** once, from main(): the clicks, the download progress and the every-launch check */
 export function initUpdate(): void {
   if (started) return
   started = true
   syncShowConsole()
+  syncPrefs()
   document.addEventListener('click', onClick)
-  void listen<{ done: number; total: number }>('update-progress', e => {
+  void listen<{ id?: string; done: number; total: number }>('update-progress', e => {
+    if (e.payload.id === 'layer') {
+      layerProg = [e.payload.done, e.payload.total]
+      if (layerBusy) redraw()
+      return
+    }
     prog = [e.payload.done, e.payload.total]
     redraw()
   }).catch(() => {})
   redraw()
   void loadHistory()
-  if (shouldAutoCheck(localStorage.getItem(UPDATE_AUTO_KEY), localStorage.getItem(UPDATE_LAST_KEY), Date.now(), localStorage.getItem(STAY_OFFLINE_KEY))) {
+  const anyAuto = autoLauncherOn() || autoLayerOn()
+  window.setTimeout(() => maybeAutoLayer(), 150)
+  if (anyAuto) {
+    window.setTimeout(() => {
+      if (!offline()) void check(false)
+    }, 1500)
+  } else if (shouldAutoCheck(localStorage.getItem(UPDATE_AUTO_KEY), localStorage.getItem(UPDATE_LAST_KEY), Date.now(), localStorage.getItem(STAY_OFFLINE_KEY))) {
     window.setTimeout(() => void check(false), 4000)
   }
 }

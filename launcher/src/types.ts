@@ -111,6 +111,8 @@ export interface Snapshot {
   payloadNote?: string | null
   /** installed/updated/current/payload-older/deferred-game-running of the last payload check */
   payloadStatus?: string | null
+  /** a bundled layer update waiting for a Yes/No choice (pipelines) or a manual click */
+  layerPending?: { version: number | null; build: string | null; rebuild: boolean } | null
 }
 
 export interface Status {

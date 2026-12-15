@@ -35,6 +35,14 @@ use tauri_plugin_notification::NotificationExt;
 use model::Value;
 use rig::Paths;
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingLayer {
+    version: Option<u32>,
+    build: Option<String>,
+    rebuild: bool,
+}
+
 struct App {
     paths: Paths,
     /// one writer of launcher.json at a time
@@ -51,6 +59,8 @@ struct App {
     payload_checked: Mutex<bool>,
     /// installed/updated/current/payload-older/deferred-game-running of the last check
     payload_status: Mutex<Option<String>>,
+    /// a bundled layer update waiting for the player: pipelines need a rebuild, or auto layer updates are off
+    payload_pending: Mutex<Option<PendingLayer>>,
 }
 
 type Reply<T> = std::result::Result<T, String>;
@@ -187,6 +197,8 @@ struct Snapshot {
     payload_note: Option<String>,
     /// installed/updated/current/payload-older/deferred-game-running, when known
     payload_status: Option<String>,
+    /// a bundled layer update waiting for a Yes/No choice (pipelines) or a manual click
+    layer_pending: Option<PendingLayer>,
 }
 
 fn snapshot(app: &App) -> Snapshot {
@@ -255,6 +267,7 @@ fn snapshot(app: &App) -> Snapshot {
         latewarp_dll: latewarp_dll_present(p),
         payload_note: app.payload_note.lock().unwrap().clone(),
         payload_status: app.payload_status.lock().unwrap().clone(),
+        layer_pending: app.payload_pending.lock().unwrap().clone(),
     }
 }
 
@@ -279,10 +292,12 @@ fn payload_repair(app: State<'_, App>) -> Result<String, String> {
     let _lock = app.io.lock().unwrap();
     match payload::install_payload(&app.paths) {
         Ok(report) => {
+            let line = report.line().unwrap_or_else(|| "Game files are up to date.".to_owned());
             *app.payload_status.lock().unwrap() = Some(report.status.clone());
-            *app.payload_note.lock().unwrap() = report.line();
+            *app.payload_note.lock().unwrap() = Some(line.clone());
+            *app.payload_pending.lock().unwrap() = None;
             *app.payload_checked.lock().unwrap() = true;
-            Ok(report.line().unwrap_or_else(|| "Game files are up to date.".to_owned()))
+            Ok(line)
         }
         Err(e) => Err(format!("{e:#}")),
     }
@@ -301,10 +316,18 @@ fn payload_check(app: &App) {
     match payload::ensure_payload(&app.paths) {
         Ok(report) => {
             // deferred (the game is running) is not done: the next load retries it
-            let deferred = report.as_ref().is_some_and(|r| r.status == "deferred-game-running");
+            let deferred_game = report.as_ref().is_some_and(|r| r.status == "deferred-game-running");
+            let pending = report.as_ref().filter(|r| r.status == "deferred-rebuild" || r.status == "deferred-manual").map(|r| PendingLayer {
+                version: r.pending_version,
+                build: r.pending_build.clone(),
+                rebuild: r.status == "deferred-rebuild",
+            });
             *app.payload_status.lock().unwrap() = report.as_ref().map(|r| r.status.clone());
-            *app.payload_note.lock().unwrap() = report.and_then(|r| r.line());
-            if !deferred {
+            *app.payload_note.lock().unwrap() = report.as_ref().and_then(|r| r.line());
+            if pending.is_some() || report.is_none() {
+                *app.payload_pending.lock().unwrap() = pending;
+            }
+            if !deferred_game {
                 *app.payload_checked.lock().unwrap() = true;
             }
         }
@@ -1001,8 +1024,55 @@ fn coop_line(path: &std::path::Path, max: usize) -> Option<String> {
 
 /// `tests`: the test channel (also pre-releases)
 #[tauri::command(async)]
-fn update_check(tests: Option<bool>) -> Reply<update::UpdateInfo> {
-    reply(update::check(env!("CARGO_PKG_VERSION"), tests.unwrap_or(false)))
+fn update_check(app: State<'_, App>, tests: Option<bool>) -> Reply<update::UpdateInfo> {
+    reply(update::check_for(
+        env!("CARGO_PKG_VERSION"),
+        &app.build(),
+        update::layer_rebuild_required(&app.paths),
+        tests.unwrap_or(false),
+    ))
+}
+
+#[tauri::command(async)]
+fn update_prefs() -> update::AutoPrefs {
+    update::prefs()
+}
+
+#[tauri::command(async)]
+fn set_update_prefs(prefs: update::AutoPrefs) -> Reply<update::AutoPrefs> {
+    reply(update::save_prefs(&prefs))
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LayerUpdated {
+    build: String,
+    line: String,
+    status: String,
+}
+
+/// Updates the game layer from the latest release zip. `allow_rebuild`: the player chose Yes in
+/// the pipelines prompt (a prepared pipeline cache would otherwise be left stale).
+#[tauri::command(async)]
+fn layer_update(app: State<'_, App>, handle: tauri::AppHandle, tests: Option<bool>, allow_rebuild: bool) -> Reply<LayerUpdated> {
+    let info = reply(update::check_for(
+        env!("CARGO_PKG_VERSION"),
+        &app.build(),
+        update::layer_rebuild_required(&app.paths),
+        tests.unwrap_or(false),
+    ))?;
+    if !info.layer.available {
+        return Err(info.layer.note.unwrap_or_else(|| "The game layer is up to date".to_owned()));
+    }
+    let report = reply(update::install_layer(&app.paths, &info, allow_rebuild, |done, total| {
+        let _ = handle.emit("update-progress", Progress { id: "layer".into(), done, total });
+    }))?;
+    let line = report.line().unwrap_or_else(|| "Game layer updated.".to_owned());
+    *app.payload_status.lock().unwrap() = Some(report.status.clone());
+    *app.payload_note.lock().unwrap() = Some(line.clone());
+    *app.payload_pending.lock().unwrap() = None;
+    *app.payload_checked.lock().unwrap() = true;
+    Ok(LayerUpdated { build: app.build(), line, status: report.status })
 }
 
 #[derive(Serialize)]
@@ -1021,10 +1091,10 @@ fn update_history() -> UpdateHistory {
 
 /// The release update_download fetches: the newest (test channel or not), or `version`, which must
 /// be the previous version of the history.
-fn update_target(tests: bool, version: Option<String>) -> Reply<update::UpdateInfo> {
+fn update_target(app: &App, tests: bool, version: Option<String>) -> Reply<update::UpdateInfo> {
     let current = env!("CARGO_PKG_VERSION");
     match version {
-        None => reply(update::check(current, tests)),
+        None => reply(update::check_for(current, &app.build(), update::layer_rebuild_required(&app.paths), tests)),
         Some(v) => {
             if update::previous(&update::read_history(), current).as_deref() != Some(v.as_str()) {
                 return Err("Only the version before this one can be put back".to_owned());
@@ -1043,11 +1113,11 @@ struct Progress {
 
 /// Downloads and verifies the setup; returns its path for update_install.
 #[tauri::command(async)]
-fn update_download(handle: tauri::AppHandle, tests: Option<bool>, version: Option<String>) -> Reply<String> {
+fn update_download(app: State<'_, App>, handle: tauri::AppHandle, tests: Option<bool>, version: Option<String>) -> Reply<String> {
     if rig::game_running() {
         return Err("Close the game first: Causeway never updates while it runs".to_owned());
     }
-    let info = update_target(tests.unwrap_or(false), version)?;
+    let info = update_target(&app, tests.unwrap_or(false), version)?;
     let path = reply(update::download(&info, |done, total| {
         let _ = handle.emit("update-progress", Progress { id: "causeway".into(), done, total });
     }))?;
@@ -1229,6 +1299,9 @@ fn dry_run() -> i32 {
 }
 
 fn main() {
+    // a launcher staged under %LOCALAPPDATA%\Causeway\app by an earlier no-UAC update takes over
+    update::handoff_if_newer();
+    update::cleanup_old_exes();
     if std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("--dry-run")) {
         std::process::exit(dry_run());
     }
@@ -1268,7 +1341,7 @@ fn main() {
             // the bounded hardware probe runs in the background from the start, so the
             // launch-time system log and the PC setup rows read a cache, never a wait
             pcsetup::warm_system_probe();
-            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None) });
+            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
             Ok(())
@@ -1340,6 +1413,9 @@ fn main() {
             to_tray,
             from_tray,
             update_check,
+            update_prefs,
+            set_update_prefs,
+            layer_update,
             payload_repair,
             update_download,
             update_install,

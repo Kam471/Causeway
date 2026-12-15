@@ -1213,4 +1213,3 @@ mod commit_note_tests {
         assert!(!reserved_uncommitted(reserved + 0x10), "released: free now");
     }
 }
-

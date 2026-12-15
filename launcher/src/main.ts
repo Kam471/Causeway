@@ -52,7 +52,7 @@ import { ONBOARD_KEY, TOUR_STEPS, tourStep } from './onboarding'
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons, playRuntimesHtml } from './addons'
 import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
 import { multiplayerOn } from './varweather-data'
-import { initUpdate, onUpdateInfo, releaseNotesLine, updateAvailable, updateRowHtml } from './update'
+import { initUpdate, onLayerInstalled, onUpdateInfo, releaseNotesLine, setBundledPending, updateAvailable, updateRowHtml } from './update'
 import { STAY_OFFLINE_KEY, newsSub, stayOffline } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
 import { encodeSetup, readSetup, setupEntries } from './setupcode'
@@ -806,6 +806,7 @@ function tidySnap(): void {
 async function reload(): Promise<void> {
   snap = await invoke<Snapshot>('load')
   tidySnap()
+  setBundledPending(snap?.layerPending ?? null)
   if (snap.error) setNotice(snap.error, true)
   else noteState()
 }
@@ -4421,7 +4422,7 @@ interface PrepDone {
   log: string
 }
 
-let prep: { kind: 'play' | 'button'; progress: PrepProgress | null; shown: boolean; eta: EtaSmoother; cancelled: boolean } | null = null
+let prep: { kind: 'play' | 'button'; progress: PrepProgress | null; shown: boolean; eta: EtaSmoother; cancelled: boolean; compact: boolean } | null = null
 /** the status line after a prepare: ready, cancelled or the failure code */
 let prepNote = ''
 let prepTicker = 0
@@ -4430,7 +4431,7 @@ async function runPrepare(kind: 'play' | 'button', start: string | null): Promis
   if (!snap || prep) return 'skipped'
   const flags = kind === 'button' ? { ifNeeded: false, usedOnly: false, translateOnly: false } : prepFlags(readPrepMode(store(PREP_MODE_KEY)), snap.build, store(PREP_READY_KEY))
   if (!flags) return 'skipped'
-  prep = { kind, progress: null, shown: kind === 'button', eta: new EtaSmoother(), cancelled: false }
+  prep = { kind, progress: null, shown: kind === 'button', eta: new EtaSmoother(), cancelled: false, compact: true }
   drawPrep()
   const show = window.setTimeout(() => {
     if (prep && !prep.shown) {
@@ -4499,33 +4500,58 @@ function drawPrep(): void {
   // shader translation finished, pipelines about to start: do not show a full bar next to a whole-run ETA
   const shadersDone = p?.phase === 'shaders' && p.total > 0 && p.done >= p.total
   const pct = p && p.total && !shadersDone ? Math.min(100, (p.done / p.total) * 100) : null
-  const phase = prep.cancelled ? 'Stopping...' : p ? (shadersDone ? 'Shaders translated — making pipelines next' : (PHASE_TEXT[p.phase] ?? 'Working')) : 'Starting'
+  const phase = prep.cancelled ? 'Stopping...' : p ? (shadersDone ? 'Shaders translated - making pipelines next' : (PHASE_TEXT[p.phase] ?? 'Working')) : 'Starting'
   const count = p ? (shadersDone ? `${p.done.toLocaleString('en')} of ${p.total.toLocaleString('en')} shaders done` : countText(p)) : ''
   const eta = prep.eta.text(Date.now(), !shadersDone && (!p || p.done < p.total))
-  const note =
-    prep.kind === 'play'
-      ? 'Cancel starts the game now. It then stutters while the game makes what is missing.'
-      : 'Cancel stops here. The next play goes on where this stopped.'
+  const summary = [count, eta].filter(Boolean).join(' \u00b7 ')
+  const bucket = pct === null ? 'Working' : `${Math.round(pct)}%`
+  const bar = `<div class="cw-prep-bar${pct === null ? ' is-unknown' : ''}" role="progressbar" aria-labelledby="prep-title"${pct === null ? '' : ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"`}><span style="width:${pct ?? 100}%"></span></div>`
   const first = host.hidden
-  // the sheet redraws every second: keep the focus on the same button
+  // the dock redraws every second: keep the focus on the same button
   const had = host.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.action : undefined
-  host.innerHTML = `
-    <div class="cw-prep-box">
-      <h2 class="cw-prep-title" id="prep-title">Preparing shaders</h2>
-      <p class="cw-prep-phase">${esc(phase)}</p>
-      <div class="cw-prep-bar${pct === null ? ' is-unknown' : ''}" role="progressbar" aria-labelledby="prep-title"${pct === null ? '' : ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"`}><span style="width:${pct ?? 100}%"></span></div>
-      <p class="cw-prep-count">${esc([count, eta].filter(Boolean).join(' · '))}</p>
-      <p class="cw-prep-note">${esc(note)}</p>
-      <p class="cw-prep-note">${esc(PREP_ONCE)}</p>
-      <div class="cw-prep-foot">
-        <button type="button" class="btn" data-action="prep-cancel"${prep.cancelled ? ' disabled' : ''}>${prep.kind === 'play' ? 'Cancel and play' : 'Cancel'}</button>
-        <button type="button" class="btn primary" data-action="prep-keep"${prep.cancelled ? ' disabled' : ''}>Keep preparing</button>
-      </div>
-    </div>`
+  if (prep.compact) {
+    host.innerHTML = `
+      <div class="cw-prep-box is-compact">
+        <div class="cw-prep-head">
+          <h2 class="cw-prep-title" id="prep-title">Preparing shaders</h2>
+          <span class="cw-prep-pct">${esc(bucket)}</span>
+        </div>
+        <p class="cw-prep-phase">${esc(phase)}</p>
+        ${bar}
+        <div class="cw-prep-compact-foot">
+          <span class="cw-prep-count">${esc(summary)}</span>
+          <span class="cw-prep-actions">
+            <button type="button" class="btn sm ghost" data-action="prep-expand" title="Show details and notes">Details</button>
+            <button type="button" class="btn sm" data-action="prep-cancel"${prep.cancelled ? ' disabled' : ''}>${prep.kind === 'play' ? 'Cancel and play' : 'Cancel'}</button>
+          </span>
+        </div>
+      </div>`
+  } else {
+    const note =
+      prep.kind === 'play'
+        ? 'Cancel starts the game now. It then stutters while the game makes what is missing.'
+        : 'Cancel stops here. The next play goes on where this stopped.'
+    host.innerHTML = `
+      <div class="cw-prep-box">
+        <div class="cw-prep-head">
+          <h2 class="cw-prep-title" id="prep-title">Preparing shaders</h2>
+          <span class="cw-prep-pct">${esc(bucket)}</span>
+        </div>
+        <p class="cw-prep-phase">${esc(phase)}</p>
+        ${bar}
+        <p class="cw-prep-count">${esc(summary)}</p>
+        <p class="cw-prep-note">${esc(note)}</p>
+        <p class="cw-prep-note">${esc(PREP_ONCE)}</p>
+        <div class="cw-prep-foot">
+          <button type="button" class="btn sm ghost" data-action="prep-cancel"${prep.cancelled ? ' disabled' : ''}>${prep.kind === 'play' ? 'Cancel and play' : 'Cancel'}</button>
+          <button type="button" class="btn primary" data-action="prep-minimize">Minimize</button>
+        </div>
+      </div>`
+  }
   host.hidden = false
-  // a pad or keyboard lands on the safe button, never on cancel
-  const target = first ? 'prep-keep' : had
-  if (target) host.querySelector<HTMLButtonElement>(`[data-action="${target}"]`)?.focus()
+  // never onto cancel: Details / Minimize is the safe target
+  const target = first ? (prep.compact ? 'prep-expand' : 'prep-minimize') : had
+  if (target) host.querySelector<HTMLButtonElement>(`[data-action="${target}"]`)?.focus({ preventScroll: true })
 }
 
 function prepSectionHtml(): string {
@@ -6528,8 +6554,20 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         redrawPreservingFocus()
       }
       break
+    case 'prep-minimize':
+      if (prep) {
+        prep.compact = true
+        drawPrep()
+      }
+      break
+    case 'prep-expand':
+      if (prep) {
+        prep.compact = false
+        drawPrep()
+      }
+      break
     case 'prep-keep':
-      // the safe choice: the sheet stays and the prepare goes on
+      // the safe choice: the dock stays and the prepare goes on
       break
     // crash advice (src/advice.ts): each button runs what its own page would
     case 'advice-safe-start':
@@ -7322,7 +7360,7 @@ function mountShell(): void {
     <div class="cw-menu" id="play-menu" role="menu" aria-label="More ways to play" hidden></div>
     <section class="cw-news" id="news-sheet" role="dialog" aria-labelledby="news-title" hidden></section>
     <section class="cw-news cw-sheet" id="cw-sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden></section>
-    <section class="cw-prep" id="prep-sheet" role="dialog" aria-modal="true" aria-labelledby="prep-title" hidden></section>
+    <section class="cw-prep" id="prep-sheet" role="region" aria-label="Shader preparation" hidden></section>
     <div class="cw-command-backdrop" id="command-backdrop" hidden>
       <section class="cw-command" role="dialog" aria-modal="true" aria-label="Search everything">
         <div class="cw-command-box">
@@ -7411,6 +7449,24 @@ async function main(): Promise<void> {
   maybeShowNews()
   initAddons()
   initVarWeather()
+  onLayerInstalled(rebuild => {
+    void (async () => {
+      try {
+        await reload()
+      } catch (error) {
+        setNotice(friendly(error), true)
+      }
+      renderPane()
+      updateChrome()
+      if (rebuild) {
+        const r = await runPrepare('button', null)
+        if (r === 'ok') setNotice('Game layer updated and pipelines rebuilt.')
+        else if (r === 'failed') setNotice(prepNote, true)
+        else if (r === 'cancelled') setNotice('Layer updated. Pipelines were not rebuilt; the next play can rebuild them.')
+      } else setNotice('Game layer updated.')
+      redrawPreservingFocus()
+    })()
+  })
   initUpdate()
   initDiscord(running, () => {
     const c = sw('LARP_COOP')

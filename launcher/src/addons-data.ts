@@ -29,6 +29,27 @@ export interface GameReport {
   message: string
 }
 
+/** what the release's layer.json offers (update.rs LayerInfo) */
+export interface LayerInfo {
+  available: boolean
+  current: string
+  version: number | null
+  build: string | null
+  /** the pipelines were prepared on this PC: a layer change needs a rebuild first */
+  rebuild: boolean
+  zipName: string
+  zipUrl: string
+  zipSize: number
+  note: string | null
+}
+
+/** a bundled layer update waiting for a choice (main.rs PendingLayer) */
+export interface PendingLayer {
+  version: number | null
+  build: string | null
+  rebuild: boolean
+}
+
 /** update.rs UpdateInfo */
 export interface UpdateInfo {
   current: string
@@ -40,10 +61,19 @@ export interface UpdateInfo {
   note: string | null
   /** the first line of the release notes, when the release has some */
   notesLine?: string | null
+  /** the release's portable zip */
+  zipName?: string
+  zipSize?: number
+  /** the game layer offered by this release */
+  layer?: LayerInfo
 }
 
 export const UPDATE_AUTO_KEY = 'causeway.update.auto'
 export const UPDATE_LAST_KEY = 'causeway.update.last'
+/** automatic launcher update every launch (default on: only '0' turns it off) */
+export const AUTO_LAUNCHER_KEY = 'causeway.update.autoInstall'
+/** automatic layer update (default on: only '0' turns it off) */
+export const AUTO_LAYER_KEY = 'causeway.layer.auto'
 const DAY_MS = 24 * 60 * 60 * 1000
 
 export const STATUS_TEXT: Record<AddonStatus, string> = {
@@ -90,6 +120,40 @@ export function shouldAutoCheck(auto: string | null, last: string | null, now: n
   const at = Number(last)
   if (!last || !Number.isFinite(at)) return true
   return now - at >= DAY_MS || at > now
+}
+
+/** automatic launcher updates are on unless the switch was turned off */
+export function autoLauncherOn(raw: string | null): boolean {
+  return raw !== '0'
+}
+
+/** automatic layer updates are on unless the switch was turned off */
+export function autoLayerOn(raw: string | null): boolean {
+  return raw !== '0'
+}
+
+/**
+ * Whether installing candidateBuild needs a pipeline rebuild first: the backend found a prepared
+ * pipeline cache, or the last whole prepare finished for another layer build (and preparing is on).
+ */
+export function layerNeedsRebuild(
+  readyFor: string | null,
+  candidateBuild: string | null | undefined,
+  backendRebuild: boolean,
+  prepModeRaw: string | null,
+): boolean {
+  if (backendRebuild) return true
+  if (prepModeRaw === 'off') return false
+  const ready = (readyFor ?? '').trim()
+  const candidate = (candidateBuild ?? '').trim()
+  return ready.length > 0 && candidate.length > 0 && ready !== candidate
+}
+
+/** plain label for a layer offer: "Layer v38" or the build label */
+export function layerOfferName(version: number | null | undefined, build: string | null | undefined): string {
+  if (version && version > 0) return `Layer v${version}`
+  const b = (build ?? '').trim()
+  return b ? `Layer ${b}` : 'A new game layer'
 }
 
 /** errors from the backend, as one short line that starts with a capital */

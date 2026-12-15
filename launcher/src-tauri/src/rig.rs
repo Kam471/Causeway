@@ -296,7 +296,9 @@ pub fn game_running() -> bool {
             loop {
                 let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-                if name.starts_with("larp") || name.starts_with("game_scarlett") {
+                // exact game exe names: test binaries such as larp_gpu-*.exe and
+                // helper tools must not read as "the game runs" and block updates
+                if name == "larp.exe" || name == "larp-200-fix.exe" || name.starts_with("game_scarlett") {
                     found = true;
                     break;
                 }

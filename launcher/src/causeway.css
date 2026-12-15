@@ -3738,14 +3738,16 @@
   color: var(--accent);
 }
 
-/* prepare shaders: a centred window over everything, keep preparing or cancel */
+/* prepare shaders: a small non-modal dock in the corner, so the launcher stays usable while pipelines build; details expand in place */
 .cw-prep {
   position: fixed;
-  inset: 0;
+  right: 18px;
+  bottom: 18px;
   z-index: 60;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--bg, #000) 62%, transparent);
+  display: flex;
+  justify-content: flex-end;
+  width: min(420px, calc(100vw - 36px));
+  pointer-events: none;
   animation: cw-rise 180ms var(--ease, ease) both;
 }
 
@@ -3754,34 +3756,70 @@
 }
 
 .cw-prep-box {
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  width: min(480px, calc(100vw - 40px));
-  padding: 22px 24px;
+  gap: 8px;
+  width: 100%;
+  padding: 14px 16px;
   border-radius: 14px;
   background: var(--raise, var(--surface));
-  box-shadow: inset 0 0 0 1px var(--line, var(--border)), 0 24px 60px rgb(0 0 0 / 0.45);
+  box-shadow: inset 0 0 0 1px var(--line, var(--border)), 0 18px 44px rgb(0 0 0 / 0.42);
+}
+
+.cw-prep-box.is-compact {
+  gap: 6px;
+  padding: 12px 14px;
+}
+
+.cw-prep-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .cw-prep-title {
   margin: 0;
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--fg);
+}
+
+.cw-prep-box.is-compact .cw-prep-title {
+  font-size: 14px;
+}
+
+.cw-prep-pct {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
 }
 
 .cw-prep-phase,
 .cw-prep-count,
 .cw-prep-note {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 14px;
   color: var(--fg);
+}
+
+.cw-prep-box.is-compact .cw-prep-phase {
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cw-prep-count {
   font-variant-numeric: tabular-nums;
   color: var(--fg-muted);
+}
+
+.cw-prep-box.is-compact .cw-prep-count {
+  font-size: 12px;
 }
 
 .cw-prep-note {
@@ -3791,10 +3829,14 @@
 
 .cw-prep-bar {
   position: relative;
-  height: 10px;
+  height: 8px;
   overflow: hidden;
   border-radius: 999px;
   background: var(--raise-hi, var(--surface));
+}
+
+.cw-prep-box:not(.is-compact) .cw-prep-bar {
+  height: 10px;
 }
 
 .cw-prep-bar > span {
@@ -3819,8 +3861,63 @@
   .cw-prep-bar.is-unknown > span { animation: none; width: 100% !important; opacity: 0.5; }
 }
 
+.cw-prep-compact-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cw-prep-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
 .cw-prep-foot {
   display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* layer update Yes/No dialog when pipelines have to be rebuilt */
+.cw-layer-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--bg, #000) 62%, transparent);
+}
+
+.cw-layer-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(440px, calc(100vw - 40px));
+  padding: 20px 22px;
+  border-radius: 14px;
+  background: var(--raise, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--line, var(--border)), 0 24px 60px rgb(0 0 0 / 0.45);
+}
+
+.cw-layer-dialog h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--fg);
+}
+
+.cw-layer-dialog p {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+
+.cw-layer-dialog-buttons {
+  display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }
