@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.19',
+    lines: [
+      'Add-ons: optional one-click download of the NVIDIA Reflex 2 Frame Warp runtime (nvngx_latewarp.dll) with pinned SHA-256 - never bundled, fetched only on click',
+      'Add-ons show an Optional pill; the intro/tour never requires the runtime',
+    ],
+  },
+  {
     version: '1.4.18',
     lines: [
       'Layer v26: VODKA 0.7.4 pickups - Frame Warp adaptive predictor v2 (LARP_FRAME_WARP_PREDICTOR=legacy rolls back)',
