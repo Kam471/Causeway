@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 59] = [
+const RUNTIME_ONLY: [&str; 60] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -147,6 +147,10 @@ const RUNTIME_ONLY: [&str; 59] = [
     // DXGI non-local memory pressure (LARP_CARD_NONLOCAL_PRESSURE, larpcity PR #6911):
     // placement and log bookkeeping only; no pipeline description follows from it.
     "LARP_CARD_NONLOCAL_PRESSURE",
+    // Late partial MEM_COMMIT on placeholder ranges
+    // (LARP_XMEM_LATE_COMMIT, larpcity PR #6901): host memory commit
+    // bookkeeping only; no pipeline's description follows from it.
+    "LARP_XMEM_LATE_COMMIT",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1031,7 +1035,7 @@ mod tests {
             "0123456789abcdef0123456789abcdef0",
             "0123456789ABCDEF0123456789abcdef",
             "0123456789abcdef0123456789abcdeg",
-            "0123456789abcdef0123456789abcdé",
+            "0123456789abcdef0123456789abcd├⌐",
         ] {
             assert_eq!(hex16(bad), None, "{bad:?}");
             assert!(!note_into(&mut entries, bad, name));

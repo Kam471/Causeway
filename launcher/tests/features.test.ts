@@ -309,6 +309,8 @@ const INVERTED = [
   // deep-dive-13 impl-v2826: VODKA PR #2826 grouped cache writes and PR #2840 active wheel anchor; a commented "0" line restores each old path
   'LARP_DSTORAGE_GROUP_WRITES',
   'LARP_WHEEL_ANCHOR_ACTIVE',
+  // larpcity PR #6901 pickup: on in the build, a commented "0" line restores the plain host commit
+  'LARP_XMEM_LATE_COMMIT',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
