@@ -35,6 +35,8 @@ export interface CoopRecap {
   sixmBuild: number
   /** live check of the installed sixm DLLs against the pinned hashes (backend enum) */
   sixmInstallStatus: 'pinned' | 'older-or-different' | 'missing' | 'unknown' | string
+  /** Raw sixm (LARP_SIXM_UI=1): the script keeps the sixm files as they are */
+  sixmUiRaw: boolean
 }
 
 export interface CoopRecapChip {
@@ -67,7 +69,9 @@ export function coopSixmInstallItem(r: CoopRecap | null): CoopChecklistItem {
     case 'pinned':
       return { tone: 'ok', text: `sixm ${p} pinned build installed${b}.` }
     case 'older-or-different':
-      return { tone: 'warn', text: `Older or different sixm files found — next co-op start replaces them with ${p}${b}.` }
+      return r?.sixmUiRaw
+        ? { tone: 'warn', text: `Older or different sixm files found — Raw sixm is on, so Causeway puts nothing back; turn it off to restore ${p}${b}.` }
+        : { tone: 'warn', text: `Older or different sixm files found — next co-op start replaces them with ${p}${b}.` }
     case 'missing':
       return { tone: 'info', text: `sixm not downloaded yet — first co-op start downloads ${p}${b}.` }
     case 'unknown':
@@ -87,13 +91,16 @@ function sixmStatusLine(r: CoopRecap): string {
     case 'pinned':
       return `sixm: ${p} pinned build installed${b}.`
     case 'older-or-different':
-      return `sixm: older or different files found; next co-op start installs ${p}${b}.`
+      return r.sixmUiRaw
+        ? `sixm: older or different files found; Raw sixm is on, so the pinned build is not restored${b}.`
+        : `sixm: older or different files found; next co-op start installs ${p}${b}.`
     case 'missing':
       return `sixm: not downloaded yet; first co-op start downloads ${p}${b}.`
     case 'unknown':
       return `sixm: installed files could not be checked against ${p}${b}.`
     default:
-      return `sixm: ${p} pinned${b}.`
+      // an unrecognized status: say what the checklist fallback says, no more
+      return coopSixmInstallItem(r).text
   }
 }
 

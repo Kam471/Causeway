@@ -638,10 +638,12 @@ fn coop_crash(app: State<'_, App>) -> Option<rig::CoopCrash> {
 
 /// The last co-op session's recap (coop_recap.rs): mode, outcome, crash/rejoin window,
 /// readiness booleans and server-log counts from play\\coop-*.txt and the server log.
-/// Read-only and bounded; codes and player names never leave the backend.
+/// The snapshot's effective LARP_MODS value (mods_dir: "" = the default folder, null =
+/// no snapshot line) picks the mods folder to hash, and sixm_ui carries Raw sixm.
+/// Read-only and bounded; codes, player names and paths never leave the backend.
 #[tauri::command(async)]
-fn coop_recap(app: State<'_, App>) -> coop_recap::CoopRecap {
-    coop_recap::recap(&app.paths)
+fn coop_recap(app: State<'_, App>, mods_dir: Option<String>, sixm_ui: Option<bool>) -> coop_recap::CoopRecap {
+    coop_recap::recap_for_mods(&app.paths, mods_dir.as_deref(), sixm_ui.unwrap_or(false))
 }
 
 #[tauri::command(async)]

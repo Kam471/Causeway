@@ -1794,7 +1794,11 @@ async function loadCoopRecap(): Promise<void> {
   const wasFailed = coopRecapFailed
   coopRecapFailed = false
   try {
-    const next = (await invoke<CoopRecap | null>('coop_recap')) ?? null
+    // the backend hashes the mods folder the snapshot names (LARP_MODS) and words an
+    // older build differently under Raw sixm; neither value is ever shown
+    const modsSw = sw('LARP_MODS')
+    const modsDir = modsSw ? (modsSw.eff.on ? unq(modsSw.eff.val).trim() : '') : null
+    const next = (await invoke<CoopRecap | null>('coop_recap', { modsDir, sixmUi: isOn('LARP_SIXM_UI') })) ?? null
     coopRecapLoading = false
     // best-effort: keep the saved friend code current for reportSecrets(); never shown,
     // and a failure here must not fail the recap itself
@@ -4513,7 +4517,10 @@ function reportSecrets(): string[] {
     ...(coopInvite ? [coopInvite] : []),
     ...(coopFriendCode ? [coopFriendCode] : []),
     ...(sw('LARP_COOP') ? [unq(sw('LARP_COOP')!.eff.val)].filter(v => v && v.toLowerCase() !== 'host') : []),
-    ...(coopName?.eff.on ? [unq(coopName.eff.val)] : []),
+    // the saved name counts whether the switch is on now or not: a report can carry
+    // lines from a session run under an earlier name or setting (the scrubbers also
+    // mask LARP_COOP_NAME= assignments by shape, for names since changed)
+    ...(coopName ? [unq(coopName.eff.val)] : []),
   ]
 }
 

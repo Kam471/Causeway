@@ -72,7 +72,8 @@ export function scrubUser(text: string, profile = ''): string {
 }
 
 /** the report leaves out names and codes: each secret (nickname, friend codes, invite codes) and
- * anything shaped like a friend code (XXXX-XXXX) or a co-op invite (sixm-...) becomes <hidden> */
+ * anything shaped like a friend code (XXXX-XXXX), a co-op invite (sixm-...) or a LARP_COOP /
+ * LARP_COOP_NAME assignment value becomes <hidden> */
 export function redact(text: string, secrets: string[], profile = ''): string {
   let out = scrubUser(text, profile)
   for (const s of [...new Set(secrets.map(x => x.trim()).filter(x => x.length >= 3))].sort((a, b) => b.length - a.length)) {
@@ -84,6 +85,7 @@ export function redact(text: string, secrets: string[], profile = ''): string {
     .replace(/\bsixm-[A-Za-z0-9-]+/gi, '<hidden>')
     .replace(/\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b/gi, '<hidden>')
     .replace(/(LARP_COOP\s*=\s*)["']?(?!host\b)[^"'\s]+["']?/gi, '$1<hidden>')
+    .replace(/(LARP_COOP_NAME\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"',;\]\)}]+)/gi, '$1<hidden>')
 }
 
 export interface ReportInput {
