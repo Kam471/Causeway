@@ -4620,9 +4620,18 @@ pub(crate) fn owned_sends_waiting() -> bool {
 /// arenas they were cut from are used again once that submission has
 /// finished.
 pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
+    owned_sends_swap(number, Vec::new())
+}
+
+/// [`owned_sends`], leaving `empty` (an empty allocation of the caller's,
+/// `LARP_SUBMIT_FAST`'s scratch) for producers while the submitter records
+/// this drain, instead of the taken allocation being dropped and a new one
+/// grown by the next producer.
+pub(crate) fn owned_sends_swap(number: u64, empty: Vec<OwnedSend>) -> Vec<OwnedSend> {
+    debug_assert!(empty.is_empty());
     let mut s = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
     OWNED_WAITING.store(false, Ordering::Release);
-    let sends = std::mem::take(&mut s.sends);
+    let sends = std::mem::replace(&mut s.sends, empty);
     for send in &sends {
         s.staging.taken(send.arena, number);
     }

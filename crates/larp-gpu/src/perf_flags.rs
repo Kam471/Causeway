@@ -174,6 +174,26 @@ pub(crate) fn coalesce_sends() -> bool {
     })
 }
 
+/// The submit thread's fast paths (`LARP_SUBMIT_FAST`, from VODKA pull
+/// request 2882 by skuza-oss, GPL-3.0-or-later, adapted): batched
+/// waiting-slot drains, FIFO release of the small/copy list pools, a
+/// scratch-reusing `small_send` with prefix-span planning, skipping the
+/// submission-time steps of a list that has none, and reused texture/mip
+/// scratch. Opt-in, unlike the flags here that are on unless turned off:
+/// on only for `1`, off when unset or anything else, so unset, `0` and
+/// `off` all restore the old behaviour exactly.
+#[inline]
+pub(crate) fn submit_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_SUBMIT_FAST")
+            .and_then(|value| value.to_str().map(|value| value.trim() == "1"))
+            .unwrap_or(false);
+        tracing::info!(on, "perf: submit-thread fast paths (LARP_SUBMIT_FAST)");
+        on
+    })
+}
+
 #[inline]
 pub(crate) fn opt_view_mirror() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
