@@ -371,6 +371,14 @@ impl Drop for FrameSet {
     fn drop(&mut self) {
         let inner = std::mem::take(self.inner.get_mut().unwrap_or_else(|e| e.into_inner()));
         SETS[0].fetch_sub(1, Relaxed);
+        // No list can name an empty set. Account for it as usual without
+        // queuing one empty record per exited thread behind a live list
+        // (VODKA pull request 2855).
+        if empty_set_fast_path(inner.slots.is_empty(), crate::perf_flags::stage_empty_set_fast()) {
+            count(N::EndedSets);
+            drop(Ended::Set(inner));
+            return;
+        }
         if let Some(heap) = heap() {
             for &slot in &inner.slots {
                 heap.owner[slot as usize].store(0, Release);
@@ -2124,6 +2132,12 @@ struct Mine {
     heap_told: u64,
 }
 
+/// Whether an ended set takes the fast path: switch on and no slot ever
+/// published (VODKA pull request 2855).
+fn empty_set_fast_path(empty: bool, on: bool) -> bool {
+    on && empty
+}
+
 /// The unused staging slots of a mine whose last strong reference went
 /// -- its thread exited, or the sweep let go of the last it held -- join
 /// the heap's free list, once (slots is emptied). With the reclaim
@@ -2911,7 +2925,7 @@ mod check_word_tests {
 
 #[cfg(test)]
 mod slot_reclaim_tests {
-    use super::{FrameSet, Map, Mine, prune_mines, return_unused};
+    use super::{FrameSet, Map, Mine, empty_set_fast_path, prune_mines, return_unused};
     use std::sync::{Arc, Mutex, Weak};
 
     fn mine(slots: Vec<u32>) -> Arc<Mutex<Mine>> {
@@ -2939,6 +2953,44 @@ mod slot_reclaim_tests {
         // Empty now: a second return gives nothing back twice.
         return_unused(&mut slots, &mut free, true);
         assert_eq!(free, [1, 3, 7]);
+    }
+
+    #[test]
+    fn empty_sets_take_the_fast_path_only_when_on_and_empty() {
+        assert!(empty_set_fast_path(true, true));
+        assert!(!empty_set_fast_path(true, false));
+        assert!(!empty_set_fast_path(false, true));
+        assert!(!empty_set_fast_path(false, false));
+    }
+
+    #[test]
+    fn dropping_an_empty_set_does_not_queue_behind_a_live_list() {
+        use super::{Ended, Live, ORDER};
+        if !crate::perf_flags::stage_empty_set_fast() {
+            return;
+        }
+        let mut live = Live::default();
+        live.begin();
+        // Held across the drop: the fast path takes no order lock (that is
+        // the point), so no other test can queue an empty set meanwhile;
+        // the given-back counters are global, so they are not asserted.
+        let order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
+        let waiting = order
+            .ended
+            .iter()
+            .filter(|(_, ended)| matches!(ended, Ended::Set(inner) if inner.slots.is_empty()))
+            .count();
+        drop(FrameSet::new());
+        assert_eq!(
+            order
+                .ended
+                .iter()
+                .filter(|(_, ended)| matches!(ended, Ended::Set(inner) if inner.slots.is_empty()))
+                .count(),
+            waiting
+        );
+        drop(order);
+        live.end();
     }
 
     #[test]

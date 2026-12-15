@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 60] = [
+const RUNTIME_ONLY: [&str; 62] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -151,6 +151,16 @@ const RUNTIME_ONLY: [&str; 60] = [
     // (LARP_XMEM_LATE_COMMIT, larpcity PR #6901): host memory commit
     // bookkeeping only; no pipeline's description follows from it.
     "LARP_XMEM_LATE_COMMIT",
+    // Empty ended staging sets given back at once instead of queueing
+    // behind a live list (LARP_STAGE_EMPTY_SET_FAST, VODKA PR #2855):
+    // descriptor-slot bookkeeping only; no pipeline description follows
+    // from it.
+    "LARP_STAGE_EMPTY_SET_FAST",
+    // Creations already on disk skip their record copy in the save queue
+    // (LARP_CREATED_RECORD_SKIP, VODKA PR #2874): what is written, its
+    // keys and formats are unchanged; no pipeline description follows
+    // from it.
+    "LARP_CREATED_RECORD_SKIP",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

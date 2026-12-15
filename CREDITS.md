@@ -108,3 +108,5 @@ These are not part of this repository. Each keeps its own licence.
 | larpcity/larp PR #6921 | tasoby | GPL-3.0-or-later | World-map drag release outside the window stops panning (`LARP_MAP_DRAG_RELEASE`), adapted to Causeway menumouse.rs. |
 | VODKA PR #2843 | faisalkindi | GPL-3.0-or-later | Root CBV address validation, root_view failure propagation and heap metadata drops (`LARP_ROOT_BIND_VALID`), adapted. |
 | VODKA PR #2858 | Ki4o112 | GPL-3.0-or-later | Pager release epochs and shortened Frame Warp missing-DLL status (`LARP_PAGER_EPOCH`), adapted. |
+| VODKA PR #2855 | skuza-oss/vodka | GPL-3.0-or-later | Empty staging sets given back at once instead of queueing behind a live list (`LARP_STAGE_EMPTY_SET_FAST`), adapted; the upstream sweep reclaim was already covered here by larpcity PR #6885 (`LARP_STAGE_SLOT_RECLAIM`), so only the empty-set piece is ported. |
+| VODKA PR #2874 | skuza-oss/vodka | GPL-3.0-or-later | Creations already on disk skip their record copy in the save queue after the first scan (`LARP_CREATED_RECORD_SKIP`), adapted. |

@@ -407,6 +407,30 @@ pub(crate) fn stage_slot_reclaim() -> bool {
     env_bool(&ON, "LARP_STAGE_SLOT_RECLAIM", "exited recording threads return their unused staging slots")
 }
 
+/// An ended set that published no views is given back at once instead of
+/// waiting as an empty record behind the oldest live list (one such record
+/// per exited thread could pile up there while a list stayed live)
+/// (LARP_STAGE_EMPTY_SET_FAST, default on; 0 or off restores queueing
+/// every ended set alike; the empty-set half of VODKA pull request 2855,
+/// GPL-3.0-or-later).
+#[inline]
+pub(crate) fn stage_empty_set_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_STAGE_EMPTY_SET_FAST", "empty ended staging sets are given back at once")
+}
+
+/// Once the first disk scan of this run is known, a creation the scan
+/// already lists does not copy its record body into the save queue again
+/// (its shaders still do, in case the separate shader file lacks them);
+/// records queued before the scan are still checked by the writer
+/// (LARP_CREATED_RECORD_SKIP, default on; 0 or off restores copying
+/// every first-seen body; from VODKA pull request 2874, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn created_record_skip() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_CREATED_RECORD_SKIP", "creations already on disk skip their record copy")
+}
+
 /// Whether a value turns an opt-in flag on: only `1`, `on` or `true`
 /// (any case, trimmed). Unset, `0` and anything else leave it off.
 fn opt_in_on(value: Option<&std::ffi::OsStr>) -> bool {
