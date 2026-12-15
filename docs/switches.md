@@ -184,7 +184,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_COOP_TOASTS` | co-op join notices | host sees friend joined or left, and coop-status says when it is ready | on |
 | `LARP_NS_MULTIPLAYER` | multiplayer in game settings | multiplayer rows on the game settings screen (causeway tab, native-settings) | on |
 | `LARP_MODS` | mods folder | where native mods are. empty = mods beside larp.exe | not there (bin\mods) |
-| `LARP_VISE_WAIT_ATTACH` | wait for vise to attach | holds the title start until vise 0.6.0+ finishes attaching (15 s max, 25 ms polls); older cores unchanged. `0` = old immediate start | off |
+| `LARP_VISE_WAIT_ATTACH` | wait for vise to attach | holds the title start until VISE finishes attaching (15 s max, 25 ms polls); VISE 0.3.2+ exports the status (a core without the export is skipped). `0` = old immediate start | off |
 | `LARP_VISE_STATUS_DEFAULT` | hide the vise diagnostic box | defaults `VISE_STATUS_TOGGLE_VK=0` only when unset, so no startup overlay box or stuck centre cursor; set `VISE_STATUS_TOGGLE_VK` yourself (e.g. HOME) to choose a key. `0` = leave unset | off |
 
 ## diagnostics

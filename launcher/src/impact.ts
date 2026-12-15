@@ -70,7 +70,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'not measured', risk: 'watch', why: 'On by default in the build.',
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'Waits for VISE to finish setting up (up to 15 seconds) before the game starts, so nothing races it.',
-    detail: 'Holds the title start until VISE 0.6.0 or newer leaves its waiting state, polling every 25 ms for at most 15 s; older VISE cores are unchanged. From VIctory-xmem 2ef0455b (Tim-van-Oudheusden, GPL-3.0), adapted. On by default; a "0" line restores the old immediate start. Not measured on this PC.',
+    detail: 'Holds the title start until VISE leaves its waiting state, polling every 25 ms for at most 15 s; VISE 0.3.2 already exports vise_core_get_status with the same 40-byte ABI, and a core without the export is skipped. From VIctory-xmem 2ef0455b (Tim-van-Oudheusden, GPL-3.0), adapted. On by default; a "0" line restores the old immediate start. Not measured on this PC.',
   },
   LARP_VISE_STATUS_DEFAULT: {
     fps: 'no change', risk: 'safe', why: 'On by default in the build.',

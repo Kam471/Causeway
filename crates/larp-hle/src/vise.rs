@@ -24,7 +24,8 @@
 //! Unless `LARP_VISE_WAIT_ATTACH` is 0/off/false/no, a core exporting
 //! `vise_core_get_status` is polled (15 s, 25 ms apart, holding no lock so
 //! VISE's thread-freeze hooking cannot deadlock on us) until it leaves its
-//! waiting state or the budget runs out; older cores are not waited on.
+//! waiting state or the budget runs out. VISE 0.3.2 already exports that
+//! status with the same ABI; only a core without the export is not waited on.
 //! Both from VIctory-xmem f89a5870 and 2ef0455b (Tim-van-Oudheusden,
 //! GPL-3.0), adapted to this loader.
 
@@ -340,8 +341,8 @@ pub fn start(settings_file: &Path) {
     type Bootstrap = unsafe extern "C" fn(*const u16) -> i32;
     // SAFETY: the export's C signature (VISE `core/include/vise/core_runtime.h`).
     let bootstrap: Bootstrap = unsafe { std::mem::transmute(bootstrap) };
-    // VISE 0.6.0's attach status, when the core has it and the wait is on.
-    // Older cores (0.3.2) export neither, and are not waited on.
+    // VISE's attach status, when the core has it and the wait is on.
+    // VISE 0.3.2 and 0.6.0 export it; a core without it is not waited on.
     type GetStatus = unsafe extern "C" fn(*mut CoreStatus) -> i32;
     let get_status: Option<GetStatus> = if wait_attach_on() {
         // SAFETY: a NUL-terminated export name of the loaded module.
