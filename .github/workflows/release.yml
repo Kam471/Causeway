@@ -243,7 +243,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KIND: ${{ needs.layer.outputs.kind }}
         run: |
-          $line = if ($env:KIND -eq 'full') { 'This build has the title data built in: every hook and shader fix is there.' } else { 'This build has no title data: the hooks and shader fixes that need it are off (one log line each).' }
+          $line = if ($env:KIND -eq 'full') { 'This build includes the title-specific data: every title hook and shader fix is active.' } else { 'Release note: this build ships without title-specific data, so a set of title-specific hooks and per-shader fixes stay off (each logs one line when skipped). The game and all general layer features still run normally. See docs/asset-policy.md for details.' }
           (Get-Content docs\release-notes.md -Raw) + "`n$line`n" | Set-Content notes.md
           $files = (Get-ChildItem dist\*.zip, dist\*.exe, dist\*.sha256, dist\SHA256SUMS).FullName
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
