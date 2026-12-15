@@ -1,6 +1,8 @@
 name: Release
 
-# Builds the downloadable package: the launcher, the layer and the play scripts in one zip.
+# Builds the downloadable package: the NSIS setup (launcher + bundled play scripts and
+# layer as payload resources, provisioning the play folder on first use) and the zip
+# with the launcher, the layer and the play scripts. Both are published, with hashes.
 #
 # When it publishes a GitHub release:
 # - a merge to main that changes launcher/package.json or this file publishes v<version> (the
@@ -120,7 +122,7 @@ jobs:
           retention-days: 3
 
   launcher:
-    needs: version
+    needs: [version, layer]
     if: needs.version.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
@@ -139,11 +141,28 @@ jobs:
         with:
           workspaces: launcher/src-tauri
       - run: npm ci
-      - run: npm run tauri build -- --no-bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: layer
+          path: built/layer
+      - name: Fill the installer payload
+        shell: pwsh
+        run: |
+          $payload = 'src-tauri\payload'
+          New-Item -ItemType Directory -Force "$payload\play\bin" | Out-Null
+          Copy-Item -Recurse ..\package\play\* "$payload\play"
+          Copy-Item ..\package\Causeway.cmd "$payload\Causeway.cmd"
+          Copy-Item ..\built\layer\larp.exe "$payload\play\bin\larp.exe"
+      - run: npm run tauri build -- --bundles nsis
       - uses: actions/upload-artifact@v4
         with:
           name: launcher
           path: launcher/src-tauri/target/release/causeway.exe
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: launcher/src-tauri/target/release/bundle/nsis/*-setup.exe
           retention-days: 3
 
   package:
@@ -175,12 +194,18 @@ jobs:
           Compress-Archive -Path $out -DestinationPath "dist\$name.zip"
           $hash = (Get-FileHash "dist\$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name.zip" | Set-Content "dist\$name.zip.sha256"
+          $setup = Get-ChildItem built\setup\*-setup.exe | Select-Object -First 1
+          Copy-Item $setup.FullName dist
+          $setupHash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$setupHash  $($setup.Name)" | Set-Content "dist\$($setup.Name).sha256"
+          "$hash  $name.zip" | Set-Content "dist\SHA256SUMS"
+          "$setupHash  $($setup.Name)" | Out-File -Append "dist\SHA256SUMS"
           "ZIP=dist/$name.zip" | Out-File -Append $env:GITHUB_ENV
           "NAME=$name" | Out-File -Append $env:GITHUB_ENV
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.NAME }}
-          path: dist/*.zip*
+          path: dist/*
           retention-days: 14
       - name: Publish the release
         if: env.TAG != ''
@@ -191,7 +216,7 @@ jobs:
         run: |
           $line = if ($env:KIND -eq 'full') { 'This build has the title data built in: every hook and shader fix is there.' } else { 'This build has no title data: the hooks and shader fixes that need it are off (one log line each).' }
           (Get-Content docs\release-notes.md -Raw) + "`n$line`n" | Set-Content notes.md
-          $files = (Get-ChildItem dist\*.zip, dist\*.sha256).FullName
+          $files = (Get-ChildItem dist\*.zip, dist\*.exe, dist\*.sha256, dist\SHA256SUMS).FullName
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             gh release create "$env:TAG" $files --title "Causeway $env:TAG" --notes-file notes.md --verify-tag
           } else {

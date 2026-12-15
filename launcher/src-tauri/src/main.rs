@@ -13,6 +13,7 @@ mod gamefiles;
 mod model;
 mod net;
 mod online;
+mod payload;
 mod pcsetup;
 mod precompile;
 mod recap;
@@ -44,6 +45,12 @@ struct App {
     runs: Mutex<rig::RunCache>,
     /// the last quick check of the game files, for build_id
     game_check: Mutex<Option<gamefiles::Report>>,
+    /// one line when the bundled game files were installed or updated this session
+    payload_note: Mutex<Option<String>>,
+    /// the bundled payload was checked against this play folder already
+    payload_checked: Mutex<bool>,
+    /// installed/updated/current/payload-older/deferred-game-running of the last check
+    payload_status: Mutex<Option<String>>,
 }
 
 type Reply<T> = std::result::Result<T, String>;
@@ -176,6 +183,10 @@ struct Snapshot {
     ini_shadows: rig::IniShadows,
     /// nvngx_latewarp.dll found for Reflex 2 Frame Warp (never bundled)
     latewarp_dll: bool,
+    /// one line when the bundled game files were just installed or updated
+    payload_note: Option<String>,
+    /// installed/updated/current/payload-older/deferred-game-running, when known
+    payload_status: Option<String>,
 }
 
 fn snapshot(app: &App) -> Snapshot {
@@ -242,6 +253,8 @@ fn snapshot(app: &App) -> Snapshot {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         ini_shadows,
         latewarp_dll: latewarp_dll_present(p),
+        payload_note: app.payload_note.lock().unwrap().clone(),
+        payload_status: app.payload_status.lock().unwrap().clone(),
     }
 }
 
@@ -257,8 +270,37 @@ fn edit(app: &App, change: impl FnOnce(&model::Daily, &mut model::State)) -> Res
     Ok(snapshot(app))
 }
 
+/// Once per session: put the bundled game files in place when the layer is missing
+/// or this build is newer than the marker on disk (auto-repair; a zip or manual rig
+/// with its layer already there is left alone). The outcome is the snapshot's note.
+fn payload_check(app: &App) {
+    if *app.payload_checked.lock().unwrap() {
+        return;
+    }
+    if !app.paths.found {
+        *app.payload_checked.lock().unwrap() = true;
+        return;
+    }
+    match payload::ensure_payload(&app.paths) {
+        Ok(report) => {
+            // deferred (the game is running) is not done: the next load retries it
+            let deferred = report.as_ref().is_some_and(|r| r.status == "deferred-game-running");
+            *app.payload_status.lock().unwrap() = report.as_ref().map(|r| r.status.clone());
+            *app.payload_note.lock().unwrap() = report.and_then(|r| r.line());
+            if !deferred {
+                *app.payload_checked.lock().unwrap() = true;
+            }
+        }
+        Err(e) => {
+            let line: String = format!("{e:#}").lines().next().unwrap_or("game files could not be installed").chars().take(180).collect();
+            *app.payload_note.lock().unwrap() = Some(format!("Game files could not be installed: {line}"));
+        }
+    }
+}
+
 #[tauri::command(async)]
 fn load(app: State<'_, App>) -> Snapshot {
+    payload_check(&app);
     snapshot(&app)
 }
 
@@ -622,7 +664,10 @@ fn status(app: State<'_, App>) -> Status {
 #[tauri::command(async)]
 fn launch_safe(app: State<'_, App>) -> Reply<()> {
     let _lock = app.io.lock().unwrap();
-    reply(rig::launch_safe(&app.paths))
+    reply((|| {
+        payload::ensure_payload(&app.paths)?;
+        rig::launch_safe(&app.paths)
+    })())
 }
 
 /// what the game's causeway tab asked for the next start: "safe", "tested" or null
@@ -649,7 +694,10 @@ fn coop_recap(app: State<'_, App>, mods_dir: Option<String>, sixm_ui: Option<boo
 #[tauri::command(async)]
 fn launch_rejoin(app: State<'_, App>) -> Reply<()> {
     let _lock = app.io.lock().unwrap();
-    reply(rig::launch_rejoin(&app.paths))
+    reply((|| {
+        payload::ensure_payload(&app.paths)?;
+        rig::launch_rejoin(&app.paths)
+    })())
 }
 
 #[tauri::command(async)]
@@ -768,7 +816,11 @@ fn set_show_console(on: bool) {
 #[tauri::command(async)]
 fn launch(app: State<'_, App>) -> Reply<()> {
     let _lock = app.io.lock().unwrap();
-    reply(rig::launch(&app.paths))
+    reply((|| {
+        // a missing layer is repaired from the bundled payload instead of failing the start
+        payload::ensure_payload(&app.paths)?;
+        rig::launch(&app.paths)
+    })())
 }
 
 /// The first-start picker's check of what the player picked so far.
@@ -785,7 +837,7 @@ struct InstallProbe {
 #[tauri::command(async)]
 fn install_probe(root: String, game: Option<String>) -> InstallProbe {
     let r = PathBuf::from(root.trim());
-    let root_ok = rig::is_root(&r);
+    let root_ok = rig::is_root(&r) || payload::can_provision(&r);
     let known = if root_ok { gamefiles::game_dir(&Paths::at(r.clone())) } else { None };
     let game = game.map(|g| g.trim().to_owned()).filter(|g| !g.is_empty()).map(PathBuf::from).or(known);
     InstallProbe {
@@ -801,10 +853,22 @@ fn install_probe(root: String, game: Option<String>) -> InstallProbe {
 #[tauri::command(async)]
 fn set_install(handle: tauri::AppHandle, root: String, game: Option<String>) -> Reply<()> {
     let r = PathBuf::from(root.trim());
-    if !rig::is_root(&r) {
-        return Err("That folder is not a Causeway folder: pick the one that holds play".to_owned());
+    if !rig::is_root(&r) && !payload::can_provision(&r) {
+        return Err("That folder is not a Causeway folder: pick the one that holds play, or a new empty folder for the play files".to_owned());
     }
     let paths = Paths::at(r.clone());
+    // an empty folder (or an existing one missing its layer) gets the bundled game files;
+    // a zip folder keeps working when this build carries no payload
+    if !rig::is_root(&r) {
+        match payload::locate_payload_from(std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_owned)).as_deref()) {
+            Some(dir) => {
+                reply(payload::install_payload_from(&dir, &paths, env!("CARGO_PKG_VERSION")))?;
+            }
+            None => return Err("That folder is not a Causeway folder: pick the one that holds play".to_owned()),
+        }
+    } else {
+        reply(payload::install_payload_if_present(&paths).map(|_| ()))?;
+    }
     let known = gamefiles::game_dir(&paths);
     let game = match game.map(|g| g.trim().to_owned()).filter(|g| !g.is_empty()) {
         Some(g) => PathBuf::from(g),
@@ -1092,7 +1156,8 @@ fn build_id(app: State<'_, App>) -> BuildId {
 /// Shared by `--launch` and `--play`: starts the game without a window and records the result
 /// in causeway-launch.txt beside the exe. Returns whether the start succeeded.
 fn launch_without_window() -> bool {
-    let r = rig::launch(&Paths::discover());
+    let paths = Paths::discover();
+    let r = payload::ensure_payload(&paths).and_then(|_| rig::launch(&paths));
     let text = match &r {
         Ok(()) => "launched\r\n".to_owned(),
         Err(e) => format!("Launch failed: {e:#}\r\n"),
@@ -1183,7 +1248,7 @@ fn main() {
             std::thread::spawn(|| {
                 update::note_running(env!("CARGO_PKG_VERSION"));
             });
-            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), game_check: Mutex::new(None) });
+            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None) });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
             Ok(())

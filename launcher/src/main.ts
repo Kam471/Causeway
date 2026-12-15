@@ -2606,6 +2606,7 @@ function renderPlay(): string {
   return `
     <div class="play-stack cw-home">
       <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
+      ${snap.payloadNote ? `<div class="cw-last cw-home-last"><span class="cw-ro">${esc(snap.payloadNote)}</span></div>` : ''}
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
@@ -5498,7 +5499,7 @@ function needsInstall(): boolean {
 function renderInstallPicker(): string {
   const p = pickProbe
   const rootText = !pickRoot
-    ? 'The folder that holds play. It came in the Causeway zip.'
+    ? 'A new empty folder for the play files, or the folder that came in the Causeway zip.'
     : p?.rootOk
       ? pickRoot
       : `${pickRoot}: no play\\bin with launch.ps1 in it. Pick the folder that holds play.`
@@ -5525,7 +5526,7 @@ function renderInstallPicker(): string {
           )}
           ${settingRow(
             'Done',
-            pickError ? `<span style="color: var(--danger)">${esc(pickError)}</span>` : 'Causeway starts again on these folders. Nothing is copied or moved.',
+            pickError ? `<span style="color: var(--danger)">${esc(pickError)}</span>` : 'Causeway starts again on these folders. The game files are copied into the play folder; saves and settings are never overwritten.',
             `<button type="button" class="btn sm primary" data-action="install-save"${ready ? '' : ' disabled'}><span>Use these folders</span></button>`,
           )}
         </div>
