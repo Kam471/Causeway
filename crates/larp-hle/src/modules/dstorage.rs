@@ -1795,6 +1795,54 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     stats::timed(Phase::Read, || read_from(request, out))
 }
 
+/// `ERROR_NO_SYSTEM_RESOURCES`: a short read under commit pressure can fail
+/// with it instead of returning bytes (vodka pull request 2619, skuza-oss).
+const NO_SYSTEM_RESOURCES: i32 = 1450;
+
+/// `LARP_DSTORAGE_PRESSURE_RETRY` (on unless `0` or `off`): a file read that
+/// fails with 1450 sheds the decoded-result store's queued writer entries
+/// once (at most 256 MiB of pending decoded bytes, [`store::release_queued`])
+/// and resumes the unread suffix once; a second failure, EOF or any other
+/// error propagates exactly as before. Off passes no release, which disables
+/// the 1450 arm entirely, so the old single-pass loop is restored verbatim.
+/// The same switch guards the store's startup header read (see `store`), so
+/// a transient read error there fails the store open instead of truncating
+/// both store files. Failure-path only: the success path is unchanged.
+fn pressure_retry() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_PRESSURE_RETRY"))
+}
+
+/// Reads exactly `out.len()` bytes at `offset`, resuming at the first unread
+/// byte after a one-shot `release`. `Err` carries the bytes read before the
+/// failure and the `HRESULT` the old loop would have returned for it.
+fn read_exact_with<F, R>(
+    out: &mut [u8],
+    offset: u64,
+    mut read: F,
+    mut release: Option<R>,
+) -> Result<(), (usize, HRESULT)>
+where
+    F: FnMut(&mut [u8], u64) -> std::io::Result<usize>,
+    R: FnOnce(),
+{
+    let mut done = 0;
+    loop {
+        if done == out.len() {
+            return Ok(());
+        }
+        match read(&mut out[done..], offset + done as u64) {
+            Ok(0) => return Err((done, END_OF_FILE)),
+            Ok(n) => done += n,
+            Err(error) if error.raw_os_error() == Some(NO_SYSTEM_RESOURCES) && release.is_some() => {
+                // Cold arm: reached only on a 1450 failure, at most once.
+                release.take().unwrap()();
+            }
+            Err(error) => return Err((done, from_win32(&error))),
+        }
+    }
+}
+
 fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `out.len()` bytes until completion.
@@ -1806,17 +1854,12 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let reader = state.reader();
     let file = reader.as_ref().unwrap_or(&state.file);
-    let mut done = 0;
-    let read = loop {
-        if done == out.len() {
-            break Ok(());
-        }
-        match file.seek_read(&mut out[done..], request.offset + done as u64) {
-            Ok(0) => break Err(END_OF_FILE),
-            Ok(n) => done += n,
-            Err(error) => break Err(from_win32(&error)),
-        }
-    };
+    let read = if pressure_retry() {
+        read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), Some(store::release_queued))
+    } else {
+        read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), None::<fn()>)
+    }
+    .map_err(|(_, error)| error);
     if let Some(reader) = reader {
         state.readers.lock().unwrap_or_else(|e| e.into_inner()).push(reader);
     }
@@ -1931,6 +1974,77 @@ mod queue_tests {
         assert_eq!(full, [0xA5; 4]);
         super::zero_rest(&mut full, 9);
         assert_eq!(full, [0xA5; 4]);
+    }
+
+    enum FakeStep {
+        Fill(&'static [u8]),
+        Fail(i32),
+        Eof,
+    }
+
+    /// Runs `read_exact_with` at offset 100 over a four-byte buffer against
+    /// scripted reads, recording every read offset and release in order.
+    fn run_fake(steps: Vec<FakeStep>, with_release: bool) -> (Result<(), (usize, HRESULT)>, Vec<String>, [u8; 4]) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut steps: VecDeque<FakeStep> = steps.into();
+        let read_events = events.clone();
+        let read = move |buf: &mut [u8], at: u64| {
+            read_events.borrow_mut().push(format!("read@{at}"));
+            match steps.pop_front().unwrap() {
+                FakeStep::Fill(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                FakeStep::Fail(code) => Err(std::io::Error::from_raw_os_error(code)),
+                FakeStep::Eof => Ok(0),
+            }
+        };
+        let release_events = events.clone();
+        let release = move || release_events.borrow_mut().push("release".to_string());
+        let mut out = [0u8; 4];
+        let result = read_exact_with(&mut out, 100, read, with_release.then_some(release));
+        let events = events.borrow().clone();
+        (result, events, out)
+    }
+
+    #[test]
+    fn a_1450_read_resumes_the_unread_suffix_after_one_release() {
+        let (result, events, out) = run_fake(
+            vec![FakeStep::Fill(&[1, 2]), FakeStep::Fail(1450), FakeStep::Fill(&[3, 4])],
+            true,
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(out, [1, 2, 3, 4]);
+        assert_eq!(events, ["read@100", "read@102", "release", "read@102"]);
+    }
+
+    #[test]
+    fn only_a_first_1450_releases_and_retries() {
+        // A non-1450 first error passes through with no release and no retry.
+        let (result, events, _) = run_fake(vec![FakeStep::Fail(5)], true);
+        assert_eq!(result, Err((0, 0x8007_0005_u32 as i32)));
+        assert_eq!(events, ["read@100"]);
+        // 1450 twice: one release, the second 1450 propagates with progress.
+        let (result, events, _) = run_fake(
+            vec![FakeStep::Fill(&[9]), FakeStep::Fail(1450), FakeStep::Fail(1450)],
+            true,
+        );
+        assert_eq!(result, Err((1, 0x8007_05aa_u32 as i32)));
+        assert_eq!(events, ["read@100", "read@101", "release", "read@101"]);
+        // 1450 then another error: that error passes through after one release.
+        let (result, events, _) = run_fake(vec![FakeStep::Fail(1450), FakeStep::Fail(5)], true);
+        assert_eq!(result, Err((0, 0x8007_0005_u32 as i32)));
+        assert_eq!(events, ["read@100", "release", "read@100"]);
+        // 1450 then EOF: EOF propagates after one release.
+        let (result, events, _) = run_fake(vec![FakeStep::Fail(1450), FakeStep::Eof], true);
+        assert_eq!(result, Err((0, END_OF_FILE)));
+        assert_eq!(events, ["read@100", "release", "read@100"]);
+        // Switch off (no release armed): 1450 propagates at once, no retry.
+        let (result, events, _) = run_fake(vec![FakeStep::Fail(1450)], false);
+        assert_eq!(result, Err((0, 0x8007_05aa_u32 as i32)));
+        assert_eq!(events, ["read@100"]);
     }
 
     #[test]

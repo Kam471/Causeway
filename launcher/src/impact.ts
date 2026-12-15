@@ -444,6 +444,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Stops a hang when texture streaming could not start.',
     detail: 'No hang when DirectStorage workers fail. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_DSTORAGE_PRESSURE_RETRY: {
+    fps: 'no change', risk: 'safe', why: 'On by default: only a failed streaming read changes: it frees queued decoded results and tries the rest of the read once more.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'A streaming read that hits a brief memory shortage is retried once instead of failing.',
+    detail: 'A DirectStorage file read that fails with ERROR_NO_SYSTEM_RESOURCES (1450) drops the decoded-result store\'s queued entries (at most 256 MiB pending) once and resumes the unread rest once; a second failure or any other error is the old error. The same switch stops a transient store-header read error at startup from emptying the whole store. From vodka pull request 2619 (skuza-oss, GPL-3.0-or-later), adapted: Causeway has no in-memory inflate cache, so the store queue is what is shed. On by default; a "0" line restores the old single try and the old emptying. Not measured live yet, no shader-cache impact.',
+  },
   LARP_MAP_DRAG_WIDE: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
