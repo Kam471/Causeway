@@ -84,7 +84,7 @@ import type { PcCounts, PcFixResult, PrepProgress, ReportInput } from './wins.ts
 import { vramGb } from './autoset-pick'
 import type { Detected } from './autoset-pick'
 import { formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from './recap.ts'
-import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist } from './coop-recap.ts'
+import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist, coopSixmInstallItem } from './coop-recap.ts'
 import type { CoopRecap } from './coop-recap.ts'
 import type { SessionRecap } from './recap.ts'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
@@ -1701,7 +1701,9 @@ function coopRecapHtml(mode: string): string {
   const head = `<div class="cw-coop-recap-head"><span class="cw-coop-recap-title">Last co-op session</span><span class="cw-coop-chip is-${chip.tone}">${esc(chip.text)}</span>${tools}</div>`
   if (collapsed) return `<div class="cw-coop-recap" id="cw-coop-recap">${head}</div>`
   const lines = coopRecapLines(coopRecap, coopRecapFailed).map(l => `<small class="quick-hint">${esc(l)}</small>`).join('')
-  const items = coopRecap?.exists ? coopReadinessChecklist(coopRecap, mode) : []
+  // no session yet: still show the live sixm install state on its own (the rest of the
+  // checklist belongs to a recorded session)
+  const items = coopRecap?.exists ? coopReadinessChecklist(coopRecap, mode) : coopRecap ? [coopSixmInstallItem(coopRecap)] : []
   const checklist = items.length ? `<ul class="cw-coop-checklist">${items.map(i => `<li class="is-${i.tone}">${esc(i.text)}</li>`).join('')}</ul>` : ''
   return `<div class="cw-coop-recap" id="cw-coop-recap">${head}${lines}${checklist}</div>`
 }

@@ -33,6 +33,8 @@ export interface CoopRecap {
   serverListening: boolean
   sixmPinned: string
   sixmBuild: number
+  /** live check of the installed sixm DLLs against the pinned hashes (backend enum) */
+  sixmInstallStatus: 'pinned' | 'older-or-different' | 'missing' | 'unknown' | string
 }
 
 export interface CoopRecapChip {
@@ -50,6 +52,49 @@ export const SIXM_PINNED_FALLBACK = 'p11.196'
 
 function pinned(r: CoopRecap | null): string {
   return r?.sixmPinned?.trim() || SIXM_PINNED_FALLBACK
+}
+
+function buildSuffix(r: CoopRecap | null): string {
+  return r && r.sixmBuild > 0 ? ` (build ${r.sixmBuild})` : ''
+}
+
+/** the installed-sixm line from the backend's live hash check. A missing/unrecognized
+ * status (an older backend) falls back to the last ready check's sixmReady boolean. */
+export function coopSixmInstallItem(r: CoopRecap | null): CoopChecklistItem {
+  const p = pinned(r)
+  const b = buildSuffix(r)
+  switch (r?.sixmInstallStatus) {
+    case 'pinned':
+      return { tone: 'ok', text: `sixm ${p} pinned build installed${b}.` }
+    case 'older-or-different':
+      return { tone: 'warn', text: `Older or different sixm files found — next co-op start replaces them with ${p}${b}.` }
+    case 'missing':
+      return { tone: 'info', text: `sixm not downloaded yet — first co-op start downloads ${p}${b}.` }
+    case 'unknown':
+      return { tone: 'warn', text: `Could not check the installed sixm files against ${p}${b}.` }
+    default:
+      return r?.sixmReady
+        ? { tone: 'ok', text: `sixm ${p} (pinned) was installed at the last start.` }
+        : { tone: 'info', text: `Co-op runs sixm ${p}, pinned: everyone in a co-op game runs the same build.` }
+  }
+}
+
+/** the same sixm state as a plain recap line (the lines the card and the copy start from) */
+function sixmStatusLine(r: CoopRecap): string {
+  const p = pinned(r)
+  const b = buildSuffix(r)
+  switch (r.sixmInstallStatus) {
+    case 'pinned':
+      return `sixm: ${p} pinned build installed${b}.`
+    case 'older-or-different':
+      return `sixm: older or different files found; next co-op start installs ${p}${b}.`
+    case 'missing':
+      return `sixm: not downloaded yet; first co-op start downloads ${p}${b}.`
+    case 'unknown':
+      return `sixm: installed files could not be checked against ${p}${b}.`
+    default:
+      return `sixm: ${p} pinned${b}.`
+  }
 }
 
 export function coopModeLabel(mode: string): string {
@@ -107,9 +152,7 @@ export function coopRejoinText(r: CoopRecap | null): string | null {
 export function coopReadinessChecklist(r: CoopRecap | null, mode = ''): CoopChecklistItem[] {
   const m = mode || r?.mode || 'off'
   const items: CoopChecklistItem[] = []
-  items.push(r?.sixmReady
-    ? { tone: 'ok', text: `sixm ${pinned(r)} (pinned) was installed at the last start.` }
-    : { tone: 'info', text: `Co-op runs sixm ${pinned(r)}, pinned: everyone in a co-op game runs the same build.` })
+  items.push(coopSixmInstallItem(r))
   if (m === 'host' || m === 'rejoin') {
     items.push({ tone: 'info', text: 'Hosting needs UDP 30120 reachable: UPnP in the router, forwarding UDP 30120 (not TCP) to this PC, or a UDP tunnel to localhost:30120. See "Cannot connect?" above.' })
   } else if (m === 'join') {
@@ -155,7 +198,7 @@ export function coopRecapLines(r: CoopRecap | null, failed = false): string[] {
   if (r.hasInvite) out.push('Invite code: on file (not shown here).')
   else if (r.mode === 'host') out.push('Invite code: none on file.')
   if (r.hasFriendCode) out.push('Saved friend code for rejoin: yes (not shown).')
-  out.push(`sixm: ${pinned(r)} pinned${r.sixmBuild > 0 ? ` (build ${r.sixmBuild})` : ''}.`)
+  out.push(sixmStatusLine(r))
   return out
 }
 

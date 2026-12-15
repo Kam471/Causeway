@@ -6,9 +6,11 @@
 //! carries booleans and counts only (the status line that may hold a code is classified,
 //! never passed through).
 
-use std::fs::File;
+use std::collections::HashMap;
+use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use serde::Serialize;
@@ -18,6 +20,30 @@ use crate::rig::Paths;
 /// The sixm release multiplayer.ps1 pins (its $release), and that release's sixm build.
 pub const SIXM_PINNED: &str = "p11.196";
 pub const SIXM_BUILD: u32 = 191;
+/// SHA-256 of the installed sixm DLLs at the pinned release (multiplayer.ps1's $modFiles).
+/// The pin-drift test below parses that script (embedded here at compile time) and fails
+/// if these constants and the script ever disagree, so a pin bump moves both or neither.
+pub const SIXM_DLL_SHA256: &str = "E6B7B96011C2012E5DDFB03F555919D36947D41A0C16043B150EEB985B84569D";
+pub const SIXM_HOST_DLL_SHA256: &str = "0E30E4733F943BACE4A039A78007200B9343AC54C699149107429345352525F6";
+#[cfg(test)]
+const MULTIPLAYER_PS1: &str = include_str!("../../../package/play/bin/multiplayer.ps1");
+
+/// Whether the installed sixm DLLs match the pinned release. Serialized kebab-case;
+/// carries no paths, hashes or names, only this judgement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SixmInstallStatus {
+    /// both required DLLs present and matching the pinned hashes
+    Pinned,
+    /// present but any hash differs; the next co-op start replaces them with the pinned ones
+    OlderOrDifferent,
+    /// not downloaded yet (a required DLL is absent and none differs); the first co-op
+    /// start downloads the pinned release
+    Missing,
+    /// a required DLL could not be read or statted, so nothing is claimed
+    #[default]
+    Unknown,
+}
 /// How long after a co-op crash the launcher offers a rejoin (launch.ps1 writes
 /// coop-crash.txt; coop_crash in rig.rs drops the offer after this).
 pub const REJOIN_WINDOW_SECS: u64 = 15 * 60;
@@ -71,6 +97,8 @@ pub struct CoopRecap {
     pub server_listening: bool,
     pub sixm_pinned: String,
     pub sixm_build: u32,
+    /// live read-only check of the installed sixm DLLs against the pinned hashes
+    pub sixm_install_status: SixmInstallStatus,
 }
 
 /// The parsed lines of coop-crash.txt (time=, exit=, coop=; written by launch.ps1).
@@ -260,6 +288,8 @@ pub struct CoopInputs<'a> {
     pub server_log_current: bool,
     pub crash_age_secs: Option<u64>,
     pub when_fallback: &'a str,
+    /// the installed-sixm check from the file pass (summarize stays pure)
+    pub sixm_install_status: SixmInstallStatus,
 }
 
 fn present(text: Option<&str>) -> bool {
@@ -349,8 +379,98 @@ pub fn summarize(i: CoopInputs<'_>) -> CoopRecap {
         server_listening: server.listening,
         sixm_pinned: SIXM_PINNED.to_owned(),
         sixm_build: SIXM_BUILD,
+        sixm_install_status: i.sixm_install_status,
         mode,
     }
+}
+
+
+/// One required DLL against its pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SixmFileCheck {
+    Match,
+    Different,
+    Missing,
+    Unknown,
+}
+
+/// Combine the two DLL checks. Precedence: an unreadable file claims nothing (Unknown);
+/// a differing file is the actionable case even if the other is absent (OlderOrDifferent);
+/// an absent required file with none differing is not downloaded yet (Missing).
+fn sixm_status_from_checks(sixm: SixmFileCheck, host: SixmFileCheck) -> SixmInstallStatus {
+    use SixmFileCheck::*;
+    if matches!((sixm, host), (Unknown, _) | (_, Unknown)) {
+        SixmInstallStatus::Unknown
+    } else if matches!((sixm, host), (Different, _) | (_, Different)) {
+        SixmInstallStatus::OlderOrDifferent
+    } else if matches!((sixm, host), (Match, Match)) {
+        SixmInstallStatus::Pinned
+    } else {
+        SixmInstallStatus::Missing
+    }
+}
+
+/// SHA-256 by (path, length, mtime): the recap polls every few seconds, and rehashing
+/// ~10 MB of DLLs each time would be wasted work. A changed length or mtime rehashes.
+type SixmHashKey = (PathBuf, u64, u128);
+static SIXM_HASH_CACHE: OnceLock<Mutex<HashMap<SixmHashKey, String>>> = OnceLock::new();
+
+fn sixm_hash_key(path: &Path, meta: &Metadata) -> Option<SixmHashKey> {
+    let mtime = meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
+    Some((path.to_path_buf(), meta.len(), mtime))
+}
+
+fn sha256_cached(path: &Path, before: &Metadata) -> Option<String> {
+    let key = sixm_hash_key(path, before);
+    if let Some(k) = &key {
+        let cache = SIXM_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(hit) = guard.get(k) {
+            return Some(hit.clone());
+        }
+    }
+    let hash = crate::net::sha256_file(path, |_| {}, &|| false).ok()?;
+    // cache only when the file stood still while hashing; store nothing for a moving target
+    if let Some(k) = key
+        && std::fs::metadata(path).ok().and_then(|m| sixm_hash_key(path, &m)) == Some(k.clone())
+    {
+        let cache = SIXM_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(k, hash.clone());
+    }
+    Some(hash)
+}
+
+fn check_sixm_file(path: &Path, pinned: &str) -> SixmFileCheck {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SixmFileCheck::Missing,
+        Err(_) => return SixmFileCheck::Unknown,
+    };
+    if !meta.is_file() {
+        return SixmFileCheck::Unknown;
+    }
+    match sha256_cached(path, &meta) {
+        Some(h) if h.eq_ignore_ascii_case(pinned) => SixmFileCheck::Match,
+        Some(_) => SixmFileCheck::Different,
+        None => SixmFileCheck::Unknown,
+    }
+}
+
+fn sixm_status_in(mods: &Path, sixm_pin: &str, host_pin: &str) -> SixmInstallStatus {
+    sixm_status_from_checks(
+        check_sixm_file(&mods.join("sixm.dll"), sixm_pin),
+        check_sixm_file(&mods.join("sixm_host.dll"), host_pin),
+    )
+}
+
+/// The installed sixm build in the mods folder, read-only: existence plus SHA-256 of the
+/// two DLLs against the pins, hashed once and then cached by length+mtime.
+pub fn sixm_install_status(mods: &Path) -> SixmInstallStatus {
+    sixm_status_in(mods, SIXM_DLL_SHA256, SIXM_HOST_DLL_SHA256)
 }
 
 /// A small co-op file's text, or None (absent, over the bound, unreadable, empty).
@@ -463,6 +583,8 @@ pub fn recap(paths: &Paths) -> CoopRecap {
         session_newest
     };
     let when_fallback = newest.map(stamp).unwrap_or_default();
+    // the mods folder multiplayer.ps1 manages (play\bin\mods); read-only and cached
+    let sixm_install_status = sixm_install_status(&paths.bin.join("mods"));
 
     summarize(CoopInputs {
         status: status.as_deref(),
@@ -474,6 +596,7 @@ pub fn recap(paths: &Paths) -> CoopRecap {
         server_log_current,
         crash_age_secs,
         when_fallback: &when_fallback,
+        sixm_install_status,
     })
 }
 
@@ -492,6 +615,7 @@ mod tests {
             server_log_current: false,
             crash_age_secs: None,
             when_fallback: "",
+            sixm_install_status: SixmInstallStatus::Unknown,
         }
     }
 
@@ -805,5 +929,148 @@ mod tests {
         let c = parse_crash("time=C:\\Users\\someone\\now\nexit=3\n");
         assert_eq!(c.time, "");
         assert_eq!(c.exit_code, Some(3));
+    }
+
+    /// The pinned release as multiplayer.ps1 writes it (its $release line).
+    fn script_release(text: &str) -> Option<String> {
+        let line = text.lines().find(|l| l.contains("$release"))?;
+        let rest = &line[line.find('\'')? + 1..];
+        Some(rest[..rest.find('\'')?].to_owned())
+    }
+
+    /// A $modFiles hash as multiplayer.ps1 writes it ('name' = 'HASH').
+    fn script_mod_hash(text: &str, name: &str) -> Option<String> {
+        let needle = format!("'{name}' = '");
+        let rest = &text[text.find(&needle)? + needle.len()..];
+        Some(rest[..rest.find('\'')?].to_owned())
+    }
+
+    #[test]
+    fn pinned_constants_match_multiplayer_script() {
+        // the drift guard: bumping the pin in multiplayer.ps1 without these
+        // constants (or vice versa) fails here, at build-test time
+        assert_eq!(script_release(MULTIPLAYER_PS1).as_deref(), Some(SIXM_PINNED));
+        assert!(script_mod_hash(MULTIPLAYER_PS1, "sixm.dll")
+            .is_some_and(|h| h.eq_ignore_ascii_case(SIXM_DLL_SHA256)));
+        assert!(script_mod_hash(MULTIPLAYER_PS1, "sixm_host.dll")
+            .is_some_and(|h| h.eq_ignore_ascii_case(SIXM_HOST_DLL_SHA256)));
+        for pin in [SIXM_DLL_SHA256, SIXM_HOST_DLL_SHA256] {
+            assert_eq!(pin.len(), 64);
+            assert!(pin.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        assert_eq!(script_release("no pin here"), None);
+        assert_eq!(script_mod_hash("no pin here", "sixm.dll"), None);
+    }
+
+    #[test]
+    fn sixm_status_decision_precedence() {
+        use SixmFileCheck::*;
+        use SixmInstallStatus as S;
+        assert_eq!(sixm_status_from_checks(Match, Match), S::Pinned);
+        assert_eq!(sixm_status_from_checks(Missing, Missing), S::Missing);
+        assert_eq!(sixm_status_from_checks(Match, Missing), S::Missing);
+        assert_eq!(sixm_status_from_checks(Missing, Match), S::Missing);
+        assert_eq!(sixm_status_from_checks(Different, Match), S::OlderOrDifferent);
+        assert_eq!(sixm_status_from_checks(Match, Different), S::OlderOrDifferent);
+        // a differing file is surfaced even when the other one is absent
+        assert_eq!(sixm_status_from_checks(Different, Missing), S::OlderOrDifferent);
+        // unreadable claims nothing, whatever the other file says
+        assert_eq!(sixm_status_from_checks(Unknown, Match), S::Unknown);
+        assert_eq!(sixm_status_from_checks(Match, Unknown), S::Unknown);
+        assert_eq!(sixm_status_from_checks(Unknown, Missing), S::Unknown);
+        assert_eq!(sixm_status_from_checks(Unknown, Different), S::Unknown);
+    }
+
+    #[test]
+    fn sixm_status_serializes_as_kebab_words_only() {
+        let mut i = inputs();
+        i.sixm_install_status = SixmInstallStatus::OlderOrDifferent;
+        let r = summarize(i);
+        assert_eq!(r.sixm_install_status, SixmInstallStatus::OlderOrDifferent);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains("\"sixmInstallStatus\":\"older-or-different\""), "{json}");
+        assert!(!json.contains("sixm.dll"), "{json}");
+    }
+
+    fn synthetic_mods(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("causeway-sixm-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn file_hash(path: &Path) -> String {
+        crate::net::sha256_file(path, |_| {}, &|| false).unwrap()
+    }
+
+    #[test]
+    fn sixm_status_from_synthetic_files() {
+        let mods = synthetic_mods("files");
+        // nothing downloaded yet
+        assert_eq!(sixm_status_in(&mods, "a".repeat(64).as_str(), "b".repeat(64).as_str()), SixmInstallStatus::Missing);
+
+        std::fs::write(mods.join("sixm.dll"), "synthetic sixm").unwrap();
+        std::fs::write(mods.join("sixm_host.dll"), "synthetic host").unwrap();
+        let sixm_pin = file_hash(&mods.join("sixm.dll"));
+        let host_pin = file_hash(&mods.join("sixm_host.dll"));
+        assert_eq!(sixm_status_in(&mods, &sixm_pin, &host_pin), SixmInstallStatus::Pinned);
+
+        // one file changed under the same length: no longer pinned (fresh mtime rehashes)
+        let t0 = 1_700_000_000u64;
+        write_at(&mods.join("sixm_host.dll"), "synthetic HOST", t0 + 3600);
+        assert_eq!(sixm_status_in(&mods, &sixm_pin, &host_pin), SixmInstallStatus::OlderOrDifferent);
+
+        // the pinned host alone, client gone: not downloaded in full
+        std::fs::remove_file(mods.join("sixm_host.dll")).ok();
+        std::fs::write(mods.join("sixm_host.dll"), "synthetic host").unwrap();
+        std::fs::remove_file(mods.join("sixm.dll")).unwrap();
+        assert_eq!(sixm_status_in(&mods, &sixm_pin, &host_pin), SixmInstallStatus::Missing);
+
+        // a directory where the DLL belongs cannot be checked
+        std::fs::create_dir(mods.join("sixm.dll")).unwrap();
+        assert_eq!(sixm_status_in(&mods, &sixm_pin, &host_pin), SixmInstallStatus::Unknown);
+        let _ = std::fs::remove_dir_all(&mods);
+    }
+
+    #[test]
+    fn sixm_hash_cache_keys_on_length_and_mtime() {
+        let dir = synthetic_mods("cache");
+        let path = dir.join("sixm.dll");
+        let t0 = 1_700_000_000u64;
+        let hash_of = |p: &Path| sha256_cached(p, &std::fs::metadata(p).unwrap()).unwrap();
+
+        write_at(&path, "aaaa", t0);
+        let first = hash_of(&path);
+        // same length and mtime, different bytes: the cached digest is served, proving
+        // the 4 s poll does not rehash when nothing stat-able changed
+        write_at(&path, "bbbb", t0);
+        assert_eq!(hash_of(&path), first);
+        // a new mtime forces the rehash and sees the new bytes
+        write_at(&path, "bbbb", t0 + 60);
+        assert_ne!(hash_of(&path), first);
+        assert_eq!(hash_of(&path), file_hash(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_recap_reports_the_installed_sixm_state() {
+        let paths = temp_paths("sixm-live");
+        // no mods folder yet: missing, and the recap still works with no session files
+        let r = recap(&paths);
+        assert_eq!(r.sixm_install_status, SixmInstallStatus::Missing);
+        assert!(!r.exists);
+
+        let mods = paths.bin.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("sixm.dll"), "synthetic").unwrap();
+        std::fs::write(mods.join("sixm_host.dll"), "synthetic").unwrap();
+        let r = recap(&paths);
+        assert_eq!(r.sixm_install_status, SixmInstallStatus::OlderOrDifferent);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains("\"sixmInstallStatus\":\"older-or-different\""), "{json}");
+        // no path, tag or hash leaves the recap: only the enum word
+        assert!(!json.contains("sixm-live"), "{json}");
+        assert!(!json.contains("sixm.dll"), "{json}");
+        let _ = std::fs::remove_dir_all(&paths.root);
     }
 }
