@@ -259,6 +259,7 @@ export const META: Record<string, Meta> = {
   LARP_CRASH_PAGE_SAFE: ['AMD step page guard', 'performance', 'The AMD instruction handler cannot read past a page', INV],
   LARP_MIPS_UNLOCKED_READ: ['Unlocked texture reads', 'performance', 'Texture reads skip a global lock while copying', INV],
   LARP_SUBRENDER_TLS_CACHE: ['Per-thread draw cache', 'performance', 'A lock-free cache on each recording thread', INV],
+  LARP_SUBRENDER_STRICT: ['Strict recording-thread install', 'performance', 'Sizes patch before copy hooks; a partial install stops startup', INV],
   LARP_FILL_BATCH: ['Fewer locks per list', 'performance', 'Fewer locks when a command list closes', INV],
   LARP_WARM_MANIFEST_INPUTS: ['Warm start keeps input changes', 'performance', 'Warm starts survive input setting changes', INV],
   LARP_THICK_SLABS: ['Volume texture layout', 'picture', 'Correct layout for clouds and fog volumes', INV],

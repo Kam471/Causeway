@@ -58,6 +58,7 @@ $env:LARP_SL_BUFFERS = "2"  # ON 12-11: 35.3 vs 33.2 base fps, 44 vs 49 ms, p99 
 # $env:LARP_SL_RESUME_RESET = "0"  # on by default: a tagged gap over 100 ms, or a refused switch-on, resets DLSS-G continuity instead of chaining onto the stale earlier frame; uncomment for the old chaining
 # $env:LARP_SL_RESIZE_RESET = "0"  # on by default: a resize refreshes the sizes handed to Streamline and clears stale frame-gen stall counters; uncomment for the old first-frame latch
 # $env:LARP_SL_REARM_RELEASE = "1"  # off by default: a stuck one-frame DLSS-G rearms with a non-retaining off (resources released, then on; refused steps retried); uncomment only to A/B it
+# $env:LARP_SUBRENDER_STRICT = "0"  # on by default: viewport allocation/sized-free patches land before the viewport copy hooks, callback state publishes only after the final thread-count patch, and a partial recording-thread install stops startup (pad release/cleanup run) instead of running half-patched; uncomment for the old hook order and swallowed failure (larpcity PR #6860)
 $env:LARP_SUBMIT_AHEAD = "0"  # OFF 12-11: 33.4 off vs 33.3 on base fps, no gain; owner felt stutter with it on
 $env:LARP_JOIN_WAKE = "0"  # OFF 12-11: 31.6 on vs 33.6 off base fps, 51 vs 48 ms: worse
 $env:LARP_BARRIER_MERGE = "0"  # OFF 12-11 (with RT_BUILD_BARRIERS): 31.6 on vs 33.6 off base fps, 51 vs 49 ms: worse
