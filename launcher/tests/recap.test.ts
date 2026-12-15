@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { formatDuration, formatWhen, recapChips, recapFixes, recapHints, recapSummaryText } from '../src/recap.ts'
+import { formatDuration, formatWhen, recapChips, recapFixes, recapHints, recapPrimaryIssue, recapStatsLine, recapSummaryText } from '../src/recap.ts'
 import type { SessionRecap } from '../src/recap.ts'
 import { densityFrom, nextDensity } from '../src/density.ts'
 
@@ -151,6 +151,39 @@ test('Frame Warp without a distortion field, or off-default tuning, opens the wa
   // fixes never duplicate the same door
   const many = recapFixes(base({ frameWarpWarped: 10, distortionField: 'not_seen', warpOrbit: 1 }))
   assert.equal(many.filter(f => f.search === 'LARP_FRAME_WARP').length, 1)
+})
+
+test('the stats line is duration, resolution, median fps, upscaler - only what the log said', () => {
+  assert.equal(recapStatsLine(base()), '10 min · 1920x1080 · 50 fps median · dlss-rr @ 0.5')
+  // missing parts are omitted, never invented; a rounded median matches the chips
+  assert.equal(recapStatsLine(base({ seconds: 0, fpsMedian: null, resolution: '', upscalerScale: '' })), 'dlss-rr')
+  assert.equal(recapStatsLine(base({ fpsMedian: 49.6, upscaler: '', upscalerScale: '' })), '10 min · 1920x1080 · 50 fps median')
+  assert.equal(recapStatsLine(base({ exists: false, seconds: 0 })), '')
+})
+
+test('the primary issue is the first bad/warn hint, with only its own fixes', () => {
+  // a quiet clean session and an info-only warp note are not issues for the quiet default
+  assert.equal(recapPrimaryIssue(base()), null)
+  assert.equal(recapPrimaryIssue(base({ frameWarpWarped: 10, distortionField: 'not_seen' })), null)
+  assert.equal(recapPrimaryIssue(base({ exists: false })), null)
+  // an errored outcome outranks every secondary issue and maps to no fix
+  const errored = recapPrimaryIssue(base({ outcome: 'error', cleanEnd: false, firstError: 'present failed badly', fgResult39Episodes: 2, fgResult39Lines: 3 }))
+  assert.equal(errored?.tone, 'bad')
+  assert.ok(errored?.text.includes('present failed badly'))
+  assert.deepEqual(errored?.fixes, [])
+  // result-39 outranks RR fallback and hitches, and carries only the NGX fix
+  const r39 = recapPrimaryIssue(base({ fgResult39Episodes: 2, fgResult39Lines: 3, rrFallbacks: 2, hitches: 25 }))
+  assert.ok(r39?.text.includes('result 39'))
+  assert.deepEqual(r39?.fixes.map(f => f.id), ['result39-ngx'])
+  // RR fallback carries its two fixes; warp-without-field outranks hitches
+  assert.deepEqual(recapPrimaryIssue(base({ rrFallbacks: 2, hitches: 25 }))?.fixes.map(f => f.id), ['rr-upscaler', 'rr-rt-preset'])
+  const warp = recapPrimaryIssue(base({ frameWarpWarped: 120, distortionField: 'unavailable', hitches: 25 }))
+  assert.ok(warp?.text.includes('distortion field'))
+  assert.deepEqual(warp?.fixes.map(f => f.id), ['warp-field'])
+  // hitches alone carry the frame-cap fix
+  const hitch = recapPrimaryIssue(base({ hitches: 25 }))
+  assert.equal(hitch?.tone, 'bad')
+  assert.deepEqual(hitch?.fixes.map(f => f.id), ['hitches-frame-cap'])
 })
 
 test('density parses stored values and toggles', () => {
