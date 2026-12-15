@@ -279,6 +279,8 @@ const INVERTED = [
   'LARP_REFLEX_RESET_DEFER',
   // deep-dive-13 ds1450: on in the build, a commented "0" line restores the old single-pass read
   'LARP_DSTORAGE_PRESSURE_RETRY',
+  // larpcity PR #6868 pickup: on in the build, a commented "0" line restores the two-copy preparation
+  'LARP_STARTUP_EXEC_IN_PLACE',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
