@@ -509,8 +509,9 @@ Source: skuza-oss/vodka v0.7.4 (GPL-3.0-or-later), commits 24c529a and 4d323f0. 
   4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2) downloaded from
   `skuza-oss/vodka-runtimes` release `latewarp-310.7` into `play/bin/dlss/`. The idea and the
   pinned release are from VODKA v0.7.5 (926b76c, skuza-oss/vodka, GPL-3.0-or-later), whose
-  "Get Runtimes" latewarp package this entry follows; the hash was verified against the
-  release asset digest.
+  "Get Runtimes" latewarp package this entry follows; the pinned hash matches the release
+  asset digest reported by GitHub and the already-installed file, and the launcher checks
+  every download against it before use.
 - It is an explicit fetch only: the DLL is never bundled in this repository or the download,
   nothing downloads it unless the player presses its button in Settings > game files and
   add-ons, and no switch ever requires it (the intro check ignores it). While the game runs

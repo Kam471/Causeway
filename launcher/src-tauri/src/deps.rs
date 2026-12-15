@@ -33,7 +33,7 @@ pub const MANIFEST: &str = r#"[
   {
     "id": "frame-warp-runtime",
     "name": "NVIDIA Reflex 2 Frame Warp runtime 310.7",
-    "why": "Optional: the player-supplied nvngx_latewarp.dll the Frame Warp feature loads. Fetched only when you press its button here; never bundled and never required",
+    "why": "Optional: nvngx_latewarp.dll for Frame Warp, fetched on demand from the pinned skuza-oss/vodka-runtimes release only when you press its button here; never bundled and never required",
     "url": "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7/nvngx_latewarp.dll",
     "sha256": "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2",
     "size": 931952,
