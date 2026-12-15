@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.14',
+    lines: [
+      'Layer v24: opt-in LARP_DESCRIPTOR_HEAP_RETRY retries a failed host descriptor heap make instead of caching it forever (default off; 1/on enables)',
+      'Dynamic descriptor-slot exhaustion warning logs first and every 1024th occurrence instead of once',
+    ],
+  },
+  {
     version: '1.4.13',
     lines: [
       'Co-op recap shows a failure state with Refresh; Copy buttons disable when there is nothing to copy',
