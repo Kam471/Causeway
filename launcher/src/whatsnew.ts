@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.21',
+    lines: [
+      'Layer v28: larpcity MVFG history retire, fast-turn motion vectors, MSAA resolve validation, descriptor refresh guard, strict DLSS-G resize, refused-buffer-SRV clearing (all on; switches restore old)',
+      'Launcher: settings.ini stream/card budgets are no longer silently ignored (they belong in play/options.ini), and the result-39 hint no longer points at a nonexistent control',
+    ],
+  },
+  {
     version: '1.4.20',
     lines: [
       'Layer v27: larpcity stability ports - subrender strict install, fence wait latch, pieces BVH guard/upload accounting, bounded FG anchor wait (all on; switches restore old)',
