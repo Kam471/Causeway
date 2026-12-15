@@ -26,11 +26,11 @@ The **layer** runs the game natively on your PC. The **launcher** installs it, k
 ## Quick start
 
 1. Download `Causeway_<version>_x64-setup.exe` from the [latest release](../../releases/latest). SHA-256 checksums are listed in `SHA256SUMS` and in the [install guide](docs/install.md).
-2. Run the installer. It installs to `C:\Program Files\Causeway` and creates a Start menu shortcut. The setup includes the play scripts and the layer, so no separate zip is needed. The installer is unsigned, so Windows SmartScreen may warn about an unknown publisher: choose **More info**, then **Run anyway**.
+2. Run the installer. It installs Causeway for your Windows user under `%LOCALAPPDATA%\Causeway` with no administrator prompt and creates a Start menu shortcut. The setup includes the play scripts, compiled shader replacements and layer, so no separate zip is needed. The installer is unsigned, so Windows SmartScreen may warn about an unknown publisher: choose **More info**, then **Run anyway**.
 3. Open Causeway and follow the short introduction. Choose an empty folder for the play files (saves, logs, and shader cache live there), then select the folder containing `game_scarlett_master.exe`.
 4. Press **Play**. The first launch builds every shader before the first frame, which can take a few minutes. This happens once per layer version.
 
-Updates are automatic. The launcher verifies downloads against `SHA256SUMS` and refreshes the layer and play scripts without touching saves, settings, cache, or `launcher.json`. If the game is running, the update waits until you close it.
+Launcher and game layer updates are automatic on every launch. Every download is verified against `SHA256SUMS` and installs without an administrator prompt; the layer and play scripts refresh without touching saves, settings, cache, or `launcher.json`. When a new layer would need its prepared pipelines rebuilt, Causeway does not update it silently: it asks with a Yes / No pop-up and rebuilds only after you choose Yes. Both automatic updates can be switched off in **Updates & news** or **Settings > About** to return to manual Download and Restart. If the game is running, updates wait until you close it.
 
 Prefer a portable install? Each release also includes the layer as a zip: unzip it, run `play\configure.cmd` once to point it at your game folder, then start `Causeway.cmd`. Full steps are in the [install guide](docs/install.md).
 

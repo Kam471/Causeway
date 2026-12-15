@@ -42,7 +42,7 @@ Each release also has the game build as a zip (still offered), for people who wo
 3. Start `Causeway.cmd`. If you moved `causeway.exe` out of its folder, the launcher asks for the
    Causeway folder on its first start.
 
-The zip does not update itself: download the next release and unzip it over the old one.
+The zip launcher also updates itself when its folder is writable; if you keep it in a read-only folder, download the next release and unzip it over the old one.
 
 ## Folder layout
 
