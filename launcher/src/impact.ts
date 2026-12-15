@@ -342,6 +342,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Pipeline caching starts again after the PC runs low on memory.',
     detail: 'Caching resumes after a low memory moment. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_COMMIT_LOAD_FAST: {
+    fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'The world loads without a long black screen.',
+    detail: 'Once the world-load keep cap is full, pipeline creations stop re-checking Windows commit headroom, and the headroom itself is read with a call that does not count every process and thread. From larpcity/larp PR #6845 (SergeAx, GPL-3.0-or-later). On by default in the build; a "0" line restores the old checks. Ported and type-checked, not measured on hardware yet.',
+  },
   LARP_SL_PICTURE_EXTENT: {
     fps: 'no change here', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
