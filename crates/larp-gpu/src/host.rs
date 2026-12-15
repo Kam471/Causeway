@@ -10457,13 +10457,22 @@ impl Host {
     /// reads the texture the title presents and textures of the caller's
     /// own, and writes those and the swap chain's buffer: nothing a flight
     /// lands, so it is no flight and nothing settles for it.
-    pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+    pub(crate) fn run_own(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        fence: &ID3D12Fence,
+        value: u64,
+        reflex: Option<&mut crate::reflex::Presentation>,
+    ) -> windows::core::Result<()> {
         let _active = ActiveGuard::enter(&RUN_OWN_ACTIVE);
         // SAFETY: a closed list, our queue and the caller's fence.
-        unsafe {
+        let signal = unsafe {
             crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
-            self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
-        }
+            self.queues[crate::queues::GRAPHICS].Signal(fence, value)
+        };
+        // Only this list's successful signal ends the frame's submission:
+        // it is the list that will be presented.
+        crate::reflex::before_fence(signal, reflex, |()| Ok(()))?;
         self.card_sent(crate::queues::GRAPHICS);
         Ok(())
     }
@@ -10495,7 +10504,7 @@ impl Host {
     /// others. The caller keeps the list and does not reset it before the
     /// submission whose number comes back has finished ([`FINISHED`]); 0 if
     /// it ran and was waited for after all.
-    fn execute_own(&self, list: &HostList) -> u64 {
+    fn execute_own(&self, list: &HostList, reflex: &mut crate::reflex::Presentation) -> u64 {
         late_threads();
         let Some((submitted, sent)) = self.submit(&[list], true, true, crate::queues::GRAPHICS, [0; 2]) else {
             return 0;
@@ -10545,6 +10554,9 @@ impl Host {
         LINE_MOVED.notify_one();
         RELAY_MOVED.notify_one();
         drop(submitted);
+        // The copy is sent and signalled inside `submit` above; its
+        // signal ends the frame's submission, before the Present.
+        reflex.submitted();
         number
     }
 
@@ -14975,8 +14987,12 @@ impl Host {
         if crate::perf_flags::altenter_fix() {
             leave_dxgi_fullscreen(&p.swap_chain);
         }
+        // The frame's submission ends at its final display list's
+        // signal (`LARP_REFLEX_SUBMIT_FINAL`): reserved here, carried
+        // by whichever path shows the frame, empty while that is off.
+        let mut reflex = crate::reflex::presentation();
         let dlssfg_presented =
-            crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now);
+            crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now, &mut reflex);
         crate::hitch::note_us(crate::hitch::DLSSFG, dlssfg_started.elapsed().as_micros() as u64);
         if dlssfg_presented {
             p.meter.frame(p.hwnd);
@@ -15146,12 +15162,16 @@ impl Host {
             copy.close();
             let flown = match slot {
                 Some(i) => {
-                    let flown = self.execute_own(copy);
+                    let flown = self.execute_own(copy, &mut reflex);
                     p.ahead[i].1 = flown;
                     flown
                 }
                 None => {
-                    self.execute(&[copy]);
+                    // The synchronous copy is sent and waited for inside
+                    // `submit`; only a sent copy ends the submission.
+                    if self.submit(&[copy], false, false, crate::queues::GRAPHICS, [0; 2]).is_some() {
+                        reflex.submitted();
+                    }
                     0
                 }
             };
@@ -15167,7 +15187,7 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                presented(p.swap_chain.Present(0, present_flags()));
+                presented(crate::reflex::present(Some(&mut reflex), || p.swap_chain.Present(0, present_flags())));
                 crate::hitch::note_us(crate::hitch::PRESENT, called.elapsed().as_micros() as u64);
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());

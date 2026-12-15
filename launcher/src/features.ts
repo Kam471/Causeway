@@ -174,6 +174,8 @@ export const META: Record<string, Meta> = {
   LARP_RR_REACTIVE_MASK: ['RR reactive mask', 'picture', 'Ray Reconstruction only. Mask from bright pixels; off by default', B],
   LARP_RR_MOIRE_FIX: ['RR moire fix', 'picture', 'Ray Reconstruction only, with envbrdf above. Signed angle fix', B],
   LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'On = 50 ms lag. Skip = +9% FPS, 92 ms lag', pick(is('Skip', '0'), unset('On'))],
+  LARP_REFLEX_RESET_DEFER: ['Reflex mode changes', 'frames', 'On by default. Mode changes wait for a pinned frame', INV],
+  LARP_REFLEX_SUBMIT_FINAL: ['Reflex submit end at final signal', 'frames', 'Off by default. SubmitEnd waits for the final signal', B],
   // ab-1224..1226 (12-10)
   LARP_LAND_SPLIT: ['Split land drawing', 'performance', 'Land drawn in smaller pieces. Not slower here', B],
   LARP_SCOPED_COPY_BARRIER: ['Narrower copy waits', 'performance', 'Copies wait only for their own buffer', B],
