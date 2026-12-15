@@ -690,6 +690,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Alt+Enter and Alt+Tab cannot leave a black, unpresenting exclusive-fullscreen swap chain.',
     detail: 'From VODKA 30e05ef (GPL-3.0-or-later), adapted from Beer-by-Foxhound b001b2f: the no-Alt+Enter window association is made on the factory the swap chain was created through and on the plain system factory (a Streamline proxy may accept it without forwarding), plus a distinct swap-chain parent; activate/size events on the shown window arm one relaxed check at the next present, which leaves DXGI exclusive fullscreen only if it is actually exclusive. Borderless, F2, menu fullscreen, overlay and HDR paths are untouched. Default on in the layer; a "0" or "off" line restores the parent-only association with no recovery. Not measured live yet, no shader-cache impact.',
   },
+  LARP_MVFG_RETIRE: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: fixes MVFG frame-generation artifacts after a resolution or mode change, by retiring the replaced depth/motion history with its GPU list, sizing MVFG from the motion grid, and resampling mismatched depth onto that grid.',
+    speed: 'meh', ...SAME,
+    simple: 'MVFG frame generation stops smearing old depth and motion after a resolution change.',
+    detail: 'From larpcity/larp PR #6863 by ExzoTikStyle (GPL-3.0-or-later), adapted behind this switch: replaced MVFG depth+motion history copies are handed to Presenting::retire so in-flight work finishes before they drop, the MVFG context is sized from the motion-vector grid instead of the depth grid, and depth at a different size is point-resampled onto the motion grid by a small compute pass. Only the layer\'s own MVFG generator changes; DLSS/FSR/Streamline keep their sizing. Default on in the layer; a "0" or "off" line restores the old unretired replacement, render-sized context and unresampled depth. Not measured live yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,

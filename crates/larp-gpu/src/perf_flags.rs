@@ -332,6 +332,12 @@ pub(crate) fn desc_table_epoch() -> bool {
 /// 'off' restores the old parent-only association with no recovery; from
 /// vodka 30e05ef, adapted from Beer-by-Foxhound b001b2f, GPL-3.0-or-later).
 #[inline]
+pub(crate) fn mvfg_retire() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_MVFG_RETIRE", "MVFG history pair retired with its list, sized from the motion grid, mismatched depth resampled")
+}
+
+#[inline]
 pub(crate) fn altenter_fix() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "LARP_ALTENTER_FIX", "Alt+Enter association on the real factory plus exclusive-fullscreen recovery")
