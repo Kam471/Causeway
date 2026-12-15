@@ -255,6 +255,8 @@ const INVERTED = [
   // vodka 0.7.4 pickup: on in the build, a commented "0" line restores the old path
   'LARP_REPLAY_DIRTY_FAST',
   'LARP_DESC_SPIN_YIELD',
+  // larpcity PR #6859 pickup: on in the build, a commented "0" line restores the old wait
+  'LARP_FENCE_LATCH',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

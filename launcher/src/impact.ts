@@ -654,6 +654,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Descriptor record reads give up spinning sooner so a busy writer thread is not starved.',
     detail: 'From VODKA 4d323f0 (GPL-3.0-or-later; its 2048-spin predecessor was larpcity/larp#1419): a record read that keeps losing the stripe retries up to 128 times, yields once at 64 and then sleeps 1 ms, instead of spinning 2048 times before sleeping. Keeps fast cache-miss retries while not burning an SMT sibling when a writer is preempted. Default on in the layer; a "0" or "off" line restores the 2048-spin budget. Not measured on this PC, no shader-cache impact.',
   },
+  LARP_FENCE_LATCH: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a fence wait that already reached its value stays reached if a deferred signal then rewinds the value (10 then 5).',
+    speed: 'meh', ...SAME,
+    simple: 'Stops a rare hang or hitch when a fence signal is published and rewound before the waiter runs.',
+    detail: 'From larpcity PR #6859 by ExzoTikStyle (GPL-3.0-or-later), adapted: each pending fence wait (a blocking title-thread wait or a queue hold) registers its threshold before the layer settles deferred signals, so a 10-then-5 rewind cannot hide a threshold already reached. Current values, direct GPU writes and event handles behave as before; a wait behind queued work does not latch a signal from before it registered. Default on in the layer; a "0" or "off" line restores the old raw-value wait. Not measured on this PC yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,

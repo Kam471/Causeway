@@ -526,3 +526,27 @@ Source: skuza-oss/vodka v0.7.4 (GPL-3.0-or-later), commits 24c529a and 4d323f0. 
 Source: larpcity/larp pull request 6860 (ExzoTikStyle, GPL-3.0-or-later), adapted behind `LARP_SUBRENDER_STRICT` (on unless `0` or `off`); no shader-cache impact.
 
 - `LARP_SUBRENDER_STRICT`: `apps/larp/src/subrender.rs` recording-thread install. Strict: all 8 viewport allocation/sized-free (`grown`) patches land before the viewport copy (`built`) hooks, `LIVE` callback state publishes only after every patch including the final thread-count patch succeeds (a duplicate install returns a distinct already-installed error), a `move_data` `MoveError::Protect` (the one error after which earlier sections may already point at the moved arrays; other move errors change nothing) is an error, and any other placement failure returns `Err` through `run.rs` (`?`, mapped with `anyhow::Error::msg`) so `PadReleaseGuard::drop` (save drain + `gameinput` shutdown) and normal startup error handling run instead of the title executing half-patched. Off (`0`/`off`) restores the old behaviour exactly: `LIVE` published via `get_or_init` before placement, built hooks before grown patches, placement and move failures only logged. The success path installs identical hooks. Adapted vs upstream: Causeway's guarded `recording_threads` returns are `Ok(())`, `place` takes the not-yet-published `Live` (the dirty-words home comes from it instead of `LIVE.get()`), and the order/publish helpers take plain slices so the unit tests run on synthetic sites without title data (Causeway's `KNOWN_BUILDS` table is stubbed without `LARP_TITLE_DATA`, unlike upstream's test). New tests: strict grow-before-hook order with failure at every grow position, legacy hook-first order, partial placement leaves callbacks unpublished with the incomplete-install error (and the strict=0 remedy in it), duplicate install preserves the first state, and the switch parse. Not measured on this rig yet; startup-only, and no live-title run was done for this port.
+## Ports 12-15 (larpcity PR #6859: fence wait latch)
+
+Source: larpcity/larp pull request 6859 by ExzoTikStyle, "fix(gpu/fence):
+preserve satisfied fence waits across deferred signal rewinds" (GPL-3.0-or-later),
+adapted to Causeway's simpler `crates/larp-gpu/src/fence.rs` (no `wake_address`/`blocked`
+counter) and `queue.rs` (`drain_held(all)`, no PIX harness). No shader-cache impact.
+
+- `LARP_FENCE_LATCH` (default on, `0`/`off` restores): a new `FenceWait` registers
+  each pending wait's threshold in the fence's waiter list (as a
+  `Completion::Threshold`) before any settle/drain; `publish_locked` latches it when a
+  signal reaches the target, so a deferred 10-then-5 rewind cannot hide it from a
+  sleeping null-event waiter, a not-yet-asleep one, or a queued `Held::Wait` on
+  another queue (the cross-queue case Causeway's synchronous fence-signal drain
+  only covered same-queue). `met()` still counts a direct bottom-of-pipe write.
+  A wait behind queued work (`behind_work`) registers but does not latch a signal
+  published before it registered. Event-handle waiters, current-value queries and
+  `behind_work` ordering are unchanged; the waiters lock is still dropped before
+  any queue drain, and the lock order is queue held -> fence waiters (also on
+  `FenceWait` cancellation in `Drop`). Switch off registers nothing and waits on
+  the raw value, exactly as before. Tests: fence rewraps (sleeping/not-asleep/
+  switch-off/cancel-peer/direct-write) and two queue-object tests serialized by a
+  local lock (Causeway has no upstream `alone_in_process` spawner). Upstream's
+  process-wide signal-line test isolation and PIX drain tests were not ported;
+  no live soak yet.

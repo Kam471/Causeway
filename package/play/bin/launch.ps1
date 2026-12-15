@@ -81,6 +81,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_CONSOLE_ORDERLY = "0"  # larpcity 6d00aae1: Ctrl+C / console close drains queued saves before releasing the pads (0 restores the pad-only release)
 # $env:LARP_REPLAY_DIRTY_FAST = "0"  # on by default (vodka 24c529a): dirty replay setters off recording threads skip the full save/restore/TLS thunk; uncomment for the old full thunk
 # $env:LARP_DESC_SPIN_YIELD = "0"  # on by default (vodka 4d323f0): descriptor record reads yield at 64 spins and sleep after 128 instead of 2048 spins; uncomment for the old 2048-spin budget
+# $env:LARP_FENCE_LATCH = "0"  # on by default (larpcity PR #6859, ExzoTikStyle): a fence wait that reached its value stays reached if a deferred signal rewinds the value (10 then 5); uncomment for the old raw-value wait
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---

@@ -44,7 +44,7 @@ const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 enum Held {
     /// The queue waits for the fence to reach the value (kept alive by the
     /// wait: LarpCity #3033).
-    Wait(crate::fence::FenceRef, u64),
+    Wait(crate::fence::FenceWait),
     /// A list of the next submission waits for a memory value.
     Value(crate::list::ValueWait),
     /// A submission: the lists' host sides, taken from the title's lists
@@ -471,11 +471,7 @@ fn drain_held(all: bool) {
             loop {
                 let met = match held.first() {
                     None => break,
-                    Some(Held::Wait(fence, value))
-                        if !all && crate::fence::value(fence.as_this()) < *value =>
-                    {
-                        break;
-                    }
+                    Some(Held::Wait(wait)) if !all && !wait.met() => break,
                     Some(Held::Value(wait)) => match value_met(wait) {
                         None if !all => {
                             at_value = true;
@@ -674,8 +670,13 @@ pub(crate) fn held_report() -> Vec<String> {
         };
         let stands = match held.first() {
             None => "nothing".to_string(),
-            Some(Held::Wait(fence, value)) => {
-                format!("a wait for the fence {:#x} to reach {value} (now {})", fence.addr(), crate::fence::value(fence.as_this()))
+            Some(Held::Wait(wait)) => {
+                format!(
+                    "a wait for the fence {:#x} to reach {} (now {})",
+                    wait.fence.addr(),
+                    wait.target,
+                    crate::fence::value(wait.fence.as_this())
+                )
             }
             Some(Held::Value(wait)) => format!("{wait:?} (in memory now: {:?})", wait.now()),
             Some(Held::Run(_, order, _)) => format!("a submission of {} lists", order.len()),
@@ -987,7 +988,19 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
 /// [`wait`] past its counts: on the title's thread, or on `LARP_SUBMIT_AHEAD`'s in its order.
 fn wait_now(this: This, fence: This, value: u64) {
     if !this.is_null() {
-        let now = crate::fence::value(fence);
+        let (now, behind) = {
+            // Lock order: queue held, then fence waiters, also on cancellation.
+            // set drops the waiters lock before any queue drain.
+            let mut held = lock(&queue(this).held);
+            let now = crate::fence::value(fence);
+            let behind = !held.is_empty();
+            if (behind || now < value)
+                && let Some(wait) = crate::fence::FenceWait::register(fence, value, behind)
+            {
+                held.push(Held::Wait(wait));
+            }
+            (now, !held.is_empty())
+        };
         // Whether the title uses this at all (the first calls).
         {
             static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -997,14 +1010,6 @@ fn wait_now(this: This, fence: This, value: u64) {
         }
         #[cfg(feature = "diagnostics")]
         crate::capture::op(this as usize, || format!("WAIT queue kind {} for fence {fence:?} value {value} (now {now})", queue(this).kind));
-        let behind = {
-            let mut held = lock(&queue(this).held);
-            let behind = !held.is_empty() || now < value;
-            if behind {
-                held.push(Held::Wait(crate::fence::FenceRef::retain(fence), value));
-            }
-            behind
-        };
         if behind {
             static SEEN: AtomicU64 = AtomicU64::new(0);
             if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
@@ -1503,5 +1508,101 @@ mod tests {
         join_head(&mut tail, (vec![1, 2], vec![0, 1]));
         assert_eq!(tail.len(), 1);
         assert_eq!(tail[0].1, [1, 2]);
+    }
+
+    // Serializes the queue-object tests below: both register in the
+    // process-wide WAITING list, and one test's release_held would
+    // otherwise drain the other's queue mid-assertion. (Upstream spawns
+    // a process per such test; Causeway has no alone_in_process helper.)
+    static QUEUE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn make_fence(initial: u64) -> This {
+        let mut out: This = std::ptr::null();
+        assert_eq!(
+            crate::fence::create(
+                std::ptr::null(),
+                initial,
+                0,
+                &crate::fence::FENCE_IIDS[0],
+                &mut out,
+            ),
+            S_OK
+        );
+        out
+    }
+
+    fn make_queue() -> This {
+        let desc = QueueDesc {
+            kind: 0,
+            priority: 0,
+            flags: 0,
+            nodes: 0,
+        };
+        let mut q: This = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), &raw const desc, &QUEUE_IIDS[0], &mut q), S_OK);
+        q
+    }
+
+    fn release_com(obj: This) -> u32 {
+        // SAFETY: obj is a live COM object created by this test; slot 2
+        // is IUnknown::Release and has this function signature.
+        let rel: extern "system" fn(This) -> u32 =
+            unsafe { std::mem::transmute(*(*obj).table().add(2)) };
+        rel(obj)
+    }
+
+    fn held_wait_met(q: This) -> Option<bool> {
+        let held = lock(&queue(q).held);
+        match held.first() {
+            Some(Held::Wait(wait)) => Some(wait.met()),
+            _ => None,
+        }
+    }
+
+    /// A queued wait latches a threshold reached before a rewind, even
+    /// though no drain ran between the two signals (the cross-queue case:
+    /// `fence::set` publishes both before this queue's turn).
+    #[test]
+    fn queued_wait_remembers_a_threshold_reached_before_rewind() {
+        let _test_guard = QUEUE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (q, gate) = (make_queue(), make_fence(0));
+        wait_now(q, gate, 10);
+        assert_eq!(held_wait_met(q), Some(false));
+        crate::fence::set(gate, 10);
+        crate::fence::set(gate, 5);
+        assert_eq!(crate::fence::value(gate), 5);
+        assert_eq!(held_wait_met(q), Some(true));
+        assert_eq!(release_com(q), 0);
+        assert_eq!(release_com(gate), 0);
+    }
+
+    /// A wait behind blocked work does not latch a signal from before it
+    /// was registered: at 5 again, reaching 10 must publish after it.
+    #[test]
+    fn queued_wait_behind_blocked_work_does_not_latch_a_pre_registration_signal() {
+        let _test_guard = QUEUE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (q, first, gate) = (make_queue(), make_fence(0), make_fence(0));
+        wait_now(q, first, 1);
+        crate::fence::set(gate, 10);
+        wait_now(q, gate, 10);
+        crate::fence::set(gate, 5);
+        crate::fence::set(first, 1);
+        let held = lock(&queue(q).held);
+        assert_eq!(held.len(), 2);
+        match &held[1] {
+            Held::Wait(wait) => assert!(!wait.met()),
+            _ => panic!("second held item must be the gate wait"),
+        }
+        drop(held);
+        crate::fence::set(gate, 10);
+        let held = lock(&queue(q).held);
+        match &held[1] {
+            Held::Wait(wait) => assert!(wait.met()),
+            _ => panic!("second held item must be the gate wait"),
+        }
+        drop(held);
+        assert_eq!(release_com(q), 0);
+        assert_eq!(release_com(first), 0);
+        assert_eq!(release_com(gate), 0);
     }
 }
