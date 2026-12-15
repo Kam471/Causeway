@@ -192,6 +192,8 @@ export const META: Record<string, Meta> = {
   LARP_OPT_FENCE_WAIT: ['Fence wait', 'performance', 'On by default. 0 measured slower', INV],
   LARP_FENCE_LATCH: ['Fence wait latch', 'performance', 'On by default. A reached fence wait stays reached after a rewind', INV],
   LARP_PIECES_UPLOAD_ACCOUNT: ['Pieces upload accounting', 'performance', 'On by default. Takes deduct only queued bytes; cancels wake waiters', INV],
+  LARP_CARD_BARRIERS: ['Card constants copy barriers', 'performance', 'On by default. Scoped copy barriers, no global UAV drain (Vodka)', INV],
+  LARP_DESC_TABLE_EPOCH: ['Direct descriptor table refresh', 'performance', 'On by default. Direct view writes refresh cached tables (Vodka)', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
   LARP_SL_BUFFERS: ['Streamline buffers', 'frames', 'Number of buffers Streamline may use. 2 is the tested value', num('', { step: 1 })],
   LARP_CORES: ['CPU cores', 'performance', 'Off: free gave no gain', pick(is('Free', 'free'), unset('Game decides'))],

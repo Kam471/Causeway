@@ -304,6 +304,26 @@ pub(crate) fn desc_spin_yield() -> bool {
     env_bool(&ON, "LARP_DESC_SPIN_YIELD", "descriptor record reads yield at 64 spins and sleep after 128")
 }
 
+/// Card-side constants copies order their source and slab with scoped
+/// enhanced buffer barriers instead of legacy transitions plus a UAV
+/// barrier (`LARP_CARD_BARRIERS`, default on; `0` or `off` restores the
+/// legacy transitions and the global-by-default UAV barrier; from vodka
+/// 17b0a51 and 7e11294, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn card_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_CARD_BARRIERS", "card constants copies use scoped buffer barriers")
+}
+
+/// A direct descriptor record write advances the persistent tables' write
+/// epochs (`LARP_DESC_TABLE_EPOCH`, default on; `0` or `off` restores the
+/// old copy-only publishing; from vodka 24c529a, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn desc_table_epoch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_DESC_TABLE_EPOCH", "direct descriptor writes advance persistent table epochs")
+}
+
 /// Whether a value turns an opt-in flag on: only `1`, `on` or `true`
 /// (any case, trimmed). Unset, `0` and anything else leave it off.
 fn opt_in_on(value: Option<&std::ffi::OsStr>) -> bool {

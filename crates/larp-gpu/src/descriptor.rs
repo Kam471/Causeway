@@ -1748,6 +1748,15 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
         // SAFETY: the handle is a descriptor slot, at least 16 bytes.
         None => unsafe { (handle as *mut [u32; 3]).write_unaligned([VIEW_TAG, i, generation]) },
     }
+    // Direct creation (including CBVs), texture-event and placed writes
+    // bypass `copy_simple`, the only other publisher of the persistent
+    // tables' epochs: publish this slot's before the stripe is released
+    // (vodka 24c529a). `written` takes no lock, so the stripe order and
+    // `apart_from_makings` hosts are unchanged; `LARP_DESC_TABLE_EPOCH=0`
+    // restores the copy-only publishing.
+    if crate::perf_flags::desc_table_epoch() {
+        crate::tablefill::written(handle, 1);
+    }
 }
 
 /// A slot's record is read by threads other than the one that writes it:
@@ -3239,6 +3248,38 @@ mod retry_tests {
         assert_eq!(h.pending_now(), Vec::<u32>::new());
         let again = h.ask(false, || panic!("not remade")).expect("kept");
         assert!(Arc::ptr_eq(&made, &again));
+    }
+}
+
+#[cfg(test)]
+mod write_words_epoch_tests {
+    use super::*;
+
+    // Vodka 24c529a: a direct record write (view creation, texture event,
+    // placed record -- all through `write_words`) advances the persistent
+    // table epoch `draw` keys its cached lists on, not only `copy_simple`.
+    #[test]
+    fn write_words_advances_the_persistent_table_epoch_of_its_slot() {
+        let slot = Box::into_raw(Box::new([0u32; 8]));
+        let handle = slot as u64;
+        crate::tablefill::install_for_test(handle, 1);
+        let before = crate::tablefill::writes(0);
+        write_words(handle, 7, 3, Some([1, 2, 3, 4, 5]));
+        assert_eq!(crate::tablefill::writes(0), before + 1, "the slot's table epoch must move");
+        let words = unsafe { &*slot };
+        assert_eq!(words[0], VIEW_TAG);
+        assert_eq!(words[1], 7);
+        assert_eq!(words[2], 3);
+        assert_eq!(&words[3..], &[1, 2, 3, 4, 5]);
+
+        // A slot outside the table moves nothing.
+        let other = Box::into_raw(Box::new([0u32; 8]));
+        write_words(other as u64, 8, 3, None);
+        assert_eq!(crate::tablefill::writes(0), before + 1);
+        unsafe {
+            drop(Box::from_raw(slot));
+            drop(Box::from_raw(other));
+        }
     }
 }
 
