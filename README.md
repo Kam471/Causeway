@@ -1,109 +1,118 @@
+<div align="center">
+
 # Causeway
 
-**Play the Xbox Series build of the title natively on Windows, with one installer and one window
-for every setting.**
+**Run the Xbox Series build of the title natively on Windows, with one installer, one launcher, and no config files to edit.**
 
-Causeway is a Direct3D 12 compatibility layer plus a launcher. The layer runs the game; the
-launcher installs it, keeps it up to date, picks settings for your PC, backs up your saves and
-tells you what went wrong when something does. No config files to edit.
+[![Latest release](https://img.shields.io/github/v/release/Kam471/Causeway?style=flat-square&label=release)](../../releases/latest)
+[![License](https://img.shields.io/github/license/Kam471/Causeway?style=flat-square&label=license)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-475569?style=flat-square)
 
-![The Causeway launcher's home page: quick settings for console, frame cap, frame generation, frames shown, picture, input and controller](docs/images/launcher-home.png)
+[Download](../../releases/latest) · [Install guide](docs/install.md) · [Switches](docs/switches.md) · [Report a problem](../../issues/new/choose)
+
+</div>
 
 > [!IMPORTANT]
-> **No game files, code or assets are included.** You need your own legally obtained copy of the
-> title's Xbox Series build, version 1.0.2.1. Causeway is not affiliated with or endorsed by the
-> title's developer or publisher, Microsoft, NVIDIA, AMD or Intel.
+> **No game files, code, or assets are included.** You need your own legally obtained copy of the title's Xbox Series build, version 1.0.2.1. Causeway is not affiliated with or endorsed by the title's developer or publisher, Microsoft, NVIDIA, AMD, or Intel.
 
-## Install
+![The Causeway launcher: compact Play page with optional add-ons and a short Last session summary](docs/images/launcher-home.png)
 
-1. **Download** `Causeway_<version>_x64-setup.exe` from the newest [release](../../releases/latest).
-2. **Run it.** It installs to `C:\Program Files\Causeway` and adds a Start menu shortcut. The installer includes the play scripts and the layer, so no separate zip is needed: on first use the launcher copies them into your play folder (pick any new empty folder) without touching saves or settings.
-   Windows may warn that the publisher is unknown (the installer is not code-signed): choose
-   *More info*, then *Run anyway*.
-3. **Open Causeway** and follow the intro: pick a folder for the play files (saves, logs and the
-   shader cache live there) and point it at the folder that holds `game_scarlett_master.exe`.
-4. **Press Play.** The first start builds every shader before the first frame, so give it a few
-   minutes. That happens once per version.
+## What is Causeway?
 
-The launcher updates itself from this page's releases and checks every download against the
-release's `SHA256SUMS`. Prefer no installer? Each release also has the game build as a zip; see
-the [install guide](docs/install.md).
+Causeway is a Direct3D 12 compatibility layer for Windows, paired with a launcher that takes care of the rest.
 
-Optional extras (DLSS, Streamline frame generation, DualSense support) are a file each; the
-[install guide](docs/install.md) says which and where.
+The **layer** runs the game natively on your PC. The **launcher** installs it, keeps it updated, chooses starting settings that match your hardware, backs up saves, checks your PC setup, and explains failures in plain language. There are no config files to edit and no DLLs to hunt down.
 
-## Any PC, any screen
+## Quick start
 
-You don't need a big rig or an ultrawide. The launcher reads your card, video memory, CPU, RAM
-and monitor, and starts you on settings that fit. You can change any of them afterwards.
+1. Download `Causeway_<version>_x64-setup.exe` from the [latest release](../../releases/latest). SHA-256 checksums are listed in `SHA256SUMS` and in the [install guide](docs/install.md).
+2. Run the installer. It installs to `C:\Program Files\Causeway` and creates a Start menu shortcut. The setup includes the play scripts and the layer, so no separate zip is needed. The installer is unsigned, so Windows SmartScreen may warn about an unknown publisher: choose **More info**, then **Run anyway**.
+3. Open Causeway and follow the short introduction. Choose an empty folder for the play files (saves, logs, and shader cache live there), then select the folder containing `game_scarlett_master.exe`.
+4. Press **Play**. The first launch builds every shader before the first frame, which can take a few minutes. This happens once per layer version.
 
-| Your PC | Where it starts you |
+Updates are automatic. The launcher verifies downloads against `SHA256SUMS` and refreshes the layer and play scripts without touching saves, settings, cache, or `launcher.json`. If the game is running, the update waits until you close it.
+
+Prefer a portable install? Each release also includes the layer as a zip: unzip it, run `play\configure.cmd` once to point it at your game folder, then start `Causeway.cmd`. Full steps are in the [install guide](docs/install.md).
+
+## Features
+
+- **Plug and play.** The setup carries the play scripts and layer, provisions a new play folder on first use, and refreshes them in place on later updates.
+- **Settings that fit your PC.** The launcher reads your graphics card, video memory, CPU, RAM, and monitor, then picks a sensible starting point. Easy and advanced modes are both available.
+- **Frame generation and upscaling.** NVIDIA Streamline DLSS-G at 2x, 3x, or 4x (RTX 50 for 3x and 4x) with Reflex, or the layer's own NGX path. Frame Warp smoothing is included.
+- **Display support.** 16:9, 16:10, 21:9, and 32:9, including an optional corner HUD layout for 32:9. Ray tracing, DLSS Super Resolution, Ray Reconstruction, FSR fallback, and HDR.
+- **Controls.** Xbox controllers and DualSense work out of the box, including adaptive triggers, haptics, light bar, and touchpad map. Keyboard and mouse use a GTA V–style layout and can be remapped.
+- **Save safety and recovery.** Saves are copied before every launch with a one-click restore. The launcher shows save details, explains crash exit codes, and keeps previous layer builds and switches one click away.
+- **PC setup check.** Checks the NVIDIA shader heap, hardware GPU scheduling, pagefile, overlays, disk space, RAM speed (XMP/EXPO), and driver age, offering a one-click fix where Windows allows one.
+- **One-click add-ons.** Optional runtimes and tools install from inside the launcher, pinned to official builds and verified by SHA-256.
+- **Updates and news.** A dedicated page with release history, a plain-language layer changelog, and game-file repair.
+- **Redacted system logs.** Every launch writes `play\logs\system-<time>.log` with OS, GPU, driver, CPU, RAM, and active launch options. No user names, machine names, paths, or invite codes.
+
+Every change sits behind a `LARP_*` switch that restores the previous behaviour when disabled. The full list with defaults is in [docs/switches.md](docs/switches.md).
+
+![The launcher's switches page, grouped with plain descriptions and switch names](docs/images/launcher-switches.png)
+
+## Compatibility
+
+| Your PC | Starting point |
 |---|---|
-| **Lower end** | The fast ray tracing preset and DLSS on performance, with a frame cap that fits |
-| **RTX 40 or 50** | DLSS frame generation at 2x or 4x on top |
-| **Short on video memory or CPU** | Switch the console profile to Series S in the launcher for a lighter load |
+| Lower-end hardware | Fast ray tracing preset, DLSS Performance, and a frame cap that fits |
+| RTX 40 or 50 | DLSS frame generation at 2x or 4x |
+| Limited video memory or CPU | Switch the console profile to Series S in the launcher |
 
-| Your screen | Supported |
+| Your screen | Support |
 |---|---|
-| 16:9 (1920x1080, 2560x1440, 3840x2160) | Yes, the default |
-| 16:10 (2560x1600 and up) | Yes |
-| 21:9 (3440x1440, 5120x2160) | Yes |
-| 32:9 (5120x1440, 7680x2160) | Yes, with an optional HUD spread to the corners |
+| 16:9 — 1920x1080, 2560x1440, 3840x2160 | Default |
+| 16:10 — 2560x1600 and up | Yes |
+| 21:9 — 3440x1440, 5120x2160 | Yes |
+| 32:9 — 5120x1440, 7680x2160 | Yes, with optional HUD spread to the corners |
 
-Only NVIDIA RTX cards have been tested so far. AMD and Intel cards should run through the
-Direct3D 12 path with FSR in place of DLSS; reports either way are welcome.
+NVIDIA RTX cards are the tested path. AMD and Intel cards should run through the Direct3D 12 path with FSR in place of DLSS; reports for either are welcome.
 
-## What you get
+## Optional add-ons
 
-| | |
+The launcher detects missing runtimes and offers a one-click install. Every download is pinned to an official build and checked against its SHA-256 hash.
+
+| Add-on | Purpose |
 |---|---|
-| **Launcher** | One installer, auto updates, settings picked for your PC, easy and advanced modes, profiles, a one-click "back to daily" |
-| **Safety net** | Saves copied before every start with a one-click put back, save details (mission, progress), crash help that names the exit code and the fix |
-| **PC setup** | Checks for the NVIDIA shader heap, GPU scheduling, pagefile, overlays, disk space, memory speed (XMP/EXPO) and old AMD/Intel drivers, each with a one-click fix where Windows allows one |
-| **System log** | Every launch writes a redacted `play\logs\system-<time>.log`: OS build, GPU and driver, CPU, RAM and the effective launch options. No user name, machine name, paths or codes |
-| **Frame generation** | NVIDIA Streamline DLSS-G at 2x, 3x or 4x (RTX 50 for 3x and 4x) with Reflex, or the layer's own NGX path |
-| **Speed** | A lighter ray tracing preset, DLSS preset K, pipelines warmed off the frame, less CPU work per submission |
-| **DualSense** | Adaptive triggers, haptics, light bar, touchpad on the map, button prompts that follow the device you touched last |
-| **Keyboard and mouse** | A GTA V PC style layout, driving and flying keys, a walk key, melee on click, the map on the wheel |
-| **Fixes** | Weather and seasons move again, rain that rains, no blue streaks along shores, an ultrawide HUD for 32:9, exit game from the pause menu, photo mode |
-| **Co-op (experimental)** | Play the open world with a friend, off unless you turn it on ([below](#playing-with-a-friend)) |
+| NVIDIA Streamline 2.14.16 | DLSS Super Resolution, Frame Generation, and Reflex |
+| NVIDIA Reflex 2 Frame Warp runtime 310.7 | Frame Warp support |
+| SDL3 3.4.22 | DualSense controller support |
+| Microsoft VC++ 2015–2022 x64 | Required runtime libraries |
+| VISE 0.6.0 and NativeSettings 0.2.1 | In-game overlay menus and settings screens |
+| VarIable Weather Everywhere 0.1.1 | Optional varied weather and storms (solo play when co-op is off) |
+| sixm p11.197 | Experimental multiplayer and co-op |
 
-Every one of these is a switch that puts the old behaviour back when turned off. The full list,
-with defaults: [docs/switches.md](docs/switches.md).
-
-![The launcher's all switches page: a search box, groups, and each switch with its description and its LARP_ name](docs/images/launcher-switches.png)
+No proprietary files are bundled: the launcher fetches the official runtimes when you choose to install them.
 
 ## Controls
 
-A controller works out of the box (Xbox pads and DualSense). Keyboard and mouse follow the GTA V
-PC layout: WASD to move, mouse to look, Shift to sprint, Space to jump, R to reload, C or Ctrl
-to crouch.
+A controller works out of the box. Keyboard and mouse follow the GTA V PC layout: **WASD** to move, mouse to look, **Shift** to sprint, **Space** to jump, **R** to reload, **C** or **Ctrl** to crouch.
 
-| Key | What it does |
+| Key | Action |
 |---|---|
-| **F10** | The settings menu over the game (arrows, Enter and Escape, or the pad's d-pad, A and B) |
+| **F10** | Open or close the in-game settings menu (arrows, Enter, Escape; or d-pad, A, B on a controller) |
 | **F9** | Show or hide the performance panel |
-| **F8** | First person on or off (**F12** when co-op is on) |
-| **F2** | Free the mouse pointer, press again to give it back to the game |
+| **F8** | Toggle first person (or **F12** when co-op is on) |
+| **F2** | Free the mouse pointer; press again to return it to the game |
 
-At the wheel: WASD drives, Space is the handbrake, G the horn, Q the radio, H the lights. In the
-pilot's seat: W and S throttle, A and D yaw, I J K L pitch and roll, G the landing gear.
+Driving: **WASD** to drive, **Space** for the handbrake, **G** for the horn, **Q** for the radio, **H** for the lights.  
+Flying: **W** and **S** for throttle, **A** and **D** to yaw, **I J K L** for pitch and roll, **G** for the landing gear.
 
 ## Playing with a friend
 
-Co-op is **experimental and off by default**. Turn on *Experimental multiplayer* in the launcher:
-one of you hosts and gets an invite code, the other pastes it in. No server list, no accounts.
-You share the open world with synced cars, traffic, radio, time of day and weather; missions are
-not shared yet. It is built on [sixm](https://github.com/traidy2222/sixm). Turning the switch off
-puts everything back as it was.
+Co-op is experimental and off by default. Enable **Experimental multiplayer** in the launcher: one player hosts and receives an invite code, and the other pastes it in. There is no server list and there are no accounts.
 
-## Problems?
+You share the open world with synchronized players, cars, traffic, radio, time of day, and weather. Missions are not shared yet. Co-op uses the pinned sixm p11.197 build (sixm build 192), which adds smoother other-player movement, visible punches in testing, voice-range information, and race fixes. Disabling the switch restores everything as it was. See [docs/multiplayer.md](docs/multiplayer.md) for setup details.
 
-Open the launcher's console page, or `play\logs\play.log` in your play folder. Before asking for
-help, check the [install guide](docs/install.md), then [open an issue](../../issues/new/choose)
-with your GPU, driver, Windows version, the release and the log.
+## Troubleshooting
 
-## How it fits together
+- Open the launcher's **Console** page, or read `play\logs\play.log` in your play folder.
+- Run **PC setup** and **Updates & news → Repair game files** in the launcher.
+- If the problem remains, [open an issue](../../issues/new/choose) with your GPU, driver version, Windows version, Causeway release, and the log.
+
+More help is available in the [install guide](docs/install.md).
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -117,44 +126,40 @@ flowchart LR
     H["GitHub releases"] -. "updates" .-> B
 ```
 
-The launcher never changes `launch.ps1` itself: it writes your choices into a fresh copy at each
-start, so "back to daily" is always one click away.
+The launcher never edits your daily `launch.ps1`. It writes your choices into a fresh copy on each start, so **back to daily** is always one click away. Layer updates preserve saves, settings, cache, options, and `launcher.json`.
 
 ## Requirements
 
 | | Minimum | Tested on |
 |---|---|---|
-| Windows | 10 or 11, 64-bit | 11 |
+| Windows | Windows 10 or 11, 64-bit | Windows 11 |
 | CPU | AVX2 (Intel Haswell, AMD Zen or newer) | Core i7-14700KF |
-| Graphics | A Direct3D 12 card; NVIDIA RTX for DLSS, RTX 40 or 50 for DLSS frame generation | RTX 5070 Ti 16 GB |
+| Graphics | Direct3D 12 GPU; NVIDIA RTX for DLSS, RTX 40 or 50 for DLSS frame generation | RTX 5070 Ti 16 GB |
 | RAM | 32 GB recommended | 32 GB |
 | Disk | The game, plus a few GB for the shader cache | |
 | Game | Your own Xbox Series build 1.0.2.1 | |
 
-Below 32 GB of RAM and on cards other than NVIDIA RTX has not been tested yet.
+Systems with less than 32 GB of RAM and cards other than NVIDIA RTX have not been tested yet.
 
-## The download and your own build
+## Title data and public builds
 
-The game-specific values the layer needs to hook the title and fix some of its shaders (addresses,
-code signatures, shader hashes) are never stored in this repository. Each release says how it was
-built:
+The game-specific values the layer needs to hook the title and fix some shaders (addresses, code signatures, shader hashes) are never stored in this repository. Every release states which kind of build it is:
 
-| | Built with the title data | Built without it |
+| | Built with title data | Built without it |
 |---|---|---|
-| Hooks and per-shader fixes that need it | on | off, with one log line each |
-| Everything else | on | on |
+| Hooks and per-shader fixes that need it | On | Off, with one log line each |
+| Everything else | On | On |
 
 ### Building
 
-**The layer** needs Rust (the version pinned in `rust-toolchain.toml`), the MSVC build tools and
-`dxc` from the Windows SDK:
+**The layer** requires Rust (the version pinned in `rust-toolchain.toml`), the MSVC build tools, and `dxc` from the Windows SDK:
 
 ```powershell
 cargo build --release -p larp
-# with the title data: set LARP_TITLE_DATA to its folder first
+# with title data: set $env:LARP_TITLE_DATA to its folder first
 ```
 
-**The launcher** needs Node 22 and the Tauri 2 prerequisites:
+**The launcher** requires Node 22 and the Tauri 2 prerequisites:
 
 ```powershell
 cd launcher
@@ -162,35 +167,26 @@ npm ci
 npm run tauri build
 ```
 
-Checks: `cargo xtask policy`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`,
-and `npm test` in `launcher/`. Releases are built by `.github/workflows/release.yml`.
+Checks: `cargo xtask policy`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`, and `npm test` in `launcher/`. Releases are built by `.github/workflows/release.yml`.
 
-## Docs
+## Documentation
 
 | | |
 |---|---|
 | [Install guide](docs/install.md) | Installer and zip, folder layout, optional files, getting help |
 | [Switches](docs/switches.md) | Every switch, what it does, its default |
-| [Asset policy](docs/asset-policy.md) | What may never go in the repository, and how the title data works |
+| [Multiplayer](docs/multiplayer.md) | Co-op setup, invite codes, sixm details |
+| [Asset policy](docs/asset-policy.md) | What may never go in the repository, and how title data works |
 | [Launcher](launcher/README.md) | How the launcher finds its folder, building it |
 | [Port notes](docs/port-notes.md) | Notes on the bigger ports |
 | [Contributing](CONTRIBUTING.md) | Reporting problems and sending changes |
 
 ## Credits
 
-Causeway stands on a lot of other people's work: [VIctory](https://github.com/Marvisak/VIctory)
-by Marvisak, larp by cnf and [larpcity](https://github.com/larpcity/larp), the GIMZZY build,
-[Darner](https://git.gtahub.st/TrustNo1/Darner) by TrustNo1, [jaxe](https://git.gtahub.st/MrEikka/jaxe)
-by MrEikka, [VODKA](https://github.com/skuza-oss/vodka) by skuza,
-[DILIH](https://github.com/RicerBoy/DropItLikeItsHot), [clancy-larp](https://github.com/ka1qux/clancy-larp),
-[LarpRTX](https://github.com/cixxwastaken/larp-rtx), [sixm](https://github.com/traidy2222/sixm),
-[native-settings](https://git.gtahub.st/rdtg/native-settings), and fixes from Delusion, OceanDrive,
-thanos-larp, SomeRandomGame, bandaid, LarpCeption, funk-larp, larp-duelsense and others.
-[CREDITS.md](CREDITS.md) lists every project, what came from it, and its licence. If your work is
-here and the credit is wrong, open an issue.
+Causeway stands on a lot of other people's work: [VIctory](https://github.com/Marvisak/VIctory) by Marvisak, larp by cnf and [larpcity](https://github.com/larpcity/larp), the GIMZZY build, [Darner](https://git.gtahub.st/TrustNo1/Darner) by TrustNo1, [jaxe](https://git.gtahub.st/MrEikka/jaxe) by MrEikka, [VODKA](https://github.com/skuza-oss/vodka) by skuza, [DILIH](https://github.com/RicerBoy/DropItLikeItsHot), [clancy-larp](https://github.com/ka1qux/clancy-larp), [LarpRTX](https://github.com/cixxwastaken/larp-rtx), [sixm](https://github.com/traidy2222/sixm), [native-settings](https://git.gtahub.st/rdtg/native-settings), and fixes from Delusion, OceanDrive, thanos-larp, SomeRandomGame, bandaid, LarpCeption, funk-larp, larp-duelsense, and others.
+
+[CREDITS.md](CREDITS.md) lists every project, what came from it, and its licence. If your work is here and the credit is wrong, please open an issue.
 
 ## License
 
-GPL-3.0-or-later, like VIctory, larp and its forks ([LICENSE](LICENSE)). The GIMZZY material
-carries an attribution term under section 7(b) ([COPYRIGHT-GIMZZY.txt](COPYRIGHT-GIMZZY.txt)).
-Third-party parts keep their own licences ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).
+GPL-3.0-or-later, like VIctory, larp, and its forks ([LICENSE](LICENSE)). The GIMZZY material carries an attribution term under section 7(b) ([COPYRIGHT-GIMZZY.txt](COPYRIGHT-GIMZZY.txt)). Third-party parts keep their own licences ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).
