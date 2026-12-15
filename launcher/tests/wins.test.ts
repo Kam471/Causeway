@@ -28,6 +28,7 @@ import {
   fgIssueClearedBy,
   fgIssuePriority,
   fgNextIssue,
+  redact,
 } from '../src/wins.ts'
 
 test('the chip folds checks, game files and the update', () => {
@@ -179,6 +180,18 @@ test('the report hides names, codes and invites', () => {
   })
   assert.doesNotMatch(r, /mara|K7QM|7k3q|abc123|sunny/)
   assert.match(r, /LARP_COOP = "host"/)
+})
+
+test('redact matches secrets and friend codes in any case', () => {
+  // parity with rig.rs scrub_for_export: another-case spellings in a raw log line go too
+  const out = redact('SUNNY here, sunny too, Sunny Secret; codes k7qm-4rtx and K7qM-4RtX', ['sunny', 'Sunny Secret'])
+  assert.doesNotMatch(out.toLowerCase(), /sunny/)
+  assert.doesNotMatch(out.toLowerCase(), /k7qm|4rtx/)
+  assert.ok(out.includes('<hidden>'))
+  // a secret full of regex characters matches literally, not as a pattern
+  const dotted = redact('the value a.b*c here and aXbYc there', ['a.b*c'])
+  assert.ok(!dotted.includes('a.b*c'))
+  assert.ok(dotted.includes('aXbYc'))
 })
 
 test('settings.ini audit lines: unknown, risky gated on VRAM, bulk', () => {

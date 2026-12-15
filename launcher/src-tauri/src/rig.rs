@@ -1963,7 +1963,7 @@ pub fn read_run(paths: &Paths, name: &str) -> Result<Vec<String>> {
 
 static USER_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|:*?]+"#).unwrap());
 static SIXM_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bsixm-[A-Za-z0-9-]+").unwrap());
-static CODE_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b").unwrap());
+static CODE_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b").unwrap());
 static COOP_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(LARP_COOP\s*=\s*)["']?([^"'\s]+)["']?"#).unwrap());
 
 /// Every (case-insensitive) occurrence of needle replaced by replacement.
@@ -2009,7 +2009,9 @@ pub fn scrub_for_export_with_profile(text: &str, secrets: &[String], profile: &s
     }
     dedup.sort_by_key(|s| std::cmp::Reverse(s.len()));
     for s in &dedup {
-        out = out.replace(s.as_str(), "<hidden>");
+        // case-insensitive, like the profile path above and wins.ts redact: a secret
+        // written in another case in a raw log line must not survive the export
+        out = replace_exact_ci(&out, s, "<hidden>");
     }
     out = SIXM_RX.replace_all(&out, "<hidden>").into_owned();
     out = CODE_RX.replace_all(&out, "<hidden>").into_owned();
@@ -2533,6 +2535,19 @@ mod tests {
         assert!(out.contains(r"C:\Users\<you>\x"), "{out}");
         assert!(!out.contains("alex") && !out.contains("sunny-secret") && !out.contains("7k3q") && !out.contains("K7QM") && !out.contains("zzz999"), "{out}");
         assert!(out.contains(r#"$env:LARP_COOP = "host""#), "{out}");
+    }
+
+    #[test]
+    fn scrub_for_export_hides_lowercase_and_mixed_case_codes_and_secrets() {
+        // parity with the frontend: wins.ts redact matches friend codes and exact
+        // secrets case-insensitively, so a raw log line in any case must not survive
+        let secrets = vec!["Sunny-Secret".to_owned(), "BuddyPal".to_owned()];
+        let text = "lower k7qm-4rtx mixed K7qM-4RtX upper K7QM-4RTX sunny-secret SUNNY-SECRET buddypal BUDDYPAL";
+        let out = scrub_for_export_with_profile(text, &secrets, "");
+        let low = out.to_ascii_lowercase();
+        assert!(!low.contains("k7qm") && !low.contains("4rtx"), "{out}");
+        assert!(!low.contains("sunny-secret") && !low.contains("buddypal"), "{out}");
+        assert!(out.matches("<hidden>").count() >= 6, "{out}");
     }
 
     fn export_scratch(tag: &str, with_settings: bool) -> (PathBuf, Paths, ExportLogInput, String) {

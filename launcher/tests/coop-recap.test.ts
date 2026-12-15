@@ -6,6 +6,8 @@ import { test } from 'node:test'
 import {
   coopModeLabel,
   coopReadinessChecklist,
+  coopRecapCanCopy,
+  coopRecapCardState,
   coopRecapChip,
   coopRecapLines,
   coopRecapSummaryText,
@@ -31,6 +33,26 @@ test('no recap yet reads the files; no session is calm', () => {
   assert.match(coopRecapLines(null)[0], /Reading/)
   assert.match(coopRecapLines(base({ exists: false, outcome: 'none' }))[0], /No co-op session recorded yet/)
   assert.equal(coopRejoinText(null), null)
+})
+
+test('a failed load has its own face, never perpetual Reading', () => {
+  assert.equal(coopRecapCardState(null, false), 'loading')
+  assert.equal(coopRecapCardState(null, true), 'failed')
+  assert.equal(coopRecapCardState(base(), false), 'ready')
+  assert.equal(coopRecapCardState(base(), true), 'ready')
+  assert.deepEqual(coopRecapChip(null, true), { tone: 'bad', text: "Couldn't read co-op files" })
+  assert.equal(coopRecapChip(null).text, 'Reading co-op files')
+  assert.match(coopRecapLines(null, true)[0], /Couldn't read the co-op files\. Refresh/)
+  assert.match(coopRecapLines(null)[0], /Reading/)
+  // with a recap in hand the failed flag changes nothing
+  assert.match(coopRecapLines(base(), true)[0], /Mode: Hosting/)
+  assert.match(coopRecapSummaryText(null, [], true), /Couldn't read/)
+})
+
+test('copy is only enabled with a real recap in hand', () => {
+  assert.equal(coopRecapCanCopy(null), false)
+  assert.equal(coopRecapCanCopy(base({ exists: false, outcome: 'none' })), false)
+  assert.equal(coopRecapCanCopy(base()), true)
 })
 
 test('outcome chips and mode labels', () => {

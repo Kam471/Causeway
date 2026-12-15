@@ -291,10 +291,17 @@ pub fn pick_latest(candidates: &[(String, Option<SystemTime>)]) -> Option<String
     best.map(|(n, _)| n.clone())
 }
 
+/// A DirEntry whose own file type is a symlink. DirEntry::file_type does not follow
+/// links, so a planted symlink in the logs folder is skipped instead of fed to the parser.
+fn entry_is_symlink(e: &std::fs::DirEntry) -> bool {
+    e.file_type().map(|t| t.is_symlink()).unwrap_or(false)
+}
+
 fn candidates(paths: &Paths) -> Vec<(String, Option<SystemTime>)> {
     let mut out: Vec<(String, Option<SystemTime>)> = std::fs::read_dir(&paths.logs)
         .map(|d| {
             d.flatten()
+                .filter(|e| !entry_is_symlink(e))
                 .filter_map(|e| {
                     let name = e.file_name().to_string_lossy().into_owned();
                     RUN_RX
@@ -304,7 +311,10 @@ fn candidates(paths: &Paths) -> Vec<(String, Option<SystemTime>)> {
                 .collect()
         })
         .unwrap_or_default();
-    if paths.log.is_file() {
+    let log_is_symlink = std::fs::symlink_metadata(&paths.log)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if paths.log.is_file() && !log_is_symlink {
         out.push((
             "play.log".to_owned(),
             std::fs::metadata(&paths.log)
@@ -613,6 +623,45 @@ mod tests {
         assert_eq!((none.scanned, none.skipped), (1, 1));
         let untouched = finish_history(vec![], 0);
         assert_eq!((untouched.scanned, untouched.skipped), (0, 0));
+    }
+
+    #[test]
+    fn candidates_skip_symlinked_logs() {
+        let base = std::env::temp_dir().join(format!("causeway-cands-{}", std::process::id()));
+        let logs = base.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let real = logs.join("play-20260102-100000.log");
+        std::fs::write(&real, b"2026-01-02T10:00:00Z  INFO larp: start\n").unwrap();
+        let link = logs.join("play-20260103-100000.log");
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&real, &link);
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&real, &link);
+        #[cfg(not(any(windows, unix)))]
+        let linked: std::io::Result<()> = Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no symlink"));
+        if linked.is_err() {
+            // this PC cannot create symlinks: the filter itself is one line over
+            // DirEntry::file_type, covered by the compile; nothing else to prove here
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let paths = crate::rig::Paths {
+            root: base.clone(),
+            play: base.clone(),
+            bin: base.join("bin"),
+            src: base.join("src"),
+            run: base.join("run"),
+            options: base.join("options"),
+            state: base.join("state"),
+            exe: base.join("larp.exe"),
+            log: base.join("play.log"),
+            logs: logs.clone(),
+            found: true,
+        };
+        let names: Vec<String> = candidates(&paths).into_iter().map(|(n, _)| n).collect();
+        assert!(names.iter().any(|n| n == "play-20260102-100000.log"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "play-20260103-100000.log"), "{names:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn temp_log(tag: &str, bytes: &[u8]) -> PathBuf {

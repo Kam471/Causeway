@@ -853,6 +853,14 @@ fn coop_invite(app: State<'_, App>) -> Option<String> {
     coop_code(&app.paths.play.join("coop-invite.txt"))
 }
 
+/// The saved friend code in play\coop-friend.txt, trimmed. Read only, same bounds as
+/// coop_invite. The frontend keeps it only to add it to the report/export secret list
+/// (reportSecrets), never to show it; the regex-shaped patterns back this up.
+#[tauri::command(async)]
+fn coop_friend(app: State<'_, App>) -> Option<String> {
+    coop_code(&app.paths.play.join("coop-friend.txt"))
+}
+
 /// The co-op note the game wrote to play\coop-status.txt, trimmed: an "update first" line when a
 /// friend runs another build. Read only. None when the file is not there, not text, empty, over
 /// 300 characters or more than one line.
@@ -1197,6 +1205,7 @@ fn main() {
             shortcut::create_desktop_shortcut,
             shortcut::remove_desktop_shortcut,
             coop_invite,
+            coop_friend,
             coop_status,
             coop_ready,
             back_to_daily,

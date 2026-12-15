@@ -76,7 +76,9 @@ export function scrubUser(text: string, profile = ''): string {
 export function redact(text: string, secrets: string[], profile = ''): string {
   let out = scrubUser(text, profile)
   for (const s of [...new Set(secrets.map(x => x.trim()).filter(x => x.length >= 3))].sort((a, b) => b.length - a.length)) {
-    out = out.split(s).join('<hidden>')
+    // case-insensitive exact match, like rig.rs scrub_for_export: a nickname or code
+    // written in another case in a raw log line must not survive either copy path
+    out = out.replace(new RegExp(s.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&'), 'gi'), '<hidden>')
   }
   return out
     .replace(/\bsixm-[A-Za-z0-9-]+/gi, '<hidden>')

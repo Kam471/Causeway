@@ -45,7 +45,7 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
   return { oldBuild, oldVersion, added }
 }
 
-/** the headline changes of 1.4.4 and 1.4.5, shown in the what's-new sheet for those versions */
+/** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
     version: '1.4.11',
@@ -97,7 +97,6 @@ export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
       'Co-op help: a clearer cannot-connect card and the sixm p11.196 pin',
       'A last-session recap card on Play, with one-click fixes for what it spots',
       'Comfort / compact density for the launcher spacing',
-      'Ctrl+K opens a search for every switch, page and action',
     ],
   },
   {

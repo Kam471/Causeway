@@ -61,9 +61,20 @@ export function coopModeLabel(mode: string): string {
   }
 }
 
+/** which of the co-op card's faces to show (pure, like historyCardState): a failed load
+ * stays failed instead of reading "Reading co-op files..." forever */
+export type CoopRecapCardState = 'loading' | 'failed' | 'ready'
+
+export function coopRecapCardState(r: CoopRecap | null, failed: boolean): CoopRecapCardState {
+  if (r) return 'ready'
+  return failed ? 'failed' : 'loading'
+}
+
 /** the outcome chip: one word for the card head */
-export function coopRecapChip(r: CoopRecap | null): CoopRecapChip {
-  if (!r) return { tone: 'wait', text: 'Reading co-op files' }
+export function coopRecapChip(r: CoopRecap | null, failed = false): CoopRecapChip {
+  if (!r) return failed
+    ? { tone: 'bad', text: "Couldn't read co-op files" }
+    : { tone: 'wait', text: 'Reading co-op files' }
   if (!r.exists) return { tone: 'info', text: 'No co-op session yet' }
   switch (r.outcome) {
     case 'crashed':
@@ -118,9 +129,15 @@ export function coopReadinessChecklist(r: CoopRecap | null, mode = ''): CoopChec
   return items
 }
 
+/** Copy co-op summary is only enabled once a real recap is in hand: the loading and
+ * failed faces have nothing to copy (and must not copy a "Reading..." line) */
+export function coopRecapCanCopy(r: CoopRecap | null): boolean {
+  return !!r?.exists
+}
+
 /** the plain lines the card shows (and the copy text starts from) */
-export function coopRecapLines(r: CoopRecap | null): string[] {
-  if (!r) return ['Reading the co-op files...']
+export function coopRecapLines(r: CoopRecap | null, failed = false): string[] {
+  if (!r) return [failed ? "Couldn't read the co-op files. Refresh to try again." : 'Reading the co-op files...']
   if (!r.exists) return ['No co-op session recorded yet. Host or join once and the last session shows up here.']
   const out: string[] = [`Mode: ${coopModeLabel(r.mode)}`]
   const chip = coopRecapChip(r)
@@ -147,8 +164,8 @@ export function coopRecapLines(r: CoopRecap | null): string[] {
  * checklist. Built from enums, numbers and booleans, then run through wins.redact
  * anyway, so a stray code, name or path in any field still cannot leave.
  */
-export function coopRecapSummaryText(r: CoopRecap | null, secrets: string[] = []): string {
-  const lines = ['Last co-op session', ...coopRecapLines(r)]
+export function coopRecapSummaryText(r: CoopRecap | null, secrets: string[] = [], failed = false): string {
+  const lines = ['Last co-op session', ...coopRecapLines(r, failed)]
   if (r?.exists) {
     lines.push('', 'Readiness:')
     for (const i of coopReadinessChecklist(r)) lines.push(`- ${i.text}`)
