@@ -348,6 +348,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'The world loads without a long black screen.',
     detail: 'Once the world-load keep cap is full, pipeline creations stop re-checking Windows commit headroom, and the headroom itself is read with a call that does not count every process and thread. From larpcity/larp PR #6845 (SergeAx, GPL-3.0-or-later). On by default in the build; a "0" line restores the old checks. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_WORLD_PIPE_SERIAL: {
+    fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'New-world shader builds cannot lose their saved place to a race.',
+    detail: 'Reserving a place for a world-load pipeline and releasing it when a build finishes are done under one lock, re-checking the result, the world flag, the memory guard and the cap together, so two creations of one pipeline claim one place at most and a late mark is not dropped from a stale reading. A failed build or a release under low memory headroom returns its place. From larpcity/larp PR #6886 (ExzoTikStyle, GPL-3.0-or-later), adapted to this tree’s queue (its used-list gate and the #6845 commit reading are kept). On by default in the build; a "0" line restores the old reserve/release exactly. Ported and unit-tested, not measured on hardware yet, no shader-cache impact.',
+  },
   LARP_SL_PICTURE_EXTENT: {
     fps: 'no change here', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

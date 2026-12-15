@@ -368,6 +368,7 @@ export const META: Record<string, Meta> = {
   LARP_WARM_MANIFEST_ALIAS: ['Warm start keeps alias flip', 'performance', 'Flipping the alias share switch keeps the warm manifest', INV],
   LARP_WARM_MANIFEST_LCITY: ['Warm start keeps launcher changes', 'performance', 'Panel, overlay, display and host fast path changes keep the warm manifest', INV],
   LARP_WORLD_LOAD_HIGH_CAP: ['World load cap on big RAM PCs', 'performance', '2048 and 4096 keeps on PCs with 32 GiB or more RAM', INV],
+  LARP_WORLD_PIPE_SERIAL: ['World-load pipeline places are safe', 'performance', 'A world-load shader build cannot lose its kept place to a race', INV],
   LARP_CONSOLE_ORDERLY: ['Ctrl+C saves first', 'game', 'Closing the console drains queued saves before the pads release', INV],
   LARP_DIRECT_BITCODE: ['Faster shader writer', 'frames', 'Faster shader writer, identical output', INV],
   LARP_FMA_SPLIT: ['Shadow block fix', 'picture', 'Fixes hard 16x16 shadow blocks on NVIDIA', INV],
