@@ -2331,6 +2331,14 @@ fn reset_on_resize(enabled: bool, recovery: ResizeRecovery) -> ResizeRecovery {
     }
 }
 
+/// Whether the swap chain may change after the resize switch-off attempt.
+/// Strict (`LARP_SL_SETOPTIONS_STRICT`): only where no generation is active
+/// or the off was accepted cleanly (from larpcity/larp PR #6869). Off: the
+/// old proceed-anyway, whatever the off answered.
+fn resize_may_proceed(strict: bool, fg_active: bool, off_ok: bool) -> bool {
+    !strict || !fg_active || off_ok
+}
+
 /// A present through Streamline: `None` with generated frames, else why
 /// not; `world` where the title drew its world for it. Says what changed.
 /// (DILIH larp-dilih 1.3, `fgresume`.)
@@ -2936,7 +2944,33 @@ fn streamline_frame(
 
 /// The swap chain's buffers are about to be made again: nothing of ours
 /// waits to be shown, and no list of ours that names a buffer still runs.
-pub(crate) fn before_resize() {
+/// Returns whether the change may proceed: under
+/// `LARP_SL_SETOPTIONS_STRICT` a refused switch-off (Streamline did not
+/// answer `RESULT_OK`) keeps every piece of DLSS-G state and defers the
+/// change to the next present, whose size/window check retries it
+/// (larpcity/larp PR #6869). Switch off: the old proceed-anyway.
+pub(crate) fn before_resize() -> bool {
+    let fg_active = crate::streamline::active() && SL_EACH.load(Relaxed) != 0;
+    if fg_active {
+        // Off for the resize (DLSS-G presents on a thread of its own while
+        // on); the next frame with inputs turns it on again.
+        let off_ok = crate::streamline::dlssg(false, SL_EACH.load(Relaxed));
+        if !resize_may_proceed(crate::streamline::setoptions_strict_enabled(), fg_active, off_ok) {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::warn!("DLSS frame generation: switch-off for a resize was refused; the swap chain change is deferred and retried at the next present (said once; LARP_SL_SETOPTIONS_STRICT=0 restores continuing)");
+            }
+            return false;
+        }
+        if !off_ok && crate::streamline::rearm_release_enabled() && !crate::streamline::rearm_pending() {
+            // This sends the releasing off now; a refused one is retried
+            // on the next tagged frames, then on is sent (see rearm_step).
+            crate::streamline::dlssg_rearm_off(SL_EACH.load(Relaxed));
+            tracing::debug!("DLSS frame generation: switch-off for a resize was refused; a rearm cycle now retries it");
+        } else if !off_ok {
+            tracing::debug!("DLSS frame generation: switch-off for a resize was refused; continuing with the resize");
+        }
+    }
     // `LARP_SL_RESIZE_RESET`: stale one-frame accounting must not carry
     // over a resize, and the next tagged frame refreshes the stored
     // Streamline frame sizes (`crate::streamline::set_frame`). With the
@@ -2963,18 +2997,7 @@ pub(crate) fn before_resize() {
         }
         SL_RESIZE_RESETS.fetch_add(1, Relaxed);
     }
-    if crate::streamline::active() && SL_EACH.load(Relaxed) != 0 {
-        // Off for the resize (DLSS-G presents on a thread of its own while
-        // on); the next frame with inputs turns it on again.
-        let off_ok = crate::streamline::dlssg(false, SL_EACH.load(Relaxed));
-        if !off_ok && crate::streamline::rearm_release_enabled() && !crate::streamline::rearm_pending() {
-            // This sends the releasing off now; a refused one is retried
-            // on the next tagged frames, then on is sent (see rearm_step).
-            crate::streamline::dlssg_rearm_off(SL_EACH.load(Relaxed));
-            tracing::debug!("DLSS frame generation: switch-off for a resize was refused; a rearm cycle now retries it");
-        } else if !off_ok {
-            tracing::debug!("DLSS frame generation: switch-off for a resize was refused; continuing with the resize");
-        }
+    if fg_active {
         *held(&SL_EARLIER) = None;
         *held(&SL_LAST_TAGGED) = None;
     }
@@ -2986,13 +3009,14 @@ pub(crate) fn before_resize() {
         crate::framewarp::set_field_refused(false);
     }
     let mut presenting = held(&PRESENTING);
-    let Some(p) = presenting.as_mut() else { return };
+    let Some(p) = presenting.as_mut() else { return true };
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
     p.wait();
+    true
 }
 
 /// Whether a successful frame's generation and first shown picture go
@@ -3438,6 +3462,20 @@ mod stuck_why_tests {
         );
         // Off: the old carryover, untouched.
         assert_eq!(reset_on_resize(false, stale), stale);
+    }
+
+    #[test]
+    fn a_refused_resize_off_defers_only_under_strict() {
+        // Strict: active generation with a refused off defers the change.
+        assert!(!resize_may_proceed(true, true, false));
+        // Strict: an accepted off, or no active generation, proceeds.
+        assert!(resize_may_proceed(true, true, true));
+        assert!(resize_may_proceed(true, false, false));
+        assert!(resize_may_proceed(true, false, true));
+        // Off: the old proceed-anyway, whatever the off answered.
+        assert!(resize_may_proceed(false, true, false));
+        assert!(resize_may_proceed(false, true, true));
+        assert!(resize_may_proceed(false, false, false));
     }
 
     #[test]

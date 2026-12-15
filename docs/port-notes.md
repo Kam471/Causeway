@@ -612,3 +612,17 @@ Source: skuza-oss/vodka (GPL-3.0-or-later), commits a99e7d9 ("integrate 18 zero-
 - `dlss::unavailable` (a99e7d9): `status()`'s `NOT_USED` branch reports the asked backend's recorded error via `unavailable(asked, why, &MISSING)`. Adapted: Causeway's backends are DLSS/FSR/DLSS_RR (no XeSS constant), so the test's third slot is DLSS Ray Reconstruction.
 - FFX/FSR guards (a99e7d9): `ffx::device_removed()` wrapper; `ffx::versions` checks before its first query and again in the first query's failure condition; `fsr::create` refuses after the api check with "the host device is removed"; `fsr::dispatch` checks inside the list closure before any resource transition, counts one SKIPPED and returns without the SDK dispatch (Causeway has no upstream `runtime.missed()` list hook, so the count is the record).
 - Skipped: `dlssfg::catch_up` pop-front. Upstream replaces `mem::take(&mut waiting)` with a `pop_front` loop that lets generated pictures go; Causeway's v27 `LARP_SL_MIDFRAME_WAIT_BOUND` catch_up instead retains generated pictures while a bounded anchor wait is pending (pure `catch_up_split`/`catch_up_keeps_generated` helpers with their regression tests). A pop-front port would have to re-queue retained pictures to preserve that, for no measurable gain (`Shown` carries no owning resource, and taking a `VecDeque` is already O(1)), so the v27 code and tests stand untouched.
+
+## Ports Dec 15 (deep-dive-13: larpcity PR #6097 assessment + PR #6869 strict resize)
+
+Source: larpcity/larp PR #6097 (vanya890, GPL-3.0-or-later; reviewed, mostly already in Causeway in original form — see the report) and
+PR #6869 (ExzoTikStyle, GPL-3.0-or-later), adapted behind `LARP_SL_SETOPTIONS_STRICT`. No shader-cache impact.
+
+- `LARP_SL_SETOPTIONS_STRICT` (default on, `0`/`off`/`false` restores): `dlssfg::before_resize()` now returns whether the
+  swap-chain change may proceed (`resize_may_proceed` pure helper + test). Strict and generation active: the switch-off
+  attempt comes first, and a refused off (only a clean `RESULT_OK` accept counts — `streamline::dlssg` reports only that,
+  never the out-of-VRAM warning) returns false before any DLSS-G state is cleared, so the earlier frame, tagged
+  timestamp and stuck counters survive for the retry. Both host call sites (dead-window presenter replacement and the
+  size-mismatch `ResizeBuffers`) return `None` for that present and retry at the next, where the same checks re-enter.
+  Switch off: the old proceed-anyway exactly, including arming the rearm-release cycle on a refused resize off.
+  Causeway already retried via those checks, so upstream's `replace_presenter` helper shape is not ported. Not measured live yet.

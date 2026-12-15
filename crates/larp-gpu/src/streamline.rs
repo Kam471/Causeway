@@ -1024,6 +1024,18 @@ pub(crate) fn resize_reset_enabled() -> bool {
     *ON.get_or_init(|| crate::said_switch("LARP_SL_RESIZE_RESET", env_switch("LARP_SL_RESIZE_RESET"), "Streamline: a resize refreshes the DLSS-G frame and clears stale recovery state"))
 }
 
+/// `LARP_SL_SETOPTIONS_STRICT` (default on; `0`/`off`/`false` is the old
+/// behaviour): a switch-off for a resize must be accepted cleanly
+/// (`slDLSSGSetOptions` result `RESULT_OK`; `crate::streamline::dlssg`
+/// already reports only that, never the out-of-VRAM warning) before the
+/// swap chain's buffers are made again. Refused: the change is deferred
+/// and retried at the next present, with DLSS-G state kept. Adapted from
+/// larpcity/larp PR #6869 (ExzoTikStyle, GPL-3.0-or-later).
+pub(crate) fn setoptions_strict_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_SL_SETOPTIONS_STRICT", env_switch("LARP_SL_SETOPTIONS_STRICT"), "Streamline: a refused DLSS-G switch-off defers the resize"))
+}
+
 /// `LARP_SL_REARM_RELEASE` (default off; only an explicit `1`/`on`/`true`/`yes` turns it on;
 /// unset, `0` or anything else is the old behaviour exactly): when the stuck
 /// detector would switch a one-frame DLSS-G off and on again, the off
