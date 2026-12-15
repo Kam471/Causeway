@@ -11,6 +11,7 @@ Causeway now updates itself and the game layer on every launch, without an admin
 - **Commit-limit survival and crash dumps (layer v38).** When Windows runs out of commit memory, refused allocations are retried with backoff and reported clearly. Out-of-process crash dumps now use a safer handed-off exception copy, handle missing helpers and partial dumps cleanly, and keep the previous pre-helper wait when the helper is off.
 - **Lock-free watch counters and opt-in descriptor rebind (layer v38).** Title-memory watch counters read lock-free. Submission-time descriptor rebinding is available behind an opt-in switch and stays off by default.
 - **Crash recovery improvements.** **Safe start** now also turns copy slabs and one maker off, must-be-zero diagnostics point to the safe-start advice, and the game's exit code is written to the play log for easier troubleshooting.
+- **Non-ASCII folder paths.** Game folders with accented or non-Latin characters now read correctly from `game-dir.txt` instead of showing "no game".
 
 ### Downloads
 

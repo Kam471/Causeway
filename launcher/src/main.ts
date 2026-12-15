@@ -52,7 +52,7 @@ import { ONBOARD_KEY, TOUR_STEPS, tourStep } from './onboarding'
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons, playRuntimesHtml } from './addons'
 import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
 import { multiplayerOn } from './varweather-data'
-import { initUpdate, onLayerInstalled, onUpdateInfo, promptLayerUpdate, releaseNotesLine, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
+import { initUpdate, layerBusyNow, onLayerInstalled, onUpdateInfo, promptLayerUpdate, releaseNotesLine, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
 import { STAY_OFFLINE_KEY, newsSub, stayOffline } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
 import { encodeSetup, readSetup, setupEntries } from './setupcode'
@@ -965,7 +965,7 @@ const TRAY_TOLD = 'This window went to the tray: click the Causeway icon by the 
 
 async function launch(safe = false, rejoin = false): Promise<void> {
   // never closes the game: that is close game in the play menu
-  if (running() || prep || starting) return
+  if (running() || prep || starting || layerBusyNow()) return
   starting = true
   updateChrome()
   // prepare shaders first (auto: only what is stale, answered in seconds when nothing is);
@@ -4548,7 +4548,11 @@ function drawPrep(): void {
       </div>`
   }
   host.hidden = false
-  if (had) host.querySelector<HTMLButtonElement>(`[data-action="${had}"]`)?.focus({ preventScroll: true })
+  if (had) {
+    // Details expands into Minimize and back: keep focus on the matching button
+    const target = had === 'prep-expand' ? 'prep-minimize' : had === 'prep-minimize' ? 'prep-expand' : had
+    host.querySelector<HTMLButtonElement>(`[data-action="${target}"]`)?.focus({ preventScroll: true })
+  }
 }
 
 function prepSectionHtml(): string {
@@ -6547,7 +6551,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       closeSheet(true)
       break
     case 'prep-now':
-      if (!running() && !prep) {
+      if (!running() && !prep && !layerBusyNow()) {
         const r = await runPrepare('button', null)
         setNotice(prepNote, r === 'failed')
         redrawPreservingFocus()
@@ -6576,7 +6580,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       selectTab('setup', true)
       break
     case 'advice-prepare':
-      if (!running() && !prep) {
+      if (!running() && !prep && !layerBusyNow()) {
         const r = await runPrepare('button', null)
         setNotice(prepNote, r === 'failed')
         redrawPreservingFocus()
@@ -7432,7 +7436,7 @@ async function main(): Promise<void> {
     void syncWindowMaxState()
     void applyUiScale()
   })
-  syncUpdatePrefs()
+  await syncUpdatePrefs()
   try {
     await reload()
   } catch (error) {

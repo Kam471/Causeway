@@ -19,7 +19,7 @@ if (-not $acquired) { Write-Host 'Causeway is already starting/running; not star
 
 $gameFile = Join-Path $here 'game-dir.txt'
 if (-not (Test-Path $gameFile)) { throw 'no game-dir.txt: run configure.cmd first' }
-$gameDir = (Get-Content $gameFile -TotalCount 1).Trim()
+$gameDir = (Get-Content -LiteralPath $gameFile -TotalCount 1 -Encoding UTF8).Trim()
 $title = Join-Path $gameDir 'game_scarlett_master.exe'
 if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd again" }
 
@@ -27,7 +27,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 $ini = Join-Path $here 'options.ini'
 $opt = @{ frame_rate = '60'; stream_budget = 'default' }
 if (Test-Path $ini) {
-    foreach ($line in Get-Content $ini) {
+    foreach ($line in Get-Content -LiteralPath $ini -Encoding UTF8) {
         $t = ($line -replace '[;#].*$', '').Trim()
         if (-not $t) { continue }
         $k, $v = $t -split '=', 2 | ForEach-Object { $_.Trim().ToLowerInvariant() }
@@ -324,7 +324,7 @@ if ($env:LARP_LAUNCHER_WINS -ne '1') {
   $dataDir = if ($env:LARP_DATA_DIR) { $env:LARP_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'larp\data' }
   $ini = Get-ChildItem -LiteralPath $dataDir -Filter settings.ini -Recurse -Depth 1 -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($ini) {
-    foreach ($line in Get-Content -LiteralPath $ini.FullName) {
+    foreach ($line in Get-Content -LiteralPath $ini.FullName -Encoding UTF8) {
       if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$') {
         $row = $Matches[1]; $raw = $Matches[2]
         # mirror the launcher's parser: strip a trailing comment, surrounding quotes and spaces before comparing to default

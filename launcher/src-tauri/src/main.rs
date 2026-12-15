@@ -294,6 +294,9 @@ fn payload_repair(app: State<'_, App>, allow_rebuild: Option<bool>) -> Result<St
         Ok(report) if report.status == "deferred-rebuild" => {
             Err("Pipelines have to be rebuilt before updating the layer".to_owned())
         }
+        Ok(report) if report.status == "deferred-game-running" => {
+            Err("Close the game first, then repair the game files.".to_owned())
+        }
         Ok(report) => {
             let line = report.line().unwrap_or_else(|| "Game files are up to date.".to_owned());
             *app.payload_status.lock().unwrap() = Some(report.status.clone());
@@ -908,7 +911,8 @@ fn set_install(handle: tauri::AppHandle, root: String, game: Option<String>) -> 
             None => return Err("That folder is not a Causeway folder: pick the one that holds play".to_owned()),
         }
     } else {
-        reply(payload::install_payload_if_present(&paths).map(|_| ()))?;
+        // an existing folder keeps its pending layer choice: the same guard as every start
+        reply(payload::ensure_payload(&paths).map(|_| ()))?;
     }
     let known = gamefiles::game_dir(&paths);
     let game = match game.map(|g| g.trim().to_owned()).filter(|g| !g.is_empty()) {
@@ -1026,12 +1030,17 @@ fn coop_line(path: &std::path::Path, max: usize) -> Option<String> {
 /// `tests`: the test channel (also pre-releases)
 #[tauri::command(async)]
 fn update_check(app: State<'_, App>, tests: Option<bool>) -> Reply<update::UpdateInfo> {
-    reply(update::check_for(
+    let mut info = reply(update::check_for(
         env!("CARGO_PKG_VERSION"),
         &app.build(),
         update::layer_rebuild_required(&app.paths),
         tests.unwrap_or(false),
-    ))
+    ))?;
+    if !update::layer_updates_supported(&app.paths) {
+        info.layer.available = false;
+        info.layer.note = Some("This play folder uses the older launch script; update its layer by hand".to_owned());
+    }
+    Ok(info)
 }
 
 #[tauri::command(async)]
@@ -1056,6 +1065,9 @@ struct LayerUpdated {
 /// the pipelines prompt (a prepared pipeline cache would otherwise be left stale).
 #[tauri::command(async)]
 fn layer_update(app: State<'_, App>, handle: tauri::AppHandle, tests: Option<bool>, allow_rebuild: bool) -> Reply<LayerUpdated> {
+    if !update::layer_updates_supported(&app.paths) {
+        return Err("This play folder uses the older launch script; update its layer by hand".to_owned());
+    }
     let info = reply(update::check_for(
         env!("CARGO_PKG_VERSION"),
         &app.build(),
@@ -1065,9 +1077,13 @@ fn layer_update(app: State<'_, App>, handle: tauri::AppHandle, tests: Option<boo
     if !info.layer.available {
         return Err(info.layer.note.unwrap_or_else(|| "The game layer is up to date".to_owned()));
     }
-    let report = reply(update::install_layer(&app.paths, &info, allow_rebuild, |done, total| {
-        let _ = handle.emit("update-progress", Progress { id: "layer".into(), done, total });
-    }))?;
+    let report = {
+        // one writer of the play folder (same lock as Play and Repair)
+        let _lock = app.io.lock().unwrap();
+        reply(update::install_layer(&app.paths, &info, allow_rebuild, |done, total| {
+            let _ = handle.emit("update-progress", Progress { id: "layer".into(), done, total });
+        }))?
+    };
     let line = report.line().unwrap_or_else(|| "Game layer updated.".to_owned());
     *app.payload_status.lock().unwrap() = Some(report.status.clone());
     *app.payload_note.lock().unwrap() = Some(line.clone());

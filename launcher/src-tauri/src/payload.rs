@@ -190,6 +190,10 @@ fn read_marker(paths: &Paths) -> Option<Marker> {
 /// Dotted numeric version order (1.10 > 1.9); a missing part counts as 0 and a part's
 /// leading digits are its number, so build suffixes do not upset the comparison.
 fn compare_versions(a: &str, b: &str) -> Ordering {
+    // semver first (pre-releases sort before their release: 1.4.30-beta.2 < 1.4.30)
+    if let (Some(va), Some(vb)) = (crate::update::Version::parse(a), crate::update::Version::parse(b)) {
+        return va.cmp(&vb);
+    }
     fn parts(v: &str) -> Vec<u64> {
         v.split('.')
             .map(|p| {
@@ -644,7 +648,12 @@ pub fn ensure_payload(paths: &Paths) -> Result<Option<PayloadReport>> {
     let payload_sha = sha256_file(&payload.join("play").join("bin").join("larp.exe"))?;
     let payload_ver = payload_layer_version(&payload).and_then(|s| s.parse::<u32>().ok());
     let marker = read_marker(paths);
-    // a newer layer installed from a release zip is not downgraded to this launcher's bundled layer
+    // a newer launcher payload or a newer layer from a release zip is never put back by this one
+    if let Some(m) = &marker
+        && (m.schema > PAYLOAD_SCHEMA || compare_versions(&m.version, env!("CARGO_PKG_VERSION")) == Ordering::Greater)
+    {
+        return Ok(None);
+    }
     if dest_layer.is_file()
         && let (Some(mv), Some(pv)) = (marker.as_ref().and_then(|m| m.layer_version), payload_ver)
         && mv > pv
@@ -721,6 +730,21 @@ mod tests {
 
     fn cleanup(root: &Path) {
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_stable_update_replaces_a_beta_marker() {
+        let root = fresh("payload-beta-stable");
+        let payload = fake_payload(&root.join("src"));
+        let dest = Paths::at(root.join("dest"));
+        install_payload_from(&payload, &dest, "1.4.30-beta.2").unwrap();
+        let report = install_payload_from(&payload, &dest, "1.4.30").unwrap();
+        assert_ne!(report.status, "payload-older", "a stable release replaces the beta marker");
+        assert_eq!(
+            fs::read_to_string(dest.bin.join("payload.json")).unwrap().contains("\"launcherVersion\":\"1.4.30\""),
+            true
+        );
+        cleanup(&root);
     }
 
     #[test]

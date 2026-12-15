@@ -3888,14 +3888,25 @@
   gap: 8px;
 }
 
-/* layer update Yes/No dialog when pipelines have to be rebuilt */
+/* layer update Yes/No dialog when pipelines have to be rebuilt: its own topmost layer */
+#cw-layer-dialog-host {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  pointer-events: none;
+}
+
+#cw-layer-dialog-host:empty {
+  display: none;
+}
+
 .cw-layer-dialog-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 70;
   display: grid;
   place-items: center;
   padding: 20px;
+  pointer-events: auto;
   background: color-mix(in srgb, var(--bg, #000) 62%, transparent);
 }
 

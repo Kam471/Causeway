@@ -35,6 +35,8 @@ pub const UPDATE_CANCELLED: &str = "Update cancelled";
 static CURRENT: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// One update download/install at a time (the launcher page can ask for both kinds).
 static UPDATE_LOCK: Mutex<()> = Mutex::new(());
+static PREFS_LOCK: Mutex<()> = Mutex::new(());
+static CURRENT_HASH: Mutex<Option<String>> = Mutex::new(None);
 const MAX_ZIP_ENTRIES: usize = 20_000;
 /// The version the staged archive carries, for a per-user staged install.
 static CURRENT_VERSION: Mutex<Option<String>> = Mutex::new(None);
@@ -73,11 +75,12 @@ pub fn prefs() -> AutoPrefs {
 }
 
 pub fn save_prefs(p: &AutoPrefs) -> Result<AutoPrefs> {
+    let _guard = PREFS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let f = prefs_file()?;
     if let Some(dir) = f.parent() {
         fs::create_dir_all(dir).with_context(|| format!("Making {}", dir.display()))?;
     }
-    let tmp = f.with_extension("json.tmp");
+    let tmp = f.with_file_name(format!("update-prefs-{}.tmp", std::process::id()));
     let body = serde_json::to_vec_pretty(p)?;
     fs::write(&tmp, body).with_context(|| format!("Writing {}", tmp.display()))?;
     fs::rename(&tmp, &f).with_context(|| format!("Writing {}", f.display()))?;
@@ -118,6 +121,31 @@ impl Version {
     }
 }
 
+/// Semver pre-release order: dot-separated identifiers, numeric ones compared as numbers
+/// (`beta.2` < `beta.10`, `alpha` < `beta`), a shorter list of equal parts first.
+fn cmp_pre(a: &str, b: &str) -> Ordering {
+    let mut x = a.split('.');
+    let mut y = b.split('.');
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => {
+                let ord = match (p.parse::<u64>(), q.parse::<u64>()) {
+                    (Ok(n), Ok(m)) => n.cmp(&m),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => p.cmp(q),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> Ordering {
         self.nums.cmp(&other.nums).then_with(|| match (&self.pre, &other.pre) {
@@ -125,7 +153,7 @@ impl Ord for Version {
             // a release is newer than its pre-releases
             (None, Some(_)) => Ordering::Greater,
             (Some(_), None) => Ordering::Less,
-            (Some(a), Some(b)) => a.cmp(b),
+            (Some(a), Some(b)) => cmp_pre(a, b),
         })
     }
 }
@@ -257,6 +285,12 @@ pub fn apply_layer_info(info: &mut UpdateInfo, current_layer: &str, rebuild_cach
 /// Whether a whole prepare shaders run left prepared pipelines that a layer change would rebuild.
 pub fn layer_rebuild_required(paths: &Paths) -> bool {
     crate::payload::pipelines_prepared(paths)
+}
+
+/// The older rig layout (launch-200-fix.ps1, no larp.exe) keeps its own files; the release zip
+/// layer is never laid over it automatically.
+pub fn layer_updates_supported(paths: &Paths) -> bool {
+    !(paths.bin.join("launch-200-fix.ps1").is_file() && !paths.bin.join("larp.exe").is_file())
 }
 
 /// The first line of a release body with text in it: markdown marks and links dropped, 120 characters at most.
@@ -593,7 +627,7 @@ fn fetch_verified(
     dir: &Path,
     max: u64,
     progress: impl FnMut(u64, u64),
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, String)> {
     let sums_path = dir.join("SHA256SUMS");
     net::download(sums_url, &sums_path, MAX_SUMS, |_, _| {}, || false).context("Downloading SHA256SUMS")?;
     let sums = fs::read_to_string(&sums_path).context("Reading SHA256SUMS")?;
@@ -602,7 +636,7 @@ fn fetch_verified(
     let actual = net::download(url, &dest, max, progress, || false).with_context(|| format!("Downloading {name}"))?;
     net::verify_sha256(&expected, &actual)?;
     let _ = fs::remove_file(&sums_path);
-    Ok(dest)
+    Ok((dest, actual))
 }
 
 fn safe_asset_name(name: &str) -> Option<String> {
@@ -625,10 +659,12 @@ pub fn download(info: &UpdateInfo, progress: impl FnMut(u64, u64)) -> Result<Pat
     let name = safe_asset_name(name).context("The update has no usable file name")?;
     // only the newest download is kept
     *CURRENT.lock().unwrap() = None;
+    *CURRENT_HASH.lock().unwrap() = None;
     *CURRENT_VERSION.lock().unwrap() = info.latest.clone();
     sweep_private("update");
     let dir = PrivateDir::new("update")?;
-    let archive = fetch_verified(&info.sums_url, &name, url, dir.path(), max, progress)?;
+    let (archive, hash) = fetch_verified(&info.sums_url, &name, url, dir.path(), max, progress)?;
+    *CURRENT_HASH.lock().unwrap() = Some(hash);
     *CURRENT.lock().unwrap() = Some(dir.keep());
     Ok(archive)
 }
@@ -744,42 +780,49 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Replaces the payload resources folder beside the launcher with the release zip's game files
-/// through a staged folder, so a failure leaves the old payload whole.
-fn sync_payload_dir(root: &Path, dest: &Path) -> Result<()> {
+/// Stages the release zip's game files in a fresh folder beside the payload destination.
+fn stage_payload_dir(root: &Path, dest: &Path) -> Result<PathBuf> {
     let parent = dest.parent().context("The payload has no parent folder")?;
     fs::create_dir_all(parent)?;
-    let stage = parent.join(format!("payload.new-{}", std::process::id()));
-    let old = parent.join(format!("payload.old-{}", std::process::id()));
+    let stage = parent.join(format!("payload.new-{}-{}", std::process::id(), random_name().chars().take(8).collect::<String>()));
     let _ = fs::remove_dir_all(&stage);
-    let _ = fs::remove_dir_all(&old);
     fs::create_dir_all(&stage)?;
     let src_play = root.join("play");
     if !src_play.is_dir() {
         bail!("The update archive has no play folder");
     }
-    copy_dir_all(&src_play, &stage.join("play"))?;
+    if let Err(e) = copy_dir_all(&src_play, &stage.join("play")) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
     for name in ["Causeway.cmd", "layer-version.txt"] {
         let from = root.join(name);
         if from.is_file() {
-            fs::copy(&from, stage.join(name))?;
+            if let Err(e) = fs::copy(&from, stage.join(name)) {
+                let _ = fs::remove_dir_all(&stage);
+                return Err(e).with_context(|| format!("Copying {}", from.display()));
+            }
         }
     }
+    Ok(stage)
+}
+
+/// Moves the staged payload into place, keeping the old folder as a backup for rollback.
+fn activate_payload_dir(stage: &Path, dest: &Path) -> Result<Option<PathBuf>> {
+    let parent = dest.parent().context("The payload has no parent folder")?;
+    let old = parent.join(format!("payload.old-{}-{}", std::process::id(), random_name().chars().take(8).collect::<String>()));
     let had = dest.exists();
     if had {
         fs::rename(dest, &old).with_context(|| format!("Moving the old bundled game files aside ({})", dest.display()))?;
     }
-    if let Err(e) = fs::rename(&stage, dest) {
-        let _ = fs::remove_dir_all(&stage);
+    if let Err(e) = fs::rename(stage, dest) {
+        let _ = fs::remove_dir_all(stage);
         if had {
             let _ = fs::rename(&old, dest);
         }
         return Err(e).with_context(|| format!("Putting the new bundled game files in place ({})", dest.display()));
     }
-    if had {
-        let _ = fs::remove_dir_all(&old);
-    }
-    Ok(())
+    Ok(had.then_some(old))
 }
 
 /// Puts new_exe in place over the running launcher: the running exe is renamed aside (windows
@@ -860,12 +903,16 @@ pub fn handoff_if_newer() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let script = relaunch_script_with(std::process::id(), &exe, &args);
-    let _ = Command::new("powershell.exe")
+    let spawned = Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
-    std::process::exit(0);
+        .spawn()
+        .is_ok();
+    if spawned {
+        std::process::exit(0);
+    }
+    // the helper did not start: keep running this copy instead of vanishing silently
 }
 
 /// Applies a downloaded, verified update zip without administrator rights: unpacks it, swaps the
@@ -879,6 +926,10 @@ fn install_zip(zip_path: &Path) -> Result<()> {
     let dir = CURRENT.lock().unwrap().clone().context("That is not a downloaded update")?;
     if zip_path.parent() != Some(dir.as_path()) || !zip_path.is_file() {
         bail!("That is not a downloaded update");
+    }
+    if let Some(expected) = CURRENT_HASH.lock().unwrap().clone() {
+        let actual = net::sha256_file(zip_path, |_| {}, &|| false)?;
+        net::verify_sha256(&expected, &actual).context("The downloaded update changed after it was verified, so it was not used")?;
     }
     let root = extract_zip(zip_path, &dir.join("unpacked"))?;
     let new_exe = root.join("launcher").join("causeway.exe");
@@ -895,9 +946,16 @@ fn install_zip(zip_path: &Path) -> Result<()> {
         .or_else(|| version_from_archive_name(zip_path))
         .unwrap_or_default();
     let target_exe = if dir_writable(&install_dir) {
-        // the payload first, so a failed exe swap leaves the old launcher whole
-        sync_payload_dir(&root, &install_dir.join("resources").join("payload"))?;
-        swap_exe(&me, &new_exe)?;
+        // stage the payload and copy the new exe first; swap the exe, then publish the payload
+        let payload_dest = install_dir.join("resources").join("payload");
+        let stage = stage_payload_dir(&root, &payload_dest)?;
+        if let Err(e) = swap_exe(&me, &new_exe) {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(e);
+        }
+        if let Err(e) = activate_payload_dir(&stage, &payload_dest) {
+            return Err(e.context("The launcher updated, but the bundled game files did not; restart Causeway and press Repair"));
+        }
         // an in-place update of the staged per-user copy keeps its version marker current
         if let Ok(app) = staged_app_dir()
             && install_dir == app
@@ -909,19 +967,35 @@ fn install_zip(zip_path: &Path) -> Result<()> {
     } else {
         let app = staged_app_dir()?;
         fs::create_dir_all(&app).with_context(|| format!("Making {}", app.display()))?;
+        let payload_dest = app.join("resources").join("payload");
+        let stage = stage_payload_dir(&root, &payload_dest)?;
+        let old_payload = activate_payload_dir(&stage, &payload_dest)?;
         let dest = app.join("causeway.exe");
         let tmp = app.join(format!("causeway.exe.new-{}", std::process::id()));
-        fs::copy(&new_exe, &tmp).with_context(|| format!("Copying the new launcher to {}", tmp.display()))?;
-        fs::rename(&tmp, &dest).with_context(|| format!("Putting the new launcher in place ({})", dest.display()))?;
-        sync_payload_dir(&root, &app.join("resources").join("payload"))?;
-        if Version::parse(&version).is_some() {
-            write_version_file(&app, &version)?;
+        let install = (|| -> Result<()> {
+            fs::copy(&new_exe, &tmp).with_context(|| format!("Copying the new launcher to {}", tmp.display()))?;
+            fs::rename(&tmp, &dest).with_context(|| format!("Putting the new launcher in place ({})", dest.display()))?;
+            if Version::parse(&version).is_some() {
+                write_version_file(&app, &version)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = install {
+            let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_dir_all(&payload_dest);
+            if let Some(old) = old_payload {
+                let _ = fs::rename(old, &payload_dest);
+            }
+            return Err(e);
+        }
+        if let Some(old) = old_payload {
+            let _ = fs::remove_dir_all(old);
         }
         dest
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let script = relaunch_script_with(std::process::id(), &target_exe, &args);
-    let spawn = Command::new("powershell.exe")
+    let spawn = Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
@@ -945,6 +1019,9 @@ pub fn install_layer(
     if crate::rig::game_running() || crate::precompile::active() {
         bail!("Close the game first: Causeway never updates while it runs");
     }
+    if !layer_updates_supported(paths) {
+        bail!("This play folder uses the older launch script; update the layer by hand");
+    }
     let layer = &info.layer;
     if !layer.available {
         bail!("{}", layer.note.clone().unwrap_or_else(|| "The game layer is up to date".to_owned()));
@@ -958,7 +1035,7 @@ pub fn install_layer(
     sweep_private("layer-update");
     let dir = PrivateDir::new("layer-update")?;
     let name = safe_asset_name(&layer.zip_name).context("The layer zip has no usable file name")?;
-    let zip = fetch_verified(&info.sums_url, &name, &layer.zip_url, dir.path(), MAX_ZIP, progress)?;
+    let (zip, _hash) = fetch_verified(&info.sums_url, &name, &layer.zip_url, dir.path(), MAX_ZIP, progress)?;
     let root = extract_zip(&zip, &dir.path().join("unpacked"))?;
     if !crate::payload::valid_payload(&root) {
         bail!("The release zip carries no complete game layer");
@@ -998,6 +1075,13 @@ pub fn install_layer(
 
 fn quote_ps(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The Windows PowerShell exe by absolute path (never whatever PATH answers).
+fn powershell_exe() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let ps = root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    if ps.is_file() { ps } else { PathBuf::from("powershell.exe") }
 }
 
 /// base64 for powershell's -EncodedCommand
@@ -1080,7 +1164,7 @@ fn install_setup(setup: &Path) -> Result<()> {
     }
     let me = std::env::current_exe().context("Finding Causeway's own exe")?;
     let outer = elevate_script(&install_script(setup, &dir, std::process::id()));
-    let out = Command::new("powershell.exe")
+    let out = Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &outer])
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
@@ -1093,7 +1177,7 @@ fn install_setup(setup: &Path) -> Result<()> {
     }
     // the setup runs now whatever happens here: without its process id causeway is not restarted
     if let Ok(pid) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
-        let _ = Command::new("powershell.exe")
+        let _ = Command::new(powershell_exe())
             .args(["-NoProfile", "-NonInteractive", "-Command", &relaunch_script(pid, &me)])
             .stdin(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
@@ -1210,6 +1294,14 @@ mod tests {
         assert!(Version::parse("title-data").is_none());
         assert!(Version::parse("").is_none());
         assert!(Version::parse("v1.2.3.4").is_none());
+    }
+
+    #[test]
+    fn pre_release_identifiers_compare_like_semver() {
+        assert!(v("1.4.30-beta.10") > v("1.4.30-beta.2"));
+        assert!(v("1.4.30-beta.2") > v("1.4.30-beta.1"));
+        assert!(v("1.4.30") > v("1.4.30-beta.10"));
+        assert!(v("1.4.30-beta") > v("1.4.30-alpha"));
     }
 
     #[test]
