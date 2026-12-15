@@ -269,6 +269,7 @@ export const META: Record<string, Meta> = {
   LARP_LOG_WARN: ['Log setting warning', 'diagnostics', 'Warns about a bad log setting', INV],
   LARP_DSTORAGE_WORKERS_CHECK: ['DirectStorage hang fix', 'performance', 'No hang when DirectStorage workers fail', INV],
   LARP_DSTORAGE_PRESSURE_RETRY: ['Out-of-memory read retry', 'performance', 'A streaming read short on resources frees queued decodes and retries once', INV],
+  LARP_DSTORAGE_GROUP_WRITES: ['Grouped texture cache writes', 'performance', 'Small streamed textures cache in fewer, larger writes. 0 = one by one', INV],
   LARP_MAP_DRAG_WIDE: ['Map drag fix', 'input', 'Fixes a map drag overflow', INV],
   LARP_RAM_GUARD: ['Pause shaders on low RAM', 'performance', 'Shader builds pause under 2 GB free RAM', INV],
   LARP_DSTORAGE_NORMAL: ['Normal streaming priority', 'performance', 'Texture streaming at normal priority', INV],
@@ -441,6 +442,7 @@ export const META: Record<string, Meta> = {
   LARP_IGNORE_PADS: ['Hide pads from the game', 'input', 'Physical pads are hidden from the game', B],
   // mouse and keyboard play (ab-1219). the two multipliers show 1 while their line is off: a multiplier's neutral value
   LARP_NATIVE_ACTIONS: ["The game's own PC actions", 'input', 'Wheel = weapons, H headlights, G throw, X shoulder swap, Ctrl dive', B],
+  LARP_WHEEL_ANCHOR_ACTIVE: ['Wheel weapons after loading', 'input', 'Wheel weapons work after loading, not anchored during it. 0 = old', INV],
   LARP_KEYBOARD_DRIVING: ['Keyboard driving', 'input', 'WASD pedals and steering, Space handbrake, G Q H horn, radio, lights', B],
   LARP_FLIGHT_KEYS: ['Keyboard flight controls', 'input', 'In the pilot seat', B],
   LARP_FLIGHT_MOUSE: ['Mouse flies aircraft', 'input', 'The mouse pitches and rolls planes and helis', B],

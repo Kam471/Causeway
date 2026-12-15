@@ -110,6 +110,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_COPYBACK_RETAIN = "0"  # on by default (larpcity PR #6889, ExzoTikStyle): a recorded readback copy keeps its source texture until the submission runs, and a released texture forgets its pending first copy before its host copy retires; uncomment for the old behaviour
 # $env:LARP_THIN_LIST_RELEASE = "0"  # on by default (VODKA PR #2817, skuza-oss/vodka): a list done recording lets go of its card-copy notes instead of holding them into its next recording; uncomment for the old notes held until the next submission
 # $env:LARP_DSTORAGE_PRESSURE_RETRY = "0"  # on by default (vodka PR #2619, skuza-oss): a streaming read that fails with ERROR_NO_SYSTEM_RESOURCES frees the queued decoded results once and retries the rest of the read once, and a transient store-header read error no longer empties the store; uncomment for the old single try
+# $env:LARP_DSTORAGE_GROUP_WRITES = "0"  # on by default (VODKA PR #2826, skuza-oss, adapted: no append_batch here, the writer drains queued entries): small streamed textures group toward 256 KiB per data write with one index write per group, publish only after both land; "0"/"off" = old one-entry-at-a-time writes
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---
@@ -225,6 +226,7 @@ $env:LARP_DLSS_PRESET = "K"  # 12-10: DLSS upscaler model K instead of M (cheape
 $env:LARP_WATER_TAA_SKIP = "1"  # removes the bright blue streaks along shore lines (skips the water reflection resolve); remove to turn off
 $env:LARP_KEEP_AWAKE = "1"  # the PC and screen never sleep while the game runs
 $env:LARP_NATIVE_ACTIONS = "1"  # game's own PC actions: wheel = weapons, H headlights, G throw, X shoulder swap, Ctrl dive, RMB aim from cars (mouse+keyboard play)
+# $env:LARP_WHEEL_ANCHOR_ACTIVE = "0"  # on by default (VODKA PR #2840, skuza-oss): mouse-wheel weapon mappings are created only from an active INPUT_JUMP anchor, so they wait for the on-foot context instead of a loading-screen one; "0"/"off" = old first-inactive anchor
 $env:LARP_KEYBOARD_DRIVING = "1"  # WASD pedals/steer, Space handbrake, Shift/Ctrl lean, G/Q/H horn/radio/lights at the wheel
 $env:LARP_KEY_STRENGTH = "100"  # Darner 7ddf6d7/de4dd7a (trustno1-coder, GPL-3.0-or-later): keys and mouse buttons press LT/RT at 1-100 percent; 100 = full press as before, lower (e.g. 60) for analog throttle/brake at the wheel; unset/0/off also full
 $env:LARP_FLIGHT_KEYS = "1"  # keyboard flight controls in the pilot seat

@@ -889,6 +889,45 @@ fn slot_wanted(slot: usize, cfg: Config) -> bool {
     }
 }
 
+/// LARP_WHEEL_ANCHOR_ACTIVE (vodka pull request 2840, adapted): on unless
+/// 0 or off. On, the PC-only weapon-cycle mappings are created only from an
+/// active INPUT_JUMP mapping; off restores the old scan, which also accepts
+/// the first inactive INPUT_JUMP mapping found (the last active one still
+/// wins) -- mappings created from a transient loading-screen context are
+/// never re-created, so on-foot wheel switching could stay dead all session.
+fn wheel_anchor_active_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_WHEEL_ANCHOR_ACTIVE"))
+}
+
+/// Picks the INPUT_JUMP anchor from (ctl, owner, stamp, active, owner_ok)
+/// candidates. require_active: the first active candidate with a live owner
+/// wins and inactive ones are skipped. Off: the first live inactive
+/// candidate is held but a later active one still replaces it and stops the
+/// scan (old behaviour).
+fn pick_jump_anchor<C: IntoIterator<Item = (u16, u64, u8, bool, bool)>>(
+    cands: C,
+    jump_ctl: u16,
+    require_active: bool,
+) -> Option<(u64, u8)> {
+    let mut anchor = None;
+    for (ctl, owner, stamp, active, owner_ok) in cands {
+        if ctl != jump_ctl || !owner_ok {
+            continue;
+        }
+        if require_active && !active {
+            continue;
+        }
+        if anchor.is_none() || active {
+            anchor = Some((owner, stamp));
+        }
+        if active {
+            break;
+        }
+    }
+    anchor
+}
+
 /// Patches existing mappings for the actions asked for and creates mappings for
 /// the two PC-only weapon-cycle controls (`INPUT_NEXT_WEAPON` /
 /// `INPUT_PREV_WEAPON`).
@@ -1117,27 +1156,22 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState, cfg: Config) {
     if cfg.wheel && st.created.len() < CREATED_TARGETS.len()
         && let Some(jump_ctl) = st.jump_ctl
     {
-        let mut anchor: Option<(u64, u8)> = None;
-        for &m in &cands {
-            // SAFETY: candidate pointers were checked.
-            let (ctl, owner, stamp, active) = unsafe {
-                (
-                    ((m + 0x18) as *const u16).read_unaligned(),
-                    ((m + 0x08) as *const u64).read_unaligned(),
-                    ((m + 0x1a) as *const u8).read(),
-                    ((m + 0x41) as *const u8).read() == 1,
-                )
-            };
-            if ctl != jump_ctl {
-                continue;
-            }
-            if ptr_ok(owner) && (anchor.is_none() || active) {
-                anchor = Some((owner, stamp));
-                if active {
-                    break;
-                }
-            }
-        }
+        let anchor = pick_jump_anchor(
+            cands.iter().map(|&m| {
+                // SAFETY: candidate pointers were checked.
+                let (ctl, owner, stamp, active) = unsafe {
+                    (
+                        ((m + 0x18) as *const u16).read_unaligned(),
+                        ((m + 0x08) as *const u64).read_unaligned(),
+                        ((m + 0x1a) as *const u8).read(),
+                        ((m + 0x41) as *const u8).read() == 1,
+                    )
+                };
+                (ctl, owner, stamp, active, ptr_ok(owner))
+            }),
+            jump_ctl,
+            wheel_anchor_active_on(),
+        );
         if let Some((ctx, stamp)) = anchor {
             let ctor: extern "win64" fn(usize, usize, *const u8) -> usize =
                 unsafe { std::mem::transmute(base + MAPPING_CTOR) };
@@ -1438,6 +1472,24 @@ mod tests {
         assert!(!two.wheel && !two.quick_throw && !two.vehicle_aim);
         // An unknown name switches nothing on.
         assert!(!config_for(Some("everything")).any());
+    }
+
+    #[test]
+    fn jump_anchor_waits_for_an_active_mapping_when_required() {
+        // (ctl, owner, stamp, active, owner_ok); jump_ctl = 7.
+        let loading = [(7, 0x1000, 1, false, true)];
+        assert_eq!(pick_jump_anchor(loading.iter().copied(), 7, true), None);
+        assert_eq!(pick_jump_anchor(loading.iter().copied(), 7, false), Some((0x1000, 1)));
+        let mixed = [(7, 0x1000, 1, false, true), (7, 0x2000, 2, false, true), (7, 0x3000, 3, true, true), (7, 0x4000, 4, true, true)];
+        assert_eq!(pick_jump_anchor(mixed.iter().copied(), 7, true), Some((0x3000, 3)));
+        assert_eq!(pick_jump_anchor(mixed.iter().copied(), 7, false), Some((0x3000, 3)));
+        // A bad owner is never an anchor, and other controls are ignored.
+        let bad = [(9, 0x9000, 9, true, true), (7, 0x1000, 1, true, false)];
+        assert_eq!(pick_jump_anchor(bad.iter().copied(), 7, true), None);
+        assert_eq!(pick_jump_anchor(bad.iter().copied(), 7, false), None);
+        // Off path: a later active bad-owner candidate does not replace the held one.
+        let held = [(7, 0x1000, 1, false, true), (7, 0x2000, 2, true, false)];
+        assert_eq!(pick_jump_anchor(held.iter().copied(), 7, false), Some((0x1000, 1)));
     }
 
     #[test]

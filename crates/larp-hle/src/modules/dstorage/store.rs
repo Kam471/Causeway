@@ -77,6 +77,18 @@ const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"LDSR");
 const RECORD_HEAD: usize = 4 + 4 + KEY;
 /// Decoded bytes waiting for the writer.
 const QUEUE_BYTES: u64 = 256 << 20;
+/// Payloads up to this size are merged with their record header into one write.
+const WRITE_MERGE_MAX: usize = 64 << 10;
+/// Target size for grouping adjacent records in the writer's scratch buffer
+/// (vodka pull request 2826, adapted: this tree has no upstream `append_batch`,
+/// so the writer drains already-queued entries and groups those writes; a
+/// single header and merged payload can exceed the target). Data still lands
+/// before its index record and entries publish only after both succeed.
+const WRITE_GROUP_BYTES: usize = 256 << 10;
+/// Entries the grouped writer takes from the queue at once without waiting.
+const WRITE_BATCH_MAX: usize = 32;
+/// Scratch kept for the next group past this capacity is dropped instead.
+const RETAIN_CAP: usize = 1 << 20;
 /// DILIH ran 4 GB at ~90 % hits while turning (AO261/AO262); 8 leaves room
 /// for more of the map.
 const DEFAULT_CAP_GB: u64 = 8;
@@ -451,6 +463,26 @@ fn header_guard_on() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_PRESSURE_RETRY"))
 }
 
+/// `LARP_DSTORAGE_GROUP_WRITES` (vodka pull request 2826, adapted): on unless
+/// `0` or `off`; off restores the one-entry-at-a-time writer (`write_one`) exactly.
+fn group_writes_enabled(value: Option<&str>) -> bool {
+    value.is_none_or(|v| { let v = v.trim(); v != "0" && !v.eq_ignore_ascii_case("off") })
+}
+
+fn group_writes_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| group_writes_enabled(std::env::var("LARP_DSTORAGE_GROUP_WRITES").ok().as_deref()))
+}
+
+/// The buffered bytes are always the contiguous suffix ending at `end`.
+fn flush_data(file: &std::fs::File, buf: &mut Vec<u8>, end: u64) -> std::io::Result<()> {
+    if !buf.is_empty() {
+        write_all_at(file, buf, end - buf.len() as u64)?;
+        buf.clear();
+    }
+    Ok(())
+}
+
 /// Opens the two files (emptied if another identity made them) and reads
 /// the index.
 fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
@@ -582,21 +614,43 @@ fn rewrite_index(store: &Store, files: &mut Files) -> std::io::Result<()> {
     renamed
 }
 
-/// The writer: stores each queued entry.
+/// The writer: stores each queued entry. With `LARP_DSTORAGE_GROUP_WRITES` on it
+/// takes the entries already queued (without waiting for more, at most
+/// `WRITE_BATCH_MAX`) and groups their small records into fewer data writes;
+/// off, each entry goes through `write_one` exactly as before.
 fn write(store: &Store, mut files: Files) {
+    let grouped = group_writes_on();
+    let mut scratch: Vec<u8> = Vec::new();
     loop {
-        let entry = {
+        let mut batch: Vec<Entry> = Vec::new();
+        {
             let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 match queue.pop_front() {
-                    Some(entry) => break entry,
+                    Some(entry) => break batch.push(entry),
                     None => queue = store.wake.wait(queue).unwrap_or_else(|e| e.into_inner()),
                 }
             }
+            if grouped {
+                while batch.len() < WRITE_BATCH_MAX {
+                    match queue.pop_front() {
+                        Some(entry) => batch.push(entry),
+                        None => break,
+                    }
+                }
+            }
+        }
+        let result = if grouped {
+            write_grouped(store, &mut files, &batch, &mut scratch)
+        } else {
+            write_one(store, &mut files, &batch[0])
         };
-        if let Err(error) = write_one(store, &mut files, &entry) {
+        if let Err(error) = result {
             tracing::warn!(%error, "dstorage store: a write failed; nothing more is stored in this run");
             stop_writing_with(store, &WRITING);
+        }
+        if scratch.capacity() > RETAIN_CAP {
+            scratch = Vec::new();
         }
     }
 }
@@ -666,6 +720,147 @@ fn write_one(store: &Store, files: &mut Files, entry: &Entry) -> std::io::Result
     ENTRIES.store(entries as u64, Relaxed);
     DATA_END.store(files.data_len, Relaxed);
     Ok(())
+}
+
+/// Flushes the pending group's buffered data, writes its index records in
+/// one write, and only then publishes the entries (data before index, as
+/// write_one does per entry). head and data_len are the virtual ends the
+/// group occupies: buffered records end at head in scratch.
+#[allow(clippy::too_many_arguments)]
+fn publish_group(
+    store: &Store,
+    files: &mut Files,
+    pending: &mut Vec<Loc>,
+    index_buf: &mut Vec<u8>,
+    scratch: &mut Vec<u8>,
+    head: u64,
+    data_len: u64,
+) -> std::io::Result<()> {
+    flush_data(&files.data, scratch, head)?;
+    let count = pending.len() as u64;
+    if count > 0 {
+        let Some(index_file) = &files.index else {
+            return Err(std::io::ErrorKind::NotFound.into());
+        };
+        write_all_at(index_file, index_buf, files.index_end)?;
+        files.index_end += INDEX_RECORD as u64 * count;
+    }
+    files.head = head;
+    files.data_len = data_len;
+    let mut stored_bytes = 0u64;
+    let entries = {
+        let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
+        for loc in pending.drain(..) {
+            stored_bytes += u64::from(loc.len);
+            files.by_off.insert(loc.offset, loc.key.hash());
+            index.insert(loc.key.hash(), loc);
+        }
+        index.len()
+    };
+    index_buf.clear();
+    if count > 0 {
+        STORED.fetch_add(count, Relaxed);
+        STORED_BYTES.fetch_add(stored_bytes, Relaxed);
+    }
+    ENTRIES.store(entries as u64, Relaxed);
+    DATA_END.store(files.data_len, Relaxed);
+    Ok(())
+}
+
+/// Stores a batch the way write_one stores entries one by one, but groups
+/// adjacent small records in scratch (at most a WRITE_GROUP_BYTES target)
+/// and writes the group's index records once. A payload over
+/// WRITE_MERGE_MAX flushes through its header and writes directly. A turn
+/// past the cap first publishes the pending group, then evicts and rewrites
+/// the index, exactly as the sequential writer reaches that entry. On any
+/// write error nothing from the unpublished group is published.
+fn write_grouped(
+    store: &Store,
+    files: &mut Files,
+    batch: &[Entry],
+    scratch: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    scratch.clear();
+    let mut pending: Vec<Loc> = Vec::with_capacity(batch.len());
+    let mut index_buf: Vec<u8> = Vec::with_capacity(batch.len() * INDEX_RECORD);
+    let mut head = files.head;
+    let mut data_len = files.data_len;
+    for entry in batch {
+        let hash = entry.key.hash();
+        let dup = store.index.read().unwrap_or_else(|e| e.into_inner()).contains_key(&hash)
+            || pending.iter().any(|l| l.key.hash() == hash);
+        if dup {
+            DUPLICATES.fetch_add(1, Relaxed);
+            continue;
+        }
+        let bytes = &entry.bytes.0;
+        let mut loc = Loc {
+            key: entry.key,
+            offset: 0,
+            path_len: entry.path.len() as u32,
+            len: bytes.len() as u32,
+            crc: zlib_rs::crc32::crc32(0, bytes),
+        };
+        let len = loc.record_len();
+        if HEADER + len > store.cap {
+            OVER_CAP.fetch_add(1, Relaxed);
+            continue;
+        }
+        let turn = head + len > store.cap;
+        loc.offset = if turn { HEADER } else { head };
+        let end = loc.offset + len;
+        if end > data_len && !files.room() {
+            NO_ROOM.fetch_add(1, Relaxed);
+            continue;
+        }
+        if turn && !pending.is_empty() {
+            publish_group(store, files, &mut pending, &mut index_buf, scratch, head, data_len)?;
+        }
+        {
+            let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
+            evict(&mut index, &mut files.by_off, loc.offset, end);
+            ENTRIES.store(index.len() as u64, Relaxed);
+        }
+        if turn {
+            TURNS.fetch_add(1, Relaxed);
+            if let Err(error) = rewrite_index(store, files) {
+                tracing::debug!(%error, "dstorage store: the index was not written anew; it is replayed whole next start");
+            }
+            // rewrite_index may have moved index_end; our buffered index_buf is empty here.
+            debug_assert!(index_buf.is_empty());
+        }
+        let head_len = RECORD_HEAD + entry.path.len();
+        let merge = bytes.len() <= WRITE_MERGE_MAX;
+        if merge {
+            let buffered = head_len + bytes.len();
+            if scratch.len() + buffered > WRITE_GROUP_BYTES {
+                flush_data(&files.data, scratch, loc.offset)?;
+            }
+            scratch.reserve(buffered);
+            scratch.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
+            scratch.extend_from_slice(&loc.path_len.to_le_bytes());
+            scratch.extend_from_slice(&entry.key.0);
+            scratch.extend_from_slice(entry.path.as_bytes());
+            scratch.extend_from_slice(bytes);
+        } else {
+            if scratch.len() + head_len > WRITE_GROUP_BYTES {
+                flush_data(&files.data, scratch, loc.offset)?;
+            }
+            scratch.reserve(head_len);
+            scratch.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
+            scratch.extend_from_slice(&loc.path_len.to_le_bytes());
+            scratch.extend_from_slice(&entry.key.0);
+            scratch.extend_from_slice(entry.path.as_bytes());
+            let payload_at = loc.offset + head_len as u64;
+            flush_data(&files.data, scratch, payload_at)?;
+            write_all_at(&files.data, bytes, payload_at)?;
+        }
+        index_buf.extend_from_slice(&loc.index_record());
+        pending.push(loc);
+        head = end;
+        data_len = data_len.max(end);
+    }
+    publish_group(store, files, &mut pending, &mut index_buf, scratch, head, data_len)
 }
 
 /// A file the title opened, as the store tells it apart: its path as the
@@ -1305,5 +1500,83 @@ mod tests {
         assert!(!writing.load(Relaxed));
         assert!(store.queue.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn group_writes_switch_parses_like_switch_on() {
+        assert!(group_writes_enabled(None));
+        assert!(group_writes_enabled(Some("1")));
+        assert!(group_writes_enabled(Some("yes")));
+        assert!(!group_writes_enabled(Some("0")));
+        assert!(!group_writes_enabled(Some(" off ")));
+        assert!(!group_writes_enabled(Some("OFF")));
+    }
+
+    #[test]
+    fn grouped_records_match_single_writes_across_flushes() {
+        let grouped_dir = dir("grouped");
+        let single_dir = dir("grouped-single");
+        let f = file();
+        let small = WRITE_MERGE_MAX;
+        let sizes = [small, small, small, small, small + 1, 17, 99];
+        let datas: Vec<Vec<u8>> = sizes.iter().enumerate().map(|(i, &n)| bytes(i as u64 + 1, n)).collect();
+        let (store, mut files) = reopen(&grouped_dir, 64 << 20);
+        let batch: Vec<Entry> = datas.iter().enumerate().map(|(i, d)| queued(&f, i as u64, d.clone())).collect();
+        write_grouped(&store, &mut files, &batch, &mut Vec::new()).unwrap();
+        let (single, mut single_files) = reopen(&single_dir, 64 << 20);
+        for (i, d) in datas.iter().enumerate() {
+            put(&single, &mut single_files, &f, i as u64, d);
+        }
+        drop(files);
+        drop(single_files);
+        for name in ["data.bin", "index.bin"] {
+            let grouped = std::fs::read(grouped_dir.join(name)).unwrap();
+            let individual = std::fs::read(single_dir.join(name)).unwrap();
+            assert!(grouped == individual, "{name} differs");
+        }
+        let (reopened, _files) = reopen(&grouped_dir, 64 << 20);
+        for (i, d) in datas.iter().enumerate() {
+            assert_eq!(get(&reopened, &f, i as u64, d.len() as u32).as_deref(), Some(&d[..]));
+        }
+    }
+
+    #[test]
+    fn grouped_turn_publishes_earlier_entries_and_stores_the_rest() {
+        let turn_dir = dir("grouped-turn");
+        let f = file();
+        let record = (RECORD_HEAD + f.path.len() + 1000) as u64;
+        let cap = HEADER + 3 * record + 10;
+        let datas: Vec<Vec<u8>> = (0..6u64).map(|i| bytes(i + 1, 1000)).collect();
+        let (store, mut files) = reopen(&turn_dir, cap);
+        let batch: Vec<Entry> = datas.iter().enumerate().map(|(i, d)| queued(&f, i as u64, d.clone())).collect();
+        write_grouped(&store, &mut files, &batch, &mut Vec::new()).unwrap();
+        // The wrap overwrites the first three records: only the last three survive,
+        // exactly as the sequential writer leaves them (evict at the turn).
+        for (i, d) in datas.iter().enumerate() {
+            let got = get(&store, &f, i as u64, d.len() as u32);
+            if i >= 3 {
+                assert_eq!(got.as_deref(), Some(&d[..]));
+            } else {
+                assert!(got.is_none(), "entry {i} was overwritten by the turn");
+            }
+        }
+        drop(files);
+        let (reopened, _files) = reopen(&turn_dir, cap);
+        for (i, d) in datas.iter().enumerate().skip(3) {
+            assert_eq!(get(&reopened, &f, i as u64, d.len() as u32).as_deref(), Some(&d[..]));
+        }
+    }
+
+    #[test]
+    fn failed_group_write_publishes_nothing() {
+        let err_dir = dir("group-error");
+        let f = file();
+        let (store, mut files) = reopen(&err_dir, 64 << 20);
+        files.data = std::fs::File::open(&store.data).unwrap();
+        let batch = vec![queued(&f, 1, vec![1u8; 17]), queued(&f, 2, vec![2u8; 99])];
+        assert!(write_grouped(&store, &mut files, &batch, &mut Vec::new()).is_err());
+        assert_eq!((files.head, files.index_end), (HEADER, HEADER));
+        assert_eq!(files.index.as_ref().unwrap().metadata().unwrap().len(), HEADER);
+        assert!(store.index.read().unwrap().is_empty());
     }
 }

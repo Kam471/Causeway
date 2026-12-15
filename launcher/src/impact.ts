@@ -492,6 +492,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A streaming read that hits a brief memory shortage is retried once instead of failing.',
     detail: 'A DirectStorage file read that fails with ERROR_NO_SYSTEM_RESOURCES (1450) drops the decoded-result store\'s queued entries (at most 256 MiB pending) once and resumes the unread rest once; a second failure or any other error is the old error. The same switch stops a transient store-header read error at startup from emptying the whole store. From vodka pull request 2619 (skuza-oss, GPL-3.0-or-later), adapted: Causeway has no in-memory inflate cache, so the store queue is what is shed. On by default; a "0" line restores the old single try and the old emptying. Not measured live yet, no shader-cache impact.',
   },
+  LARP_DSTORAGE_GROUP_WRITES: {
+    fps: 'no change', risk: 'safe', why: 'On by default: the same cache bytes land in fewer writes (one index write per group, data before index); a failed group publishes nothing.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Streamed textures are written to the cache in batches, so driving hitches less while the cache grows.',
+    detail: 'On by default (unset; read at launch; from VODKA pull request 2826, skuza-oss/vodka, GPL-3.0-or-later, adapted: Causeway has no upstream append_batch, so its writer drains the entries already queued, at most 32, and groups them): adjacent small records (payloads up to 64 KiB merged with their header) gather toward 256 KiB in one write, a larger payload writes directly after flushing through its header, and the index records go in one write after the data; entries publish only after both succeed, and a filed turn past the cache cap first publishes the pending group. The file format and cache identity are unchanged. 0 or off restores the old one-entry-at-a-time writer exactly. Upstream measured batch writes on another machine; not measured live here yet, no shader-cache impact.',
+  },
   LARP_MAP_DRAG_WIDE: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
@@ -1259,6 +1265,12 @@ export const IMPACT: Record<string, Impact> = {
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'On keyboard and mouse, tab and q switch the weapon wheel in a car.',
     detail: 'KB/M: Tab + Q switches the weapon wheel in a car. No stated risk. From kit 4, on by default in the build; a "0" line turns it off. Not measured on hardware.',
+  },
+  LARP_WHEEL_ANCHOR_ACTIVE: {
+    fps: 'not measured', risk: 'watch', why: 'On by default: creation of the wheel mappings waits for a live on-foot context (the old code could anchor them to a loading-screen context for the whole session); if INPUT_JUMP is never active in some setup, the wheel mappings are not created there.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Mouse-wheel weapon switching should work on foot after loading, not stay dead from the loading screen.',
+    detail: 'On by default (unset; read once; from VODKA pull request 2840, skuza-oss/vodka, GPL-3.0-or-later): the PC-only INPUT_NEXT_WEAPON / INPUT_PREV_WEAPON mappings for mouse-wheel switching are created once, anchored to an INPUT_JUMP mapping. The old scan took the first inactive INPUT_JUMP mapping when no active one existed, which can be a transient loading-screen context the mappings then never leave. On, only an active INPUT_JUMP mapping anchors creation, so it waits until control is live; 0 or off restores the old scan exactly (first inactive held, a later active one still wins). Needs LARP_NATIVE_ACTIONS with the wheel on. Upstream calls this a likely cause from log timing, not confirmed; not tested in game here yet, no shader-cache impact.',
   },
   LARP_LEAN_GAMEPLAY_CAM: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
