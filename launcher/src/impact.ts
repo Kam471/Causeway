@@ -582,6 +582,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A long hitch with nothing queued no longer trips the watchdog and ends the run.',
     detail: 'From VODKA pull request 2983 (skuza-oss/vodka, GPL-3.0-or-later): the thread that feeds the title watchdog twice a second also feeds it while the frame counter has not moved for about two seconds, covering stalls where the queue is empty and no thread waits, which previously ended the run when the watchdog fired at about 30 seconds. The stall still logs. On by default; a "0" line restores feeding only during pipeline waits. Not measured in game here yet.',
   },
+  LARP_PENDING_PIPELINE_BOX: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: pending pipeline records stay small until a pipeline is kept, saving memory under pressure.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Skipped startup pipelines take far less memory while they wait.',
+    detail: 'From VODKA pull request 2976 (skuza-oss/vodka, GPL-3.0-or-later): a pending pipeline record no longer reserves space for a full built pipeline; the built pipeline is stored separately only when a successful result is kept, and failures stay terminal as before. On by default; a "0" line restores the old publication. Not measured in game here yet.',
+  },
   LARP_DSTORAGE_NORMAL: {
     fps: 'not measured yet', risk: 'watch', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

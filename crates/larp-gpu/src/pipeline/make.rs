@@ -48,7 +48,10 @@ pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
     pub(crate) graphics: Option<Box<GraphicsState>>,
     queue_state: AtomicU8,
-    made: OnceLock<Option<HostPipeline>>,
+    // VODKA PR #2976: a host pipeline is boxed only when a successful
+    // result is published, so pending records the warm manifest lets a
+    // worker skip stay pointer-sized. Failed results stay plain None.
+    made: OnceLock<Option<Box<HostPipeline>>>,
     /// What identifies it across runs (shader containers and state).
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -353,11 +356,11 @@ impl Pending {
     /// QUEUE has finished accounting. Off: the old plain `set`.
     fn publish(&self, made: Option<HostPipeline>) {
         if !world_pipe_serial() {
-            let _ = self.made.set(made);
+            let _ = self.made.set(boxed_made(pending_pipeline_box(), made));
             return;
         }
         let available = made.is_some();
-        if self.made.set(made).is_err() || self.computes() {
+        if self.made.set(boxed_made(pending_pipeline_box(), made)).is_err() || self.computes() {
             return;
         }
         let queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1139,7 +1142,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             }
         }
     }
-    p.made.get()?.as_ref()
+    p.made.get()?.as_deref()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1319,6 +1322,22 @@ fn feeds_always() -> bool {
 /// (the submitter between submissions, the title's main thread waiting on
 /// a title-side event) otherwise lets the watchdog end the run at about
 /// 30 s; feeding through it rides out the hitch, and the stall still logs.
+/// `LARP_PENDING_PIPELINE_BOX` (default on; `0` or `off` restores the old
+/// publication): publish a successful host pipeline boxed (VODKA PR #2976,
+/// skuza-oss/vodka, GPL-3.0-or-later). The boxed slot is compile-time
+/// storage either way, so off keeps old results, wait logic and terminal
+/// failures exactly; on is the pointer-sized pending record, at one extra
+/// allocation and lookup per retained pipeline.
+fn pending_pipeline_box() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_PENDING_PIPELINE_BOX"))
+}
+
+fn boxed_made(enabled: bool, made: Option<HostPipeline>) -> Option<Box<HostPipeline>> {
+    let _ = enabled;
+    made.map(Box::new)
+}
+
 fn watchdog_feed_idle() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::portswitch::env_on("LARP_WATCHDOG_FEED_IDLE"))
@@ -3354,6 +3373,29 @@ mod tests {
             assert!(!step.2);
         }
         assert_eq!((last, same), (7, 7));
+        assert!(crate::portswitch::on(None));
+        assert!(crate::portswitch::on(Some("1")));
+        assert!(!crate::portswitch::on(Some("0")));
+        assert!(!crate::portswitch::on(Some("off")));
+    }
+
+    #[test]
+    fn pending_pipeline_keeps_a_compact_result_even_on_failure() {
+        // VODKA PR #2976: the made slot is pointer-sized even when empty
+        // or failed, and a failed result is still terminal for ready().
+        let p = Arc::new(Pending::new(Vec::new(), None));
+        let pointer_slot = size_of::<OnceLock<Option<&HostPipeline>>>();
+        assert_eq!(std::mem::size_of_val(&p.made), pointer_slot);
+        assert!(p.made.get().is_none());
+        assert!(!refused(&p));
+        p.queue_state.store(MAKING, Ordering::Relaxed);
+        p.asked.store(7, Ordering::Relaxed);
+        assert!(boxed_made(true, None).is_none());
+        assert!(boxed_made(false, None).is_none());
+        assert!(p.made.set(boxed_made(true, None)).is_ok());
+        assert!(ready(&p).is_none());
+        assert!(refused(&p));
+        assert!(matches!(p.made.get(), Some(None)));
         assert!(crate::portswitch::on(None));
         assert!(crate::portswitch::on(Some("1")));
         assert!(!crate::portswitch::on(Some("0")));
