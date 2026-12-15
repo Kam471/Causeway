@@ -2416,7 +2416,7 @@ function drawCommandResults(): void {
 function paletteBlockedNow(): boolean {
   return !paletteMayOpen({
     sheetOpen: el('cw-sheet')?.hidden === false,
-    newsOpen: news !== null || el('news-sheet')?.hidden === false,
+    newsOpen: false, // Ctrl+K closes the small What's new sheet instead of being blocked by it
     prepOpen: el('prep-sheet')?.hidden === false,
     tourOpen: tourIndex >= 0,
   })
@@ -2424,6 +2424,7 @@ function paletteBlockedNow(): boolean {
 
 function openCommand(): void {
   if (commandOpen || binding || paletteBlockedNow()) return
+  if (news) closeNews(true)
   if (menuOpen) setPlayMenu(false)
   commandReturn = document.activeElement as HTMLElement | null
   commandOpen = true
@@ -2612,6 +2613,7 @@ function renderPlay(): string {
     <div class="play-stack cw-home">
       <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
       ${snap.payloadNote ? `<div class="cw-last cw-home-last"><span class="cw-ro">${esc(snap.payloadNote)}</span></div>` : ''}
+      ${snap.build ? `<div class="cw-last cw-home-last"><span class="cw-ro">Game layer <b class="cw-accent">${esc(snap.build)}</b></span><button type="button" class="btn sm ghost" data-action="news-reopen">${icons.chip}<span>What's new</span></button></div>` : ''}
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
