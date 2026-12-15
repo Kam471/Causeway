@@ -120,6 +120,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keeps a ray tracing step from reading past its data.',
     detail: 'Ray tracing index decode stays in its buffer. From upstream kit 3 (larpcity), ab-1228. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_RT_TABLE_RELEASE: {
+    fps: 'not measured', risk: 'safe', why: 'On: a stale ray tracing table is let go between builds instead of lingering.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Old ray tracing tables are freed between builds instead of lingering.',
+    detail: 'From VODKA pull request 2892, adapted to the single-table cache here: once a sweep has seen a generation become obsolete, the next sweep hands the old table to host retirement outside the lock, so its ranges and spans can be freed while no new top level is built; recordings and standing top levels keep their own references. On by default in the build; a "0" line restores the old keep until the next build behaviour. Unit tested; not measured live yet, no shader cache impact.',
+  },
   LARP_RT_UPDATE_REVALIDATE: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

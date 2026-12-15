@@ -1337,8 +1337,51 @@ unsafe impl Sync for Live {}
 /// [`Live`]s made, for the report.
 static TABLES: AtomicU64 = AtomicU64::new(0);
 
-/// The last [`Live`] made and the count of [`BOTTOMS`] it was made at.
+/// The last [`Live`] made and the count of [`BOTTOMS`] it was made at. An
+/// entry of an older count leaves the cache on replacement (in [`live`]) or
+/// in [`trim_live_tables`].
 static LIVE: Mutex<Option<(u64, Arc<Live>)>> = Mutex::new(None);
+
+/// `LARP_RT_TABLE_RELEASE` (on unless `0` or `off`; from VODKA pull request
+/// 2892): a stale [`Live`] table is released between top-level builds (see
+/// [`trim_live_tables`]). `0` or `off` restores the old behaviour exactly:
+/// a table is let go only when a newer one replaces it in [`live`].
+fn rt_table_release() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_RT_TABLE_RELEASE"))
+}
+
+/// A change of bottom levels can be followed by a long gap with no top-level
+/// builds. No list can reuse the old table then, but the cache still holds
+/// its position ranges, slab leases and sparse spans. Retire it only if
+/// already obsolete at the previous sweep, letting normal rebuilds evict it.
+/// A busy cache is skipped, never blocked on.
+fn take_stale_table<T>(
+    cache: &Mutex<Option<(u64, T)>>,
+    current: u64,
+    previous: &AtomicU64,
+) -> Option<(u64, T)> {
+    let cutoff = previous.swap(current, Ordering::Relaxed).min(current);
+    let mut kept = cache.try_lock().ok()?;
+    match kept.as_ref() {
+        Some((at, _)) if *at < cutoff => kept.take(),
+        _ => None,
+    }
+}
+
+/// Once per host sweep. Retire outside the cache lock. Recordings and
+/// standing top levels keep their own references to the resources they use.
+pub(crate) fn trim_live_tables() {
+    if !rt_table_release() {
+        return;
+    }
+    static PREVIOUS: AtomicU64 = AtomicU64::new(0);
+    if let Some((_, stale)) =
+        take_stale_table(&LIVE, BOTTOMS.load(Ordering::Relaxed), &PREVIOUS)
+    {
+        crate::host::retire(stale);
+    }
+}
 
 /// The bottom levels alive now ([`Live`]): the one made last while no bottom level changed
 /// since, else made here (the map is locked for the reading of its entries only).
@@ -6439,6 +6482,71 @@ mod live_parts_tests {
             // SAFETY: valid COM blob returned by D3DCompile.
             assert!(unsafe { blob.GetBufferSize() } > 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod stale_table_tests {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn stale_table_retires_without_releasing_a_held_owner() {
+        let cache: Mutex<Option<(u64, Arc<u64>)>> = Mutex::new(None);
+        let previous = AtomicU64::new(0);
+        let sweep = |current| super::take_stale_table(&cache, current, &previous);
+        let table = Arc::new(50u64);
+        let weak = Arc::downgrade(&table);
+        *cache.lock().unwrap() = Some((5, table));
+        let recording = cache.lock().unwrap().as_ref().unwrap().1.clone();
+        assert!(sweep(5).is_none());
+        assert!(sweep(5).is_none());
+        assert!(sweep(6).is_none());
+        // A busy cache is skipped, never blocked on.
+        let held = cache.lock().unwrap();
+        assert!(sweep(6).is_none());
+        drop(held);
+
+        let old = sweep(7).expect("stale table taken");
+        assert_eq!(old.0, 5);
+        assert!(cache.lock().unwrap().is_none());
+        assert!(sweep(8).is_none());
+        assert!(sweep(8).is_none());
+        assert_eq!(*old.1, 50);
+        drop(old);
+        assert!(weak.upgrade().is_some(), "the recording still holds it");
+        assert_eq!(*recording, 50);
+        drop(recording);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn rebuild_between_sweeps_keeps_the_new_table() {
+        let cache: Mutex<Option<(u64, Arc<u64>)>> = Mutex::new(None);
+        let previous = AtomicU64::new(0);
+        let sweep = |current| super::take_stale_table(&cache, current, &previous);
+        *cache.lock().unwrap() = Some((5, Arc::new(50)));
+        assert!(sweep(6).is_none());
+        // A rebuild replaces the entry between sweeps, as live() does.
+        let old = cache.lock().unwrap().replace((6, Arc::new(60)));
+        assert_eq!(old.map(|(_, t)| *t), Some(50));
+        assert!(sweep(7).is_none());
+        assert_eq!(cache.lock().unwrap().as_ref().map(|(_, t)| **t), Some(60));
+        assert_eq!(sweep(7).map(|(_, t)| *t), Some(60));
+        // A table made at the then-current count is kept for a full generation.
+        *cache.lock().unwrap() = Some((7, Arc::new(70)));
+        assert!(sweep(7).is_none());
+        assert!(sweep(8).is_none());
+        assert_eq!(sweep(8).map(|(_, t)| *t), Some(70));
+        assert!(cache.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn table_release_switch_is_on_unless_zero_or_off() {
+        assert!(crate::portswitch::on(None));
+        assert!(crate::portswitch::on(Some("1")));
+        assert!(!crate::portswitch::on(Some("0")));
+        assert!(!crate::portswitch::on(Some("off")));
     }
 }
 

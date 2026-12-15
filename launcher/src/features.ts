@@ -288,6 +288,7 @@ export const META: Record<string, Meta> = {
   LARP_BVH_INDEX_GUARD: ['BVH index count guard', 'performance', 'On by default. No index buffer means zero indices, not a null read', INV],
   LARP_RT_DECODE_BOUNDS: ['RT decode bounds', 'performance', 'Ray tracing index decode stays in its buffer', INV],
   LARP_RT_UPDATE_REVALIDATE: ['Ray tracing update check', 'performance', 'Ray tracing updates rechecked before writing', INV],
+  LARP_RT_TABLE_RELEASE: ['Stale RT tables released', 'performance', 'Old ray tracing tables let go between builds', INV],
   LARP_ALIAS_REVALIDATE: ['Stale texture view fix', 'picture', 'Rebuilds stale texture view plans', INV],
   LARP_HEAP_RETRY: ['Memory comes back', 'performance', 'After a low memory moment, heaps return a second later', INV],
   LARP_CRASH_PAGE_SAFE: ['AMD step page guard', 'performance', 'The AMD instruction handler cannot read past a page', INV],
