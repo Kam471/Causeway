@@ -304,6 +304,38 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 // Files.
 
+/// One open file (VODKA PR #2967, adapted: this tree has no in-memory
+/// inflate cache, so the disposable decoded bytes a closed file can shed
+/// are the decoded-result store's queued entries, at most 256 MiB).
+/// Queued reads hold the file reference, so this drops only after every
+/// queued read of this open has finished: no request can then queue an
+/// entry with this generation again. LARP_DSTORAGE_CLOSE_RELEASE
+/// (on; 0/off = old behaviour) gates the shed in the drop.
+struct Generation(u64);
+
+impl Generation {
+    fn new() -> Self {
+        static NEXT_OPEN: AtomicU64 = AtomicU64::new(1);
+        Generation(NEXT_OPEN.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Drop for Generation {
+    fn drop(&mut self) {
+        // Handles in File drop before this field (it is declared last),
+        // and no queue lock is taken for a store that never opened.
+        if close_release_on() {
+            store::release_generation(self.0);
+        }
+    }
+}
+
+/// LARP_DSTORAGE_CLOSE_RELEASE, read once: on unless 0/off.
+fn close_release_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_CLOSE_RELEASE"))
+}
+
 struct File {
     file: std::fs::File,
     /// The read-ahead's mapping of `file`, made at the first hint (`LARP_DSTORAGE_PREFETCH`).
@@ -321,6 +353,9 @@ struct File {
     id: Option<store::FileId>,
     /// The file's length, asked of the host once ([`File::len`]).
     len: OnceLock<u64>,
+    // Last field: drops after the file's handles, releasing this open's
+    // queued decoded blocks (see Generation).
+    generation: Generation,
 }
 
 impl File {
@@ -334,6 +369,7 @@ impl File {
             no_readers: AtomicBool::new(seeks != Some(false)),
             id,
             len: OnceLock::new(),
+            generation: Generation::new(),
         }
     }
 
@@ -1217,7 +1253,7 @@ impl QueuedRequest {
         let Some(id) = entry.id.as_ref() else {
             return;
         };
-        if store::wanted(next, Some(id)).is_some_and(|wanted| wanted.may_be_cached()) {
+        if store::wanted(next, Some(id), entry.generation.0).is_some_and(|wanted| wanted.may_be_cached()) {
             return;
         }
         entry.mapping.hint(&entry.file, id.size(), next.offset, next.source_size);
@@ -1519,7 +1555,7 @@ fn compressed(
 ) -> Result<Served, HRESULT> {
     // The store: a BCPack request from a file it holds is written from
     // there, through the same destination path as a decode.
-    let wanted = store::wanted(request, file_id(request));
+    let wanted = store::wanted(request, file_id(request), generation_of(request));
     let found = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.find()));
     if let (Some(found_in), Some(loc)) = (&wanted, found) {
         // (`LARP_DSTORAGE_HIT_DIRECT`) Into a transient buffer, our own memory,
@@ -1590,6 +1626,16 @@ fn decoded(
 }
 
 /// The store's name for a request's file (none for a memory source).
+/// The open generation behind a request's file source (0 for a memory
+/// source or no file: such requests are never stored, so 0 matches no entry).
+fn generation_of(request: &Request) -> u64 {
+    match request.file_source() {
+        // SAFETY: the caller holds this request's file reference.
+        Some(file) => unsafe { &*file }.state.generation.0,
+        None => 0,
+    }
+}
+
 fn file_id(request: &Request) -> Option<&store::FileId> {
     if request.options & MEMORY_SOURCE != 0 {
         return None;
@@ -2543,6 +2589,7 @@ mod queue_tests {
             no_readers: AtomicBool::new(false),
             len: OnceLock::new(),
             id: None,
+            generation: Generation::new(),
         };
         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
         let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];

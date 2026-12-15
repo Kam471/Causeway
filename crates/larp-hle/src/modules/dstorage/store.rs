@@ -198,6 +198,8 @@ struct Entry {
     key: Key,
     path: Box<str>,
     bytes: Kept,
+    /// The open that decoded these bytes (0: none/test writer-direct).
+    generation: u64,
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
@@ -232,6 +234,47 @@ fn release_queue_with(store: &Store) -> u64 {
 /// [`stop_writing_with`] this does not touch `WRITING` or the index, so a
 /// later result is stored again; an entry the writer already popped is
 /// written normally, and a `put` landing after the shed simply stays queued.
+/// Drops queued entries from one closed file open (VODKA PR #2967,
+/// adapted: this tree has no in-memory inflate cache; the store's pending
+/// writer queue is the disposable decoded bytes of a file, as in
+/// release_queued). Entries of other opens and the persisted index and
+/// data are untouched, surviving order is kept, and the bytes fall outside
+/// the queue lock. An entry the writer already popped is written normally.
+/// Returns the queued bytes shed.
+fn release_generation_with(store: &Store, generation: u64) -> u64 {
+    let (shed, retired) = {
+        let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept: VecDeque<Entry> = VecDeque::with_capacity(queue.len());
+        let mut retired: Vec<Entry> = Vec::new();
+        let mut shed = 0u64;
+        for entry in queue.drain(..) {
+            if entry.generation == generation {
+                shed += entry.bytes.0.len() as u64;
+                retired.push(entry);
+            } else {
+                kept.push_back(entry);
+            }
+        }
+        *queue = kept;
+        (shed, retired)
+    };
+    drop(retired);
+    shed
+}
+
+/// Sheds one closed file open's queued entries (see Generation in the
+/// parent module); a no-op before the store opens or when nothing is queued.
+pub(crate) fn release_generation(generation: u64) {
+    if generation == 0 {
+        return;
+    }
+    let Some(store) = STORE.get() else { return };
+    let shed = release_generation_with(store, generation);
+    if shed > 0 {
+        tracing::debug!(shed_bytes = shed, "dstorage store: released queued decoded results of a closed file");
+    }
+}
+
 pub(crate) fn release_queued() {
     let Some(store) = STORE.get() else { return };
     let shed = release_queue_with(store);
@@ -928,13 +971,14 @@ impl Key {
 pub(crate) struct Wanted<'a> {
     key: Key,
     file: &'a FileId,
+    generation: u64,
 }
 
 /// The store's interest in a request: a BCPack request (with or without
 /// zlib) from a file the store can tell apart, while the store is open.
 /// zlib alone is not stored: its inflate is a small part of the requests'
 /// time, and a hit would read more bytes than the source it saves.
-pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
+pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>, generation: u64) -> Option<Wanted<'a>> {
     if request.options & BCPACK == 0 {
         return None;
     }
@@ -953,6 +997,7 @@ pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<
     Some(Wanted {
         key: Key::of(file, request),
         file,
+        generation,
     })
 }
 
@@ -1121,6 +1166,7 @@ impl Wanted<'_> {
             key: self.key,
             path: self.file.path.clone(),
             bytes,
+            generation: self.generation,
         };
         // A worker that passed `keep` before the open failed must not leave
         // its entry behind.
@@ -1244,13 +1290,14 @@ mod tests {
             key: Key::of(file, &request(offset, data.len() as u32)),
             path: file.path.clone(),
             bytes: Kept(data.to_vec()),
+            generation: 0,
         };
         write_one(store, files, &entry).unwrap();
     }
 
     /// The stored bytes of the request at `offset` (by both reads).
     fn get(store: &Store, file: &FileId, offset: u64, n: u32) -> Option<Vec<u8>> {
-        let wanted = Wanted { key: Key::of(file, &request(offset, n)), file };
+        let wanted = Wanted { key: Key::of(file, &request(offset, n)), file, generation: 0 };
         let loc = store.index.read().unwrap().get(&wanted.key.hash()).copied()?;
         let copied = wanted.read(store, loc).ok().map(|s| s.bytes().to_vec());
         let mut direct = vec![0xee; loc.decoded_len() + 3];
@@ -1387,7 +1434,30 @@ mod tests {
             key: Key::of(file, &request(offset, data.len() as u32)),
             path: file.path.clone(),
             bytes: Kept(data),
+            generation: 0,
         }
+    }
+
+    #[test]
+    fn closing_one_open_sheds_only_its_queued_entries() {
+        let dir = dir("close-release");
+        let store = store_in(&dir, 64 << 20);
+        let f = file();
+        let mut a = queued(&f, 0, vec![1; 8]);
+        a.generation = 7;
+        let b = queued(&f, 8, vec![2; 4]);
+        let mut c = queued(&f, 16, vec![3; 6]);
+        c.generation = 7;
+        let mut d = queued(&f, 24, vec![4; 2]);
+        d.generation = 9;
+        {
+            let mut queue = store.queue.lock().unwrap();
+            queue.extend([a, b, c, d]);
+        }
+        assert_eq!(release_generation_with(&store, 7), 14);
+        let generations: Vec<u64> = store.queue.lock().unwrap().iter().map(|e| e.generation).collect();
+        assert_eq!(generations, [0, 9], "other opens keep their order");
+        assert_eq!(release_generation_with(&store, 7), 0, "nothing left to shed");
     }
 
     #[test]

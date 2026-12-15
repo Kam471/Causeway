@@ -128,3 +128,5 @@ These are not part of this repository. Each keeps its own licence.
 | VODKA PR #2946 | skuza-oss/vodka | GPL-3.0-or-later | Reuse identical graphics states during live pipeline creation: the eight most recent distinct states are shared per creation thread (`LARP_LIVE_STATE_REUSE`), adapted from `Box` to `Arc` graphics states behind the switch. |
 
 | VODKA PR #2976 | skuza-oss/vodka | GPL-3.0-or-later | Shrink pending GPU pipeline records: the host pipeline is boxed only when a successful result is published, so skipped pending records stay pointer-sized (`LARP_PENDING_PIPELINE_BOX`), adapted behind the switch. |
+
+| VODKA PR #2967 | fantastic-candy (skuza-oss/vodka) | GPL-3.0-or-later | Release cached DirectStorage blocks when a file closes: queued decoded blocks of the closed open are freed at once, other opens and the persistent store untouched (`LARP_DSTORAGE_CLOSE_RELEASE`), adapted to this tree's decoded-result writer queue (no in-memory inflate cache here). |

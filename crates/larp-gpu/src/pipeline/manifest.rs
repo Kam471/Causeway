@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 75] = [
+const RUNTIME_ONLY: [&str; 76] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -209,6 +209,10 @@ const RUNTIME_ONLY: [&str; 75] = [
     // VODKA PR #2976): made-slot storage only; no pipeline description
     // follows from it.
     "LARP_PENDING_PIPELINE_BOX",
+    // Queued decoded blocks of a closed DirectStorage file are shed
+    // (LARP_DSTORAGE_CLOSE_RELEASE, VODKA PR #2967): memory bookkeeping
+    // in DirectStorage only; no pipeline description follows from it.
+    "LARP_DSTORAGE_CLOSE_RELEASE",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
