@@ -221,6 +221,8 @@ $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides whil
 # $env:LARP_AUDIO_REVERB = "0"  # ab-1215 (DILIH): 0 turns the game's reverb off
 # $env:LARP_PIPELINE_BUDGET_NEWEST = "1"  # ab-1215 (larp-xmem): the per-frame shader wait budget belongs to the newest frame
 
+# $env:LARP_VISE_WAIT_ATTACH = "0"  # on by default (VISE 0.6.0+, VIctory-xmem 2ef0455b): wait until VISE finishes attaching before the title starts (15 s max); 0 = old immediate start; only when the core exports vise_core_get_status
+# $env:LARP_VISE_STATUS_DEFAULT = "0"  # on by default (VISE 0.6.0, VIctory-xmem f89a5870): default VISE_STATUS_TOGGLE_VK=0 when unset, hiding its diagnostic box and stuck cursor; set VISE_STATUS_TOGGLE_VK=HOME (or another key) to choose your own; 0 = leave it unset
 # --- ab-1229: experimental multiplayer ---
 # $env:LARP_NATIVE_MODS = "1"  # ab-1229: experimental multiplayer (sixm, GPL-3.0) underneath, run by Causeway: the pinned sixm goes into bin\mods on the first start, its browser and console stay closed (Insert, End), first person stays on F8. off = as always
 # $env:LARP_COOP_NAME = "Player"  # co-op: the name friends see (3 to 16 letters or digits). not set: the name you had, else a Player number

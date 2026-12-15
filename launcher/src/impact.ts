@@ -66,6 +66,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Loads the VISE plugin host that the in-game Causeway tab needs.',
     detail: 'Loads VISE from bin\\vise when its files are there. From kit 7b (larp-duelsense, rdtg NativeSettings with VISE), on the rig build. On by default; a "0" line turns it off. Type-checked, not yet tried on the PC.',
   },
+  LARP_VISE_WAIT_ATTACH: {
+    fps: 'not measured', risk: 'watch', why: 'On by default in the build.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Waits for VISE to finish setting up (up to 15 seconds) before the game starts, so nothing races it.',
+    detail: 'Holds the title start until VISE 0.6.0 or newer leaves its waiting state, polling every 25 ms for at most 15 s; older VISE cores are unchanged. From VIctory-xmem 2ef0455b (Tim-van-Oudheusden, GPL-3.0), adapted. On by default; a "0" line restores the old immediate start. Not measured on this PC.',
+  },
+  LARP_VISE_STATUS_DEFAULT: {
+    fps: 'no change', risk: 'safe', why: 'On by default in the build.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Keeps VISE\'s diagnostic status box and stuck centre cursor hidden at startup.',
+    detail: 'Defaults VISE_STATUS_TOGGLE_VK to 0, but only when it is unset, so VISE 0.6.0\'s bundled menu starts with its diagnostic box hidden while its Insert menu still works. Set VISE_STATUS_TOGGLE_VK yourself (for example HOME) to choose your own key. From VIctory-xmem f89a5870 (Tim-van-Oudheusden, GPL-3.0), adapted. On by default; a "0" line leaves the variable unset, as before. Not measured on this PC.',
+  },
   LARP_NS_XML: {
     fps: 'no change', risk: 'safe', why: 'On by default in the build.',
     speed: 'meh', picture: 'good', pictureText: 'same',

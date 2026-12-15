@@ -290,6 +290,8 @@ export const META: Record<string, Meta> = {
   LARP_MENU: ['F10 overlay', 'game', 'The old in-game menu on F10. Off when the game settings tab works', INV],
   LARP_SETTINGS_REREAD: ['Keep game screen changes', 'game', 'Settings changed in the game screen are not overwritten', INV],
   LARP_VISE: ['Plugin host (VISE)', 'game', 'Loads VISE from bin\\vise when its files are there', INV],
+  LARP_VISE_WAIT_ATTACH: ['Wait for VISE to attach', 'game', 'Holds the title start until VISE has finished attaching (15 s max)', INV],
+  LARP_VISE_STATUS_DEFAULT: ['Hide the VISE diagnostic box', 'game', 'No VISE status box or stuck cursor at startup (Insert still opens its menu)', INV],
   LARP_NS_XML: ['Causeway settings tab', 'game', 'A Causeway tab in the game settings screen', INV],
   LARP_DS_HID_RETRY: ['DualSense resend', 'input', 'Resends a missed rumble stop or trigger release', INV],
   LARP_DS_PLAYER_LED: ['DualSense player light', 'input', 'Lights the centre player light while connected', INV],
