@@ -197,6 +197,8 @@ export const META: Record<string, Meta> = {
   LARP_DESC_REBIND: ['Descriptor refresh extent guard', 'performance', 'On by default. Refreshes clamp to the logical buffer extent (larp PR 6873)', INV],
   LARP_ALTENTER_FIX: ['Alt+Enter fullscreen guard', 'display', 'On by default. Stops DXGI Alt+Enter behind the Streamline proxy (Vodka)', INV],
   LARP_FAST_TURN_MV: ['Fast-turn motion vectors', 'frames', 'On by default. Fast mouse turns stop doubling silhouettes (larpcity #3362)', INV],
+
+  LARP_SRV_REFUSAL_FIX: ['Refused buffer views', 'performance', 'On by default. A refused buffer SRV clears its slot, not the stale view', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
   LARP_SL_BUFFERS: ['Streamline buffers', 'frames', 'Number of buffers Streamline may use. 2 is the tested value', num('', { step: 1 })],
   LARP_CORES: ['CPU cores', 'performance', 'Off: free gave no gain', pick(is('Free', 'free'), unset('Game decides'))],

@@ -272,6 +272,9 @@ const INVERTED = [
   'LARP_FAST_TURN_MV',
   // larpcity PR #6862 pickup: on in the build, a commented "0" line restores the old unchecked resolve
   'LARP_RESOLVE_VALIDATE',
+
+  // larpcity PR #6858 pickup: on in the build, a commented 0 line restores the old publishing
+  'LARP_SRV_REFUSAL_FIX',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

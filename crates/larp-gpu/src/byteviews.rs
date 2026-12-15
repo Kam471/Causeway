@@ -115,16 +115,18 @@ fn by_offset(device: &ID3D12Device) -> Option<&'static ByOffset> {
 /// The buffer view `desc` (dimension BUFFER) of `buffer` into the slot `at`:
 /// by byte offset where the device has it, else by element. `element` is the
 /// bytes of one of its elements (4 for a raw view, the stride of a
-/// structured one, the format's size of a typed one). A view the runtime
-/// refuses by byte offset, or one by element that would end past where the
-/// runtime takes it ([`past_by_element`]), leaves the slot as it was, said once.
-pub(crate) fn srv(
+/// structured one, the format's size of a typed one). Returns the buffer
+/// shown, or `None` on refusal. With `LARP_SRV_REFUSAL_FIX` (default on) a
+/// refusal also writes a null buffer view into the slot; with it off the
+/// slot is left as it was, exactly as before.
+pub(crate) fn srv<'a>(
     device: &ID3D12Device,
-    buffer: &ID3D12Resource,
+    buffer: &'a ID3D12Resource,
     desc: &D3D12_SHADER_RESOURCE_VIEW_DESC,
     element: u64,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
-) {
+) -> Option<&'a ID3D12Resource> {
+    let fix = crate::perf_flags::srv_refusal_fix();
     let Some(by_offset) = by_offset(device).filter(|_| element > 0) else {
         // SAFETY: the caller's view is a buffer's.
         let view = unsafe { desc.Anonymous.Buffer };
@@ -135,15 +137,19 @@ pub(crate) fn srv(
                     first = view.FirstElement,
                     count = view.NumElements,
                     element,
-                    "buffer view by element ending past the buffer's first 4 GiB: not made (the runtime would remove                      the device; this card has no byte-offset views), its slot is left as it was"
+                    "buffer view by element ending past the buffer's first 4 GiB: not made (the runtime would remove the device; this card has no byte-offset views), {}",
+                    if fix { "made null" } else { "its slot is left as it was" }
                 );
             });
-            return;
+            if fix {
+                crate::descriptor::host::null_buffer_view(device, at);
+            }
+            return None;
         }
         // SAFETY: a live buffer and a slot of a heap of ours.
         unsafe { device.CreateShaderResourceView(buffer, Some(desc), at) };
         crate::shows::wrote(at, Some(buffer), "as a buffer view");
-        return;
+        return Some(buffer);
     };
     // SAFETY: the caller's view is a buffer's.
     let view = unsafe { desc.Anonymous.Buffer };
@@ -158,9 +164,6 @@ pub(crate) fn srv(
     };
     // SAFETY: the device's own method, a live buffer, a slot of a heap of ours.
     let made = unsafe { (by_offset.create)(by_offset.device.as_raw(), buffer.as_raw(), &by_bytes, at) };
-    if made.is_ok() {
-        crate::shows::wrote(at, Some(buffer), "as a buffer view");
-    }
     if made.is_err() {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
@@ -171,10 +174,34 @@ pub(crate) fn srv(
                 size = format_args!("{:#x}", by_bytes.size),
                 stride = by_bytes.stride,
                 flags = by_bytes.flags.0,
-                "buffer view by byte offset: refused, its slot is left as it was"
+                "buffer view by byte offset: refused, {}",
+                if fix { "made null (said once)" } else { "its slot is left as it was" }
             );
         });
     }
+    finish_srv(made, buffer, fix, |shown| match shown {
+        Some(_) => crate::shows::wrote(at, shown, "as a buffer view"),
+        None => crate::descriptor::host::null_buffer_view(device, at),
+    })
+}
+
+// A failed TryCreate need not overwrite a reused slot. With the fix on,
+// clear it before the caller can retire the old reference or give the
+// slot back; off, a refusal writes nothing (the slot is left as it was).
+fn finish_srv<'a, T>(
+    made: HRESULT,
+    buffer: &'a T,
+    fix: bool,
+    write: impl FnOnce(Option<&'a T>),
+) -> Option<&'a T> {
+    if made.is_ok() {
+        write(Some(buffer));
+        return Some(buffer);
+    }
+    if fix {
+        write(None);
+    }
+    None
 }
 
 /// Whether a view by element (`count` elements of `element` bytes from element `first`) ends
@@ -188,6 +215,49 @@ fn past_by_element(first: u64, count: u32, element: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::past_by_element;
+
+    #[test]
+    fn refused_srv_clears_the_previous_buffer() {
+        use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
+
+        let mut slot: Option<i32> = None;
+        let kept = super::finish_srv(S_OK, &11, true, |shown| slot = shown.copied());
+        assert_eq!(slot, Some(11));
+        assert_eq!(kept, Some(&11));
+        // The stale slot from before the refusal: Some(11) before the fix.
+        let kept = super::finish_srv(E_INVALIDARG, &23, true, |shown| slot = shown.copied());
+        assert_eq!(slot, None, "the slot must be null after a refused replacement");
+        assert_eq!(kept, None, "the refused buffer must not be published");
+        // Off: the old behaviour, the slot is left as it was.
+        let mut slot = Some(11);
+        let kept = super::finish_srv(E_INVALIDARG, &23, false, |shown| slot = shown.copied());
+        assert_eq!(slot, Some(11));
+        assert_eq!(kept, None);
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    #[ignore = "requires native D3D12, LARP_BYTE_VIEWS=0 and its own process"]
+    fn refused_raw_srv_releases_the_slot_reference() {
+        let Some(host) = crate::host::host() else {
+            eprintln!("no host GPU; skipped");
+            return;
+        };
+        if crate::host::on_wine() || super::by_offset(&host.device).is_some() {
+            eprintln!("requires native D3D12 without byte offset views; skipped");
+            return;
+        }
+        let heap = crate::descriptor::host::HostHeap::new(false, 1, false).expect("a host view heap");
+        let slot = heap.dynamic(1).expect("one free slot");
+        let (buffer, _) = host.upload_buffer(crate::hostmem::Pool::Bind, 256).expect("an upload buffer");
+        assert_eq!(heap.raw_at(slot, &buffer, 0, 256), Some(()));
+        assert_eq!(heap.shows(slot, &buffer), Some(true));
+
+        // The element path refuses this range before passing it to the device.
+        assert_eq!(heap.raw_at(slot, &buffer, 1 << 32, 256), None);
+        assert_eq!(heap.shows(slot, &buffer), None);
+        heap.release(slot, 1);
+    }
 
     #[test]
     fn views_past_4_gib_by_element() {

@@ -714,6 +714,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Fast camera turns stop smearing and doubling the player and the background in generated frames.',
     detail: 'From larpcity/larp PR #3362 (moistman7, GPL-3.0-or-later), root-caused by SASKOMANDO (SAS CNF LARP LAUNCHER): the title capped how far the camera could turn between two frames (above about 330 degrees a second it turned the last frame\'s camera only part-way), and the motion vectors are built from that last camera, so a fast turn reported far too little motion. The cap jump is made nops through the existing checked patch helper, before the title runs; slow turns take the same path as before. Default on in the layer; a "0" or "off" line leaves the limit exactly as it was. The patch offset and bytes are title data and live in the local title-data file, not here. Not measured on this PC yet, no shader-cache impact.',
   },
+  LARP_SRV_REFUSAL_FIX: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a buffer SRV the host refuses leaves a null view and no stale shift or kept buffer behind, and a refused constant view reads zeros through the null-constants slot instead of dropping the draw.',
+    speed: 'meh', ...SAME,
+    simple: 'A refused buffer view cannot keep showing the previous buffer in its slot.',
+    detail: 'From larpcity PR #6858 (ExzoTikStyle, GPL-3.0-or-later), adapted to Causeway shapes (no stride table; the shift is cleared): byteviews::srv returns Option and nulls the slot on refusal, descriptor/host.rs raw_at/null_raw_at/heap_view/buffer_srv_on clear slot state and publish nothing on refusal, and draw.rs place/constant_slot recycle an unpublished slot to singles (constant_slot falls back to null_constants(); a refused scratch view caches nothing). Success paths are unchanged; a "0" or "off" line restores the old slot-left-as-it-was publishing and the dropped draw on a refused constant exactly. Tests cover the stale-slot reproduction (pure) and the refused-constant recycle (ignored, needs native D3D12); not measured live yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,
