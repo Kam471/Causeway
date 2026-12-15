@@ -327,11 +327,13 @@ pub fn capacities(blake3_hex: &str, base: usize) {
 ///
 /// The use here: two back buffers of the output's size and two of the UI
 /// plane's, which `larp_hle::settings` `ui_layout` turns on at 4K for every
-/// other output (at 4K: two back buffers only); the plane's size is
+/// other output, and at 4K too while `LARP_FW_UI_PLANE` is on (the
+/// default; VODKA PR #2808: at 4K then two back buffers and the 4K UI
+/// plane's two); the plane's size is
 /// `larp_hle::settings::ui_plane`'s, 4K or the output's shape at 4K height
 /// under `LARP_ULTRAWIDE_HUD`; each is this layer's own footprint of an RGBA8 target
 /// (`larp_gpu` `resource.rs` `footprint`: 64 KiB tiles of 128x128).
-/// 3840x2160 0x4000000, 1920x1080 0x5200000, 2560x1440 0x5E00000,
+/// 3840x2160 0x8000000 (0x4000000 with the switch off), 1920x1080 0x5200000, 2560x1440 0x5E00000,
 /// 1664x936 0x4E00000, 1280x720 0x4800000. Patched now where the run's size is known (the environment),
 /// else at the title's first settings apply, which names it and comes
 /// before the device is made.
@@ -348,18 +350,52 @@ fn backbuffer_budget(c: &larp_game::hooks::Capacities, base: usize) {
 
 /// The budget for a `w` x `h` output (`None` before the size is known), with
 /// the UI plane's two buffers of `larp_hle::settings::ui_plane`'s size unless
-/// that is the output's own (4K; with `LARP_ULTRAWIDE_HUD`, an output wider than 16:9 and at least 2160 high).
+/// that is the output's own (4K with `LARP_FW_UI_PLANE` off; with
+/// `LARP_ULTRAWIDE_HUD`, an output wider than 16:9 and at least 2160 high
+/// keeps the old no-plane budget either way).
 pub(crate) fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
+    let (uiw, uih) = larp_hle::settings::ui_plane((w, h));
+    backbuffer_budget_with(w, h, (uiw, uih), larp_hle::settings::fw_ui_plane())
+}
+
+/// backbuffer_budget_for's arithmetic for a UI plane of `ui` and the
+/// LARP_FW_UI_PLANE switch as `fw_on`: a plane of the output's own size
+/// adds its two buffers only at 3840x2160 with the switch on.
+fn backbuffer_budget_with(w: u32, h: u32, ui: (u32, u32), fw_on: bool) -> Option<u32> {
     if w == 0 || h == 0 {
         return None;
     }
     let surface = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000;
-    // A UI plane of the output's own size is no plane (`larp_hle::settings`
-    // `ui_plane`, which also has the ultrawide shape of `LARP_ULTRAWIDE_HUD`):
-    // at 4K, the output's set only.
-    let (uiw, uih) = larp_hle::settings::ui_plane((w, h));
-    let ui_plane = if (uiw, uih) == (w, h) { 0 } else { 2 * surface(uiw, uih) };
+    let ui_plane = if ui == (w, h) && !(fw_on && (w, h) == (3840, 2160)) {
+        0
+    } else {
+        2 * surface(ui.0, ui.1)
+    };
     u32::try_from((ui_plane + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
+}
+
+#[cfg(test)]
+mod backbuffer_budget_tests {
+    use super::backbuffer_budget_with;
+
+    #[test]
+    fn the_4k_budget_carries_the_ui_plane_only_with_the_switch_on() {
+        // Two 4K scene buffers plus two 4K UI buffers: 128 MiB.
+        assert_eq!(backbuffer_budget_with(3840, 2160, (3840, 2160), true), Some(0x0800_0000));
+        // The old stock budget: the output's set only.
+        assert_eq!(backbuffer_budget_with(3840, 2160, (3840, 2160), false), Some(0x0400_0000));
+        // A plane of the output's own size at any other size stays out either way.
+        assert_eq!(backbuffer_budget_with(5120, 2160, (5120, 2160), true), Some(0x0560_0000));
+        assert_eq!(
+            backbuffer_budget_with(5120, 2160, (5120, 2160), true),
+            backbuffer_budget_with(5120, 2160, (5120, 2160), false)
+        );
+        // Below 4K the differing plane is budgeted either way.
+        for fw_on in [true, false] {
+            assert_eq!(backbuffer_budget_with(1920, 1080, (3840, 2160), fw_on), Some(0x0520_0000), "{fw_on}");
+        }
+        assert_eq!(backbuffer_budget_with(0, 2160, (3840, 2160), true), None);
+    }
 }
 
 /// The back-buffer block's budget patched for a `w` x `h` output, once a run.
@@ -384,7 +420,7 @@ fn patch_backbuffer_budget(sites: &[(usize, u8, u32); 2], base: usize, w: u32, h
             Err(e) => tracing::warn!("hook: back-buffer budget at title+{rva:#x} not patched: {e}"),
         }
     }
-    tracing::info!("hook: back-buffer block of {size:#x} bytes for a {w}x{h} output (the UI plane too, but not at 4K), {patched} of 2 budgets patched");
+    tracing::info!("hook: back-buffer block of {size:#x} bytes for a {w}x{h} output, {patched} of 2 budgets patched");
 }
 
 /// The slot ensure `(this, size, slot)` as it was.

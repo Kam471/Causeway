@@ -297,6 +297,8 @@ const INVERTED = [
   'LARP_TDR_ADVICE',
   // larpcity PR #6904 pickup: on in the build, a commented "0" line restores the in-process dump
   'LARP_CRASH_DUMP_OUT_OF_PROCESS',
+  // VODKA PR #2808 pickup: on in the build, a commented "0" line restores the old single 4K plane
+  'LARP_FW_UI_PLANE',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
