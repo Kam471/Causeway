@@ -23,7 +23,7 @@ function base(over: Partial<CoopRecap> = {}): CoopRecap {
     hasInvite: true, hasFriendCode: false, statusKind: 'ready', statusBlocked: false,
     firewallAllowed: true, sdl3Found: true, sixmReady: true, buildChecked: true,
     joins: 2, leaves: 1, playersMax: 2, serverWarns: 0, serverErrors: 0,
-    serverLines: 9, serverListening: true, sixmPinned: 'p11.196', sixmBuild: 191, sixmInstallStatus: 'pinned',
+    serverLines: 9, serverListening: true, sixmPinned: 'p11.196', sixmBuild: 191, sixmInstallStatus: 'pinned', sixmUiRaw: false,
     ...over,
   }
 }
@@ -173,4 +173,18 @@ test('the copy summary carries the live sixm state, scrubbed', () => {
   assert.ok(text.includes('Older or different sixm files found'))
   assert.ok(text.includes('sixm: older or different files found; next co-op start installs p11.196 (build 191).'))
   assert.equal(text.includes('sixm-abcd'), false)
+})
+test('Raw sixm changes what an older sixm build means', () => {
+  const raw = base({ sixmInstallStatus: 'older-or-different', sixmUiRaw: true })
+  assert.deepEqual(coopSixmInstallItem(raw),
+    { tone: 'warn', text: 'Older or different sixm files found — Raw sixm is on, so Causeway puts nothing back; turn it off to restore p11.196 (build 191).' })
+  assert.equal(coopSixmInstallItem(raw).text.includes('next co-op start replaces'), false)
+  assert.ok(coopReadinessChecklist(raw, 'host').some(i => i.tone === 'warn' && i.text.includes('Raw sixm is on')))
+  assert.ok(coopRecapLines(raw).some(l => l.includes('sixm: older or different files found; Raw sixm is on, so the pinned build is not restored (build 191)')))
+  assert.ok(coopRecapSummaryText(raw).includes('Raw sixm is on'))
+  // missing still downloads on a co-op start, Raw or not: the script only skips putting
+  // pinned files back over existing ones, it still fetches a missing sixm
+  assert.match(coopSixmInstallItem(base({ sixmInstallStatus: 'missing', sixmUiRaw: true })).text, /first co-op start downloads/)
+  // and pinned under Raw sixm is simply pinned
+  assert.equal(coopSixmInstallItem(base({ sixmUiRaw: true })).tone, 'ok')
 })

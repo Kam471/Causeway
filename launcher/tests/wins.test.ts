@@ -175,11 +175,14 @@ test('the feed comes from two list replies', () => {
 test('the report hides names, codes and invites', () => {
   const r = supportReport({
     version: '0.1.0', build: 'ab-1230', gpu: '', ramMb: null, lastRun: null, checks: null,
-    log: ['mara joined K7QM-4RTX', 'invite sixm-7k3q-h9dm-2xwp', '$env:LARP_COOP = "abc123"', '$env:LARP_COOP = "host"', 'nick sunny here'],
+    log: ['mara joined K7QM-4RTX', 'invite sixm-7k3q-h9dm-2xwp', '$env:LARP_COOP = "abc123"', '$env:LARP_COOP = "host"', 'nick sunny here', '$env:LARP_COOP_NAME = "Old Pal"', 'at LARP_COOP_NAME=Other99 ok'],
     now: 'x', secrets: ['sunny', 'mara'],
   })
-  assert.doesNotMatch(r, /mara|K7QM|7k3q|abc123|sunny/)
+  // Old Pal / Other99 are in no secret list (the switch off, or the name since
+  // changed): the LARP_COOP_NAME= shape alone masks them, like rig.rs
+  assert.doesNotMatch(r, /mara|K7QM|7k3q|abc123|sunny|Old Pal|Other99/)
   assert.match(r, /LARP_COOP = "host"/)
+  assert.match(r, /LARP_COOP_NAME = <hidden>/)
 })
 
 test('redact matches secrets and friend codes in any case', () => {

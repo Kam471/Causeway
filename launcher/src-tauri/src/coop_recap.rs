@@ -35,7 +35,8 @@ const MULTIPLAYER_PS1: &str = include_str!("../../../package/play/bin/multiplaye
 pub enum SixmInstallStatus {
     /// both required DLLs present and matching the pinned hashes
     Pinned,
-    /// present but any hash differs; the next co-op start replaces them with the pinned ones
+    /// present but any hash differs; the next co-op start replaces them with the pinned
+    /// ones, unless Raw sixm (LARP_SIXM_UI=1) is on, when the script keeps them as they are
     OlderOrDifferent,
     /// not downloaded yet (a required DLL is absent and none differs); the first co-op
     /// start downloads the pinned release
@@ -99,6 +100,9 @@ pub struct CoopRecap {
     pub sixm_build: u32,
     /// live read-only check of the installed sixm DLLs against the pinned hashes
     pub sixm_install_status: SixmInstallStatus,
+    /// Raw sixm (LARP_SIXM_UI=1) was on for this recap: the script then keeps whatever
+    /// sixm files are there instead of putting the pinned ones back
+    pub sixm_ui_raw: bool,
 }
 
 /// The parsed lines of coop-crash.txt (time=, exit=, coop=; written by launch.ps1).
@@ -290,6 +294,8 @@ pub struct CoopInputs<'a> {
     pub when_fallback: &'a str,
     /// the installed-sixm check from the file pass (summarize stays pure)
     pub sixm_install_status: SixmInstallStatus,
+    /// Raw sixm state for this recap (summarize stays pure)
+    pub sixm_ui_raw: bool,
 }
 
 fn present(text: Option<&str>) -> bool {
@@ -380,6 +386,7 @@ pub fn summarize(i: CoopInputs<'_>) -> CoopRecap {
         sixm_pinned: SIXM_PINNED.to_owned(),
         sixm_build: SIXM_BUILD,
         sixm_install_status: i.sixm_install_status,
+        sixm_ui_raw: i.sixm_ui_raw,
         mode,
     }
 }
@@ -444,6 +451,11 @@ fn sha256_cached(path: &Path, before: &Metadata) -> Option<String> {
     Some(hash)
 }
 
+/// A file bigger than this is certainly not a pinned sixm DLL (a few MB): it is
+/// classified Different without hashing, so a stray huge file named sixm.dll can
+/// never turn the capped poll into an unbounded read.
+const SIXM_DLL_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 fn check_sixm_file(path: &Path, pinned: &str) -> SixmFileCheck {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
@@ -452,6 +464,9 @@ fn check_sixm_file(path: &Path, pinned: &str) -> SixmFileCheck {
     };
     if !meta.is_file() {
         return SixmFileCheck::Unknown;
+    }
+    if meta.len() > SIXM_DLL_MAX_BYTES {
+        return SixmFileCheck::Different;
     }
     match sha256_cached(path, &meta) {
         Some(h) if h.eq_ignore_ascii_case(pinned) => SixmFileCheck::Match,
@@ -471,6 +486,46 @@ fn sixm_status_in(mods: &Path, sixm_pin: &str, host_pin: &str) -> SixmInstallSta
 /// two DLLs against the pins, hashed once and then cached by length+mtime.
 pub fn sixm_install_status(mods: &Path) -> SixmInstallStatus {
     sixm_status_in(mods, SIXM_DLL_SHA256, SIXM_HOST_DLL_SHA256)
+}
+
+/// The mods folder sixm is actually installed in, resolved the way multiplayer.ps1
+/// resolves it: the launcher's LARP_MODS value when the frontend snapshot has one
+/// (Some, possibly empty = the default folder), else this process's LARP_MODS env,
+/// else LARP_MODS_DIR (the layer's own fallback), else play\bin\mods. A relative
+/// folder is taken relative to play\bin, the script's own folder. The folder named
+/// here is never returned or logged: only the status enum leaves the backend.
+pub fn resolve_mods_dir(bin: &Path, override_dir: Option<&str>) -> PathBuf {
+    resolve_mods_dir_from(
+        bin,
+        override_dir,
+        std::env::var_os("LARP_MODS").map(PathBuf::from),
+        std::env::var_os("LARP_MODS_DIR").map(PathBuf::from),
+    )
+}
+
+fn resolve_mods_dir_from(
+    bin: &Path,
+    override_dir: Option<&str>,
+    env_mods: Option<PathBuf>,
+    env_mods_dir: Option<PathBuf>,
+) -> PathBuf {
+    let default = bin.join("mods");
+    // an explicit snapshot value wins outright, empty meaning the default folder
+    // (the script's own test is the same: an empty LARP_MODS falls back)
+    if let Some(v) = override_dir {
+        let t = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+        if t.is_empty() {
+            return default;
+        }
+        let p = PathBuf::from(t);
+        return if p.is_absolute() { p } else { bin.join(p) };
+    }
+    for cand in [env_mods, env_mods_dir].into_iter().flatten() {
+        if !cand.as_os_str().is_empty() {
+            return if cand.is_absolute() { cand } else { bin.join(cand) };
+        }
+    }
+    default
 }
 
 /// A small co-op file's text, or None (absent, over the bound, unreadable, empty).
@@ -535,7 +590,11 @@ fn stamp(t: SystemTime) -> String {
 
 /// The recap of the last co-op session from play\: read-only, bounded, and silent
 /// about anything absent or unreadable (the card simply says there is none yet).
-pub fn recap(paths: &Paths) -> CoopRecap {
+/// The recap with the frontend snapshot's mods folder and Raw-sixm state: the command
+/// passes the effective LARP_MODS value (or "" when the switch is off/unset with a
+/// snapshot line present, None when there is no snapshot line at all) and whether
+/// LARP_SIXM_UI is on. Read-only either way.
+pub fn recap_for_mods(paths: &Paths, mods_override: Option<&str>, sixm_ui_raw: bool) -> CoopRecap {
     let play = &paths.play;
     let status_p = play.join("coop-status.txt");
     let invite_p = play.join("coop-invite.txt");
@@ -583,8 +642,9 @@ pub fn recap(paths: &Paths) -> CoopRecap {
         session_newest
     };
     let when_fallback = newest.map(stamp).unwrap_or_default();
-    // the mods folder multiplayer.ps1 manages (play\bin\mods); read-only and cached
-    let sixm_install_status = sixm_install_status(&paths.bin.join("mods"));
+    // the mods folder multiplayer.ps1 manages (LARP_MODS when set, else play\bin\mods);
+    // read-only and cached
+    let sixm_install_status = sixm_install_status(&resolve_mods_dir(&paths.bin, mods_override));
 
     summarize(CoopInputs {
         status: status.as_deref(),
@@ -597,6 +657,7 @@ pub fn recap(paths: &Paths) -> CoopRecap {
         crash_age_secs,
         when_fallback: &when_fallback,
         sixm_install_status,
+        sixm_ui_raw,
     })
 }
 
@@ -616,6 +677,7 @@ mod tests {
             crash_age_secs: None,
             when_fallback: "",
             sixm_install_status: SixmInstallStatus::Unknown,
+            sixm_ui_raw: false,
         }
     }
 
@@ -864,7 +926,7 @@ mod tests {
             "sixm-server on 127.0.0.1:30120\n#1 Hosty in; 1 players\nWARN old\n", t0);
         let status_p = paths.play.join("coop-status.txt");
         write_at(&status_p, "co-op: joining sixm-abcd once your game has loaded.", t0 + 86_400);
-        let r = recap(&paths);
+        let r = recap_for_mods(&paths, Some(""), false);
         assert!(r.exists);
         assert_eq!(r.mode, "join");
         assert_eq!(r.outcome, "waiting");
@@ -884,7 +946,7 @@ mod tests {
         write_at(&paths.play.join("coop-server").join("server.log"),
             "sixm-server on 127.0.0.1:30120\n#1 Guest (cc22dd) in; 2 players\n", t0 + 600);
         write_at(&paths.play.join("coop-invite.txt"), "sixm-abcd-efgh-ijkl-mnop\n", t0);
-        let r = recap(&paths);
+        let r = recap_for_mods(&paths, Some(""), false);
         assert!(r.exists);
         assert_eq!(r.mode, "host");
         assert_eq!(r.joins, 1);
@@ -894,7 +956,7 @@ mod tests {
         let paths = temp_paths("server-only");
         write_at(&paths.play.join("coop-server").join("server.log"),
             "sixm-server on 127.0.0.1:30120\n#1 Guest in; 2 players\n", t0);
-        let r = recap(&paths);
+        let r = recap_for_mods(&paths, Some(""), false);
         assert!(!r.exists);
         assert_eq!(r.mode, "off");
         assert_eq!(r.outcome, "none");
@@ -912,7 +974,7 @@ mod tests {
         // but the crash still owns mode and outcome
         write_at(&paths.play.join("coop-crash.txt"),
             "time=2026-01-02T10:00:00Z\nexit=1\ncoop=join\n", t0 + 86_400);
-        let r = recap(&paths);
+        let r = recap_for_mods(&paths, Some(""), false);
         assert!(r.exists);
         assert_eq!(r.mode, "join");
         assert_eq!(r.outcome, "crashed");
@@ -1056,7 +1118,7 @@ mod tests {
     fn files_recap_reports_the_installed_sixm_state() {
         let paths = temp_paths("sixm-live");
         // no mods folder yet: missing, and the recap still works with no session files
-        let r = recap(&paths);
+        let r = recap_for_mods(&paths, Some(""), false);
         assert_eq!(r.sixm_install_status, SixmInstallStatus::Missing);
         assert!(!r.exists);
 
@@ -1064,13 +1126,69 @@ mod tests {
         std::fs::create_dir_all(&mods).unwrap();
         std::fs::write(mods.join("sixm.dll"), "synthetic").unwrap();
         std::fs::write(mods.join("sixm_host.dll"), "synthetic").unwrap();
-        let r = recap(&paths);
+        let r = recap_for_mods(&paths, Some(""), false);
         assert_eq!(r.sixm_install_status, SixmInstallStatus::OlderOrDifferent);
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains("\"sixmInstallStatus\":\"older-or-different\""), "{json}");
         // no path, tag or hash leaves the recap: only the enum word
         assert!(!json.contains("sixm-live"), "{json}");
         assert!(!json.contains("sixm.dll"), "{json}");
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn mods_dir_resolution_mirrors_the_script() {
+        let bin = std::env::temp_dir().join("causeway-test-bin");
+        let custom = std::env::temp_dir().join("causeway-test-custom-mods");
+        let other = std::env::temp_dir().join("causeway-test-other-mods");
+        let none: Option<PathBuf> = None;
+        // the snapshot value wins outright, quoted or not; empty means the default folder
+        assert_eq!(resolve_mods_dir_from(&bin, Some(""), none.clone(), none.clone()), bin.join("mods"));
+        assert_eq!(resolve_mods_dir_from(&bin, Some("   "), none.clone(), none.clone()), bin.join("mods"));
+        assert_eq!(resolve_mods_dir_from(&bin, custom.to_str().unwrap().into(), Some(other.clone()), none.clone()), custom);
+        assert_eq!(resolve_mods_dir_from(&bin, Some("relmods"), none.clone(), none.clone()), bin.join("relmods"));
+        assert_eq!(resolve_mods_dir_from(&bin, Some("\"relmods\""), none.clone(), none.clone()), bin.join("relmods"));
+        // no snapshot line: the script's env reads, LARP_MODS then LARP_MODS_DIR, then default
+        assert_eq!(resolve_mods_dir_from(&bin, None, Some(custom.clone()), Some(other.clone())), custom);
+        assert_eq!(resolve_mods_dir_from(&bin, None, none.clone(), Some(other.clone())), other);
+        assert_eq!(resolve_mods_dir_from(&bin, None, Some(PathBuf::from("")), none.clone()), bin.join("mods"));
+        assert_eq!(resolve_mods_dir_from(&bin, None, none.clone(), none), bin.join("mods"));
+    }
+
+    #[test]
+    fn sixm_status_oversize_file_is_different_without_hashing() {
+        let mods = synthetic_mods("oversize");
+        let big = mods.join("sixm.dll");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(SIXM_DLL_MAX_BYTES + 1).unwrap();
+        drop(f);
+        // host absent would alone read Missing; the oversize client reads Different,
+        // and Different is the actionable verdict (no multi-MB read happened)
+        assert_eq!(
+            sixm_status_in(&mods, &"a".repeat(64), &"b".repeat(64)),
+            SixmInstallStatus::OlderOrDifferent
+        );
+        let _ = std::fs::remove_dir_all(&mods);
+    }
+
+    #[test]
+    fn files_recap_uses_the_relocated_mods_folder() {
+        let paths = temp_paths("sixm-custom-mods");
+        let custom = paths.root.join("elsewhere-mods");
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::write(custom.join("sixm.dll"), "synthetic").unwrap();
+        std::fs::write(custom.join("sixm_host.dll"), "synthetic").unwrap();
+        // the relocated folder is the one hashed, and Raw sixm rides along
+        let r = recap_for_mods(&paths, Some(custom.to_str().unwrap()), true);
+        assert_eq!(r.sixm_install_status, SixmInstallStatus::OlderOrDifferent);
+        assert!(r.sixm_ui_raw);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains("\"sixmUiRaw\":true"), "{json}");
+        assert!(!json.contains("elsewhere-mods"), "{json}");
+        // an explicit empty override goes back to the default folder (nothing there)
+        let r = recap_for_mods(&paths, Some(""), false);
+        assert_eq!(r.sixm_install_status, SixmInstallStatus::Missing);
+        assert!(!r.sixm_ui_raw);
         let _ = std::fs::remove_dir_all(&paths.root);
     }
 }

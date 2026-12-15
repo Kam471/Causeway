@@ -1966,6 +1966,7 @@ static SIXM_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bsixm-[A-Za
 static CODE_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b").unwrap());
 static COOP_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(LARP_COOP\s*=\s*)["']?([^"'\s]+)["']?"#).unwrap());
 
+static COOP_NAME_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(LARP_COOP_NAME\s*=\s*)("[^"]*"|'[^']*'|[^\s\"',;\]\)}]+)"#).unwrap());
 /// Every (case-insensitive) occurrence of needle replaced by replacement.
 fn replace_exact_ci(text: &str, needle: &str, replacement: &str) -> String {
     if needle.is_empty() {
@@ -1989,7 +1990,8 @@ fn replace_exact_ci(text: &str, needle: &str, replacement: &str) -> String {
 /// frontend redact(): the exact profile path becomes %USERPROFILE% (either slash), any
 /// Users\<name> path becomes <you> (port of the frontend scrubUser), each secret (length >= 3,
 /// longest first) becomes <hidden>, and anything shaped like a friend code, a co-op invite or
-/// a non-host LARP_COOP value becomes <hidden>. Secrets are never written anywhere else and
+/// a non-host LARP_COOP value or a LARP_COOP_NAME value becomes <hidden> (the name
+/// assignment shape covers names since changed or switched off). Secrets are never written anywhere else and
 /// never appear in an error from the export.
 pub fn scrub_for_export_with_profile(text: &str, secrets: &[String], profile: &str) -> String {
     let mut out = text.to_owned();
@@ -2026,6 +2028,7 @@ pub fn scrub_for_export_with_profile(text: &str, secrets: &[String], profile: &s
             }
         })
         .into_owned();
+    out = COOP_NAME_RX.replace_all(&out, "$1<hidden>").into_owned();
     out
 }
 
@@ -2535,6 +2538,16 @@ mod tests {
         assert!(out.contains(r"C:\Users\<you>\x"), "{out}");
         assert!(!out.contains("alex") && !out.contains("sunny-secret") && !out.contains("7k3q") && !out.contains("K7QM") && !out.contains("zzz999"), "{out}");
         assert!(out.contains(r#"$env:LARP_COOP = "host""#), "{out}");
+    }
+
+    #[test]
+    fn scrub_for_export_hides_coop_name_assignments_with_no_secrets() {
+        // the switch off/changed case: no secret list carries the name, so the
+        // LARP_COOP_NAME= shape alone has to mask quoted and bare values
+        let text = "$env:LARP_COOP_NAME = \"Old Pal\" then LARP_COOP_NAME=Other99 and LARP_COOP_NAME = 'Third Name' end";
+        let out = scrub_for_export_with_profile(text, &[], "");
+        assert!(!out.contains("Old Pal") && !out.contains("Other99") && !out.contains("Third Name"), "{out}");
+        assert!(out.contains("LARP_COOP_NAME = <hidden>"), "{out}");
     }
 
     #[test]
