@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.25',
+    lines: [
+      'Layer v33: controller vibrations recover after reconnecting, generated frames stay steadier during fast turns and quick off/on toggles, and saves, audio and crash reports are more reliable',
+      'Multiplayer add-on updated to sixm p11.197 (build 192): smoother other-player movement, visible punches in testing, voice-range list, race and server fixes',
+      'README rebuilt for newcomers: quicker start, feature and add-on tables, controls, troubleshooting and clearer requirements',
+    ],
+  },
+  {
     version: '1.4.24',
     lines: [
       'Layer v32: temporary graphics memory is released again after background upload work finishes, and loading a new area is more reliable when two loads run close together',

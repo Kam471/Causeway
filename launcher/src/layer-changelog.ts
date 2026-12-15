@@ -23,6 +23,25 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 33,
+    name: "Controllers, smoother frame generation and safer saves",
+    summary: "Controller vibrations recover after reconnecting, generated frames stay steadier when toggling or turning, and saves, audio and crashes are handled more reliably.",
+    groups: [
+      { title: "Controllers and frame generation", items: [
+        "Reconnecting a controller now brings vibrations and trigger feedback back instead of leaving haptics off until restart.",
+        "Frame generation now receives the same smoothed camera motion as the main view during fast turns, so generated frames move more evenly.",
+        "Switching DLSS frame generation off and straight back on now waits a few frames before re-enabling, avoiding a stuck half-on state.",
+        "DLSS input sizes and exposure values are checked before use, preventing bad upscaling inputs.",
+      ] },
+      { title: "Stability, saves and audio", items: [
+        "Readback copies keep their source texture alive until the graphics card finishes, avoiding rare visual glitches or crashes.",
+        "Save reads are rejected safely if the file changes length mid-read, and XMA audio decoding is fixed at the end of a stream.",
+        "A crash now writes its dump from a separate helper process, so a frozen game can still produce a complete crash report.",
+        "Device-removal logs now give accurate advice: a longer TdrDelay is only suggested for timeouts, and NVIDIA's shader heap is named when needed.",
+      ] },
+    ],
+  },
+  {
     version: 32,
     name: "Longer sessions and safer loading",
     summary: "Long play sessions free up graphics memory again, and loading a new area no longer trips over another load.",
