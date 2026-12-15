@@ -1160,6 +1160,10 @@ struct Latency {
     sim: Stage,
     submit: Stage,
     driver_present: Stage,
+    // The OS render-queue interval, counted independently (upstream fix
+    // 7232ca9a, ExzoTikStyle): a frame whose only valid pair is its queue
+    // pair still counts, instead of vanishing from the line.
+    queue: Stage,
     gpu: Stage,
     total: Stage,
 }
@@ -1169,6 +1173,8 @@ struct Latency {
 /// each stage counts its own valid pairs, a frame counts once when at
 /// least one stage is valid, and `driver_present` takes the driver pair
 /// when valid, else the present pair (the two can overlap; never summed).
+/// `queue` (the OS render-queue pair) is its own stage, so a queue-only
+/// frame counts too (upstream fix 7232ca9a, ExzoTikStyle).
 /// `total` runs from the input sample to the render's end on the card:
 /// the only endpoint on that clock (`gpu_active_render_time_us` is a
 /// duration). A frame the ring holds twice counts once.
@@ -1186,6 +1192,7 @@ fn stage_stats(reports: &[Report; 64], since: u64) -> Option<Latency> {
         valid |= stats.submit.add([r.render_submit_start_time, r.render_submit_end_time]);
         valid |= stats.driver_present.add([r.driver_start_time, r.driver_end_time])
             || stats.driver_present.add([r.present_start_time, r.present_end_time]);
+        valid |= stats.queue.add([r.os_render_queue_start_time, r.os_render_queue_end_time]);
         valid |= stats.gpu.add([r.gpu_render_start_time, r.gpu_render_end_time]);
         valid |= stats.total.add([r.input_sample_time, r.gpu_render_end_time]);
         if valid {
@@ -1198,7 +1205,7 @@ fn stage_stats(reports: &[Report; 64], since: u64) -> Option<Latency> {
 impl std::fmt::Display for Latency {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "frames={}", self.frames)?;
-        for (name, stage) in [("sim", &self.sim), ("submit", &self.submit), ("driver_present", &self.driver_present), ("gpu", &self.gpu), ("total", &self.total)] {
+        for (name, stage) in [("sim", &self.sim), ("submit", &self.submit), ("driver_present", &self.driver_present), ("queue", &self.queue), ("gpu", &self.gpu), ("total", &self.total)] {
             if let Some((count, avg, max)) = stage.millis() {
                 write!(f, ", {name} n={count} avg={avg:.2} ms max={max:.2} ms")?;
             }
@@ -1410,6 +1417,7 @@ mod tests {
         assert_eq!(stats.driver_present.millis(), Some((2, 0.5, 0.75)));
         assert_eq!(stats.gpu.millis(), Some((2, 2.0, 3.0)));
         assert_eq!(stats.total.millis(), Some((1, 8.5, 8.5)));
+        assert_eq!(stats.queue.millis(), None, "no queue pair was marked on either frame");
     }
 
     #[test]
@@ -1434,6 +1442,40 @@ mod tests {
         assert_eq!(stats.gpu.millis(), Some((1, 0.02, 0.02)));
         assert_eq!(stats.total.millis(), None);
         assert_eq!(stats.to_string(), "frames=1, gpu n=1 avg=0.02 ms max=0.02 ms");
+    }
+
+    #[test]
+    fn stage_stats_reports_a_queue_only_frame_and_skips_invalid_queue_pairs() {
+        // Upstream fix 7232ca9a (ExzoTikStyle; found by hol0slic3r),
+        // adapted: both backends (NVAPI's NvReport and Streamline's
+        // ReflexReport) land in this same `Report`, so one aggregation
+        // test covers both, as upstream's twin backend tests do there.
+        for os_queue in [[0, 7_500], [5_000, 5_000], [7_500, 5_000]] {
+            let mut reports = [Report::default(); 64];
+            reports[0] = Report { frame_id: 1, os_render_queue_start_time: os_queue[0], os_render_queue_end_time: os_queue[1], ..Default::default() };
+            assert!(stage_stats(&reports, 0).is_none(), "invalid queue pair {os_queue:?} alone reports nothing");
+        }
+        let frame = Report { frame_id: 1, os_render_queue_start_time: 5_000, os_render_queue_end_time: 7_500, ..Default::default() };
+        let mut reports = [Report::default(); 64];
+        reports[0] = frame;
+        reports[1] = frame; // the ring holds it twice: counted once
+        let stats = stage_stats(&reports, 0).unwrap();
+        assert_eq!(stats.frames, 1);
+        assert_eq!(stats.queue.millis(), Some((1, 2.5, 2.5)));
+        assert_eq!(stats.to_string(), "frames=1, queue n=1 avg=2.50 ms max=2.50 ms");
+        assert!(stage_stats(&reports, 1).is_none(), "past the watermark nothing is new");
+    }
+
+    #[test]
+    fn stage_stats_counts_the_queue_stage_per_valid_pair_in_mixed_reports() {
+        let frame = |frame_id: u64, os_queue: [u64; 2]| Report { frame_id, os_render_queue_start_time: os_queue[0], os_render_queue_end_time: os_queue[1], gpu_render_start_time: 8_000, gpu_render_end_time: 9_000, ..Default::default() };
+        let mut reports = [Report::default(); 64];
+        reports[..3].copy_from_slice(&[frame(1, [5_000, 7_500]), frame(2, [6_000, 7_500]), frame(3, [0, 7_500])]);
+        let stats = stage_stats(&reports, 0).unwrap();
+        assert_eq!(stats.frames, 3);
+        assert_eq!(stats.queue.millis(), Some((2, 2.0, 2.5)), "frame 3's zero-start queue pair is skipped");
+        assert_eq!(stats.gpu.millis(), Some((3, 1.0, 1.0)));
+        assert_eq!(stats.to_string(), "frames=3, queue n=2 avg=2.00 ms max=2.50 ms, gpu n=3 avg=1.00 ms max=1.00 ms");
     }
 
     #[test]
