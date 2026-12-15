@@ -954,6 +954,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Retries a failed texture allocator make instead of giving up for the session.',
     detail: 'Adapted from larpcity 47207067 (PR #4950, saurabhbhoir456; co-authored vanya890, GPL-3.0-or-later): a failed D3D12MA allocator make is retried after an exponential backoff from 1 to 60 seconds instead of being cached as none for the run, and a placed-texture miss while the allocator is not ready is left unsettled for a later frame. A concurrent ask waits for the make already in flight and shares its result, as before. Default on in the layer; a "0" or "off" line restores the old permanent cache. Failure path and concurrent first asks; not measured on hardware. No shader-cache impact.',
   },
+  LARP_DESCRIPTOR_HEAP_RETRY: {
+    fps: 'not measured', risk: 'watch', why: 'Off by default: opt-in retry for a failed descriptor heap make.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Retries a failed descriptor heap make instead of giving up for the session.',
+    detail: 'Adapted from larpcity PR #4942 (saurabhbhoir456, GPL-3.0-or-later; unmerged upstream, not cherry-picked): a failed host descriptor heap make is retried after an exponential backoff from 1 to 60 seconds instead of being cached as none for the run, queued descriptor writes are replayed into the made heap, and the pending queue is bounded. A concurrent ask waits for the make in flight and shares its result, as before. Default off in the layer; only an explicit 1, on, true or yes turns it on, and anything else restores the old permanent cache exactly. Failure path only; not measured on hardware. No shader-cache impact.',
+  },
   LARP_TEX_BLOCK_STREAMING: {
     fps: 'not measured', risk: 'watch', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

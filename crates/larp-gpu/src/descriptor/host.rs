@@ -375,7 +375,10 @@ pub(crate) static DEVICE_WRITES: [std::sync::atomic::AtomicU64; 2] =
 const SAMPLERS: u32 = 2048;
 
 impl HostHeap {
-    pub(crate) fn new(sampler: bool, count: u32) -> Option<Self> {
+    /// 'first_failure' (the heap's first failed make, retry-on) logs a failed
+    /// make at warn; later retries of the same heap log at debug, so a
+    /// permanently failing heap does not warn every backoff.
+    pub(crate) fn new(sampler: bool, count: u32, first_failure: bool) -> Option<Self> {
         let host = host()?;
         let kind = if sampler {
             D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER
@@ -452,7 +455,11 @@ impl HostHeap {
                     (heap, count, size)
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, count, sampler, "host descriptor heap: not made");
+                    if first_failure {
+                        tracing::warn!(error = %e, count, sampler, "host descriptor heap: not made");
+                    } else {
+                        tracing::debug!(error = %e, count, sampler, "host descriptor heap: not made");
+                    }
                     return None;
                 }
             }
@@ -460,7 +467,11 @@ impl HostHeap {
             match make(count + extra) {
                 Ok(heap) => (heap, count, count + extra),
                 Err(e) => {
-                    tracing::warn!(error = %e, count, sampler, "host descriptor heap: not made");
+                    if first_failure {
+                        tracing::warn!(error = %e, count, sampler, "host descriptor heap: not made");
+                    } else {
+                        tracing::debug!(error = %e, count, sampler, "host descriptor heap: not made");
+                    }
                     return None;
                 }
             }
@@ -468,14 +479,18 @@ impl HostHeap {
             let size = null + 1;
             // The title's slots end where the translator was told.
             let end = title_end(size);
-            if count > end {
+            if count > end && first_failure {
                 tracing::warn!(count, end, "host view heap: title slots past {end} read a null slot");
             }
             let fitted = count.min(end);
             match make(size) {
                 Ok(heap) => (heap, fitted, size),
                 Err(e) => {
-                    tracing::warn!(error = %e, count, size, "host view heap: not made");
+                    if first_failure {
+                        tracing::warn!(error = %e, count, size, "host view heap: not made");
+                    } else {
+                        tracing::debug!(error = %e, count, size, "host view heap: not made");
+                    }
                     return None;
                 }
             }
@@ -1015,6 +1030,13 @@ pub(crate) mod drawstat {
     }
 }
 
+/// Whether the failures-th dynamic-slot refusal is said: the first and every
+/// 1024th, so a persistent exhaustion keeps a bounded diagnostic instead of
+/// silence after one Once. Adapted from larpcity PR #4967, GPL-3.0-or-later.
+fn dynamic_refusal_due(failures: u64) -> bool {
+    failures == 1 || (failures > 0 && failures % 1024 == 0)
+}
+
 impl HostHeap {
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
@@ -1037,8 +1059,11 @@ impl HostHeap {
             if enough {
                 self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
             }
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(n, "dynamic descriptor slots: no free run, what asked for it is not made"));
+            static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let failures = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if dynamic_refusal_due(failures) {
+                tracing::warn!(n, failures, "dynamic descriptor slots: no free run, what asked for it is not made");
+            }
             #[cfg(feature = "diagnostics")]
             {
                 use crate::copystat::{C, add};
@@ -4688,6 +4713,22 @@ mod free_run_tests {
         assert_eq!(free_run(&ring("...."), 0, 5), None);
         assert_eq!(free_run(&ring("...."), 0, 0), None);
         assert_eq!(free_run(&ring("...."), 9, 4), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod dynamic_refusal_tests {
+    use super::dynamic_refusal_due;
+
+    #[test]
+    fn the_first_and_every_1024th_refusal_are_said() {
+        assert!(dynamic_refusal_due(1));
+        assert!(!dynamic_refusal_due(2));
+        assert!(!dynamic_refusal_due(1023));
+        assert!(dynamic_refusal_due(1024));
+        assert!(!dynamic_refusal_due(1025));
+        assert!(dynamic_refusal_due(2048));
+        assert!(!dynamic_refusal_due(0));
     }
 }
 

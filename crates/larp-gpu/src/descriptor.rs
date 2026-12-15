@@ -9,6 +9,8 @@
 
 use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, Table, This, guid};
 use crate::resource::{Memory, PAGEABLE_IIDS};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 pub(crate) mod bound;
 mod entries;
@@ -67,8 +69,191 @@ pub(crate) struct Heap {
     /// Shader-visible view and sampler heaps get a host heap with the same
     /// descriptor order when a draw first uses them (decision 0007, step
     /// 3); slots written before wait in `pending`.
-    host: std::sync::OnceLock<Option<host::HostHeap>>,
-    pending: std::sync::Mutex<Vec<u32>>,
+    host: OnceLock<Option<host::HostHeap>>,
+    pending: Mutex<Vec<u32>>,
+    /// Retry-on (LARP_DESCRIPTOR_HEAP_RETRY) making reservation and its wake:
+    /// one make at a time, outside pending; concurrent asks wait here and
+    /// share the maker's result, as the old blocking get_or_init made them.
+    making: Mutex<bool>,
+    freed: Condvar,
+    /// Retry-on failure backoff: the last failed make's completion time
+    /// (0: never failed) and the consecutive failure count.
+    last_fail_ms: AtomicU64,
+    failures: AtomicU32,
+}
+
+/// LARP_DESCRIPTOR_HEAP_RETRY (default off: only an explicit 1/on/true/yes,
+/// trimmed and any case, enables it; unset, 0, off or anything else restores
+/// the old behaviour exactly): a failed host descriptor heap make is not
+/// cached for the run but retried after an exponential backoff. The field
+/// stays the old OnceLock<Option<HostHeap>>: retry-on publishes only a
+/// made heap, so a failure leaves the cell empty and its queued writes kept.
+/// Adapted from larpcity PR #4942 (saurabhbhoir456), GPL-3.0-or-later; that
+/// PR is unmerged upstream, so this ships opt-in, not cherry-picked.
+pub(crate) fn retry_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = retry_value(std::env::var_os("LARP_DESCRIPTOR_HEAP_RETRY").as_deref());
+        tracing::info!(on, "perf: a failed host descriptor heap make is retried with backoff (LARP_DESCRIPTOR_HEAP_RETRY)");
+        on
+    })
+}
+
+/// Whether a value for LARP_DESCRIPTOR_HEAP_RETRY explicitly turns retry on.
+fn retry_value(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .map(str::trim)
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
+}
+
+/// The base rest after a failed host heap make and its cap, as in texheap's retry.
+const RETRY_AFTER_MS: u64 = 1000;
+const MAX_RETRY_AFTER_MS: u64 = 60_000;
+
+/// The delay after consecutive failed makes: 1, 2, 4, ... seconds, capped.
+fn retry_delay_ms(failures: u32) -> u64 {
+    let shift = failures.saturating_sub(1).min(6);
+    RETRY_AFTER_MS.saturating_mul(1u64 << shift).min(MAX_RETRY_AFTER_MS)
+}
+
+/// Whether a make may be tried at now_ms (last failure 0: never failed).
+fn retry_due(last_fail_ms: u64, failures: u32, now_ms: u64) -> bool {
+    last_fail_ms == 0 || now_ms.saturating_sub(last_fail_ms) >= retry_delay_ms(failures)
+}
+
+/// Queues one pending write in O(1), collapsing duplicates only once the
+/// queue passes twice the heap's count, so a permanently failing make (whose
+/// heap never publishes, so writes keep queueing) cannot grow pending
+/// without bound. Below the bound order and duplicates are kept as pushed.
+fn queue_pending(pending: &mut Vec<u32>, count: u32, index: u32) {
+    pending.push(index);
+    if pending.len() as u64 > 2 * u64::from(count) {
+        pending.sort_unstable();
+        pending.dedup();
+    }
+}
+
+/// Owns the making reservation while the slow make runs without pending.
+/// Releases it (and wakes waiters) even if the make unwinds.
+struct HeapMakingGuard<'a>(&'a Mutex<bool>, &'a Condvar);
+
+impl Drop for HeapMakingGuard<'_> {
+    fn drop(&mut self) {
+        let mut making = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *making = false;
+        drop(making);
+        self.1.notify_all();
+    }
+}
+
+/// The host heap cell's one make. 'make' runs outside pending (and outside
+/// the making mutex) when retry is on; 'replay' runs under pending on a made
+/// value, draining the queued writes into it. Retry off is the old path
+/// exactly: pending is held across the make and get_or_init, so a failure is
+/// cached as Some(None) for the run. Retry on: a failed make leaves the cell
+/// empty and pending intact, records the failure (clock read after the make,
+/// so the rest is measured from its completion) and rests before the next
+/// try; concurrent asks wait for the make in flight and share its result,
+/// success publishing under pending so no queued write is stranded behind
+/// the replay.
+#[allow(clippy::too_many_arguments)]
+fn make_or_retry<'a, T>(
+    cell: &'a OnceLock<Option<T>>,
+    making_mutex: &Mutex<bool>,
+    freed: &Condvar,
+    last_fail_ms: &AtomicU64,
+    failures: &AtomicU32,
+    pending: &Mutex<Vec<u32>>,
+    retry: bool,
+    now: impl Fn() -> u64,
+    make: impl FnOnce() -> Option<T>,
+    replay: impl Fn(&T, &mut Vec<u32>),
+) -> Option<&'a T> {
+    if let Some(h) = cell.get() {
+        return h.as_ref();
+    }
+    if !retry {
+        let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+        return cell
+            .get_or_init(|| {
+                let value = make()?;
+                replay(&value, &mut pending);
+                Some(value)
+            })
+            .as_ref();
+    }
+    if !retry_due(last_fail_ms.load(Ordering::Acquire), failures.load(Ordering::Relaxed), now()) {
+        return None;
+    }
+    let mut making = making_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    while *making {
+        making = freed.wait(making).unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = cell.get() {
+            return h.as_ref();
+        }
+    }
+    if let Some(h) = cell.get() {
+        return h.as_ref();
+    }
+    // The maker we waited on may have failed and set the backoff meanwhile.
+    if !retry_due(last_fail_ms.load(Ordering::Acquire), failures.load(Ordering::Relaxed), now()) {
+        return None;
+    }
+    *making = true;
+    drop(making);
+    let _making = HeapMakingGuard(making_mutex, freed);
+    if let Some(h) = cell.get() {
+        return h.as_ref();
+    }
+    match make() {
+        Some(value) => {
+            failures.store(0, Ordering::Relaxed);
+            last_fail_ms.store(0, Ordering::Release);
+            let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+            replay(&value, &mut pending);
+            // Published under pending: a writer that saw the cell empty
+            // rechecks under this lock and mirrors directly instead of
+            // queueing behind the drain.
+            let _ = cell.set(Some(value));
+            drop(pending);
+            cell.get().and_then(Option::as_ref)
+        }
+        None => {
+            let _ = failures.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |f| Some(f.saturating_add(1)));
+            last_fail_ms.store(now().max(1), Ordering::Release);
+            None
+        }
+    }
+}
+
+/// A descriptor write under pending: mirrors into the published heap if there
+/// is one; queues while the cell is empty (bounded by queue_pending when
+/// retry is on); does nothing for the cached failure Some(None) that
+/// switch-off leaves behind, as the old code did.
+fn mirror_or_queue<T>(
+    cell: &OnceLock<Option<T>>,
+    pending: &Mutex<Vec<u32>>,
+    count: u32,
+    retry: bool,
+    index: u32,
+    mirror: impl FnOnce(&T),
+) {
+    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+    match cell.get() {
+        None => {
+            if retry {
+                queue_pending(&mut pending, count, index);
+            } else {
+                pending.push(index);
+            }
+        }
+        Some(Some(host)) => {
+            drop(pending);
+            mirror(host);
+        }
+        Some(None) => {}
+    }
 }
 
 pub(crate) fn heap<'a>(this: This) -> &'a Heap {
@@ -82,30 +267,47 @@ impl Heap {
         self.desc.kind == SAMPLERS
     }
 
+    /// Whether this heap gets a host heap at all: shader-visible view or
+    /// sampler heap. The draw bind guard asks the same question.
+    pub(crate) fn host_eligible(&self) -> bool {
+        self.desc.flags & SHADER_VISIBLE != 0 && matches!(self.desc.kind, VIEWS_KIND | SAMPLERS)
+    }
+
     /// The host heap, made on first use from what the title wrote so far.
     /// Made late because a host view heap the size of the title's
     /// costs over 100 MB of commit, which its boot needs for its page pool.
+    /// With LARP_DESCRIPTOR_HEAP_RETRY off this is the old code exactly: one
+    /// get_or_init under pending, a failed make cached as Some(None) for the
+    /// run. On, a failed make leaves the cell empty and rests before a retry
+    /// (make_or_retry); callers see None either way while no heap is published.
     pub(crate) fn host(&self) -> Option<&host::HostHeap> {
         if let Some(h) = self.host.get() {
             return h.as_ref();
         }
-        if self.desc.flags & SHADER_VISIBLE == 0 || !matches!(self.desc.kind, VIEWS_KIND | SAMPLERS)
-        {
+        if !self.host_eligible() {
             return None;
         }
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        // A recorder can take the fast path as soon as the OnceLock is
-        // initialized. Publish only after replaying the queued writes.
-        self.host
-            .get_or_init(|| {
-                let step = u64::from(increment(self.desc.kind)?);
-                let h = host::HostHeap::new(self.samplers(), self.desc.count)?;
+        // Eligible kinds (views, samplers) always have a step.
+        let step = u64::from(increment(self.desc.kind)?);
+        make_or_retry(
+            &self.host,
+            &self.making,
+            &self.freed,
+            &self.last_fail_ms,
+            &self.failures,
+            &self.pending,
+            retry_on(),
+            crate::host::now_ms,
+            || {
+                let first_failure = self.failures.load(Ordering::Relaxed) == 0;
+                host::HostHeap::new(self.samplers(), self.desc.count, first_failure)
+            },
+            |h, pending| {
                 for i in pending.drain(..) {
                     h.mirror(i, self.start + u64::from(i) * step, false);
                 }
-                Some(h)
-            })
-            .as_ref()
+            },
+        )
     }
 
     /// The handle of descriptor `index` of this heap.
@@ -141,7 +343,8 @@ const SHADER_VISIBLE: u32 = 1;
 pub(crate) fn test_view_heap() -> Box<Heap> {
     Box::new(Heap { object: Object::new(&FUNCTIONS),
         desc: HeapDesc { kind: VIEWS_KIND, count: 32, flags: SHADER_VISIBLE, nodes: 0 },
-        start: 0, memory: None, host: Default::default(), pending: Default::default() })
+        start: 0, memory: None, host: Default::default(), pending: Default::default(),
+        making: Default::default(), freed: Condvar::new(), last_fail_ms: Default::default(), failures: Default::default() })
 }
 
 /// Shader-visible heaps by address range, for mirroring descriptor writes:
@@ -196,16 +399,12 @@ fn mirror(handle: u64, by: host::By) {
         }
         return;
     }
-    let mut pending = heap.pending.lock().unwrap_or_else(|e| e.into_inner());
-    match heap.host.get() {
-        None => pending.push(index),
-        Some(host) => {
-            drop(pending);
-            if let Some(host) = host {
-                host.mirror_by(index, handle, by);
-            }
-        }
-    }
+    // Under pending: mirrors if the maker published meanwhile, queues while
+    // no host heap is there (bounded when retry is on), and does nothing
+    // for a cached failure, as before.
+    mirror_or_queue(&heap.host, &heap.pending, heap.desc.count, retry_on(), index, |host| {
+        host.mirror_by(index, handle, by);
+    });
 }
 
 /// Makes the host slot for the record at `handle` now, inside a
@@ -2247,8 +2446,12 @@ pub(crate) extern "system" fn create_heap(
         desc,
         start,
         memory,
-        host: std::sync::OnceLock::new(),
+        host: OnceLock::new(),
         pending: Default::default(),
+        making: Default::default(),
+        freed: Condvar::new(),
+        last_fail_ms: Default::default(),
+        failures: Default::default(),
     });
     if visible {
         let at = std::ptr::from_ref::<Heap>(&heap) as usize;
@@ -2537,3 +2740,445 @@ mod tests {
         assert_eq!(&norm_uav[12..], &[0; 4]);
     }
 }
+
+#[cfg(test)]
+mod retry_tests {
+    use super::{make_or_retry, mirror_or_queue, queue_pending, retry_delay_ms, retry_due, retry_value, MAX_RETRY_AFTER_MS, RETRY_AFTER_MS};
+    use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+    use std::time::Duration;
+
+    type Fake = Arc<Mutex<Vec<u32>>>;
+
+    #[derive(Clone)]
+    struct Harness {
+        cell: Arc<OnceLock<Option<Fake>>>,
+        making: Arc<Mutex<bool>>,
+        freed: Arc<Condvar>,
+        last_fail: Arc<AtomicU64>,
+        failures: Arc<AtomicU32>,
+        pending: Arc<Mutex<Vec<u32>>>,
+        clock: Arc<AtomicU64>,
+    }
+
+    impl Harness {
+        fn new(pending: Vec<u32>) -> Self {
+            Self {
+                cell: Arc::new(OnceLock::new()),
+                making: Arc::new(Mutex::new(false)),
+                freed: Arc::new(Condvar::new()),
+                last_fail: Arc::new(AtomicU64::new(0)),
+                failures: Arc::new(AtomicU32::new(0)),
+                pending: Arc::new(Mutex::new(pending)),
+                clock: Arc::new(AtomicU64::new(10)),
+            }
+        }
+
+        fn ask(&self, retry: bool, make: impl FnOnce() -> Option<Fake>) -> Option<Fake> {
+            self.ask_with(retry, make, |fake, pending| {
+                fake.lock().unwrap().extend(pending.drain(..));
+            })
+        }
+
+        fn ask_with(
+            &self,
+            retry: bool,
+            make: impl FnOnce() -> Option<Fake>,
+            replay: impl Fn(&Fake, &mut Vec<u32>),
+        ) -> Option<Fake> {
+            let clock = Arc::clone(&self.clock);
+            make_or_retry(
+                &self.cell,
+                &self.making,
+                &self.freed,
+                &self.last_fail,
+                &self.failures,
+                &self.pending,
+                retry,
+                move || clock.load(Ordering::Relaxed),
+                make,
+                replay,
+            )
+            .map(Arc::clone)
+        }
+
+        fn pending_now(&self) -> Vec<u32> {
+            self.pending.lock().unwrap().clone()
+        }
+    }
+
+    fn fake_of(values: &[u32]) -> Fake {
+        Arc::new(Mutex::new(values.to_vec()))
+    }
+
+    #[test]
+    fn retry_value_accepts_only_explicit_yes_values() {
+        use std::ffi::OsStr;
+        let on: Vec<Option<&OsStr>> = [
+            Some(OsStr::new("1")),
+            Some(OsStr::new(" 1 ")),
+            Some(OsStr::new("on")),
+            Some(OsStr::new("ON")),
+            Some(OsStr::new("true")),
+            Some(OsStr::new(" True ")),
+            Some(OsStr::new("yes")),
+            Some(OsStr::new("YES")),
+        ]
+        .into_iter()
+        .collect();
+        for value in on {
+            assert!(retry_value(value), "{:?} should enable", value);
+        }
+        for value in [None, Some(OsStr::new("0")), Some(OsStr::new("off")), Some(OsStr::new("false")), Some(OsStr::new("no")), Some(OsStr::new("2")), Some(OsStr::new("garbage")), Some(OsStr::new(""))] {
+            assert!(!retry_value(value), "{:?} should not enable", value);
+        }
+    }
+
+    #[test]
+    fn backoff_grows_and_clamps() {
+        assert!(retry_due(0, 0, 0));
+        assert!(retry_due(0, u32::MAX, 0));
+        assert!(!retry_due(100, 1, 1099));
+        assert!(retry_due(100, 1, 1100));
+        assert!(!retry_due(1100, 2, 3099));
+        assert!(retry_due(1100, 2, 3100));
+        assert!(!retry_due(3100, 3, 7099));
+        assert!(retry_due(3100, 3, 7100));
+        assert_eq!(retry_delay_ms(0), RETRY_AFTER_MS);
+        assert_eq!(retry_delay_ms(1), 1000);
+        assert_eq!(retry_delay_ms(2), 2000);
+        assert_eq!(retry_delay_ms(3), 4000);
+        assert_eq!(retry_delay_ms(4), 8000);
+        assert_eq!(retry_delay_ms(5), 16_000);
+        assert_eq!(retry_delay_ms(6), 32_000);
+        assert_eq!(retry_delay_ms(7), MAX_RETRY_AFTER_MS);
+        assert_eq!(retry_delay_ms(64), MAX_RETRY_AFTER_MS);
+        assert_eq!(retry_delay_ms(u32::MAX), MAX_RETRY_AFTER_MS);
+    }
+
+    #[test]
+    fn failed_make_rests_then_retries_and_replays_pending() {
+        let h = Harness::new(vec![3, 7]);
+        let tries = Arc::new(AtomicUsize::new(0));
+        let pending_probe = Arc::clone(&h.pending);
+        let attempt = Arc::clone(&tries);
+        assert!(h
+            .ask(true, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                // The make runs outside pending.
+                assert!(pending_probe.try_lock().is_ok());
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        // A failed make leaves the cell empty (not Some(None)) and pending intact.
+        assert!(h.cell.get().is_none());
+        assert_eq!(h.pending_now(), vec![3, 7]);
+        // Still resting: no new try.
+        h.clock.store(500, Ordering::Relaxed);
+        let attempt = Arc::clone(&tries);
+        assert!(h
+            .ask(true, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                Some(fake_of(&[]))
+            })
+            .is_none());
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        // Rested (failure at t=10, due at 1010): succeeds, replays, publishes.
+        h.clock.store(1010, Ordering::Relaxed);
+        let attempt = Arc::clone(&tries);
+        let made = h
+            .ask(true, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                Some(fake_of(&[]))
+            })
+            .expect("the retry makes the heap");
+        assert_eq!(tries.load(Ordering::Relaxed), 2);
+        assert_eq!(*made.lock().unwrap(), vec![3, 7]);
+        assert_eq!(h.pending_now(), Vec::<u32>::new());
+        assert!(matches!(h.cell.get(), Some(Some(_))));
+        // Kept: a later ask returns the same heap without remaking.
+        let attempt = Arc::clone(&tries);
+        let again = h
+            .ask(true, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                Some(fake_of(&[99]))
+            })
+            .expect("the published heap");
+        assert!(Arc::ptr_eq(&made, &again));
+        assert_eq!(tries.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn slow_failed_make_rests_a_full_rest_from_its_failure() {
+        let h = Harness::new(vec![5]);
+        let tries = Arc::new(AtomicUsize::new(0));
+        let clock = Arc::clone(&h.clock);
+        let attempt = Arc::clone(&tries);
+        assert!(h
+            .ask(true, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                clock.fetch_add(1500, Ordering::Relaxed);
+                None
+            })
+            .is_none());
+        // Failed at t=1510: at 2000 and 2509 no retry, at 2510 a retry runs.
+        for at in [2000, 2509] {
+            h.clock.store(at, Ordering::Relaxed);
+            let attempt = Arc::clone(&tries);
+            assert!(h
+                .ask(true, move || {
+                    attempt.fetch_add(1, Ordering::Relaxed);
+                    Some(fake_of(&[]))
+                })
+                .is_none());
+            assert_eq!(tries.load(Ordering::Relaxed), 1, "still resting at {at}");
+        }
+        h.clock.store(2510, Ordering::Relaxed);
+        let attempt = Arc::clone(&tries);
+        let made = h
+            .ask(true, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                Some(fake_of(&[]))
+            })
+            .expect("rested");
+        assert_eq!(*made.lock().unwrap(), vec![5]);
+        assert_eq!(tries.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn waiters_share_a_successful_make_in_flight() {
+        let h = Harness::new(vec![3]);
+        let tries = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let maker_h = h.clone();
+        let maker_tries = Arc::clone(&tries);
+        let maker_thread = std::thread::spawn(move || {
+            maker_h.ask(true, move || {
+                maker_tries.fetch_add(1, Ordering::Relaxed);
+                entered_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+                Some(fake_of(&[]))
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the maker is in its make");
+        let mut waiters = Vec::new();
+        for _ in 0..3 {
+            let waiter = h.clone();
+            let waiter_tries = Arc::clone(&tries);
+            waiters.push(std::thread::spawn(move || {
+                waiter.ask(true, move || {
+                    waiter_tries.fetch_add(1, Ordering::Relaxed);
+                    Some(fake_of(&[42]))
+                })
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(waiters.iter().all(|w| !w.is_finished()), "waiters block for the maker");
+        release_tx.send(()).unwrap();
+        let made = maker_thread.join().expect("the maker ends").expect("the maker made");
+        assert_eq!(*made.lock().unwrap(), vec![3]);
+        for waiter in waiters {
+            let got = waiter.join().expect("the waiter ends").expect("the waiter shares the heap");
+            assert!(Arc::ptr_eq(&made, &got));
+        }
+        assert_eq!(tries.load(Ordering::Relaxed), 1, "one make for all asks");
+    }
+
+    #[test]
+    fn waiters_share_a_failed_make_and_rest() {
+        let h = Harness::new(vec![3]);
+        h.clock.store(1000, Ordering::Relaxed);
+        let tries = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let maker_h = h.clone();
+        let maker_tries = Arc::clone(&tries);
+        let maker_thread = std::thread::spawn(move || {
+            maker_h.ask(true, move || {
+                maker_tries.fetch_add(1, Ordering::Relaxed);
+                entered_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+                None
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the maker is in its make");
+        let mut waiters = Vec::new();
+        for _ in 0..3 {
+            let waiter = h.clone();
+            let waiter_tries = Arc::clone(&tries);
+            waiters.push(std::thread::spawn(move || {
+                waiter.ask(true, move || {
+                    waiter_tries.fetch_add(1, Ordering::Relaxed);
+                    Some(fake_of(&[]))
+                })
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(waiters.iter().all(|w| !w.is_finished()), "waiters block for the maker");
+        release_tx.send(()).unwrap();
+        assert!(maker_thread.join().expect("the maker ends").is_none());
+        for waiter in waiters {
+            assert!(waiter.join().expect("the waiter ends").is_none(), "waiters share the failure");
+        }
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        assert!(h.cell.get().is_none());
+        assert_eq!(h.pending_now(), vec![3]);
+        // The failure rests: an immediate ask makes nothing.
+        let attempt = Arc::clone(&tries);
+        assert!(h
+            .ask(true, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                Some(fake_of(&[]))
+            })
+            .is_none());
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn unwinding_make_wakes_and_the_next_ask_retries() {
+        let h = Harness::new(vec![9]);
+        let maker_h = h.clone();
+        let thread = std::thread::spawn(move || {
+            maker_h.ask(true, move || -> Option<Fake> { panic!("make unwound") })
+        });
+        assert!(thread.join().is_err(), "the maker unwinds");
+        assert!(h.cell.get().is_none());
+        assert!(!*h.making.lock().unwrap(), "the reservation is released");
+        let made = h.ask(true, || Some(fake_of(&[]))).expect("the next ask retries");
+        assert_eq!(*made.lock().unwrap(), vec![9]);
+    }
+
+    #[test]
+    fn writer_at_publication_mirrors_directly_not_queues() {
+        let h = Harness::new(vec![3]);
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let maker_h = h.clone();
+        let replay_entered = entered_tx.clone();
+        let replay_release = Arc::clone(&release_rx);
+        let maker_thread = std::thread::spawn(move || {
+            maker_h.ask_with(
+                true,
+                || Some(fake_of(&[])),
+                move |fake, pending| {
+                    // Paused under pending, before the cell publishes: a writer
+                    // that saw the empty cell blocks on pending here.
+                    replay_entered.send(()).unwrap();
+                    replay_release.lock().unwrap().recv().unwrap();
+                    fake.lock().unwrap().extend(pending.drain(..));
+                },
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the maker is replaying under pending");
+        assert!(h.cell.get().is_none(), "nothing is published mid-replay");
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let writer_h = h.clone();
+        let writer = std::thread::spawn(move || {
+            mirror_or_queue(&writer_h.cell, &writer_h.pending, 16, true, 7, |fake| {
+                fake.lock().unwrap().push(7);
+            });
+            done_tx.send(()).unwrap();
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(200)).is_err(), "the writer waits on pending");
+        release_tx.send(()).unwrap();
+        let made = maker_thread.join().expect("the maker ends").expect("published");
+        done_rx.recv_timeout(Duration::from_secs(5)).expect("the writer finishes");
+        writer.join().expect("the writer ends");
+        assert_eq!(*made.lock().unwrap(), vec![3, 7], "replayed 3, then the writer mirrored 7 directly");
+        assert_eq!(h.pending_now(), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn pending_queue_is_bounded_past_twice_the_count() {
+        let mut pending: Vec<u32> = Vec::new();
+        // Below the bound: order and duplicates kept.
+        for index in [9, 4, 7, 0] {
+            queue_pending(&mut pending, 4, index);
+        }
+        assert_eq!(pending, vec![9, 4, 7, 0]);
+        // A permanently failing heap: repeated writes collapse past 2xcount.
+        for _ in 0..100 {
+            queue_pending(&mut pending, 4, 7);
+            assert!(pending.len() <= 8, "bounded, got {}", pending.len());
+        }
+        assert_eq!(pending, vec![0, 4, 7, 9]);
+        // Every distinct slot survives the collapse.
+        let mut scrambled: Vec<u32> = Vec::new();
+        for index in [5, 1, 5, 3, 1, 4, 2, 0, 5, 3] {
+            queue_pending(&mut scrambled, 4, index);
+        }
+        // Collapsed once past the bound, then regrowing below it appends again;
+        // the next pushes past the bound collapse it once more, all slots kept.
+        for index in [5, 3] {
+            queue_pending(&mut scrambled, 4, index);
+        }
+        assert_eq!(scrambled, vec![0, 1, 2, 3, 4, 5]);
+        // Count 0: the bound is 0, each push past the first collapses, no panic.
+        let mut zero: Vec<u32> = Vec::new();
+        for index in [3, 1, 3, 1] {
+            queue_pending(&mut zero, 0, index);
+        }
+        assert_eq!(zero, vec![1, 3]);
+    }
+
+    #[test]
+    fn mirror_or_queue_states() {
+        let h = Harness::new(Vec::new());
+        // Empty cell, retry off: the old plain push, duplicates kept past any bound.
+        for _ in 0..9 {
+            mirror_or_queue(&h.cell, &h.pending, 4, false, 7, |_: &Fake| panic!("nothing to mirror into"));
+        }
+        assert_eq!(h.pending_now(), vec![7; 9]);
+        // Empty cell, retry on: bounded queueing.
+        let h2 = Harness::new(Vec::new());
+        for _ in 0..9 {
+            mirror_or_queue(&h2.cell, &h2.pending, 4, true, 7, |_: &Fake| panic!("nothing to mirror into"));
+        }
+        assert_eq!(h2.pending_now(), vec![7]);
+    }
+
+    #[test]
+    fn switch_off_caches_a_failed_make_exactly_as_before() {
+        let h = Harness::new(vec![3]);
+        let tries = Arc::new(AtomicUsize::new(0));
+        let attempt = Arc::clone(&tries);
+        assert!(h
+            .ask(false, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                None
+            })
+            .is_none());
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        // The old permanent cache: Some(None), pending kept, never retried.
+        assert!(matches!(h.cell.get(), Some(None)), "the failure is cached for the run");
+        assert_eq!(h.pending_now(), vec![3]);
+        h.clock.store(u64::MAX - 1, Ordering::Relaxed);
+        let attempt = Arc::clone(&tries);
+        assert!(h
+            .ask(false, move || {
+                attempt.fetch_add(1, Ordering::Relaxed);
+                Some(fake_of(&[]))
+            })
+            .is_none());
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        // A write under the cached failure is dropped, not queued, as before.
+        mirror_or_queue(&h.cell, &h.pending, 16, false, 8, |_: &Fake| panic!("no heap to mirror into"));
+        assert_eq!(h.pending_now(), vec![3]);
+    }
+
+    #[test]
+    fn switch_off_success_replays_and_keeps() {
+        let h = Harness::new(vec![4, 6]);
+        let made = h.ask(false, || Some(fake_of(&[]))).expect("made");
+        assert_eq!(*made.lock().unwrap(), vec![4, 6]);
+        assert_eq!(h.pending_now(), Vec::<u32>::new());
+        let again = h.ask(false, || panic!("not remade")).expect("kept");
+        assert!(Arc::ptr_eq(&made, &again));
+    }
+}
+

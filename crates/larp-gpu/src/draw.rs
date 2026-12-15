@@ -2833,6 +2833,47 @@ mod names_the_same_tests {
     }
 }
 
+#[cfg(test)]
+mod heap_bind_missing_tests {
+    use super::heap_bind_missing;
+
+    #[test]
+    fn retry_off_never_drops_and_never_asks() {
+        assert!(!heap_bind_missing(&[1, 2], false, |_| true, |_| panic!("not asked")));
+    }
+
+    #[test]
+    fn retry_on_drops_only_for_an_eligible_missing_heap() {
+        // Both present: bind proceeds.
+        assert!(!heap_bind_missing(&[1, 2], true, |_| true, |_| true));
+        // Zero slots are not heaps.
+        assert!(!heap_bind_missing(&[0, 0], true, |_| true, |_| false));
+        // An ineligible heap (never gets a host heap) does not drop the draw.
+        assert!(!heap_bind_missing(&[1, 0], true, |_| false, |_| false));
+        // Eligible and missing, in either slot: drop.
+        assert!(heap_bind_missing(&[1, 0], true, |_| true, |_| false));
+        assert!(heap_bind_missing(&[0, 2], true, |h| h == 2, |_| false));
+        // One present, the other eligible and missing: drop.
+        assert!(heap_bind_missing(&[1, 2], true, |_| true, |h| h == 1));
+    }
+}
+
+/// Whether State::bind must drop this draw/dispatch before mutating any
+/// host-heap state: with LARP_DESCRIPTOR_HEAP_RETRY on, a bound heap that
+/// is eligible for a host heap but has none yet (a failed make resting, or
+/// one in flight that returned none). Dropping here, before SetDescriptorHeaps
+/// and before host_heaps is cached, means a later draw in the same list can
+/// bind the heaps normally once a retry publishes one, instead of drawing
+/// with no (or a subset of) descriptor heaps bound. Retry off: never, the
+/// old partial bind stands.
+fn heap_bind_missing(
+    heaps: &[usize; 2],
+    retry: bool,
+    eligible: impl Fn(usize) -> bool,
+    mut present: impl FnMut(usize) -> bool,
+) -> bool {
+    retry && heaps.iter().any(|&h| h != 0 && eligible(h) && !present(h))
+}
 fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
     let slot = slot as usize;
     if roots.len() <= slot {
@@ -3911,6 +3952,19 @@ impl State {
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
         if self.host_heaps != self.heaps {
+            // Retry on: drop before SetDescriptorHeaps / caching host_heaps
+            // when a bound eligible heap has no host heap yet, so a retry
+            // publishing later in this list still binds heaps (see
+            // heap_bind_missing). Retry off never drops here: old behaviour.
+            if heap_bind_missing(
+                &self.heaps,
+                crate::descriptor::retry_on(),
+                |h| crate::descriptor::heap(h as This).host_eligible(),
+                |h| crate::descriptor::heap(h as This).host().is_some(),
+            ) {
+                once!("draw: dropped, a bound descriptor heap has no host heap yet");
+                return false;
+            }
             let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
             let mut n = 0usize;
             for &h in &self.heaps {
