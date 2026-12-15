@@ -11,6 +11,9 @@
 //! Artifact-mitigation defaults from tomk134/vodka-fw build 5 (its patch 5/5):
 //! warp under frame generation, `LARP_FRAME_WARP_ORBIT=0`, `_PITCH=0` and
 //! `_EDGE_PAD=96` unless set; each variable still overrides (0 pad = no margin).
+//! Predictor v2 adapted from VODKA 58888e2 (tomk134/vodka-fw Build 21
+//! 0ede3b2 and the chasmlol calibrator; GPL-3.0-or-later), behind
+//! `LARP_FRAME_WARP_PREDICTOR=legacy` rollback to the exact predictor above.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -95,6 +98,31 @@ impl CameraTuning {
     }
 }
 
+/// Which camera predictor `PoseTracker::predict` uses. `V2` (default,
+/// on whenever Frame Warp runs) is the adaptive camera-rate predictor from
+/// VODKA 58888e2; `Legacy` is the exact pre-existing fixed-gain stick
+/// calibrator predictor. `LARP_FRAME_WARP_PREDICTOR=legacy` (also `v1`,
+/// `0`, `off`, `false`, `no`; trimmed, case-insensitive) rolls back;
+/// unset or unrecognised keeps v2, read once when the tracker is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Predictor {
+    V2,
+    Legacy,
+}
+
+impl Predictor {
+    fn from_value(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("legacy" | "v1" | "0" | "off" | "false" | "no") => Self::Legacy,
+            _ => Self::V2,
+        }
+    }
+}
+
+fn predictor_from_env() -> Predictor {
+    Predictor::from_value(std::env::var("LARP_FRAME_WARP_PREDICTOR").ok().as_deref())
+}
+
 /// Tunables (initialized once from `LARP_FRAME_WARP_*`, live-updatable).
 /// Frame Warp runs alongside frame generation by default (Vodka v0.7.2's FG
 /// path; default-on from vodka-fw build 5): `LARP_FRAME_WARP_WITH_FG=0`
@@ -130,6 +158,7 @@ static LAST_WARP_DEG_X100: AtomicU32 = AtomicU32::new(0);
 /// `0` = idle/armed, `1` = NVIDIA Reflex 2 (NGX) active.
 static ACTIVE_BACKEND: AtomicU8 = AtomicU8::new(0);
 static TRUSTED_NOW: AtomicBool = AtomicBool::new(false);
+static CALIBRATING_NOW: AtomicBool = AtomicBool::new(false);
 static NGX_FAILED: AtomicBool = AtomicBool::new(false);
 static OUTPUT_FAILED: AtomicBool = AtomicBool::new(false);
 static FIELD_REFUSED: AtomicBool = AtomicBool::new(false);
@@ -194,7 +223,7 @@ fn camera_tuning() -> &'static CameraTuning {
         let orbit = std::env::var("LARP_FRAME_WARP_ORBIT").ok();
         let pitch = std::env::var("LARP_FRAME_WARP_PITCH").ok();
         let tuning = CameraTuning::parse(orbit.as_deref(), pitch.as_deref());
-        tracing::info!(orbit = tuning.orbit, stick_pitch = tuning.stick_pitch, "frame warp: camera tuning");
+        tracing::info!(orbit = tuning.orbit, stick_pitch = tuning.stick_pitch, predictor = ?predictor_from_env(), "frame warp: camera tuning");
         tuning
     })
 }
@@ -207,6 +236,7 @@ fn change_mode(mode: Mode) {
         if mode == Mode::Off {
             ACTIVE_BACKEND.store(0, Ordering::Relaxed);
             TRUSTED_NOW.store(false, Ordering::Relaxed);
+            CALIBRATING_NOW.store(false, Ordering::Relaxed);
             crate::dlssfg::clear_framewarp_inputs();
         } else if !dll_available() {
             if !DLL_LOGGED.swap(true, Ordering::Relaxed) {
@@ -329,6 +359,7 @@ pub(crate) struct OverlayStats {
     pub(crate) backend: u8,
     pub(crate) missing_dll: bool,
     pub(crate) trusted: bool,
+    pub(crate) calibrating: bool,
     pub(crate) gpu_us: u64,
     pub(crate) age_ms: f32,
     pub(crate) warp_deg: f32,
@@ -347,6 +378,7 @@ pub(crate) fn overlay_stats() -> Option<OverlayStats> {
         backend,
         missing_dll,
         trusted: TRUSTED_NOW.load(Ordering::Relaxed),
+        calibrating: CALIBRATING_NOW.load(Ordering::Relaxed),
         gpu_us: u64::from(LAST_GPU_US.load(Ordering::Relaxed)),
         age_ms: LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0,
         warp_deg: LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0,
@@ -364,6 +396,7 @@ pub(crate) fn set_field_refused(refused: bool) {
 struct StatusFacts {
     dll: bool,
     trusted: bool,
+    calibrating: bool,
     with_fg: bool,
     own_generator: Option<&'static str>,
     field_refused: bool,
@@ -394,8 +427,13 @@ fn status_text(facts: &StatusFacts) -> String {
     if let Some(generator) = facts.own_generator {
         return format!("NVIDIA Reflex 2 (NGX): not warping while {generator} generates (only Streamline frame generation warps)");
     }
+    // Only a mouse that has moved can be calibrating (v2 predictor); an
+    // idle or stick-driven frame is ready, not calibrating.
+    if !facts.trusted && facts.calibrating {
+        return "NVIDIA Reflex 2 (calibrating mouse...)".to_owned();
+    }
     if !facts.trusted {
-        return "NVIDIA Reflex 2 (calibrating camera...)".to_owned();
+        return "NVIDIA Reflex 2 (ready)".to_owned();
     }
     let combo = if facts.with_fg { " | with Streamline FG" } else { "" };
     if facts.gpu_us > 0 {
@@ -431,6 +469,7 @@ pub fn status() -> String {
     status_text(&StatusFacts {
         dll: dll_available(),
         trusted: TRUSTED_NOW.load(Ordering::Relaxed),
+        calibrating: CALIBRATING_NOW.load(Ordering::Relaxed),
         with_fg: WITH_FG.load(Ordering::Relaxed),
         own_generator,
         field_refused: FIELD_REFUSED.load(Ordering::Relaxed),
@@ -591,6 +630,11 @@ pub(crate) struct AxisCalibrator {
     count: usize,
     next: usize,
     trust: i32,
+    /// The weight the scale is used at (0 to 1): the trust's smoothstep, eased
+    /// so trust won and lost a frame at a time does not shake the prediction
+    /// (tomk134/vodka-fw Build 21, via VODKA 58888e2). The legacy predictor
+    /// ignores this and uses `weighted_scale_legacy`.
+    eased: f64,
     min_delta: f64,
     max_delta: f64,
     min_abs_per_unit: f64,
@@ -605,6 +649,7 @@ impl AxisCalibrator {
             count: 0,
             next: 0,
             trust: 0,
+            eased: 0.0,
             min_delta,
             max_delta,
             min_abs_per_unit,
@@ -641,13 +686,32 @@ impl AxisCalibrator {
 
     fn weighted_scale(&self) -> f64 {
         if !self.known { return 0.0; }
+        self.per_unit * self.eased
+    }
+
+    /// The pre-v2 weight: the trust's smoothstep applied directly, with no
+    /// easing. Used only by the legacy predictor rollback.
+    fn weighted_scale_legacy(&self) -> f64 {
+        if !self.known { return 0.0; }
         let weight = (self.trust as f64 / TRUST_ON as f64).clamp(0.0, 1.0);
         self.per_unit * weight * weight * (3.0 - 2.0 * weight)
     }
 
     /// Updates calibration from one observed frame transition (`delta` input units
-    /// produced `angle` radians of camera rotation).
+    /// produced `angle` radians of camera rotation), then eases the weight
+    /// toward the trust's smoothstep: halfway down, 35% up per frame.
     pub(crate) fn measure(&mut self, delta: f64, angle: f64) {
+        self.judge(delta, angle);
+        let weight = (self.trust as f64 / TRUST_ON as f64).clamp(0.0, 1.0);
+        let weight = weight * weight * (3.0 - 2.0 * weight);
+        self.eased += (weight - self.eased) * if weight < self.eased { 0.5 } else { 0.35 };
+    }
+
+    /// The original judgement body: trust bookkeeping and scale learning.
+    /// `measure` above is this plus the easing step; the legacy predictor
+    /// reads the scale through `weighted_scale_legacy`, so its behaviour
+    /// is unchanged by the easing.
+    fn judge(&mut self, delta: f64, angle: f64) {
         if delta.abs() < 1e-9 {
             // Camera turned on its own (cutscene, auto-center, vehicle, smoothing tail).
             if angle.abs() > 0.01 {
@@ -719,8 +783,28 @@ struct PoseTracker {
     mouse_yaw: AxisCalibrator,
     mouse_pitch: AxisCalibrator,
     /// Online calibrators for integrated stick units (`sx*dt`, `sy*dt`).
+    /// Legacy predictor only; the v2 predictor does not train these.
     stick_yaw: AxisCalibrator,
     stick_pitch: AxisCalibrator,
+    /// Which predictor `predict` runs (see `Predictor`).
+    predictor: Predictor,
+    /// The title's own camera turn rate (radians/s, right and up), smoothed
+    /// the more the slower it turns, and when it was last measured. The stick
+    /// is predicted from it: the title eases and accelerates its stick camera
+    /// in ways no fixed stick gain follows (tomk134/vodka-fw Build 21).
+    cam_rate: [f64; 2],
+    cam_rate_ns: u64,
+    /// Smoothed time between rendered frames (seconds, 0 before the first).
+    frame_s: f64,
+    /// Mean shaped stick deflection over the last frame (right and up).
+    stick_mean: [f64; 2],
+    /// Non-zero (`+1.0` or `-1.0`) when a stick reversal happened while camera
+    /// inertia was still carrying the old direction; suppresses that old camera
+    /// sign across consecutive frames until the camera reverses or stick stops.
+    suppressed_cam_sign: [f64; 2],
+    /// Smoothed time from a frame's consumed input to its warp (seconds, 0
+    /// before the first), which the prediction is normalized to.
+    span: f64,
     /// Previous real rendered camera & its consumed input snapshot.
     prev_view: Option<View>,
     prev_consumed: Option<ConsumedInput>,
@@ -728,6 +812,10 @@ struct PoseTracker {
 
 impl PoseTracker {
     fn new(tuning: CameraTuning) -> Self {
+        Self::with_predictor(tuning, Predictor::V2)
+    }
+
+    fn with_predictor(tuning: CameraTuning, predictor: Predictor) -> Self {
         Self {
             tuning,
             consumed: ConsumedInput::default(),
@@ -744,6 +832,13 @@ impl PoseTracker {
             mouse_pitch: AxisCalibrator::new(6.0, 4000.0, 2e-5),
             stick_yaw: AxisCalibrator::new(0.004, 1.0, 0.25),
             stick_pitch: AxisCalibrator::new(0.004, 1.0, 0.25),
+            predictor,
+            cam_rate: [0.0; 2],
+            cam_rate_ns: 0,
+            frame_s: 0.0,
+            stick_mean: [0.0; 2],
+            suppressed_cam_sign: [0.0; 2],
+            span: 0.0,
             prev_view: None,
             prev_consumed: None,
         }
@@ -798,12 +893,95 @@ impl PoseTracker {
         (nx, ny)
     }
 
+    /// Forgets everything learned from the camera's recent motion. The v2
+    /// predictor also clears the stick velocity, frame time, warp timing
+    /// estimates and the mouse-rate history, so a missed present or camera
+    /// cut never lets a stale rate lead the next frame. The legacy
+    /// predictor keeps its exact old reset (calibrators only).
     fn reset_prediction(&mut self) {
         self.orbit = Orbit::default();
         self.correction = [0.0; 2];
+        if self.predictor == Predictor::V2 {
+            self.cam_rate = [0.0; 2];
+            self.cam_rate_ns = 0;
+            self.frame_s = 0.0;
+            self.stick_mean = [0.0; 2];
+            self.suppressed_cam_sign = [0.0; 2];
+            self.span = 0.0;
+            self.mouse_history.clear();
+        }
         for a in [&mut self.mouse_yaw, &mut self.mouse_pitch, &mut self.stick_yaw, &mut self.stick_pitch] {
             a.reset();
         }
+    }
+
+    /// The mouse's turn rate (radians/s) from its last reports up to `cutoff`:
+    /// over as many as make 16 counts and at least 8 ms, back to 150 ms, so a
+    /// slow pan (a count every few milliseconds) reads as evenly as a fast one.
+    /// `None` once the reports have stopped (adapted from tomk134/vodka-fw Build 21).
+    fn mouse_rate(&self, cutoff: u64) -> Option<[f64; 2]> {
+        let mut iter = self.mouse_history.iter().rev().skip_while(|s| s.ts_ns > cutoff);
+        let last = iter.next()?;
+        let gap = cutoff.saturating_sub(last.ts_ns);
+        if gap >= 80_000_000 {
+            return None;
+        }
+        let mut first = last;
+        let mut reports = 0u64;
+        for s in iter {
+            let span = last.ts_ns.saturating_sub(s.ts_ns);
+            if span > 150_000_000 {
+                break;
+            }
+            first = s;
+            reports += 1;
+            let travel = ((last.x - s.x) as f64).hypot((last.y - s.y) as f64);
+            if travel >= 16.0 && span >= 8_000_000 {
+                break;
+            }
+        }
+        let span = last.ts_ns.saturating_sub(first.ts_ns);
+        if reports == 0 || span < 8_000_000 {
+            return None;
+        }
+        // Stopped: nothing for three report intervals (at least 12 ms).
+        if gap > (3 * span / reports).max(12_000_000) {
+            return None;
+        }
+        let counts = [(last.x - first.x) as f64, (last.y - first.y) as f64];
+        if counts == [0.0; 2] {
+            return None;
+        }
+        let seconds = span.max(cutoff.saturating_sub(first.ts_ns).saturating_sub(2_000_000)) as f64 * 1e-9;
+        Some([
+            self.mouse_yaw.weighted_scale() * counts[0] / seconds,
+            self.mouse_pitch.weighted_scale() * counts[1] / seconds,
+        ])
+    }
+
+    /// The stick's turn rate (radians/s): the title camera's own last measured
+    /// rate, scaled per axis by how the stick is held now against its mean over
+    /// that frame. An axis released, reversed or barely held predicts nothing;
+    /// one pushed further predicts up to 25% more. A stick report older than
+    /// 50 ms or a camera rate older than 150 ms predicts nothing.
+    fn stick_rate(&self, now: u64) -> [f64; 2] {
+        if self.stick_last_ts_ns == 0
+            || now.saturating_sub(self.stick_last_ts_ns) >= 50_000_000
+            || self.cam_rate_ns == 0
+            || now.saturating_sub(self.cam_rate_ns) >= 150_000_000
+        {
+            return [0.0; 2];
+        }
+        let (sx, sy) = stick_curve(self.stick_rx, self.stick_ry);
+        let held = |now: f64, mean: f64| {
+            if mean.abs() < 0.02 || now * mean <= 0.0 { 0.0 } else { (now / mean).min(1.25) }
+        };
+        let rate = [
+            self.cam_rate[0] * held(sx, self.stick_mean[0]),
+            self.cam_rate[1] * held(sy, self.stick_mean[1]) * self.tuning.stick_pitch,
+        ];
+        let part = slow_fade(rate[0].hypot(rate[1]));
+        rate.map(|r| r * part)
     }
 
     fn missed_present(&mut self) {
@@ -835,9 +1013,66 @@ impl PoseTracker {
             self.mouse_yaw.observe_mouse(mouse[0], yaw, c.scale[0], p.scale[0]);
             self.mouse_pitch.observe_mouse(mouse[1], pitch, c.scale[1], p.scale[1]);
         }
-        if mouse == [0.0; 2] {
+        if self.predictor == Predictor::Legacy && mouse == [0.0; 2] {
             self.stick_yaw.measure(stick[0], yaw);
             self.stick_pitch.measure(stick[1], pitch);
+        }
+        // Frame time in seconds. The v2 predictor uses it for the camera-rate
+        // tracking below and the shared budget/smoothing after the turn; the
+        // legacy predictor only used it after the turn (same value).
+        let seconds = dt as f64 * 1e-9;
+        if self.predictor == Predictor::V2 {
+            // The title camera's own turn rate. A slow pan is smoothed over about a
+            // quarter second and a fast turn over about a frame: a rate's
+            // unevenness is all there is to see on a slow pan, while a fast
+            // turn's start and stop must be followed.
+            self.frame_s = if self.frame_s == 0.0 { seconds } else { self.frame_s + (seconds - self.frame_s) * 0.1 };
+            let frame_s = self.frame_s.max(1e-4);
+            let seen = [yaw / frame_s, pitch / frame_s];
+            let fresh = self.cam_rate_ns != 0 && now.saturating_sub(self.cam_rate_ns) < 150_000_000;
+            let speed = seen[0].hypot(seen[1]).max(self.cam_rate[0].hypot(self.cam_rate[1])).to_degrees();
+            let quick = ((speed - 4.0) / 36.0).clamp(0.0, 1.0);
+            let follow = if fresh { 1.0 - (-seconds / (0.27 - 0.233 * quick)).exp() } else { 1.0 };
+            let prev_stick_mean = self.stick_mean;
+            let new_stick_mean = [stick[0] / seconds, stick[1] / seconds];
+            for i in 0..2 {
+                let stick_reversed = prev_stick_mean[i] * new_stick_mean[i] < 0.0;
+                if self.suppressed_cam_sign[i] != 0.0 {
+                    if new_stick_mean[i].abs() < 0.02 || stick_reversed {
+                        self.suppressed_cam_sign[i] = 0.0;
+                    } else if seen[i] * self.suppressed_cam_sign[i] > 0.0 {
+                        // Camera inertia is still turning in the old pre-reversal
+                        // direction; keep velocity suppressed across consecutive frames.
+                        self.cam_rate[i] = 0.0;
+                        continue;
+                    } else {
+                        self.suppressed_cam_sign[i] = 0.0;
+                        self.cam_rate[i] = seen[i];
+                        continue;
+                    }
+                }
+                if self.cam_rate[i] * seen[i] < 0.0 {
+                    // Camera reversed direction on this axis: snap immediately instead of
+                    // letting the opposite-sign EMA lead in the old direction.
+                    self.cam_rate[i] = seen[i];
+                } else if stick_reversed {
+                    // Stick reversed while camera inertia still carries the old sign:
+                    // suppress that old direction until the camera actually reverses.
+                    let old_sign = if self.cam_rate[i] != 0.0 {
+                        self.cam_rate[i].signum()
+                    } else if seen[i] != 0.0 {
+                        seen[i].signum()
+                    } else {
+                        0.0
+                    };
+                    self.suppressed_cam_sign[i] = old_sign;
+                    self.cam_rate[i] = 0.0;
+                } else {
+                    self.cam_rate[i] += (seen[i] - self.cam_rate[i]) * follow;
+                }
+            }
+            self.cam_rate_ns = now;
+            self.stick_mean = new_stick_mean;
         }
         let input_turn = mouse != [0.0; 2] || stick != [0.0; 2];
         if !c.first && !c.vehicle {
@@ -867,23 +1102,71 @@ impl PoseTracker {
         }
         let use_mouse = remaining != [0.0; 2] || (pad == [0.0; 2]
             && (mouse != [0.0; 2] || (stick == [0.0; 2] && b.mouse_ts >= b.stick_ts)));
-        let (axes, units, ts) = if use_mouse {
-            ([&self.mouse_yaw, &self.mouse_pitch], remaining, b.mouse_ts)
-        } else {
-            // Scale both the unconsumed polls and the held stick's extrapolation.
-            // The newer viewport's measured pitch (ly) must survive even at zero.
-            pad[1] *= self.tuning.stick_pitch;
-            ([&self.stick_yaw, &self.stick_pitch], pad, b.stick_ts)
-        };
         let mut raw = [lx, ly];
-        if ts > 0 && now.saturating_sub(ts) < 100_000_000 {
-            for i in 0..2 {
-                raw[i] += axes[i].weighted_scale() * units[i];
+        let ts;
+        if self.predictor == Predictor::Legacy {
+            // The exact pre-v2 predictor: fixed-gain calibrators on the
+            // unconsumed counts / stick integral, stick pitch scaled before
+            // smoothing, direct (uneased) calibrator weights.
+            let (axes, units, legacy_ts) = if use_mouse {
+                ([&self.mouse_yaw, &self.mouse_pitch], remaining, b.mouse_ts)
+            } else {
+                // Scale both the unconsumed polls and the held stick's extrapolation.
+                // The newer viewport's measured pitch (ly) must survive even at zero.
+                pad[1] *= self.tuning.stick_pitch;
+                ([&self.stick_yaw, &self.stick_pitch], pad, b.stick_ts)
+            };
+            ts = legacy_ts;
+            if ts > 0 && now.saturating_sub(ts) < 100_000_000 {
+                for i in 0..2 {
+                    raw[i] += axes[i].weighted_scale_legacy() * units[i];
+                }
+            }
+        } else {
+            ts = if use_mouse { b.mouse_ts } else { b.stick_ts };
+            // The warp runs a few milliseconds earlier or later after the frame's
+            // input from one frame to the next while frames are shown at an even
+            // pace: predict the turn of the smoothed, even time.
+            let consumed = if use_mouse { c.mouse_ts } else { c.stick_ts };
+            let span = now.saturating_sub(consumed) as f64 * 1e-9;
+            let mut even = 1.0;
+            if consumed > 0 && span > 0.002 && span < 0.1 {
+                self.span = if self.span == 0.0 { span } else { self.span + (span - self.span) * 0.08 };
+                even = (self.span / span).clamp(0.6, 1.6);
+            }
+            if ts > 0 && now.saturating_sub(ts) < 100_000_000 {
+                // The even time from the input this is predicted from (this frame's
+                // or a newer frame's) to the warp.
+                let whole = if self.span > 0.0 { self.span } else { span.min(0.1) };
+                let reach = if span > 0.0 {
+                    whole * (now.saturating_sub(ts) as f64 * 1e-9 / span).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let turn = if use_mouse {
+                    // Many counts are the turn itself. A few are one count more or
+                    // less from frame to frame, a large part of a slow pan's step:
+                    // there the turn is the mouse's rate over the even time.
+                    let rate = self.mouse_rate(now.saturating_sub(delay)).unwrap_or([0.0; 2]);
+                    let exact = ((remaining[0].hypot(remaining[1]) - 2.0) / 6.0).clamp(0.0, 1.0);
+                    let scale = [self.mouse_yaw.weighted_scale(), self.mouse_pitch.weighted_scale()];
+                    let turn: [f64; 2] = std::array::from_fn(|i| {
+                        exact * scale[i] * remaining[i] * even + (1.0 - exact) * rate[i] * reach
+                    });
+                    let part = if reach > 0.0 { slow_fade(turn[0].hypot(turn[1]) / reach) } else { 1.0 };
+                    turn.map(|t| t * part)
+                } else if pad != [0.0; 2] {
+                    self.stick_rate(now).map(|r| r * reach)
+                } else {
+                    [0.0; 2]
+                };
+                for i in 0..2 {
+                    raw[i] += turn[i];
+                }
             }
         }
         // Reduce the spatial budget at longer native frame intervals. Smooth
         // changes to the correction, never the underlying rendered camera.
-        let seconds = dt as f64 * 1e-9;
         let response = if c.first { 0.006 } else if c.vehicle { 0.022 } else { 0.013 };
         let alpha = 1.0 - (-seconds / response).exp();
         let time_gain = (0.0167 / seconds).clamp(0.45, 1.0);
@@ -902,11 +1185,21 @@ impl PoseTracker {
         if mag > limit {
             self.correction = self.correction.map(|x| x * limit / mag);
         }
-        let trusted = newer.is_some()
-            || [&self.mouse_yaw, &self.mouse_pitch, &self.stick_yaw].iter().any(|a| a.weighted_scale() != 0.0)
-            || (self.tuning.stick_pitch > 0.0 && self.stick_pitch.weighted_scale() != 0.0);
+        let (trusted, calibrating) = if self.predictor == Predictor::Legacy {
+            let trusted = newer.is_some()
+                || [&self.mouse_yaw, &self.mouse_pitch, &self.stick_yaw].iter().any(|a| a.weighted_scale_legacy() != 0.0)
+                || (self.tuning.stick_pitch > 0.0 && self.stick_pitch.weighted_scale_legacy() != 0.0);
+            (trusted, !trusted && !self.mouse_history.is_empty())
+        } else {
+            // The stick needs no calibration. The mouse does, until its scale is
+            // known and held.
+            let trusted = newer.is_some() || !use_mouse
+                || [&self.mouse_yaw, &self.mouse_pitch].iter().any(|a| a.known && a.eased > 0.05);
+            // Only a mouse that has ever moved can be calibrating.
+            (trusted, !trusted && !self.mouse_history.is_empty())
+        };
         // At zero, rotate in place. orbit_view still limits the resulting shift to 5 cm.
-        Prediction { turn: self.correction, radius: self.orbit.effective() * self.tuning.orbit, trusted,
+        Prediction { turn: self.correction, radius: self.orbit.effective() * self.tuning.orbit, trusted, calibrating,
             age_ms: if ts == 0 { 0.0 } else { (now.saturating_sub(ts) as f64 * 1e-6).min(100.0) },
             observed, error, raw, newer: newer.is_some() }
     }
@@ -935,10 +1228,20 @@ struct Prediction {
     radius: f64,
     age_ms: f64,
     trusted: bool,
+    /// Mouse input in use, its scale not yet known.
+    calibrating: bool,
     observed: [f64; 2],
     error: [f64; 2],
     raw: [f64; 2],
     newer: bool,
+}
+
+/// The part of a predicted turn that is made, by its speed (radians/s): none
+/// under 1 deg/s, all of it from 4 deg/s, smoothstep between. A lead that small
+/// cannot be seen, and its unevenness can (tomk134/vodka-fw Build 21).
+fn slow_fade(speed: f64) -> f64 {
+    let t = ((speed.to_degrees() - 1.0) / 3.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn radial_clamp(turn: [f64; 2], limit: f64) -> [f64; 2] {
@@ -996,7 +1299,7 @@ impl LazyPose {
         Self(OnceLock::new())
     }
     fn get(&self) -> &Mutex<PoseTracker> {
-        self.0.get_or_init(|| Mutex::new(PoseTracker::new(*camera_tuning())))
+        self.0.get_or_init(|| Mutex::new(PoseTracker::with_predictor(*camera_tuning(), predictor_from_env())))
     }
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, PoseTracker>> {
         self.get().lock()
@@ -1748,6 +2051,7 @@ pub(crate) fn record_warp(
         tracker.predict(&inputs.view, c, now, delay_ns, reset)
     };
     TRUSTED_NOW.store(pred.trusted, Ordering::Relaxed);
+    CALIBRATING_NOW.store(pred.calibrating, Ordering::Relaxed);
     let [dyaw, dpitch] = pred.turn;
     let turn_deg = dyaw.hypot(dpitch).to_degrees();
     let age_ms = pred.age_ms;
@@ -1757,7 +2061,7 @@ pub(crate) fn record_warp(
         tracing::info!(frame_ns = c.frame_ns, mouse_ns = c.mouse_ts, pad_ns = c.stick_ts,
             first = c.first, vehicle = c.vehicle, observed = ?pred.observed, raw = ?pred.raw,
             applied = ?pred.turn, next_frame_residual = ?pred.error, radius = path.radius(pred.radius),
-            newer = pred.newer, age_ms, "frame warp: camera trace (radians)");
+            newer = pred.newer, trusted = pred.trusted, calibrating = pred.calibrating, age_ms, "frame warp: camera trace (radians)");
     }
 
     if turn_deg < 0.02 {
@@ -1923,6 +2227,7 @@ mod tests {
         let base = StatusFacts {
             dll: true,
             trusted: true,
+            calibrating: false,
             with_fg: true,
             own_generator: None,
             field_refused: false,
@@ -1951,8 +2256,12 @@ mod tests {
         assert!(field.contains("distortion field refused"), "{field}");
         let own = status_text(&StatusFacts { own_generator: Some("FSR"), ..base });
         assert!(own.contains("FSR") && own.contains("not warping"), "{own}");
-        // Calibrating, then plain NGX when trusted with no combo/facts yet.
-        assert!(status_text(&StatusFacts { trusted: false, ..base }).contains("calibrating"));
+        // Calibrating only once a mouse has moved; an idle untrusted state
+        // reads ready, never calibrating.
+        let cal = status_text(&StatusFacts { trusted: false, calibrating: true, ..base });
+        assert!(cal.contains("calibrating mouse"), "{cal}");
+        let idle = status_text(&StatusFacts { trusted: false, ..base });
+        assert!(idle.contains("ready") && !idle.contains("calibrating"), "{idle}");
         let plain = status_text(&StatusFacts { with_fg: false, gpu_us: 0, ..base });
         assert_eq!(plain, "NVIDIA Reflex 2 (NGX)");
     }
@@ -2167,6 +2476,77 @@ mod tests {
         assert!(a.weighted_scale() > 0.0 && a.weighted_scale() < 0.001);
         a.observe_mouse(10.0, -0.005, -0.0005, 0.001);
         assert!(a.weighted_scale() < 0.0 && a.weighted_scale() > -0.0005);
+    }
+
+    #[test]
+    fn slow_fade_suppresses_invisible_leads_and_keeps_visible_ones() {
+        let deg = |d: f64| d.to_radians();
+        assert_eq!(slow_fade(0.0), 0.0);
+        assert_eq!(slow_fade(deg(0.9)), 0.0);
+        assert_eq!(slow_fade(deg(1.0)), 0.0);
+        assert!((slow_fade(deg(2.5)) - 0.5).abs() < 1e-9);
+        assert_eq!(slow_fade(deg(4.0)), 1.0);
+        assert_eq!(slow_fade(deg(90.0)), 1.0);
+        assert_eq!(slow_fade(-deg(90.0)), 0.0, "callers pass a magnitude");
+        let mut last = 0.0;
+        for d in 0..=50 {
+            let f = slow_fade(deg(f64::from(d) * 0.1));
+            assert!(f >= last);
+            last = f;
+        }
+    }
+
+    #[test]
+    fn calibrator_weight_eases_up_and_down_without_jumps() {
+        let mut cal = AxisCalibrator::new(6.0, 4000.0, 2e-5);
+        let scale = 0.001;
+        let mut last = 0.0;
+        let mut steps = 0;
+        for _ in 0..40 {
+            cal.measure(20.0, 20.0 * scale);
+            let w = cal.weighted_scale() / scale;
+            assert!(w >= last - 1e-12 && w - last <= 0.35 + 1e-9, "{last} -> {w}");
+            if w > 0.0 && w < 0.95 {
+                steps += 1;
+            }
+            last = w;
+        }
+        assert!(cal.is_trusted() && last > 0.99 && steps >= 4, "{last} after {steps} steps");
+        // Misses cut trust by 3 a frame; the weight then decays at most
+        // halfway a frame instead of dropping to zero.
+        let mut fell = false;
+        for _ in 0..24 {
+            cal.measure(20.0, -20.0 * scale);
+            let w = cal.weighted_scale() / scale;
+            // Trust above the gate still holds the weight for the first misses.
+            assert!(w >= 0.5 * last - 1e-12, "{last} -> {w}");
+            fell |= w < last;
+            last = w;
+        }
+        assert!(fell && last < 0.01, "{last}");
+        cal.reset();
+        assert_eq!(cal.eased, 0.0);
+        // The legacy weight is the exact pre-v2 smoothstep (no easing state):
+        // one trusted frame gives the full smoothstep of trust/TRUST_ON.
+        let mut legacy = AxisCalibrator::new(6.0, 4000.0, 2e-5);
+        legacy.observe_mouse(10.0, 0.01, 0.001, 0.0);
+        assert!(legacy.weighted_scale_legacy() > legacy.weighted_scale());
+        assert!(legacy.weighted_scale_legacy() < 0.001);
+    }
+
+    #[test]
+    fn predictor_switch_defaults_to_v2_and_legacy_rolls_back() {
+        for value in [None, Some(""), Some("v2"), Some("2"), Some("1"), Some("on"), Some("anything")] {
+            assert_eq!(Predictor::from_value(value), Predictor::V2, "{value:?}");
+        }
+        for value in [Some("legacy"), Some(" LEGACY "), Some("v1"), Some("0"), Some("off"), Some("OFF"), Some("false"), Some("no")] {
+            assert_eq!(Predictor::from_value(value), Predictor::Legacy, "{value:?}");
+        }
+        assert_eq!(PoseTracker::new(CameraTuning::parse(None, None)).predictor, Predictor::V2);
+        assert_eq!(
+            PoseTracker::with_predictor(CameraTuning::parse(None, None), Predictor::Legacy).predictor,
+            Predictor::Legacy
+        );
     }
 
     #[test]

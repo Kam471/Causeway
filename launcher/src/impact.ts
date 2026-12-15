@@ -1394,6 +1394,11 @@ export const PLAIN: Record<string, Partial<Impact>> = {
     simple: 'Mirrored margin around the warp inputs for revealed edges. 96 px by default.',
     detail: 'Default 96 output pixels per side unless set (tomk134/vodka-fw build 5), read at launch; restart to change. Where the picture moves away from an edge, the warp otherwise repeats the edge scanline and frame generation smears the strip. The margin is a reflection of the picture own edge (not the scene beyond it), so a revealed strip shows mirrored edge texture instead of streaks and can show mirrored edge objects. Clamped to 256 and aligned to 8. Set 0 for no margin (the pre-existing behaviour and rollback). Needs LARP_FRAME_WARP and a margin the layout accepts; a refused margin falls back to the plain warp and is retried at the next resize instead of staying off all session.',
   },
+  LARP_FRAME_WARP_PREDICTOR: {
+    risk: 'watch',
+    simple: 'Adaptive Frame Warp predictor by default. Legacy rolls back to the exact previous predictor.',
+    detail: 'On by default when Frame Warp runs (VODKA 58888e2, adapted from tomk134/vodka-fw Build 21 0ede3b2 and the chasmlol calibrator; GPL-3.0-or-later; read at launch, restart to change): the stick lead follows the title camera\'s own measured turn rate instead of a fixed stick gain, slow mouse pans lead by their rate while flicks lead by their counts, warp timing is normalized to the even frame pace, sub-visible leads fade out, and stick reversals stop the lead at once. LARP_FRAME_WARP_PREDICTOR=legacy (also v1, 0, off, false or no) restores the exact previous fixed-gain predictor with its uneased calibrator weights; unset or unrecognised values keep the adaptive predictor. Frame Warp defaults are unchanged (ORBIT 0, PITCH 0, EDGE_PAD 96, with-FG and FG field on); needs LARP_FRAME_WARP. No shader-cache change.',
+  },
   LARP_FSR_VERSION: {
     risk: 'safe',
     simple: 'Picks which FSR upscaler version runs on the FSR path. Auto uses the newest offered.',

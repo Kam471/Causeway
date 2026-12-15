@@ -380,6 +380,7 @@ export const META: Record<string, Meta> = {
   LARP_FRAME_WARP_ORBIT: ['Frame Warp orbit', 'frames', '0 = rotation only (default). 1 = follow the inferred orbit', num('', { min: 0, max: 1, step: 0.05, unset: '0' })],
   LARP_FRAME_WARP_PITCH: ['Frame Warp stick pitch', 'frames', '0 = no foretold stick up/down turn (default; mouse unaffected)', num('', { min: 0, max: 1, step: 0.05, unset: '0' })],
   LARP_FRAME_WARP_EDGE_PAD: ['Frame Warp mirrored edge margin', 'frames', 'Mirrored margin in px for revealed edges. 96 by default; 0 = none', num('px', { min: 0, max: 256, step: 8, unset: '96' })],
+  LARP_FRAME_WARP_PREDICTOR: ['Frame Warp predictor', 'frames', 'Adaptive camera-rate predictor by default. Legacy = exact old predictor', pick(unset('Adaptive (v2)'), is('Legacy', 'legacy'))],
   LARP_STREAMLINE_DIR: ['Streamline folder', 'frames', 'Where the Streamline files are', PATH],
   LARP_SHADER_REPLACE: ['Shader set', 'frames', 'Which rewritten shaders load. A change recompiles them on the first run', { kind: 'variants' }],
   LARP_DLSS_PATH: ['DLSS folder', 'frames', 'Where the DLSS files are', PATH],
