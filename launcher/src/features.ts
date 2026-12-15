@@ -488,6 +488,7 @@ export const META: Record<string, Meta> = {
   // diagnostics and folders
   LARP_LOG: ['Log detail', 'diagnostics', 'What goes into play.log', { kind: 'text' }],
   LARP_CARD_WAIT_WATCH: ['Log long card waits', 'diagnostics', 'Logging only', B],
+  LARP_CAPTURE_HDR10_PQ: ['HDR capture pictures', 'diagnostics', 'HDR capture and photo PNGs keep their colours (0 = old 8-bit capture)', INV],
   LARP_MEM_ACCOUNT: ['Log the video memory account', 'diagnostics', 'While over the memory target', B],
   LARP_STALL_S: ['Stall report after', 'diagnostics', 'A report when the game hangs this long', num('s', { min: 1, step: 1 })],
   LARP_LONG_FRAME_MS: ['Long frame log', 'diagnostics', 'A line for each frame longer than this. 0 = off', num('ms', { step: 50 })],

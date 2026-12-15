@@ -264,6 +264,7 @@ $env:LARP_FF_DEDUP = "1"  # CPU: skip re-sending unchanged viewport/scissor/blen
 $env:LARP_EXIT_GAME = "1"  # ab-1215 (DILIH): Exit Game in the pause menu
 $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides while you play with a pad; moving the mouse shows it
 # $env:LARP_PHOTO = "0"  # ab-1215 (DILIH): photo mode saves PNGs to Pictures\larp photos (on by default; 0 = off)
+# $env:LARP_CAPTURE_HDR10_PQ = "0"  # on by default (larpcity PR #6918, Logan1h): HDR capture frames and photos tone mapped from PQ/scRGB to sRGB PNGs; uncomment for the old 8-bit-only capture (photos keep PQ values)
 # $env:LARP_DS_TRIGGER_STRENGTH = "75"  # ab-1215 (DILIH): DualSense adaptive trigger strength in percent (100 = as the game asks)
 # $env:LARP_MONITOR = "2"  # ab-1215 (DILIH): which monitor the game window opens on (primary by default)
 # $env:LARP_FIRST_PERSON = "1"  # ab-1215 (DILIH): first-person view (also in the F10 menu, Display > camera)

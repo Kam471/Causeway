@@ -368,6 +368,16 @@ fn folder_wants(n: u64) -> bool {
     folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world)
 }
 
+/// Whether HDR10 PQ and scRGB readback pictures are tone mapped to
+/// sRGB (`LARP_CAPTURE_HDR10_PQ`, on unless `0`/`off`: frames captured
+/// with HDR on are then saved, as photos are; off, a capture frame in
+/// those formats is not saved and a photo keeps its PQ values, as
+/// before). From larpcity/larp PR #6918.
+fn capture_hdr10() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch_on("LARP_CAPTURE_HDR10_PQ"))
+}
+
 /// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.
 pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows);
@@ -378,20 +388,23 @@ pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, ro
 /// its own (on the submitting thread that was 18% of its time with every
 /// 8th frame saved: a run's profile).
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
+    save_as_texel(name, width, height, pitch, if bgra { Texel::Bgra8 } else { Texel::Rgba8 }, rows);
+}
+
+/// As [`save_as`], of texels held as `texel` (HDR10 PQ or scRGB half
+/// floats tone mapped to sRGB by [`Texel::rgb`]).
+fn save_as_texel(name: &str, width: u32, height: u32, pitch: usize, texel: Texel, rows: &[u8]) {
     let Some(folder) = folder() else { return };
     let (w, h) = ((width / 2).max(1), (height / 2).max(1));
     // Filter byte 0 per row, then RGB of every other pixel of every other row.
     let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
+    let bpp = texel.bpp();
     for y in 0..h as usize {
         raw.push(0);
         let row = &rows[(2 * y).min(height as usize - 1) * pitch..];
         for x in 0..w as usize {
-            let p = &row[(2 * x).min(width as usize - 1) * 4..][..3];
-            if bgra {
-                raw.extend([p[2], p[1], p[0]]);
-            } else {
-                raw.extend_from_slice(p);
-            }
+            let off = (2 * x).min(width as usize - 1) * bpp;
+            raw.extend(texel.rgb(&row[off..off + bpp]));
         }
     }
     let path = folder.join(format!("{name}.png"));
@@ -426,20 +439,53 @@ fn png(w: u32, h: u32, raw: &[u8]) -> Vec<u8> {
 enum Texel {
     Rgba8,
     Bgra8,
-    /// `R10G10B10A2_UNORM`, red in the low bits.
+    /// `R10G10B10A2_UNORM`, red in the low bits, top 8 bits of each
+    /// channel (the old photo reading, kept for `LARP_CAPTURE_HDR10_PQ`
+    /// off).
     Rgb10,
+    /// `R10G10B10A2_UNORM` in ST.2084 PQ, tone mapped to sRGB.
+    Rgb10Pq,
+    /// `R16G16B16A16_FLOAT` (linear scRGB), tone mapped to sRGB.
+    Rgba16F,
 }
 
 impl Texel {
-    fn of(format: DXGI_FORMAT) -> Option<Texel> {
+    /// The texel a photo in `format` is saved through: with `hdr`
+    /// (`LARP_CAPTURE_HDR10_PQ`), HDR10 PQ and scRGB tone mapped to
+    /// sRGB; without, the old readings (10-bit channels' top bits, no
+    /// half floats).
+    fn of(format: DXGI_FORMAT, hdr: bool) -> Option<Texel> {
         match format {
             DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Some(Texel::Rgba8),
             DXGI_FORMAT_B8G8R8A8_UNORM
             | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
             | DXGI_FORMAT_B8G8R8X8_UNORM
             | DXGI_FORMAT_B8G8R8X8_UNORM_SRGB => Some(Texel::Bgra8),
-            DXGI_FORMAT_R10G10B10A2_UNORM => Some(Texel::Rgb10),
+            DXGI_FORMAT_R10G10B10A2_UNORM => Some(if hdr { Texel::Rgb10Pq } else { Texel::Rgb10 }),
+            DXGI_FORMAT_R16G16B16A16_FLOAT if hdr => Some(Texel::Rgba16F),
             _ => None,
+        }
+    }
+
+    /// The texel a capture frame in `format` is saved through: the
+    /// 8-bit formats a capture frame has always taken, and with `hdr`
+    /// also HDR10 PQ and scRGB. The X8 formats stay refused here, as
+    /// they were (photos, above, have always taken them).
+    fn for_capture(format: DXGI_FORMAT, hdr: bool) -> Option<Texel> {
+        match format {
+            DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Some(Texel::Rgba8),
+            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => Some(Texel::Bgra8),
+            DXGI_FORMAT_R10G10B10A2_UNORM if hdr => Some(Texel::Rgb10Pq),
+            DXGI_FORMAT_R16G16B16A16_FLOAT if hdr => Some(Texel::Rgba16F),
+            _ => None,
+        }
+    }
+
+    /// Bytes a texel of this kind takes in the rows read back.
+    fn bpp(self) -> usize {
+        match self {
+            Texel::Rgba16F => 8,
+            _ => 4,
         }
     }
 
@@ -452,19 +498,98 @@ impl Texel {
                 let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
                 [v >> 2 & 0xff, v >> 12 & 0xff, v >> 22 & 0xff].map(|c| c as u8)
             }
+            Texel::Rgb10Pq => {
+                let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                hdr10_pq_to_srgb(v)
+            }
+            Texel::Rgba16F => {
+                let ch = |i: usize| f16_to_f32(u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]));
+                linear_to_srgb([ch(0), ch(1), ch(2)])
+            }
         }
     }
 }
 
-/// The rows of a picture (`pitch` bytes apart, 4 bytes a texel) as PNG
+/// An IEEE-754 binary16 value as an `f32`.
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exp = u32::from((bits >> 10) & 0x1f);
+    let mant = u32::from(bits & 0x03ff);
+    let out = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            let mut m = mant;
+            let mut e = 127 - 14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            sign | (e << 23) | ((m & 0x03ff) << 13)
+        }
+    } else if exp == 0x1f {
+        sign | 0x7f80_0000 | (mant << 13)
+    } else {
+        sign | ((exp + (127 - 15)) << 23) | (mant << 13)
+    };
+    f32::from_bits(out)
+}
+
+/// A packed `R10G10B10A2_UNORM` word (ST.2084 PQ in BT.2020) as 8-bit
+/// sRGB: PQ EOTF to linear BT.2020, the matrix to Rec.709, then the
+/// ACES filmic curve and sRGB encoding of [`linear_to_srgb`].
+fn hdr10_pq_to_srgb(word: u32) -> [u8; 3] {
+    const M1: f32 = 2610.0 / 16384.0;
+    const M2: f32 = 2523.0 / 32.0;
+    const C1: f32 = 3424.0 / 4096.0;
+    const C2: f32 = 2413.0 / 128.0;
+    const C3: f32 = 2392.0 / 128.0;
+    const SDR_WHITE_NITS: f32 = 203.0;
+
+    let pq_to_sdr = |code: u32| -> f32 {
+        let pq = (code as f32 / 1023.0).clamp(0.0, 1.0);
+        let p = pq.powf(1.0 / M2);
+        let num = (p - C1).max(0.0);
+        let den = (C2 - C3 * p).max(1e-6);
+        (num / den).powf(1.0 / M1) * (10000.0 / SDR_WHITE_NITS)
+    };
+    let r20 = pq_to_sdr(word & 0x3ff);
+    let g20 = pq_to_sdr((word >> 10) & 0x3ff);
+    let b20 = pq_to_sdr((word >> 20) & 0x3ff);
+
+    // BT.2020 -> Rec.709 linear matrix
+    let r709 = 1.6605 * r20 - 0.5876 * g20 - 0.0728 * b20;
+    let g709 = -0.1246 * r20 + 1.1329 * g20 - 0.0083 * b20;
+    let b709 = -0.0182 * r20 - 0.1006 * g20 + 1.1187 * b20;
+    linear_to_srgb([r709, g709, b709])
+}
+
+/// Linear RGB as 8-bit sRGB, through the ACES filmic curve (so HDR
+/// values above 1.0 roll off instead of clipping). A channel that is
+/// not finite, or below zero, reads as black.
+fn linear_to_srgb(rgb: [f32; 3]) -> [u8; 3] {
+    rgb.map(|c| {
+        let x = if c.is_finite() { c.max(0.0) } else { 0.0 };
+        let mapped = ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
+        let srgb = if mapped <= 0.0031308 {
+            12.92 * mapped
+        } else {
+            1.055 * mapped.powf(1.0 / 2.4) - 0.055
+        };
+        (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+    })
+}
+
+/// The rows of a picture (`pitch` bytes apart, a texel's bytes apart) as PNG
 /// rows of 8-bit RGB, whole.
 fn photo_rows(width: u32, height: u32, pitch: usize, texel: Texel, rows: &[u8]) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
+    let bpp = texel.bpp();
     let mut raw = Vec::with_capacity((w * 3 + 1) * h);
     for y in 0..h {
         raw.push(0);
-        let row = &rows[y * pitch..][..w * 4];
-        for p in row.chunks_exact(4) {
+        let row = &rows[y * pitch..][..w * bpp];
+        for p in row.chunks_exact(bpp) {
             raw.extend(texel.rgb(p));
         }
     }
@@ -487,14 +612,15 @@ fn photo_stamp() -> String {
 fn save_photo(width: u32, height: u32, pitch: usize, format: DXGI_FORMAT, rows: &[u8]) {
     let folder = PHOTO_FOLDER.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(folder) = folder else { return };
-    let Some(texel) = Texel::of(format) else {
+    let hdr = capture_hdr10();
+    let Some(texel) = Texel::of(format, hdr) else {
         tracing::warn!(
             format = format.0,
             "photo: not saved, the picture is not in a colour format larp writes"
         );
         return;
     };
-    if crate::hdr::hdr_active() {
+    if !hdr && crate::hdr::hdr_active() {
         tracing::warn!(
             "photo: the screen is in HDR10; the photo's colours are the screen's PQ values, \
              not tone mapped"
@@ -620,8 +746,9 @@ fn read_back_of(
     }
 }
 
-/// Saves a frame read back by [`read_back`] (8-bit color only; a photo,
-/// [photo], also 10-bit).
+/// Saves a frame read back by [`read_back`]: 8-bit colour, and with
+/// `LARP_CAPTURE_HDR10_PQ` also HDR10 PQ and scRGB tone mapped to sRGB
+/// ([`capture_hdr10`]). A photo ([photo]) also takes the X8 formats.
 pub(crate) fn save_read_back(
     frame: u64,
     buffer: &ID3D12Resource,
@@ -640,7 +767,8 @@ pub(crate) fn save_read_back(
                 return;
             }
             // The buffer ends with the last row's texels, not its padding.
-            let len = f.RowPitch as usize * (f.Height as usize).saturating_sub(1) + f.Width as usize * 4;
+            let bpp = Texel::of(f.Format, capture_hdr10()).map_or(4, Texel::bpp);
+            let len = f.RowPitch as usize * (f.Height as usize).saturating_sub(1) + f.Width as usize * bpp;
             let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
             save_photo(f.Width, f.Height, f.RowPitch as usize, f.Format, rows);
             buffer.Unmap(0, None);
@@ -650,13 +778,9 @@ pub(crate) fn save_read_back(
             return;
         }
     }
-    let bgra = match f.Format {
-        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
-        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => true,
-        other => {
-            tracing::warn!(format = other.0, "capture: picture not saved; not 8-bit colour");
-            return;
-        }
+    let Some(texel) = Texel::for_capture(f.Format, capture_hdr10()) else {
+        tracing::warn!(format = f.Format.0, "capture: picture not saved; not 8-bit colour");
+        return;
     };
     let mut data = std::ptr::null_mut();
     // SAFETY: the copy finished (every submission is waited for); the
@@ -665,9 +789,13 @@ pub(crate) fn save_read_back(
         if buffer.Map(0, None, Some(&mut data)).is_err() {
             return;
         }
-        let len = f.RowPitch as usize * (f.Height as usize).saturating_sub(1) + f.Width as usize * 4;
+        let len = f.RowPitch as usize * (f.Height as usize).saturating_sub(1) + f.Width as usize * texel.bpp();
         let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
-        save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
+        match texel {
+            Texel::Rgba8 => save(frame, f.Width, f.Height, f.RowPitch as usize, false, rows),
+            Texel::Bgra8 => save(frame, f.Width, f.Height, f.RowPitch as usize, true, rows),
+            _ => save_as_texel(&format!("frame-{frame}"), f.Width, f.Height, f.RowPitch as usize, texel, rows),
+        }
         buffer.Unmap(0, None);
     }
 }
@@ -1842,7 +1970,7 @@ pub(crate) fn recent_levels() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Texel, photo_rows, png};
+    use super::{Texel, f16_to_f32, hdr10_pq_to_srgb, linear_to_srgb, photo_rows, png};
     use windows::Win32::Graphics::Dxgi::Common::*;
 
     #[test]
@@ -1856,10 +1984,81 @@ mod tests {
 
     #[test]
     fn formats_photos_take() {
-        assert_eq!(Texel::of(DXGI_FORMAT_R8G8B8A8_UNORM), Some(Texel::Rgba8));
-        assert_eq!(Texel::of(DXGI_FORMAT_B8G8R8X8_UNORM_SRGB), Some(Texel::Bgra8));
-        assert_eq!(Texel::of(DXGI_FORMAT_R10G10B10A2_UNORM), Some(Texel::Rgb10));
-        assert_eq!(Texel::of(DXGI_FORMAT_R16G16B16A16_FLOAT), None);
+        assert_eq!(Texel::of(DXGI_FORMAT_R8G8B8A8_UNORM, false), Some(Texel::Rgba8));
+        assert_eq!(Texel::of(DXGI_FORMAT_B8G8R8X8_UNORM_SRGB, false), Some(Texel::Bgra8));
+        assert_eq!(Texel::of(DXGI_FORMAT_R10G10B10A2_UNORM, false), Some(Texel::Rgb10));
+        assert_eq!(Texel::of(DXGI_FORMAT_R16G16B16A16_FLOAT, false), None);
+        assert_eq!(Texel::of(DXGI_FORMAT_R10G10B10A2_UNORM, true), Some(Texel::Rgb10Pq));
+        assert_eq!(Texel::of(DXGI_FORMAT_R16G16B16A16_FLOAT, true), Some(Texel::Rgba16F));
+    }
+
+    #[test]
+    fn formats_captures_take() {
+        // The 8-bit formats either way; HDR10/scRGB only with the switch
+        // on. The X8 formats stay refused for captures in both modes.
+        for hdr in [false, true] {
+            assert_eq!(Texel::for_capture(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, hdr), Some(Texel::Rgba8));
+            assert_eq!(Texel::for_capture(DXGI_FORMAT_B8G8R8A8_UNORM, hdr), Some(Texel::Bgra8));
+            assert_eq!(Texel::for_capture(DXGI_FORMAT_B8G8R8X8_UNORM, hdr), None);
+        }
+        assert_eq!(Texel::for_capture(DXGI_FORMAT_R10G10B10A2_UNORM, false), None);
+        assert_eq!(Texel::for_capture(DXGI_FORMAT_R16G16B16A16_FLOAT, false), None);
+        assert_eq!(Texel::for_capture(DXGI_FORMAT_R10G10B10A2_UNORM, true), Some(Texel::Rgb10Pq));
+        assert_eq!(Texel::for_capture(DXGI_FORMAT_R16G16B16A16_FLOAT, true), Some(Texel::Rgba16F));
+    }
+
+    fn pack_pq10(r: u32, g: u32, b: u32) -> [u8; 4] {
+        ((r & 0x3ff) | ((g & 0x3ff) << 10) | ((b & 0x3ff) << 20) | (3 << 30)).to_le_bytes()
+    }
+
+    #[test]
+    fn hdr10_pq_tonemaps_to_srgb() {
+        // 0 nits -> black; ~20 nits (18% grey, PQ ~370/1023) -> mid-tone
+        // sRGB; 10000 nits -> near white.
+        let black = hdr10_pq_to_srgb(u32::from_le_bytes(pack_pq10(0, 0, 0)));
+        let mid = hdr10_pq_to_srgb(u32::from_le_bytes(pack_pq10(370, 370, 370)));
+        let peak = hdr10_pq_to_srgb(u32::from_le_bytes(pack_pq10(1023, 1023, 1023)));
+        assert_eq!(black, [0, 0, 0]);
+        assert!(mid[0] > 70 && mid[0] < 160, "mid-grey PQ should tonemap to mid sRGB, got {mid:?}");
+        assert!(peak[0] >= 250, "peak HDR10 white should tonemap near 255, got {peak:?}");
+        // A pure red PQ code gives no green or blue (the BT.2020 -> 709
+        // matrix's off-diagonals stay below half an sRGB step here).
+        let red = Texel::Rgb10Pq.rgb(&pack_pq10(1023, 0, 0));
+        assert!(red[0] >= 250 && red[1] <= 2 && red[2] <= 2, "got {red:?}");
+        // Grey PQ codes stay grey through the matrix.
+        assert!(mid[0] == mid[1] && mid[1] == mid[2], "got {mid:?}");
+    }
+
+    #[test]
+    fn scrgb_half_floats_decode_and_tonemap() {
+        assert_eq!(f16_to_f32(0x0000), 0.0);
+        assert!((f16_to_f32(0x3c00) - 1.0).abs() < 1e-6);
+        assert!((f16_to_f32(0xbc00) + 1.0).abs() < 1e-6);
+        // The smallest subnormal is 2^-24; 0x0400 is 2^-14.
+        assert!((f16_to_f32(0x0001) - f32::powi(2.0, -24)).abs() < 1e-12);
+        assert!((f16_to_f32(0x0400) - f32::powi(2.0, -14)).abs() < 1e-12);
+        let sdr_white = linear_to_srgb([f16_to_f32(0x3c00); 3]);
+        assert!(sdr_white[0] > 180 && sdr_white[0] <= 240, "1.0 linear should ACES-tonemap cleanly, got {sdr_white:?}");
+        assert_eq!(linear_to_srgb([f16_to_f32(0x7e00), f16_to_f32(0xbc00), 0.0]), [0, 0, 0]);
+        assert_eq!(linear_to_srgb([f32::INFINITY, f32::NAN, -1.0]), [0, 0, 0]);
+    }
+
+    #[test]
+    fn photo_rows_take_hdr_texels_whole() {
+        // 2 by 1 of scRGB half floats, rows 20 bytes apart (4 bytes of
+        // padding): a red 1.0 pixel, then a green 0.5 pixel.
+        let px = |r: u16, g: u16, b: u16| [r.to_le_bytes(), g.to_le_bytes(), b.to_le_bytes(), 0x3c00u16.to_le_bytes()].concat();
+        let rows = [px(0x3c00, 0, 0), px(0, 0x3800, 0), vec![9; 4]].concat();
+        let raw = photo_rows(2, 1, 20, Texel::Rgba16F, &rows);
+        assert_eq!(raw.len(), 7);
+        assert_eq!(raw[0], 0);
+        assert!(raw[1] > 180 && raw[1] <= 240 && raw[2] == 0 && raw[3] == 0, "got {raw:?}");
+        assert_eq!(raw[4], 0);
+        assert!(raw[5] > 100 && raw[5] < 210 && raw[6] == 0, "got {raw:?}");
+        // One PQ pixel, whole.
+        let rows = pack_pq10(370, 370, 370);
+        let raw = photo_rows(1, 1, 4, Texel::Rgb10Pq, &rows);
+        assert_eq!(raw, [0, hdr10_pq_to_srgb(u32::from_le_bytes(rows))[0], hdr10_pq_to_srgb(u32::from_le_bytes(rows))[1], hdr10_pq_to_srgb(u32::from_le_bytes(rows))[2]]);
     }
 
     #[test]

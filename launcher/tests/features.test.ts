@@ -80,6 +80,7 @@ const bool = (c: Control) => {
 
 const INVERTED = [
   'LARP_PHOTO',
+  'LARP_CAPTURE_HDR10_PQ',
   'LARP_AUDIO_REVERB',
   'LARP_RT_BATCH',
   'LARP_DS_PLAYER_INDEX',
