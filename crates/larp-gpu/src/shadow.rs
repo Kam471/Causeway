@@ -1952,6 +1952,19 @@ unsafe impl Send for Shadow {}
 // SAFETY: as above.
 unsafe impl Sync for Shadow {}
 
+/// Offset in a logical buffer, excluding any padding of its allocation.
+pub(crate) fn logical_offset((start, len): (u64, u64), address: u64) -> Option<u64> {
+    address.checked_sub(start).filter(|&at| at < len)
+}
+
+/// Bytes a refresh at `address` of `asked` bytes actually brings up to
+/// date in the logical buffer `(start, len)`: none when `address` lies
+/// outside it (a padded view can name bytes past a smaller registered
+/// buffer, where `start + len - address` would underflow).
+pub(crate) fn refresh_clamp((start, len): (u64, u64), address: u64, asked: u64) -> Option<u64> {
+    logical_offset((start, len), address).map(|at| asked.min(len - at))
+}
+
 impl Shadow {
     /// The host GPU address of a title address inside the buffer.
     pub(crate) fn gpu(&self, address: u64) -> u64 {
@@ -1965,7 +1978,7 @@ impl Shadow {
 
     /// The offset of a title address in the copy, if it lies in it.
     pub(crate) fn offset_in(&self, address: u64) -> Option<u64> {
-        address.checked_sub(self.start).filter(|&at| at < self.len)
+        logical_offset(self.span(), address)
     }
 
     /// Bytes from a title address to the buffer's end.
@@ -2038,6 +2051,22 @@ impl Shadow {
     /// and what the title declared (diagnostics, `crate::askwhy`).
     pub(crate) fn refresh(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         let _zone = larp_tracy::zone_fine!("mirror: refresh asked");
+        if crate::perf_flags::desc_rebind() {
+            // Validated against the logical extent: a view starting past
+            // a smaller registered buffer (its host allocation can be
+            // padded larger) refreshes nothing, instead of underflowing
+            // `start + len - address`.
+            if self.offset_in(address).is_none() {
+                return;
+            }
+            if self.owned {
+                self.owned_use(list, address, len, ask);
+                return;
+            }
+            let len = refresh_clamp(self.span(), address, len).unwrap_or(0);
+            list.defer_refresh(self, address as usize, len as usize, ask);
+            return;
+        }
         // The layer's card buffer: only held.
         if self.owned {
             self.owned_use(list, address, len, ask);
@@ -2053,6 +2082,14 @@ impl Shadow {
     /// or holds this copy whose card buffer is the layer's.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn refresh_asked(self: &Arc<Self>, list: &HostList, address: u64, len: u64) -> bool {
+        if crate::perf_flags::desc_rebind() {
+            let Some(offset) = self.offset_in(address) else { return false };
+            if self.owned {
+                return list.holds_copy(self);
+            }
+            let len = len.min(self.len - offset);
+            return list.refresh_asked(self, address as usize, len as usize);
+        }
         if self.owned {
             return list.holds_copy(self);
         }
@@ -5771,6 +5808,34 @@ mod changed_runs_tests {
             }
             assert_eq!(changed_runs(&a, &b), changed_runs_scalar(&a, &b));
         }
+    }
+}
+
+#[cfg(test)]
+mod logical_offset_tests {
+    use super::{logical_offset, refresh_clamp};
+
+    #[test]
+    fn only_the_logical_bytes_have_an_offset() {
+        let span = (0x1000, 16);
+        assert_eq!(logical_offset(span, 0x1000), Some(0));
+        assert_eq!(logical_offset(span, 0x100f), Some(15));
+        // Past the logical end (a padded allocation can still hold these
+        // bytes), at the end itself, and before the start: no offset.
+        assert_eq!(logical_offset(span, 0x1020), None);
+        assert_eq!(logical_offset(span, 0x1010), None);
+        assert_eq!(logical_offset(span, 0x0fff), None);
+    }
+
+    #[test]
+    fn a_refresh_clamps_to_what_is_left_of_the_buffer() {
+        let span = (0x1000, 16);
+        assert_eq!(refresh_clamp(span, 0x1000, 64), Some(16));
+        assert_eq!(refresh_clamp(span, 0x1008, 64), Some(8));
+        assert_eq!(refresh_clamp(span, 0x1008, 4), Some(4));
+        // A padded view at byte 32 of a 16-byte buffer refreshes nothing
+        // instead of underflowing `start + len - address`.
+        assert_eq!(refresh_clamp(span, 0x1020, 4), None);
     }
 }
 

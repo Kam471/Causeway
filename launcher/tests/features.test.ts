@@ -265,6 +265,8 @@ const INVERTED = [
   'LARP_CARD_BARRIERS',
   'LARP_DESC_TABLE_EPOCH',
   'LARP_ALTENTER_FIX',
+  // larpcity PR #6873 logical-extent piece: on in the build, a commented "0" line restores the old clamp
+  'LARP_DESC_REBIND',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
