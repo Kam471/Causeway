@@ -324,6 +324,18 @@ pub(crate) fn desc_table_epoch() -> bool {
     env_bool(&ON, "LARP_DESC_TABLE_EPOCH", "direct descriptor writes advance persistent table epochs")
 }
 
+/// A buffer refresh asked outside the copy's logical extent refreshes
+/// nothing, and refresh lengths clamp against that extent instead of
+/// `start + len - address`, which underflows for a padded view past a
+/// smaller registered buffer (`LARP_DESC_REBIND`, default on; `0` or
+/// `off` restores the old unchecked clamp; from larpcity/larp pull
+/// request 6873, ExzoTikStyle, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn desc_rebind() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_DESC_REBIND", "buffer refreshes clamp to the logical extent")
+}
+
 /// Alt+Enter does not put the swap chain into DXGI exclusive fullscreen:
 /// the no-Alt+Enter association is made on the factory actually used (a
 /// Streamline proxy may swallow it) and on the plain system factory too,

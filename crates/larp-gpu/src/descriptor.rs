@@ -1977,7 +1977,12 @@ pub(crate) fn entry_at(handle: u64) -> Option<u32> {
     if handle == 0 {
         return None;
     }
-    let [tag, i, generation] = read_record::<3>(handle);
+    entry_of(read_record::<3>(handle))
+}
+
+/// The table entry named by the same record snapshot as the view. A view
+/// the record holds whole is of no resource object.
+fn entry_of([tag, i, generation]: [u32; 3]) -> Option<u32> {
     (tag == VIEW_TAG && generation >> KIND_SHIFT == 0).then_some(i)
 }
 
@@ -2770,6 +2775,13 @@ mod read_record_tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn entry_of_names_only_an_unshifted_view_record() {
+        assert_eq!(entry_of([VIEW_TAG, 7, 0]), Some(7));
+        assert_eq!(entry_of([VIEW_TAG, 7, 1 << KIND_SHIFT]), None);
+        assert_eq!(entry_of([0, 7, 0]), None);
+    }
 
     #[test]
     fn spin_budget_yields_at_64_and_sleeps_after_128_with_old_budget_behind_the_switch() {

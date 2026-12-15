@@ -684,6 +684,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A newly created view in a shared descriptor table shows up at the next bind.',
     detail: 'From VODKA 24c529a (GPL-3.0-or-later): descriptor::write_words (direct view creation including CBVs, texture-event writes and placed records) now publishes tablefill::written(handle, 1) while its stripe guard is held, as copy_simple already did, so cached persistent-table lists keyed on the table write count refresh. CopyDescriptorsSimple keeps its bulk publish. Default on in the layer; a "0" or "off" line restores copy-only publishing. Not measured on this PC yet, no shader-cache impact.',
   },
+  LARP_DESC_REBIND: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a buffer refresh asked outside its copy\'s logical extent refreshes nothing instead of underflowing the clamp length.',
+    speed: 'meh', ...SAME,
+    simple: 'A view reaching past the end of a smaller registered buffer no longer asks for a wrapped-around refresh length.',
+    detail: 'From larpcity PR #6873 by ExzoTikStyle (GPL-3.0-or-later), adapted: Shadow::refresh and its diagnostics twin validate the asked address against the copy\'s logical extent (logical_offset) and clamp to the bytes left, so a padded view starting past a smaller registered buffer defers nothing instead of computing start + len - address, which underflows there. The upstream submission-drain rebind handoff, refresh holds and transient/refused alias split are not ported (they need upstream\'s BufferPick/BufferUsers shape, which Causeway does not have). Default on in the layer; a "0" or "off" line restores the old unchecked clamp exactly. Pure-helper tests cover the logical offset and clamp; not measured on this PC, no shader-cache impact.',
+  },
   LARP_ALTENTER_FIX: {
     fps: 'not measured', risk: 'safe', why: 'On by default: Alt+Enter stays the layer borderless toggle even behind the Streamline factory proxy, and a DXGI exclusive-fullscreen state reached anyway is left at the next present instead of showing nothing.',
     speed: 'meh', ...SAME,
