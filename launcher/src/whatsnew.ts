@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.15',
+    lines: [
+      'Co-op recap now shows the live installed sixm build state: pinned p11.196, older or different, not downloaded yet, or unknown',
+      'Copy co-op summary includes the sixm build state; pinned hashes are drift-tested against multiplayer.ps1',
+    ],
+  },
+  {
     version: '1.4.14',
     lines: [
       'Layer v24: opt-in LARP_DESCRIPTOR_HEAP_RETRY retries a failed host descriptor heap make instead of caching it forever (default off; 1/on enables)',
