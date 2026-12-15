@@ -467,6 +467,8 @@ export const META: Record<string, Meta> = {
   LARP_KEY_STRENGTH: ['Key press strength', 'input', 'Keys and mouse buttons press LT and RT. Lower is analog throttle and brake', num('%', { min: 1, max: 100, step: 5, slider: true, unset: '100' })],
   LARP_MOUSE_SENS_VEHICLE: ['Mouse sensitivity in cars', 'input', 'Mouse look multiplier in cars. 0.05 to 10', num('x', { min: 0.05, max: 10, step: 0.05, unset: '1' })],
   LARP_MOUSE_SWIPE: ['Fast mouse swipes', 'input', 'Fast swipes are no longer dropped', B],
+  LARP_MOUSE_CAMERA_STEADY: ['Steadier mouse camera', 'input', 'Slow frames keep their turn; a locked look stays still. 0 = old', INV],
+  LARP_MOUSE_RAW_THREAD: ['Mouse on its own thread', 'input', 'Reads raw mouse input on its own thread, not through the game window', B],
   LARP_LMB_MELEE: ['Left click melee', 'input', 'Left click melees when unarmed', B],
   LARP_STICK_DRAG: ['Mouse moves the sticks in puzzles', 'input', 'Hold R or Mouse5 (right stick) or Mouse4 (left stick) and move the mouse', B],
   LARP_MAP_MOUSE: ['Map mouse', 'input', 'Wheel = the wheel zooms the map and the mouse stays captured', pick(is('Wheel', 'wheel'), unset('Not set'))],

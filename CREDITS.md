@@ -106,6 +106,7 @@ These are not part of this repository. Each keeps its own licence.
 | larpcity/larp PR #6916 | gamingwithhomie | GPL-3.0-or-later | Default 0.2 sharpen for the upscaled picture with switch-aware menu text (`LARP_SHARPEN_UPSCALED`), adapted. |
 | larpcity/larp PR #6918 | Logan1h | GPL-3.0-or-later | HDR10 PQ and scRGB f16 capture readback with tonemapping (`LARP_CAPTURE_HDR10_PQ`), adapted to Causeway's Texel/save_as shape. |
 | larpcity/larp PR #6921 | tasoby | GPL-3.0-or-later | World-map drag release outside the window stops panning (`LARP_MAP_DRAG_RELEASE`), adapted to Causeway menumouse.rs. |
+| larpcity/larp PR #6923 | gamingwithhomie | GPL-3.0-or-later | Steadier direct mouse camera: slow frames keep their motion while the mouse moves, a title-locked look adds nothing, a 5 s delivery log, and the raw-input thread under its `LARP_MOUSE_RAW_THREAD` name with an ownership check (`LARP_MOUSE_CAMERA_STEADY`, `LARP_MOUSE_RAW_THREAD`), adapted to Causeway mouselook.rs/mnk.rs; the slow-frame, look-lock and raw-thread pieces are from VODKA (skuza-oss/vodka). |
 | VODKA PR #2843 | faisalkindi | GPL-3.0-or-later | Root CBV address validation, root_view failure propagation and heap metadata drops (`LARP_ROOT_BIND_VALID`), adapted. |
 | VODKA PR #2858 | Ki4o112 | GPL-3.0-or-later | Pager release epochs and shortened Frame Warp missing-DLL status (`LARP_PAGER_EPOCH`), adapted. |
 | VODKA PR #2892 | skuza-oss/vodka | GPL-3.0-or-later | Release stale ray tracing tables between builds (`LARP_RT_TABLE_RELEASE`), adapted to this tree's single-table `LIVE` cache. |

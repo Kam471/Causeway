@@ -255,6 +255,8 @@ $env:LARP_STICK_DRAG = "1"  # puzzles: hold R/Mouse5 (right stick) or Mouse4 (le
 $env:LARP_MAP_MOUSE = "wheel"  # map: wheel zooms, mouse stays captured; LARP_MAP_DRAG_SENS / LARP_MAP_DRAG_INVERT=1 tune drag
 # $env:LARP_MOUSE_SENS_VEHICLE = "1.0"  # mouse look multiplier in cars (0.05-10); LARP_MOUSE_SENS_AIRCRAFT for aircraft
 $env:LARP_MOUSE_SWIPE = "1"  # fast mouse swipes are no longer dropped; LARP_RAWINPUT_THREAD=1 reads the mouse on its own thread
+# $env:LARP_MOUSE_CAMERA_STEADY = "0"  # on by default (larpcity PR #6923, gamingwithhomie, from VODKA): a slow frame up to 250 ms (350 ms with LARP_MOUSE_SWIPE=1) while the mouse keeps moving keeps its motion, a look the game locks adds nothing, play.log gets a 5 s mouse-delivery line; uncomment for the old drop rule and full-sensitivity locked look
+# $env:LARP_MOUSE_RAW_THREAD = "1"  # larpcity PR #6923 name for LARP_RAWINPUT_THREAD=1: read the mouse on its own thread instead of through the game window messages; the thread stops and the game window reads again if another part takes the mouse
 $env:LARP_PAD_DEADZONE = "1"  # pad stick/trigger dead zone (1 = XInput default, or 0-0.9)
 $env:LARP_KBM_RETURN = "1"  # ab-1220: keyboard/mouse take control back 1.5 s after the pad goes idle
 $env:LARP_PAD_WAKE = "1"  # a resting pad no longer steals control from keyboard+mouse

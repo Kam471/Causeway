@@ -540,6 +540,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Fixes a glitch when dragging the map far.',
     detail: 'Fixes a map drag overflow. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_MOUSE_CAMERA_STEADY: {
+    fps: 'no change', risk: 'safe', why: 'On by default: a slow frame while the mouse keeps moving keeps its motion, and a look the game locks adds nothing.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Steadier mouse look on slow frames, and no mouse turn while the game locks the look.',
+    detail: 'From larpcity pull request 6923 (gamingwithhomie, GPL-3.0-or-later; the slow-frame, look-lock and raw-thread pieces from VODKA), adapted to Causeway mouselook.rs (this tree\'s Darner direct camera, no mousehook.rs): a gap up to 250 ms (350 ms with LARP_MOUSE_SWIPE) keeps its motion only while the mouse moved within the last 100 ms, instead of the old gap-only drop; when the game zeroes both look scales the direct camera adds nothing; and play.log gets a 5 s delivery line (asks, with motion, holes, dropped, largest step) while the mouse moves. Default on; a "0" line restores the old stale rule and zoom mapping exactly and logs nothing. Pure unit tests cover freshness, the lock and the delivery counts; not measured in game here yet, no shader-cache impact (runtime-only in the warm manifest).',
+  },
+  LARP_MOUSE_RAW_THREAD: {
+    fps: 'not measured', risk: 'watch', why: 'Off by default: the game window reads the mouse as before until this is set.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Reads the mouse on its own thread, so a frame cannot miss motion and the next get double.',
+    detail: 'PR 6923\'s opt-in name (larpcity pull request 6923, gamingwithhomie, GPL-3.0-or-later; the thread and its ownership check from VODKA) for this tree\'s existing raw-input thread: LARP_MOUSE_RAW_THREAD=1 (or on/true/yes) starts the same thread as LARP_RAWINPUT_THREAD=1, which drains WM_INPUT on a message-only window registered with RIDEV_INPUTSINK instead of through the game window, whose messages the game takes once a frame. Once a second the thread checks it still holds the mouse; if another part of the process took it, the thread stops and the game window reads the mouse again. Off by default; unset restores the old game-window path exactly. Pure unit tests cover the names and the owner read; the thread itself is not measured in game here yet, no shader-cache impact (runtime-only in the warm manifest).',
+  },
   LARP_MAP_DRAG_RELEASE: {
     fps: 'no change', risk: 'safe', why: 'On by default: a move whose wparam lacks a held button ends that drag, so a release outside the window no longer sticks.',
     speed: 'meh', picture: 'good', pictureText: 'same',
