@@ -31,6 +31,7 @@ use crate::host::Host;
 
 pub(crate) mod field;
 mod margin;
+pub(crate) mod reproject;
 
 /// NVIDIA NGX Feature ID 15 (`NVSDK_NGX_Feature_Reserved15` = Reflex 2 Latewarp).
 const NGX_FEATURE_LATEWARP: i32 = 15;
@@ -204,6 +205,18 @@ fn fg_field_enabled(value: Option<&str>) -> bool {
     !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
 }
 
+/// The warped-inputs path: on by default (VODKA PR #2746, upstream
+/// `LARP_FRAME_WARP_FG_ALIGN`), with the same defensive parse as
+/// [`fg_field_enabled`]: unset or unrecognised keeps it on, and
+/// `0`/`off`/`false`/`no` (trimmed, case-insensitive) restores the exact
+/// old choice (`LARP_FRAME_WARP_FG_FIELD` decides: rotation field, or the
+/// warped picture with unwarped depth/vectors/camera). On, DLSS-G gets the
+/// warped camera's constants and re-projected depth/vectors instead of a
+/// distortion field, and the warp keeps its translation.
+fn fg_align_enabled(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
+}
+
 fn camera_tuning() -> &'static CameraTuning {
     ENV_INIT.get_or_init(|| {
         TRACE.store(std::env::var("LARP_FRAME_WARP_TRACE").as_deref() == Ok("1"), Ordering::Relaxed);
@@ -223,7 +236,7 @@ fn camera_tuning() -> &'static CameraTuning {
         let orbit = std::env::var("LARP_FRAME_WARP_ORBIT").ok();
         let pitch = std::env::var("LARP_FRAME_WARP_PITCH").ok();
         let tuning = CameraTuning::parse(orbit.as_deref(), pitch.as_deref());
-        tracing::info!(orbit = tuning.orbit, stick_pitch = tuning.stick_pitch, predictor = ?predictor_from_env(), "frame warp: camera tuning");
+        tracing::info!(orbit = tuning.orbit, stick_pitch = tuning.stick_pitch, predictor = ?predictor_from_env(), fg_align = fg_align_enabled(std::env::var("LARP_FRAME_WARP_FG_ALIGN").ok().as_deref()), "frame warp: camera tuning");
         tuning
     })
 }
@@ -308,6 +321,9 @@ pub(crate) enum WarpPath {
     Direct,
     FrameGeneration,
     RotationField,
+    /// DLSS-G is given the warp's target camera, with the depth and the
+    /// motion vectors re-projected to it (`reproject`).
+    WarpedInputs,
 }
 
 impl WarpPath {
@@ -319,18 +335,37 @@ impl WarpPath {
         }
     }
 
+    /// With warped inputs on, they win unless inputs were refused or NGX
+    /// failed (a warp that cannot be recorded would leave the constants
+    /// with a camera the picture does not show); otherwise the field
+    /// choice above decides, exactly as before.
+    pub(crate) fn for_generation_aligned(
+        field: bool,
+        refused: bool,
+        align: bool,
+        inputs_refused: bool,
+        ngx_failed: bool,
+    ) -> Option<Self> {
+        if align && !inputs_refused && !ngx_failed {
+            return Some(Self::WarpedInputs);
+        }
+        Self::for_generation(field, refused)
+    }
+
     fn radius(self, radius: f64) -> f64 {
         if self == Self::RotationField { 0.0 } else { radius }
     }
 }
 
-pub(crate) fn generation_path(refused: bool) -> Option<WarpPath> {
+pub(crate) fn generation_path(refused: bool, inputs_refused: bool) -> Option<WarpPath> {
     static FIELD: OnceLock<bool> = OnceLock::new();
+    static ALIGN: OnceLock<bool> = OnceLock::new();
     if !with_fg_active() {
         return None;
     }
     let field = *FIELD.get_or_init(|| fg_field_enabled(std::env::var("LARP_FRAME_WARP_FG_FIELD").ok().as_deref()));
-    WarpPath::for_generation(field, refused)
+    let align = *ALIGN.get_or_init(|| fg_align_enabled(std::env::var("LARP_FRAME_WARP_FG_ALIGN").ok().as_deref()));
+    WarpPath::for_generation_aligned(field, refused, align, inputs_refused, NGX_FAILED.load(Ordering::Relaxed))
 }
 
 fn margin_pixels(value: Option<&str>) -> u32 {
@@ -2028,6 +2063,15 @@ fn transition(
     }
 }
 
+/// A warp decided for a frame before its list is recorded: the camera it
+/// will show and the texture it is written to.
+pub(crate) struct WarpPlan {
+    pub(crate) target: View,
+    output: ID3D12Resource,
+    age_ms: f64,
+    turn_deg: f64,
+}
+
 /// Records NVIDIA Reflex 2 Frame Warp on `list`, warping the HUDless 3D scene
 /// (original layouts restored on exit) into a UAV output
 /// texture left in `COPY_SOURCE` for the caller to copy to the swapchain back
@@ -2044,6 +2088,20 @@ pub(crate) fn record_warp(
     path: WarpPath,
     work: &mut WarpWork,
 ) -> Option<View> {
+    let plan = plan_warp(host, out_size, color_fmt, inputs, path)?;
+    record_planned(host, list, shown, out_size, inputs, &plan, work)
+}
+
+/// The first half of `record_warp`: foretells the frame's turn and readies
+/// the engine. `None` leaves the frame as rendered. `WarpPath::WarpedInputs`
+/// asks before the frame's DLSS-G constants are set, which name `target`.
+pub(crate) fn plan_warp(
+    host: &Host,
+    out_size: [u32; 2],
+    color_fmt: DXGI_FORMAT,
+    inputs: &WarpFrameInputs,
+    path: WarpPath,
+) -> Option<WarpPlan> {
     if !active() {
         return None;
     }
@@ -2117,7 +2175,23 @@ pub(crate) fn record_warp(
     OUTPUT_FAILED.store(false, Ordering::Relaxed);
     let output = eng.output.as_ref()?.clone();
 
-    let target_view = orbit_view(&inputs.view, dyaw, dpitch, path.radius(pred.radius));
+    let target = orbit_view(&inputs.view, dyaw, dpitch, path.radius(pred.radius));
+    Some(WarpPlan { target, output, age_ms, turn_deg })
+}
+
+/// The second half of `record_warp`: records the planned warp on `list`.
+pub(crate) fn record_planned(
+    host: &Host,
+    list: &ID3D12GraphicsCommandList,
+    shown: &crate::resource::HostTexture,
+    out_size: [u32; 2],
+    inputs: &WarpFrameInputs,
+    plan: &WarpPlan,
+    work: &mut WarpWork,
+) -> Option<View> {
+    let (target_view, output) = (plan.target, &plan.output);
+    let (age_ms, turn_deg) = (plan.age_ms, plan.turn_deg);
+    let mut eng = ENGINE.get_or_init(|| Mutex::new(FrameWarpEngine::new())).lock().unwrap_or_else(|e| e.into_inner());
     work.output = Some(output.clone());
 
     eng.frame_counter = eng.frame_counter.wrapping_add(1);
@@ -2137,7 +2211,7 @@ pub(crate) fn record_warp(
     // SAFETY: valid open graphics command list, live resources, states restored before return.
     unsafe {
         list.ResourceBarrier(&[transition(
-            &output,
+            output,
             D3D12_RESOURCE_STATE_COPY_SOURCE,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         )]);
@@ -2151,7 +2225,7 @@ pub(crate) fn record_warp(
     let padded = if pad == 0 {
         None
     } else {
-        eng.margin.record(host, list, hudless_tex, &output, inputs, &target_view, pad)
+        eng.margin.record(host, list, hudless_tex, output, inputs, &target_view, pad)
     };
     let ok = if let Some((ok, hold)) = padded {
         work.margin = Some(hold);
@@ -2161,7 +2235,7 @@ pub(crate) fn record_warp(
             list,
             hudless_tex,
             &inputs.depth,
-            &output,
+            output,
             out_size,
             inputs.depth_size,
             inputs.depth_inverted,
@@ -2178,7 +2252,7 @@ pub(crate) fn record_warp(
             timer.end(list);
         }
         list.ResourceBarrier(&[transition(
-            &output,
+            output,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_COPY_SOURCE,
         )]);
@@ -2232,6 +2306,8 @@ mod tests {
         assert_eq!(WarpPath::Direct.radius(2.0), 2.0);
         assert_eq!(WarpPath::FrameGeneration.radius(2.0), 2.0);
         assert_eq!(WarpPath::RotationField.radius(2.0), 0.0);
+        // Warped inputs keep the translation the re-projection reads depth for.
+        assert_eq!(WarpPath::WarpedInputs.radius(2.0), 2.0);
         // tomk134 build 5+: unset/unparsable is 96; only an explicit 0 turns it off.
         for value in [None, Some(""), Some("-96"), Some("NaN")] {
             assert_eq!(margin_pixels(value), 96, "{value:?}");
@@ -2313,6 +2389,31 @@ mod tests {
         for value in [Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("no")] {
             assert!(!fg_field_enabled(value), "{value:?}");
         }
+        // Warped DLSS-G inputs (VODKA PR #2746): same parse and default.
+        for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("anything")] {
+            assert!(fg_align_enabled(value), "{value:?}");
+        }
+        for value in [Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("no")] {
+            assert!(!fg_align_enabled(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn warped_inputs_win_only_when_ready_else_the_old_choice() {
+        use WarpPath::*;
+        // Align on, inputs usable, NGX healthy: warped inputs, whatever the field says.
+        assert_eq!(WarpPath::for_generation_aligned(true, false, true, false, false), Some(WarpedInputs));
+        assert_eq!(WarpPath::for_generation_aligned(false, false, true, false, false), Some(WarpedInputs));
+        assert_eq!(WarpPath::for_generation_aligned(true, true, true, false, false), Some(WarpedInputs));
+        // Refused inputs or a failed NGX fall back to the exact old field choice.
+        assert_eq!(WarpPath::for_generation_aligned(true, false, true, true, false), Some(RotationField));
+        assert_eq!(WarpPath::for_generation_aligned(true, false, true, false, true), Some(RotationField));
+        assert_eq!(WarpPath::for_generation_aligned(false, false, true, true, false), Some(FrameGeneration));
+        assert_eq!(WarpPath::for_generation_aligned(true, true, true, true, false), None);
+        // Align off is the old choice in every combination.
+        assert_eq!(WarpPath::for_generation_aligned(true, false, false, false, false), Some(RotationField));
+        assert_eq!(WarpPath::for_generation_aligned(false, false, false, false, false), Some(FrameGeneration));
+        assert_eq!(WarpPath::for_generation_aligned(true, true, false, false, false), None);
     }
 
     pub(super) fn test_view(pos: [f64; 3], yaw_right: f64, pitch_up: f64) -> View {

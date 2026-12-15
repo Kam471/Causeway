@@ -446,6 +446,19 @@ test('frame warp with FG: unset is On by default, Off writes an explicit 0', () 
   assert.equal(choicesOf(fs, featureOf(fs).control)[choiceIndex(choicesOf(fs, featureOf(fs).control), fs.def)].label, 'On')
   const foff = withEff(fs, { on: true, val: '"0"' })
   assert.equal(choicesOf(foff, featureOf(foff).control)[choiceIndex(choicesOf(foff, featureOf(foff).control), foff.eff)].label, 'Off')
+  // warped DLSS-G inputs (VODKA PR #2746) are inverted the same way: unset is On
+  // (warped camera depth/vectors/constants, no field), Off writes an explicit 0
+  // (the old LARP_FRAME_WARP_FG_FIELD choice)
+  const ac = META.LARP_FRAME_WARP_FG_ALIGN[3] as Extract<Control, { kind: 'enum' }>
+  assert.deepEqual(ac.choices.map(x => x.label), ['On', 'Off'])
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_ALIGN', ac.choices[0]), { name: 'LARP_FRAME_WARP_FG_ALIGN', on: false })
+  assert.deepEqual(choiceOp('LARP_FRAME_WARP_FG_ALIGN', ac.choices[1]), { name: 'LARP_FRAME_WARP_FG_ALIGN', on: true, val: '"0"' })
+  const as = one('# $env:LARP_FRAME_WARP_FG_ALIGN = "0"  # warped inputs on by default; 0 = old field choice')
+  assert.equal(featureOf(as).label, 'Frame Warp DLSS-G warped inputs')
+  assert.equal(choicesOf(as, featureOf(as).control)[choiceIndex(choicesOf(as, featureOf(as).control), as.def)].label, 'On')
+  const aoff = withEff(as, { on: true, val: '"0"' })
+  assert.equal(choicesOf(aoff, featureOf(aoff).control)[choiceIndex(choicesOf(aoff, featureOf(aoff).control), aoff.eff)].label, 'Off')
+  assert.equal(stateText(aoff, featureOf(aoff), aoff.eff), 'Off')
 })
 
 test('frame warp tuning: ORBIT/PITCH unset is 0, EDGE_PAD unset is 96', () => {
