@@ -459,6 +459,7 @@ export const META: Record<string, Meta> = {
   LARP_AUDIO_GAIN: ['Game volume', 'audio', 'A multiplier. 1 = as the game mixes it', num('x', { step: 0.05, unset: '1' })],
   LARP_AUDIO_REVERB: ['Reverb', 'audio', "The game's reverb", INV],
   LARP_XMA_DECODE_FIX: ['XMA quant step fix', 'audio', 'Fixes the XMA step at the exact bit boundary; stops bad steps on cut-off frames', INV],
+  LARP_APU_RETAIN: ['Reuse Audio Buffers', 'audio', 'On by default. Sound buffers kept across activations, not remade', INV],
 
   // game and world
   LARP_WEATHER_FIX: ['Weather and seasons', 'game', 'Weather moves again', B],
