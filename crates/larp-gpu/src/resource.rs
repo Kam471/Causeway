@@ -2907,6 +2907,14 @@ impl Drop for Resource {
         if crate::descriptor::retire_before_host_copy() {
             crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
         }
+        // LARP_COPYBACK_RETAIN (on): a submission that already took the
+        // first copy owns its source in its copyback Back; a later
+        // submission must not start another copy as the host retires.
+        // Off: forgotten below, after the host copy retires, as before.
+        let retain = crate::copyback::retain_sources();
+        if retain {
+            crate::copyback::buffers::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        }
         let made = self
             .host
             .made
@@ -2936,6 +2944,8 @@ impl Drop for Resource {
         // A running submission may still read the host copy (and a depth
         // texture's colour twin).
         if let Some((host, twin)) = made {
+            #[cfg(test)]
+            copyback_tests::before_retire_probe();
             crate::host::retire(host);
             if let Some(twin) = twin {
                 crate::host::retire(twin);
@@ -2948,7 +2958,9 @@ impl Drop for Resource {
         if !crate::descriptor::retire_before_host_copy() {
             crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
         }
-        crate::copyback::buffers::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        if !retain {
+            crate::copyback::buffers::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        }
         if self.desc.dimension == BUFFER {
             crate::shadow::unregister(
                 std::ptr::from_ref::<Resource>(self) as usize,
@@ -3880,6 +3892,90 @@ static RESOURCE_FUNCTIONS: Table<32> = {
 
 /// The opt-in per-thread cache of [`texture_at`].
 #[cfg(test)]
+pub(crate) mod copyback_tests {
+    use super::*;
+    use std::sync::Arc;
+    use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+    use windows::core::Interface;
+
+    thread_local! {
+        pub(super) static BEFORE_TEXTURE_RETIRE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(crate) fn before_retire_probe() {
+        BEFORE_TEXTURE_RETIRE.with(|probe| {
+            if let Some(probe) = probe.take() {
+                probe();
+            }
+        });
+    }
+
+    fn resource() -> Box<Resource> {
+        let desc = super::copyable_footprints_tests::tex2d_desc(28, 1, 1, 1, 1);
+        let heap = HeapProperties { kind: 1, cpu_pages: 0, pool: 0, creation_nodes: 1, visible_nodes: 1 };
+        new_resource(desc, heap, 0, Backing::Address(std::ptr::null_mut()), 0, std::ptr::null(), &[])
+    }
+
+    /// Keep a strong reference outside the kept map. Dropping the last Arc
+    /// holding this interface under the map would re-enter buffers::forget
+    /// through Resource::drop.
+    pub(crate) fn resource_interface() -> ID3D12Resource {
+        let mut raw: This = std::ptr::null_mut();
+        assert_eq!(object::hand_out(RESOURCE, resource(), &RESOURCE_IIDS[0], &RESOURCE_IIDS, &mut raw), S_OK);
+        // SAFETY: hand_out returned an owned resource interface. These CPU
+        // tests use only its IUnknown AddRef/Release slots, never submit it
+        // to a device.
+        unsafe { ID3D12Resource::from_raw(raw.cast_mut().cast()) }
+    }
+
+    pub(crate) fn host_texture() -> Arc<HostTexture> {
+        HOST_TEXTURES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Arc::new(HostTexture {
+            texture: resource_interface(),
+            layouts: std::sync::Mutex::new(Layouts { all: 0, each: Vec::new() }),
+            shape: [1; 3],
+            bytes: 0,
+            flags: 0,
+            filled: false,
+            fed: false.into(),
+            #[cfg(feature = "diagnostics")]
+            list_wrote: false.into(),
+            casts: Box::default(),
+            cast_viewed: false.into(),
+            rest: None,
+        })
+    }
+
+    #[test]
+    fn retirement_excludes_only_the_released_first_copy() {
+        use crate::copyback::buffers::tests::{in_copyback_child, queue_first, take_first_sources};
+        if !in_copyback_child() {
+            return;
+        }
+
+        let mut released = resource();
+        let live = resource();
+        let source = host_texture();
+        *released.host.made.get_mut().unwrap() = Some((source.clone(), None));
+        queue_first(std::ptr::from_ref(&*released) as usize, source.clone());
+        let other = host_texture();
+        queue_first(std::ptr::from_ref(&*live) as usize, other.clone());
+
+        BEFORE_TEXTURE_RETIRE.with(|probe| {
+            probe.set(Some(Box::new(move || {
+                let copies = take_first_sources();
+                assert!(copies.iter().any(|copy| Arc::ptr_eq(copy, &other)), "missing live source");
+                assert!(!copies.iter().any(|copy| Arc::ptr_eq(copy, &source)),
+                    "released source still queued alongside the live source at texture retirement");
+                assert_eq!(copies.len(), 1, "only the live resource can start a first copy");
+            })));
+        });
+        drop(released);
+        assert!(BEFORE_TEXTURE_RETIRE.with(|probe| probe.take()).is_none(), "texture retirement was never reached");
+    }
+}
+#[cfg(test)]
 mod texture_at_cache_tests {
     use super::*;
 
@@ -3986,7 +4082,7 @@ mod texture_at_cache_tests {
 mod copyable_footprints_tests {
     use super::*;
 
-    fn tex2d_desc(format: u32, width: u64, height: u32, mips: u16, array_size: u16) -> ResourceDesc {
+    pub(super) fn tex2d_desc(format: u32, width: u64, height: u32, mips: u16, array_size: u16) -> ResourceDesc {
         ResourceDesc {
             dimension: 3, // TEXTURE2D
             alignment: 0,

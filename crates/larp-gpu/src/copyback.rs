@@ -41,7 +41,7 @@
 //! title memory with what the layer last left there: a CPU write (the vfx
 //! triangle collection's seed) goes up whole to the card.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 #[cfg(feature = "diagnostics")]
 use std::sync::Mutex;
@@ -68,9 +68,44 @@ pub(crate) fn writes(state: u32) -> bool {
     state & WRITE_STATES != 0
 }
 
-/// A copy into a texture's readback buffer recorded behind a submission,
-/// sent in that frame: counted once the submission has run ([`ran`]).
-pub(crate) struct Back(Arc<buffers::Kept>, u64);
+/// A copy into a texture's readback buffer. With retain_sources
+/// (LARP_COPYBACK_RETAIN, on by default) both ends live until ran:
+/// the source texture must outlive the deferred submission that reads
+/// it, as the buffer already did. With the switch off the source is
+/// None here and drops as it did before the port. The frame is set by
+/// buffers::sent after recording succeeds.
+pub(crate) struct Back(Arc<buffers::Kept>, Option<Arc<HostTexture>>, u64);
+
+// Placeholder only: frame zero is valid too. buffers::sent overwrites it before deferral.
+const UNSENT: u64 = 0;
+
+/// Whether a switch value leaves copyback source retention on: unset,
+/// or anything but 0 / off (any case, trimmed).
+fn retain_from(value: Option<&str>) -> bool {
+    crate::portswitch::on(value)
+}
+
+/// Whether recorded copybacks retain their source texture until the
+/// submission has run (LARP_COPYBACK_RETAIN, on unless 0/off; from
+/// larpcity/larp PR 6889, ExzoTikStyle, GPL-3.0-or-later). Read once.
+pub(crate) fn retain_sources() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_COPYBACK_RETAIN",
+            retain_from(std::env::var("LARP_COPYBACK_RETAIN").ok().as_deref()),
+            "copyback sources retained until the submission runs",
+        )
+    })
+}
+
+/// The backs to defer behind a submission: their sources kept whole with
+/// retention on, dropped here with it off (the pre-port behaviour).
+fn deferred(work: Vec<Back>, retain: bool) -> Vec<Back> {
+    work.into_iter()
+        .map(|Back(k, source, frame)| Back(k, if retain { source } else { None }, frame))
+        .collect()
+}
 
 // ----- Counts -----
 
@@ -227,7 +262,7 @@ pub(crate) fn behind(
 ) -> Option<ID3D12CommandList> {
     let last = runs.last()?;
     // The textures read through a buffer that the runs' lists wrote.
-    let kept = buffers::written(runs);
+    let mut kept = buffers::written(runs);
     // The readback objects the runs' lists wrote, and the check's compares.
     let buffer_copies = readbacks::copies(host, runs, number);
     if kept.is_empty() && buffer_copies.is_empty() {
@@ -236,7 +271,8 @@ pub(crate) fn behind(
     let frame = crate::frame::current();
     // Every host texture copied, once.
     let mut sources: Vec<&Arc<HostTexture>> = Vec::new();
-    for (_, copy) in &kept {
+    for Back(_, copy, _) in &kept {
+        let Some(copy) = copy else { continue };
         if !sources.iter().any(|s| Arc::ptr_eq(s, copy)) {
             sources.push(copy);
         }
@@ -267,17 +303,17 @@ pub(crate) fn behind(
         return None;
     };
     readbacks::recorded(last, buffer_copies, frame);
-    buffers::sent(&kept, frame);
     if !kept.is_empty() {
-        last.defer_texture_backs(kept.into_iter().map(|(k, _)| Back(k, frame)).collect());
+        buffers::sent(&mut kept, frame);
+        last.defer_texture_backs(deferred(kept, retain_sources()));
     }
     Some(list)
 }
 
-/// The copies into textures' readback buffers of a submission that has
-/// run: counted (`buffers::ran`); nothing else is done with them.
+/// After the submission completes, count each copy and drop its
+/// references to the source texture and readback buffer.
 pub(crate) fn ran(backs: Vec<Back>) {
-    for Back(k, sent) in backs {
+    for Back(k, _source, sent) in backs {
         buffers::ran(&k, sent);
     }
 }
@@ -382,4 +418,19 @@ pub(crate) fn report(frames: f64) {
         ever[WATER_READS + 1],
         ever[WATER_READS],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retain_from;
+
+    #[test]
+    fn retain_switch_defaults_on_and_zero_or_off_restores() {
+        assert!(retain_from(None));
+        assert!(retain_from(Some("1")));
+        assert!(retain_from(Some("on")));
+        assert!(!retain_from(Some("0")));
+        assert!(!retain_from(Some("off")));
+        assert!(!retain_from(Some(" OFF ")));
+    }
 }

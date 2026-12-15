@@ -73,6 +73,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::host::HostList;
 use crate::resource::HostTexture;
+use super::{Back, UNSENT};
 
 macro_rules! once {
     ($($arg:tt)*) => {{
@@ -446,8 +447,8 @@ pub(crate) fn forget(resource: usize) {
 /// The buffers to copy behind a submission of `runs`: of each texture the
 /// runs' lists moved into a write state, and each asked for since the last
 /// submission with a host copy already made.
-pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> {
-    let mut work: Vec<(Arc<Kept>, Arc<HostTexture>)> = Vec::new();
+pub(super) fn written(runs: &[&HostList]) -> Vec<Back> {
+    let mut work = Vec::new();
     let any_first = {
         let kepts = kept();
         if kepts.by_resource.is_empty() {
@@ -456,9 +457,9 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
         for run in runs {
             for (resource, copy) in run.wrote() {
                 if let Some(k) = kepts.by_resource.get(&resource)
-                    && !work.iter().any(|(w, _)| Arc::ptr_eq(w, k))
+                    && !work.iter().any(|Back(w, _, _)| Arc::ptr_eq(w, k))
                 {
-                    work.push((k.clone(), copy));
+                    work.push(Back(k.clone(), Some(copy), UNSENT));
                 }
             }
         }
@@ -466,9 +467,9 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
     };
     if any_first {
         let mut first = std::mem::take(&mut kept_mut().first);
-        first.retain(|(f, _)| !work.iter().any(|(w, _)| Arc::ptr_eq(w, f)));
+        first.retain(|(f, _)| !work.iter().any(|Back(w, _, _)| Arc::ptr_eq(w, f)));
         add(FIRST_COPIES, first.len() as u64);
-        work.extend(first);
+        work.extend(first.into_iter().map(|(k, copy)| Back(k, Some(copy), UNSENT)));
     }
     work
 }
@@ -476,8 +477,9 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
 /// Records the copies of `work` ([`written`]) into `list`: each host
 /// texture's subresource 0 into its buffer. The textures are in the copy
 /// source state (`super::behind`'s barriers).
-pub(super) fn record(list: &ID3D12GraphicsCommandList, work: &[(Arc<Kept>, Arc<HostTexture>)]) {
-    for (k, copy) in work {
+pub(super) fn record(list: &ID3D12GraphicsCommandList, work: &[Back]) {
+    for Back(k, copy, _) in work {
+        let Some(copy) = copy else { continue };
         // SAFETY: an open list; the buffer and the texture are live (the
         // map and the work hold them; a released buffer is retired past
         // this submission).
@@ -498,8 +500,9 @@ pub(super) fn record(list: &ID3D12GraphicsCommandList, work: &[(Arc<Kept>, Arc<H
 }
 
 /// The copies of `work` were recorded behind a submission sent in `frame`.
-pub(super) fn sent(work: &[(Arc<Kept>, Arc<HostTexture>)], frame: u64) {
-    for (k, _) in work {
+pub(super) fn sent(work: &mut [Back], frame: u64) {
+    for Back(k, _, sent) in work {
+        *sent = frame;
         add(COPIES_BY + k.case as usize, 1);
         add(COPY_BYTES_BY + k.case as usize, k.size);
         k.in_air.lock().unwrap_or_else(|e| e.into_inner()).push_back(frame);
@@ -508,11 +511,12 @@ pub(super) fn sent(work: &[(Arc<Kept>, Arc<HostTexture>)], frame: u64) {
 
 /// The copies of `work` were not recorded (no list behind): each is owed
 /// behind the next submission, while its texture lives.
-pub(super) fn not_recorded(work: &[(Arc<Kept>, Arc<HostTexture>)]) {
+pub(super) fn not_recorded(work: &[Back]) {
     add(NOT_RECORDED, work.len() as u64);
     let mut kepts = kept_mut();
-    for (k, copy) in work {
-        if kepts.by_resource.values().any(|live| Arc::ptr_eq(live, k)) && !kepts.first.iter().any(|(f, _)| Arc::ptr_eq(f, k)) {
+    for Back(k, copy, _) in work {
+        if let Some(copy) = copy
+            && kepts.by_resource.values().any(|live| Arc::ptr_eq(live, k)) && !kepts.first.iter().any(|(f, _)| Arc::ptr_eq(f, k)) {
             kepts.first.push((k.clone(), copy.clone()));
         }
     }
@@ -884,8 +888,92 @@ pub(super) fn report(frames: f64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    fn readback_buffer() -> Arc<Kept> {
+        Arc::new(Kept {
+            case: Case::ReadMap,
+            buffer: crate::resource::copyback_tests::resource_interface(),
+            data: 0,
+            size: 0,
+            footprint: Default::default(),
+            in_air: Mutex::default(),
+            ran_sent: AtomicU64::new(0),
+            #[cfg(feature = "diagnostics")]
+            checked: AtomicU64::new(0),
+        })
+    }
+
+    // The tests that drain the process-wide first-copy queue run in a
+    // child of this test binary (upstream PR 6889 shape): the parent
+    // spawns the child, sees the env marker, and returns.
+    pub(crate) fn in_copyback_child() -> bool {
+        const CHILD: &str = "LARP_TEST_COPYBACK_CHILD";
+        let thread = std::thread::current();
+        let test = thread.name().expect("libtest names the test thread");
+        if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new(test)) {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", test])
+            .env(CHILD, test)
+            .output()
+            .expect("start the isolated test");
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && report.contains("test result: ok. 1 passed;"),
+            "{report}{}", String::from_utf8_lossy(&output.stderr));
+        false
+    }
+
+    pub(crate) fn queue_first(resource: usize, copy: Arc<HostTexture>) -> Arc<Kept> {
+        let k = readback_buffer();
+        let mut kepts = kept_mut();
+        kepts.by_resource.insert(resource, k.clone());
+        kepts.first.push((k.clone(), copy));
+        k
+    }
+
+    pub(crate) fn take_first_sources() -> Vec<Arc<HostTexture>> {
+        written(&[]).into_iter().filter_map(|Back(_, copy, _)| copy).collect()
+    }
+
+    #[test]
+    fn recorded_copy_owns_source_until_it_has_run() {
+        if !in_copyback_child() {
+            return;
+        }
+        let copy = crate::resource::copyback_tests::host_texture();
+        let source = Arc::downgrade(&copy);
+        let key = Arc::as_ptr(&copy) as usize;
+        let k = queue_first(key, copy);
+        let mut work = written(&[]);
+        assert_eq!(work.len(), 1);
+        sent(&mut work, 7);
+        forget(key);
+        assert_eq!(source.strong_count(), 1, "the submitted copy must own the source");
+        crate::copyback::ran(work);
+        assert_eq!(source.strong_count(), 0);
+        assert_eq!(k.ran_sent.load(Relaxed), 8);
+    }
+
+    #[test]
+    fn deferred_backs_keep_or_drop_the_source_by_the_switch() {
+        let copy = crate::resource::copyback_tests::host_texture();
+        let source = Arc::downgrade(&copy);
+        let k = readback_buffer();
+        let on = crate::copyback::deferred(vec![Back(k.clone(), Some(copy.clone()), 7)], true);
+        assert!(on[0].1.is_some());
+        assert_eq!(source.strong_count(), 2);
+        drop(on);
+        assert_eq!(source.strong_count(), 1);
+        let off = crate::copyback::deferred(vec![Back(k, Some(copy.clone()), 7)], false);
+        assert!(off[0].1.is_none(), "off drops the source as before the port");
+        assert_eq!(source.strong_count(), 1);
+        drop(off);
+        drop(copy);
+        assert_eq!(source.strong_count(), 0);
+    }
 
     fn tex_desc(dimension: D3D12_RESOURCE_DIMENSION, mips: u16, depth_or_array: u16) -> D3D12_RESOURCE_DESC {
         D3D12_RESOURCE_DESC {

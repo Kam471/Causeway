@@ -1,4 +1,4 @@
-# Community larp UI port — notes
+# Community larp UI port ΓÇö notes
 
 Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 ("chore(tools): tools/measure/analyze.py, ...", tag v1.2.3). Target: this copy only;
@@ -6,7 +6,7 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Taken from upstream (and how they were adapted)
 
-- `crates/larp-gpu/src/overlay.rs` — community overlay root: Painted panels,
+- `crates/larp-gpu/src/overlay.rs` ΓÇö community overlay root: Painted panels,
   `fn fit`, aspect squeeze, blend pass (`DLSSG` HUD-less unaffected).
   Kept our public behaviour: `show`/`hide`, `pub(crate) shown()`,
   `record(host, list, &back, format, w, h) -> Option<Vec<ID3D12Resource>>`,
@@ -15,27 +15,27 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
   `dlssfg`); `second()` keeps this fork's `f64` busy-percent signature;
   `host::private_bytes` is diagnostics-only here, so the RAM row uses
   `private_resident`; `presented_more` was re-added for our `dlssfg` call site.
-- `crates/larp-gpu/src/overlay/font.rs` — community font: ASCII glyphs plus
+- `crates/larp-gpu/src/overlay/font.rs` ΓÇö community font: ASCII glyphs plus
   GDI-rasterised Unicode (needs `larp_core::i18n::char_width`).
 - `crates/larp-gpu/src/overlay/painted.rs` + `painted/{canvas,paint,small}.rs`
-  — GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
-- `crates/larp-gpu/src/overlay/panels.rs` — panel corner/opacity/colour/scale.
-- `crates/larp-gpu/src/overlay/perf.rs` — community perf panel (localised,
+  ΓÇö GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
+- `crates/larp-gpu/src/overlay/panels.rs` ΓÇö panel corner/opacity/colour/scale.
+- `crates/larp-gpu/src/overlay/perf.rs` ΓÇö community perf panel (localised,
   small panel painted). Adaptations as above.
 - `crates/larp-core/src/i18n.rs`, `crates/larp-core/build.rs`, `locales/*.json`
-  — the community's 10-language catalogue. Added `pub mod i18n;` to
+  ΓÇö the community's 10-language catalogue. Added `pub mod i18n;` to
   `larp-core/src/lib.rs`. `apps/larp/src/main.rs` now initialises it from
   `LARP_LANGUAGE`, defaulting to English (not the OS language, to avoid a
   half-translated UI).
-- `crates/larp-hle/src/settings/look.rs` — the community menu's new look,
+- `crates/larp-hle/src/settings/look.rs` ΓÇö the community menu's new look,
   adapted to this tree's data model: three tabs (Display, Controls, Upscaling), our
   22 options in fixed sections, and the menu's own style / transparency / text
   size rows. The Quality/Untested tab appears only when such options exist (none here). Options our SETTINGS does not have (controls editor, console,
   import/export, start options, heap) were removed rather than faked.
-- `crates/larp-hle/src/modules/gameinput.rs` — F9 now reports through
+- `crates/larp-hle/src/modules/gameinput.rs` ΓÇö F9 now reports through
   `overlay::perf::key(held)` (the community API; one press is one step; the
   binding itself is unchanged).
-- `crates/larp-hle/src/settings/menu.rs` — tab strip, new-look dispatch,
+- `crates/larp-hle/src/settings/menu.rs` ΓÇö tab strip, new-look dispatch,
   menu-style row, `Panel::fit`-era layout constants, localised effect text.
   Default is the **new look** (owner preference); `menu_style.ini` with
   `style = classic` or the "Menu style" row switches to the classic panel.
@@ -86,8 +86,8 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Verified
 
-- `cargo check -p larp-gpu -p larp-hle -p larp` — ok.
-- `cargo test -p larp-hle -p larp-gpu` — ok (overlay fit tests, GDI new-look
+- `cargo check -p larp-gpu -p larp-hle -p larp` ΓÇö ok.
+- `cargo test -p larp-hle -p larp-gpu` ΓÇö ok (overlay fit tests, GDI new-look
   paint test included).
 - No RT, upscaler, audio, input-binding or gameplay code changed.
 
@@ -339,3 +339,9 @@ lc-qol (source: larpcity = larpcity/larp, GPL-3.0, range 712074e..origin/HEAD). 
 ## Port Dec 15 (deep-dive-13: device-removal advice, larpcity/larp PR #6875)
 
 Source: larpcity/larp pull request 6875 (gamingwithhomie, GPL-3.0-or-later), adapted behind `LARP_TDR_ADVICE` (on unless `0`/`off`). Log text only on the device-removal path; no shader-cache impact. This tree had no removal-time TDR advice and its shader heap is a driver-profile bit set at startup by `nvprofile::apply` rather than an upstream MiB size, so `crate::nvheap` records the startup outcome (set, written, refused) and the host removal path calls `crate::tdr::note_host_removal()`. A longer TdrDelay is advised only for hung/reset/unknown reasons; other reasons say it is not expected to help. Pure tests: reason classification, registry value parsing, switch parsing, shader-heap note text. Not tested live.
+
+## Port Dec 15 (deep-dive-13: copyback source retention, larpcity/larp PR #6889)
+
+Source: larpcity/larp pull request 6889 ("fix(gpu): retain copyback sources until submission completion", ExzoTikStyle, GPL-3.0-or-later), adapted to Causeway's older `copyback` shape behind `LARP_COPYBACK_RETAIN` (on unless `0`/`off`). No shader-cache impact (`crates/larp-shader` untouched).
+
+- `LARP_COPYBACK_RETAIN` (default on; `0`/`off` restores the old behaviour exactly): `copyback::Back` becomes `(Arc<Kept>, Option<Arc<HostTexture>>, frame)`; `buffers::written` builds backs with the source and `UNSENT`, `buffers::record`/`not_recorded` read the source from the back (`not_recorded` requeues it whole, as before), `buffers::sent` stamps the frame into the back, and `behind` defers via `deferred(kept, retain_sources())` -- on keeps the source in the deferred back until `copyback::ran` drops it after counting, off strips it there so it drops at recording as before. `Resource::drop` forgets the copyback buffers before taking `host.made` and retiring the host copy when on (the late forget is then skipped); when off the early forget is skipped and the late forget after retirement runs exactly as before. Adapted: Causeway's `behind` has no upstream `Behind`/`scope` submission struct (it returns the list and defers onto the last run directly), so upstream's `textures_recorded` helper folds into the local `deferred` step; and there is no `host::pix_test_support::mock_host_list` here, so upstream's recorded-copy test drives `written`/`sent`/`ran` directly (child-process isolated for the process-wide first-copy queue) instead of landing a mock list. Tests: switch parse, deferred keep/strip, `recorded_copy_owns_source_until_it_has_run`, and `retirement_excludes_only_the_released_first_copy` (real `Resource::drop` into a test probe at the retire boundary). Not measured live yet (no game run here): live check is a session with read-Mapped textures being released, on versus off, watching for faults on the readback path and the copies-back account line.
