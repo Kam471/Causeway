@@ -214,6 +214,7 @@ export const META: Record<string, Meta> = {
   LARP_SL_RESIZE_RESET: ['Frame gen resize reset', 'frames', 'On by default. Resizes refresh Streamline sizes and clear stale frame-gen state', INV],
   LARP_SL_REARM_RELEASE: ['Frame gen rearm release', 'frames', 'Off by default. A stuck generator releases its resources off and on', B],
   LARP_SL_MIDFRAME_WAIT_BOUND: ['Bound the frame-gen wait', 'frames', 'On by default. A never-signalling generated picture ends its wait', INV],
+  LARP_MVFG_RETIRE: ['MVFG history retire', 'frames', 'On by default. Retires replaced MVFG history with its list (larpcity PR 6863)', INV],
   LARP_AUDIO_MMCSS: ['Audio priority', 'audio', 'On by default. Game audio gets pro audio priority', INV],
   // ab-1227 (12-11): on in the build, the "0" line turns them off
   LARP_RT_BUILD_BARRIERS: ['RT build barriers', 'performance', 'Off: tested with merged barriers', INV],

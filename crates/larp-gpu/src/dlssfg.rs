@@ -185,6 +185,15 @@ impl Generator {
         self as usize
     }
 
+    // MVFG scatters one key per motion texel. The vendor contexts take the depth grid.
+    // With LARP_MVFG_RETIRE off the size is the render size, as before.
+    fn input_size(self, render: [u32; 2], vectors_size: [u32; 2], retire: bool) -> [u32; 2] {
+        match self {
+            Generator::Mvfg if retire => vectors_size,
+            _ => render,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Generator::Dlss => "DLSS",
@@ -563,6 +572,32 @@ struct InputCopies {
     vectors: ID3D12Resource,
     /// Width, height and format of the title's two textures.
     made_for: [(u64, u32, i32); 2],
+}
+
+fn input_sizes_fit(render: [u32; 2], vectors: [u32; 2], made_for: [(u64, u32, i32); 2]) -> bool {
+    [render, vectors].into_iter().zip(made_for).all(|(size, (width, height, _))| {
+        !size.contains(&0) && u64::from(size[0]) <= width && size[1] <= height
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn mvfg_context_matches_the_motion_grid_for_both_vector_resolutions() {
+    let render = [1280, 720];
+    let display = [1920, 1080];
+    assert_eq!(Generator::Mvfg.input_size(render, render, true), render);
+    assert_eq!(Generator::Mvfg.input_size(render, display, true), display);
+    // Switch off: the old render-sized MVFG context.
+    assert_eq!(Generator::Mvfg.input_size(render, display, false), render);
+    for generator in [Generator::Dlss, Generator::Fsr, Generator::Streamline] {
+        assert_eq!(generator.input_size(render, display, true), render);
+        assert_eq!(generator.input_size(render, display, false), render);
+    }
+    let copies = [(1280, 720, 0), (1920, 1080, 0)];
+    assert!(input_sizes_fit(render, display, copies));
+    assert!(!input_sizes_fit(display, display, copies));
+    assert!(!input_sizes_fit(render, [1920, 1081], copies));
+    assert!(!input_sizes_fit(render, [0, 1080], copies));
 }
 
 /// A frame's inputs, from its dispatch to its present.
@@ -1627,12 +1662,15 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
                 "FSR frame generation: context made"
             );
         }
-        Of::Mvfg(context) => tracing::info!(
+        // With the retire fix on, MVFG can allocate depth on its first generation; its
+        // memory is reported after recording (in present). Off keeps the old line here.
+        Of::Mvfg(context) if !crate::perf_flags::mvfg_retire() => tracing::info!(
             picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
             render = format_args!("{}x{}", render[0], render[1]),
-            card_memory_mb = context.memory / (1 << 20),
+            card_memory_mb = context.memory() / (1 << 20),
             "MVFG frame generation: context made"
         ),
+        Of::Mvfg(_) => {}
     }
     Some(Feature { of, made_for: made })
 }
@@ -1952,6 +1990,10 @@ pub(crate) fn present(
         return aside(p, &STEPPED_ASIDE);
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
+    let mvfg_retire = crate::perf_flags::mvfg_retire();
+    if mvfg_retire && generator == Generator::Mvfg && !input_sizes_fit(inputs.render, inputs.vectors_size, inputs.copies.made_for) {
+        return aside(p, &NO_INPUTS);
+    }
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, inputs.planes, inputs.fov, inputs.depth_inverted)) else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -1987,7 +2029,7 @@ pub(crate) fn present(
     let wanted = Made {
         generator,
         picture,
-        render: inputs.render,
+        render: generator.input_size(inputs.render, inputs.vectors_size, mvfg_retire),
         flags: match generator {
             Generator::Mvfg | Generator::Dlss => 0,
             _ => crate::fsrfg::flags(inputs.depth_inverted, inputs.vectors_jittered, inputs.vectors_at_output, format),
@@ -2014,6 +2056,7 @@ pub(crate) fn present(
     // The panel the list names, and whether the first picture is in it.
     let mut panel = None;
     let mut painted = false;
+    let mut replaced_history = None;
     let ran = p.run(host, true, |list| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -2103,13 +2146,19 @@ pub(crate) fn present(
                             outputs: &pictures.generated,
                             size,
                             format,
-                            render: inputs.vectors_size,
+                            // On: the context's motion grid. Off: the old vectors_size,
+                            // which the render-sized context then had to fit (or refuse).
+                            render: if mvfg_retire { feature.made_for.render } else { inputs.vectors_size },
+                            depth_size: inputs.render,
                             vectors_scale: inputs.vectors_scale,
                             planes: inputs.planes,
                             depth_inverted: inputs.depth_inverted,
                             reset,
                         };
-                        failure = context.generate(list, &frame).err();
+                        match context.generate(list, &frame) {
+                            Ok(old) => replaced_history = old,
+                            Err(why) => failure = Some(why),
+                        }
                     }
                 }
                 let to_show: Vec<_> = pictures
@@ -2133,12 +2182,30 @@ pub(crate) fn present(
     });
     // What the list names, until it has run.
     p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone())));
+    // Earlier lists can still name these even though the same MVFG context now owns new copies.
+    if mvfg_retire {
+        if let Some(old) = replaced_history {
+            p.retire(Box::new(old));
+        }
+    }
     if let Some(panel) = panel {
         // Until that list has run (or at once, if it did not).
         p.retire(Box::new(panel));
     }
     match made {
         Some(Some(new)) => {
+            if mvfg_retire {
+                if let Of::Mvfg(context) = &new.of {
+                    let [w, h] = new.made_for.render;
+                    tracing::info!(
+                        picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
+                        render = format_args!("{w}x{h}"),
+                        card_memory_mb = context.memory() / (1 << 20),
+                        generated_each = generated_each(),
+                        "MVFG frame generation: context made"
+                    );
+                }
+            }
             if let Some(old) = p.feature.replace(new) {
                 p.retire(Box::new(old));
             }
