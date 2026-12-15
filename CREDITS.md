@@ -108,3 +108,4 @@ These are not part of this repository. Each keeps its own licence.
 | larpcity/larp PR #6921 | tasoby | GPL-3.0-or-later | World-map drag release outside the window stops panning (`LARP_MAP_DRAG_RELEASE`), adapted to Causeway menumouse.rs. |
 | VODKA PR #2843 | faisalkindi | GPL-3.0-or-later | Root CBV address validation, root_view failure propagation and heap metadata drops (`LARP_ROOT_BIND_VALID`), adapted. |
 | VODKA PR #2858 | Ki4o112 | GPL-3.0-or-later | Pager release epochs and shortened Frame Warp missing-DLL status (`LARP_PAGER_EPOCH`), adapted. |
+| VODKA PR #2892 | skuza-oss/vodka | GPL-3.0-or-later | Release stale ray tracing tables between builds (`LARP_RT_TABLE_RELEASE`), adapted to this tree's single-table `LIVE` cache. |
