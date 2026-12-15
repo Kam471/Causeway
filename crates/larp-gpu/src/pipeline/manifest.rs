@@ -185,6 +185,10 @@ const RUNTIME_ONLY: [&str; 69] = [
     // Lock-free watch fast path (LARP_WATCH_LOCKFREE, VODKA PR #2867):
     // spans bookkeeping only; no pipeline description follows from it.
     "LARP_WATCH_LOCKFREE",
+    // Completed frame generation inputs released after switching off
+    // (LARP_FG_OFF_CLEANUP, VODKA PR #2918): input-copy bookkeeping only;
+    // no pipeline description follows from it.
+    "LARP_FG_OFF_CLEANUP",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
