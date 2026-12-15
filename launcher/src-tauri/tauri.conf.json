@@ -33,6 +33,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "resources": ["payload/**/*"],
     "icon": ["icons/icon.ico"],
     "publisher": "Causeway",
     "shortDescription": "Causeway",

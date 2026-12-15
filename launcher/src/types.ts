@@ -107,6 +107,10 @@ export interface Snapshot {
   iniShadows: IniShadows
   /** nvngx_latewarp.dll was found for Reflex 2 Frame Warp */
   latewarpDll: boolean
+  /** one line when the bundled game files were just installed or updated; absent on older backends */
+  payloadNote?: string | null
+  /** installed/updated/current/payload-older/deferred-game-running of the last payload check */
+  payloadStatus?: string | null
 }
 
 export interface Status {

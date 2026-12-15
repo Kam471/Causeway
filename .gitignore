@@ -86,6 +86,11 @@ Thumbs.db
 # A mod's overlay settings (DLSS Enabler writes it into the folder the launcher runs from)
 /imgui.ini
 __pycache__/
+# The installer payload: filled by the release build (package\play, Causeway.cmd and the
+# built layer exe), bundled into the setup by tauri.conf.json, never committed. Only this
+# readme is tracked, so the folder and the resources glob always resolve.
+/launcher/src-tauri/payload/*
+!/launcher/src-tauri/payload/README.md
 # Launcher build output
 /launcher/node_modules/
 /launcher/dist/

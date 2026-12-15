@@ -8,22 +8,26 @@ You need your own copy of the title's Xbox Series build, version 1.0.2.1 (the fo
 1. Download `Causeway_<version>_x64-setup.exe` from the newest
    [release](https://github.com/Kam471/Causeway/releases/latest).
 2. Run it. It installs the launcher to `C:\Program Files\Causeway` and adds a Start menu
-   shortcut. The installer is not code-signed, so Windows SmartScreen may say the publisher is
+   shortcut. The installer includes the play scripts and the layer: no separate zip is
+   needed. On first use the launcher copies them into your play folder, refreshing them
+   when a newer build arrives and never overwriting saves, settings or `launcher.json`. The installer is not code-signed, so Windows SmartScreen may say the publisher is
    unknown: choose *More info*, then *Run anyway*. You can check the file against the release's
    `SHA256SUMS` first.
 3. Open Causeway from the Start menu. The intro asks for:
-   - a **play folder**: the game build, saves, logs and the shader cache go here, so pick a drive
-     with a few GB free;
+   - a **play folder**: a new empty folder is fine (the game files are copied in), or the
+     folder from an existing zip install. The game build, saves, logs and the shader cache
+     go here, so pick a drive with a few GB free;
    - your **game folder**: the one that holds `game_scarlett_master.exe`.
 4. Press play. The first start builds every shader before the first frame: this takes a while,
    once per version.
 
 The launcher checks this repository's releases and updates itself and the game build, verifying
-each download against `SHA256SUMS`. Your play folder, saves and settings are kept across updates.
+each download against `SHA256SUMS`. Your play folder, saves and settings are kept across updates:
+after an update the bundled scripts and layer are refreshed from the new setup, the rest is yours.
 
 ## The zip (no installer)
 
-Each release also has the game build as a zip, for people who would rather not install anything.
+Each release also has the game build as a zip (still offered), for people who would rather not install anything.
 
 1. Unzip anywhere with a few GB free.
 2. Run `play\configure.cmd` and paste the folder that holds `game_scarlett_master.exe`.

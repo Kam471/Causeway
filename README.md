@@ -17,7 +17,7 @@ tells you what went wrong when something does. No config files to edit.
 ## Install
 
 1. **Download** `Causeway_<version>_x64-setup.exe` from the newest [release](../../releases/latest).
-2. **Run it.** It installs to `C:\Program Files\Causeway` and adds a Start menu shortcut.
+2. **Run it.** It installs to `C:\Program Files\Causeway` and adds a Start menu shortcut. The installer includes the play scripts and the layer, so no separate zip is needed: on first use the launcher copies them into your play folder (pick any new empty folder) without touching saves or settings.
    Windows may warn that the publisher is unknown (the installer is not code-signed): choose
    *More info*, then *Run anyway*.
 3. **Open Causeway** and follow the intro: pick a folder for the play files (saves, logs and the
