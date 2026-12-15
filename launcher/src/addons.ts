@@ -324,7 +324,7 @@ export function playRuntimesHtml(): string {
   const items = rows.map(a => {
     const installing = progress.has(a.id)
     const size = formatSize(a.size)
-    return `<li class="cw-runtime"><span class="cw-runtime-name">${esc(a.name)}</span><span class="cw-runtime-why">${esc(a.why.split('.')[0])}.</span><button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}"${installing ? ' disabled' : ''}>${installing ? 'Installing' : `Install${size ? ` (${size})` : ''}`}</button></li>`
+    return `<li class="cw-runtime" title="${esc(a.why)}"><span class="cw-runtime-name">${esc(a.name)}</span><button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}"${installing ? ' disabled' : ''}>${installing ? 'Installing' : `Install${size ? ` (${size})` : ''}`}</button></li>`
   }).join('')
   return `<div id="cw-play-runtimes" class="cw-runtimes"><p class="cw-runtimes-head">Optional runtimes <span class="cw-ro">one click, hash checked</span></p><ul class="cw-runtime-list">${items}</ul></div>`
 }

@@ -4428,3 +4428,17 @@ input[type='range'] {
   text-align: left;
   white-space: normal;
 }
+
+/* empty alert/recap wrappers must not create flex gaps on Play */
+.play-stack.cw-home > div:empty {
+  display: none;
+}
+
+.cw-runtime {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.cw-runtime .btn {
+  grid-row: 1;
+  grid-column: 2;
+}
