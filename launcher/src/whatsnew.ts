@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.33',
+    lines: [
+      'Layer v41: live pipeline creation reuses identical graphics states, pending pipeline records stay compact until kept, and closing a DirectStorage file releases its queued decoded blocks',
+      'Keeps v1.4.32 low-RAM worker pacing, watchdog feeding and zlib diagnostics, plus v1.4.30 automatic launcher/layer updates with the Yes / No pipeline-rebuild prompt',
+    ],
+  },
+  {
     version: '1.4.32',
     lines: [
       'Layer v40: 16 GiB PCs pause bulk pipeline workers sooner under memory pressure, the title watchdog is fed during long no-frame stalls, and DirectStorage zlib errors say overflow vs incomplete',

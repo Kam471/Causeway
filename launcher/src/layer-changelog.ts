@@ -23,6 +23,18 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 41,
+    name: "Leaner pipeline setup and DirectStorage memory release",
+    summary: "Live pipeline creation reuses identical graphics states, pending pipeline records stay compact until kept, and queued decoded DirectStorage blocks are released when a file closes.",
+    groups: [
+      { title: "Performance and memory", items: [
+        "Live pipeline creation keeps the eight most recent identical graphics states per thread and shares them instead of rebuilding, while recorded streams, keys and shader selection stay unchanged.",
+        "Pending pipeline records no longer reserve space for a full built pipeline while they wait; the built result is allocated only when a successful pipeline is kept, so skipped startup work uses far less memory.",
+        "Closing a DirectStorage file now frees decoded blocks still waiting in the writer queue, while persisted data, open files and a second open of the same archive are untouched.",
+      ] },
+    ],
+  },
+  {
     version: 40,
     name: "Low-RAM worker pacing, watchdog feeding and sharper diagnostics",
     summary: "16 GiB PCs pause bulk pipeline workers sooner when memory gets tight, the title watchdog is fed during long no-frame stalls, and DirectStorage zlib errors distinguish oversized output from truncated streams.",
