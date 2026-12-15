@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.20',
+    lines: [
+      'Layer v27: larpcity stability ports - subrender strict install, fence wait latch, pieces BVH guard/upload accounting, bounded FG anchor wait (all on; switches restore old)',
+      'VODKA 0.7.4 card-copy scoped barriers and descriptor persistent-table epoch (LARP_CARD_BARRIERS, LARP_DESC_TABLE_EPOCH)',
+      'Launcher: VISE add-on pin updated to 0.6.0 (prefix-aware zip, preserves NativeSettings/user plugins, offers Update from 0.3.2)',
+    ],
+  },
+  {
     version: '1.4.19',
     lines: [
       'Add-ons: optional one-click download of the NVIDIA Reflex 2 Frame Warp runtime (nvngx_latewarp.dll) with pinned SHA-256 - never bundled, fetched only on click',
