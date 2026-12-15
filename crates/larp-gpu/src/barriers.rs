@@ -93,6 +93,7 @@ use crate::host::HostList;
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
+const SYNC_DRAW: u32 = 0x2;
 const SYNC_INDEX_INPUT: u32 = 0x4;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
 const SYNC_COMPUTE_SHADING: u32 = 0x80;
@@ -120,6 +121,7 @@ const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
 
 const _: () = {
     use windows::Win32::Graphics::Direct3D12::*;
+    assert!(SYNC_DRAW == D3D12_BARRIER_SYNC_DRAW.0 as u32);
     assert!(SYNC_INDEX_INPUT == D3D12_BARRIER_SYNC_INDEX_INPUT.0 as u32);
     assert!(SYNC_RAYTRACING == D3D12_BARRIER_SYNC_RAYTRACING.0 as u32);
     assert!(SYNC_CLEAR_UAV == D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW.0 as u32);
@@ -1327,6 +1329,108 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
     // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout,
     // `barrier` outlives the call, and `dst` is borrowed from the caller.
     unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// Barriers before/after a card-side constants copy (from vodka 17b0a51 +
+/// 7e11294, GPL-3.0-or-later): the source is waited on only for GPU buffer
+/// writers (shader writes, ClearUAV, copies) and the destination slab only
+/// for the read states it was left in -- never SYNC_ALL / ACCESS_COMMON.
+/// Pure: the masks a copy on a direct and on a compute list records.
+fn card_copy_barriers_before(
+    compute: bool,
+    src: Option<*mut core::ffi::c_void>,
+    dst: *mut core::ffi::c_void,
+    dst_was_readable: bool,
+) -> ([Buffer; 2], usize) {
+    let shader_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
+    // Graphics root/table descriptors are readable while set at execute,
+    // which takes SYNC_DRAW on direct lists besides the shading stages.
+    let dst_read_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_DRAW | SYNC_ALL_SHADING };
+    let writer_sync = shader_sync | SYNC_CLEAR_UAV | SYNC_COPY;
+    let writer_access = ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST;
+    let mut barriers = [Buffer { sync: [0, 0], access: [0, 0], resource: std::ptr::null_mut(), offset: 0, size: u64::MAX }; 2];
+    let mut count = 0;
+    if dst_was_readable {
+        barriers[count] = Buffer {
+            sync: [dst_read_sync, SYNC_COPY],
+            access: [ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE, ACCESS_COPY_DEST],
+            resource: dst,
+            offset: 0,
+            size: u64::MAX,
+        };
+        count += 1;
+    }
+    if let Some(src) = src {
+        barriers[count] = Buffer {
+            sync: [writer_sync, SYNC_COPY],
+            access: [writer_access, ACCESS_COPY_SOURCE],
+            resource: src,
+            offset: 0,
+            size: u64::MAX,
+        };
+        count += 1;
+    }
+    (barriers, count)
+}
+
+fn card_copy_barriers_after(
+    compute: bool,
+    src: Option<*mut core::ffi::c_void>,
+    dst: *mut core::ffi::c_void,
+) -> ([Buffer; 2], usize) {
+    let shader_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
+    let dst_read_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_DRAW | SYNC_ALL_SHADING };
+    let writer_sync = shader_sync | SYNC_CLEAR_UAV | SYNC_COPY;
+    let writer_access = ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST;
+    let mut barriers = [Buffer {
+        sync: [SYNC_COPY, dst_read_sync],
+        access: [ACCESS_COPY_DEST, ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE],
+        resource: dst,
+        offset: 0,
+        size: u64::MAX,
+    }; 2];
+    let mut count = 1;
+    if let Some(src) = src {
+        barriers[count] = Buffer {
+            sync: [SYNC_COPY, writer_sync],
+            access: [ACCESS_COPY_SOURCE, writer_access],
+            resource: src,
+            offset: 0,
+            size: u64::MAX,
+        };
+        count += 1;
+    }
+    (barriers, count)
+}
+
+fn record_buffers(list: &HostList, barriers: &[Buffer]) {
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: barriers.len() as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
+    };
+    // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout,
+    // the barriers outlive the call, and the buffers are borrowed from the caller.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// Before copying a GPU shadow into the list's private card-constants slab
+/// (`HostList::card_constants_at`): makes shader/ClearUAV/copy writes to the
+/// source visible to the copy, and a reused slab writable again. A legacy UAV
+/// barrier alone does not establish that copy-source visibility, so
+/// GPU-written constants could read back stale.
+pub(crate) fn card_copy_before(list: &HostList, src: Option<&ID3D12Resource>, dst: &ID3D12Resource, dst_was_readable: bool) {
+    let (barriers, count) = card_copy_barriers_before(list.compute, src.map(Interface::as_raw), dst.as_raw(), dst_was_readable);
+    if count > 0 {
+        record_buffers(list, &barriers[..count]);
+    }
+}
+
+/// After that copy: the slab is readable as a constant/shader buffer again,
+/// and the source is ordered against later GPU buffer writes (no full drain).
+pub(crate) fn card_copy_after(list: &HostList, src: Option<&ID3D12Resource>, dst: &ID3D12Resource) {
+    let (barriers, count) = card_copy_barriers_after(list.compute, src.map(Interface::as_raw), dst.as_raw());
+    record_buffers(list, &barriers[..count]);
 }
 
 /// Sanitizes an enhanced-barrier `D3D12_BARRIER_SYNC` mask for a
@@ -2545,5 +2649,70 @@ mod narrow_indirect_tests {
         assert_eq!(g.access, [ACCESS_COMMON, ACCESS_COMMON]);
         // The wait after the clamp is not the one before it.
         assert_ne!(Wait::ClampAfter.global(), g);
+    }
+}
+
+#[cfg(test)]
+mod card_copy_barrier_tests {
+    use super::*;
+
+    // From vodka 17b0a51 + 7e11294 (GPL-3.0-or-later), adapted: the scoped
+    // masks the card-constants copy records on direct and compute lists.
+    #[test]
+    fn card_copy_barriers_synchronize_source_and_slab_for_direct_and_compute_lists() {
+        let src = 0x1000usize as *mut core::ffi::c_void;
+        let dst = 0x2000usize as *mut core::ffi::c_void;
+        let readable = ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE;
+        let writer_access = ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST;
+
+        for (compute, expected_shader_sync, expected_dst_read_sync) in [
+            (false, SYNC_ALL_SHADING, SYNC_DRAW | SYNC_ALL_SHADING),
+            (true, SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING),
+        ] {
+            let expected_writer_sync = expected_shader_sync | SYNC_CLEAR_UAV | SYNC_COPY;
+            assert_eq!(expected_writer_sync & SYNC_ALL, 0);
+            assert_eq!(expected_dst_read_sync & SYNC_ALL, 0);
+
+            // Fresh slab + GPU shadow source: only the source, scoped to GPU
+            // buffer writers, becomes copy-source.
+            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, false);
+            assert_eq!(n, 1);
+            assert_eq!(before[0].resource, src);
+            assert_eq!(before[0].sync, [expected_writer_sync, SYNC_COPY]);
+            assert_eq!(before[0].access, [writer_access, ACCESS_COPY_SOURCE]);
+
+            // Already-readable slab + source: slab read -> copy-dest, then source.
+            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, true);
+            assert_eq!(n, 2);
+            assert_eq!(before[0].resource, dst);
+            assert_eq!(before[0].sync, [expected_dst_read_sync, SYNC_COPY]);
+            assert_eq!(before[0].access, [readable, ACCESS_COPY_DEST]);
+            assert_eq!(before[1].resource, src);
+            assert_eq!(before[1].sync, [expected_writer_sync, SYNC_COPY]);
+            assert_eq!(before[1].access, [writer_access, ACCESS_COPY_SOURCE]);
+
+            // No source: nothing before on a fresh slab, only the slab on a reused one.
+            assert_eq!(card_copy_barriers_before(compute, None, dst, false).1, 0);
+            let (before, n) = card_copy_barriers_before(compute, None, dst, true);
+            assert_eq!(n, 1);
+            assert_eq!(before[0].resource, dst);
+
+            // After: slab copy-dest -> readable; source gets the WAR wait for
+            // later GPU buffer writes only.
+            let (after, n) = card_copy_barriers_after(compute, Some(src), dst);
+            assert_eq!(n, 2);
+            assert_eq!(after[0].resource, dst);
+            assert_eq!(after[0].sync, [SYNC_COPY, expected_dst_read_sync]);
+            assert_eq!(after[0].access, [ACCESS_COPY_DEST, readable]);
+            assert_eq!(after[1].resource, src);
+            assert_eq!(after[1].sync, [SYNC_COPY, expected_writer_sync]);
+            assert_eq!(after[1].access, [ACCESS_COPY_SOURCE, writer_access]);
+
+            // After a sourceless copy: only the slab becomes readable.
+            let (after, n) = card_copy_barriers_after(compute, None, dst);
+            assert_eq!(n, 1);
+            assert_eq!(after[0].resource, dst);
+            assert_eq!(after[0].sync, [SYNC_COPY, expected_dst_read_sync]);
+        }
     }
 }

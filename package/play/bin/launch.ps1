@@ -82,6 +82,8 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_REPLAY_DIRTY_FAST = "0"  # on by default (vodka 24c529a): dirty replay setters off recording threads skip the full save/restore/TLS thunk; uncomment for the old full thunk
 # $env:LARP_DESC_SPIN_YIELD = "0"  # on by default (vodka 4d323f0): descriptor record reads yield at 64 spins and sleep after 128 instead of 2048 spins; uncomment for the old 2048-spin budget
 # $env:LARP_FENCE_LATCH = "0"  # on by default (larpcity PR #6859, ExzoTikStyle): a fence wait that reached its value stays reached if a deferred signal rewinds the value (10 then 5); uncomment for the old raw-value wait
+# $env:LARP_CARD_BARRIERS = "0"  # on by default (vodka 17b0a51 + 7e11294): card-side constants copies use scoped enhanced buffer barriers instead of legacy transitions + a (global) UAV barrier; uncomment for the old legacy path
+# $env:LARP_DESC_TABLE_EPOCH = "0"  # on by default (vodka 24c529a): direct descriptor record writes advance the persistent tables' epochs so cached lists refresh; uncomment for copy-only publishing
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---

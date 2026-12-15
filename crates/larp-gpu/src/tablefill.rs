@@ -16,10 +16,12 @@
 //! with no fill before the bind. Each is a table object made once at the
 //! title's init with its address and its layout (the same layout type), and
 //! the objects stand in one array of the title's, read here once the title
-//! has made them ([`persistent`]). Their entries are written only through
-//! the device's `CopyDescriptorsSimple` (`crate::descriptor::copy_simple`),
-//! which tells each write here ([`written`]): a table's count of writes is
-//! what a list built from it stands under.
+//! has made them ([`persistent`]). Their entries are written through the
+//! device's `CopyDescriptorsSimple` (`crate::descriptor::copy_simple`) and
+//! by direct record writes (`crate::descriptor::write_words`: view
+//! creation, texture events, placed records), both of which tell each
+//! write here ([`written`]): a table's count of writes is what a list
+//! built from it stands under.
 //!
 //! A bind call's address is so described in one of two ways or not at all
 //! ([`Described`]); the lists made from a description are `crate::draw`'s
@@ -265,16 +267,77 @@ pub(crate) fn written(dst: u64, len: u64) {
     let Some(p) = PERSISTENT.get() else {
         return;
     };
+    bump(&p.tables, &p.writes, p.low, p.high, dst, len);
+}
+
+/// `written` over given tables and their write counts: the tables the
+/// range `[dst, dst + len)` meets (disjoint, sorted by start) each move
+/// once. Split out so the hit logic is testable on synthetic tables.
+fn bump(tables: &[Table], writes: &[AtomicU64], low: u64, high: u64, dst: u64, len: u64) {
     let end = dst + len;
-    if end <= p.low || dst >= p.high {
+    if end <= low || dst >= high {
         return;
     }
-    // Tables are disjoint: from the last that begins at or before `dst`.
-    let from = p.tables.partition_point(|t| t.start <= dst).saturating_sub(1);
-    for t in p.tables[from..].iter().take_while(|t| t.start < end) {
+    // From the last table that begins at or before `dst`.
+    let from = tables.partition_point(|t| t.start <= dst).saturating_sub(1);
+    for t in tables[from..].iter().take_while(|t| t.start < end) {
         if t.end > dst {
-            p.writes[t.index as usize].fetch_add(1, Relaxed);
+            writes[t.index as usize].fetch_add(1, Relaxed);
         }
+    }
+}
+
+/// Tests only: publish one synthetic persistent table of `slots` slots at
+/// `start` (index 0) so a real `write_words` into a slot there can be
+/// watched through [`writes`]. Set once per test process; ranges in other
+/// tests keep their own addresses and never meet it.
+#[cfg(test)]
+pub(crate) fn install_for_test(start: u64, slots: u64) {
+    let end = start + 32 * slots;
+    let _ = PERSISTENT.set(Persistent {
+        tables: vec![Table { start, end, index: 0 }],
+        layouts: vec![0].into_boxed_slice(),
+        writes: vec![AtomicU64::new(0)].into_boxed_slice(),
+        low: start,
+        high: end,
+    });
+}
+
+#[cfg(test)]
+mod bump_tests {
+    use super::{AtomicU64, Table, bump};
+
+    fn fixture() -> (Vec<Table>, Vec<AtomicU64>) {
+        let tables = vec![
+            Table { start: 0x1000, end: 0x1000 + 32 * 4, index: 0 },
+            Table { start: 0x2000, end: 0x2000 + 32 * 2, index: 1 },
+        ];
+        let writes = vec![AtomicU64::new(0), AtomicU64::new(0)];
+        (tables, writes)
+    }
+
+    fn counts(writes: &[AtomicU64]) -> Vec<u64> {
+        writes.iter().map(|w| w.load(std::sync::atomic::Ordering::Relaxed)).collect()
+    }
+
+    #[test]
+    fn a_one_slot_write_advances_only_the_table_it_lands_in() {
+        let (tables, writes) = fixture();
+        // One descriptor slot (the `write_words` length) in table 0.
+        bump(&tables, &writes, 0x1000, 0x2040, 0x1000 + 32, 1);
+        assert_eq!(counts(&writes), vec![1, 0]);
+        bump(&tables, &writes, 0x1000, 0x2040, 0x2000, 1);
+        assert_eq!(counts(&writes), vec![1, 1]);
+    }
+
+    #[test]
+    fn a_spanning_write_advances_every_table_it_meets_and_misses_move_none() {
+        let (tables, writes) = fixture();
+        bump(&tables, &writes, 0x1000, 0x2040, 0x1040, 0x1000);
+        assert_eq!(counts(&writes), vec![1, 1]);
+        bump(&tables, &writes, 0x1000, 0x2040, 0x9000, 32);
+        bump(&tables, &writes, 0x1000, 0x2040, 0x0800, 32);
+        assert_eq!(counts(&writes), vec![1, 1]);
     }
 }
 

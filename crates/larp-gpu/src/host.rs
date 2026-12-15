@@ -12428,23 +12428,36 @@ impl HostList {
         // SAFETY: an open list; both buffers are live and the ranges inside
         // them (checked above).
         unsafe {
-            // What shaders of this list wrote to the copy before, first.
-            // (Scoped to the copy's source with `LARP_TARGETED_BARRIERS`.)
-            let uav = uav_barrier_or_global(&shadow.buffer);
-            if *readable {
-                let to_copy = transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST);
-                // `LARP_BARRIER_BATCH`: the transition and the wait, one call.
-                if crate::perf_flags::barrier_batch() {
-                    self.list.ResourceBarrier(&[to_copy, uav]);
+            if crate::perf_flags::card_barriers() {
+                // Scoped enhanced barriers (vodka 17b0a51 + 7e11294): the
+                // source's shader/ClearUAV/copy writes become copy-visible
+                // and the slab returns to readable, with no legacy
+                // transition or global UAV drain. The slab is private to
+                // this list and kept in COMMON, so no legacy barrier ever
+                // names it while these are on.
+                crate::barriers::card_copy_before(self, Some(&shadow.buffer), buffer, *readable);
+                self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
+                crate::barriers::card_copy_after(self, Some(&shadow.buffer), buffer);
+            } else {
+                // `LARP_CARD_BARRIERS=0`: the old legacy path exactly --
+                // transitions on the slab and the UAV wait on the source
+                // (a global UAV barrier unless `LARP_TARGETED_BARRIERS`).
+                let uav = uav_barrier_or_global(&shadow.buffer);
+                if *readable {
+                    let to_copy = transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST);
+                    // `LARP_BARRIER_BATCH`: the transition and the wait, one call.
+                    if crate::perf_flags::barrier_batch() {
+                        self.list.ResourceBarrier(&[to_copy, uav]);
+                    } else {
+                        self.list.ResourceBarrier(&[to_copy]);
+                        self.list.ResourceBarrier(&[uav]);
+                    }
                 } else {
-                    self.list.ResourceBarrier(&[to_copy]);
                     self.list.ResourceBarrier(&[uav]);
                 }
-            } else {
-                self.list.ResourceBarrier(&[uav]);
+                self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
+                self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             }
-            self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
-            self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             *readable = true;
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
                 std::ptr::from_ref(shadow) as usize,

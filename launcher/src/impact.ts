@@ -660,6 +660,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Stops a rare hang or hitch when a fence signal is published and rewound before the waiter runs.',
     detail: 'From larpcity PR #6859 by ExzoTikStyle (GPL-3.0-or-later), adapted: each pending fence wait (a blocking title-thread wait or a queue hold) registers its threshold before the layer settles deferred signals, so a 10-then-5 rewind cannot hide a threshold already reached. Current values, direct GPU writes and event handles behave as before; a wait behind queued work does not latch a signal from before it registered. Default on in the layer; a "0" or "off" line restores the old raw-value wait. Not measured on this PC yet, no shader-cache impact.',
   },
+  LARP_CARD_BARRIERS: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a card-side constants copy waits only on its own buffers instead of draining every UAV write, and GPU-written constants stay visible to the copy.',
+    speed: 'meh', ...SAME,
+    simple: 'Copies of GPU-written constants no longer wait for unrelated GPU work.',
+    detail: 'From VODKA 17b0a51 and 7e11294 (GPL-3.0-or-later): HostList::card_constants_at orders its source and private slab with scoped enhanced buffer barriers (shader, ClearUAV and copy writers; SYNC_DRAW added on direct lists) instead of legacy transitions plus a UAV barrier that defaults to a global drain. A legacy UAV barrier does not make compute UAV writes visible to a copy, so GPU-written constants could read stale. Default on in the layer; a "0" or "off" line restores the legacy transitions and UAV barrier exactly. Not measured on this PC yet, no shader-cache impact.',
+  },
+  LARP_DESC_TABLE_EPOCH: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a direct view write refreshes cached persistent descriptor tables instead of leaving them stale.',
+    speed: 'meh', ...SAME,
+    simple: 'A newly created view in a shared descriptor table shows up at the next bind.',
+    detail: 'From VODKA 24c529a (GPL-3.0-or-later): descriptor::write_words (direct view creation including CBVs, texture-event writes and placed records) now publishes tablefill::written(handle, 1) while its stripe guard is held, as copy_simple already did, so cached persistent-table lists keyed on the table write count refresh. CopyDescriptorsSimple keeps its bulk publish. Default on in the layer; a "0" or "off" line restores copy-only publishing. Not measured on this PC yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,
