@@ -162,6 +162,7 @@ import './causeway.css'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'play', label: 'Play', icon: icons.play },
+  { id: 'updates', label: 'Updates & news', icon: icons.down },
   { id: 'achievements', label: 'Achievements', icon: icons.trophy },
   { id: 'friends', label: 'Friends', icon: friendsIcon },
   { id: 'setup', label: 'PC setup', icon: icons.wrench },
@@ -173,7 +174,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 
 /** the pages of easy mode. the rail shows every page in both modes, the others under "more";
  * opening one of those from easy is a visit to advanced */
-const EASY_TABS: Tab[] = ['play', 'achievements', 'friends', 'setup', 'settings']
+const EASY_TABS: Tab[] = ['play', 'updates', 'achievements', 'friends', 'setup', 'settings']
 
 /* the quick controls on the play page and the switches behind them */
 const EXTRAS = [
@@ -1086,6 +1087,8 @@ function pageTitleHtml(): string {
   switch (tab) {
     case 'play':
       return playTitleHtml()
+    case 'updates':
+      return 'Updates and <b>news</b>'
     case 'achievements':
       return 'Your <b>achievements</b>'
     case 'friends':
@@ -1106,6 +1109,8 @@ function pageTitleHtml(): string {
 function pageMeta(): string {
   if (!snap) return ''
   switch (tab) {
+    case 'updates':
+      return 'Launcher and layer versions, what changed and how updates land.'
     case 'achievements':
       return achievementsMeta()
     case 'friends':
@@ -2374,6 +2379,7 @@ function recapCardHtml(): string {
 
 const PAGE_ALIASES: Record<string, string> = {
   play: 'home start game',
+  updates: 'update news changelog release notes version',
   achievements: 'trophy unlocks gamerscore progress',
   friends: 'co-op multiplayer invite join host friends',
   setup: 'pc setup checks driver pagefile auto recommended fix',
@@ -3844,6 +3850,31 @@ function crashLookup(text: string): string {
   return e ? `${shown}: ${e.what} try: ${e.fix}` : `${shown} is not a known crash code. The log usually says more.`
 }
 
+function renderUpdates(): string {
+  if (!snap) return ''
+  const layer = layerNewsFor(snap.build, 8)
+  const known = layerRelease(layerBuildNumber(snap.build))
+  const releases = layer.current ? [layer.current, ...layer.previous] : LAYER_RELEASES.slice(0, 4)
+  return `
+    <div class="settings-shell">
+      <div class="adv-section">
+        <h3 class="adv-section-title">Launcher update</h3>
+        <div class="flat-rows">${updateRowHtml()}</div>
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">Game layer</h3>
+        <div class="flat-rows">
+          ${settingRow('Installed layer', `<span>${esc(snap.build)}</span>`, `<button type="button" class="btn sm" data-action="news-reopen">${icons.chip}<span>What's new</span></button>`)}
+          ${settingRow('Bundled game files', 'The installer carries the play scripts and layer. A launcher update refreshes them on the next start; saves, settings, cache and launcher.json are kept.', `<button type="button" class="btn sm" data-open="play">${icons.folder}<span>Open play folder</span></button>`)}
+          ${known ? '' : settingRow('Layer notes', 'This build is newer than the launcher\'s changelog; the raw release notes are in docs/port-notes.md.', '')}
+        </div>
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">What changed in the game layer</h3>
+        <div class="cw-layer-news">${releases.map(r => layerReleaseHtml(r, known?.version === r.version)).join('')}</div>
+      </div>
+    </div>`
+}
 function renderSetup(): string {
   if (!snap) return ''
   return `
@@ -5600,6 +5631,9 @@ function renderPane(): void {
       pane.innerHTML = renderPlay()
       void loadRecap()
       void loadHistory()
+      break
+    case 'updates':
+      pane.innerHTML = renderUpdates()
       break
     case 'achievements':
       pane.innerHTML = renderAchievements()
