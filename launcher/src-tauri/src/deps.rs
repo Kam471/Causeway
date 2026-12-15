@@ -31,6 +31,17 @@ pub const MANIFEST: &str = r#"[
     "install": { "kind": "installer", "args": ["/install", "/quiet", "/norestart"], "registry": "vcredist_x64" }
   },
   {
+    "id": "frame-warp-runtime",
+    "name": "NVIDIA Reflex 2 Frame Warp runtime 310.7",
+    "why": "Optional: the player-supplied nvngx_latewarp.dll the Frame Warp feature loads. Fetched only when you press its button here; never bundled and never required",
+    "url": "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7/nvngx_latewarp.dll",
+    "sha256": "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2",
+    "size": 931952,
+    "required_when": "optional",
+    "install": { "kind": "file", "target": "bin/dlss/nvngx_latewarp.dll" },
+    "uninstall": ["bin/dlss/nvngx_latewarp.dll"]
+  },
+  {
     "id": "vise",
     "name": "VISE 0.3.2",
     "why": "The script host the in-game menu add-ons run in",
@@ -86,6 +97,8 @@ pub enum RequiredWhen {
     Menu,
     /// the "Variable weather" choice is on and co-op is off
     Weather,
+    /// never required by the switches: listed in settings, fetched only on an explicit click
+    Optional,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -113,6 +126,10 @@ pub enum Install {
         /// files never written over once there (a settings file the player edits)
         #[serde(default)]
         keep: Vec<String>,
+    },
+    /// the download itself is the file: copied (atomically) to `target`, relative to the play folder
+    File {
+        target: String,
     },
     /// run the download with `args`; `registry` names the check that says it is installed
     Installer {
@@ -146,7 +163,8 @@ pub struct Dep {
     #[serde(default)]
     pub signer: Option<String>,
     pub install: Install,
-    /// files (relative to the unzip target) that "remove" deletes; empty: no remove button
+    /// files that "remove" deletes (relative to the unzip target, or to the play folder for a
+    /// single `File`); empty: no remove button
     #[serde(default)]
     pub uninstall: Vec<String>,
 }
@@ -178,14 +196,14 @@ pub fn parse_manifest(text: &str) -> Result<Vec<Dep>> {
                 }
                 Some(target)
             }
-            Install::Game { target, .. } => Some(target),
+            Install::Game { target, .. } | Install::File { target } => Some(target),
             Install::Installer { .. } => None,
         };
         if let Some(t) = target {
             rel_path(t).with_context(|| format!("{}: {t}", d.id))?;
         }
-        if !d.uninstall.is_empty() && !matches!(d.install, Install::Unzip { .. }) {
-            bail!("{}: only an unpacked add-on can be removed", d.id);
+        if !d.uninstall.is_empty() && !matches!(d.install, Install::Unzip { .. } | Install::File { .. }) {
+            bail!("{}: only an unpacked or single-file add-on can be removed", d.id);
         }
         for u in &d.uninstall {
             rel_path(u).with_context(|| format!("{}: {u}", d.id))?;
@@ -298,8 +316,10 @@ pub struct DepView {
     pub why: String,
     pub size: u64,
     pub status: Status,
-    /// needed with the switches as they are now
+    /// needed with the switches as they are now (never true for an optional add-on)
     pub needed: bool,
+    /// an add-on nothing ever requires: it shows in settings, never in the intro check
+    pub optional: bool,
     pub by_game: bool,
     /// it has a remove button (installed, and the manifest lists what to delete)
     pub removable: bool,
@@ -321,6 +341,7 @@ pub fn needed(dep: &Dep, multiplayer: bool, menu: bool, weather: bool) -> bool {
         RequiredWhen::Multiplayer => multiplayer,
         RequiredWhen::Menu => menu,
         RequiredWhen::Weather => weather,
+        RequiredWhen::Optional => false,
     }
 }
 
@@ -334,6 +355,10 @@ fn present(paths: &Paths, dep: &Dep) -> bool {
                 present.iter().all(|f| dir.join(f).is_file())
             }
         }
+        Install::File { target } => match rel_path(target) {
+            Ok(rel) => paths.play.join(rel).is_file(),
+            Err(_) => false,
+        },
         Install::Installer { registry, .. } => registry.as_deref().is_some_and(registry_installed),
     }
 }
@@ -365,6 +390,7 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
             let status = status_of(&d, is_present, records.installed.get(&d.id).map(String::as_str));
             DepView {
                 needed: needed(&d, multiplayer, menu, weather),
+                optional: d.required_when == RequiredWhen::Optional,
                 by_game: matches!(d.install, Install::Game { .. }),
                 removable: is_present && !d.uninstall.is_empty(),
                 id: d.id,
@@ -434,6 +460,7 @@ fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Res
             let whole = !dep.sha256.trim().is_empty() || dep.signer.as_deref().is_some_and(|s| !s.trim().is_empty());
             unzip_picked(paths, &dl, target, remove, empty, files, whole, only, keep)
         }
+        Install::File { target } => copy_verified_file(paths, &dl, target),
         Install::Installer { args, .. } => run_installer(&dl, args),
         Install::Game { .. } => unreachable!(),
     };
@@ -459,13 +486,40 @@ pub fn remove(paths: &Paths, id: &str) -> Result<String> {
 
 fn remove_inner(paths: &Paths, id: &str) -> Result<String> {
     let dep = manifest().into_iter().find(|d| d.id == id).context("Unknown add-on")?;
-    let Install::Unzip { target, .. } = &dep.install else { bail!("{} can't be removed here", dep.name) };
     if dep.uninstall.is_empty() {
         bail!("{} can't be removed here", dep.name);
     }
-    delete_listed(paths, target, &dep.uninstall)?;
+    match &dep.install {
+        Install::Unzip { target, .. } => delete_listed(paths, target, &dep.uninstall)?,
+        // a single-file add-on lists paths relative to the play folder (its one file)
+        Install::File { .. } => delete_file_listed(paths, &dep.uninstall)?,
+        _ => bail!("{} can't be removed here", dep.name),
+    }
     forget_record(&dep.id)?;
     Ok(format!("{} removed", dep.name))
+}
+
+/// Deletes files (relative to the play folder) and then each parent folder that is left
+/// empty. Protected files are never deleted.
+fn delete_file_listed(paths: &Paths, files: &[String]) -> Result<()> {
+    let mut parents = Vec::new();
+    for f in files {
+        let p = paths.play.join(rel_path(f)?);
+        if protected(paths, &p) {
+            continue;
+        }
+        if p.is_file() {
+            fs::remove_file(&p).with_context(|| format!("Deleting {}", p.display()))?;
+        }
+        if let Some(dir) = p.parent() {
+            parents.push(dir.to_path_buf());
+        }
+    }
+    // only when nothing else is in it (remove_dir fails otherwise)
+    for dir in parents {
+        let _ = fs::remove_dir(&dir);
+    }
+    Ok(())
 }
 
 /// Deletes `files` (relative to `target`) and then `target` itself when nothing else is in it.
@@ -697,6 +751,36 @@ fn common_top(names: &[PathBuf]) -> Option<PathBuf> {
     (all_under && any_deeper).then_some(top)
 }
 
+/// Copies one already-downloaded, already-verified file to target (relative to the play
+/// folder) beside itself first: a .part copy is synced, then renamed over the target, so a
+/// failure at any point leaves the file that was there untouched. Never a protected file.
+pub fn copy_verified_file(paths: &Paths, src: &Path, target: &str) -> Result<()> {
+    let dest = paths.play.join(rel_path(target)?);
+    if protected(paths, &dest) {
+        bail!("That folder is never written");
+    }
+    if let Some(dir) = dest.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("Making {}", dir.display()))?;
+    }
+    let part = dest.with_file_name(format!(
+        "{}.part",
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+    ));
+    let copied = (|| -> Result<()> {
+        let mut from = fs::File::open(src).with_context(|| format!("Opening {}", src.display()))?;
+        let mut to = fs::File::create(&part).with_context(|| format!("Writing {}", part.display()))?;
+        std::io::copy(&mut from, &mut to).with_context(|| format!("Writing {}", part.display()))?;
+        to.sync_all().with_context(|| format!("Writing {}", part.display()))?;
+        drop(to);
+        fs::rename(&part, &dest).with_context(|| format!("Writing {}", dest.display()))?;
+        Ok(())
+    })();
+    if copied.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    copied
+}
+
 /// Runs an installer that asks windows for permission itself, and waits for it.
 fn run_installer(exe: &Path, args: &[String]) -> Result<()> {
     let quote = |s: &str| s.replace('\'', "''");
@@ -797,13 +881,13 @@ mod tests {
     fn the_manifest_parses() {
         let deps = manifest();
         let ids: Vec<_> = deps.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["vcredist", "vise", "native-settings", "sixm", "variable-weather"]);
-        let vise = &deps[1];
+        assert_eq!(ids, ["vcredist", "frame-warp-runtime", "vise", "native-settings", "sixm", "variable-weather"]);
+        let vise = deps.iter().find(|d| d.id == "vise").unwrap();
         assert_eq!(vise.required_when, RequiredWhen::Menu);
         assert!(matches!(&vise.install, Install::Unzip { target, remove, .. } if target == "bin/vise" && remove == &["xinput1_4.dll"]));
         assert!(matches!(&deps[0].install, Install::Installer { args, .. } if args == &["/install", "/quiet", "/norestart"]));
-        assert!(matches!(deps[3].install, Install::Game { .. }));
-        assert_eq!(deps[2].after.as_deref(), Some("vise"));
+        assert!(matches!(deps.iter().find(|d| d.id == "sixm").unwrap().install, Install::Game { .. }));
+        assert_eq!(deps.iter().find(|d| d.id == "native-settings").unwrap().after.as_deref(), Some("vise"));
     }
 
     #[test]
@@ -1002,6 +1086,82 @@ mod tests {
     }
 
     #[test]
+    fn frame_warp_runtime_is_optional_and_never_needed() {
+        let d = manifest().into_iter().find(|d| d.id == "frame-warp-runtime").unwrap();
+        assert_eq!(d.name, "NVIDIA Reflex 2 Frame Warp runtime 310.7");
+        assert_eq!(d.url, "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7/nvngx_latewarp.dll");
+        assert_eq!(d.sha256, "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2");
+        assert_eq!(d.size, 931952);
+        assert_eq!(d.required_when, RequiredWhen::Optional);
+        assert_eq!(pin_of(&d), d.sha256);
+        assert!(matches!(&d.install, Install::File { target } if target == "bin/dlss/nvngx_latewarp.dll"));
+        assert_eq!(d.uninstall, ["bin/dlss/nvngx_latewarp.dll"]);
+        // no switch combination ever needs it, so the intro check never counts it
+        for mp in [false, true] {
+            for menu in [false, true] {
+                for weather in [false, true] {
+                    assert!(!needed(&d, mp, menu, weather));
+                }
+            }
+        }
+        assert_eq!(status_of(&d, false, None), Status::Missing);
+        assert_eq!(status_of(&d, true, Some(&pin_of(&d))), Status::Installed);
+        assert_eq!(status_of(&d, true, Some("old")), Status::Update);
+        // an uninstall list is allowed for a File, refused for an Installer
+        let file_json = r#"[{"id":"f","name":"f","why":"","url":"https://x/f.dll","sha256":"","size":1,"required_when":"optional","install":{"kind":"file","target":"bin/f.dll"},"uninstall":["bin/f.dll"]}]"#;
+        assert!(parse_manifest(file_json).is_ok());
+        let inst_json = file_json.replace(r#""kind":"file","target":"bin/f.dll""#, r#""kind":"installer""#);
+        assert!(parse_manifest(&inst_json).is_err());
+        let bad_target = file_json.replace("bin/f.dll", "../f.dll");
+        assert!(parse_manifest(&bad_target).is_err());
+        let bad_when = file_json.replace("optional", "sometimes");
+        assert!(parse_manifest(&bad_when).is_err());
+    }
+
+    #[test]
+    fn a_single_file_copies_atomically_and_removes_cleanly() {
+        let root = std::env::temp_dir().join(format!("causeway-deps-file-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root.clone());
+        let d = manifest().into_iter().find(|d| d.id == "frame-warp-runtime").unwrap();
+        assert!(!present(&paths, &d));
+        // the verified download arrives in a scratch file; copy_verified_file does the rest
+        let src = root.join("download.dll");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&src, "new dll").unwrap();
+        copy_verified_file(&paths, &src, "bin/dlss/nvngx_latewarp.dll").unwrap();
+        let dest = paths.play.join("bin").join("dlss").join("nvngx_latewarp.dll");
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "new dll");
+        assert!(present(&paths, &d));
+        assert!(!dest.with_file_name("nvngx_latewarp.dll.part").exists());
+        // updating over the file that is there works
+        fs::write(&src, "newer dll").unwrap();
+        copy_verified_file(&paths, &src, "bin/dlss/nvngx_latewarp.dll").unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "newer dll");
+        // a failure keeps the file that was there and leaves no .part behind
+        assert!(copy_verified_file(&paths, &root.join("gone.dll"), "bin/dlss/nvngx_latewarp.dll").is_err());
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "newer dll");
+        assert!(!dest.with_file_name("nvngx_latewarp.dll.part").exists());
+        // a protected target is refused before anything is written
+        assert!(copy_verified_file(&paths, &src, "data/nvngx_latewarp.dll").is_err());
+        assert!(!paths.play.join("data").join("nvngx_latewarp.dll").exists());
+        assert!(copy_verified_file(&paths, &src, "../nvngx_latewarp.dll").is_err());
+        // remove: only the listed file goes; a sibling stays, and the folder goes once empty
+        fs::write(paths.play.join("bin").join("dlss").join("sibling.dll"), "mine").unwrap();
+        delete_file_listed(&paths, &["bin/dlss/nvngx_latewarp.dll".to_owned()]).unwrap();
+        assert!(!dest.exists());
+        assert!(paths.play.join("bin").join("dlss").join("sibling.dll").is_file());
+        fs::remove_file(paths.play.join("bin").join("dlss").join("sibling.dll")).unwrap();
+        delete_file_listed(&paths, &["bin/dlss/nvngx_latewarp.dll".to_owned()]).unwrap();
+        assert!(!paths.play.join("bin").join("dlss").exists());
+        // protected files are never deleted
+        let keep = paths.play.join("data").join("keep.bin");
+        fs::create_dir_all(keep.parent().unwrap()).unwrap();
+        fs::write(&keep, "mine").unwrap();
+        delete_file_listed(&paths, &["data/keep.bin".to_owned()]).unwrap();
+        assert!(keep.is_file());
+        let _ = fs::remove_dir_all(&root);
+    }    #[test]
     fn sixm_switches_are_marker_files() {
         let dir = std::env::temp_dir().join(format!("causeway-sixm-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

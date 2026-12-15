@@ -6,8 +6,8 @@ import { test } from 'node:test'
 import { STATUS_TEXT, canInstall, formatSize, missingNeeded, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
 import type { Addon } from '../src/addons-data.ts'
 
-const row = (id: string, status: Addon['status'], needed = true, byGame = false): Addon => ({
-  id, name: id, why: '', size: 1, status, needed, byGame,
+const row = (id: string, status: Addon['status'], needed = true, byGame = false, optional = false): Addon => ({
+  id, name: id, why: '', size: 1, status, needed, byGame, optional,
 })
 
 test('the status words are short and start with a capital', () => {
@@ -26,6 +26,11 @@ test('only missing or outdated add-ons with a hash get a button, and never the g
   assert.ok(!canInstall(row('a', 'missing', true, true)))
   const list = [row('vise', 'missing'), row('native', 'missing'), row('sixm', 'by-game', true, true), row('x', 'missing', false)]
   assert.deepEqual(missingNeeded(list).map(a => a.id), ['vise', 'native'])
+  // an optional add-on (the Frame Warp runtime) can be fetched from settings, but the
+  // intro's one-button install never picks it up: it is never needed
+  const warp = row('frame-warp-runtime', 'missing', false, false, true)
+  assert.ok(canInstall(warp))
+  assert.deepEqual(missingNeeded([warp, row('vise', 'missing')]).map(a => a.id), ['vise'])
 })
 
 test('the automatic update check runs at most once a day and can be off', () => {
