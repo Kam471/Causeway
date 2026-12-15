@@ -120,6 +120,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keeps a ray tracing step from reading past its data.',
     detail: 'Ray tracing index decode stays in its buffer. From upstream kit 3 (larpcity), ab-1228. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_RT_UPDATE_REVALIDATE: {
+    fps: 'not measured', risk: 'safe', why: 'On: a fix from upstream.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Rechecks a ray tracing update before it writes, so a changed source is rebuilt safely.',
+    detail: 'From larpcity PR #6887 by ExzoTikStyle (GPL-3.0-or-later), adapted to Causeway ray tracing builds: an update source is revalidated when the build is recorded, and a fallback full build reacquires a larger reserved span within the range the title gave it. On by default; a "0" or "off" line restores the old reserved-size behaviour. Unit-tested; not measured live yet, no shader-cache impact.',
+  },
   LARP_ALIAS_REVALIDATE: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'fixes a glitch',
