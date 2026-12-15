@@ -2619,7 +2619,7 @@ function renderPlay(): string {
     <div class="play-stack cw-home">
       <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
       ${snap.payloadNote ? `<div class="cw-last cw-home-last"><span class="cw-ro">${esc(snap.payloadNote)}</span></div>` : ''}
-      ${snap.build ? `<div class="cw-last cw-home-last"><span class="cw-ro">Game layer <b class="cw-accent">${esc(snap.build)}</b></span><button type="button" class="btn sm ghost" data-action="news-reopen">${icons.chip}<span>What's new</span></button></div>` : ''}
+      ${snap.build ? `<div class="cw-last cw-home-last cw-layer-band"><span class="cw-ro">Game layer <b class="cw-accent">${esc(snap.build)}</b></span><button type="button" class="btn sm ghost" data-action="news-reopen">${icons.chip}<span>What's new</span></button><button type="button" class="btn sm ghost" data-tab="settings">${icons.down}<span>Optional runtimes</span></button></div>` : ''}
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>

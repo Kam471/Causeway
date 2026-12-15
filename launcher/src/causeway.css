@@ -2505,6 +2505,17 @@
  * sixth pass: the what's new sheet, press to bind, fading notices
  * ------------------------------------------------------------------------ */
 
+.cw-layer-band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.cw-layer-band .cw-ro {
+  margin-right: 2px;
+}
+
 .cw-news {
   position: fixed;
   right: 20px;
