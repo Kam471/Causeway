@@ -798,6 +798,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Readback copies keep their texture until they have run.',
     detail: 'From larpcity PR #6889 by ExzoTikStyle (GPL-3.0-or-later), adapted: each recorded copyback keeps its source host texture alive inside the deferred copy list until the submission completes and is counted, and a released texture forgets its pending first copy before its host copy retires, so no later submission starts a copy of a texture that is going away. Default on in the layer; a "0" or "off" line restores the old behaviour exactly (source dropped after recording, first copy forgotten after retirement). Unit-tested; not measured live yet, no shader-cache impact.',
   },
+  LARP_THIN_LIST_RELEASE: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a list that is done recording lets go of its card-copy notes at once, instead of holding the textures they name into its next recording.',
+    speed: 'meh', ...SAME,
+    simple: 'Finished command lists let go of their card-copy notes straight away.',
+    detail: 'From VODKA pull request 2817 (skuza-oss/vodka, GPL-3.0-or-later), adapted: this tree has no thin back-list pool, so the release sits in HostList::clear, the point where a recording retires; a submitted list has already consumed its notes, so only an abandoned recording changes. Default on in the layer; a "0" or "off" line restores the old behaviour exactly. Unit-tested; not measured live yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,
