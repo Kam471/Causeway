@@ -251,6 +251,9 @@ const INVERTED = [
   'LARP_VODKA_AVX2_COPY',
   'LARP_VODKA_MIPS_TRIM_ONCE',
   'LARP_VODKA_SKIP_USED_BY',
+  // vodka 0.7.4 pickup: on in the build, a commented "0" line restores the old path
+  'LARP_REPLAY_DIRTY_FAST',
+  'LARP_DESC_SPIN_YIELD',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

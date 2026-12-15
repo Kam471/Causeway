@@ -267,22 +267,25 @@ pub(crate) mod how {
     pub(crate) const HEAPS: u8 = 7;
     /// No read of title memory (nothing to copy, or a diagnostics copy
     /// mode).
+    #[cfg(feature = "diagnostics")]
     pub(crate) const NONE: u8 = 8;
     #[cfg(feature = "diagnostics")]
     pub(crate) const N: usize = 9;
 }
 
 /// Outside a step.
+#[cfg(feature = "diagnostics")]
 const NOT_STEP: u8 = u8::MAX;
 
+#[cfg(feature = "diagnostics")]
 thread_local! {
     /// In a copy or fill step: [`how::NONE`] until its first read says how
     /// it went; [`NOT_STEP`] outside one.
     static STEP: std::cell::Cell<u8> = const { std::cell::Cell::new(NOT_STEP) };
 }
 
-/// While it lives, reads of title memory on this thread are a copy or
-/// fill step's ([`step`]).
+/// Tracks a step's first read only for diagnostics. As in larpcity/larp#1260,
+/// keep the same zero-sized guard at call sites without touching TLS otherwise.
 pub(crate) struct Step(());
 
 impl Step {
@@ -294,25 +297,33 @@ impl Step {
 }
 
 impl Drop for Step {
+    #[inline]
     fn drop(&mut self) {
+        #[cfg(feature = "diagnostics")]
         STEP.with(|s| s.set(NOT_STEP));
     }
 }
 
 /// Reads of title memory on this thread are a copy or fill step's until
 /// what it returns is dropped.
+#[inline]
 pub(crate) fn step() -> Step {
+    #[cfg(feature = "diagnostics")]
     STEP.with(|s| s.set(how::NONE));
     Step(())
 }
 
 /// Notes how a read went, if it is a step's first.
+#[inline]
 pub(crate) fn step_read(how: u8) {
+    #[cfg(feature = "diagnostics")]
     STEP.with(|s| {
         if s.get() == how::NONE {
             s.set(how);
         }
     });
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = how;
 }
 
 /// Diagnostics: copy and fill steps since the last line, by producer
@@ -476,5 +487,46 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     {
         let _ = (src, dst, len);
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_guard_is_zero_sized_and_step_read_keeps_working() {
+        assert_eq!(std::mem::size_of::<Step>(), 0);
+        let guard = step();
+        step_read(how::FAULTED);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(guard.how(), how::FAULTED);
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = &guard;
+        drop(guard);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(step().how(), how::NONE);
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn diagnostics_record_only_the_first_read_on_this_thread() {
+        step_read(how::CHANGING);
+        assert_eq!(STEP.get(), NOT_STEP);
+        let first = step();
+        assert_eq!(first.how(), how::NONE);
+        step_read(how::VIEWS);
+        step_read(how::FAULTED);
+        std::thread::spawn(|| {
+            let other = step();
+            step_read(how::HEAPS);
+            assert_eq!(other.how(), how::HEAPS);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(first.how(), how::VIEWS);
+        drop(first);
+        assert_eq!(STEP.get(), NOT_STEP);
+        assert_eq!(step().how(), how::NONE);
     }
 }

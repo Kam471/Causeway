@@ -52,6 +52,7 @@ static INDEX_AT: AtomicUsize = AtomicUsize::new(0);
 static ADDED: [AtomicU8; MAX_ADDED] = [const { AtomicU8::new(0) }; MAX_ADDED];
 static ADDED_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Calls that were run again (diagnostics).
+#[cfg(feature = "diagnostics")]
 static REPLAYED: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
@@ -65,6 +66,24 @@ thread_local! {
 
 /// Where the three rows of the slots' dirty words are (a word per slot).
 static DIRTY_ROWS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+
+/// Whether a dirty setter takes the fast thunk (`LARP_REPLAY_DIRTY_FAST`,
+/// default on; `0` or `off`, trimmed, restores the old full thunk for it).
+fn dirty_fast_from(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .map(str::trim)
+        .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+}
+
+fn replay_dirty_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = dirty_fast_from(std::env::var_os("LARP_REPLAY_DIRTY_FAST").as_deref());
+        tracing::info!(on, "replay: dirty setters use the fast thunk unless off (LARP_REPLAY_DIRTY_FAST=0 restores the full thunk)");
+        on
+    })
+}
 
 /// A detoured function: what runs it as it was. The thunk reads this at +0.
 #[repr(C)]
@@ -115,6 +134,7 @@ extern "C" fn pass(_entry: *const Entry, left: u32) {
         if slot == 0 {
             INDEX_WAS.set(index.read());
             FAKED.set(true);
+            #[cfg(feature = "diagnostics")]
             REPLAYED.fetch_add(1, Ordering::Relaxed);
         }
         index.write(ADDED[slot].load(Ordering::Relaxed));
@@ -155,6 +175,21 @@ extern "C" fn end(entry: *const Entry) {
     }
 }
 
+/// Ends a call of a dirty setter that took the fast thunk (vodka 24c529a):
+/// it never changed DEPTH or the TLS bytes, so it only sets the dirty bits
+/// in the added slots' words.
+extern "C" fn end_dirty(entry: *const Entry) {
+    // SAFETY: an entry of `replay_install`, never freed.
+    let dirty = unsafe { (*entry).dirty };
+    for added in &ADDED[..ADDED_COUNT.load(Ordering::Acquire)] {
+        let slot = added.load(Ordering::Relaxed) as usize + 1;
+        for row in &DIRTY_ROWS {
+            // SAFETY: as in `end`.
+            unsafe { (*((row.load(Ordering::Relaxed) + slot * 4) as *const std::sync::atomic::AtomicU32)).fetch_or(dirty, Ordering::Relaxed) };
+        }
+    }
+}
+
 /// One run of the function at [rbx] with the arguments the thunk saved.
 macro_rules! run {
     () => {
@@ -173,6 +208,22 @@ macro_rules! run {
         movaps xmm2, [rsp + 0xD0]
         movaps xmm3, [rsp + 0xE0]
         call qword ptr [rbx]
+        "
+    };
+}
+
+// Recording threads run the original function directly in both thunks.
+macro_rules! recording_jump {
+    () => {
+        "
+        mov rax, gs:[0x58]
+        add rax, [rip + {tls_slot}]
+        mov rax, [rax]
+        add rax, [rip + {flag_at}]
+        cmp byte ptr [rax], 0
+        je 2f
+        jmp qword ptr [r11]
+    2:
         "
     };
 }
@@ -264,8 +315,54 @@ std::arch::global_asm!(
     end = sym end,
 );
 
+// A dirty setter runs just once, without changing DEPTH or the TLS bytes.
+// Its nested setters can still replay. Keep the register arguments live and
+// forward the eight stack arguments into the new Win64 call frame using
+// volatile xmm4/5. The entry sits above those arguments, outside shadow space.
+// (vodka 24c529a; `LARP_REPLAY_DIRTY_FAST=0` sends dirty setters back through
+// `larp_replay_thunk`, which is kept unchanged for that rollback.)
+std::arch::global_asm!(
+    concat!(
+        "
+        .globl larp_replay_dirty_thunk
+        .def larp_replay_dirty_thunk; .scl 2; .type 32; .endef
+        .seh_proc larp_replay_dirty_thunk
+    larp_replay_dirty_thunk:
+        ",
+        recording_jump!(),
+        "
+        sub rsp, 0x68
+        .seh_stackalloc 0x68
+        .seh_endprologue
+        mov [rsp + 0x60], r11
+        movaps xmm4, [rsp + 0x90]
+        movaps xmm5, [rsp + 0xA0]
+        movaps [rsp + 0x20], xmm4
+        movaps [rsp + 0x30], xmm5
+        movaps xmm4, [rsp + 0xB0]
+        movaps xmm5, [rsp + 0xC0]
+        movaps [rsp + 0x40], xmm4
+        movaps [rsp + 0x50], xmm5
+        call qword ptr [r11]
+        mov [rsp + 0x20], rax
+        movaps [rsp + 0x30], xmm0
+        mov rcx, [rsp + 0x60]
+        call {end_dirty}
+        mov rax, [rsp + 0x20]
+        movaps xmm0, [rsp + 0x30]
+        add rsp, 0x68
+        ret
+        .seh_endproc
+        "
+    ),
+    tls_slot = sym TLS_SLOT,
+    flag_at = sym FLAG_AT,
+    end_dirty = sym end_dirty,
+);
+
 unsafe extern "C" {
     fn larp_replay_thunk();
+    fn larp_replay_dirty_thunk();
 }
 
 /// The first whole instructions of the function at `target`, five bytes or
@@ -359,9 +456,30 @@ pub fn replay_dirty(rows: [usize; 3]) {
     }
 }
 
-/// Calls run again since the process started.
+/// Calls run again since the process started, or zero without diagnostics.
 pub fn replayed() -> usize {
-    REPLAYED.load(Ordering::Relaxed)
+    #[cfg(feature = "diagnostics")]
+    {
+        REPLAYED.load(Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    {
+        0
+    }
+}
+
+/// One stub per function: `mov r11, entry; mov rax, thunk; jmp rax`.
+const STUB: usize = 24;
+
+/// The stub bytes for `entry`, which jump to `thunk` with r11 = `entry`.
+fn stub_code(entry: *const Entry, thunk: unsafe extern "C" fn()) -> [u8; STUB] {
+    let mut code = [0xCCu8; STUB];
+    code[..2].copy_from_slice(&[0x49, 0xBB]);
+    code[2..10].copy_from_slice(&(entry as u64).to_le_bytes());
+    code[10..12].copy_from_slice(&[0x48, 0xB8]);
+    code[12..20].copy_from_slice(&(thunk as *const () as u64).to_le_bytes());
+    code[20..22].copy_from_slice(&[0xFF, 0xE0]);
+    code
 }
 
 /// Detours each function of `functions` (its start, its end, and the dirty
@@ -373,8 +491,6 @@ pub fn replayed() -> usize {
 /// Each range is a whole function of mapped title code; no title code runs
 /// yet.
 pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, DetourError)> {
-    // One stub per function: `mov r11, entry; mov rax, thunk; jmp rax`.
-    const STUB: usize = 24;
     let entries: &'static [Entry] = Vec::leak(functions.iter().map(|&(.., dirty)| Entry { original: AtomicUsize::new(0), dirty }).collect());
     let bytes = (functions.len() * STUB).max(1);
     // SAFETY: a fresh allocation of ours.
@@ -384,12 +500,7 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
         return functions.iter().map(|&(target, ..)| (target, DetourError::NoRoom(target))).collect();
     }
     for (i, entry) in entries.iter().enumerate() {
-        let mut code = [0xCCu8; STUB];
-        code[..2].copy_from_slice(&[0x49, 0xBB]);
-        code[2..10].copy_from_slice(&(entry as *const Entry as u64).to_le_bytes());
-        code[10..12].copy_from_slice(&[0x48, 0xB8]);
-        code[12..20].copy_from_slice(&(larp_replay_thunk as *const () as u64).to_le_bytes());
-        code[20..22].copy_from_slice(&[0xFF, 0xE0]);
+        let code = stub_code(entry as *const Entry, entry.thunk());
         // SAFETY: inside the allocation above, still writable.
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), (stubs + i * STUB) as *mut u8, STUB) };
     }
@@ -412,4 +523,131 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
         }
     }
     failed
+}
+
+impl Entry {
+    fn thunk(&self) -> unsafe extern "C" fn() {
+        self.thunk_with(replay_dirty_fast())
+    }
+
+    /// The thunk for this entry with the fast path on or off: a full entry
+    /// always takes the full thunk; a dirty entry takes the dirty thunk only
+    /// with the fast path on, and otherwise the old full thunk (rollback).
+    fn thunk_with(&self, dirty_fast: bool) -> unsafe extern "C" fn() {
+        if self.dirty == 0 || !dirty_fast { larp_replay_thunk } else { larp_replay_dirty_thunk }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::ffi::OsStr;
+    use std::sync::atomic::AtomicU32;
+
+    thread_local! {
+        static FLAG: Cell<u8> = const { Cell::new(0) };
+        static INDEX: Cell<u8> = const { Cell::new(3) };
+        static CALLS: RefCell<Vec<(u8, u8, u32)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    // Stand in for an installed stub. Let the compiler lay out a real Win64
+    // call, including a floating point argument and all eight stack words.
+    #[unsafe(naked)]
+    unsafe extern "C" fn invoke(
+        _: *const Entry, _: unsafe extern "C" fn(), _: f64, _: u64,
+        _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64,
+    ) -> f64 {
+        std::arch::naked_asm!("mov r11, rcx", "jmp rdx");
+    }
+
+    extern "C" fn setter(
+        _: *const Entry, _: unsafe extern "C" fn(), value: f64, n: u64,
+        a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64,
+    ) -> f64 {
+        CALLS.with_borrow_mut(|calls| calls.push((FLAG.get(), INDEX.get(), DEPTH.get())));
+        if [n, a, b, c, d, e, f, g, h] == [4, 5, 6, 7, 8, 9, 10, 11, 12] { value } else { -1.0 }
+    }
+
+    #[test]
+    fn dirty_and_full_thunks_forward_arguments_and_respect_recording_slots() {
+        // Use the test executable's own static TLS block (slot zero).
+        let base = block();
+        replay_bytes(0, FLAG.with(|v| v.as_ptr() as usize - base), INDEX.with(|v| v.as_ptr() as usize - base));
+        let rows = [const { [const { AtomicU32::new(1) }; 9] }; 3];
+        replay_dirty(std::array::from_fn(|i| rows[i].as_ptr() as usize));
+        replay_for(&[5, 7]);
+        let call = |dirty| {
+            let entry = Entry { original: AtomicUsize::new(setter as *const () as usize), dirty };
+            // The fast path is pinned on here so the test does not depend on
+            // a LARP_REPLAY_DIRTY_FAST value in the host environment; the
+            // rollback path below pins it off.
+            // SAFETY: invoke and setter have matching signatures, and the
+            // entry, TLS and rows remain live until the thunk returns.
+            let result = unsafe { invoke(&entry, entry.thunk_with(true), 2.5, 4, 5, 6, 7, 8, 9, 10, 11, 12) };
+            assert_eq!(result, 2.5);
+            CALLS.take()
+        };
+        FLAG.set(1);
+        assert_eq!(call(4), [(1, 3, 0)]);
+        FLAG.set(0);
+        assert_eq!(call(2), [(0, 3, 0)]);
+        for row in &rows {
+            assert_eq!(row.each_ref().map(|v| v.load(Ordering::Relaxed)), [1, 1, 1, 1, 1, 1, 3, 1, 3]);
+        }
+        assert_eq!(call(0), [(1, 5, 1), (1, 7, 1), (0, 3, 1)]);
+        assert_eq!(DEPTH.get(), 0);
+        assert_eq!(replayed(), usize::from(cfg!(feature = "diagnostics")));
+        // Rollback: with the fast path off a dirty entry takes the unchanged
+        // full thunk, runs once, sets its bits and leaves DEPTH alone.
+        FLAG.set(0);
+        let legacy = Entry { original: AtomicUsize::new(setter as *const () as usize), dirty: 8 };
+        let thunk = legacy.thunk_with(false);
+        assert_eq!(thunk as *const () as u64, larp_replay_thunk as *const () as u64);
+        // SAFETY: as in the calls above.
+        let result = unsafe { invoke(&legacy, thunk, 2.5, 4, 5, 6, 7, 8, 9, 10, 11, 12) };
+        assert_eq!(result, 2.5);
+        assert_eq!(CALLS.take(), [(0, 3, 0)]);
+        for row in &rows {
+            assert_eq!(row.each_ref().map(|v| v.load(Ordering::Relaxed)), [1, 1, 1, 1, 1, 1, 3 | 8, 1, 3 | 8]);
+        }
+        assert_eq!(DEPTH.get(), 0);
+        replay_for(&[]);
+        replay_dirty([0; 3]);
+        replay_bytes(0, 0, 0);
+    }
+
+    #[test]
+    fn dirty_fast_switch_is_on_unless_zero_or_off() {
+        assert!(dirty_fast_from(None));
+        for v in ["1", "on", "", "true", "yes", "2"] {
+            assert!(dirty_fast_from(Some(OsStr::new(v))), "{v:?} should keep the fast thunk on");
+        }
+        for v in ["0", "off", "OFF", "Off", "0 ", " 0", "off ", "\t0\r\n"] {
+            assert!(!dirty_fast_from(Some(OsStr::new(v))), "{v:?} should restore the full thunk");
+        }
+    }
+
+    #[test]
+    fn thunk_selection_and_stub_bytes_follow_the_dirty_flag_and_switch() {
+        let entry = |dirty| Entry { original: AtomicUsize::new(0), dirty };
+        let full = larp_replay_thunk as *const () as u64;
+        let fast = larp_replay_dirty_thunk as *const () as u64;
+        let clean = entry(0);
+        let dirty = entry(4);
+        assert_eq!(clean.thunk_with(true) as *const () as u64, full);
+        assert_eq!(clean.thunk_with(false) as *const () as u64, full);
+        assert_eq!(dirty.thunk_with(true) as *const () as u64, fast);
+        assert_eq!(dirty.thunk_with(false) as *const () as u64, full);
+        for (bits, fast_on, expected) in [(0, true, full), (0, false, full), (4, true, fast), (4, false, full)] {
+            let e = entry(bits);
+            let code = stub_code(&e as *const Entry, e.thunk_with(fast_on));
+            assert_eq!(&code[..2], &[0x49, 0xBB]);
+            assert_eq!(u64::from_le_bytes(code[2..10].try_into().unwrap()), &e as *const Entry as u64);
+            assert_eq!(&code[10..12], &[0x48, 0xB8]);
+            assert_eq!(u64::from_le_bytes(code[12..20].try_into().unwrap()), expected);
+            assert_eq!(&code[20..22], &[0xFF, 0xE0]);
+            assert!(code[22..].iter().all(|&b| b == 0xCC));
+        }
+    }
 }

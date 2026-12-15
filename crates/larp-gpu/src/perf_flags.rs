@@ -263,6 +263,16 @@ pub(crate) fn texture_due_index() -> bool {
     env_bool(&ON, "LARP_TEXTURE_DUE_INDEX", "texture due index (when cheaper than the scan)")
 }
 
+/// Descriptor record reads yield at 64 spins and sleep 1 ms after 128 failed
+/// checks instead of spinning 2048 times (`LARP_DESC_SPIN_YIELD`, default on;
+/// `0` or `off` restores the 2048-spin budget; source: vodka 4d323f0, whose
+/// 2048-spin predecessor came from larpcity/larp#1419).
+#[inline]
+pub(crate) fn desc_spin_yield() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_DESC_SPIN_YIELD", "descriptor record reads yield at 64 spins and sleep after 128")
+}
+
 /// Whether a value turns an opt-in flag on: only `1`, `on` or `true`
 /// (any case, trimmed). Unset, `0` and anything else leave it off.
 fn opt_in_on(value: Option<&std::ffi::OsStr>) -> bool {
