@@ -98,6 +98,8 @@ import { autosetSectionHtml, autosetTourHtml, checkReoffer, initAutoset, reoffer
 import type { TourAction } from './onboarding'
 import { isKeySwitch, isTypingTarget, keyValue, MODIFIER_KEYS, mouseValue, padIgnoredWhileTyping } from './keybind'
 import { newsSince, readSeen, recentHighlights, SEEN_KEY } from './whatsnew'
+import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor } from './layer-changelog'
+import type { LayerRelease } from './layer-changelog'
 // 1.3: crash advice, live frame time, the cache card's numbers (src/advice.ts)
 import { crashAdvice, driverPage, fpsText, fromFps, parseMeterFps, prepStatsText } from './advice'
 import type { CrashAdvice, LiveFrame, PrepStats } from './advice'
@@ -362,6 +364,8 @@ let tourDone = loadFlag(ONBOARD_KEY, false)
 let tourDir = 0
 /** the what's new sheet, while it is shown */
 let news: News | null = null
+/** the sheet's layer section lists every build, not only the installed one */
+let layerAll = false
 /** the switches page shows only the switches marked new */
 let newOnly = false
 /** the key switch waiting for a key press; '' when none */
@@ -5242,6 +5246,16 @@ function closeNews(remember: boolean): void {
   if (hadFocus) document.querySelector<HTMLElement>('.cw-hero-play')?.focus({ preventScroll: true })
 }
 
+/** one release's notes, grouped by area, in the sheet's list style */
+function layerReleaseHtml(r: LayerRelease, current: boolean): string {
+  const groups = r.groups
+    .map(g => '<p class="cw-layer-group">' + esc(g.title) + '</p><ul class="cw-news-list">' + g.items.map(i => '<li class="cw-news-row">' + esc(i) + '</li>').join('') + '</ul>')
+    .join('')
+  return '<section class="cw-layer-release' + (current ? ' is-current' : '') + '">' +
+    '<p class="cw-layer-title">' + esc(layerLabel(r)) + (current ? ' <span class="cw-layer-now">installed</span>' : '') + '</p>' +
+    '<p class="cw-layer-sum">' + esc(r.summary) + '</p>' + groups + '</section>'
+}
+
 function drawNews(): void {
   const host = el('news-sheet')
   if (!host || !news || !snap) return
@@ -5263,6 +5277,15 @@ function drawNews(): void {
   const highlightsHtml = highlights.length
     ? `<p class="cw-news-sub">Worth a look in recent versions</p><ul class="cw-news-list">${highlights.map(h => `<li class="cw-news-row">${esc(h)}</li>`).join('')}</ul>`
     : ''
+  const layer = layerNewsFor(snap.build, 2)
+  const layerHtml = layer.current
+    ? '<div class="cw-layer-news"><p class="cw-news-sub">Game layer changelog</p>' +
+      layerReleaseHtml(layer.current, true) +
+      (layerAll ? layer.previous.map(r => layerReleaseHtml(r, false)).join('') : '') +
+      (layer.previous.length ? '<button type="button" class="btn sm" data-action="layer-all">' + (layerAll ? 'Show only the installed build' : 'Show the previous ' + layer.previous.length + ' builds') + '</button>' : '') +
+      '</div>'
+    : ''
+  const layerFoot = layer.current ? '<button type="button" class="btn sm" data-action="layer-all">' + (layerAll ? 'Installed build only' : 'All layer changes') + '</button>' : ''
   host.innerHTML = `
     <div class="cw-news-head">
       <h2 class="cw-news-title" id="news-title">What's new</h2>
@@ -5275,7 +5298,9 @@ function drawNews(): void {
          ${more > 0 ? `<p class="cw-news-more">And ${more} more</p>` : ''}`
       : '<p class="cw-news-sub">No new switches came with it.</p>'}
     ${highlightsHtml}
+    ${layerHtml}
     <div class="cw-news-foot">
+      ${layerFoot}
       ${added.length ? `<button type="button" class="btn sm" data-action="news-show">${icons.toggles}<span>See new switches</span></button>` : ''}
       <button type="button" class="btn sm primary" data-action="news-close">Got it</button>
     </div>`
@@ -6140,6 +6165,10 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'news-show':
       closeNews(true)
       showNewSwitches()
+      break
+    case 'layer-all':
+      layerAll = !layerAll
+      drawNews()
       break
     case 'bind-key':
       if (binding === btn.dataset.name) stopBinding()
