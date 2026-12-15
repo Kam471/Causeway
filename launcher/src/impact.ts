@@ -684,6 +684,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A newly created view in a shared descriptor table shows up at the next bind.',
     detail: 'From VODKA 24c529a (GPL-3.0-or-later): descriptor::write_words (direct view creation including CBVs, texture-event writes and placed records) now publishes tablefill::written(handle, 1) while its stripe guard is held, as copy_simple already did, so cached persistent-table lists keyed on the table write count refresh. CopyDescriptorsSimple keeps its bulk publish. Default on in the layer; a "0" or "off" line restores copy-only publishing. Not measured on this PC yet, no shader-cache impact.',
   },
+  LARP_ALTENTER_FIX: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: Alt+Enter stays the layer borderless toggle even behind the Streamline factory proxy, and a DXGI exclusive-fullscreen state reached anyway is left at the next present instead of showing nothing.',
+    speed: 'meh', ...SAME,
+    simple: 'Alt+Enter and Alt+Tab cannot leave a black, unpresenting exclusive-fullscreen swap chain.',
+    detail: 'From VODKA 30e05ef (GPL-3.0-or-later), adapted from Beer-by-Foxhound b001b2f: the no-Alt+Enter window association is made on the factory the swap chain was created through and on the plain system factory (a Streamline proxy may accept it without forwarding), plus a distinct swap-chain parent; activate/size events on the shown window arm one relaxed check at the next present, which leaves DXGI exclusive fullscreen only if it is actually exclusive. Borderless, F2, menu fullscreen, overlay and HDR paths are untouched. Default on in the layer; a "0" or "off" line restores the parent-only association with no recovery. Not measured live yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,
