@@ -176,7 +176,7 @@ jobs:
           $seven = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
           if (Test-Path $seven) {
             $listing = & $seven l $setup.FullName
-            if ($listing -notmatch 'payload\\play\\bin\\larp\.exe' -or $listing -notmatch 'payload\\layer-version\.txt') { throw "installer payload is not in the setup" }
+            if ($listing -notmatch 'payload[\\/]play[\\/]bin[\\/]larp\.exe' -or $listing -notmatch 'payload[\\/]layer-version\.txt') { throw "installer payload is not in the setup" }
           }
       - uses: actions/upload-artifact@v4
         with:
