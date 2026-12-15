@@ -302,6 +302,8 @@ const INVERTED = [
   'LARP_CRASH_DUMP_OUT_OF_PROCESS',
   // larpcity PR #6897 pickup: on in the build, a commented "0" line restores the unguarded Reflex calls
   'LARP_REFLEX_STATE_GATE',
+  // VODKA PR #2808 pickup: on in the build, a commented "0" line restores the old single 4K plane
+  'LARP_FW_UI_PLANE',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

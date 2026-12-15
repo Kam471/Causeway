@@ -15034,9 +15034,7 @@ impl Host {
             // it tagged for DLSS-G; SL_WARPED hands that same picture here so the
             // copy below matches what DLSS-G generates from. Otherwise (FG off, or
             // a present Streamline declined) warp the shown picture directly,
-            // before `over` planes are blended. Recorded before the list's own
-            // brackets of `shown` (record_warp brackets and restores `shown` itself
-            // from its stored layout).
+            // before `over` planes are blended; record_warp brackets `shown` itself.
             let sl_warped = crate::dlssfg::take_streamline_warped();
             // Greppable combo decision for the host side of the hand-off, on change only.
             // The taken side was already debug; a dropped stash can alternate
@@ -15064,7 +15062,8 @@ impl Host {
                 fw_src = Some(warped);
             } else if crate::framewarp::active() {
                 let inputs = crate::dlssfg::take_for_framewarp();
-                if whole
+                if !crate::framewarp::single_plane_blocks_warp(over.is_empty())
+                    && whole
                     && let Some(fw_in) = inputs
                 {
                     let mut work = crate::framewarp::WarpWork::default();

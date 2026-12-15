@@ -178,7 +178,42 @@ pub fn legacy_ui() -> bool {
 /// 3840x2160). Takes no lock: [`applying`] holds the state's.
 fn legacy_ui_at(output: Option<(u32, u32)>) -> bool {
     std::env::var("LARP_LEGACY_UI").as_deref().map(str::trim) != Ok("0")
-        && output.is_some_and(|(w, h)| w > 0 && h > 0 && (w, h) != (3840, 2160))
+        && output.is_some_and(|(w, h)| w > 0 && h > 0 && ((w, h) != (3840, 2160) || fw_ui_plane()))
+}
+
+/// LARP_FW_UI_PLANE read as a value: on unless 0/off/false/no
+/// (trimmed, case-insensitive); unset or unrecognised keeps it on. The
+/// same parse larp_gpu's Frame Warp guard uses for the same variable.
+pub fn fw_ui_plane_enabled(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "false" | "off" | "no")
+    )
+}
+
+/// Whether the run keeps a separate UI overlay plane at a 3840x2160
+/// output (VODKA PR #2808), so the scene plane stays HUD-less for Frame
+/// Warp and DLSS-G. On by default; LARP_FW_UI_PLANE=0 (or
+/// off/false/no) restores the old single plane at 4K, and
+/// LARP_LEGACY_UI=0 turns the plane off first (ui_layout's first arm),
+/// so the back-buffer budget, which reads this, stays matched to what
+/// the title actually makes in both cases. Read once.
+pub fn fw_ui_plane() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        fw_ui_plane_enabled(std::env::var("LARP_FW_UI_PLANE").ok().as_deref())
+            && std::env::var("LARP_LEGACY_UI").as_deref() != Ok("0")
+    })
+}
+
+/// Whether a run at `run` gets a separate UI plane of size `plane`:
+/// the plane differs from the output (the old rule), or it is a
+/// 3840x2160 output with fw_ui_plane on (a plane of the output's
+/// own size, kept separate so the scene plane carries no HUD). An
+/// output whose plane is its own size at any other size keeps the old
+/// no-plane behaviour even with the switch on.
+fn separate_ui_plane(run: (u32, u32), plane: (u32, u32), fw_on: bool) -> bool {
+    (run.0 > 0 && run.1 > 0 && plane != run) || (fw_on && run == (3840, 2160))
 }
 
 /// Whether the title's UI plane takes the output's own shape at 4K height
@@ -1106,9 +1141,12 @@ pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
 /// of back buffers at that size, draws its interface into it and hands both
 /// planes over (`larp_gpu` planes stretches each over the window). With an
 /// output other than 4K it is on at 4K, as the back-buffer budget sized for
-/// that output expects (`apps/larp` hooks' `backbuffer_budget`); at 4K it is
-/// off, as the stock budget expects (a flag the title saved from a run at
-/// another size would otherwise stay on). The size is the run's, from its
+/// that output expects (`apps/larp` hooks' `backbuffer_budget`); at 4K it
+/// is on too while fw_ui_plane is on (the default; VODKA PR #2808),
+/// matched by that budget, so the scene plane stays HUD-less for Frame
+/// Warp and DLSS-G. With the switch off it is off at 4K, as the stock
+/// budget expects (a flag the title saved from a run at another size
+/// would otherwise stay on). The size is the run's, from its
 /// first apply: the title makes its back buffers once.
 ///
 /// # Safety
@@ -1142,9 +1180,13 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
             // `LARP_LEGACY_UI=0`: the UI laid out at the output's own shape
             // (stretched where it is not 16:9), the title's way.
             _ if std::env::var("LARP_LEGACY_UI").as_deref() == Ok("0") => write(block, 0x638, Kind::Bool, 0.0),
-            // A plane of the output's own size is no plane (4K): the title
-            // draws its interface into the output's back buffers.
-            run if ui_plane(run) == run => write(block, 0x638, Kind::Bool, 0.0),
+            // A plane of the output's own size is no plane -- except at
+            // 4K with LARP_FW_UI_PLANE on (separate_ui_plane): there
+            // the title draws its interface into the separate plane and
+            // the output's back buffers stay HUD-less.
+            _ if !separate_ui_plane(*run, ui_plane(*run), fw_ui_plane()) => {
+                write(block, 0x638, Kind::Bool, 0.0)
+            }
             _ => {
                 let (uw, uh) = ui_plane(*run);
                 if first && (uw, uh) != (3840, 2160) {
@@ -1313,7 +1355,7 @@ mod launch_switch_tests {
 
 #[cfg(test)]
 mod ui_plane_tests {
-    use super::ui_plane_for;
+    use super::{fw_ui_plane_enabled, separate_ui_plane, ui_plane_for};
 
     #[test]
     fn off_keeps_the_16_9_plane() {
@@ -1340,6 +1382,33 @@ mod ui_plane_tests {
             assert_eq!(ui_plane_for(output, true), output, "{output:?}");
         }
         assert_eq!(ui_plane_for((5120, 2880), true), (3840, 2160));
+    }
+
+    #[test]
+    fn fw_ui_plane_is_on_unless_rolled_back() {
+        for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("anything")] {
+            assert!(fw_ui_plane_enabled(value), "{value:?}");
+        }
+        for value in [Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("no")] {
+            assert!(!fw_ui_plane_enabled(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_separate_plane_at_4k_only_when_fw_ui_plane_is_on() {
+        // 4K with the switch on: a separate plane at the output's own size.
+        assert!(separate_ui_plane((3840, 2160), (3840, 2160), true));
+        assert!(!separate_ui_plane((3840, 2160), (3840, 2160), false));
+        // Any other output whose plane is its own size stays single-plane
+        // either way (the ultrawide shapes at 2160 high).
+        for output in [(5120, 2160), (7680, 2160)] {
+            assert!(!separate_ui_plane(output, output, true), "{output:?}");
+            assert!(!separate_ui_plane(output, output, false), "{output:?}");
+        }
+        // Below 4K the differing plane is separate either way; no output, no plane.
+        assert!(separate_ui_plane((1920, 1080), (3840, 2160), false));
+        assert!(separate_ui_plane((1920, 1080), (3840, 2160), true));
+        assert!(!separate_ui_plane((0, 0), (3840, 2160), true));
     }
 
     #[test]

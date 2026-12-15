@@ -2746,7 +2746,14 @@ fn streamline_frame(
         .collect();
     let whole = fg_warp_whole(size, window, &over_sizes, crate::planes::exposure_active());
     let wanted_path = crate::framewarp::generation_path(p.field_refused, p.inputs_refused);
-    let path = if whole { wanted_path } else { None };
+    // Single-plane present (no separate UI plane): never warp or tag a
+    // warped picture for DLSS-G, because the HUD is baked into the scene
+    // picture (VODKA PR #2808, LARP_FW_UI_PLANE; off restores the old path).
+    let path = if whole && !crate::framewarp::single_plane_blocks_warp(over.is_empty()) {
+        wanted_path
+    } else {
+        None
+    };
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
     // Streamline wants the vectors normalised (a screen's width is 1): the
     // upscaler's scale (to pixels of the vectors' texture) over that size,

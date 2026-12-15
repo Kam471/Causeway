@@ -100,10 +100,10 @@ mod tests {
     #[test]
     fn each_listed_size_gets_a_back_buffer_budget() {
         // `hooks` `backbuffer_budget_for` (larp's): two buffers of the
-        // output and two of the 4K UI plane (at 4K the UI plane is off: the
-        // output's set only), as our UI pool had them.
+        // output and two of the 4K UI plane (at 4K too, while
+        // LARP_FW_UI_PLANE is on, the default: VODKA PR #2808).
         use crate::hooks::backbuffer_budget_for as budget;
-        assert_eq!(budget(3840, 2160), Some(0x400_0000));
+        assert_eq!(budget(3840, 2160), Some(0x800_0000));
         assert_eq!(budget(3440, 1440), Some(0x6A0_0000));
         assert_eq!(budget(5120, 1440), Some(0x7C0_0000));
         assert_eq!(budget(7680, 2160), Some(0xC00_0000));

@@ -163,6 +163,9 @@ static CALIBRATING_NOW: AtomicBool = AtomicBool::new(false);
 static NGX_FAILED: AtomicBool = AtomicBool::new(false);
 static OUTPUT_FAILED: AtomicBool = AtomicBool::new(false);
 static FIELD_REFUSED: AtomicBool = AtomicBool::new(false);
+/// The last guarded present was single-plane (no separate UI plane):
+/// the warp was skipped so a baked-in HUD does not move with the camera.
+static NO_UI_PLANE: AtomicBool = AtomicBool::new(false);
 static WARPED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
@@ -215,6 +218,42 @@ fn fg_field_enabled(value: Option<&str>) -> bool {
 /// distortion field, and the warp keeps its translation.
 fn fg_align_enabled(value: Option<&str>) -> bool {
     !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
+}
+
+/// LARP_FW_UI_PLANE read as a value: on unless 0/off/false/no
+/// (trimmed, case-insensitive); unset or unrecognised keeps it on. The
+/// same parse larp_hle settings uses for the same variable, which
+/// decides whether a 3840x2160 run presents a separate UI plane.
+fn fw_ui_plane_enabled(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
+}
+
+/// Whether the single-plane guard is on (read once): with it on, a
+/// present with no separate UI plane is never warped, because its HUD
+/// is baked into the scene picture and would move with the camera.
+pub(crate) fn fw_ui_plane_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| fw_ui_plane_enabled(std::env::var("LARP_FW_UI_PLANE").ok().as_deref()))
+}
+
+/// Whether a single-plane present blocks the warp under `guard_on`.
+fn blocked_for_single_plane(single_plane: bool, guard_on: bool) -> bool {
+    guard_on && single_plane
+}
+
+/// Whether this present's warp is blocked for want of a separate UI
+/// plane (LARP_FW_UI_PLANE on and no plane over the scene picture);
+/// also records that fact for the F10 status words.
+pub(crate) fn single_plane_blocks_warp(single_plane: bool) -> bool {
+    let blocked = blocked_for_single_plane(single_plane, fw_ui_plane_on());
+    note_no_ui_plane(blocked);
+    blocked
+}
+
+/// Records whether the last guarded present was single-plane, for the
+/// F10 status words. Cleared by any present that carries a UI plane.
+pub(crate) fn note_no_ui_plane(blocked: bool) {
+    NO_UI_PLANE.store(blocked, Ordering::Relaxed);
 }
 
 fn camera_tuning() -> &'static CameraTuning {
@@ -437,6 +476,7 @@ struct StatusFacts {
     legacy: bool,
     with_fg: bool,
     own_generator: Option<&'static str>,
+    no_ui_plane: bool,
     field_refused: bool,
     ngx_failed: bool,
     /// A sticky NGX failure (CreateFeature/EvaluateFeature set failed on the
@@ -458,6 +498,9 @@ fn status_text(facts: &StatusFacts) -> String {
     }
     if facts.output_failed {
         return "NVIDIA Reflex 2 inactive: the warp output could not be allocated (see the log)".to_owned();
+    }
+    if facts.no_ui_plane {
+        return "NVIDIA Reflex 2 (NGX): single-plane present (no separate UI plane); not warping".to_owned();
     }
     if facts.field_refused {
         return "NVIDIA Reflex 2 (NGX): distortion field refused; frame-generation presents stay unwarped until a resize".to_owned();
@@ -516,6 +559,7 @@ pub fn status() -> String {
         legacy: predictor_from_env() == Predictor::Legacy,
         with_fg: WITH_FG.load(Ordering::Relaxed),
         own_generator,
+        no_ui_plane: NO_UI_PLANE.load(Ordering::Relaxed),
         field_refused: FIELD_REFUSED.load(Ordering::Relaxed),
         ngx_failed: NGX_FAILED.load(Ordering::Relaxed),
         ngx_sticky_failed: ngx_sticky_failed(),
@@ -2328,6 +2372,7 @@ mod tests {
             legacy: false,
             with_fg: true,
             own_generator: None,
+            no_ui_plane: false,
             field_refused: false,
             ngx_failed: false,
             ngx_sticky_failed: false,
@@ -2350,6 +2395,8 @@ mod tests {
         assert!(sticky.contains("unavailable") && !sticky.contains("us GPU"), "{sticky}");
         let out = status_text(&StatusFacts { output_failed: true, ..base });
         assert!(out.contains("could not be allocated"), "{out}");
+        let single = status_text(&StatusFacts { no_ui_plane: true, ..base });
+        assert!(single.contains("single-plane present") && !single.contains("us GPU"), "{single}");
         let field = status_text(&StatusFacts { field_refused: true, ..base });
         assert!(field.contains("distortion field refused"), "{field}");
         let own = status_text(&StatusFacts { own_generator: Some("FSR"), ..base });
@@ -2370,6 +2417,23 @@ mod tests {
         assert_eq!(status_text(&StatusFacts { legacy: true, ..base }), "NVIDIA Reflex 2 (NGX) | with Streamline FG | 42 us GPU | input age 3.0 ms | 1.50 deg");
         let plain = status_text(&StatusFacts { with_fg: false, gpu_us: 0, ..base });
         assert_eq!(plain, "NVIDIA Reflex 2 (NGX)");
+    }
+
+    #[test]
+    fn the_single_plane_guard_is_on_unless_rolled_back() {
+        // LARP_FW_UI_PLANE (VODKA PR #2808): same parse as FG_FIELD/ALIGN.
+        for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("anything")] {
+            assert!(fw_ui_plane_enabled(value), "{value:?}");
+        }
+        for value in [Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("no")] {
+            assert!(!fw_ui_plane_enabled(value), "{value:?}");
+        }
+        // Only a single-plane present under the guard blocks the warp;
+        // with the switch off the old warp-anyway behaviour is exact.
+        assert!(blocked_for_single_plane(true, true));
+        assert!(!blocked_for_single_plane(false, true));
+        assert!(!blocked_for_single_plane(true, false));
+        assert!(!blocked_for_single_plane(false, false));
     }
 
     #[test]
