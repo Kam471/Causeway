@@ -761,7 +761,14 @@ export const IMPACT: Record<string, Impact> = {
     speed: 'meh', ...SAME,
     simple: 'Threads that stop recording give their spare descriptor staging slots back straight away.',
     detail: 'From larpcity PR #6885 by ExzoTikStyle (GPL-3.0-or-later), adapted to Causeway stage.rs: the mines registry is weak and pruned by the sweep (the registry lock is released before any mine is locked or dropped), and Mine returns only its unused slots from Drop, with the free-list guard released before its FrameSet retires its views. Default on in the layer; a "0" or "off" line restores the old strong-registry retention exactly (mines held strongly, never pruned, nothing returned on thread exit). Pure tests cover the slot return, its reuse and the registry prune over a real thread exit, plus an ignored native-D3D12 thread-exit test; not measured live yet, no shader-cache impact (runtime-only in the warm manifest).',
-  },  LARP_FG_RESUME: {
+  },
+  LARP_COPYBACK_RETAIN: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a texture recorded for a readback copy stays alive until that copy has run, instead of being released while the copy is still in flight.',
+    speed: 'meh', ...SAME,
+    simple: 'Readback copies keep their texture until they have run.',
+    detail: 'From larpcity PR #6889 by ExzoTikStyle (GPL-3.0-or-later), adapted: each recorded copyback keeps its source host texture alive inside the deferred copy list until the submission completes and is counted, and a released texture forgets its pending first copy before its host copy retires, so no later submission starts a copy of a texture that is going away. Default on in the layer; a "0" or "off" line restores the old behaviour exactly (source dropped after recording, first copy forgotten after retirement). Unit-tested; not measured live yet, no shader-cache impact.',
+  },
+  LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,
     simple: 'Frame generation comes back after the map, pause or a skipped cutscene.',

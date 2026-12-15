@@ -204,6 +204,7 @@ export const META: Record<string, Meta> = {
   LARP_SRV_REFUSAL_FIX: ['Refused buffer views', 'performance', 'On by default. A refused buffer SRV clears its slot, not the stale view', INV],
   LARP_STREAM_8GB_HEADROOM: ['8 GB stream-pool headroom', 'performance', 'On by default. Auto pool under 10 GiB: room less 4 GiB, at least 2400 MB', INV],
   LARP_STAGE_SLOT_RECLAIM: ['Stage slot reclaim on thread exit', 'performance', 'On by default. Exited threads give back unused staging slots', INV],
+  LARP_COPYBACK_RETAIN: ['Copyback source kept until sent', 'performance', 'On by default. Readback copies keep their texture until they run', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
   LARP_SL_BUFFERS: ['Streamline buffers', 'frames', 'Number of buffers Streamline may use. 2 is the tested value', num('', { step: 1 })],
   LARP_CORES: ['CPU cores', 'performance', 'Off: free gave no gain', pick(is('Free', 'free'), unset('Game decides'))],
