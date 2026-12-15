@@ -351,6 +351,27 @@ impl State {
         found
     }
 
+    /// The caller releases every returned address under the same lock.
+    /// Every piece indexed in a fully returned page overlaps the release.
+    /// Take its list once instead of filtering it again for each piece.
+    /// `release` still removes crossing pieces from neighbouring pages.
+    /// Ranges with either edge unaligned use the exact overlap check
+    /// (`State::meeting`), as before `LARP_PIECES_RELEASE_TAKE`.
+    fn take_for_release(&mut self, a: usize, b: usize) -> Vec<u64> {
+        if !a.is_multiple_of(REACH) || !b.is_multiple_of(REACH) {
+            return self.meeting(a, b);
+        }
+        let mut pages = (a / REACH..b / REACH).filter_map(|part| self.by_system.remove(&part));
+        let mut found = pages.next().unwrap_or_default();
+        for page in pages {
+            found.extend(page);
+        }
+        // Match meeting's order and release a piece spanning pages only once.
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// What waited for submissions that have now finished is free again.
     /// Returns detached buffers/spans so the caller drops them outside `STATE`.
     fn settle(&mut self) -> Vec<SettledDrop> {
@@ -962,7 +983,13 @@ pub(crate) fn released(system: usize, len: usize) {
     }
     let mut g = state();
     let Some(s) = g.as_mut() else { return };
-    for address in s.meeting(system, system + len.max(1)) {
+    // `LARP_PIECES_RELEASE_TAKE=0` restores the old overlap-filtered scan.
+    let found = if crate::perf_flags::pieces_release_take() {
+        s.take_for_release(system, system + len.max(1))
+    } else {
+        s.meeting(system, system + len.max(1))
+    };
+    for address in found {
         s.release(address);
         add(RELEASED, 1);
     }
@@ -1783,4 +1810,79 @@ mod tests {
         assert_eq!(state().as_ref().unwrap().bytes, 0);
         reset_state();
     }
-}
+
+    fn insert_for_release(s: &mut State, address: u64, system: usize, used: usize) {
+        s.pieces.insert(
+            address,
+            Piece {
+                id: address,
+                slot: 0,
+                offset: address,
+                len: (used as u64).max(1).next_multiple_of(UNIT),
+                system,
+                used,
+                object: address as usize,
+                bind: 0,
+                kind: Kind::Placed,
+                written: false,
+                span: None,
+                #[cfg(feature = "diagnostics")]
+                bound: false,
+            },
+        );
+        s.by_object.insert(address as usize, address);
+        for part in system / REACH..=(system + used.max(1) - 1) / REACH {
+            s.by_system.entry(part).or_default().push(address);
+        }
+    }
+
+    // `release` touches the `NEXT_REST` mirror, so these take the tests lock like the rest.
+    #[test]
+    fn whole_pages_are_taken_once_in_address_order() {
+        let _guard = PIECES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = State::default();
+        insert_for_release(&mut s, 3 * UNIT, REACH - 1, 2);
+        insert_for_release(&mut s, UNIT, 2 * REACH - 1, 2);
+        insert_for_release(&mut s, 2 * UNIT, 2 * REACH, 0);
+        insert_for_release(&mut s, 4 * UNIT, 3 * REACH, 1);
+        let expected = s.meeting(REACH, 3 * REACH);
+        assert_eq!(expected, [UNIT, 2 * UNIT, 3 * UNIT]);
+        let taken = s.take_for_release(REACH, 3 * REACH);
+        assert_eq!(taken, expected);
+        assert!(!s.by_system.contains_key(&1));
+        assert!(!s.by_system.contains_key(&2));
+        assert_eq!(s.by_system[&0], [3 * UNIT]);
+        for address in taken {
+            s.release(address);
+        }
+        assert!(!s.by_system.contains_key(&0));
+        assert_eq!(s.by_system[&3], [4 * UNIT]);
+        assert_eq!(s.by_object.len(), 1);
+        let units: Vec<_> = s
+            .resting
+            .iter()
+            .map(|(_, rest)| match rest {
+                Rest::Units(_, first, _, _) => *first,
+                Rest::Own(_) => panic!("expected a piece of the shared buffer"),
+            })
+            .collect();
+        assert_eq!(units, [1, 2, 3]);
+        NEXT_REST.store(u64::MAX, Ordering::Release);
+    }
+
+    #[test]
+    fn partial_page_release_preserves_unrelated_pieces() {
+        let _guard = PIECES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = State::default();
+        insert_for_release(&mut s, UNIT, 0, 4096);
+        insert_for_release(&mut s, 32 * UNIT, 4096, 4096);
+        insert_for_release(&mut s, 64 * UNIT, 8192, 4096);
+        assert_eq!(s.take_for_release(0, 4096), [UNIT]);
+        assert_eq!(s.take_for_release(8192, REACH), [64 * UNIT]);
+        assert_eq!(s.take_for_release(4096, 8192), [32 * UNIT]);
+        assert_eq!(s.by_system[&0], [UNIT, 32 * UNIT, 64 * UNIT]);
+        // An empty whole-page range takes nothing, as the old scan found nothing.
+        assert_eq!(s.take_for_release(REACH, REACH), s.meeting(REACH, REACH));
+        assert!(s.by_system.contains_key(&0));
+    }
+    }

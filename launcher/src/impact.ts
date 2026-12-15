@@ -756,6 +756,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Stops brief hitches when streamed buffer uploads are cancelled or race a submission.',
     detail: 'From larpcity PR #6855 by ExzoTikStyle (GPL-3.0-or-later), adapted to the local take() and copy queue: take deducts only queued copies from the upload-byte count (concurrent reservations still being prepared survive) and notifies after unlocking when copies were removed; a cancelled or stale upload deducts its reservation and wakes waiters after unlocking. Default on in the layer; a "0" or "off" line restores zeroing across reservations with no cancellation wakeup. Unit-tested; not measured live yet, no shader-cache impact.',
   },
+  LARP_PIECES_RELEASE_TAKE: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a pager release covering whole pages takes each page\'s piece list once, sorted and deduped as before, instead of re-checking every piece for overlap under the streaming lock.',
+    speed: 'meh', ...SAME,
+    simple: 'Stops brief hitches when streamed geometry pages are handed back in dense areas.',
+    detail: 'From VODKA pull request 2844 (skuza-oss/vodka, GPL-3.0-or-later), adapted to this tree\'s pieces.rs, whose shapes match upstream: a release aligned to whole pages removes each covered page\'s piece list once and reuses the first list for the result; unaligned ranges keep the exact overlap check and crossing pieces are still removed from neighbouring pages on release. Default on in the layer; a "0" or "off" line restores the old overlap-filtered scan exactly. Unit-tested (whole pages, ordering, crossing pieces, partial and empty ranges); not measured live yet, no shader-cache impact.',
+  },
   LARP_CARD_BARRIERS: {
     fps: 'not measured', risk: 'safe', why: 'On by default: a card-side constants copy waits only on its own buffers instead of draining every UAV write, and GPU-written constants stay visible to the copy.',
     speed: 'meh', ...SAME,
