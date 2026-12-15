@@ -743,6 +743,12 @@ export const IMPACT: Record<string, Impact> = {
     speed: 'meh', ...SAME,
     simple: 'Gives an 8 GB card a bigger automatic streaming budget with room left for the rest of the game.',
     detail: 'From larpcity PR #6865 by aptenstudio (GPL-3.0-or-later), adapted to Causeway shapes: Causeway had no automatic stream budget at all (only an explicit --stream-budget lowered the pool), so the switch on takes the automatic budget upstream already had and gives it the new headroom formula; switch off restores Causeway pre-port exactly (no automatic lowering, kept-drop counts summed in the one old log clause). UMA stays a third of the room; at or over 10 GiB nothing automatic happens; an automatic share at or above the title pool is logged at info now, not warn. Upstream Pressure thinning step is not ported: this tree has no Pressure machine to take its pool-full hold out of. Kept-drop reasons (target versus kept-side ceiling) are counted apart in the log. Not measured on this PC yet, no shader-cache impact (runtime-only in the warm manifest).',
+  },
+  LARP_STAGE_SLOT_RECLAIM: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: when a recording thread exits, the staging descriptor slots it took but never used go back to the free list and its sweep entry is pruned, instead of up to a block of slots per exited thread being held for the whole run.',
+    speed: 'meh', ...SAME,
+    simple: 'Threads that stop recording give their spare descriptor staging slots back straight away.',
+    detail: 'From larpcity PR #6885 by ExzoTikStyle (GPL-3.0-or-later), adapted to Causeway stage.rs: the mines registry is weak and pruned by the sweep (the registry lock is released before any mine is locked or dropped), and Mine returns only its unused slots from Drop, with the free-list guard released before its FrameSet retires its views. Default on in the layer; a "0" or "off" line restores the old strong-registry retention exactly (mines held strongly, never pruned, nothing returned on thread exit). Pure tests cover the slot return, its reuse and the registry prune over a real thread exit, plus an ignored native-D3D12 thread-exit test; not measured live yet, no shader-cache impact (runtime-only in the warm manifest).',
   },  LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,

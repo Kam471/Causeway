@@ -2124,7 +2124,51 @@ struct Mine {
     heap_told: u64,
 }
 
-static MINES: Mutex<Vec<Arc<Mutex<Mine>>>> = Mutex::new(Vec::new());
+/// The unused staging slots of a mine whose last strong reference went
+/// -- its thread exited, or the sweep let go of the last it held -- join
+/// the heap's free list, once (slots is emptied). With the reclaim
+/// switch off nothing is given back, as before this port.
+fn return_unused(slots: &mut Vec<u32>, free: &mut Vec<u32>, on: bool) {
+    if on {
+        free.append(slots);
+    }
+}
+
+impl Drop for Mine {
+    fn drop(&mut self) {
+        // Only unused slots return immediately. The set's own Drop
+        // retires its views after this free-list guard is gone.
+        if let Some(heap) = heap() {
+            return_unused(
+                &mut self.slots,
+                &mut heap.free.lock().unwrap_or_else(|e| e.into_inner()),
+                crate::perf_flags::stage_slot_reclaim(),
+            );
+        }
+    }
+}
+
+/// The live mines of registry, dead entries (threads that exited)
+/// pruned from it. Taken under the registry's lock by the sweep; the
+/// upgraded references are used after that lock is released.
+fn prune_mines(registry: &mut Vec<Weak<Mutex<Mine>>>) -> Vec<Arc<Mutex<Mine>>> {
+    let mut live = Vec::with_capacity(registry.len());
+    registry.retain(|entry| match entry.upgrade() {
+        Some(mine) => {
+            live.push(mine);
+            true
+        }
+        None => false,
+    });
+    live
+}
+
+/// The mines the sweep looks through: weak references, so a recording
+/// thread that exits lets its mine go (its unused slots return then;
+/// see Mine's Drop). With LARP_STAGE_SLOT_RECLAIM off, the mines
+/// are held strongly in MINES_HELD instead, exactly as before.
+static MINES: Mutex<Vec<Weak<Mutex<Mine>>>> = Mutex::new(Vec::new());
+static MINES_HELD: Mutex<Vec<Arc<Mutex<Mine>>>> = Mutex::new(Vec::new());
 
 thread_local! {
     static MINE: Arc<Mutex<Mine>> = {
@@ -2137,7 +2181,11 @@ thread_local! {
             heap: Vec::new(),
             heap_told: u64::MAX,
         }));
-        MINES.lock().unwrap_or_else(|e| e.into_inner()).push(mine.clone());
+        if crate::perf_flags::stage_slot_reclaim() {
+            MINES.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&mine));
+        } else {
+            MINES_HELD.lock().unwrap_or_else(|e| e.into_inner()).push(mine.clone());
+        }
         mine
     };
 }
@@ -2391,8 +2439,11 @@ fn range(view: &View) -> Option<(u64, u64)> {
 /// the sets of threads that make views no more. Called before a submission
 /// starts, by the thread that submits.
 pub(crate) fn sweep() {
+    sweep_at(crate::frame::current());
+}
+
+fn sweep_at(frame: u64) {
     static SWEPT: AtomicU64 = AtomicU64::new(0);
-    let frame = crate::frame::current();
     let last = SWEPT.load(Relaxed);
     if frame < last + SWEEP_FRAMES || SWEPT.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
         return;
@@ -2456,7 +2507,25 @@ pub(crate) fn sweep() {
         drop(unindexed);
     }
     // Threads that make views of per-frame memory no more: their sets end.
-    let mines: Vec<Arc<Mutex<Mine>>> = MINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if crate::perf_flags::stage_slot_reclaim() {
+        // Release the registry before locking a mine or dropping its last
+        // strong reference: a worker can exit while the sweep holds that
+        // reference, and its unused slots return from there, not under
+        // this lock.
+        let mines = {
+            let mut registry = MINES.lock().unwrap_or_else(|e| e.into_inner());
+            prune_mines(&mut registry)
+        };
+        end_idle_sets(mines, frame);
+    } else {
+        // The old behaviour exactly: the strong registry is never pruned.
+        let mines: Vec<Arc<Mutex<Mine>>> = MINES_HELD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        end_idle_sets(mines, frame);
+    }
+}
+
+/// Ends the sets held idle past SWEEP_FRAMES in mines.
+fn end_idle_sets(mines: Vec<Arc<Mutex<Mine>>>, frame: u64) {
     for mine in mines {
         let Ok(mut mine) = mine.try_lock() else { continue };
         if frame >= mine.framed_in + 4 * SWEEP_FRAMES {
@@ -2837,5 +2906,114 @@ mod check_word_tests {
         assert_ne!(base, check_word(9, 2, 3));
         assert_ne!(base, check_word(1, 9, 3));
         assert_ne!(base, check_word(1, 2, 9));
+    }
+}
+
+#[cfg(test)]
+mod slot_reclaim_tests {
+    use super::{FrameSet, Map, Mine, prune_mines, return_unused};
+    use std::sync::{Arc, Mutex, Weak};
+
+    fn mine(slots: Vec<u32>) -> Arc<Mutex<Mine>> {
+        Arc::new(Mutex::new(Mine {
+            slots,
+            set: FrameSet::new(),
+            framed_in: 0,
+            fallback: Map::default(),
+            made: 0,
+            heap: Vec::new(),
+            heap_told: u64::MAX,
+        }))
+    }
+
+    #[test]
+    fn reclaim_returns_unused_slots_once_and_they_are_reused() {
+        let mut slots = vec![3, 7, 9];
+        let mut free = vec![1];
+        return_unused(&mut slots, &mut free, true);
+        assert!(slots.is_empty());
+        assert_eq!(free, [1, 3, 7, 9]);
+        // A later slot taken from the free list's tail -- as Mine::slot
+        // drains it -- is one of the reclaimed slots.
+        assert_eq!(free.pop(), Some(9));
+        // Empty now: a second return gives nothing back twice.
+        return_unused(&mut slots, &mut free, true);
+        assert_eq!(free, [1, 3, 7]);
+    }
+
+    #[test]
+    fn reclaim_off_keeps_the_old_slots() {
+        let mut slots = vec![3, 7, 9];
+        let mut free = vec![1];
+        return_unused(&mut slots, &mut free, false);
+        assert_eq!(slots, [3, 7, 9]);
+        assert_eq!(free, [1]);
+    }
+
+    #[test]
+    fn prune_removes_an_exited_thread_and_keeps_the_live_mine() {
+        let live = mine(vec![1]);
+        let dead: Weak<Mutex<Mine>> = std::thread::spawn(|| Arc::downgrade(&mine(vec![2]))).join().unwrap();
+        assert!(dead.upgrade().is_none());
+        let live_weak = Arc::downgrade(&live);
+        let mut registry = vec![live_weak.clone(), dead];
+        let mines = prune_mines(&mut registry);
+        assert_eq!(registry.len(), 1);
+        assert!(registry[0].ptr_eq(&live_weak));
+        assert_eq!(mines.len(), 1);
+        assert!(Arc::ptr_eq(&mines[0], &live));
+    }
+
+    #[test]
+    #[ignore = "requires a D3D12 device for the staging heap, and a process where no other test made the region"]
+    fn thread_exit_returns_only_unused_slots_after_the_last_mine_reference() {
+        use super::{BLOCK, REGION, heap, region_in, use_region, with_mine};
+        use windows::Win32::Graphics::Direct3D12::*;
+        if REGION.get().is_some() {
+            eprintln!("skipped: another test already made the staging region in this process");
+            return;
+        }
+        let Some(host) = crate::host::host() else {
+            eprintln!("skipped: no host GPU here");
+            return;
+        };
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: BLOCK,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            ..Default::default()
+        };
+        // SAFETY: the live device creates a heap of BLOCK descriptors of the requested type.
+        let object: ID3D12DescriptorHeap = unsafe { host.device.CreateDescriptorHeap(&desc) }.unwrap();
+        // SAFETY: object is live and step is queried for its descriptor type.
+        let (start, step) = unsafe {
+            (object.GetCPUDescriptorHandleForHeapStart(), host.device.GetDescriptorHandleIncrementSize(desc.Type))
+        };
+        use_region(&object, start.ptr, step, 0, BLOCK, None);
+        if !region_in(&object) {
+            eprintln!("skipped: another test made the staging region first");
+            return;
+        }
+        let heap = heap().unwrap();
+        for held_by_sweep in [false, true] {
+            let (used, set, held) = std::thread::spawn(move || {
+                let (used, set) = with_mine(|mine| (mine.slot(heap).unwrap(), Arc::downgrade(&mine.set)));
+                let own = super::MINE.with(|m| Arc::downgrade(m));
+                let held = held_by_sweep.then(|| own.upgrade().unwrap());
+                (used, set, held)
+            })
+            .join()
+            .unwrap();
+            if held_by_sweep {
+                assert!(heap.free.lock().unwrap().is_empty());
+                assert!(set.upgrade().is_some());
+            }
+            drop(held);
+            let mut free = heap.free.lock().unwrap();
+            free.sort_unstable();
+            assert_eq!(*free, (0..BLOCK).filter(|&slot| slot != used).collect::<Vec<_>>());
+            assert!(set.upgrade().is_none());
+            free.push(used);
+        }
     }
 }
