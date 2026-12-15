@@ -102,6 +102,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Stops a possible crash while ray tracing gets set up.',
     detail: 'Ray tracing setup cannot call a missing function. From upstream kit 3 (larpcity), ab-1228. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_BVH_INDEX_GUARD: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a drawable with no packed indices and no index buffer reads as zero indices instead of dereferencing a null address.',
+    speed: 'meh', ...SAME,
+    simple: 'Stops a rare crash when ray-traced geometry has no index buffer.',
+    detail: 'From larpcity PR #6856 by ExzoTikStyle (GPL-3.0-or-later), adapted: the BVH geometry hook counts indices through a helper that returns 0 when neither packed triangle indices nor a plain index buffer exist, instead of reading index metadata at a null address plus 8. Packed indices still win over a plain index buffer when both exist. Default on in the layer; a "0" or "off" line restores the old unguarded read. Unit-tested; not measured live yet, no shader-cache impact.',
+  },
   LARP_RT_DECODE_BOUNDS: {
     fps: 'no change expected', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
@@ -659,6 +665,12 @@ export const IMPACT: Record<string, Impact> = {
     speed: 'meh', ...SAME,
     simple: 'Stops a rare hang or hitch when a fence signal is published and rewound before the waiter runs.',
     detail: 'From larpcity PR #6859 by ExzoTikStyle (GPL-3.0-or-later), adapted: each pending fence wait (a blocking title-thread wait or a queue hold) registers its threshold before the layer settles deferred signals, so a 10-then-5 rewind cannot hide a threshold already reached. Current values, direct GPU writes and event handles behave as before; a wait behind queued work does not latch a signal from before it registered. Default on in the layer; a "0" or "off" line restores the old raw-value wait. Not measured on this PC yet, no shader-cache impact.',
+  },
+  LARP_PIECES_UPLOAD_ACCOUNT: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a submission deducts only the bytes it actually queued, and a cancelled upload wakes waiters at once instead of after a one-second timeout.',
+    speed: 'meh', ...SAME,
+    simple: 'Stops brief hitches when streamed buffer uploads are cancelled or race a submission.',
+    detail: 'From larpcity PR #6855 by ExzoTikStyle (GPL-3.0-or-later), adapted to the local take() and copy queue: take deducts only queued copies from the upload-byte count (concurrent reservations still being prepared survive) and notifies after unlocking when copies were removed; a cancelled or stale upload deducts its reservation and wakes waiters after unlocking. Default on in the layer; a "0" or "off" line restores zeroing across reservations with no cancellation wakeup. Unit-tested; not measured live yet, no shader-cache impact.',
   },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',

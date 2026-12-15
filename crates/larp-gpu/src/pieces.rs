@@ -52,8 +52,8 @@
 //!   a vertex copy's go up again at each fill ([`filled`]). The copies go
 //!   to the copy queue ahead of the next host submission, which runs behind
 //!   them (`Host::pieces_send`, [`take`]). Upload bytes waiting are bounded
-//!   ([`MOST`]): a making past the bound waits for a submission to take
-//!   them, at most a second. The table's lock protects the table: upload
+//!   ([`MOST`]): a making past the bound waits for a submission or a
+//!   cancellation, at most a second. The table's lock protects the table: upload
 //!   memory is made with no lock held and installed under the lock
 //!   afterwards ([`upload`]).
 //! - **A piece lives as long as its buffer object.** It is made where the
@@ -294,8 +294,10 @@ struct State {
     /// A buffer object's piece.
     by_object: crate::host::FastMap<usize, u64>,
     resting: VecDeque<(u64, Rest)>,
-    /// Copies waiting for the next submission, and their bytes.
+    /// Copies waiting for the next submission.
     copies: Vec<crate::host::CopyUp>,
+    /// Queued bytes plus reservations still being prepared by a `go_up`
+    /// outside `STATE` (`LARP_PIECES_UPLOAD_ACCOUNT` on).
     bytes: u64,
     upload: Option<Upload>,
     next_id: u64,
@@ -311,7 +313,8 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// `State::resting` submission number so [`take`] skips `STATE` when idle.
 static HAS_COPIES: AtomicBool = AtomicBool::new(false);
 static NEXT_REST: AtomicU64 = AtomicU64::new(u64::MAX);
-/// Signalled when a submission took what waited.
+/// Signalled when a submission or a cancellation frees upload space
+/// (`LARP_PIECES_UPLOAD_ACCOUNT` on).
 static DRAINED: Condvar = Condvar::new();
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
@@ -799,7 +802,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     let Some((buffer, offset, data)) = upload else {
         add(NO_UPLOAD, 1);
         said_once(&SAID_UPLOAD, "pieces: no upload memory; a piece's bytes did not go up (said once; counted)");
-        release_room(len as u64);
+        release_room(state(), len as u64);
         return;
     };
     // SAFETY: the upload memory cut for these `len` bytes.
@@ -811,7 +814,9 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     let s = g.get_or_insert_with(State::default);
     let Some(to) = s.pieces.get(&address).filter(|p| p.id == id).and_then(|p| Some((s.buffers.get(&p.slot)?.resource.clone(), p.offset)))
     else {
-        s.bytes = s.bytes.saturating_sub(len as u64);
+        // Stale piece: hand the reservation back and wake DRAINED waiters
+        // (release_room notifies only after dropping the lock).
+        release_room(g, len as u64);
         return;
     };
     let (to, offset_in) = to;
@@ -826,8 +831,8 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     HAS_COPIES.store(true, Ordering::Release);
 }
 
-/// Waits, if upload bytes over the bound wait for a submission, until one
-/// took them (at most a second, counted); then counts `len` with them.
+/// Waits up to a second for room, then reserves `len` through preparation
+/// and queueing until the copy is taken or cancelled.
 fn wait_for_room(len: u64) {
     let mut g = state();
     let busy = |g: &Option<State>| g.as_ref().is_some_and(|s| s.bytes > 0 && s.bytes + len > MOST);
@@ -846,8 +851,24 @@ fn wait_for_room(len: u64) {
     g.get_or_insert_with(State::default).bytes += len;
 }
 
-fn release_room(len: u64) {
-    if let Some(s) = state().as_mut() {
+fn release_room(g: std::sync::MutexGuard<'_, Option<State>>, len: u64) {
+    release_room_with(g, len, crate::perf_flags::pieces_upload_account())
+}
+
+/// Hands one `go_up` reservation back. Accounted (the default): deduct
+/// `len` (every reservation is released or taken exactly once, so this
+/// cannot underflow), drop the lock, then wake `DRAINED` waiters so a
+/// cancelled upload does not stall them to their timeout. Unaccounted
+/// (`LARP_PIECES_UPLOAD_ACCOUNT=0`): the old saturating deduct under the
+/// lock, with no wakeup.
+fn release_room_with(mut g: std::sync::MutexGuard<'_, Option<State>>, len: u64, accounted: bool) {
+    if accounted {
+        if let Some(s) = g.as_mut() {
+            s.bytes -= len;
+            drop(g);
+            DRAINED.notify_all();
+        }
+    } else if let Some(s) = g.as_mut() {
         s.bytes = s.bytes.saturating_sub(len);
     }
 }
@@ -855,6 +876,17 @@ fn release_room(len: u64) {
 /// The copies waiting for the submission about to start (`Host::pieces_send`,
 /// ahead of its lists).
 pub(crate) fn take() -> Vec<crate::host::CopyUp> {
+    take_accounted(crate::perf_flags::pieces_upload_account())
+}
+
+/// `take` with the accounting shape named: accounted (the default) deducts
+/// only the byte sum of the copies actually queued, so reservations a
+/// concurrent `go_up` is still preparing survive the take; unaccounted
+/// (`LARP_PIECES_UPLOAD_ACCOUNT=0`) zeroes `bytes` across those active
+/// reservations, exactly as before. `DRAINED` is notified after the lock
+/// is dropped: on the accounted path only when queued copies were removed,
+/// on the old path when any bytes were counted.
+fn take_accounted(accounted: bool) -> Vec<crate::host::CopyUp> {
     if !HAS_COPIES.load(Ordering::Acquire)
         && NEXT_REST.load(Ordering::Acquire) > crate::host::submissions().1
     {
@@ -865,13 +897,21 @@ pub(crate) fn take() -> Vec<crate::host::CopyUp> {
     let settled_drop = s.settle();
     let copies = std::mem::take(&mut s.copies);
     HAS_COPIES.store(false, Ordering::Release);
-    let had = s.bytes;
-    s.bytes = 0;
+    let notify = if accounted {
+        for q in &copies {
+            s.bytes -= q.len;
+        }
+        !copies.is_empty()
+    } else {
+        let had = s.bytes;
+        s.bytes = 0;
+        had != 0
+    };
     drop(g);
     if !settled_drop.is_empty() {
         crate::host::reap_now(0, settled_drop);
     }
-    if had != 0 {
+    if notify {
         DRAINED.notify_all();
     }
     copies
@@ -1582,5 +1622,165 @@ pub(crate) fn report(frames: f64) {
         for line in std::mem::take(&mut *OVER_NAMED.lock().unwrap_or_else(|e| e.into_inner())).iter() {
             tracing::debug!("  pieces, a buffer object made over bytes of a live piece: {line}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Serializes the tests below: they share the process-wide `STATE`.
+    static PIECES_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn reset_state() {
+        // Drop the old state (and any D3D12 buffers in it) outside `STATE`.
+        let old = state().take();
+        HAS_COPIES.store(false, Ordering::Release);
+        NEXT_REST.store(u64::MAX, Ordering::Release);
+        drop(old);
+    }
+
+    /// A settled release makes `take` visit `STATE` even with no queued copies.
+    fn visit_with_rest() {
+        state().as_mut().unwrap().resting.push_back((0, Rest::Units(0, 0, 1, None)));
+        // Release pairs with take's Acquire load of the earliest release.
+        NEXT_REST.store(0, Ordering::Release);
+    }
+
+    /// Run the ignored test alone and let only its child use the process-wide piece state.
+    fn in_test_child(test: &str) -> bool {
+        const CHILD: &str = "LARP_TEST_PIECE_BUFFER_CHILD";
+        if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new(test)) {
+            return true;
+        }
+        let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", test, "--ignored", "--nocapture"])
+            .env(CHILD, test)
+            .output()
+            .expect("the test binary started again");
+        let report = String::from_utf8_lossy(&out.stdout);
+        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && report.contains("test result: ok. 1 passed;"), "{report}");
+        false
+    }
+
+    #[test]
+    fn take_keeps_uploads_still_being_prepared() {
+        let _guard = PIECES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_state();
+        // Reserve directly to simulate two go_up calls before either queues its copy.
+        wait_for_room(37);
+        wait_for_room(19);
+        visit_with_rest();
+        assert!(take_accounted(true).is_empty());
+        assert!(state().as_ref().unwrap().resting.is_empty());
+        assert_eq!(state().as_ref().unwrap().bytes, 56);
+        release_room_with(state(), 19, true);
+        assert_eq!(state().as_ref().unwrap().bytes, 37);
+        release_room_with(state(), 37, true);
+        assert_eq!(state().as_ref().unwrap().bytes, 0);
+        // LARP_PIECES_UPLOAD_ACCOUNT=0: the old take zeroes across both reservations.
+        wait_for_room(37);
+        wait_for_room(19);
+        visit_with_rest();
+        assert!(take_accounted(false).is_empty());
+        assert_eq!(state().as_ref().unwrap().bytes, 0);
+        reset_state();
+    }
+
+    #[test]
+    fn cancelling_an_upload_wakes_waiters_for_room() {
+        let _guard = PIECES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_state();
+        wait_for_room(37);
+        wait_for_room(MOST - 37);
+        // Holding STATE until the wait starts prevents a lost notification.
+        let mut g = state();
+        let cancel = std::thread::spawn(|| release_room_with(state(), MOST - 37, true));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while g.as_ref().unwrap().bytes == MOST {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            let (next, result) = DRAINED.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner());
+            g = next;
+            assert!(!result.timed_out(), "cancellation did not signal DRAINED");
+        }
+        assert_eq!(g.as_ref().unwrap().bytes, 37);
+        drop(g);
+        cancel.join().unwrap();
+        // LARP_PIECES_UPLOAD_ACCOUNT=0: the same release deducts under the
+        // lock with no wakeup of its own (DRAINED is process-wide, so a
+        // foreign notify can still wake this waiter; assert the deduct,
+        // observed after short waits, not the wakeup's absence).
+        wait_for_room(MOST - 37);
+        let mut g = state();
+        let cancel = std::thread::spawn(|| release_room_with(state(), MOST - 37, false));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while g.as_ref().unwrap().bytes == MOST {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "unaccounted cancellation did not deduct");
+            let slice = left.min(std::time::Duration::from_millis(250));
+            let (next, _) = DRAINED.wait_timeout(g, slice).unwrap_or_else(|e| e.into_inner());
+            g = next;
+        }
+        drop(g);
+        cancel.join().unwrap();
+        assert_eq!(state().as_ref().unwrap().bytes, 37);
+        release_room_with(state(), 37, true);
+        assert_eq!(state().as_ref().unwrap().bytes, 0);
+        reset_state();
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 upload and destination buffers"]
+    fn take_releases_only_queued_bytes_after_a_stale_upload() {
+        // Other hardware tests can drain the shared queue through Host::execute.
+        if !in_test_child("pieces::tests::take_releases_only_queued_bytes_after_a_stale_upload") {
+            return;
+        }
+        let _guard = PIECES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(host) = crate::host::host() else {
+            eprintln!("skipped: no compatible D3D12 device");
+            return;
+        };
+        reset_state();
+        const ADDRESS: u64 = 0x1_0000_0000;
+        let resource = host.uav_buffer(crate::hostmem::Pool::Geometry, UNIT).expect("piece buffer");
+        let bytes = [0x55u8; 64];
+        let id = 7;
+        {
+            let mut g = state();
+            let s = g.get_or_insert_with(State::default);
+            s.buffers.insert(0, Buffer { resource, slots: 1, free: None, sparse: None });
+            s.pieces.insert(
+                ADDRESS,
+                Piece {
+                    id,
+                    slot: 0,
+                    offset: 0,
+                    len: 64,
+                    system: bytes.as_ptr() as usize,
+                    used: 64,
+                    object: 0,
+                    bind: 0,
+                    kind: Kind::Other,
+                    written: false,
+                    span: None,
+                    #[cfg(feature = "diagnostics")]
+                    bound: false,
+                },
+            );
+        }
+        let from = bytes.as_ptr() as usize;
+        wait_for_room(37);
+        go_up(ADDRESS, id, from, 19, 0);
+        go_up(ADDRESS, id - 1, from, 11, 0);
+        go_up(ADDRESS, id, from + 19, 7, 19);
+        assert_eq!(state().as_ref().unwrap().bytes, 63);
+        let copies = take_accounted(true);
+        assert_eq!(copies.iter().map(|c| c.len).collect::<Vec<_>>(), [19, 7]);
+        assert_eq!(state().as_ref().unwrap().bytes, 37);
+        release_room_with(state(), 37, true);
+        assert_eq!(state().as_ref().unwrap().bytes, 0);
+        reset_state();
     }
 }

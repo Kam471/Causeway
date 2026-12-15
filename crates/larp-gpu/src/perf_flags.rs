@@ -181,6 +181,21 @@ pub(crate) fn fence_latch() -> bool {
     )
 }
 
+/// Upload-byte accounting in `pieces::take` / cancellation
+/// (`LARP_PIECES_UPLOAD_ACCOUNT`, default on; `0` or `off` restores the
+/// old zero-across-reservations accounting with no cancellation wakeup).
+/// From larpcity pull request 6855 (ExzoTikStyle, GPL-3.0-or-later),
+/// adapted to Causeway's `take()` (no submission number) and `CopyUp` queue.
+#[inline]
+pub(crate) fn pieces_upload_account() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_PIECES_UPLOAD_ACCOUNT",
+        "pieces take deducts only queued upload bytes and cancellations wake DRAINED waiters",
+    )
+}
+
 #[inline]
 pub(crate) fn opt_release_held() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

@@ -308,6 +308,26 @@ extern "system" fn compute_root_view(context: usize, address: u64, size: u64) ->
     }
 }
 
+/// `LARP_BVH_INDEX_GUARD` (default on): with neither a packed index object nor
+/// a plain index buffer on the drawable, the index count is 0 instead of a
+/// read at `ib + 8` with `ib` 0. From larpcity pull request 6856
+/// (ExzoTikStyle, GPL-3.0-or-later), adapted: the `guarded` argument is the
+/// switch, so `0`/`off` restores the old unguarded read exactly.
+fn bvh_index_guarded() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_BVH_INDEX_GUARD"))
+}
+
+fn bvh_index_count(packed: usize, ib: usize, guarded: bool, read: impl FnOnce(usize) -> u32) -> u32 {
+    if packed != 0 {
+        (read(packed + 0xA) & 0x7F_FFFF).wrapping_mul(3)
+    } else if ib != 0 || !guarded {
+        read(ib + 8)
+    } else {
+        0
+    }
+}
+
 /// In place of `xmem_bvh_title_geometry_from_drawable_q(out, geometry,
 /// opaque, own_format)`: the 48-byte geometry `out` from the drawable's
 /// `geometry` (+8 the vertex buffer, whose +0x40 is its format; +0x10 the
@@ -320,7 +340,7 @@ extern "system" fn bvh_geometry(out: usize, geometry: usize, opaque: u64, own_fo
         let packed = get::<usize>(geometry + 0x40);
         let vb = get::<usize>(geometry + 8);
         let ib = get::<usize>(geometry + 0x10);
-        let indices = if packed != 0 { (get::<u32>(packed + 0xA) & 0x7F_FFFF).wrapping_mul(3) } else { get::<u32>(ib + 8) };
+        let indices = bvh_index_count(packed, ib, bvh_index_guarded(), |addr| get::<u32>(addr));
         let format = get::<usize>(vb + 0x40);
         let flags = ((opaque as u8).wrapping_add(opaque as u8) | (get::<u8>(out) & 0xF8)).wrapping_add(1);
         put::<u8>(out, flags);
@@ -560,7 +580,32 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::buffer_extent;
+    use super::{buffer_extent, bvh_index_count};
+
+    #[test]
+    fn bvh_skips_index_metadata_without_a_buffer() {
+        assert_eq!(bvh_index_count(0, 0, true, |addr| panic!("unexpected read at {addr:#x}")), 0);
+    }
+
+    #[test]
+    fn bvh_prefers_packed_triangles_to_plain_indices() {
+        let read = |addr| match addr {
+            0x100A => 0x0080_0005,
+            0x2008 => 24,
+            _ => panic!("unexpected read at {addr:#x}"),
+        };
+        assert_eq!(bvh_index_count(0, 0x2000, true, read), 24);
+        assert_eq!(bvh_index_count(0x1000, 0, true, read), 15);
+        assert_eq!(bvh_index_count(0x1000, 0x2000, true, read), 15);
+    }
+
+    #[test]
+    fn bvh_unguarded_reads_index_metadata_at_ib_plus_eight() {
+        // LARP_BVH_INDEX_GUARD=0: the old read, at 0x8 when ib is 0 (the
+        // synthetic reader stands in for the memory there).
+        assert_eq!(bvh_index_count(0, 0, false, |addr| addr as u32), 8);
+        assert_eq!(bvh_index_count(0, 0x2000, false, |addr| addr as u32), 0x2008);
+    }
 
     #[test]
     fn rejects_buffer_extent_overflow_before_initial_data_is_copied() {
