@@ -23,6 +23,39 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 32,
+    name: "Staging slots and world-load reservations",
+    summary: "Unused staging slots come back when a recording thread exits, and world-load pipeline reservations no longer race each other.",
+    groups: [
+      { title: "Stability", items: [
+        "When a recording thread exits, the unused staging slots it held are returned instead of being kept forever (on by default).",
+        "World-load pipeline place reservations and worker releases are serialized, so concurrent loads cannot claim or lose the same place (on by default).",
+      ] },
+    ],
+  },
+  {
+    version: 31,
+    name: "8 GB stream-pool headroom",
+    summary: "Stream pools keep headroom on 8 GB cards, and the kept-drop log line is split so it is easier to read.",
+    groups: [
+      { title: "Memory", items: [
+        "Stream pools keep 8 GB headroom instead of assuming more VRAM is free (on by default).",
+        "The kept-drop diagnostic line is split from the main stream log line.",
+      ] },
+    ],
+  },
+  {
+    version: 30,
+    name: "Faster world loads and startup",
+    summary: "World loads no longer stall in the commit guard, and the startup executable is prepared in place.",
+    groups: [
+      { title: "Startup and loading", items: [
+        "The commit guard takes a fast path so a world load does not stall waiting on it (on by default).",
+        "The startup executable is prepared in place instead of through a separate copy step (on by default).",
+      ] },
+    ],
+  },
+  {
     version: 29,
     name: "Reflex and storage robustness",
     summary: "Fewer Reflex mode-reset stalls, and a one-shot recover from a DirectStorage memory-pressure error.",
