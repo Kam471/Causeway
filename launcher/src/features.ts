@@ -184,6 +184,7 @@ export const META: Record<string, Meta> = {
   LARP_DS_LIGHTBAR_TITLE: ['DualSense light bar', 'input', 'The light bar follows the game', B],
   LARP_DS_RUMBLE_CURVE: ['DualSense rumble', 'input', 'PS5 style motor split on a DualSense', B],
   LARP_LATENCY_REPORT: ['Latency in the log', 'diagnostics', 'A PC latency line in play.log every 5 s', B],
+  LARP_REFLEX_STATE_GATE: ['Reflex reports without jams', 'diagnostics', 'On by default. Streamline Reflex calls take turns; 0 = old unsynchronized calls', INV],
   LARP_TDR_ADVICE: ['Removal advice in the log', 'diagnostics', 'On by default. Better removal advice; 0 = old report', INV],
   LARP_BCPACK_AVX2: ['Faster texture decode', 'performance', 'AVX2 texture decoding. Same result', B],
   LARP_JOIN_WAKE: ['Job wake up', 'performance', 'Off: slower here (31.6 vs 33.6 FPS)', INV],

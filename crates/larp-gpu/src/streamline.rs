@@ -37,7 +37,7 @@
 //! carry ([`crate::reflex`]), so the constants and the present match.
 
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock, TryLockError};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -358,7 +358,9 @@ struct Api {
     dlssg_set_options: unsafe extern "C" fn(*const Viewport, *const DlssgOptions) -> i32,
     dlssg_get_state: unsafe extern "C" fn(*const Viewport, *mut DlssgState, *const DlssgOptions) -> i32,
     reflex_set_options: unsafe extern "C" fn(*const ReflexOptions) -> i32,
-    reflex_get_state: unsafe extern "C" fn(*mut ReflexState) -> i32,
+    // Optional (from larpcity PR #6897, adapted): only the meter needs it;
+    // with the state gate on its absence no longer fails Streamline setup.
+    reflex_get_state: Option<unsafe extern "C" fn(*mut ReflexState) -> i32>,
     reflex_sleep: unsafe extern "C" fn(Token) -> i32,
     pcl_set_marker: unsafe extern "C" fn(u32, Token) -> i32,
 }
@@ -630,10 +632,17 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
                     FEATURE_REFLEX,
                     c"slReflexSetOptions",
                 )?),
-                reflex_get_state: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut ReflexState) -> i32>(function(
-                    FEATURE_REFLEX,
-                    c"slReflexGetState",
-                )?),
+                // With the gate on GetState is optional (only the meter needs
+                // it); off it is required again, exactly as before.
+                reflex_get_state: if reflex_state_gate_on() {
+                    function(FEATURE_REFLEX, c"slReflexGetState").ok().map(|f| {
+                        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut ReflexState) -> i32>(f)
+                    })
+                } else {
+                    Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut ReflexState) -> i32>(
+                        function(FEATURE_REFLEX, c"slReflexGetState")?,
+                    ))
+                },
                 reflex_sleep: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Token) -> i32>(function(
                     FEATURE_REFLEX,
                     c"slReflexSleep",
@@ -759,6 +768,74 @@ fn said(call: &'static str, result: i32) {
     }
 }
 
+/// Whether a `LARP_REFLEX_STATE_GATE` value leaves the gate on: unset and
+/// every word but `0`, `off`, `false` and `no` (trimmed, any case) do.
+fn parse_state_gate(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// `LARP_REFLEX_STATE_GATE` (default on; from larpcity PR #6897 by
+/// ExzoTikStyle, GPL-3.0-or-later, adapted): Streamline's Reflex calls are
+/// serialized, and `slReflexGetState` is optional. `0`/`off` restores the
+/// old behaviour exactly: no locks anywhere and a missing GetState
+/// fails Streamline setup again. Read once.
+pub(crate) fn reflex_state_gate_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_state_gate(std::env::var("LARP_REFLEX_STATE_GATE").ok().as_deref());
+        if !on {
+            tracing::info!(
+                "Streamline: Reflex calls run unserialized and slReflexGetState is required again (LARP_REFLEX_STATE_GATE=0)"
+            );
+        }
+        on
+    })
+}
+
+// GetState writes state PCL markers read via Reflex, and Sleep and
+// SetOptions share plugin state, but markers must not wait for Sleep.
+// Order: `reflex::GIVING` (SetOptions and markers) ->
+// REFLEX_STATE_GATE.read() -> REFLEX_DIRECT.lock() (SetOptions and
+// Sleep). GetState takes only REFLEX_STATE_GATE.try_write() and skips
+// the sample when busy. With the gate off none of this is taken.
+static REFLEX_STATE_GATE: RwLock<()> = RwLock::new(());
+static REFLEX_DIRECT: Mutex<()> = Mutex::new(());
+
+fn with_reflex_direct<R>(call: impl FnOnce() -> R) -> R {
+    if !reflex_state_gate_on() {
+        return call();
+    }
+    let _state = REFLEX_STATE_GATE.read().unwrap_or_else(|e| e.into_inner());
+    let _direct = REFLEX_DIRECT.lock().unwrap_or_else(|e| e.into_inner());
+    call()
+}
+
+fn with_pcl_marker<R>(call: impl FnOnce() -> R) -> R {
+    if !reflex_state_gate_on() {
+        return call();
+    }
+    let _state = REFLEX_STATE_GATE.read().unwrap_or_else(|e| e.into_inner());
+    call()
+}
+
+/// `call` under the gate's write side, or `None` (the call not made at
+/// all) when a marker, Sleep or SetOptions holds it: the meter's sample
+/// is skipped rather than delayed. With the gate off the call runs
+/// unguarded, as before.
+fn try_reflex_state<R>(call: impl FnOnce() -> R) -> Option<R> {
+    if !reflex_state_gate_on() {
+        return Some(call());
+    }
+    match REFLEX_STATE_GATE.try_write() {
+        Ok(_guard) => Some(call()),
+        Err(TryLockError::WouldBlock) => None,
+        Err(TryLockError::Poisoned(e)) => {
+            let _guard = e.into_inner();
+            Some(call())
+        }
+    }
+}
+
 /// Reflex's mode through Streamline: 0 off, 1 low latency, 2 with boost;
 /// and its frame limiter's shortest frame in microseconds, generated
 /// presents counted (0: none; `crate::reflex`). False if Streamline refused
@@ -774,19 +851,24 @@ pub(crate) fn reflex_mode(mode: u32, frame_limit_us: u32) -> bool {
         id_thread: 0,
     };
     // SAFETY: options of the SDK's layout, alive for the call.
-    let result = unsafe { (api.reflex_set_options)(&options) };
+    let result = with_reflex_direct(|| unsafe { (api.reflex_set_options)(&options) });
     said("slReflexSetOptions", result);
     result == 0
 }
 
 /// Reflex's own report of its last frames and whether it says the report
 /// holds data (`slReflexGetState`; `ReflexState.latencyReportAvailable`).
-/// `None` without Streamline or if it refused the call.
+/// `None` without Streamline, without GetState (gate on), if it refused
+/// the call, or if the gate is busy with a marker, Sleep or SetOptions
+/// (the sample is skipped, never waited for).
 ///
-/// The call is Streamline's and not thread safe: only the meter makes it,
-/// once every 5 s (`crate::reflex::latency_line`).
+/// The call is Streamline's and not thread safe: the meter makes it once
+/// every 5 s (`crate::reflex::latency_line`), under the gate's write
+/// side; the gate off path is the old unguarded call.
 pub(crate) fn reflex_state() -> Option<(bool, [crate::reflex::Report; 64])> {
     let api = api()?;
+    let get_state = api.reflex_get_state?;
+    try_reflex_state(|| {
     // Boxed: 12.5 KiB, off the meter thread's stack.
     let mut state = Box::new(ReflexState {
         base: Base::new(Guid(0xf0bb5985, 0xdaf9, 0x4728, [0xb2, 0xfd, 0xae, 0x80, 0xa2, 0xbd, 0x79, 0x89]), 2),
@@ -805,9 +887,10 @@ pub(crate) fn reflex_state() -> Option<(bool, [crate::reflex::Report; 64])> {
         }),
     });
     // SAFETY: a state of the SDK's layout for Streamline to write.
-    let result = unsafe { (api.reflex_get_state)(&mut *state) };
+    let result = unsafe { get_state(&mut *state) };
     said("slReflexGetState", result);
     (result == 0).then(|| (state.latency_report_available != 0, std::array::from_fn(|i| state.frame_report[i].report)))
+    }).flatten()
 }
 
 /// Reflex's sleep before the simulation of frame `frame`.
@@ -815,7 +898,7 @@ pub(crate) fn reflex_sleep(frame: u64) -> bool {
     let Some(api) = api() else { return false };
     let Some(token) = token(api, frame) else { return false };
     // SAFETY: a token Streamline gave.
-    let result = unsafe { (api.reflex_sleep)(token) };
+    let result = with_reflex_direct(|| unsafe { (api.reflex_sleep)(token) });
     said("slReflexSleep", result);
     result == 0
 }
@@ -826,7 +909,7 @@ pub(crate) fn marker(kind: u32, frame: u64) -> bool {
     let Some(api) = api() else { return false };
     let Some(token) = token(api, frame) else { return false };
     // SAFETY: a marker of the enum and a token Streamline gave.
-    let result = unsafe { (api.pcl_set_marker)(kind, token) };
+    let result = with_pcl_marker(|| unsafe { (api.pcl_set_marker)(kind, token) });
     said("slPCLSetMarker", result);
     result == 0
 }
@@ -1693,6 +1776,56 @@ mod port_tests {
         assert_eq!(fake.calls, [(false, 2, RETAIN_RESOURCES_WHEN_OFF)]);
     }
 
+
+    #[test]
+    fn reflex_state_gate_switch_is_default_on_and_0_off_restores() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some(" ON "), Some("yes"), Some("anything")] {
+            assert!(parse_state_gate(on), "{on:?}");
+        }
+        for off in [Some("0"), Some("off"), Some("OFF"), Some(" false "), Some("no")] {
+            assert!(!parse_state_gate(off), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn reflex_state_gate_skips_the_sample_while_direct_calls_or_markers_run() {
+        // From larpcity PR #6897 by ExzoTikStyle, adapted to this tree's
+        // helpers: during Sleep/SetOptions (direct) the meter's sample is
+        // skipped without running and a marker still goes through at
+        // once; during a marker the sample is skipped too. Once both
+        // release, the sample runs again.
+        std::thread::scope(|scope| {
+            let probe = |also_mark: bool| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    if also_mark {
+                        assert!(matches!(REFLEX_DIRECT.try_lock(), Err(TryLockError::WouldBlock)));
+                    }
+                    let mut called = false;
+                    let sampled = try_reflex_state(|| {
+                        called = true;
+                        7
+                    });
+                    let marker = also_mark.then(|| with_pcl_marker(|| 9));
+                    let _ = tx.send((called, sampled, marker));
+                });
+                // Release the outer gate before joining even if a call blocks.
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+            };
+            let direct = with_reflex_direct(|| probe(true));
+            assert_eq!(direct, Ok((false, None, Some(9))), "sample during Sleep/SetOptions");
+            let marker = with_pcl_marker(|| probe(false));
+            assert_eq!(marker, Ok((false, None, None)), "sample during a PCL marker");
+        });
+        assert_eq!(try_reflex_state(|| 42), Some(42), "sample after all readers release");
+    }
+
+    #[test]
+    fn reflex_state_is_none_when_streamline_was_never_set_up() {
+        // The absent path (no API, or GetState not offered with the gate
+        // on): no sample, no panic; the latency line tolerates it.
+        assert!(reflex_state().is_none());
+    }
 
     #[test]
     fn step_down_cap_applies_only_when_on() {

@@ -62,7 +62,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use windows::core::Interface;
@@ -1126,6 +1126,104 @@ fn median_p95(mut values: [u64; 64], count: usize) -> (u64, u64) {
     (median, p95)
 }
 
+/// One stage's samples: only its own nonzero, strictly increasing
+/// timestamp pairs count (from larpcity PR #6897 by ExzoTikStyle,
+/// GPL-3.0-or-later, adapted to this tree's [`Report`]).
+#[derive(Default)]
+struct Stage {
+    count: usize,
+    sum_us: u128,
+    max_us: u64,
+}
+
+impl Stage {
+    fn add(&mut self, [start, end]: [u64; 2]) -> bool {
+        let us = end.saturating_sub(start);
+        if start == 0 || us == 0 {
+            return false;
+        }
+        self.count += 1;
+        self.sum_us += u128::from(us);
+        self.max_us = self.max_us.max(us);
+        true
+    }
+
+    fn millis(&self) -> Option<(usize, f64, f64)> {
+        (self.count != 0).then(|| (self.count, self.sum_us as f64 / self.count as f64 / 1e3, self.max_us as f64 / 1e3))
+    }
+}
+
+/// The per-stage averages and maxima of one report window.
+#[derive(Default)]
+struct Latency {
+    frames: usize,
+    sim: Stage,
+    submit: Stage,
+    driver_present: Stage,
+    gpu: Stage,
+    total: Stage,
+}
+
+/// The per-stage line's figures over the reports past `since` (the
+/// watermark the median line above already uses, rewind included):
+/// each stage counts its own valid pairs, a frame counts once when at
+/// least one stage is valid, and `driver_present` takes the driver pair
+/// when valid, else the present pair (the two can overlap; never summed).
+/// `total` runs from the input sample to the render's end on the card:
+/// the only endpoint on that clock (`gpu_active_render_time_us` is a
+/// duration). A frame the ring holds twice counts once.
+fn stage_stats(reports: &[Report; 64], since: u64) -> Option<Latency> {
+    let mut rows: Vec<Report> = reports.iter().copied().filter(|r| r.frame_id != 0 && r.frame_id > since).collect();
+    rows.sort_unstable_by_key(|r| r.frame_id);
+    let mut stats = Latency::default();
+    let mut previous = 0;
+    for r in &rows {
+        if r.frame_id == previous {
+            continue;
+        }
+        previous = r.frame_id;
+        let mut valid = stats.sim.add([r.sim_start_time, r.sim_end_time]);
+        valid |= stats.submit.add([r.render_submit_start_time, r.render_submit_end_time]);
+        valid |= stats.driver_present.add([r.driver_start_time, r.driver_end_time])
+            || stats.driver_present.add([r.present_start_time, r.present_end_time]);
+        valid |= stats.gpu.add([r.gpu_render_start_time, r.gpu_render_end_time]);
+        valid |= stats.total.add([r.input_sample_time, r.gpu_render_end_time]);
+        if valid {
+            stats.frames += 1;
+        }
+    }
+    (stats.frames != 0).then_some(stats)
+}
+
+impl std::fmt::Display for Latency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "frames={}", self.frames)?;
+        for (name, stage) in [("sim", &self.sim), ("submit", &self.submit), ("driver_present", &self.driver_present), ("gpu", &self.gpu), ("total", &self.total)] {
+            if let Some((count, avg, max)) = stage.millis() {
+                write!(f, ", {name} n={count} avg={avg:.2} ms max={max:.2} ms")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One NVAPI query into `params`: cleared and re-versioned first, so a
+/// refused query leaves no stale rows behind (from larpcity PR #6897,
+/// adapted). `None` where the query refused.
+fn query_latency(params: &mut NvLatency, query: impl FnOnce(&mut NvLatency) -> i32) -> Option<[Report; 64]> {
+    // SAFETY: the layout is integers only; clear stale rows and reserved
+    // fields before restoring the version word.
+    unsafe { std::ptr::write_bytes(params, 0, 1) };
+    params.version = version::<NvLatency>();
+    (query(params) == 0).then(|| {
+        let mut reports = [Report::default(); 64];
+        for (report, frame) in reports.iter_mut().zip(&params.frame_report) {
+            *report = frame.report;
+        }
+        reports
+    })
+}
+
 /// Reflex's report of its last frames, from whichever path marks them, and
 /// whether it says the report holds data. `None` without either path (or
 /// where the driver has no report).
@@ -1135,6 +1233,20 @@ fn reports() -> Option<(bool, [Report; 64])> {
     }
     let api = API.get()?.as_ref().ok()?;
     let get_latency = api.get_latency?;
+    if crate::streamline::reflex_state_gate_on() {
+        // A heap buffer under try_lock (from larpcity PR #6897, adapted):
+        // the 15,400-byte result stays off the meter thread's stack and a
+        // busy buffer skips the sample instead of waiting. The gate off
+        // path below builds it fresh on the stack, exactly as before.
+        static BUFFER: LazyLock<Mutex<Box<NvLatency>>> = LazyLock::new(|| {
+            // SAFETY: integer-only layout; all-zero is a valid value.
+            Mutex::new(unsafe { Box::<NvLatency>::new_zeroed().assume_init() })
+        });
+        let mut params = BUFFER.try_lock().ok()?;
+        // SAFETY: the host device and exclusive v1 output storage, valid
+        // for the duration of this synchronous call.
+        return query_latency(&mut params, |p| unsafe { get_latency(api.device as *mut c_void, p) }).map(|r| (true, r));
+    }
     let mut params = NvLatency {
         version: version::<NvLatency>(),
         frame_report: [NvReport::default(); 64],
@@ -1165,7 +1277,10 @@ fn reports() -> Option<(bool, [Report; 64])> {
 /// or NVAPI's `NvAPI_D3D_GetLatency`. Reflex's own markers must be there:
 /// with Streamline they are sent whatever the mode, the driver's alone
 /// (no Streamline) only while it is on. Nothing at all with the switch
-/// unset.
+/// unset. With `LARP_REFLEX_STATE_GATE` on (the default) a second line
+/// follows with the per-stage averages and maxima of `stage_stats` over
+/// the same reports; the gate off leaves this line exactly as it was.
+/// The median above still feeds `LAST_PC_US` in both shapes.
 pub(crate) fn latency_line() {
     if !report_enabled() {
         return;
@@ -1237,6 +1352,11 @@ pub(crate) fn latency_line() {
         at(to_present, presents),
         at(after_present, afters),
     );
+    if crate::streamline::reflex_state_gate_on()
+        && let Some(stats) = stage_stats(&reports, since)
+    {
+        tracing::info!("Reflex latency stages: {stats}");
+    }
 }
 
 #[cfg(test)]
@@ -1268,6 +1388,79 @@ mod tests {
         assert_eq!(span(0, 10), None);
         assert_eq!(span(10, 10), None);
         assert_eq!(span(10, 10_000_010), None);
+    }
+
+    #[test]
+    fn stage_stats_counts_each_stage_on_its_own_valid_pairs() {
+        // From larpcity PR #6897 by ExzoTikStyle, adapted to `Report`:
+        // frame 7 falls back to its present pair, frame 8's submit pair
+        // starts at 0 and its total has no input sample, frame 9 has no
+        // valid pair at all and is not counted.
+        let frame = |report: Report| report;
+        let mut reports = [Report::default(); 64];
+        reports[..3].copy_from_slice(&[
+            frame(Report { frame_id: 7, input_sample_time: 500, sim_start_time: 1_000, sim_end_time: 2_500, render_submit_start_time: 3_000, render_submit_end_time: 4_000, present_start_time: 5_000, present_end_time: 5_250, gpu_render_start_time: 6_000, gpu_render_end_time: 9_000, ..Default::default() }),
+            frame(Report { frame_id: 8, sim_start_time: 3_500, sim_end_time: 7_000, render_submit_start_time: 0, render_submit_end_time: u64::MAX, driver_start_time: 8_000, driver_end_time: 8_750, gpu_render_start_time: 9_000, gpu_render_end_time: 10_000, ..Default::default() }),
+            frame(Report { frame_id: 9, input_sample_time: u64::MAX, sim_start_time: 1, sim_end_time: 1, render_submit_start_time: 4, render_submit_end_time: 3, present_start_time: 5, present_end_time: 0, gpu_render_start_time: 10, gpu_render_end_time: 9, ..Default::default() }),
+        ]);
+        let stats = stage_stats(&reports, 0).unwrap();
+        assert_eq!(stats.frames, 2);
+        assert_eq!(stats.sim.millis(), Some((2, 2.5, 3.5)));
+        assert_eq!(stats.submit.millis(), Some((1, 1.0, 1.0)));
+        assert_eq!(stats.driver_present.millis(), Some((2, 0.5, 0.75)));
+        assert_eq!(stats.gpu.millis(), Some((2, 2.0, 3.0)));
+        assert_eq!(stats.total.millis(), Some((1, 8.5, 8.5)));
+    }
+
+    #[test]
+    fn stage_stats_counts_a_frame_once_in_any_ring_order_past_the_watermark() {
+        let gpu_frame = |id: u64| Report { frame_id: id, gpu_render_start_time: 1_000, gpu_render_end_time: 2_000, ..Default::default() };
+        let mut reports: [Report; 64] = std::array::from_fn(|i| gpu_frame(64 - i as u64));
+        let stats = stage_stats(&reports, 32).unwrap();
+        assert_eq!(stats.frames, 32, "only frames past the watermark");
+        assert_eq!(stats.gpu.millis(), Some((32, 1.0, 1.0)));
+        reports[63] = gpu_frame(64);
+        assert_eq!(stage_stats(&reports, 32).unwrap().frames, 32, "a repeated row counts once");
+        assert!(stage_stats(&reports, 64).is_none(), "nothing past the newest frame");
+    }
+
+    #[test]
+    fn stage_stats_needs_a_valid_new_sample() {
+        let mut reports = [Report::default(); 64];
+        assert!(stage_stats(&reports, 0).is_none());
+        reports[1] = Report { frame_id: 1, gpu_render_start_time: 1, gpu_render_end_time: 21, ..Default::default() };
+        let stats = stage_stats(&reports, 0).unwrap();
+        assert_eq!(stats.frames, 1);
+        assert_eq!(stats.gpu.millis(), Some((1, 0.02, 0.02)));
+        assert_eq!(stats.total.millis(), None);
+        assert_eq!(stats.to_string(), "frames=1, gpu n=1 avg=0.02 ms max=0.02 ms");
+    }
+
+    #[test]
+    fn nvapi_query_clears_stale_rows_and_ignores_failed_queries() {
+        // From larpcity PR #6897, adapted to this tree's `NvLatency`.
+        let mut params = NvLatency { version: version::<NvLatency>(), frame_report: [NvReport::default(); 64], reserved: [0; 32] };
+        let refused = query_latency(&mut params, |p| {
+            assert_eq!(p.version, 0x0001_3c28);
+            p.frame_report[63].report.frame_id = 90;
+            p.frame_report[63].report.gpu_render_start_time = 1_000;
+            p.frame_report[63].report.gpu_render_end_time = 1_500;
+            p.reserved.fill(255);
+            -1
+        });
+        assert!(refused.is_none());
+        let reports = query_latency(&mut params, |p| {
+            assert_eq!(p.version, 0x0001_3c28);
+            assert_eq!(p.frame_report[63].report.frame_id, 0, "stale rows cleared");
+            assert_eq!(p.reserved, [0; 32]);
+            p.frame_report[0].report.frame_id = 91;
+            p.frame_report[0].report.gpu_render_start_time = 3_000;
+            p.frame_report[0].report.gpu_render_end_time = 4_250;
+            0
+        }).unwrap();
+        assert_eq!(reports[0].frame_id, 91);
+        let stats = stage_stats(&reports, 0).unwrap();
+        assert_eq!(stats.gpu.millis(), Some((1, 1.25, 1.25)));
     }
 
     #[test]
