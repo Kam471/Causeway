@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.13',
+    lines: [
+      'Co-op recap shows a failure state with Refresh; Copy buttons disable when there is nothing to copy',
+      'History labels the running session as "This session so far" and the sparkline follows the shown rows',
+      'TS and Rust scrub parity (incl. friend code and LARP_COOP_NAME); palette Enter uses the drawn item; NGX fix refuses while running',
+    ],
+  },
+  {
     version: '1.4.12',
     lines: [
       'Co-op recap ignores stale server logs; a real joining status outranks a guessed hosting session',
