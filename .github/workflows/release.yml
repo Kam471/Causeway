@@ -156,6 +156,19 @@ jobs:
         with:
           name: layer
           path: built/layer
+      - name: Fetch compiled shader replacements
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $id = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft and (.name == "play-assets" or .tag_name == "play-assets")) | .assets[] | select(.name == "shader-replace-200.zip") | .id' | Select-Object -First 1
+          if (-not $id) { throw "play-assets draft asset shader-replace-200.zip not found" }
+          gh api -H "Accept: application/octet-stream" "repos/$env:GITHUB_REPOSITORY/releases/assets/$id" > shader-replace-200.zip
+          Expand-Archive shader-replace-200.zip -DestinationPath '..\package\play\bin' -Force
+          if (-not (Test-Path '..\package\play\bin\shader-replace-200')) { throw "shader-replace-200 missing after unzip" }
+          $n = (Get-ChildItem '..\package\play\bin\shader-replace-200' -Recurse -File | Measure-Object).Count
+          if ($n -lt 100) { throw "shader-replace-200 is incomplete ($n files)" }
+          Write-Host "shader-replace-200: $n files"
       - name: Fill the installer payload
         shell: pwsh
         run: |
@@ -166,6 +179,7 @@ jobs:
           Copy-Item -Force ..\built\layer\larp.exe "$payload\play\bin\larp.exe"
           Copy-Item -Force ..\layer-version.txt "$payload\layer-version.txt"
           if (-not (Test-Path "$payload\play\bin\larp.exe") -or -not (Test-Path "$payload\play\bin\launch.ps1")) { throw "installer payload is incomplete" }
+          if (-not (Test-Path "$payload\play\bin\shader-replace-200")) { throw "installer payload has no compiled shader replacements" }
       - run: npm run tauri build -- --bundles nsis
       - name: Assert the installer exists
         shell: pwsh
@@ -200,6 +214,19 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: built
+      - name: Fetch compiled shader replacements
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $id = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft and (.name == "play-assets" or .tag_name == "play-assets")) | .assets[] | select(.name == "shader-replace-200.zip") | .id' | Select-Object -First 1
+          if (-not $id) { throw "play-assets draft asset shader-replace-200.zip not found" }
+          gh api -H "Accept: application/octet-stream" "repos/$env:GITHUB_REPOSITORY/releases/assets/$id" > shader-replace-200.zip
+          Expand-Archive shader-replace-200.zip -DestinationPath 'package\play\bin' -Force
+          if (-not (Test-Path 'package\play\bin\shader-replace-200')) { throw "shader-replace-200 missing after unzip" }
+          $n = (Get-ChildItem 'package\play\bin\shader-replace-200' -Recurse -File | Measure-Object).Count
+          if ($n -lt 100) { throw "shader-replace-200 is incomplete ($n files)" }
+          Write-Host "shader-replace-200: $n files"
       - name: Package
         shell: pwsh
         run: |
@@ -211,6 +238,7 @@ jobs:
           New-Item -ItemType Directory -Force (Join-Path $out 'launcher'), (Join-Path $out 'play\bin'), (Join-Path $out 'game') | Out-Null
           Copy-Item built\launcher\causeway.exe (Join-Path $out 'launcher')
           Copy-Item built\layer\larp.exe (Join-Path $out 'play\bin')
+          if (-not (Test-Path (Join-Path $out 'play\bin\shader-replace-200'))) { throw "zip package has no compiled shader replacements" }
           $layerVer = (Get-Content layer-version.txt -Raw).Trim().TrimStart('v','V')
           $layerHash = (Get-FileHash built\layer\larp.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "v$layerVer $($layerHash.Substring(0,16))" | Set-Content (Join-Path $out 'play\bin\larp.build')
