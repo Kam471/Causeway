@@ -293,6 +293,37 @@ const IDLE_MOST: (usize, u64) = (1024, 256 << 20);
 /// recording. At most [`IDLE_MOST`]'s count of them.
 static SPARE_STATES: std::sync::Mutex<Vec<crate::draw::State>> = std::sync::Mutex::new(Vec::new());
 
+/// `LARP_THIN_LIST_RELEASE`: on unless `0` or `off` (the `larp_core::switch_on` rule).
+fn thin_list_release_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_THIN_LIST_RELEASE"))
+}
+
+/// Drops one card-copy note list when `on`, letting go of the host copies it
+/// names. With `on` off the notes stay, as before, for the next submission
+/// of the list to clear.
+fn retire_notes<T>(notes: &mut Vec<T>, on: bool) {
+    if on {
+        notes.clear();
+    }
+}
+
+/// A retiring host list lets go of its card-copy notes (`LARP_THIN_LIST_RELEASE`,
+/// from VODKA pull request 2817; adaptation notes in docs/port-notes.md):
+/// for a submitted list they are already consumed, so only an abandoned
+/// recording's notes -- and the host copies they pin -- are dropped here,
+/// instead of surviving the reset into the list's next recording. Called
+/// from `HostList::clear`, which runs only after the list's last submission
+/// finished. `0`/`off` keeps the notes, exactly as before.
+pub(crate) fn drop_card_notes(host: &crate::host::HostList) {
+    if !thin_list_release_on() {
+        return;
+    }
+    retire_notes(&mut host.card_fills.lock().unwrap_or_else(|e| e.into_inner()), true);
+    retire_notes(&mut host.card_declared.lock().unwrap_or_else(|e| e.into_inner()), true);
+    retire_notes(&mut host.card_closed.lock().unwrap_or_else(|e| e.into_inner()), true);
+}
+
 /// A cleared draw state ([`SPARE_STATES`]), or a new one.
 fn spare_state() -> crate::draw::State {
     SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default()
@@ -3495,5 +3526,38 @@ mod legacy_barrier_tests {
         assert!(out_title.first.is_null());
         assert!(held_twins.is_empty());
         assert!(held_owned.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod thin_list_release_tests {
+    use super::retire_notes;
+    use std::sync::Arc;
+
+    #[test]
+    fn retired_notes_drop_their_pins() {
+        let kept = Arc::new(());
+        let mut fills = vec![Arc::clone(&kept)];
+        let mut declared = vec![Arc::clone(&kept)];
+        let mut closed = vec![Arc::clone(&kept), Arc::clone(&kept)];
+        retire_notes(&mut fills, true);
+        retire_notes(&mut declared, true);
+        retire_notes(&mut closed, true);
+        assert!(fills.is_empty() && declared.is_empty() && closed.is_empty());
+        assert_eq!(Arc::strong_count(&kept), 1);
+    }
+
+    #[test]
+    fn switch_off_keeps_the_notes() {
+        let kept = Arc::new(());
+        let mut fills = vec![Arc::clone(&kept)];
+        let mut declared: Vec<Arc<()>> = Vec::new();
+        let mut closed = vec![Arc::clone(&kept)];
+        retire_notes(&mut fills, false);
+        retire_notes(&mut declared, false);
+        retire_notes(&mut closed, false);
+        assert_eq!(fills.len(), 1);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(Arc::strong_count(&kept), 3);
     }
 }
