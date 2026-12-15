@@ -210,6 +210,25 @@ fn copy_atomic(src: &Path, dest: &Path, attempts: u32, delay: Duration) -> Resul
     )))
 }
 
+/** Keep one backup of a script the payload is about to replace, so hand edits survive an update. */
+fn backup_before_refresh(dest: &Path, launcher_version: &str) {
+    if !dest.is_file() {
+        return;
+    }
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "script".to_owned());
+    let backup = dest.with_file_name(format!("{name}.bak-payload-{launcher_version}"));
+    if !backup.exists() {
+        let _ = fs::copy(dest, &backup);
+    }
+}
+
+/// The layer's own build label (v29 ...), from the payload's layer-version.txt when it has one.
+fn payload_layer_version(payload: &Path) -> Option<String> {
+    let text = fs::read_to_string(payload.join("layer-version.txt")).ok()?;
+    let v = text.trim().trim_start_matches(['v', 'V']);
+    (!v.is_empty() && v.len() <= 16 && v.chars().all(|c| c.is_ascii_digit())).then(|| v.to_owned())
+}
+
 /// Whether any file the payload would lay down is missing on disk (the preserved
 /// data/cache/logs subtrees never count: the payload lays nothing there).
 fn any_payload_file_missing(payload: &Path, paths: &Paths) -> bool {
@@ -424,6 +443,9 @@ pub fn install_payload_from_with(
                 fs::read(&src).ok() != fs::read(&dest).ok()
             };
             if differs {
+                if REFRESH.contains(&key.as_str()) {
+                    backup_before_refresh(&dest, launcher_version);
+                }
                 copy_atomic(&src, &dest, attempts, delay)?;
                 report.refreshed += 1;
                 if is_layer {
@@ -445,6 +467,18 @@ pub fn install_payload_from_with(
         "current".to_owned()
     };
     write_marker(paths, launcher_version, &layer_sha, layer_size)?;
+    if let Some(v) = payload_layer_version(payload) {
+        // the payload always lays down launch.ps1 + larp.exe, so write the marker the next
+        // start will read (the Paths this call holds may still name the old layout)
+        let stamp = format!("v{v} {}", &layer_sha[..16.min(layer_sha.len())]);
+        for stem in ["larp", paths.exe_stem().as_str()] {
+            let build = paths.bin.join(format!("{stem}.build"));
+            let tmp = build.with_extension("build.tmp");
+            if fs::write(&tmp, stamp.as_bytes()).is_ok() {
+                let _ = fs::rename(&tmp, &build);
+            }
+        }
+    }
     Ok(report)
 }
 
@@ -525,6 +559,7 @@ mod tests {
         write(&p.join("play/options.ini"), "frame_rate = 60\n");
         write(&p.join("play/data/seed.txt"), "seed\n");
         write(&p.join("Causeway.cmd"), "@echo causeway v1\r\n");
+        write(&p.join("layer-version.txt"), "29\n");
         p
     }
 
@@ -586,6 +621,10 @@ mod tests {
         assert_eq!(v["payloadSchema"], PAYLOAD_SCHEMA);
         assert_eq!(report.status, "installed");
         assert_eq!(report.line().as_deref(), Some("Game files installed."));
+        assert_eq!(
+            fs::read_to_string(dest.bin.join("larp.build")).unwrap(),
+            format!("v29 {}", &sha256_hex(b"LAYER-v1")[..16])
+        );
         cleanup(&root);
     }
 
@@ -659,6 +698,14 @@ mod tests {
         assert_eq!(
             fs::read_to_string(dest.bin.join("launch.ps1")).unwrap(),
             "launch v1\r\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.bin.join(format!("launch.ps1.bak-payload-{VERSION}"))).unwrap(),
+            "edited launch\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.bin.join("larp.build")).unwrap(),
+            format!("v29 {}", &sha256_hex(b"LAYER-v1")[..16])
         );
         assert_eq!(
             fs::read_to_string(dest.play.join("data/save.txt")).unwrap(),
