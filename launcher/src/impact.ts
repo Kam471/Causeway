@@ -792,6 +792,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Frame generation comes back after the map, pause or a skipped cutscene.',
     detail: 'Before, frame generation could stay off after the map or pause menu (dilih). Untested in play yet. On by default.',
   },
+  LARP_FG_OFF_HOLD: {
+    fps: 'no cost', risk: 'safe', why: 'On by default: after DLSS-G is switched off, three presents go out without generation before it is asked on again, instead of an immediate off/on in one present.',
+    speed: 'meh', ...SAME,
+    simple: 'When frame generation switches straight back on, it waits a few frames instead of stalling.',
+    detail: 'From VODKA pull request 2725 (GPL-3.0-or-later), adapted to Causeway dlssfg.rs: a switch-off (the wanted count going to off, or the stuck detector switching a one-frame DLSS-G off) holds DLSS-G off for three tagged presents before it is asked on again; those presents are shown without generation and DLSS-G keeps its resources. A pending non-retaining rearm cycle (LARP_SL_REARM_RELEASE) is not held, as its off is already the recovery. Default on in the layer; a "0" or "off" line restores the immediate off/on exactly. Unit-tested (the pure hold countdown); not measured on this PC yet, no shader-cache impact.',
+  },
   LARP_SL_39_BACKOFF: {
     fps: 'no cost', risk: 'safe', why: 'On by default: stops the every-frame retry churn when Streamline refuses DLSS-G over its memory budget.',
     speed: 'good', ...SAME,

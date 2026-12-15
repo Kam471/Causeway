@@ -1,4 +1,4 @@
-# Community larp UI port Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé notes
+# Community larp UI port ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ notes
 
 Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 ("chore(tools): tools/measure/analyze.py, ...", tag v1.2.3). Target: this copy only;
@@ -6,7 +6,7 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Taken from upstream (and how they were adapted)
 
-- `crates/larp-gpu/src/overlay.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé community overlay root: Painted panels,
+- `crates/larp-gpu/src/overlay.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ community overlay root: Painted panels,
   `fn fit`, aspect squeeze, blend pass (`DLSSG` HUD-less unaffected).
   Kept our public behaviour: `show`/`hide`, `pub(crate) shown()`,
   `record(host, list, &back, format, w, h) -> Option<Vec<ID3D12Resource>>`,
@@ -15,27 +15,27 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
   `dlssfg`); `second()` keeps this fork's `f64` busy-percent signature;
   `host::private_bytes` is diagnostics-only here, so the RAM row uses
   `private_resident`; `presented_more` was re-added for our `dlssfg` call site.
-- `crates/larp-gpu/src/overlay/font.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé community font: ASCII glyphs plus
+- `crates/larp-gpu/src/overlay/font.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ community font: ASCII glyphs plus
   GDI-rasterised Unicode (needs `larp_core::i18n::char_width`).
 - `crates/larp-gpu/src/overlay/painted.rs` + `painted/{canvas,paint,small}.rs`
-  Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
-- `crates/larp-gpu/src/overlay/panels.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé panel corner/opacity/colour/scale.
-- `crates/larp-gpu/src/overlay/perf.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé community perf panel (localised,
+  ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
+- `crates/larp-gpu/src/overlay/panels.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ panel corner/opacity/colour/scale.
+- `crates/larp-gpu/src/overlay/perf.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ community perf panel (localised,
   small panel painted). Adaptations as above.
 - `crates/larp-core/src/i18n.rs`, `crates/larp-core/build.rs`, `locales/*.json`
-  Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé the community's 10-language catalogue. Added `pub mod i18n;` to
+  ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ the community's 10-language catalogue. Added `pub mod i18n;` to
   `larp-core/src/lib.rs`. `apps/larp/src/main.rs` now initialises it from
   `LARP_LANGUAGE`, defaulting to English (not the OS language, to avoid a
   half-translated UI).
-- `crates/larp-hle/src/settings/look.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé the community menu's new look,
+- `crates/larp-hle/src/settings/look.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ the community menu's new look,
   adapted to this tree's data model: three tabs (Display, Controls, Upscaling), our
   22 options in fixed sections, and the menu's own style / transparency / text
   size rows. The Quality/Untested tab appears only when such options exist (none here). Options our SETTINGS does not have (controls editor, console,
   import/export, start options, heap) were removed rather than faked.
-- `crates/larp-hle/src/modules/gameinput.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé F9 now reports through
+- `crates/larp-hle/src/modules/gameinput.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ F9 now reports through
   `overlay::perf::key(held)` (the community API; one press is one step; the
   binding itself is unchanged).
-- `crates/larp-hle/src/settings/menu.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé tab strip, new-look dispatch,
+- `crates/larp-hle/src/settings/menu.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ tab strip, new-look dispatch,
   menu-style row, `Panel::fit`-era layout constants, localised effect text.
   Default is the **new look** (owner preference); `menu_style.ini` with
   `style = classic` or the "Menu style" row switches to the classic panel.
@@ -86,8 +86,8 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Verified
 
-- `cargo check -p larp-gpu -p larp-hle -p larp` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé ok.
-- `cargo test -p larp-hle -p larp-gpu` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé ok (overlay fit tests, GDI new-look
+- `cargo check -p larp-gpu -p larp-hle -p larp` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ ok.
+- `cargo test -p larp-hle -p larp-gpu` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ ok (overlay fit tests, GDI new-look
   paint test included).
 - No RT, upscaler, audio, input-binding or gameplay code changed.
 
@@ -371,3 +371,9 @@ Source: skuza-oss/vodka pull request #2746 ("give DLSS-G the warped camera's dep
 Source: larpcity/larp pull request 6904 ("fix(loader): write the crash dump from outside the crashing process", gamingwithhomie, GPL-3.0-or-later), adapted to Causeway's older `crates/larp-loader/src/crash_dump.rs` and `apps/larp/src/main.rs` shapes behind `LARP_CRASH_DUMP_OUT_OF_PROCESS` (on unless `0`/`off`/`false`/`no`). No shader-cache impact (`crates/larp-shader` untouched; the switch is runtime-only and normal runs are unchanged, only the crash path differs).
 
 - `LARP_CRASH_DUMP_OUT_OF_PROCESS` (default ON; `0`/`off` restores the old behaviour exactly): the parked `larp-crash-dump` thread keeps its snapshot copy and now also the faulting thread's `EXCEPTION_POINTERS` address; it starts this same program as `larp crash-dump kind=... pid=... thread=... pointers=... out=...` (`CreateProcessW`, no window, no inherited handles) and waits a bounded time. The helper is dispatched in `main` before the CPU guard, the log, the D3D12 choice and the profiler (this tree parses the command line first thing in `main` for it, where upstream parses after them), opens the crashed process with query/read/dup-handle access, reads the exception there (`ClientPointers`), and writes with the same `Kind::flags()` as before. The `.part` is named `.dmp` only when the helper exits 0 with a non-empty file (`settle`: rename, remove, or leave a still-writing helper alone). Past its limit (2 min `small`, 20 min `full`) the helper ends the crashed process with the exception's code. The helper serves only another instance of this same program: it refuses its own pid and any process whose full image path differs from its own (case-insensitive), before writing anything or opening a terminate handle. Upstream's opt-out name `LARP_CRASH_DUMP_INSIDE=1` is inverted to this tree's default-on name, so `0`/`off` here is the old in-process path; Wine (no `larp_core::wine` in this tree, so a local ntdll `wine_get_version` check in `crash_dump.rs`) and a helper that does not start also keep the in-process dump, with its old hang risk. `apps/larp` has no upstream `nv-profile`/`tdr` commands, so the hidden-subcommand test checks this tree's `nvprofile` instead. Tests: command-line round trip and quoting, refused/incomplete requests, whole-only naming, a dump of a child process from outside (exception thread and code checked), the whole path through the helper with the test binary as helper, refusal of another program and of its own pid, the switch parse, and the hidden subcommand in `apps/larp`. Not measured on this PC yet: no crash of the game was run here (and none may be); live check is a crash with the switch on (dump written, process ends) versus `0` (old in-process dump), plus a security-product machine where the second process start might be blocked (which falls back inside).
+
+## Port Dec 15 (deep-dive-13: VODKA DLSS-G off-hold, pull request 2725)
+
+Source: skuza-oss/vodka pull request 2725 ("fix(dlssfg): hold DLSS-G off a few presents before re-enabling (quick off/on stall)", open, GPL-3.0-or-later; upstream's own evidence is code-inferred from reports, not a measured run), adapted to Causeway's `dlssfg.rs` behind `LARP_FG_OFF_HOLD` (on unless `0`/`off`/`false`/`no`). No shader-cache impact (`crates/larp-shader` untouched).
+
+- `LARP_FG_OFF_HOLD`: `streamline_off` (the wanted count going to off) and the stuck detector's plain retained toggle arm `SL_OFF_LEFT` (3, upstream's length); at the switch-on in `streamline_frame`, while the count remains the present is shown without generation (continuity cleared, `SL_GIVEN_LAST` cleared) and no `dlssg(true)` call is made. Adapted: upstream sets the hold on `SL_WAS_ON` going false and on a successful immediate `dlssg_rearm`; Causeway has no `SL_WAS_ON`, and its rearm (`LARP_SL_REARM_RELEASE`, off by default) is a pending cycle spanning presents that owns the next switch-on, so neither arming nor holding applies to it (guarded by `rearm_pending()`). Presents turned off by the per-present off paths (no world/camera/inputs, plain read-back) neither arm nor count down the hold, as upstream's paused-for-frame branch is the count-off site. Tests: `the_fg_off_hold_counts_down_present_by_present` (pure arm/step/parse). Not measured live yet; live check is the bed lie-down / alt-tab reports: generation should return within a few presents instead of sticking at output == base fps. The other deep-dive-13 VODKA items of this batch (3ab56a90f, 17b0a519, 2ee84de3, 7e1129419, PR 2726) needed no code: see the impl report for the per-item evidence.
