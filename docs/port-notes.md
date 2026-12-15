@@ -1,4 +1,4 @@
-# Community larp UI port ╬ô├ç├╢ notes
+# Community larp UI port Γò¼├┤Γö£├ºΓö£Γòó notes
 
 Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 ("chore(tools): tools/measure/analyze.py, ...", tag v1.2.3). Target: this copy only;
@@ -6,7 +6,7 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Taken from upstream (and how they were adapted)
 
-- `crates/larp-gpu/src/overlay.rs` ╬ô├ç├╢ community overlay root: Painted panels,
+- `crates/larp-gpu/src/overlay.rs` Γò¼├┤Γö£├ºΓö£Γòó community overlay root: Painted panels,
   `fn fit`, aspect squeeze, blend pass (`DLSSG` HUD-less unaffected).
   Kept our public behaviour: `show`/`hide`, `pub(crate) shown()`,
   `record(host, list, &back, format, w, h) -> Option<Vec<ID3D12Resource>>`,
@@ -15,27 +15,27 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
   `dlssfg`); `second()` keeps this fork's `f64` busy-percent signature;
   `host::private_bytes` is diagnostics-only here, so the RAM row uses
   `private_resident`; `presented_more` was re-added for our `dlssfg` call site.
-- `crates/larp-gpu/src/overlay/font.rs` ╬ô├ç├╢ community font: ASCII glyphs plus
+- `crates/larp-gpu/src/overlay/font.rs` Γò¼├┤Γö£├ºΓö£Γòó community font: ASCII glyphs plus
   GDI-rasterised Unicode (needs `larp_core::i18n::char_width`).
 - `crates/larp-gpu/src/overlay/painted.rs` + `painted/{canvas,paint,small}.rs`
-  ╬ô├ç├╢ GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
-- `crates/larp-gpu/src/overlay/panels.rs` ╬ô├ç├╢ panel corner/opacity/colour/scale.
-- `crates/larp-gpu/src/overlay/perf.rs` ╬ô├ç├╢ community perf panel (localised,
+  Γò¼├┤Γö£├ºΓö£Γòó GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
+- `crates/larp-gpu/src/overlay/panels.rs` Γò¼├┤Γö£├ºΓö£Γòó panel corner/opacity/colour/scale.
+- `crates/larp-gpu/src/overlay/perf.rs` Γò¼├┤Γö£├ºΓö£Γòó community perf panel (localised,
   small panel painted). Adaptations as above.
 - `crates/larp-core/src/i18n.rs`, `crates/larp-core/build.rs`, `locales/*.json`
-  ╬ô├ç├╢ the community's 10-language catalogue. Added `pub mod i18n;` to
+  Γò¼├┤Γö£├ºΓö£Γòó the community's 10-language catalogue. Added `pub mod i18n;` to
   `larp-core/src/lib.rs`. `apps/larp/src/main.rs` now initialises it from
   `LARP_LANGUAGE`, defaulting to English (not the OS language, to avoid a
   half-translated UI).
-- `crates/larp-hle/src/settings/look.rs` ╬ô├ç├╢ the community menu's new look,
+- `crates/larp-hle/src/settings/look.rs` Γò¼├┤Γö£├ºΓö£Γòó the community menu's new look,
   adapted to this tree's data model: three tabs (Display, Controls, Upscaling), our
   22 options in fixed sections, and the menu's own style / transparency / text
   size rows. The Quality/Untested tab appears only when such options exist (none here). Options our SETTINGS does not have (controls editor, console,
   import/export, start options, heap) were removed rather than faked.
-- `crates/larp-hle/src/modules/gameinput.rs` ╬ô├ç├╢ F9 now reports through
+- `crates/larp-hle/src/modules/gameinput.rs` Γò¼├┤Γö£├ºΓö£Γòó F9 now reports through
   `overlay::perf::key(held)` (the community API; one press is one step; the
   binding itself is unchanged).
-- `crates/larp-hle/src/settings/menu.rs` ╬ô├ç├╢ tab strip, new-look dispatch,
+- `crates/larp-hle/src/settings/menu.rs` Γò¼├┤Γö£├ºΓö£Γòó tab strip, new-look dispatch,
   menu-style row, `Panel::fit`-era layout constants, localised effect text.
   Default is the **new look** (owner preference); `menu_style.ini` with
   `style = classic` or the "Menu style" row switches to the classic panel.
@@ -86,8 +86,8 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Verified
 
-- `cargo check -p larp-gpu -p larp-hle -p larp` ╬ô├ç├╢ ok.
-- `cargo test -p larp-hle -p larp-gpu` ╬ô├ç├╢ ok (overlay fit tests, GDI new-look
+- `cargo check -p larp-gpu -p larp-hle -p larp` Γò¼├┤Γö£├ºΓö£Γòó ok.
+- `cargo test -p larp-hle -p larp-gpu` Γò¼├┤Γö£├ºΓö£Γòó ok (overlay fit tests, GDI new-look
   paint test included).
 - No RT, upscaler, audio, input-binding or gameplay code changed.
 
@@ -352,3 +352,10 @@ Source: larpcity/larp pull requests 6894 and 6893 (gamingwithhomie, GPL-3.0-or-l
 
 - `LARP_DLSS_INPUT_GUARDS` (default on, `0`/`off`/`false` restores): adapted, not cherry-picked. `crates/larp-gpu/src/dlss.rs` gains the pure `feature_render(max_render, render, output, guards_on)`: with the guards on it is the context's largest render size held to the output and never below the dispatch's render size (upstream's `feature_render`); off it is the old per-axis largest of context and dispatch, byte-for-byte the previous `wanted_render`. The dispatch asks through `dlss_input_guards()` (read once, logged via `said_switch`), so both Super Resolution and Ray Reconstruction feature requests take the clamped size, as upstream's single `wanted_render` site does. Upstream's pre-exposure guard (`usable_pre_exposure`: finite and above 0, else 1) is already in this tree and predates this port: `sanitize_scalars` sends exactly that (plus its frame-delta half), so it is left unconditional in both switch states rather than re-gating an older fix behind this port's switch; upstream's pre-exposure test cases are added against `sanitize_scalars`. Tests: upstream's four `feature_render` cases, the guards-off old sizes, the pre-exposure cases, and the switch parse. Not measured live yet; upstream's own runs found neither guard fires on their title/PC, so this shows no regression there, not the fix in action.
 - Skipped, with evidence: PR #6893 only changes the default of upstream's existing midframe pacer (`midframe_decide`/`midframe_on` in upstream `dlssfg.rs`, on for native Windows too) behind `LARP_FG_MIDFRAME`. This tree has no such pacer to default: there is no `midframe_on`, `midframe_decide`, `Midframe` or `graphics_queues` anywhere in `crates/` or `apps/`, and `LARP_FG_MIDFRAME` is read by no code (it appears only in the warm-manifest runtime-knob list in `pipeline/manifest.rs`). `LARP_SL_MIDFRAME_WAIT_BOUND` does not cover it either: that switch only bounds this tree's pace-from-made anchor wait (docs/switches.md), a different mechanism from upstream's GPU-work-midpoint insertion. Porting #6893 would mean porting the whole upstream midframe pacer first, which is a different change; the manifest knob stays as a harmless no-op name until then.
+
+## Ports Dec 15 (deep-dive-13: HLE/format fixes, larpcity PRs #6905 and #6906)
+
+Source: larpcity/larp pull requests 6905 ("fix(hle): reject XGameSave blobs that change length during a read") and 6906 ("fix(formats/xma): fix quantization step 5-bit boundary and premature-EOF handling"), both ExzoTikStyle (GPL-3.0-or-later), adapted to Causeway's older shapes behind `LARP_XGAMESAVE_READ_LENGTH` and `LARP_XMA_DECODE_FIX` (both on unless `0`/`off`). No shader-cache impact (`crates/larp-shader` untouched).
+
+- `LARP_XGAMESAVE_READ_LENGTH`: Causeway's `xgamesave.rs` had the same `read_blob` upstream fixes (metadata length checked for `u32::MAX`, then an unbounded `read_to_end` into capacity `len`), so the extraction maps directly: `read_blob_from(reader, expected_len, dir, name)` with the fallible reserve, one-probe-byte `take`, length-equality refusal and once-logged warnings. Adapted: the old body is kept verbatim as `read_blob_legacy` for the off path (including its per-call too-large warning, where the on path logs once), and the deterministic resize hook (`resize_after_metadata`, cfg-test thread-local) learned from upstream's tests drives sync and async resize tests through Causeway's `Provider`/`container`/`commit` helpers with its own scratch folders instead of upstream's `crash_tests::scratch`. Scope note: `read` is only reached through `read_blob` when `LARP_SAVE_BLOB_SIZE` is on (the caller's gate, unchanged), so with that off both new-switch positions take the old `fs::read` path. Tests: `read_tests` (exact/empty, truncated, grown, bounded consumption of 4 for expected 3, `u32::MAX+1` refused before reading, legacy whole-file read, sync/async second-handle resize leaving count and output untouched). Not measured live yet (needs a save blob resized mid-read in a live run; healthy reads are byte-identical).
+- `LARP_XMA_DECODE_FIX`: Causeway's `xma.rs` had the same inline loop in `Decoder::subframe` (strict `b.pos + 5 < b.end`, reused `step` variable), so `decode_quant_step` extracts cleanly; the old loop is kept verbatim as `decode_quant_step_legacy` for the off path, and the stereo-modifier `checked_add` and dequantisation saturating/checked exponent are branched on the same switch so off restores the old arithmetic exactly. Adapted: `larp-formats` is a pure crate with no `larp-core` dependency (adding one would pull its allocator/logging stack into the decoder), so the switch reads the environment once into a `OnceLock` through a local `switch_value_on` with `larp_core::switch_on`'s exact semantics. The switch is read per subframe through that cached `OnceLock`. Upstream's packet/decoder-level tests are not ported: they build packets against upstream's `channel_transform` bit layout, which differs in this tree, so instead the extracted helper is tested directly (exact boundaries with decoys, multi-chunk, premature EOF, long streams) plus the legacy boundary values (`-32` -> 90, `31` -> 152 at the exact boundary) that pin the off path. Tests: `quant_step_*` and `xma_decode_fix_switch_parse` in `xma.rs`. Not measured live yet (no real-time console playback or external .xma files here; healthy streams with trailing bits decode identically -- pinned by the legacy-agrees-with-fix cases).
