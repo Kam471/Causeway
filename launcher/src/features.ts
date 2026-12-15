@@ -133,6 +133,7 @@ export const META: Record<string, Meta> = {
   LARP_RECORD_SIDE_PARTS: ['Record side parts', 'performance', 'Extras pack', pick(is('Priority', 'priority'), unset('Off'))],
   LARP_VIEW_FINISH_GUARD: ['View finish guard', 'performance', 'Extras pack. Leaves a missing entry out instead of crashing', B],
   LARP_HEAPFEED_PRUNE: ['Drop covered heap copies', 'performance', 'Skips copies that a later copy covers whole', B],
+  LARP_HEAP_LOCK_ALLOC: ['Lean heap-copy tracking', 'performance', 'CPU side: shared-range heap copies need no tree nodes while tracked', INV],
   LARP_WIDE_FILLS: ['Batched upload fills', 'performance', 'CPU saver. Off = one fill at a time', ZERO],
   LARP_TEXTURE_AT_CACHE: ['Texture lookup cache', 'performance', 'CPU saver. Off = the shared map each time', ZERO],
   LARP_KEEP_DRAWN_PIPELINES: ['Keep drawn shaders warm', 'performance', 'Turn off if the warmup in the menu feels too slow', INV],

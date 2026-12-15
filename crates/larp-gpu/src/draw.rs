@@ -2200,8 +2200,132 @@ struct Picks {
 /// they cover is from the lowest beginning to the highest end.
 struct Span {
     shadow: std::sync::Arc<crate::shadow::Shadow>,
-    from: std::collections::BTreeMap<u64, u32>,
-    to: std::collections::BTreeMap<u64, u32>,
+    ends: SpanEnds,
+}
+
+/// `LARP_HEAP_LOCK_ALLOC` (on unless `0` or `off`): a span keeps its outer
+/// endpoints inline (from vodka pull request 2834, GPL-3.0-or-later), so a
+/// newly tracked host copy made under the heap lock allocates no tree nodes
+/// when every view covers the same range; only distinct interior endpoints
+/// go into a tree. Off is the old two BTreeMaps per span, exactly.
+fn heap_lock_alloc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch_on("LARP_HEAP_LOCK_ALLOC"))
+}
+
+/// Count the outer endpoint inline. Reversing the ends makes the largest
+/// end sort first. Only distinct interior endpoints need a tree.
+struct Endpoints<K> {
+    outer: K,
+    count: u32,
+    rest: std::collections::BTreeMap<K, u32>,
+}
+
+impl<K: Ord + Copy> Endpoints<K> {
+    fn new(outer: K) -> Self {
+        Self { outer, count: 1, rest: Default::default() }
+    }
+
+    /// Returns whether the published bound changed.
+    fn insert(&mut self, at: K) -> bool {
+        if at == self.outer {
+            self.count += 1;
+            false
+        } else if at < self.outer {
+            self.rest.insert(self.outer, self.count);
+            self.outer = at;
+            self.count = 1;
+            true
+        } else {
+            *self.rest.entry(at).or_default() += 1;
+            false
+        }
+    }
+
+    /// Losing the last reference to the bound exposes the next one or
+    /// leaves the span empty. Neither case can reuse the published slice.
+    fn remove(&mut self, at: K) -> bool {
+        if at != self.outer {
+            if let std::collections::btree_map::Entry::Occupied(mut entry) = self.rest.entry(at) {
+                *entry.get_mut() -= 1;
+                if *entry.get() == 0 { entry.remove(); }
+            }
+            return false;
+        }
+        self.count -= 1;
+        if self.count != 0 { return false; }
+        if let Some((next, count)) = self.rest.pop_first() {
+            self.outer = next;
+            self.count = count;
+        }
+        true
+    }
+}
+
+/// One span's view ends, either the old pair of trees or the inline outer
+/// endpoints (both keep the counts the old maps kept).
+enum SpanEnds {
+    Legacy { from: std::collections::BTreeMap<u64, u32>, to: std::collections::BTreeMap<u64, u32> },
+    Inline { starts: Endpoints<u64>, ends: Endpoints<std::cmp::Reverse<u64>> },
+}
+
+impl SpanEnds {
+    /// A span holding the one view `(from, to)`.
+    fn new(inline: bool, from: u64, to: u64) -> Self {
+        if inline {
+            Self::Inline { starts: Endpoints::new(from), ends: Endpoints::new(std::cmp::Reverse(to)) }
+        } else {
+            let mut from_map = std::collections::BTreeMap::new();
+            from_map.insert(from, 1);
+            let mut to_map = std::collections::BTreeMap::new();
+            to_map.insert(to, 1);
+            Self::Legacy { from: from_map, to: to_map }
+        }
+    }
+
+    fn insert(&mut self, from: u64, to: u64) {
+        match self {
+            Self::Legacy { from: from_map, to: to_map } => {
+                *from_map.entry(from).or_default() += 1;
+                *to_map.entry(to).or_default() += 1;
+            }
+            Self::Inline { starts, ends } => {
+                starts.insert(from);
+                ends.insert(std::cmp::Reverse(to));
+            }
+        }
+    }
+
+    /// Takes one view back out. True when no view is left in the span.
+    fn remove(&mut self, from: u64, to: u64) -> bool {
+        match self {
+            Self::Legacy { from: from_map, to: to_map } => {
+                if let Some(n) = from_map.get_mut(&from) {
+                    *n -= 1;
+                    if *n == 0 { from_map.remove(&from); }
+                }
+                if let Some(n) = to_map.get_mut(&to) {
+                    *n -= 1;
+                    if *n == 0 { to_map.remove(&to); }
+                }
+                from_map.is_empty()
+            }
+            Self::Inline { starts, ends } => {
+                starts.remove(from);
+                ends.remove(std::cmp::Reverse(to));
+                starts.count == 0
+            }
+        }
+    }
+
+    /// The span the views cover: lowest beginning to highest end, `None`
+    /// when no view is left.
+    fn range(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Legacy { from: from_map, to: to_map } => Some((*from_map.keys().next()?, *to_map.keys().next_back()?)),
+            Self::Inline { starts, ends } => (starts.count != 0).then_some((starts.outer, ends.outer.0)),
+        }
+    }
 }
 
 /// Per host view heap: what each slot's buffer view reads, kept from pass to
@@ -2240,15 +2364,7 @@ impl Picks {
         if let Some((shadow, from, to)) = &was.copy {
             let key = std::sync::Arc::as_ptr(shadow) as usize;
             if let Some(span) = self.spans.get_mut(&key) {
-                for (ends, at) in [(&mut span.from, from), (&mut span.to, to)] {
-                    if let Some(n) = ends.get_mut(at) {
-                        *n -= 1;
-                        if *n == 0 {
-                            ends.remove(at);
-                        }
-                    }
-                }
-                if span.from.is_empty() {
+                if span.ends.remove(*from, *to) {
                     self.spans.remove(&key);
                 }
                 self.views -= 1;
@@ -2271,13 +2387,17 @@ impl Picks {
             self.by_entry.insert((entry, slot));
         }
         if let Some((shadow, from, to)) = &picked.copy {
-            let span = self.spans.entry(std::sync::Arc::as_ptr(shadow) as usize).or_insert_with(|| Span {
-                shadow: shadow.clone(),
-                from: Default::default(),
-                to: Default::default(),
-            });
-            *span.from.entry(*from).or_default() += 1;
-            *span.to.entry(*to).or_default() += 1;
+            match self.spans.entry(std::sync::Arc::as_ptr(shadow) as usize) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Span {
+                        shadow: shadow.clone(),
+                        ends: SpanEnds::new(heap_lock_alloc(), *from, *to),
+                    });
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().ends.insert(*from, *to);
+                }
+            }
             self.views += 1;
         }
         let fresh = !self.by_watch.contains_key(&picked.watch);
@@ -4748,7 +4868,7 @@ impl State {
         let spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = picks
             .spans
             .values()
-            .filter_map(|span| Some((span.shadow.clone(), *span.from.keys().next()?, *span.to.keys().next_back()?)))
+            .filter_map(|span| span.ends.range().map(|(from, to)| (span.shadow.clone(), from, to)))
             .collect();
         drop(kept);
         // Memory that is not write-watched is copied whole by every refresh.
@@ -8683,5 +8803,72 @@ mod tests {
         assert!(picks.contains_key(&kept), "another heap's picks must stay");
         drop(guard);
         forget_heap_at(kept);
+    }
+
+    // From vodka pull request 2834, adapted to this tree's SpanEnds (the
+    // published-snapshot part has no counterpart here: spans are read
+    // fresh each pass).
+    #[test]
+    fn repeated_view_endpoints_stay_inline_and_promote_independently() {
+        let mut ends = SpanEnds::new(true, 20, 80);
+        ends.insert(20, 80);
+        let SpanEnds::Inline { starts, ends: et } = &ends else { panic!("inline") };
+        assert!(starts.rest.is_empty() && et.rest.is_empty());
+        assert_eq!((starts.count, et.count), (2, 2));
+        assert_eq!(ends.range(), Some((20, 80)));
+
+        // Move both repeated bounds into the trees, then share the new
+        // extremes with different slots.
+        ends.insert(0, u64::MAX);
+        ends.insert(0, 70);
+        ends.insert(30, u64::MAX);
+        assert_eq!(ends.range(), Some((0, u64::MAX)));
+        assert!(!ends.remove(0, u64::MAX));
+        assert_eq!(ends.range(), Some((0, u64::MAX)));
+        assert!(!ends.remove(0, 70));
+        assert_eq!(ends.range(), Some((20, u64::MAX)));
+        assert!(!ends.remove(30, u64::MAX));
+        assert_eq!(ends.range(), Some((20, 80)));
+        assert!(!ends.remove(20, 80));
+        assert_eq!(ends.range(), Some((20, 80)));
+        assert!(ends.remove(20, 80));
+        assert_eq!(ends.range(), None);
+    }
+
+    #[test]
+    fn span_ends_inline_matches_legacy_over_churn() {
+        let mut seed = 0x2834u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        let (mut inline, mut legacy) = (SpanEnds::new(true, 20, 80), SpanEnds::new(false, 20, 80));
+        let mut live: Vec<(u64, u64)> = vec![(20, 80)];
+        for _ in 0..4000 {
+            if !live.is_empty() && next() % 3 == 0 {
+                let at = (next() as usize) % live.len();
+                let (from, to) = live.swap_remove(at);
+                assert_eq!(inline.remove(from, to), live.is_empty());
+                assert_eq!(legacy.remove(from, to), live.is_empty());
+            } else {
+                let from = u64::from(next() % 8) * 10;
+                let to = if next() % 17 == 0 { u64::MAX } else { from + u64::from(next() % 5 + 1) * 10 };
+                live.push((from, to));
+                if live.len() == 1 {
+                    inline = SpanEnds::new(true, from, to);
+                    legacy = SpanEnds::new(false, from, to);
+                } else {
+                    inline.insert(from, to);
+                    legacy.insert(from, to);
+                }
+            }
+            let model = live.iter().fold(None::<(u64, u64)>, |acc, &(from, to)| {
+                Some(match acc { None => (from, to), Some((lo, hi)) => (lo.min(from), hi.max(to)) })
+            });
+            assert_eq!(inline.range(), model);
+            assert_eq!(legacy.range(), model);
+        }
+        for (from, to) in live.drain(..) { inline.remove(from, to); legacy.remove(from, to); }
+        assert_eq!((inline.range(), legacy.range()), (None, None));
     }
 }
