@@ -270,6 +270,22 @@ fn edit(app: &App, change: impl FnOnce(&model::Daily, &mut model::State)) -> Res
     Ok(snapshot(app))
 }
 
+/// Re-run the bundled payload reconcile on demand (repair/update game files).
+#[tauri::command(async)]
+fn payload_repair(app: State<'_, App>) -> Result<String, String> {
+    if crate::rig::game_running() {
+        return Err("Close the game first, then repair the game files.".to_owned());
+    }
+    match payload::install_payload(&app.paths) {
+        Ok(report) => {
+            *app.payload_status.lock().unwrap() = Some(report.status.clone());
+            *app.payload_note.lock().unwrap() = report.line();
+            *app.payload_checked.lock().unwrap() = true;
+            Ok(report.line().unwrap_or_else(|| "Game files checked; nothing needed repair.".to_owned()))
+        }
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
 /// Once per session: put the bundled game files in place when the layer is missing
 /// or this build is newer than the marker on disk (auto-repair; a zip or manual rig
 /// with its layer already there is left alone). The outcome is the snapshot's note.
@@ -1323,6 +1339,7 @@ fn main() {
             to_tray,
             from_tray,
             update_check,
+            payload_repair,
             update_download,
             update_install,
             addons_list,

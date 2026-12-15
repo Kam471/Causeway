@@ -3867,6 +3867,7 @@ function renderUpdates(): string {
         <div class="flat-rows">
           ${settingRow('Installed layer', `<span>${esc(snap.build)}</span>`, `<button type="button" class="btn sm" data-action="news-reopen">${icons.chip}<span>What's new</span></button>`)}
           ${settingRow('Bundled game files', 'The installer carries the play scripts and layer. A launcher update refreshes them on the next start; saves, settings, cache and launcher.json are kept.', `<button type="button" class="btn sm" data-open="play">${icons.folder}<span>Open play folder</span></button>`)}
+          ${settingRow('Repair game files', 'Re-copies the bundled layer and scripts if one is missing or older. Saves, settings, cache and launcher.json are never touched.', `<button type="button" class="btn sm" data-action="payload-repair"${running() ? ' disabled' : ''}>${icons.refresh}<span>Repair</span></button>`)}
           ${known ? '' : settingRow('Layer notes', 'This build is newer than the launcher\'s changelog; the raw release notes are in docs/port-notes.md.', '')}
         </div>
       </div>
@@ -6334,6 +6335,17 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         if (snap?.intro !== want) break
       }
       await launch()
+      break
+    }
+    case 'payload-repair': {
+      try {
+        const line = await invoke<string>('payload_repair')
+        setNotice(line)
+        await reload()
+        redrawPreservingFocus()
+      } catch (error) {
+        setNotice(String(error), true)
+      }
       break
     }
     case 'clear-cache':
