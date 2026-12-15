@@ -930,6 +930,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'When frame generation switches straight back on, it waits a few frames instead of stalling.',
     detail: 'From VODKA pull request 2725 (GPL-3.0-or-later), adapted to Causeway dlssfg.rs: a switch-off (the wanted count going to off, or the stuck detector switching a one-frame DLSS-G off) holds DLSS-G off for three tagged presents before it is asked on again; those presents are shown without generation and DLSS-G keeps its resources. A pending non-retaining rearm cycle (LARP_SL_REARM_RELEASE) is not held, as its off is already the recovery. Default on in the layer; a "0" or "off" line restores the immediate off/on exactly. Unit-tested (the pure hold countdown); not measured on this PC yet, no shader-cache impact.',
   },
+  LARP_FG_OFF_CLEANUP: {
+    fps: 'no cost', risk: 'safe', why: 'On by default: releasing finished frame generation input copies frees card memory after generation is switched off.',
+    speed: 'meh', ...SAME,
+    simple: 'When you turn frame generation off, copies it no longer needs are let go.',
+    detail: 'From VODKA pull request 2918 (GPL-3.0-or-later), adapted to Causeway dlssfg.rs: turning generation off used to check the last tag lists once, so copies owned only by the pool could stay reserved for the rest of the run. While generation stays off, later presents now reap the stopped sides and let the single input-copy slot go once nothing else holds it (a busy slot is retried next present, never waited on). Frame Warp keeps using the copies until it too stops, and a dispatch recorded before the stop cannot refill the queues after a restart. Default on in the layer; a "0" or "off" line restores the old one-check cleanup exactly. Unit-tested (the pure reap/trim state machines and switch parse); not measured on this PC yet, no shader-cache impact.',
+  },
   LARP_SL_39_BACKOFF: {
     fps: 'no cost', risk: 'safe', why: 'On by default: stops the every-frame retry churn when Streamline refuses DLSS-G over its memory budget.',
     speed: 'good', ...SAME,

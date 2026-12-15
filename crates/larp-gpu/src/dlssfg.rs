@@ -625,6 +625,22 @@ static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
 static PENDING: Mutex<Vec<(usize, Inputs)>> = Mutex::new(Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
+// A recorder can be halfway through a dispatch when generation stops.
+// A later restart must not admit inputs or misses from that dispatch.
+// Bumped only by `clear_recordings` (the `LARP_FG_OFF_CLEANUP` path),
+// so with the switch off the epoch never moves and captures are admitted
+// exactly as before. From VODKA PR #2918 (GPL-3.0-or-later).
+static INPUT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn current_inputs<'a, T>(
+    lock: &'a Mutex<T>,
+    epoch: &AtomicU64,
+    captured: u64,
+) -> Option<MutexGuard<'a, T>> {
+    let guard = held(lock);
+    (epoch.load(Relaxed) == captured).then_some(guard)
+}
+
 /// The inputs of the dispatch last submitted, until a present takes them.
 static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
 
@@ -688,10 +704,14 @@ pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) 
 
 /// Our copies for a depth and a motion vector texture of the title: the
 /// ones there are if they fit, else new ones.
-fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<InputCopies>> {
+fn input_copies(
+    epoch: u64,
+    depth: &ID3D12Resource,
+    vectors: &ID3D12Resource,
+) -> Option<Arc<InputCopies>> {
     let (depth_desc, depth_key) = describe(depth);
     let (vectors_desc, vectors_key) = describe(vectors);
-    let mut slot = held(&COPIES);
+    let mut slot = current_inputs(&COPIES, &INPUT_EPOCH, epoch)?;
     if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_key, vectors_key]) {
         return Some(copies.clone());
     }
@@ -718,14 +738,40 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 }
 
 fn wants_inputs() -> bool {
-    generated_each() != 0 || crate::framewarp::wants_inputs()
+    generated_each() != 0 || shared_inputs()
+}
+
+/// The inputs' other consumers, which can run with generation off: Frame
+/// Warp (upstream VODKA PR #2918 also names XeFG and neural rendering,
+/// which this tree does not have).
+fn shared_inputs() -> bool {
+    crate::framewarp::wants_inputs()
+}
+
+// Frame Warp may turn on, capture inputs and turn off between two
+// presents. Remember even a capture that fails after allocating a pair.
+// With `LARP_FG_OFF_CLEANUP` off this is exactly `wants_inputs`.
+fn recording_inputs() -> bool {
+    if !fg_off_cleanup() {
+        return wants_inputs();
+    }
+    generated_each() != 0 || note_shared(&SHARED_WHILE_OFF, shared_inputs())
+}
+
+fn note_shared(seen: &AtomicBool, active: bool) -> bool {
+    if active {
+        seen.store(true, Relaxed);
+    }
+    active
 }
 
 /// Records a Frame Warp input (or an explicit miss) for `title_list`, carrying a
 /// cut forward from an earlier recording of the same list. Returns whether this
 /// frame is a cut (no view should be published).
-fn record_fw_pending(key: usize, mut inputs: Option<crate::framewarp::WarpFrameInputs>) -> bool {
-    let mut pending = held(&FW_PENDING);
+fn record_fw_pending(key: usize, mut inputs: Option<crate::framewarp::WarpFrameInputs>, epoch: u64) -> bool {
+    let Some(mut pending) = current_inputs(&FW_PENDING, &INPUT_EPOCH, epoch) else {
+        return true;
+    };
     if let Some(pos) = pending.iter().position(|(k, _)| *k == key) {
         let (_, prior) = pending.remove(pos);
         if let Some(next) = inputs.as_mut() {
@@ -744,12 +790,12 @@ fn record_fw_pending(key: usize, mut inputs: Option<crate::framewarp::WarpFrameI
 
 /// An upscaler dispatch whose inputs could not be copied: Frame Warp must not
 /// reuse an older frame's depth with a newer camera.
-fn fw_missed_upscale(title_list: Option<This>) {
+fn fw_missed_upscale(epoch: u64, title_list: Option<This>) {
     if !crate::framewarp::active() {
         return;
     }
     if let Some(title_list) = title_list {
-        record_fw_pending(title_list as usize, None);
+        record_fw_pending(title_list as usize, None, epoch);
     }
     crate::framewarp::publish_view(None, crate::framewarp::snapshot_consumed());
 }
@@ -758,20 +804,21 @@ fn fw_missed_upscale(title_list: Option<This>) {
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    if !wants_inputs() {
+    let epoch = INPUT_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+    if !recording_inputs() {
         return;
     }
     let want_fw = crate::framewarp::active();
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
     let (Some(depth), Some(vectors)) = (crate::resource::host_resource(d.depth), crate::resource::host_resource(d.vectors)) else {
         if want_fw {
-            fw_missed_upscale(Some(title_list));
+            fw_missed_upscale(epoch, Some(title_list));
         }
         return;
     };
-    let Some(copies) = input_copies(depth, vectors) else {
+    let Some(copies) = input_copies(epoch, depth, vectors) else {
         if want_fw {
-            fw_missed_upscale(Some(title_list));
+            fw_missed_upscale(epoch, Some(title_list));
         }
         return;
     };
@@ -826,10 +873,15 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
             view,
             consumed: inputs.consumed,
         });
-        let cut = record_fw_pending(key, fw);
+        let cut = record_fw_pending(key, fw, epoch);
         crate::framewarp::publish_view(view.filter(|_| !cut), inputs.consumed);
     }
-    let mut pending = held(&PENDING);
+    let Some(mut pending) = current_inputs(&PENDING, &INPUT_EPOCH, epoch) else {
+        return;
+    };
+    if fg_off_cleanup() && !recording_inputs() {
+        return;
+    }
     // A list recorded again without having been submitted, and lists the
     // title threw away.
     pending.retain(|(k, _)| *k != key);
@@ -1489,6 +1541,17 @@ impl Presenting {
         self.retiring.push((self.sent, thing));
     }
 
+    /// Lets go what the card has finished, without running a list: how far
+    /// our fence has got. While generation is off no list of ours runs to
+    /// do this (the retain at the top of `run`), so a stopped side would
+    /// otherwise hold its retired copies for the rest of the run.
+    fn reap(&mut self) -> u64 {
+        // SAFETY: our fence.
+        let finished = unsafe { self.fence.GetCompletedValue() };
+        self.retiring.retain(|(value, _)| *value > finished);
+        finished
+    }
+
     /// What showing one of our pictures names: the back buffer current now,
     /// the picture to copy, and whether it can be copied whole.
     fn painting(&self, shown: Shown) -> Option<Painting> {
@@ -1862,6 +1925,82 @@ fn forget_inputs() {
     *held(&COPIES) = None;
 }
 
+fn clear_recordings() {
+    {
+        let mut pending = held(&PENDING);
+        // A recorder that sees the new epoch must also see the stop.
+        INPUT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+        pending.clear();
+    }
+    PENDING_ANY.store(false, Relaxed);
+    *held(&SUBMITTED) = None;
+    clear_framewarp_inputs();
+}
+
+// A generator can stop before its last fence or a recording holding
+// input copies finishes. Only the presenting thread updates this flag,
+// and `SHARED_WHILE_OFF` remembers a shared capture between presents.
+static CLEANUP_PENDING: AtomicBool = AtomicBool::new(false);
+static SHARED_WHILE_OFF: AtomicBool = AtomicBool::new(false);
+
+fn stop_inputs(shared: bool) {
+    if !fg_off_cleanup() {
+        forget_inputs();
+        return;
+    }
+    // Reset before advancing the epoch so a new capture can rearm cleanup.
+    SHARED_WHILE_OFF.store(shared, Relaxed);
+    if !shared {
+        clear_recordings();
+        trim_copies(&COPIES);
+    }
+    CLEANUP_PENDING.store(true, Relaxed);
+}
+
+/// Reap the tag lists first. They can hold the last reference to a pair
+/// outside the pool. Keep Streamline's own resources warm while it is off.
+fn cleanup_stopped<T>(
+    pending: &AtomicBool,
+    copies: &Mutex<Option<Arc<T>>>,
+    reap: impl FnOnce() -> bool,
+    shared: bool,
+) {
+    if !pending.load(Relaxed) {
+        return;
+    }
+    let waiting = reap();
+    let busy = !shared && trim_copies(copies);
+    pending.store(waiting || busy, Relaxed);
+}
+
+/// Whether the pool copy may still need trimming on a later present: this
+/// tree keeps one copy slot, let go only when the pool is its last owner.
+fn trim_copies<T>(copies: &Mutex<Option<Arc<T>>>) -> bool {
+    // A recording may still be allocating its pair in the driver.
+    // Retry next present instead of waiting for it on the display path.
+    let taken = {
+        let mut slot = match copies.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        if slot.as_ref().is_some_and(|pair| Arc::strong_count(pair) == 1) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    drop(taken);
+    held(copies).is_some()
+}
+
+/// Releases stopped state only after its last submitted list finishes.
+fn drop_finished(presenting: &mut Option<Presenting>) {
+    if presenting.as_mut().is_some_and(|p| p.reap() >= p.sent) {
+        *presenting = None;
+    }
+}
+
 /// Takes up `wanted`, the generator and count asked for, at this present
 /// of the title's where they are not the ones in use (the module's comment
 /// says what each change does); the count in use after.
@@ -1888,9 +2027,13 @@ fn switch(
             }
             p.wait();
         }
-        forget_inputs();
         GENERATED_EACH.store(0, Relaxed);
         RUNNING.store(0, Relaxed);
+        if fg_off_cleanup() {
+            stop_inputs(shared_inputs());
+        } else {
+            forget_inputs();
+        }
         tracing::info!("frame generation: off; the title's frames are presented as they are");
         return 0;
     }
@@ -1943,6 +2086,33 @@ pub(crate) fn present(
     reflex: &mut crate::reflex::Presentation,
 ) -> bool {
     let target = wanted();
+    if fg_off_cleanup() && target.1 == 0 && generated_each() == 0 {
+        // Generation off: keep reaping the stopped sides and trimming the
+        // input copies from here, on presents that would otherwise return
+        // before ever looking at the fence again (VODKA PR #2918).
+        drop_finished(&mut held(&PRESENTING));
+        // Shared inputs can outlive the last tag list.
+        let shared = note_shared(&SHARED_WHILE_OFF, shared_inputs());
+        if !shared && SHARED_WHILE_OFF.load(Relaxed) {
+            SHARED_WHILE_OFF.store(false, Relaxed);
+            clear_recordings();
+            CLEANUP_PENDING.store(true, Relaxed);
+        }
+        cleanup_stopped(
+            &CLEANUP_PENDING,
+            &COPIES,
+            || {
+                held(&SL_SIDE).as_mut().is_some_and(|side| {
+                    if !side.retiring.is_empty() {
+                        side.reap();
+                    }
+                    !side.retiring.is_empty()
+                })
+            },
+            shared,
+        );
+        return false;
+    }
     let graphics_wait = host.signalled_value(crate::queues::GRAPHICS);
     // DLSS through Streamline: it generates, presents and paces.
     if target.0 == Generator::Streamline {
@@ -2311,6 +2481,32 @@ static SL_GIVEN_LAST: AtomicBool = AtomicBool::new(false);
 const SL_OFF_HOLD: u32 = 3;
 static SL_OFF_LEFT: AtomicU32 = AtomicU32::new(0);
 
+/// `LARP_FG_OFF_CLEANUP` (default on; `0`/`off`/`false`/`no` restores the old
+/// behaviour): after generation switches off, later presents keep reaping
+/// the stopped sides' tag lists and let go the depth/motion input copies
+/// once the lists holding them have finished, instead of leaving them in
+/// the pool for the rest of the run. Shared consumers (Frame Warp here)
+/// keep the copies until they too stop. From VODKA PR #2918
+/// (GPL-3.0-or-later), adapted to this tree's single copy slot.
+fn fg_off_cleanup_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn fg_off_cleanup() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = fg_off_cleanup_from(std::env::var("LARP_FG_OFF_CLEANUP").ok().as_deref());
+        crate::said_switch(
+            "LARP_FG_OFF_CLEANUP",
+            on,
+            "frame generation: completed input copies are released after switching off, retried on later presents",
+        )
+    })
+}
+
 /// LARP_FG_OFF_HOLD (default on; 0/off/false/no gives the old immediate
 /// re-enable): the hold-off above.
 fn fg_off_hold_from(value: Option<&str>) -> bool {
@@ -2531,7 +2727,11 @@ fn streamline_off() {
     SL_EACH.store(0, Relaxed);
     GENERATED_EACH.store(0, Relaxed);
     RUNNING.store(0, Relaxed);
-    forget_inputs();
+    if fg_off_cleanup() {
+        stop_inputs(shared_inputs());
+    } else {
+        forget_inputs();
+    }
     *held(&SL_EARLIER) = None;
     *held(&SL_LAST_TAGGED) = None;
     *held(&SL_WARPED) = None;
@@ -3709,6 +3909,91 @@ mod stuck_why_tests {
         assert!(!fg_off_hold_from(Some("false")));
         assert!(!fg_off_hold_from(Some("no")));
     }
+
+    #[test]
+    fn recorder_from_before_shutdown_cannot_refill_either_queue_after_restart() {
+        use std::sync::Mutex;
+        let epoch = AtomicU64::new(7);
+        let pool = Mutex::new(Some(Arc::new(1)));
+        let pending = Mutex::new(Vec::new());
+        let captured = epoch.load(Relaxed);
+        {
+            let mut queue = held(&pending);
+            epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+            queue.clear();
+        }
+        assert!(super::current_inputs(&pool, &epoch, captured).is_none());
+        assert!(super::current_inputs(&pending, &epoch, captured).is_none());
+        super::current_inputs(&pending, &epoch, 8).unwrap().push(2);
+        assert_eq!(*pending.lock().unwrap(), [2]);
+    }
+
+    #[test]
+    fn stopped_generation_reaps_before_trimming_and_retries_held_copies() {
+        use std::sync::Mutex;
+        let pending = AtomicBool::new(true);
+        let recording = Arc::new(1);
+        let mut tagged = Some(recording.clone());
+        let pool = Mutex::new(Some(recording.clone()));
+
+        // Still reaping, and the list still holds the pair: nothing trimmed.
+        super::cleanup_stopped(&pending, &pool, || true, false);
+        assert!(pending.load(Relaxed));
+        assert!(pool.lock().unwrap().is_some());
+        // Reaped, but the recording presenting side still holds it: retry.
+        super::cleanup_stopped(
+            &pending,
+            &pool,
+            || {
+                tagged.take();
+                false
+            },
+            false,
+        );
+        assert!(pending.load(Relaxed));
+        assert!(pool.lock().unwrap().is_some());
+        // A busy pool lock retries next present instead of waiting.
+        drop(recording);
+        let pool_lock = pool.lock().unwrap();
+        super::cleanup_stopped(&pending, &pool, || false, false);
+        assert_eq!(pool_lock.as_ref().map(Arc::strong_count), Some(1));
+        drop(pool_lock);
+        super::cleanup_stopped(&pending, &pool, || false, false);
+        assert!(pool.lock().unwrap().is_none());
+        // Nothing pending: the reap closure is not even called.
+        super::cleanup_stopped(&pending, &pool, || panic!(), false);
+    }
+
+    #[test]
+    fn shared_inputs_do_not_prevent_stopped_lists_from_retiring() {
+        let pending = AtomicBool::new(true);
+        let pool = Mutex::new(Some(Arc::new(7)));
+        super::cleanup_stopped(&pending, &pool, || true, true);
+        assert!(pending.load(Relaxed));
+        super::cleanup_stopped(&pending, &pool, || false, true);
+        assert!(!pending.load(Relaxed));
+        assert_eq!(pool.lock().unwrap().as_ref().map(|pair| **pair), Some(7));
+    }
+
+    #[test]
+    fn shared_capture_between_presents_still_needs_cleanup() {
+        let seen = AtomicBool::new(false);
+        assert!(super::note_shared(&seen, true));
+        let shared = super::note_shared(&seen, false);
+        assert!(!shared && seen.load(Relaxed));
+    }
+
+    #[test]
+    fn fg_off_cleanup_parses_like_the_other_fg_switches() {
+        assert!(fg_off_cleanup_from(None));
+        assert!(fg_off_cleanup_from(Some("1")));
+        assert!(fg_off_cleanup_from(Some("anything else")));
+        assert!(!fg_off_cleanup_from(Some("0")));
+        assert!(!fg_off_cleanup_from(Some(" OFF ")));
+        assert!(!fg_off_cleanup_from(Some("false")));
+        assert!(!fg_off_cleanup_from(Some("no")));
+    }
+
 
     #[test]
     fn a_resize_clears_stale_recovery_only_when_resize_reset_is_on() {

@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 68] = [
+const RUNTIME_ONLY: [&str; 69] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -181,6 +181,10 @@ const RUNTIME_ONLY: [&str; 68] = [
     // Lock-free watch fast path (LARP_WATCH_LOCKFREE, VODKA PR #2867):
     // spans bookkeeping only; no pipeline description follows from it.
     "LARP_WATCH_LOCKFREE",
+    // Completed frame generation inputs released after switching off
+    // (LARP_FG_OFF_CLEANUP, VODKA PR #2918): input-copy bookkeeping only;
+    // no pipeline description follows from it.
+    "LARP_FG_OFF_CLEANUP",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
