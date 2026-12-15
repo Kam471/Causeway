@@ -206,6 +206,7 @@ export const META: Record<string, Meta> = {
 
   LARP_SRV_REFUSAL_FIX: ['Refused buffer views', 'performance', 'On by default. A refused buffer SRV clears its slot, not the stale view', INV],
   LARP_STREAM_8GB_HEADROOM: ['8 GB stream-pool headroom', 'performance', 'On by default. Auto pool under 10 GiB: room less 4 GiB, at least 2400 MB', INV],
+  LARP_CARD_NONLOCAL_PRESSURE: ['Shared-memory pressure guard', 'performance', 'On by default. At 95% shared use, copies stop past 75% local use', INV],
   LARP_STAGE_SLOT_RECLAIM: ['Stage slot reclaim on thread exit', 'performance', 'On by default. Exited threads give back unused staging slots', INV],
   LARP_COPYBACK_RETAIN: ['Copyback source kept until sent', 'performance', 'On by default. Readback copies keep their texture until they run', INV],
   LARP_THIN_LIST_RELEASE: ['Idle list cleanup', 'performance', 'On by default. A finished list lets go of its card-copy notes (Vodka)', INV],
