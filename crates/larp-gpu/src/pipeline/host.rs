@@ -95,6 +95,100 @@ impl Default for GraphicsState {
     }
 }
 
+
+/// `LARP_LIVE_STATE_REUSE` (default on; `0` or `off` restores the old
+/// behaviour): reuse identical graphics states during live pipeline
+/// creation (VODKA PR #2946, skuza-oss/vodka, GPL-3.0-or-later). Live
+/// stream creation formats a graphics state for the pipeline key before
+/// knowing whether replay already supplied the pipeline, and different
+/// shaders can leave identical states resident; sharing the recent
+/// states per creation thread avoids the duplicated owned inputs/names.
+fn live_state_reuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_LIVE_STATE_REUSE"))
+}
+
+/// Recent live stream states per creation thread, most recent first.
+/// Keep a few strong references even if replay already supplied the
+/// pending pipeline and the live creation drops its state immediately.
+const RECENT_STATES: usize = 8;
+
+impl GraphicsState {
+    pub(crate) fn share_stream(self) -> Arc<Self> {
+        thread_local! {
+            static RECENT: std::cell::RefCell<Vec<Arc<GraphicsState>>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        // Bound the variable part of the retained states as well. Larger
+        // layouts still go through normal pipeline creation.
+        if !live_state_reuse()
+            || self.inputs.len() > 32
+            || self.names.iter().any(|name| name.as_bytes().len() > 64)
+        {
+            return Arc::new(self);
+        }
+        RECENT.with_borrow_mut(|recent| {
+            if let Some(i) = recent.iter().position(|state| self.same_state(state)) {
+                recent[..=i].rotate_right(1);
+                return Arc::clone(&recent[0]);
+            }
+            let state = Arc::new(self);
+            if recent.len() == RECENT_STATES {
+                recent.pop();
+            }
+            recent.insert(0, Arc::clone(&state));
+            state
+        })
+    }
+
+    fn same_state(&self, other: &Self) -> bool {
+        // Compare decoded fields, ignoring padding and the addresses of
+        // owned names. Preserve the float bits, including signed zero.
+        let raster = |r: D3D12_RASTERIZER_DESC| {
+            (
+                r.DepthBiasClamp.to_bits(),
+                r.SlopeScaledDepthBias.to_bits(),
+                D3D12_RASTERIZER_DESC {
+                    DepthBiasClamp: 0.0,
+                    SlopeScaledDepthBias: 0.0,
+                    ..r
+                },
+            )
+        };
+        let input = |e: &D3D12_INPUT_ELEMENT_DESC| D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR::null(),
+            ..*e
+        };
+        let Self {
+            blend,
+            sample_mask,
+            rasterizer,
+            depth,
+            depth_bounds,
+            inputs,
+            names,
+            strip_cut,
+            topology,
+            targets,
+            depth_format,
+            samples,
+            described: _,
+        } = self;
+        *sample_mask == other.sample_mask
+            && *topology == other.topology
+            && *targets == other.targets
+            && *depth_format == other.depth_format
+            && *samples == other.samples
+            && *strip_cut == other.strip_cut
+            && *depth_bounds == other.depth_bounds
+            && *depth == other.depth
+            && raster(*rasterizer) == raster(other.rasterizer)
+            && *blend == other.blend
+            && *names == other.names
+            && inputs.iter().map(input).eq(other.inputs.iter().map(input))
+    }
+}
+
 /// Integer render target formats: D3D12 cannot blend into them.
 fn integer_format(f: DXGI_FORMAT) -> bool {
     matches!(
@@ -1698,6 +1792,109 @@ mod tests {
     }
 
     const PER_VERTEX: u32 = 0;
+
+
+    fn push_named(state: &mut GraphicsState, name: &str, index: u32, slot: u32, offset: u32) {
+        state.names.push(CString::new(name).unwrap());
+        let ptr = state.names.last().unwrap().as_ptr().cast();
+        state.inputs.push(D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(ptr),
+            SemanticIndex: index,
+            Format: DXGI_FORMAT_R32G32B32_FLOAT,
+            InputSlot: slot,
+            AlignedByteOffset: offset,
+            InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        });
+    }
+
+    #[test]
+    fn live_stream_reuses_owned_inputs_and_preserves_the_key_text() {
+        let make = |name: &str, index| {
+            let mut state = GraphicsState::default();
+            push_named(&mut state, name, index, 1, 8);
+            state
+        };
+        let first = make("POSITION", 1).share_stream();
+        let text = first.describe().to_owned();
+        let another = make("POSITION", 1);
+        assert_ne!(first.inputs[0].SemanticName, another.inputs[0].SemanticName);
+        assert_eq!(text, another.describe());
+        let again = another.share_stream();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(
+            again.inputs[0].SemanticName.0,
+            again.names[0].as_ptr().cast()
+        );
+        assert!(!Arc::ptr_eq(&first, &make("NORMAL", 1).share_stream()));
+        assert!(!Arc::ptr_eq(&first, &make("POSITION", 2).share_stream()));
+        let many = || {
+            let mut state = GraphicsState::default();
+            for i in 0..33 {
+                push_named(&mut state, "POSITION", i, 0, i * 12);
+            }
+            state.share_stream()
+        };
+        assert!(!Arc::ptr_eq(&many(), &many()));
+        let long = "X".repeat(65);
+        let large = make(&long, 0).share_stream();
+        assert!(!Arc::ptr_eq(&large, &make(&long, 0).share_stream()));
+        // VODKA PR #2946 switch parse: on by default, 0/off restores.
+        assert!(crate::portswitch::on(None));
+        assert!(!crate::portswitch::on(Some("0")));
+        assert!(!crate::portswitch::on(Some("off")));
+    }
+
+    #[test]
+    fn live_stream_checks_every_state_field_before_sharing() {
+        let original = GraphicsState::default().share_stream();
+        let check = |change: fn(&mut GraphicsState)| {
+            let mut state = GraphicsState::default();
+            change(&mut state);
+            assert!(!state.same_state(&original));
+            let text = state.describe().to_owned();
+            let shared = state.share_stream();
+            assert!(!Arc::ptr_eq(&shared, &original));
+            assert_eq!(shared.describe(), text);
+        };
+        check(|s| s.sample_mask = 0);
+        check(|s| s.blend.RenderTarget[7].RenderTargetWriteMask = 0);
+        check(|s| s.rasterizer.DepthBiasClamp = -0.0);
+        check(|s| s.rasterizer.SlopeScaledDepthBias = -0.0);
+        check(|s| s.rasterizer.DepthBias = 1);
+        check(|s| s.depth.DepthEnable = false.into());
+        check(|s| s.depth_bounds = true);
+        check(|s| s.strip_cut = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF);
+        check(|s| s.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
+        check(|s| s.targets.RTFormats[7] = DXGI_FORMAT_R8G8B8A8_UNORM);
+        check(|s| s.depth_format = DXGI_FORMAT_D32_FLOAT);
+        check(|s| s.samples.Quality = 1);
+    }
+
+    #[test]
+    fn live_stream_evicts_old_states_without_invalidating_held_ones() {
+        let state = |mask| {
+            GraphicsState {
+                sample_mask: mask,
+                ..Default::default()
+            }
+            .share_stream()
+        };
+        let held = state(0);
+        let old = Arc::downgrade(&state(1));
+        for mask in 2..RECENT_STATES as u32 {
+            state(mask);
+        }
+        assert!(Arc::ptr_eq(&held, &state(0)));
+        state(RECENT_STATES as u32);
+        assert!(old.upgrade().is_none());
+        assert!(Arc::ptr_eq(&held, &state(0)));
+        for mask in 1..=RECENT_STATES as u32 {
+            state(mask);
+        }
+        assert!(!Arc::ptr_eq(&held, &state(0)));
+        assert_eq!(held.describe(), state(0).describe());
+    }
 
     #[test]
     fn elements_keeps_the_offsets_of_valid_records() {

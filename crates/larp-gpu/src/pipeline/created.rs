@@ -624,8 +624,8 @@ pub(crate) struct Listed {
 
 impl Listed {
     /// The graphics state the title's call made of these subobjects.
-    pub(crate) fn graphics(&self) -> Option<Box<GraphicsState>> {
-        let mut graphics = Box::new(GraphicsState::default());
+    pub(crate) fn graphics(&self) -> Option<Arc<GraphicsState>> {
+        let mut graphics = GraphicsState::default();
         for (kind, data) in self.state.as_ref()? {
             if *kind == INPUT_LAYOUT {
                 let Some((names, elements)) = input_layout(data) else { continue };
@@ -653,7 +653,7 @@ impl Listed {
                 unsafe { graphics.read(*kind, subobject.as_ptr()) };
             }
         }
-        Some(graphics)
+        Some(Arc::new(graphics))
     }
 
     /// The key the title pipeline has across runs (`make::key_of`).
