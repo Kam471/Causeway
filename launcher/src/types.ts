@@ -170,6 +170,7 @@ export interface RunSummary {
   lines: number
   gpu: string
   cause: string
+  fault: string
 }
 
 export interface Run {

@@ -35,6 +35,21 @@ test('every known crash cause has one sentence and a button', () => {
   assert.equal(crashAdvice(''), null)
 })
 
+test('an access violation with a fault site names the offset and guesses no cause', () => {
+  const fault = 'larp-image+0x1234'
+  const a = crashAdvice(CAUSE_ACCESS, false, fault)
+  assert.ok(a)
+  assert.equal(a.text, `The game tried to access invalid memory at ${fault}. The cause is unknown.`)
+  assert.equal(a.action, 'safe-start')
+  assert.equal(a.label, 'Safe start')
+  // a different site stays a different sentence: identified, not re-diagnosed
+  assert.notEqual(crashAdvice(CAUSE_ACCESS, false, 'larp-image+0x5abc0')?.text, a.text)
+  // without a site the old advice stands, and an old driver still comes first
+  assert.equal(crashAdvice(CAUSE_ACCESS)?.action, 'prepare')
+  assert.equal(crashAdvice(CAUSE_ACCESS, true, fault)?.action, 'driver')
+  assert.equal(crashAdvice(CAUSE_GPU, false, fault)?.action, 'open-setup')
+})
+
 test('an old driver comes first for a gpu reset', () => {
   assert.equal(crashAdvice(CAUSE_GPU, true)?.action, 'driver')
   assert.equal(crashAdvice(CAUSE_GPU, true)?.label, 'Update your driver')

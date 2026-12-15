@@ -549,14 +549,14 @@ function runFacts(r: Run): Fact[] {
   if (s.errors) facts.push({ text: plural(s.errors, 'error'), tone: 'danger', tip: s.firstError })
   if (s.cleanEnd) facts.push({ text: 'Closed normally', tone: 'ok' })
   else if (r.latest && running()) facts.push({ text: 'Still running', tone: 'ok' })
-  else if (s.cause) facts.push({ text: `Crashed: ${s.cause}`, tone: 'danger', tip: adviceFor(s.cause)?.text ?? CAUSE_TIPS[s.cause] ?? 'From the first crash sign in the log' })
+  else if (s.cause) facts.push({ text: `Crashed: ${s.cause}${s.fault ? ` (${s.fault})` : ''}`, tone: 'danger', tip: adviceFor(s.cause, s.fault)?.text ?? CAUSE_TIPS[s.cause] ?? 'From the first crash sign in the log' })
   else facts.push({ text: 'Did not close cleanly', tone: 'warn', tip: 'The log has no goodbye line: a crash, or the console window was closed' })
   return facts
 }
 
 /** the advice for a crash cause; an old driver (pc setup's driver row) comes first for a gpu reset */
-function adviceFor(cause: string): CrashAdvice | null {
-  return crashAdvice(cause, !!pcChecks?.some(c => c.id === 'driver' && c.tone === 'warn'))
+function adviceFor(cause: string, fault = ''): CrashAdvice | null {
+  return crashAdvice(cause, !!pcChecks?.some(c => c.id === 'driver' && c.tone === 'warn'), fault)
 }
 
 /** the button under crash advice: each one runs an existing action (see onAction) */
@@ -671,7 +671,7 @@ function runVerdictHtml(r: Run): string {
   if (!s.cleanEnd && !(r.latest && running())) {
     if (s.cause) {
       parts.push(`<span class="cw-fact is-danger">Crashed</span>`)
-      advice = adviceFor(s.cause)
+      advice = adviceFor(s.cause, s.fault)
       next = advice?.text ?? CAUSE_TIPS[s.cause] ?? `${s.cause}. The log has the first crash sign.`
     } else {
       parts.push(`<span class="cw-fact is-warn" title="A crash, or the console window was closed">Did not close cleanly</span>`)

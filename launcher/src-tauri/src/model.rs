@@ -729,6 +729,9 @@ pub struct RunSummary {
     pub gpu: String,
     /// a plain-word guess at what ended the run, from the first known crash sign in the log; "" when none
     pub cause: String,
+    /// for an access violation in the game image, where it faulted ("larp-image+0x..", the
+    /// offset only; the image name's hash is never kept); "" when the log gives no such site
+    pub fault: String,
 }
 
 /// Known crash signs, first match wins: (needles, lowercase; what it means).
@@ -745,6 +748,28 @@ const CAUSES: &[(&[&str], &str)] = &[
 fn cause_of(line: &str) -> Option<&'static str> {
     let low = line.to_ascii_lowercase();
     CAUSES.iter().find(|(needles, _)| needles.iter().any(|n| low.contains(n))).map(|(_, what)| *what)
+}
+
+/// The fault offset of an access violation in the game image, from a real header line only
+/// (from VODKA pull request 2951, skuza-oss/vodka, GPL-3.0-or-later): the trimmed line must
+/// start with the loader's unhandled-exception header, the reported code must be the access
+/// violation the summary is about, and the site token must name the game image. A header a
+/// title line merely quotes (or one reporting another code) supplies no site, so two runs
+/// that fault at different offsets stay told apart without either being given a guessed cause.
+fn game_fault_offset(line: &str) -> Option<u64> {
+    let lower = line.to_ascii_lowercase();
+    let trimmed = lower.trim();
+    let header = trimmed.strip_prefix("larp: ").unwrap_or(trimmed).strip_prefix("unhandled exception ")?;
+    let (reported, location) = header.split_once(" at ")?;
+    if u32::from_str_radix(reported.strip_prefix("0x")?, 16).ok()? != 0xc000_0005 {
+        return None;
+    }
+    let token = location.split_whitespace().next()?;
+    let (module, offset) = token.rsplit_once("+0x")?;
+    if token.len() > 120 || !(module.starts_with("larp-image-") && module.ends_with(".dll")) || offset.is_empty() || !offset.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(offset, 16).ok()
 }
 
 /// `gpu   NVIDIA NVIDIA GeForce RTX 9999 (vendor 0x.., device 0x..), driver 1.2; ... 16000 MiB own memory; ...`
@@ -779,6 +804,11 @@ pub fn summarize_log(text: &str) -> RunSummary {
         if s.cause.is_empty() {
             if let Some(what) = cause_of(&line) {
                 s.cause = what.to_owned();
+            }
+        }
+        if s.fault.is_empty() {
+            if let Some(offset) = game_fault_offset(&line) {
+                s.fault = format!("larp-image+0x{offset:x}");
             }
         }
         let Some(m) = LINE.captures(&line) else {
@@ -1461,6 +1491,32 @@ $env:LARP_C = \"1\"
         assert_eq!(s.cause, "the game layer stopped on an internal error (a panic)", "a must-be-zero copyslab error names the internal-error cause, so the safe-start advice fires");
         let healthy = summarize_log("2026-12-10T08:00:00Z INFO larp_gpu::copyslab: copy slabs, card kinds (LARP_COPY_SLABS=verify) copy: MUST BE ZERO: stock ran dry with the worker 250 ms+ late on its low stock (under bound and target) 0, reused piece with no fill 0\n");
         assert_eq!(healthy.cause, "", "a healthy periodic statistics line is not a crash cause");
+    }
+
+    #[test]
+    fn access_violation_fault_site_is_kept_and_stays_distinct() {
+        // synthetic offsets only: real fault offsets are title data and never enter git
+        let header = "larp: unhandled exception 0xc0000005 at larp-image-00112233aabbccdd.dll";
+        for offset in ["1234", "5abc0"] {
+            let s = summarize_log(&format!("{header}+0x{offset} (read 0x0)\n"));
+            assert_eq!(s.cause, "the game crashed (access violation)");
+            assert_eq!(s.fault, format!("larp-image+0x{offset}"), "the two synthetic sites stay told apart, hash dropped");
+        }
+        // a header a title line merely quotes supplies no site
+        let quoted = summarize_log(&format!("title said: {header}+0x1234\n"));
+        assert_eq!(quoted.fault, "");
+        // a header reporting another code supplies no site (and no access-violation cause)
+        let other = summarize_log(&format!("{}+0x1234\n", header.replace("0xc0000005", "0x80000003")));
+        assert_eq!(other.fault, "");
+        assert_eq!(other.cause, "");
+        // a site in some other image is not the game image's fault
+        let foreign = summarize_log(&format!("larp: unhandled exception 0xc0000005 at other-1234.dll+0x1234\n"));
+        assert_eq!(foreign.fault, "");
+        assert_eq!(foreign.cause, "the game crashed (access violation)", "the generic cause still stands without a site");
+        // a bare mention keeps the old generic cause and no site
+        let bare = summarize_log("access violation somewhere\n");
+        assert_eq!((bare.cause.as_str(), bare.fault.as_str()), ("the game crashed (access violation)", ""));
+        assert_eq!(game_fault_offset("larp: unhandled exception 0xc0000005 at larp-image-x.dll+0xzz"), None);
     }
 
     #[test]
