@@ -265,6 +265,8 @@ const INVERTED = [
   'LARP_CARD_BARRIERS',
   'LARP_DESC_TABLE_EPOCH',
   'LARP_ALTENTER_FIX',
+  // larpcity PR #6858 pickup: on in the build, a commented 0 line restores the old publishing
+  'LARP_SRV_REFUSAL_FIX',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

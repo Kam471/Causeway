@@ -690,6 +690,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Alt+Enter and Alt+Tab cannot leave a black, unpresenting exclusive-fullscreen swap chain.',
     detail: 'From VODKA 30e05ef (GPL-3.0-or-later), adapted from Beer-by-Foxhound b001b2f: the no-Alt+Enter window association is made on the factory the swap chain was created through and on the plain system factory (a Streamline proxy may accept it without forwarding), plus a distinct swap-chain parent; activate/size events on the shown window arm one relaxed check at the next present, which leaves DXGI exclusive fullscreen only if it is actually exclusive. Borderless, F2, menu fullscreen, overlay and HDR paths are untouched. Default on in the layer; a "0" or "off" line restores the parent-only association with no recovery. Not measured live yet, no shader-cache impact.',
   },
+  LARP_SRV_REFUSAL_FIX: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a buffer SRV the host refuses leaves a null view and no stale shift or kept buffer behind, and a refused constant view reads zeros through the null-constants slot instead of dropping the draw.',
+    speed: 'meh', ...SAME,
+    simple: 'A refused buffer view cannot keep showing the previous buffer in its slot.',
+    detail: 'From larpcity PR #6858 (ExzoTikStyle, GPL-3.0-or-later), adapted to Causeway shapes (no stride table; the shift is cleared): byteviews::srv returns Option and nulls the slot on refusal, descriptor/host.rs raw_at/null_raw_at/heap_view/buffer_srv_on clear slot state and publish nothing on refusal, and draw.rs place/constant_slot recycle an unpublished slot to singles (constant_slot falls back to null_constants(); a refused scratch view caches nothing). Success paths are unchanged; a "0" or "off" line restores the old slot-left-as-it-was publishing and the dropped draw on a refused constant exactly. Tests cover the stale-slot reproduction (pure) and the refused-constant recycle (ignored, needs native D3D12); not measured live yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,

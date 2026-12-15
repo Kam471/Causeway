@@ -337,6 +337,18 @@ pub(crate) fn altenter_fix() -> bool {
     env_bool(&ON, "LARP_ALTENTER_FIX", "Alt+Enter association on the real factory plus exclusive-fullscreen recovery")
 }
 
+/// A refused buffer SRV clears its descriptor slot and publishes nothing
+/// (no stale shift or kept buffer); a refused constant view recycles its
+/// slot to a null-constants slot instead of dropping the draw, and a
+/// refused scratch (place/heap) view caches nothing (LARP_SRV_REFUSAL_FIX,
+/// default on; `0` or `off` restores the old slot-left-as-it-was publishing
+/// exactly; from larpcity PR #6858, ExzoTikStyle, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn srv_refusal_fix() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_SRV_REFUSAL_FIX", "refused buffer SRVs clear their slot; refused constants read zeros")
+}
+
 /// Whether a value turns an opt-in flag on: only `1`, `on` or `true`
 /// (any case, trimmed). Unset, `0` and anything else leave it off.
 fn opt_in_on(value: Option<&std::ffi::OsStr>) -> bool {

@@ -88,6 +88,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_CARD_BARRIERS = "0"  # on by default (vodka 17b0a51 + 7e11294): card-side constants copies use scoped enhanced buffer barriers instead of legacy transitions + a (global) UAV barrier; uncomment for the old legacy path
 # $env:LARP_DESC_TABLE_EPOCH = "0"  # on by default (vodka 24c529a): direct descriptor record writes advance the persistent tables' epochs so cached lists refresh; uncomment for copy-only publishing
 # $env:LARP_ALTENTER_FIX = "0"  # on by default (vodka 30e05ef, Beer-by-Foxhound b001b2f): Alt+Enter association on the real (and plain) DXGI factory plus exclusive-fullscreen recovery at the next present; uncomment for the old parent-only association
+# $env:LARP_SRV_REFUSAL_FIX = "0"  # on by default (larpcity PR #6858, ExzoTikStyle): a refused buffer SRV clears its slot (no stale shift/kept buffer), a refused constant reads zeros and a refused scratch view caches nothing; uncomment for the old slot-left-as-it-was publishing
 $env:LARP_TIMER_RES = "0"  # OFF 12-14 (kit 8, mothercore): tested with keep world load, see above
 if (-not $env:LARP_BY_HASH_DIR -and (Test-Path (Join-Path $bin 'by-hash'))) { $env:LARP_BY_HASH_DIR = Join-Path $bin 'by-hash' }  # shader-fix lists shipped in bin\by-hash
 # --- end v1.1.0 ---
