@@ -510,6 +510,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Fixes a glitch when dragging the map far.',
     detail: 'Fixes a map drag overflow. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_MAP_DRAG_RELEASE: {
+    fps: 'no change', risk: 'safe', why: 'On by default: a move whose wparam lacks a held button ends that drag, so a release outside the window no longer sticks.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Lets go of a map drag when the button was let go outside the game window.',
+    detail: 'From larpcity pull request 6921 (tasoby with s-shipkov, GPL-3.0-or-later), adapted to menumouse.rs (this tree has no mapmouse.rs): on a map move, a button whose MK bit is absent from wparam has its held state cleared before the drag is read, so a drag let go over the desktop past a windowed game stops panning at the first move back inside instead of following the cursor until the next click. Left and middle drags and the right button state are covered; the X buttons are untouched, as upstream. The poll-time pad clearing in this tree stays; this closes the moves between polls. Default on; a "0" line restores the old drag-until-button-up exactly. Pure unit tests cover the held and released cases; not measured in game here yet, no shader-cache impact.',
+  },
   LARP_RAM_GUARD: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

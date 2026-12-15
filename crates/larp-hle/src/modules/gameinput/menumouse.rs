@@ -149,6 +149,14 @@ struct Held {
     dragged: bool,
 }
 
+/// On unless LARP_MAP_DRAG_RELEASE is 0/off: a map move whose
+/// wparam lacks a button lets that button's drag go (larpcity pull
+/// request 6921, tasoby with s-shipkov).
+fn map_drag_release_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MAP_DRAG_RELEASE"))
+}
+
 /// The squared distance of a press from its origin. Signed 16-bit client
 /// coordinates can be 65,535 pixels apart, which overflows `i32` squared
 /// (larpcity ce0419e, Altroo). `LARP_MAP_DRAG_WIDE=0`: the old `i32` sum.
@@ -218,6 +226,29 @@ static UI: Mutex<Ui> = Mutex::new(Ui {
 });
 
 impl Ui {
+    /// Lets go of the buttons a move's wparam no longer has down. Without
+    /// mouse capture a button let go outside the window sends that window no
+    /// WM_*BUTTONUP, so the next move back inside is the first word of it
+    /// (larpcity pull request 6921; upstream's mapmouse.rs has no
+    /// counterpart here, and its swallow flags have none either: a held
+    /// button here is Held.down, the right button a plain bool). The
+    /// caller gates this on LARP_MAP_DRAG_RELEASE; 0/off never calls
+    /// it and restores the old drag-until-button-up exactly.
+    fn drop_released(&mut self, wparam: usize) {
+        const MK_LBUTTON: usize = 0x0001;
+        const MK_RBUTTON: usize = 0x0002;
+        const MK_MBUTTON: usize = 0x0010;
+        if wparam & MK_LBUTTON == 0 {
+            self.lmb = Held::default();
+        }
+        if wparam & MK_RBUTTON == 0 {
+            self.rmb = false;
+        }
+        if wparam & MK_MBUTTON == 0 {
+            self.mmb = Held::default();
+        }
+    }
+
     fn pulse(&mut self, button: u32) {
         self.pulses.retain(|(b, _)| *b != button);
         self.pulses.push((button, Instant::now()));
@@ -270,6 +301,13 @@ pub(super) fn window_message(mode: UiMode, hwnd: *mut std::ffi::c_void, message:
     let map = mode == UiMode::Map;
     match message {
         wm::WM_MOUSEMOVE => {
+            // Before the cursor place and the drag below: a button let go
+            // outside the window (no capture, so no WM_*BUTTONUP reached
+            // this window) ends its drag at this first move back inside,
+            // even when the client size cannot be read.
+            if map && map_drag_release_on() {
+                ui.drop_released(wparam);
+            }
             if size.is_some() {
                 place(norm);
             }
@@ -421,7 +459,7 @@ pub(super) fn pad(mode: UiMode, buttons_held: u32) -> PadState {
 
 #[cfg(test)]
 mod drag_distance_tests {
-    use super::{DRAG_THRESHOLD_SQ, drag_distance_sq};
+    use super::{DRAG_THRESHOLD_SQ, Held, Ui, drag_distance_sq};
 
     #[test]
     fn a_press_65535_pixels_away_is_past_the_threshold() {
@@ -429,5 +467,36 @@ mod drag_distance_tests {
         assert!(drag_distance_sq(hi - lo, hi - lo) >= DRAG_THRESHOLD_SQ);
         assert_eq!(drag_distance_sq(3, 4), 25);
         assert!(drag_distance_sq(1, 1) < DRAG_THRESHOLD_SQ);
+    }
+
+    #[test]
+    fn a_button_let_go_outside_the_window_ends_its_drag_at_the_next_move() {
+        // WM_MOUSEMOVE's wparam: MK_LBUTTON 0x0001, MK_RBUTTON 0x0002, MK_MBUTTON 0x0010.
+        let dragging = |x| Held {
+            down: true,
+            origin: (100, 100),
+            last: (x, 100),
+            origin_norm: [0.5, 0.5],
+            last_norm: [0.5, 0.5],
+            dragged: true,
+        };
+        let mut ui = Ui::default();
+        ui.lmb = dragging(120);
+        ui.mmb = dragging(120);
+        ui.rmb = true;
+
+        // Left still down: its drag goes on; middle and right were let go.
+        ui.drop_released(0x0001);
+        assert!(ui.lmb.down && !ui.mmb.down && !ui.rmb);
+        assert_eq!(
+            ui.lmb.moved((130, 100), [0.6, 0.5]),
+            Some(((10, 0), [0.5, 0.5]))
+        );
+        assert_eq!(ui.mmb.moved((130, 100), [0.6, 0.5]), None);
+
+        // Left let go outside the window: a move back in drags nothing.
+        ui.drop_released(0);
+        assert!(!ui.lmb.down);
+        assert_eq!(ui.lmb.moved((150, 100), [0.7, 0.5]), None);
     }
 }
