@@ -1464,6 +1464,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Unset constant views read zeros instead of old data.',
     detail: 'Unset root constant views read zeros instead of stale data. Risk low. From kit 6, on by default in the build; a "0" line turns it off. Not measured on hardware.',
   },
+  LARP_ROOT_BIND_VALID: {
+    fps: 'not measured', risk: 'watch', why: 'On: upstream correctness fix; a draw whose backing is missing is dropped instead of reading stale data.',
+    speed: 'meh', picture: 'meh', pictureText: 'could hide a draw',
+    simple: 'Draws with no live constant backing stop instead of reading old constants.',
+    detail: 'Zero or misaligned root constant addresses, a GPU-owned range with no card copy, and a missing stride or shift heap table stop the draw instead of leaving the previous root argument in place. Risk low, but a missing draw is possible where the old build read stale data. From VODKA pull request 2843, on by default in the build; a "0" line turns it off. Not measured on hardware.',
+  },
+  LARP_PAGER_EPOCH: {
+    fps: 'not measured', risk: 'safe', why: 'On: a full memory release counts once for every waiter size.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Small memory waits are woken by a full release, counted once.',
+    detail: 'A release covering every slot size advances every smaller waiter epoch once through the shared last-size counter, instead of counting that release twice for partial-size waiters. Risk low. From VODKA pull request 2858, on by default in the build; a "0" line turns it off. Not measured on hardware.',
+  },
   LARP_VIEW_CUT: {
     fps: 'not measured', risk: 'watch', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'meh', pictureText: 'could hide a draw',

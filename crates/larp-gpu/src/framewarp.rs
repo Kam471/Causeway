@@ -491,7 +491,7 @@ struct StatusFacts {
 
 fn status_text(facts: &StatusFacts) -> String {
     if !facts.dll {
-        return "nvngx_latewarp.dll not found (place in bin\\dlss or bin\\streamline, or set LARP_FRAME_WARP_DLL)".to_owned();
+        return "nvngx_latewarp.dll not found (put it in bin\\dlss; see log)".to_owned();
     }
     if facts.ngx_failed || facts.ngx_sticky_failed {
         return "NVIDIA Reflex 2 (NGX) unavailable: the NGX feature failed to start (see the log)".to_owned();

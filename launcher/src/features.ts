@@ -398,6 +398,8 @@ export const META: Record<string, Meta> = {
   LARP_BARRIER_RANGE: ['Barrier range fix', 'performance', 'Barrier subresource range fix, no wrap', INV],
   LARP_RECT_PIECE_LIVE: ['Rectangle vertex fix', 'picture', 'Rectangle verts read from a reused stream block fixed', INV],
   LARP_ROOT_CBV_ZEROS: ['Unset constants read zero', 'performance', 'Unset root constant views read zeros, not stale data', INV],
+  LARP_ROOT_BIND_VALID: ['Stale constants dropped', 'performance', 'Draws with missing backing stop instead of reading old data', INV],
+  LARP_PAGER_EPOCH: ['Memory waits wake once', 'performance', 'A full memory release wakes every waiting size exactly once', INV],
   LARP_VIEW_CUT: ['Cut vertex and index views', 'performance', 'Views cut to real size, empty index view drops the draw', INV],
   LARP_RECORD_PRIORITY: ['Recording threads top priority', 'performance', 'List recording threads at top priority', INV],
   LARP_TARGETED_BARRIERS: ['Buffer scoped barriers', 'frames', 'Copy waits and UAV barriers scoped to their buffers', INV],

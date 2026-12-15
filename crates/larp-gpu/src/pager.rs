@@ -1168,6 +1168,31 @@ struct FreeSignal<const N: usize> {
     wait: (Mutex<u64>, Condvar),
 }
 
+/// One class's epoch from the last size's counter (`last`) and its own
+/// (`own`). With LARP_PAGER_EPOCH on, the last size can only be satisfied
+/// by a release covering every size, so its counter is shared by all
+/// classes and the earlier counters count partial releases only: each
+/// applicable release advances exactly the terms it should. With it off,
+/// the class's own counter alone, exactly as before.
+fn epoch_of(idx: usize, n: usize, last: u64, own: u64, on: bool) -> u64 {
+    if !on {
+        own
+    } else if idx + 1 == n {
+        last
+    } else {
+        last.wrapping_add(own)
+    }
+}
+
+/// The counters a release of classes 0 to `limit` - 1 advances. A full
+/// release (limit == n) already advances every smaller epoch through the
+/// shared last counter, so only that counter moves; any other release
+/// moves the counters it covers. Off: every covered counter, as before.
+fn notify_range(limit: usize, n: usize, on: bool) -> std::ops::Range<usize> {
+    let first = if on && limit == n { n - 1 } else { 0 };
+    first..limit
+}
+
 impl<const N: usize> FreeSignal<N> {
     const fn new() -> Self {
         Self {
@@ -1178,17 +1203,29 @@ impl<const N: usize> FreeSignal<N> {
     }
 
     fn epoch(&self, idx: usize) -> u64 {
-        self.generations[idx].load(Ordering::Acquire)
+        self.load_epoch_on(idx, Ordering::Acquire, crate::perf_flags::pager_epoch())
+    }
+
+    fn load_epoch(&self, idx: usize, order: Ordering) -> u64 {
+        self.load_epoch_on(idx, order, crate::perf_flags::pager_epoch())
+    }
+
+    fn load_epoch_on(&self, idx: usize, order: Ordering, on: bool) -> u64 {
+        epoch_of(idx, N, self.generations[N - 1].load(order), self.generations[idx].load(order), on)
     }
 
     /// Classes 0 to `count` - 1 were freed.
     fn notify_up_to(&self, count: usize) {
+        self.notify_up_to_on(count, crate::perf_flags::pager_epoch());
+    }
+
+    fn notify_up_to_on(&self, count: usize, on: bool) {
         let limit = count.min(N);
         if limit == 0 {
             return;
         }
         let mut last = 0u64;
-        for g in &self.generations[..limit] {
+        for g in &self.generations[notify_range(limit, N, on)] {
             last = g.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         }
         if self.waiters[..limit].iter().any(|w| w.load(Ordering::SeqCst) != 0) {
@@ -1205,12 +1242,12 @@ impl<const N: usize> FreeSignal<N> {
     fn wait_timeout_with_hook(&self, idx: usize, epoch: u64, backoff: Duration, on_enter_wait: impl FnOnce()) {
         let guard = self.wait.0.lock().unwrap_or_else(|e| e.into_inner());
         let waiter = WaiterGuard::enter(&self.waiters[idx]);
-        if self.generations[idx].load(Ordering::SeqCst) == epoch {
+        if self.load_epoch(idx, Ordering::SeqCst) == epoch {
             on_enter_wait();
             let (guard, _) = self
                 .wait
                 .1
-                .wait_timeout_while(guard, backoff, |_| self.generations[idx].load(Ordering::Acquire) == epoch)
+                .wait_timeout_while(guard, backoff, |_| self.epoch(idx) == epoch)
                 .unwrap_or_else(|e| e.into_inner());
             drop(waiter);
             drop(guard);
@@ -2056,8 +2093,9 @@ mod backoff_tests {
     use std::time::Duration;
 
     use super::{
-        BUDGET_FREE, CPU_SLOT_FREE, GPU_SLOT_FREE, FreedSlots, MAX_REUSABLE_SLOTS, REFUSAL_SPIN_THRESHOLD, RefusalKind,
-        backoff_refusal_with, backoff_refusal_with_hook, notify_freed, reset_refusal_spin,
+        BUDGET_FREE, CPU_SLOT_FREE, GPU_SLOT_FREE, FreedSlots, FreeSignal, MAX_REUSABLE_SLOTS, REFUSAL_SPIN_THRESHOLD,
+        RefusalKind, backoff_refusal_with, backoff_refusal_with_hook, epoch_of, notify_freed, notify_range,
+        reset_refusal_spin,
     };
 
     /// The tests below park threads on the same classes.
@@ -2192,6 +2230,89 @@ mod backoff_tests {
 
         let waited = waiter.join();
         assert!(waited < Duration::from_secs(1), "a free should wake a parked thread at once (waited {waited:?})");
+        assert_all_waiters_zero();
+    }
+
+    /// Pure form of both modes (VODKA PR 2858): whatever the counters a
+    /// release moves, class idx's epoch advances by one exactly when the
+    /// release covered it.
+    #[test]
+    fn pager_epoch_counts_each_release_once_for_eligible_sizes() {
+        for on in [true, false] {
+            let mut counters = [0u64; MAX_REUSABLE_SLOTS];
+            let mut expected = [0u64; MAX_REUSABLE_SLOTS];
+            for n in (0..=MAX_REUSABLE_SLOTS + 1).chain((0..=MAX_REUSABLE_SLOTS).rev()) {
+                for g in notify_range(n.min(MAX_REUSABLE_SLOTS), MAX_REUSABLE_SLOTS, on) {
+                    counters[g] += 1;
+                }
+                for (idx, value) in expected.iter_mut().enumerate() {
+                    *value += u64::from(idx < n);
+                    assert_eq!(
+                        epoch_of(idx, MAX_REUSABLE_SLOTS, counters[MAX_REUSABLE_SLOTS - 1], counters[idx], on),
+                        *value,
+                        "on={on} idx={idx} n={n}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_and_full_releases_advance_exactly_the_eligible_sizes() {
+        let signal = FreeSignal::<MAX_REUSABLE_SLOTS>::new();
+        let mut expected = [0u64; MAX_REUSABLE_SLOTS];
+        for n in (0..=MAX_REUSABLE_SLOTS + 1).chain((0..=MAX_REUSABLE_SLOTS).rev()) {
+            signal.notify_up_to_on(n, true);
+            for (idx, value) in expected.iter_mut().enumerate() {
+                *value += u64::from(idx < n);
+                assert_eq!(signal.load_epoch_on(idx, Ordering::Acquire, true), *value);
+            }
+        }
+        // Switch off: each class's own counter, exactly as before.
+        let signal = FreeSignal::<MAX_REUSABLE_SLOTS>::new();
+        let mut expected = [0u64; MAX_REUSABLE_SLOTS];
+        for n in (0..=MAX_REUSABLE_SLOTS + 1).chain((0..=MAX_REUSABLE_SLOTS).rev()) {
+            signal.notify_up_to_on(n, false);
+            for (idx, value) in expected.iter_mut().enumerate() {
+                *value += u64::from(idx < n);
+                assert_eq!(signal.load_epoch_on(idx, Ordering::Acquire, false), *value);
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_partial_and_full_releases_keep_their_counts() {
+        let signal = FreeSignal::<MAX_REUSABLE_SLOTS>::new();
+        std::thread::scope(|scope| {
+            for size in [1, 7, 14, 15, 15] {
+                let s = &signal;
+                scope.spawn(move || {
+                    for _ in 0..4096 {
+                        s.notify_up_to_on(size, true);
+                    }
+                });
+            }
+        });
+        for idx in 0..MAX_REUSABLE_SLOTS {
+            let count = [1, 7, 14, 15, 15].iter().filter(|&&size| size > idx).count();
+            assert_eq!(signal.load_epoch_on(idx, Ordering::Acquire, true), 4096 * count as u64);
+        }
+    }
+
+    #[test]
+    fn budget_release_wakes_small_and_large_slot_waiters() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let kinds = [
+            RefusalKind::CpuSlots(1),
+            RefusalKind::CpuSlots(15),
+            RefusalKind::GpuSlots(7),
+            RefusalKind::GpuSlots(15),
+        ];
+        let waiters = kinds.map(|kind| spawn_parked_waiter(kind, Duration::from_secs(5)));
+        notify_freed(true, FreedSlots::default());
+        for waiter in waiters {
+            assert!(waiter.join() < Duration::from_secs(2));
+        }
         assert_all_waiters_zero();
     }
 
