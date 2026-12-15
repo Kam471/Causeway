@@ -5276,8 +5276,14 @@ function maybeShowNews(): void {
   }
   const found = newsSince(prev, now)
   if (!found) return
-  news = found
-  drawNews()
+  // Do not cover Play with a sheet on startup. Remember the change so What's new opens on
+  // demand from the Play band or Updates page, and say it in one quiet line instead.
+  saveSeen(now)
+  storeSet(LAST_NEWS_KEY, JSON.stringify({ build: now.build, oldBuild: found.oldBuild, oldVersion: found.oldVersion, names: found.added, added: found.added.length }))
+  const parts: string[] = []
+  if (found.oldVersion) parts.push(`Causeway ${now.version}`)
+  if (found.oldBuild) parts.push(`layer ${now.build}`)
+  setNotice(`${parts.length ? parts.join(' and ') + ' ' : 'Update '}installed. What's new is on the Play band and Updates & news.`)
 }
 
 /** closes the sheet; `remember` false: the game started, so it shows again afterwards */
