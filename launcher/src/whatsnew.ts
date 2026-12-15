@@ -53,6 +53,7 @@ export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
       'Layer v27: larpcity stability ports - subrender strict install, fence wait latch, pieces BVH guard/upload accounting, bounded FG anchor wait (all on; switches restore old)',
       'VODKA 0.7.4 card-copy scoped barriers and descriptor persistent-table epoch (LARP_CARD_BARRIERS, LARP_DESC_TABLE_EPOCH)',
       'VODKA Alt+Enter DXGI factory hardening and exclusive-fullscreen recovery (LARP_ALTENTER_FIX, on by default)',
+      'Fast mouse turns no longer double silhouettes in generated frames: the title camera-turn cap is removed (LARP_FAST_TURN_MV, on by default)',
       'Launcher: VISE add-on pin updated to 0.6.0 (prefix-aware zip, preserves NativeSettings/user plugins, offers Update from 0.3.2)',
     ],
   },

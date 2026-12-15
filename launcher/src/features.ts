@@ -195,6 +195,7 @@ export const META: Record<string, Meta> = {
   LARP_CARD_BARRIERS: ['Card constants copy barriers', 'performance', 'On by default. Scoped copy barriers, no global UAV drain (Vodka)', INV],
   LARP_DESC_TABLE_EPOCH: ['Direct descriptor table refresh', 'performance', 'On by default. Direct view writes refresh cached tables (Vodka)', INV],
   LARP_ALTENTER_FIX: ['Alt+Enter fullscreen guard', 'display', 'On by default. Stops DXGI Alt+Enter behind the Streamline proxy (Vodka)', INV],
+  LARP_FAST_TURN_MV: ['Fast-turn motion vectors', 'frames', 'On by default. Fast mouse turns stop doubling silhouettes (larpcity #3362)', INV],
   LARP_WAIT_SPIN_US: ['Wait spin', 'performance', 'Off: 50 measured slower', num('µs', { step: 10 })],
   LARP_SL_BUFFERS: ['Streamline buffers', 'frames', 'Number of buffers Streamline may use. 2 is the tested value', num('', { step: 1 })],
   LARP_CORES: ['CPU cores', 'performance', 'Off: free gave no gain', pick(is('Free', 'free'), unset('Game decides'))],

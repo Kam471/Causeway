@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 53] = [
+const RUNTIME_ONLY: [&str; 54] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -123,6 +123,11 @@ const RUNTIME_ONLY: [&str; 53] = [
     "LARP_RT_BATCH_COPIES",
     "LARP_LIST_WAIT_HIGHEST",
     "LARP_RR_FRESH_FRAMES",
+    // The title's limit on the camera's turn between frames (`hooks`
+    // `turn_limit`, `LARP_FAST_TURN_MV`): a patch of the title's camera code,
+    // read before it runs; no pipeline's description or translation follows
+    // from it.
+    "LARP_FAST_TURN_MV",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -872,6 +877,8 @@ mod tests {
         }
         // Whole names only: a longer name that starts with one still counts.
         assert!(affects_blobs(OsStr::new("LARP_INPUT_SCRIPT_2")));
+        // A patch of the title's camera code: an A/B of it keeps the manifest.
+        assert!(!affects_blobs(OsStr::new("LARP_FAST_TURN_MV")));
         assert!(affects_blobs(OsStr::new("LARP_CAPTURE_WORLD")));
     }
 

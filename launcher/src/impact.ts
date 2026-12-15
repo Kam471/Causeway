@@ -690,6 +690,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Alt+Enter and Alt+Tab cannot leave a black, unpresenting exclusive-fullscreen swap chain.',
     detail: 'From VODKA 30e05ef (GPL-3.0-or-later), adapted from Beer-by-Foxhound b001b2f: the no-Alt+Enter window association is made on the factory the swap chain was created through and on the plain system factory (a Streamline proxy may accept it without forwarding), plus a distinct swap-chain parent; activate/size events on the shown window arm one relaxed check at the next present, which leaves DXGI exclusive fullscreen only if it is actually exclusive. Borderless, F2, menu fullscreen, overlay and HDR paths are untouched. Default on in the layer; a "0" or "off" line restores the parent-only association with no recovery. Not measured live yet, no shader-cache impact.',
   },
+  LARP_FAST_TURN_MV: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a fast mouse turn no longer reports a fraction of its real motion, so upscalers and frame generation stop doubling and breaking up what the camera follows.',
+    speed: 'meh', ...SAME,
+    simple: 'Fast camera turns stop smearing and doubling the player and the background in generated frames.',
+    detail: 'From larpcity/larp PR #3362 (moistman7, GPL-3.0-or-later), root-caused by SASKOMANDO (SAS CNF LARP LAUNCHER): the title capped how far the camera could turn between two frames (above about 330 degrees a second it turned the last frame\'s camera only part-way), and the motion vectors are built from that last camera, so a fast turn reported far too little motion. The cap jump is made nops through the existing checked patch helper, before the title runs; slow turns take the same path as before. Default on in the layer; a "0" or "off" line leaves the limit exactly as it was. The patch offset and bytes are title data and live in the local title-data file, not here. Not measured on this PC yet, no shader-cache impact.',
+  },
   LARP_FG_RESUME: {
     fps: 'no cost', risk: 'safe', why: 'On: fixes frame gen staying off.',
     speed: 'good', ...SAME,

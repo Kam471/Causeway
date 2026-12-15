@@ -1313,6 +1313,16 @@ pub struct Hooks {
     /// The title's first-person view, which no control of its reaches
     /// (`larp_hle::firstperson`): the camera selector and the view mode.
     pub first_person: Option<FirstPerson>,
+    /// The title's limit on the camera's turn between two frames
+    /// (larpcity/larp PR #3362 by moistman7, from SASKOMANDO's SAS CNF
+    /// LARP LAUNCHER recording; GPL-3.0-or-later): above about 330
+    /// degrees a second times the frame's time the title turned the last
+    /// frame's camera towards this one, and the motion vectors are made
+    /// from that last camera, so a fast turn's were far too short and the
+    /// upscaler and frame generation drew the followed subject twice.
+    /// One conditional jump made nops of its length (`apps/larp` `hooks.rs`
+    /// `turn_limit`, behind `LARP_FAST_TURN_MV`): the way of a slow turn.
+    pub turn_limit: Option<Load>,
     /// Dynamic weather and season fixes (`apps/larp` `weather.rs`, from bandaid 1.0.4 / larp-dilih).
     pub weather: Option<Weather>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
@@ -1506,6 +1516,26 @@ mod tests {
             .and_then(|h| h.audio_mix_unlock)
             .expect("the build's entry");
         assert_eq!(p.patched(), Some(AUDIO_MIX_PATCHED));
+    }
+
+    /// The turn limit is one `ja rel32` made nops of the same length: the way
+    /// of a slow turn, with nothing else in the function moved (larpcity/larp
+    /// PR #3362 by moistman7, from SASKOMANDO's recording; the entry's offset
+    /// and bytes are title data and stay in the data file).
+    #[test]
+    fn the_turn_limit_is_a_ja_made_nops_of_its_length() {
+        for h in HOOKS {
+            let Some(l) = h.turn_limit else { continue };
+            assert_eq!(l.old.len(), l.new.len());
+            assert_eq!(l.old[..2], [0x0F, 0x87], "a ja rel32");
+            assert!(l.new.iter().all(|&b| b == 0x90));
+        }
+        let l = hooks(RETAIL_BUILD)
+            .and_then(|h| h.turn_limit)
+            .expect("the build's turn_limit entry");
+        assert_eq!(l.old.len(), l.new.len());
+        assert_eq!(l.old[..2], [0x0F, 0x87], "a ja rel32");
+        assert!(l.new.iter().all(|&b| b == 0x90));
     }
 
     /// Weather detours' RIP-relative displacements point at the globals they

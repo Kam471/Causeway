@@ -287,6 +287,9 @@ pub fn run(
     if matches!(console, Console::SeriesX) {
         crate::display_mode::install(&hash, image.base(), larp_hle::settings::output_size());
     }
+    // The title's limit on the camera's turn between frames (fast-turn motion
+    // vectors, `LARP_FAST_TURN_MV`), before the title runs.
+    crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     // Dynamic weather and season fixes (from bandaid 1.0.4 / larp-dilih, by sov87): off unless
     // `LARP_WEATHER_FIX=1`, and only for a build with a weather hook table.

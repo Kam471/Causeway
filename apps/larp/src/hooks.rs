@@ -2247,6 +2247,54 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Whether the fast-turn motion-vector fix applies (`LARP_FAST_TURN_MV`):
+/// on unless the variable is `0` or `off` (trimmed, any case), unset
+/// included; `0`/`off` leaves the title's turn limit exactly as it was.
+fn fast_turn_mv_enabled(value: Option<&str>) -> bool {
+    value.is_none_or(|v| {
+        let v = v.trim();
+        v != "0" && !v.eq_ignore_ascii_case("off")
+    })
+}
+
+#[cfg(test)]
+mod fast_turn_tests {
+    use super::fast_turn_mv_enabled;
+
+    #[test]
+    fn fast_turn_mv_is_on_unless_zero_or_off() {
+        for v in [None, Some(""), Some("1"), Some("on"), Some("yes"), Some("2")] {
+            assert!(fast_turn_mv_enabled(v), "{v:?}");
+        }
+        for v in [Some("0"), Some("off"), Some("OFF"), Some(" 0"), Some("off ")] {
+            assert!(!fast_turn_mv_enabled(v), "{v:?}");
+        }
+    }
+}
+
+/// Takes out the title's limit on the camera's turn between two frames,
+/// which made the motion vectors of fast turns far too short
+/// (`larp_game::hooks::Hooks::turn_limit`; larpcity/larp PR #3362 by
+/// moistman7, from SASKOMANDO's SAS CNF LARP LAUNCHER recording,
+/// GPL-3.0-or-later; `LARP_FAST_TURN_MV=0`/`off` leaves the limit).
+/// Call before the title runs.
+pub fn turn_limit(blake3_hex: &str, base: usize) {
+    let Some(l) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.turn_limit) else {
+        tracing::warn!("hook: none for this build (turn limit): the motion vectors of fast turns stay short");
+        return;
+    };
+    if !fast_turn_mv_enabled(std::env::var("LARP_FAST_TURN_MV").ok().as_deref()) {
+        tracing::info!("hook: the title's limit on the camera's turn between frames is left (LARP_FAST_TURN_MV=0/off)");
+        return;
+    }
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+    // code runs yet; the bytes are checked before they are changed.
+    match unsafe { larp_loader::patch(base + l.rva, l.old, l.new) } {
+        Ok(()) => tracing::info!("hook: motion vectors follow the camera through fast turns (title+{:#x})", l.rva),
+        Err(e) => tracing::warn!("hook: the turn limit at title+{:#x} not patched: {e}; the motion vectors of fast turns stay short", l.rva),
+    }
+}
+
 /// Detours the title's settings apply and its settings manager's update
 /// in the image at `base`, if it is a build we have them for: the layer's
 /// settings (the settings file and the menu, `larp_hle::settings`,

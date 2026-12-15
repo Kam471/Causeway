@@ -265,6 +265,7 @@ const INVERTED = [
   'LARP_CARD_BARRIERS',
   'LARP_DESC_TABLE_EPOCH',
   'LARP_ALTENTER_FIX',
+  'LARP_FAST_TURN_MV',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
