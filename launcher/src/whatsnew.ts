@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.32',
+    lines: [
+      'Layer v40: 16 GiB PCs pause bulk pipeline workers sooner under memory pressure, the title watchdog is fed during long no-frame stalls, and DirectStorage zlib errors say overflow vs incomplete',
+      'Keeps v1.4.31 fault-offset crash diagnostics and v1.4.30 automatic launcher/layer updates with the Yes / No pipeline-rebuild prompt and compact shader dock',
+    ],
+  },
+  {
     version: '1.4.31',
     lines: [
       'Layer v39: ray tracing allocation searches skip free gaps that are too small for the request, and switching frame generation off releases completed input copies and stopped sides',

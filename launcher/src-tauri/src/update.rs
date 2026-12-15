@@ -9,7 +9,6 @@ use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -426,12 +425,6 @@ pub fn release_url_ok(url: &str, tag: &str) -> bool {
     }
     let prefix = format!("https://github.com/Kam471/Causeway/releases/download/{tag}/");
     url.strip_prefix(&prefix).is_some_and(|file| !file.is_empty() && !file.contains(['/', '\\', '?', '#']) && file != "." && file != "..")
-}
-
-/// The update check. `tests`: the test channel, which also offers pre-releases.
-#[allow(dead_code)]
-pub fn check(current: &str, tests: bool) -> Result<UpdateInfo> {
-    check_for(current, "", false, tests)
 }
 
 /// The update check with the installed layer: fills both the launcher offer and the layer offer

@@ -23,6 +23,20 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 40,
+    name: "Low-RAM worker pacing, watchdog feeding and sharper diagnostics",
+    summary: "16 GiB PCs pause bulk pipeline workers sooner when memory gets tight, the title watchdog is fed during long no-frame stalls, and DirectStorage zlib errors distinguish oversized output from truncated streams.",
+    groups: [
+      { title: "Stability and memory", items: [
+        "On PCs with 16 GiB RAM or less, extra pipeline workers pause at lower commit and free-memory thresholds (4/6 GiB to 2/3 GiB commit, 2/3 GiB to 1/1.5 GiB free); larger PCs keep the old thresholds.",
+        "The title watchdog is fed during long no-frame stalls as well as while frames advance, preventing watchdog-ending during stalls that are still being worked on; the stall is still logged.",
+      ] },
+      { title: "Diagnostics", items: [
+        "DirectStorage zlib failures now say whether output exceeded the destination or the stream was incomplete, instead of one ambiguous message; written bytes and results are unchanged.",
+      ] },
+    ],
+  },
+  {
     version: 39,
     name: "Lighter ray tracing searches and cleaner frame-generation shutdown",
     summary: "Ray tracing free-range searches skip gaps that are known to be too small, frame-generation input copies are released when the feature is switched off, and access violations show the fault offset.",

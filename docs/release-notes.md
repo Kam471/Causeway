@@ -1,13 +1,13 @@
-## Causeway v1.4.31
+## Causeway v1.4.32
 
-Layer v39 trims two waste paths: ray tracing free-range searches skip gaps too small for the request, and turning frame generation off now releases completed input copies instead of keeping them. The launcher also reports the game image fault offset for access violations so crashes on other PCs are easier to diagnose. No title shader source changed, so existing shader caches stay valid.
+Layer v40 improves stability on smaller-memory PCs and during long stalls: bulk pipeline workers pause sooner on 16 GiB or less hosts, the title watchdog keeps getting fed while a stall is still being worked on, and DirectStorage zlib errors now say whether output overflowed or the stream was incomplete. No title shader source changed, so existing shader caches stay valid.
 
 ### What's new
 
-- **Faster ray tracing free-range searches.** When a ray tracing allocation asks for a range, the search now skips free gaps that are already smaller than the request. The chosen placement is unchanged; `LARP_RT_SKIP_SMALL_RUNS=0` restores the old scan.
-- **Cleaner frame-generation shutdown.** Switching frame generation off no longer waits for the next generation-on to clean completed inputs: later presents reap stopped sides, trim pool-only input copies, and keep shared Frame Warp copies only until Frame Warp stops. `LARP_FG_OFF_CLEANUP=0` restores the old one-check cleanup.
-- **Access-violation fault offsets.** When the loader's exception header is present in the game log, the launcher's crash card now shows a short `larp-image+0x...` fault offset and says the cause is not guessed. No title addresses are stored in the launcher or repository.
-- **Carries forward v1.4.30.** Automatic launcher updates on every launch without an administrator prompt, automatic layer updates with a Yes / No prompt when prepared pipelines have to be rebuilt, the compact minimizable shader-preparation dock, per-user installer, crash recovery improvements (Safe start disables copy slabs and one maker; exit code saved in the play log), and non-ASCII game-folder paths.
+- **Low-RAM pipeline pacing.** On PCs with 16 GiB RAM or less, extra bulk pipeline workers now pause at lower memory thresholds (commit 4/6 GiB to 2/3 GiB, free RAM 2/3 GiB to 1/1.5 GiB). Larger PCs keep the old thresholds. `LARP_BULK_16G=0` restores the old values.
+- **Watchdog feeding during no-frame stalls.** The title watchdog is fed during long stretches where no frame begins (after four unchanged frame ticks), covering the empty-queue stall case where the watchdog previously ended the run at about 30 seconds. The stall is still logged. `LARP_WATCHDOG_FEED_IDLE=0` restores the old feed condition.
+- **Clearer DirectStorage zlib diagnostics.** Failed zlib reads now distinguish an output buffer overflow from an incomplete or truncated stream by probing one byte past a full destination. Results and written bytes are unchanged; `LARP_ZLIB_OVERFLOW_PROVE=0` restores the single message.
+- **Carries forward v1.4.31 and v1.4.30.** Ray tracing free-range skips, frame-generation shutdown cleanup, access-violation fault offsets, automatic launcher and layer updates with the Yes / No pipeline-rebuild prompt, the compact shader dock, per-user installer, crash recovery, and non-ASCII folder paths.
 
 ### Downloads
 
