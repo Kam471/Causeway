@@ -161,10 +161,10 @@ jobs:
         run: |
           $payload = 'src-tauri\payload'
           New-Item -ItemType Directory -Force "$payload\play\bin" | Out-Null
-          Copy-Item -Recurse ..\package\play\* "$payload\play"
-          Copy-Item ..\package\Causeway.cmd "$payload\Causeway.cmd"
-          Copy-Item ..\built\layer\larp.exe "$payload\play\bin\larp.exe"
-          Copy-Item ..\layer-version.txt "$payload\layer-version.txt"
+          Copy-Item -Recurse -Force ..\package\play\* "$payload\play"
+          Copy-Item -Force ..\package\Causeway.cmd "$payload\Causeway.cmd"
+          Copy-Item -Force ..\built\layer\larp.exe "$payload\play\bin\larp.exe"
+          Copy-Item -Force ..\layer-version.txt "$payload\layer-version.txt"
           if (-not (Test-Path "$payload\play\bin\larp.exe") -or -not (Test-Path "$payload\play\bin\launch.ps1")) { throw "installer payload is incomplete" }
       - run: npm run tauri build -- --bundles nsis
       - name: Assert the installer exists
