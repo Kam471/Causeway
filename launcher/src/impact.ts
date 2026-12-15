@@ -570,6 +570,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Shader building pauses when the PC is low on memory, so it does not run out.',
     detail: 'Shader builds pause under 2 GB free RAM. From upstream kit 2 (larpcity, Vodka, somerandomgame), ab-1227. On by default in the build; a "0" line restores the old behaviour. Ported and type-checked, not measured on hardware yet.',
   },
+  LARP_BULK_16G: {
+    fps: 'not measured', risk: 'safe', why: 'On: on a PC with 16 GiB RAM or less, shader builds keep more workers going when memory is low.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Shader workers keep building on a 16 GiB PC even when free RAM is low.',
+    detail: 'On a PC with 16 GiB RAM or less, the low-memory pause for shader building starts later and ends sooner (half the usual thresholds), so the menu does not wait minutes for the startup shaders. From VODKA pull request 2915 (skuza-oss/vodka, GPL-3.0-or-later), adapted to this tree\'s separate commit and free-RAM pauses. On by default; a "0" line restores the old thresholds. Not measured in game here yet.',
+  },
   LARP_DSTORAGE_NORMAL: {
     fps: 'not measured yet', risk: 'watch', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

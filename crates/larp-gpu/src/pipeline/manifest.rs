@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 70] = [
+const RUNTIME_ONLY: [&str; 71] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -189,6 +189,10 @@ const RUNTIME_ONLY: [&str; 70] = [
     // (LARP_FG_OFF_CLEANUP, VODKA PR #2918): input-copy bookkeeping only;
     // no pipeline description follows from it.
     "LARP_FG_OFF_CLEANUP",
+    // Halved bulk-compile throttle thresholds on <=16 GiB hosts
+    // (LARP_BULK_16G, VODKA PR #2915): when extra workers pause only;
+    // no pipeline description follows from it.
+    "LARP_BULK_16G",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
