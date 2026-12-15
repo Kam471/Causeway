@@ -10,8 +10,12 @@
 //! The title sharpens neither: its FidelityFX dispatch asks for none (the
 //! FSR object's sharpness, 0 from its constructor), and its own sharpening
 //! pass runs only below upscaler mode 2, so never with TAA2 (6) or
-//! FidelityFX (7). Off
-//! by default, as on the console.
+//! FidelityFX (7). The
+//! console's picture is therefore unsharpened; ours is sharpened lightly by
+//! default ([`DEFAULT`], behind `LARP_SHARPEN_UPSCALED`), since an upscaled
+//! picture is softer than the native one the console's settings were chosen
+//! for. `off` in the settings, or `LARP_SHARPEN_UPSCALED=0` where the
+//! settings name none, gives the console's.
 //!
 //! # The pass ([`record`])
 //!
@@ -81,7 +85,49 @@ use windows::core::Interface;
 use crate::barriers::{ACCESS_COPY_DEST, ACCESS_COPY_SOURCE, LAYOUT_COMMON, LAYOUT_UNORDERED_ACCESS};
 use crate::host::HostList;
 
-/// The strength asked for, 0 (off) to 1, as an `f32`'s bits.
+/// The strength where the settings name none: light, so that DLSS's and
+/// FSR's pictures lose their softness without ringing at edges. From
+/// larpcity/larp PR #6916 (gamingwithhomie, GPL-3.0-or-later): upstream
+/// found thin railings and distant windows crisper at 0.2 with no halo in
+/// its captures, and the frame rate within its run-to-run spread; that is
+/// upstream's measurement on another PC, not one made here.
+pub const DEFAULT: f64 = 0.2;
+
+/// `LARP_SHARPEN_UPSCALED`: on unless `0` or `off` (trimmed, any case).
+/// Off restores the pre-port default exactly (no strength where the
+/// settings name none); a strength the settings do name is kept either way.
+fn parse_upscaled(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(v) => {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        }
+    }
+}
+
+/// The strength to use where the settings name none, for a given
+/// `LARP_SHARPEN_UPSCALED` text: [`DEFAULT`] while on, 0 while off.
+pub fn unset_strength(value: Option<&str>) -> f64 {
+    if parse_upscaled(value) { DEFAULT } else { 0.0 }
+}
+
+/// The strength to use where the settings name none
+/// (`LARP_SHARPEN_UPSCALED`, read once and said).
+pub fn default_strength() -> f64 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_SHARPEN_UPSCALED",
+            crate::switch_on("LARP_SHARPEN_UPSCALED"),
+            "light sharpening (0.2) of the upscaled picture by default, where the settings name none",
+        )
+    });
+    if on { DEFAULT } else { 0.0 }
+}
+
+/// The strength asked for, 0 (off) to 1, as an `f32`'s bits. Nothing until
+/// the settings have asked ([`ask`]), which they do at the start.
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
 /// Asks for a strength, 0 (off) to 1; taken at the next dispatch.
@@ -642,6 +688,17 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unset_sharpening_defaults_to_the_light_strength_unless_switched_off() {
+        assert_eq!(DEFAULT, 0.2);
+        for on in [None, Some(""), Some("1"), Some("on"), Some("anything")] {
+            assert_eq!(unset_strength(on), DEFAULT, "{on:?}: on by default");
+        }
+        for off in [Some("0"), Some(" 0 "), Some("off"), Some("OFF")] {
+            assert_eq!(unset_strength(off), 0.0, "{off:?}: 0/off restores the old unset strength");
+        }
+    }
 
     #[test]
     fn mode_takes_nis_or_cas() {
