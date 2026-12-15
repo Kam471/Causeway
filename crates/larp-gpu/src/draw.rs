@@ -2484,6 +2484,10 @@ pub(crate) fn dispatched() -> u64 {
     RUN_COUNTS.iter().map(|c| c.dispatched.load(Ordering::Relaxed)).sum()
 }
 
+/// No live backing for a root constant view (LARP_ROOT_BIND_VALID): the
+/// caller stops the draw instead of binding a stale or zero address.
+struct RootBindUnavailable;
+
 /// The host address of a root constant buffer view: its buffer's host
 /// copy, or for a constant buffer not 256-byte aligned there (the console
 /// needs 16) a copy in upload memory.
@@ -2491,20 +2495,22 @@ pub(crate) fn dispatched() -> u64 {
 /// (cut at their buffer's end).
 ///
 /// `size`: what the engine's setter stored for the view (0: nothing).
-fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Option<u64> {
+fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Result<Option<u64>, RootBindUnavailable> {
     // A root view at a null address: a buffer of zeros, what a null view
     // reads, and no copy of the memory from 0 on.
     if crate::shadow::in_null_page(address) {
-        return crate::shadow::zeros();
+        return Ok(crate::shadow::zeros());
     }
-    let shadow = memo.find(address, 1, Asker::RootCbv)?;
+    let Some(shadow) = memo.find(address, 1, Asker::RootCbv) else {
+        return Ok(None);
+    };
     let len = shadow.left(address).min(1 << 16);
     let gpu = shadow.gpu(address);
     // Who asks: with the engine's size, it is what the reader may read.
     let ask = if size != 0 { Ask::sized(Who::RootCbv, size) } else { Ask::sizeless(Who::RootCbv) };
     if gpu % 256 == 0 {
         shadow.refresh(list, address, len, ask);
-        return Some(gpu);
+        return Ok(Some(gpu));
     }
     // Memory the GPU owns: from its host copy, on the card where the list
     // stands.
@@ -2512,13 +2518,25 @@ fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Optio
         shadow.refresh(list, address, len, ask);
         if let Some(gpu) = list.card_constants(&shadow, address, len) {
             count_card_constants(Some(6));
-            return Some(gpu);
+            return Ok(Some(gpu));
         }
         crate::regions::refused(crate::regions::Refused::Constants, address as usize, len as usize);
+        if crate::perf_flags::root_bind_valid() {
+            // The CPU copy may be stale while the GPU owns this range:
+            // stop instead of uploading it from scratch below. With the
+            // switch off this falls through exactly as before.
+            return Err(RootBindUnavailable);
+        }
     }
-    let (gpu, to) = list.scratch(len)?;
+    let Some((gpu, to)) = list.scratch(len) else {
+        return if crate::perf_flags::root_bind_valid() {
+            Err(RootBindUnavailable)
+        } else {
+            Ok(None)
+        };
+    };
     list.defer_fill(to, address as *const u8, len as usize, crate::host::StepFrom::FillRoot);
-    Some(gpu)
+    Ok(Some(gpu))
 }
 
 /// The user-data dword `USER_VIEW_BIAS` of the root view at `slot` of
@@ -2568,11 +2586,25 @@ fn refresh_root_srv(list: &HostList, shadow: &std::sync::Arc<crate::shadow::Shad
     shadow.refresh(list, address, len, Ask::sizeless(Who::RootSrv));
 }
 
+/// The address a root read binds: the view's own, or the buffer of zeros
+/// when it has none. With LARP_ROOT_BIND_VALID on, a failed allocation
+/// (no address at all) and address zero are refused for every read, and
+/// a constant buffer address must be 256-byte aligned; with it off the
+/// address is taken unchecked, exactly as before.
+#[inline]
+fn read_address(kind: Arg, gpu: Option<u64>, zeros: impl FnOnce() -> Option<u64>, on: bool) -> Option<u64> {
+    let gpu = gpu.or_else(zeros)?;
+    if !on {
+        return Some(gpu);
+    }
+    (gpu != 0 && (kind == Arg::Srv || (kind == Arg::Cbv && gpu % 256 == 0))).then_some(gpu)
+}
+
 /// Binds host address `gpu` as the root SRV at `param`, or with none the
 /// buffer of zeros (`crate::shadow::zeros`): what a null view reads. False
 /// if there is nothing to bind.
 fn root_srv_at(sent: &mut Sent, list: &HostList, gpu: Option<u64>, param: u32, compute: bool) -> bool {
-    let Some(gpu) = gpu.or_else(crate::shadow::zeros) else {
+    let Some(gpu) = read_address(Arg::Srv, gpu, crate::shadow::zeros, crate::perf_flags::root_bind_valid()) else {
         return false;
     };
     // SAFETY: an open list; the address is in a buffer the list holds, or
@@ -2592,13 +2624,23 @@ fn backed_view_bytes(size: u32, left: u64) -> u32 {
 /// with none the buffer of zeros (`crate::shadow::zeros`). False if there is
 /// nothing to bind.
 fn root_cbv_zeros_at(sent: &mut Sent, list: &HostList, gpu: Option<u64>, param: u32, compute: bool) -> bool {
-    let Some(gpu) = gpu.or_else(crate::shadow::zeros) else {
+    let Some(gpu) = read_address(Arg::Cbv, gpu, crate::shadow::zeros, crate::perf_flags::root_bind_valid()) else {
         return false;
     };
     // SAFETY: an open list; the address is in a buffer the list holds, or
     // in the buffer of zeros, which lives as long as the process.
     unsafe { sent.set(list, compute, param, Arg::Cbv, gpu) };
     true
+}
+
+/// Binds a root read of either kind at `param` through the validated
+/// helpers above. False (the draw stops) when there is no live backing.
+fn root_read_at(sent: &mut Sent, list: &HostList, gpu: Option<u64>, param: u32, compute: bool, kind: Arg) -> bool {
+    match kind {
+        Arg::Srv => root_srv_at(sent, list, gpu, param, compute),
+        Arg::Cbv => root_cbv_zeros_at(sent, list, gpu, param, compute),
+        _ => false,
+    }
 }
 
 /// A kind of root argument a bind sends a host list ([`Sent`]).
@@ -4285,25 +4327,41 @@ impl State {
                         }
                         continue;
                     }
-                    if srv && slot == larp_shader::emit::SLOT_STRIDES {
-                        // Ours, not the title's: the shader picks buffers
-                        // from the view heap by an index it computes.
-                        match self.heap_buffers(list) {
-                            // SAFETY: an open list; the table lives as long
-                            // as the heap the list holds.
-                            Some(gpu) => unsafe { self.sent.set(list, compute, param, Arg::Srv, gpu) },
-                            None => once!("view heap: a shader picks buffers from one that is not set"),
+                    if srv
+                        && matches!(slot, larp_shader::emit::SLOT_STRIDES | larp_shader::emit::SLOT_SHIFTS)
+                    {
+                        if crate::perf_flags::root_bind_valid() {
+                            // The shader indexes this metadata, so no
+                            // generic buffer can stand in for a missing
+                            // table: drop the draw instead of leaving the
+                            // previous root argument to be read.
+                            let Some(gpu) = self.heap_metadata(list, slot) else {
+                                once!(slot, "draw: dropped, required view heap metadata unavailable");
+                                return false;
+                            };
+                            // SAFETY: an open list. The metadata lookup holds the
+                            // selected heap's buffer through list release.
+                            unsafe { self.sent.set(list, compute, param, Arg::Srv, gpu) };
+                            continue;
                         }
-                        continue;
-                    }
-                    if srv && slot == larp_shader::emit::SLOT_SHIFTS {
-                        // Ours, not the title's: the bytes each raw buffer
-                        // view of the bound view heap begins before the
-                        // title's view, which the shader adds to its offsets.
-                        match self.view_shifts(list) {
-                            // SAFETY: an open list; the list holds the table.
-                            Some(gpu) => unsafe { self.sent.set(list, compute, param, Arg::Srv, gpu) },
-                            None => once!("view heap: a shader reads buffers through one that is not set"),
+                        if slot == larp_shader::emit::SLOT_STRIDES {
+                            // Ours, not the title's: the shader picks buffers
+                            // from the view heap by an index it computes.
+                            match self.heap_buffers(list) {
+                                // SAFETY: an open list; the table lives as long
+                                // as the heap the list holds.
+                                Some(gpu) => unsafe { self.sent.set(list, compute, param, Arg::Srv, gpu) },
+                                None => once!("view heap: a shader picks buffers from one that is not set"),
+                            }
+                        } else {
+                            // Ours, not the title's: the bytes each raw buffer
+                            // view of the bound view heap begins before the
+                            // title's view, which the shader adds to its offsets.
+                            match self.view_shifts(list) {
+                                // SAFETY: an open list; the list holds the table.
+                                Some(gpu) => unsafe { self.sent.set(list, compute, param, Arg::Srv, gpu) },
+                                None => once!("view heap: a shader reads buffers through one that is not set"),
+                            }
                         }
                         continue;
                     }
@@ -4342,7 +4400,13 @@ impl State {
                         .upload_view(list, address)
                         .map(|(_, _, gpu, _)| gpu)
                         .filter(|gpu| gpu % 256 == 0);
-                    let gpu = block.or_else(|| root_view(list, &mut self.memo, address, size));
+                    let gpu = match block {
+                        Some(gpu) => Some(gpu),
+                        None => match root_view(list, &mut self.memo, address, size) {
+                            Ok(view) => view,
+                            Err(_) => return false,
+                        },
+                    };
                     let Some(gpu) = gpu else {
                         // `LARP_ROOT_CBV_ZEROS`: one no host copy backs reads zeros.
                         if crate::perf_flags::root_cbv_zeros() {
@@ -4353,8 +4417,14 @@ impl State {
                         }
                         continue;
                     };
-                    // SAFETY: an open list; the address is in live memory.
-                    unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
+                    if crate::perf_flags::root_bind_valid() {
+                        if !root_read_at(&mut self.sent, list, Some(gpu), param, compute, Arg::Cbv) {
+                            return false;
+                        }
+                    } else {
+                        // SAFETY: an open list; the address is in live memory.
+                        unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
+                    }
                 }
             }
             for &(slot, param) in &stage.root_uavs {
@@ -4560,6 +4630,19 @@ impl State {
     #[inline]
     fn fast_heap_tables() -> bool {
         crate::perf_flags::fast_heap_tables()
+    }
+
+    /// The stride or shift table of the bound view heap, by slot. A
+    /// generic zero buffer cannot replace either table (the shader
+    /// indexes it), so a missing or zero address is no address.
+    #[inline]
+    fn heap_metadata(&mut self, list: &HostList, slot: u8) -> Option<u64> {
+        match slot {
+            larp_shader::emit::SLOT_STRIDES => self.heap_buffers(list),
+            larp_shader::emit::SLOT_SHIFTS => self.view_shifts(list),
+            _ => None,
+        }
+        .filter(|&gpu| gpu != 0)
     }
 
     /// For a shader that reads buffers through descriptors from tables or
@@ -8647,6 +8730,23 @@ fn skip_plain_used_by() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_reads_require_live_backing() {
+        for kind in [Arg::Srv, Arg::Cbv] {
+            assert_eq!(read_address(kind, Some(0x40000), || panic!(), true), Some(0x40000));
+            assert_eq!(read_address(kind, None, || Some(0x80000), true), Some(0x80000));
+            assert_eq!(read_address(kind, None, || None, true), None);
+            assert_eq!(read_address(kind, None, || Some(0), true), None);
+            assert_eq!(read_address(kind, Some(0), || panic!(), true), None);
+            // Switch off: the address is taken unchecked, exactly as before.
+            assert_eq!(read_address(kind, Some(0), || panic!(), false), Some(0));
+            assert_eq!(read_address(kind, None, || None, false), None);
+        }
+        assert_eq!(read_address(Arg::Cbv, Some(0x40010), || panic!(), true), None);
+        assert_eq!(read_address(Arg::Cbv, Some(0x40010), || panic!(), false), Some(0x40010));
+        assert_eq!(read_address(Arg::Srv, Some(0x40010), || panic!(), true), Some(0x40010));
+    }
 
     #[test]
     #[ignore = "requires native D3D12, LARP_BYTE_VIEWS=0 and its own process"]

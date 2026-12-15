@@ -50,6 +50,27 @@ pub(crate) fn root_cbv_zeros() -> bool {
     env_bool(&ON, "LARP_ROOT_CBV_ZEROS", "unset or unbacked root constant views read zeros")
 }
 
+/// A root read needs a live backing: a zero or misaligned (for a constant
+/// buffer) GPU address stops the draw instead of binding it, a GPU-owned
+/// constant range with no card copy stops instead of reading the stale
+/// CPU copy, and a missing stride/shift heap table drops the draw
+/// (LARP_ROOT_BIND_VALID, from VODKA pull request 2843).
+#[inline]
+pub(crate) fn root_bind_valid() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_ROOT_BIND_VALID", "root binds need live aligned backing; missing heap metadata drops the draw")
+}
+
+/// A full pager release advances every smaller slot waiter's epoch once,
+/// through the last size's counter, instead of counting the release
+/// twice for partial-size waiters (LARP_PAGER_EPOCH, from VODKA pull
+/// request 2858).
+#[inline]
+pub(crate) fn pager_epoch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_PAGER_EPOCH", "a full pager release counts once for every slot waiter")
+}
+
 /// Vertex and index views are cut to the bytes their host copy has
 /// (`LARP_VIEW_CUT`).
 #[inline]

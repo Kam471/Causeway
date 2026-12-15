@@ -206,6 +206,8 @@ $env:LARP_DEPTH_PSO_WAIT = "1"  # ab-1214 picture (VODKA): shadows wait for thei
 # $env:LARP_ROOTSIG_CACHE = "1"  # OFF 12-10 A/B (3 runs each): no fps gain, 3 long frames on vs 0 off. ab-1217 (OceanDrive): pipelines with the same root layout share one root signature; faster pipeline creation (remove the line to turn off)
 # $env:LARP_MAINT_BATCH = "1"  # OFF 12-10 A/B (3 runs each): no fps gain, 3 long frames on vs 0 off. ab-1217 (OceanDrive): the two per-submission upkeep lists go to the GPU in one call (remove the line to turn off)
 $env:LARP_PAGER_BACKOFF = "1"  # ab-1218 (VODKA/larpcity): a refused memory hand-out waits 1 ms instead of spinning a title thread at 100% (stutter while streaming; remove the line to turn off)
+# $env:LARP_PAGER_EPOCH = "0"  # on by default (VODKA PR 2858): a full memory release counts once for every waiting slot size instead of twice for small waits; uncomment for the old double count
+# $env:LARP_ROOT_BIND_VALID = "0"  # on by default (VODKA PR 2843): a zero or misaligned root constant address, a GPU-owned range with no card copy, or a missing stride/shift heap table stops the draw instead of reading the previous root argument; uncomment for the old stale reads
 $env:LARP_ARENA_KEEP = "256"  # ab-1218 (VODKA): keep up to 256 MB of given-back pages committed, fewer VirtualAlloc stalls while streaming (remove the line to turn off)
 # $env:LARP_ALIAS_DIRECT = "1"  # ab-1218 (VODKA): copy aliased textures in one GPU copy instead of two; off until a visual A/B
 # --- ab-1219 in-game QoL (12-10). ON by default; the commented ones are off on purpose, see their notes. ---
