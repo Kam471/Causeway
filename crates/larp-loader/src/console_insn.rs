@@ -1385,23 +1385,40 @@ mod tests {
         unsafe {
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.0.add(46), code.len());
             // Another test running in parallel may briefly hold the
-            // process-wide patch lock; give the replacement a few tries so
-            // the assertion does not depend on test scheduling.
-            let mut patched = false;
+            // process-wide patch lock; retry each unpatched instruction so
+            // the assertion does not depend on test scheduling. Once an
+            // instruction is replaced it must not be emulated again at its
+            // old RIP (that would be the Replaced path, which stays put).
+            let mut patched_monitor = false;
+            let mut patched_mwait = false;
             for _ in 0..200 {
                 let mut ctx: CONTEXT = std::mem::zeroed();
-                for rip in [page.at(6), page.at(9), page.at(46)] {
-                    ctx.Rip = rip;
+                if !patched_monitor {
+                    ctx.Rip = page.at(6);
                     assert_eq!(emulate(&mut ctx), -1);
-                    assert_eq!(ctx.Rip, rip + 3);
+                    assert_eq!(ctx.Rip, page.at(6) + 3);
+                    patched_monitor =
+                        std::slice::from_raw_parts(page.0.add(6), 3) == [0x0f, 0x1f, 0x00];
                 }
-                if std::slice::from_raw_parts(page.0.add(6), 7) == [0x0f, 0x1f, 0x00, 0xf3, 0x90, 0x90, 0xc3] {
-                    patched = true;
+                if !patched_mwait {
+                    ctx.Rip = page.at(9);
+                    assert_eq!(emulate(&mut ctx), -1);
+                    assert_eq!(ctx.Rip, page.at(9) + 3);
+                    patched_mwait =
+                        std::slice::from_raw_parts(page.0.add(9), 3) == [0xf3, 0x90, 0x90];
+                }
+                if patched_monitor && patched_mwait {
                     break;
                 }
                 std::thread::yield_now();
             }
-            assert!(patched, "the wait instructions were replaced");
+            assert!(patched_monitor && patched_mwait, "the wait instructions were replaced");
+            // One over the end of its sixteen bytes is left alone.
+            let mut tail: CONTEXT = std::mem::zeroed();
+            tail.Rip = page.at(46);
+            assert_eq!(emulate(&mut tail), -1);
+            assert_eq!(tail.Rip, page.at(46) + 3);
+            assert_eq!(std::slice::from_raw_parts(page.0.add(6), 7), [0x0f, 0x1f, 0x00, 0xf3, 0x90, 0x90, 0xc3]);
             assert_eq!(std::slice::from_raw_parts(page.0.add(46), 3), [0x0f, 0x01, 0xfa]);
             // A thread that faulted there before the replacement runs it.
             let mut ctx: CONTEXT = std::mem::zeroed();
