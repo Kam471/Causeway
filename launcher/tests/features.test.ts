@@ -313,6 +313,8 @@ const INVERTED = [
   'LARP_WHEEL_ANCHOR_ACTIVE',
   // larpcity PR #6901 pickup: on in the build, a commented "0" line restores the plain host commit
   'LARP_XMEM_LATE_COMMIT',
+  // larpcity PR #6921 pickup: on in the build, a commented "0" line restores the old map drag-until-button-up
+  'LARP_MAP_DRAG_RELEASE',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

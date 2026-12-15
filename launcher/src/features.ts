@@ -274,6 +274,7 @@ export const META: Record<string, Meta> = {
   LARP_DSTORAGE_PRESSURE_RETRY: ['Out-of-memory read retry', 'performance', 'A streaming read short on resources frees queued decodes and retries once', INV],
   LARP_DSTORAGE_GROUP_WRITES: ['Grouped texture cache writes', 'performance', 'Small streamed textures cache in fewer, larger writes. 0 = one by one', INV],
   LARP_MAP_DRAG_WIDE: ['Map drag fix', 'input', 'Fixes a map drag overflow', INV],
+  LARP_MAP_DRAG_RELEASE: ['Map drag release fix', 'input', 'A map drag let go outside the window stops instead of sticking', INV],
   LARP_RAM_GUARD: ['Pause shaders on low RAM', 'performance', 'Shader builds pause under 2 GB free RAM', INV],
   LARP_DSTORAGE_NORMAL: ['Normal streaming priority', 'performance', 'Texture streaming at normal priority', INV],
   LARP_SYSTEM_SHADER_CACHE: ['Keep the Windows shader copy', 'performance', 'Off: Windows keeps no second copy. Same FPS', B],
