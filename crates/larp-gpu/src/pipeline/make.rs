@@ -1312,6 +1312,40 @@ fn feeds_always() -> bool {
     })
 }
 
+/// `LARP_WATCHDOG_FEED_IDLE` (default on; `0` or `off` restores the old
+/// behaviour): feed the watchdog also while no frame has begun for a few
+/// seconds, not only during pipeline waits (VODKA PR #2983, skuza-oss/vodka,
+/// GPL-3.0-or-later). A stall with the queue empty and no thread waiting
+/// (the submitter between submissions, the title's main thread waiting on
+/// a title-side event) otherwise lets the watchdog end the run at about
+/// 30 s; feeding through it rides out the hitch, and the stall still logs.
+fn watchdog_feed_idle() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_WATCHDOG_FEED_IDLE"))
+}
+
+/// Feeder ticks (500 ms apart) with an unchanged frame counter that count
+/// as a no-frame stall: four ticks, about 2 s.
+const FRAME_STALL_TICKS: u32 = 4;
+
+/// One feeder tick of the no-frame watch: the next (last_frame,
+/// same_frames, stalled) state for a tick that observes frame_now.
+/// stalled holds only with the switch on, from the fourth tick that
+/// sees the frame counter unchanged, until a frame begins again.
+fn frame_stall_step(
+    enabled: bool,
+    last_frame: u64,
+    same_frames: u32,
+    frame_now: u64,
+) -> (u64, u32, bool) {
+    let (last_frame, same_frames) = if frame_now == last_frame {
+        (last_frame, same_frames.saturating_add(1))
+    } else {
+        (frame_now, 0)
+    };
+    (last_frame, same_frames, enabled && same_frames >= FRAME_STALL_TICKS)
+}
+
 /// The default of `LARP_COMPUTE_WAIT_MS`: what all of a frame's compute
 /// dispatches may wait for their pipelines.
 const DEFAULT_COMPUTE_WAIT_MS: u64 = 3000;
@@ -1550,9 +1584,18 @@ fn tell_episode() {
 
 /// Starts, once, the thread that feeds the title's watchdog twice a second
 /// while pipelines are queued or being made ([`WAITING`]) or a title thread
-/// waits for one, or all the time ([`feeds_always`]) (its heartbeat changes,
-/// as when the title advances: the watchdog ends the title after 30 seconds
-/// without a change), and ends the wait episodes ([`end_episode`]).
+/// waits for one, while no frame has begun for a few seconds
+/// ([`watchdog_feed_idle`]), or all the time ([`feeds_always`]) (its heartbeat
+/// changes, as when the title advances: the watchdog ends the title after
+/// 30 seconds without a change), and ends the wait episodes ([`end_episode`]).
+///
+/// The no-frame stretch: a run stalled with the queue empty and no thread
+/// waiting (submitter between submissions, the title's main thread waiting
+/// on a title-side event; every layer thread idle) — the feeder slept, the
+/// watchdog fired at 30 s and ended the run. Feeding while the frame
+/// counter is frozen covers that class too: the stall survives in the log
+/// either way, and a title that recovers (streaming catch-up) is not ended
+/// for it (VODKA PR #2983).
 ///
 /// While the queue is not empty, and not only while a title thread waits
 /// in here: at its start the title maps its memory pool for some hundred
@@ -1566,13 +1609,25 @@ fn feeder() {
     STARTED.call_once(|| {
         let spawned = std::thread::Builder::new().name("larp-watchdog-feed".into()).spawn(|| {
             let mut fed = false;
+            let feed_idle = watchdog_feed_idle();
+            let mut last_frame = u64::MAX;
+            let mut same_frames = 0u32;
             loop {
                 std::thread::sleep(Duration::from_millis(500));
+                let stalled = if feed_idle {
+                    let step =
+                        frame_stall_step(true, last_frame, same_frames, crate::frame::current());
+                    (last_frame, same_frames) = (step.0, step.1);
+                    step.2
+                } else {
+                    false
+                };
                 let at = HEARTBEAT.load(Ordering::Relaxed);
                 if at != 0
                     && (WAITING.load(Ordering::Relaxed) != 0
                         || IN_WAIT.load(Ordering::Relaxed) != 0
                         || AT_PHASES.load(Ordering::Relaxed)
+                        || stalled
                         || feeds_always())
                 {
                     // SAFETY: the heartbeat of this build of the title
@@ -3266,6 +3321,44 @@ fn preload_done(made: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watchdog_feed_idle_stalls_only_after_four_unchanged_frame_ticks() {
+        // VODKA PR #2983: the feeder ticks every 500 ms; a stall with the
+        // queue empty and nobody waiting must start feeding once the frame
+        // counter has not moved for four ticks, and stop the tick a frame
+        // begins again. With the switch off it never stalls.
+        let mut last = u64::MAX;
+        let mut same = 0u32;
+        let step = frame_stall_step(true, last, same, 41);
+        (last, same) = (step.0, step.1);
+        assert_eq!((last, same, step.2), (41, 0, false));
+        for tick in 1..FRAME_STALL_TICKS {
+            let step = frame_stall_step(true, last, same, 41);
+            (last, same) = (step.0, step.1);
+            assert!(!step.2, "tick {tick} of an unchanged frame must not stall yet");
+        }
+        let step = frame_stall_step(true, last, same, 41);
+        (last, same) = (step.0, step.1);
+        assert_eq!((last, same, step.2), (41, FRAME_STALL_TICKS, true));
+        let step = frame_stall_step(true, last, same, 42);
+        (last, same) = (step.0, step.1);
+        assert_eq!((last, same, step.2), (42, 0, false));
+        let step = frame_stall_step(true, last, u32::MAX, 42);
+        assert_eq!(step, (42, u32::MAX, true));
+        let mut last = u64::MAX;
+        let mut same = 0u32;
+        for frame in [7, 7, 7, 7, 7, 7, 7, 7] {
+            let step = frame_stall_step(false, last, same, frame);
+            (last, same) = (step.0, step.1);
+            assert!(!step.2);
+        }
+        assert_eq!((last, same), (7, 7));
+        assert!(crate::portswitch::on(None));
+        assert!(crate::portswitch::on(Some("1")));
+        assert!(!crate::portswitch::on(Some("0")));
+        assert!(!crate::portswitch::on(Some("off")));
+    }
 
     #[test]
     fn the_world_load_marks_at_most_its_cap_and_none_when_commit_is_low() {
