@@ -336,6 +336,18 @@ pub(crate) fn desc_rebind() -> bool {
     env_bool(&ON, "LARP_DESC_REBIND", "buffer refreshes clamp to the logical extent")
 }
 
+/// Replaced MVFG depth/motion history copies are retired with their GPU list,
+/// the MVFG context is sized from the motion grid, and mismatched depth is
+/// point-resampled onto that grid instead of reused or dropped in flight
+/// (`LARP_MVFG_RETIRE`, default on; `0`/off restores the old immediate
+/// replacement, render-sized context and unresampled depth; from larpcity/larp
+/// PR #6863, ExzoTikStyle, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn mvfg_retire() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_MVFG_RETIRE", "MVFG history pair retired with its list, sized from the motion grid, mismatched depth resampled")
+}
+
 /// Alt+Enter does not put the swap chain into DXGI exclusive fullscreen:
 /// the no-Alt+Enter association is made on the factory actually used (a
 /// Streamline proxy may swallow it) and on the plain system factory too,
@@ -343,12 +355,6 @@ pub(crate) fn desc_rebind() -> bool {
 /// is left at the next present ('LARP_ALTENTER_FIX', default on; '0' or
 /// 'off' restores the old parent-only association with no recovery; from
 /// vodka 30e05ef, adapted from Beer-by-Foxhound b001b2f, GPL-3.0-or-later).
-#[inline]
-pub(crate) fn mvfg_retire() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_MVFG_RETIRE", "MVFG history pair retired with its list, sized from the motion grid, mismatched depth resampled")
-}
-
 #[inline]
 pub(crate) fn altenter_fix() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
