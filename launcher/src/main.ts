@@ -981,7 +981,7 @@ async function launch(safe = false, rejoin = false): Promise<void> {
     if (tell) storeSet(TRAY_TOLD_KEY, '1')
     const said =
       start === 'safe'
-        ? 'Safe start: Series S, no frame generation, fast ray tracing, this time only. Saves backed up.'
+        ? 'Safe start: Series S, no frame generation, fast ray tracing, copy slabs off, this time only. Saves backed up.'
         : start === 'tested'
           ? 'Tested start: the usual script as it is, without your choices, this time only.'
         : prepared === 'cancelled'
@@ -2166,7 +2166,7 @@ function safeOfferHtml(): string {
   return `
     <section class="cw-safe-offer" aria-label="Safe start">
       <span class="dot warn" aria-hidden="true"></span>
-      <span class="cw-safe-text">The last two sessions crashed. A safe start plays once as a Series S, without frame generation and with fast ray tracing. Your choices stay as they are.</span>
+      <span class="cw-safe-text">The last two sessions crashed. A safe start plays once as a Series S, without frame generation, with fast ray tracing and with the copy-slab experiments off. Your choices stay as they are.</span>
       <button type="button" class="btn sm primary" data-action="safe-start">${icons.play}<span>Safe start</span></button>
       <button type="button" class="btn sm" data-action="report">${icons.copy}<span>Support report</span></button>
     </section>`

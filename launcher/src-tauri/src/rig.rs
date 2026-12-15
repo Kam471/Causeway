@@ -872,6 +872,15 @@ pub fn launch_rejoin(paths: &Paths) -> Result<()> {
 pub fn safe_tweaks(daily: &Daily, state: &mut State) {
     state.series_s = true;
     state.set(daily, "LARP_FRAME_GENERATION", false, None);
+    // Copy slabs and one maker are the extras pack's must-be-zero experiments (the layer
+    // default is off for both; launch.ps1 turns them on). A crash whose first error is one
+    // of their counters must be A/B-able by the safe start the advice button offers.
+    if daily.contains("LARP_COPY_SLABS") {
+        state.set(daily, "LARP_COPY_SLABS", false, None);
+    }
+    if daily.contains("LARP_ONE_MAKER") {
+        state.set(daily, "LARP_ONE_MAKER", false, None);
+    }
     if let Some(sw) = daily.get("LARP_STREAMLINE_DIR") {
         // frame generation is streamline: its "no-streamline" line (or the value the release
         // shape's guarded line takes, substituted inside the guard) turns it off entirely
@@ -2474,11 +2483,15 @@ mod tests {
             "# $env:LARP_FRAME_GENERATOR = \"streamline\"\r\n",
             "$env:LARP_STREAMLINE_DIR = Join-Path $bin 'streamline'\r\n",
             "# $env:LARP_STREAMLINE_DIR = Join-Path $bin 'no-streamline'\r\n",
+            "$env:LARP_COPY_SLABS = \"verify\"        # author's proven value, with ONE_MAKER\r\n",
+            "$env:LARP_ONE_MAKER = \"1\"\r\n",
         ));
         let mut state = State::default();
         safe_tweaks(&daily, &mut state);
         assert!(state.series_s);
         assert!(!state.effective(&daily, "LARP_FRAME_GENERATION").unwrap().on);
+        assert!(!state.effective(&daily, "LARP_COPY_SLABS").unwrap().on, "safe start turns the copy slabs experiment off");
+        assert!(!state.effective(&daily, "LARP_ONE_MAKER").unwrap().on, "safe start turns the one-maker experiment off");
         assert!(state.effective(&daily, "LARP_STREAMLINE_DIR").unwrap().val.contains("no-streamline"));
         assert_eq!(state.effective(&daily, "LARP_RT_PRESET").unwrap().val, "\"fast\"");
     }
