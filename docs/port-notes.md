@@ -519,3 +519,28 @@ Source: skuza-oss/vodka v0.7.4 (GPL-3.0-or-later), commits 24c529a and 4d323f0. 
   is atomic (a synced `.part` file renamed over the target), never over a protected file.
   Removing it deletes that one file. No `LARP_*` switch is added or changed: this is a
   launcher add-on, and the existing Frame Warp switches are untouched. No shader-cache impact.
+
+## Ports 12-15 (larpcity PR #6859: fence wait latch)
+
+Source: larpcity/larp pull request 6859 by ExzoTikStyle, "fix(gpu/fence):
+preserve satisfied fence waits across deferred signal rewinds" (GPL-3.0-or-later),
+adapted to Causeway's simpler `crates/larp-gpu/src/fence.rs` (no `wake_address`/`blocked`
+counter) and `queue.rs` (`drain_held(all)`, no PIX harness). No shader-cache impact.
+
+- `LARP_FENCE_LATCH` (default on, `0`/`off` restores): a new `FenceWait` registers
+  each pending wait's threshold in the fence's waiter list (as a
+  `Completion::Threshold`) before any settle/drain; `publish_locked` latches it when a
+  signal reaches the target, so a deferred 10-then-5 rewind cannot hide it from a
+  sleeping null-event waiter, a not-yet-asleep one, or a queued `Held::Wait` on
+  another queue (the cross-queue case Causeway's synchronous fence-signal drain
+  only covered same-queue). `met()` still counts a direct bottom-of-pipe write.
+  A wait behind queued work (`behind_work`) registers but does not latch a signal
+  published before it registered. Event-handle waiters, current-value queries and
+  `behind_work` ordering are unchanged; the waiters lock is still dropped before
+  any queue drain, and the lock order is queue held -> fence waiters (also on
+  `FenceWait` cancellation in `Drop`). Switch off registers nothing and waits on
+  the raw value, exactly as before. Tests: fence rewraps (sleeping/not-asleep/
+  switch-off/cancel-peer/direct-write) and two queue-object tests serialized by a
+  local lock (Causeway has no upstream `alone_in_process` spawner). Upstream's
+  process-wide signal-line test isolation and PIX drain tests were not ported;
+  no live soak yet.

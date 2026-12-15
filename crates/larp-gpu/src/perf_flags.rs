@@ -165,6 +165,22 @@ pub(crate) fn opt_list_reuse() -> bool {
     env_bool(&ON, "LARP_OPT_LIST_REUSE", "command-list reset/recycle fast path")
 }
 
+/// Satisfied fence waits survive a deferred-signal rewind
+/// (`LARP_FENCE_LATCH`, default on; `0` or `off` restores the old
+/// wait-on-the-raw-value behaviour). From larpcity pull request 6859
+/// (ExzoTikStyle, GPL-3.0-or-later), adapted: each pending wait registers
+/// its threshold before any settle/drain, so a `10 -> 5` rewind cannot
+/// hide a threshold already reached.
+#[inline]
+pub(crate) fn fence_latch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_FENCE_LATCH",
+        "satisfied fence waits survive a deferred-signal rewind",
+    )
+}
+
 #[inline]
 pub(crate) fn opt_release_held() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
