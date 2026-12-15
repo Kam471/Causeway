@@ -373,6 +373,19 @@ pub(crate) fn srv_refusal_fix() -> bool {
     env_bool(&ON, "LARP_SRV_REFUSAL_FIX", "refused buffer SRVs clear their slot; refused constants read zeros")
 }
 
+/// When a recording thread exits, its mine's unused staging slots return
+/// to the heap's free list and the sweep prunes its registry entry,
+/// instead of the registry holding a strong reference (and up to a
+/// block of unused slots) for every exited thread for the whole run
+/// (LARP_STAGE_SLOT_RECLAIM, default on; 0 or off restores the old
+/// strong-registry retention exactly; from larpcity PR #6885,
+/// ExzoTikStyle, GPL-3.0-or-later).
+#[inline]
+pub(crate) fn stage_slot_reclaim() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_STAGE_SLOT_RECLAIM", "exited recording threads return their unused staging slots")
+}
+
 /// Whether a value turns an opt-in flag on: only `1`, `on` or `true`
 /// (any case, trimmed). Unset, `0` and anything else leave it off.
 fn opt_in_on(value: Option<&std::ffi::OsStr>) -> bool {

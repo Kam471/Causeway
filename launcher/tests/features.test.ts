@@ -284,6 +284,8 @@ const INVERTED = [
   'LARP_DSTORAGE_PRESSURE_RETRY',
   // larpcity PR #6868 pickup: on in the build, a commented "0" line restores the two-copy preparation
   'LARP_STARTUP_EXEC_IN_PLACE',
+  // larpcity PR #6885 pickup: on in the build, a commented "0" line restores holding exited threads' slots
+  'LARP_STAGE_SLOT_RECLAIM',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
