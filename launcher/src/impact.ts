@@ -726,6 +726,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'After you change resolution or fullscreen size, frame generation learns the new size and starts its stall counting over.',
     detail: 'A resize or format change refreshes the sizes handed to Streamline (they used to be latched from the first frame) and clears the stuck-frame counters and last-frame marks. Off (0) restores the first-frame latch and the carryover. Not measured on this rig yet.',
   },
+  LARP_SL_SETOPTIONS_STRICT: {
+    fps: 'no cost', risk: 'watch', why: 'On by default: resizing buffers Streamline still holds risks a hang; a refused switch-off may delay one resize by presents.',
+    speed: 'good', ...SAME,
+    simple: 'When you change resolution, frame generation lets go of the old buffers first, or the resize waits.',
+    detail: 'Before a resize or presenter replacement, DLSS-G is switched off and the answer is checked strictly: only a clean accept (RESULT_OK, never the out-of-VRAM warning) lets the swap chain change go ahead. If Streamline refuses, the old swap chain and presenter stay and the change is retried at the next present. Off (0) restores resizing anyway after a refused switch-off. From larpcity/larp PR #6869 (ExzoTikStyle, GPL-3.0-or-later). Not measured on this rig yet.',
+  },
   LARP_SL_REARM_RELEASE: {
     fps: 'not measured', risk: 'watch', why: 'Off by default: unmeasured, and releasing the generator resources may hitch or trip a memory refusal.',
     speed: 'meh', ...SAME,

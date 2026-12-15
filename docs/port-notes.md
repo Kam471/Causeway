@@ -625,3 +625,17 @@ Source: larpcity/larp pull request 6873 ("fix(gpu/descriptor): rebind indexed bu
 
 - `LARP_DESC_REBIND`: `crates/larp-gpu/src/shadow.rs` gains the pure `logical_offset((start, len), address)` and `refresh_clamp` helpers; `offset_in` is `logical_offset` over the copy's span (identical), and `Shadow::refresh` / `refresh_asked` (the latter diagnostics-only) validate the asked address under the switch: outside the logical extent they refresh/answer nothing, inside they clamp to `len - offset` instead of `start + len - address`, which underflows for a padded view starting past a smaller registered buffer. Off restores the old unchecked clamp exactly, including for owned copies (the guarded path also skips holding an owned copy for an out-of-extent ask, as upstream). `descriptor.rs::entry_at` was split into the pure `entry_of` over the one record snapshot it already read (no behaviour change; upstream needed the split for its `BufferPick`). Tests: the logical offset/clamp (in, at/past the end, before the start, padded-view-no-refresh) and `entry_of` (unshifted view, kind-shifted, wrong tag). Not measured live yet.
 - Skipped, with evidence: the stripe-locked BufferUsers/BufferRead slot revalidation with submission-drain handoff, bounded `refresh_holds` tied to `Flight`, the Acquire/Release lock-free swap check and the deterministic-vs-transient placed-alias refusal split (`Installed` weak memo, `BufferFailure` from `on_element`/`buffer_srv`/`buffer_uav`) all hang off upstream's `Again::Pick`/`BufferPick` make path and `draw` `Picks` keyed by (watch, window); Causeway's `make_from` has no pick mode, its `Picks` is bucketed (`LARP_PICKS_BUCKETS`) and built from `buffer_copy_watched` + `entry_at`, and `let_go_taken`/`insert` differ in shape -- porting them is the upstream rework, not an adaptation, so they stay out until that shape lands here. The adjacent-window `taken` widening is subsumed in Causeway by `buffer_copy_watched`'s whole-extent watch. `descriptor.rs`/`tablefill.rs` needed nothing further: the table epoch (`write_words` -> `tablefill::written`), the record-read yield budget and `entry_at`'s single snapshot were already in.
+
+## Ports Dec 15 (deep-dive-13: larpcity PR #6097 assessment + PR #6869 strict resize)
+
+Source: larpcity/larp PR #6097 (vanya890, GPL-3.0-or-later; reviewed, mostly already in Causeway in original form — see the report) and
+PR #6869 (ExzoTikStyle, GPL-3.0-or-later), adapted behind `LARP_SL_SETOPTIONS_STRICT`. No shader-cache impact.
+
+- `LARP_SL_SETOPTIONS_STRICT` (default on, `0`/`off`/`false` restores): `dlssfg::before_resize()` now returns whether the
+  swap-chain change may proceed (`resize_may_proceed` pure helper + test). Strict and generation active: the switch-off
+  attempt comes first, and a refused off (only a clean `RESULT_OK` accept counts — `streamline::dlssg` reports only that,
+  never the out-of-VRAM warning) returns false before any DLSS-G state is cleared, so the earlier frame, tagged
+  timestamp and stuck counters survive for the retry. Both host call sites (dead-window presenter replacement and the
+  size-mismatch `ResizeBuffers`) return `None` for that present and retry at the next, where the same checks re-enter.
+  Switch off: the old proceed-anyway exactly, including arming the rearm-release cycle on a refused resize off.
+  Causeway already retried via those checks, so upstream's `replace_presenter` helper shape is not ported. Not measured live yet.

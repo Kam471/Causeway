@@ -213,6 +213,7 @@ export const META: Record<string, Meta> = {
   LARP_SL_39_BACKOFF: ['Wait out a memory refusal', 'frames', 'On by default. A result-39 refusal is re-asked at most once a second', INV],
   LARP_SL_RESUME_RESET: ['Frame gen resume reset', 'frames', 'On by default. Long gaps and refused switch-ons reset DLSS-G continuity', INV],
   LARP_SL_RESIZE_RESET: ['Frame gen resize reset', 'frames', 'On by default. Resizes refresh Streamline sizes and clear stale frame-gen state', INV],
+  LARP_SL_SETOPTIONS_STRICT: ['Defer resize until FG releases', 'frames', 'On by default. A refused switch-off defers the resize a present', INV],
   LARP_SL_REARM_RELEASE: ['Frame gen rearm release', 'frames', 'Off by default. A stuck generator releases its resources off and on', B],
   LARP_SL_MIDFRAME_WAIT_BOUND: ['Bound the frame-gen wait', 'frames', 'On by default. A never-signalling generated picture ends its wait', INV],
   LARP_MVFG_RETIRE: ['MVFG history retire', 'frames', 'On by default. Retires replaced MVFG history with its list (larpcity PR 6863)', INV],

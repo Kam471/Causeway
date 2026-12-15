@@ -14903,7 +14903,11 @@ impl Host {
             tracing::warn!(frame, "swap chain: its window was destroyed; made again for the title's current window");
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
+            // Deferred (LARP_SL_SETOPTIONS_STRICT): Streamline still holds
+            // the old buffers; keep this presenter and retry next present.
+            if !crate::dlssfg::before_resize() {
+                return None;
+            }
             crate::framewarp::before_resize();
             // Not the window shown in any more: until a swap chain is made for
             // another, the helpers that read it find none.
@@ -14923,7 +14927,11 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
+            // Deferred (LARP_SL_SETOPTIONS_STRICT): keep the old buffers;
+            // the size mismatch above retries this at the next present.
+            if !crate::dlssfg::before_resize() {
+                return None;
+            }
             crate::framewarp::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
