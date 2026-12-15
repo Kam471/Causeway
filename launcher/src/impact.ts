@@ -576,6 +576,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Shader workers keep building on a 16 GiB PC even when free RAM is low.',
     detail: 'On a PC with 16 GiB RAM or less, the low-memory pause for shader building starts later and ends sooner (half the usual thresholds), so the menu does not wait minutes for the startup shaders. From VODKA pull request 2915 (skuza-oss/vodka, GPL-3.0-or-later), adapted to this tree\'s separate commit and free-RAM pauses. On by default; a "0" line restores the old thresholds. Not measured in game here yet.',
   },
+  LARP_WATCHDOG_FEED_IDLE: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: the watchdog is also fed while no frame begins, so a long hitch outside pipeline building does not end the run.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'A long hitch with nothing queued no longer trips the watchdog and ends the run.',
+    detail: 'From VODKA pull request 2983 (skuza-oss/vodka, GPL-3.0-or-later): the thread that feeds the title watchdog twice a second also feeds it while the frame counter has not moved for about two seconds, covering stalls where the queue is empty and no thread waits, which previously ended the run when the watchdog fired at about 30 seconds. The stall still logs. On by default; a "0" line restores feeding only during pipeline waits. Not measured in game here yet.',
+  },
   LARP_DSTORAGE_NORMAL: {
     fps: 'not measured yet', risk: 'watch', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

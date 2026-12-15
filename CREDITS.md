@@ -124,3 +124,4 @@ These are not part of this repository. Each keeps its own licence.
 | VODKA PR #2915 | skuza-oss/vodka | GPL-3.0-or-later | Keep pipeline workers on 16 GiB PCs when RAM is low: the bulk shader-build pause thresholds are halved on hosts with 16 GiB RAM or less (`LARP_BULK_16G`), adapted to this tree's separate commit and free-RAM guards. |
 
 | VODKA PR #2947 | hodenbaer (skuza-oss/vodka) | GPL-3.0-or-later | Oversized zlib output distinguished from truncated reads: a full destination is probed with one scratch byte before overflow is reported (`LARP_ZLIB_OVERFLOW_PROVE`), adapted to this tree's classified inflate (no archive retry here). |
+| VODKA PR #2983 | skuza-oss/vodka | GPL-3.0-or-later | Feed the title watchdog while no frame begins: the feeder also feeds while the frame counter is frozen for a few seconds, covering stalls outside pipeline making (`LARP_WATCHDOG_FEED_IDLE`), adapted behind the switch. |
