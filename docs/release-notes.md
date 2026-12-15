@@ -1,17 +1,15 @@
-## Causeway v1.4.27
+## Causeway v1.4.28
 
-Layer v35 polishes memory handling, storage writes and input, and the packages now include the compiled shader replacements. No title shader source changed, so existing shader caches stay valid.
+Layer v36 brings a lightly sharpened default picture for upscaling, accurate HDR10/scRGB capture readback, cleaner world-map drag release, and safer root/pager handling. No title shader source changed, so existing shader caches stay valid.
 
 ### What's new
 
-- **Safer memory commits.** Late partial memory commits inside a reserved 64 KiB placeholder range now replace the placeholder gaps they span, and a failed partial commit restores prior spans and protections so it can be retried cleanly.
-- **Shared-memory pressure watched.** On discrete cards the memory manager now looks at both local and shared memory segments and starts trimming when both get tight, while keeping the 8 GB headroom rules.
-- **Batch storage cache writes.** DirectStorage cache writes are grouped toward 256 KiB with one index write per group, reducing overhead while shaders compile.
-- **Weapon-wheel mappings anchor correctly.** PC wheel mappings are created only while the real jump binding is active, instead of being anchored to a transient loading-screen state.
-- **Reflex queue timing.** The opt-in Reflex latency report (`LARP_LATENCY_REPORT=1`) now includes OS queue timing when a valid queue pair is available, alongside the existing stages.
-- **Shader replacements bundled.** Both the setup and portable zip now include `play\bin\shader-replace-200` (compiled replacement shaders and view declarations), fixing fresh play folders on v1.4.25. If the folder is ever missing, `launch.ps1` now falls back to translated shaders instead of stopping.
-- **Times use your local clock.** Last session, session history, co-op recap times and the support report header now show your PC's local time instead of mixing UTC log timestamps with local times.
-- **Updates page** lists layer v35 in plain English.
+- **Light sharpen by default.** When no sharpening strength is configured, the upscaled picture is sharpened at 0.2. Explicit settings-file or switch values stay untouched, and Off remains a choice; the in-game menu text follows the switch.
+- **HDR10 and scRGB captures.** Screenshots and photos now decode PQ and half-float scRGB correctly and tone-map to sRGB instead of the old rough 10-bit reading. Standard 8-bit captures are unchanged.
+- **World-map drag release fixed.** Letting go of a map drag outside the window now stops panning immediately instead of continuing until a later input poll.
+- **Safer root binds.** Root constant-buffer reads reject zero or misaligned addresses, view failures stop the draw instead of uploading stale data, and missing heap stride metadata drops the draw.
+- **Pager epochs.** Release notifications count once per waiter, and missing Frame Warp runtime messages are shorter.
+- Also carries forward v1.4.27: local-time displays across the launcher, bundled compiled shader replacements in both setup and zip, and the translated-shader fallback if the folder is missing.
 
 ### Downloads
 

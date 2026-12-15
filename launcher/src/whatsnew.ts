@@ -48,6 +48,13 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.28',
+    lines: [
+      'Layer v36: upscaled picture sharpening defaults to a light 0.2, HDR10/scRGB captures tone-map correctly, map drags release outside the window, and root CBV/pager handling is safer',
+      'Carries forward v1.4.27: local-time displays, bundled compiled shader replacements, and the safe translated-shader fallback if the folder is missing',
+    ],
+  },
+  {
     version: '1.4.27',
     lines: [
       'Layer v35: late partial memory commits and failed-commit rollback are handled safely, shared-memory pressure is watched on discrete cards, DirectStorage cache writes are batched, and weapon-wheel mappings wait for the active jump binding',

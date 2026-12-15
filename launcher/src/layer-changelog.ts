@@ -23,6 +23,22 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 36,
+    name: "Picture polish, HDR captures and input fixes",
+    summary: "Upscaled games are lightly sharpened by default, HDR screenshots capture more accurately, map drags release cleanly outside the window, and root and pager handling is safer.",
+    groups: [
+      { title: "Picture and captures", items: [
+        "Upscaled picture sharpening now defaults to a light 0.2 when no sharpening strength is set; explicit settings stay untouched and Off remains a choice.",
+        "HDR10 screenshots and photos now decode PQ and scRGB correctly and tone-map to sRGB instead of using a crude 10-bit reading.",
+      ] },
+      { title: "Input and stability", items: [
+        "Releasing a world-map drag outside the window now stops panning immediately instead of waiting for a later input poll.",
+        "Root constant-buffer reads now reject invalid addresses, propagate view failures instead of uploading stale data, and drop draws with missing heap metadata.",
+        "Pager release signals count once per waiter and missing Frame Warp runtime messages are shorter.",
+      ] },
+    ],
+  },
+  {
     version: 35,
     name: "Memory, storage and input polish",
     summary: "Late memory commits and shared-memory pressure are handled more safely, storage cache writes are grouped, the weapon wheel anchors to the active binding, and Reflex reports queue timing.",
