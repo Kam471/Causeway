@@ -357,6 +357,17 @@ pub(crate) fn desc_rebind() -> bool {
     env_bool(&ON, "LARP_DESC_REBIND", "buffer refreshes clamp to the logical extent")
 }
 
+/// Descriptor heap snapshots are released by reusing each recording
+/// thread's range buffer under a generation counter, instead of leaking
+/// a boxed copy of the range list on every heap make and drop
+/// (LARP_DESC_SNAPSHOT_RELEASE, default on; `0` or `off` restores the
+/// leaked whole-list publishing exactly; from VODKA pull request 2886).
+#[inline]
+pub(crate) fn desc_snapshot_release() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_DESC_SNAPSHOT_RELEASE", "descriptor heap range snapshots are reused per thread, not leaked per heap change")
+}
+
 /// Replaced MVFG depth/motion history copies are retired with their GPU list,
 /// the MVFG context is sized from the motion grid, and mismatched depth is
 /// point-resampled onto that grid instead of reused or dropped in flight

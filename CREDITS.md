@@ -108,3 +108,4 @@ These are not part of this repository. Each keeps its own licence.
 | larpcity/larp PR #6921 | tasoby | GPL-3.0-or-later | World-map drag release outside the window stops panning (`LARP_MAP_DRAG_RELEASE`), adapted to Causeway menumouse.rs. |
 | VODKA PR #2843 | faisalkindi | GPL-3.0-or-later | Root CBV address validation, root_view failure propagation and heap metadata drops (`LARP_ROOT_BIND_VALID`), adapted. |
 | VODKA PR #2858 | Ki4o112 | GPL-3.0-or-later | Pager release epochs and shortened Frame Warp missing-DLL status (`LARP_PAGER_EPOCH`), adapted. |
+| VODKA PR #2886 | fantastic-candy | GPL-3.0-or-later | Stop leaking descriptor heap snapshots: per-thread reused range buffers under a generation instead of a leaked boxed list per heap make/drop (`LARP_DESC_SNAPSHOT_RELEASE`), adapted. |

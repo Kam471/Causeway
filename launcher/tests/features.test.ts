@@ -286,6 +286,7 @@ const INVERTED = [
   'LARP_ALTENTER_FIX',
   // larpcity PR #6873 logical-extent piece: on in the build, a commented "0" line restores the old clamp
   'LARP_DESC_REBIND',
+  'LARP_DESC_SNAPSHOT_RELEASE',
   'LARP_FAST_TURN_MV',
   // larpcity PR #6862 pickup: on in the build, a commented "0" line restores the old unchecked resolve
   'LARP_RESOLVE_VALIDATE',

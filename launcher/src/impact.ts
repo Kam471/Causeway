@@ -768,6 +768,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A view reaching past the end of a smaller registered buffer no longer asks for a wrapped-around refresh length.',
     detail: 'From larpcity PR #6873 by ExzoTikStyle (GPL-3.0-or-later), adapted: Shadow::refresh and its diagnostics twin validate the asked address against the copy\'s logical extent (logical_offset) and clamp to the bytes left, so a padded view starting past a smaller registered buffer defers nothing instead of computing start + len - address, which underflows there. The upstream submission-drain rebind handoff, refresh holds and transient/refused alias split are not ported (they need upstream\'s BufferPick/BufferUsers shape, which Causeway does not have). Default on in the layer; a "0" or "off" line restores the old unchecked clamp exactly. Pure-helper tests cover the logical offset and clamp; not measured on this PC, no shader-cache impact.',
   },
+  LARP_DESC_SNAPSHOT_RELEASE: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a heap make or drop no longer leaks a boxed copy of the shader-heap range list for the rest of the run.',
+    speed: 'meh', ...SAME,
+    simple: 'Throwaway descriptor heaps stop leaving a copy of the heap list behind each time.',
+    detail: 'From VODKA pull request 2886 by fantastic-candy (GPL-3.0-or-later), adapted: a generation is published under the heap registry write lock and each recording thread reuses one range buffer, refreshing it under the read lock only when the generation changes, instead of leaking a boxed copy of the whole range list on every visible heap creation and every heap drop (a render target heap drop copied a list it never joined). Only shader-visible view and sampler heaps update the registry either way; first-match order and the lock held by release_dynamic are unchanged. A reader keeps capacity for its largest observed list until thread exit, so a session with few heap changes and many readers may use more memory. Default on in the layer; a "0" or "off" line restores the leaked whole-list publishing exactly. Pure tests cover visibility, range boundaries, overlapping heaps, removal, storage reuse and generation saturation. Not measured on this PC yet, no shader-cache impact.',
+  },
   LARP_ALTENTER_FIX: {
     fps: 'not measured', risk: 'safe', why: 'On by default: Alt+Enter stays the layer borderless toggle even behind the Streamline factory proxy, and a DXGI exclusive-fullscreen state reached anyway is left at the next present instead of showing nothing.',
     speed: 'meh', ...SAME,
