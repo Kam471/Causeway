@@ -295,6 +295,8 @@ const INVERTED = [
   'LARP_RESOLVE_VALIDATE',
   // larpcity PR #6845 pickup: on in the build, a commented "0" line restores the old commit readings
   'LARP_COMMIT_LOAD_FAST',
+  // larpcity PR #6784 pickup: on in the build, a commented "0" line restores the old refusal behaviour
+  'LARP_COMMIT_LIMIT_SURVIVE',
 
   // larpcity PR #6858 pickup: on in the build, a commented 0 line restores the old publishing
   'LARP_SRV_REFUSAL_FIX',

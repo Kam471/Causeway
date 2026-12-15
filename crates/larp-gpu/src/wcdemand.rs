@@ -27,6 +27,15 @@
 //! ours of a buffer just released) faults here; the handler commits the
 //! page and has the instruction run again, and the count is in the memory
 //! line ([`figures`]).
+//!
+//! At the system's commit limit an allocation's commit is tried again a few
+//! times, the live allocations' lock let go meanwhile so a free can give
+//! pages back ([`COMMIT_RETRIES`]); still refused, the allocation stays
+//! live and uncommitted, its pages committed one by one as they are touched,
+//! and a page the handler cannot commit either is recorded
+//! (`larp_core::commit`) and left to the crash report. All of that is
+//! `LARP_COMMIT_LIMIT_SURVIVE` (default on); at `0`/`off` a refused commit
+//! is said and left exactly as before.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -43,8 +52,22 @@ static ALLOCATOR: AtomicUsize = AtomicUsize::new(0);
 /// zeros until [`reserved`].
 static RANGE: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static PROTECT: AtomicUsize = AtomicUsize::new(0);
-/// Live allocations by address: their lengths.
-static LIVE: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+/// A live allocation: its length, and whether its eager commit was
+/// refused (its pages are then committed as they are touched, by the
+/// fault handler in [`install`]).
+struct LiveRange {
+    len: usize,
+    commit_failed: bool,
+}
+
+/// Tries of a commit refused at the commit limit, again, after a yield
+/// each: a free on another thread meanwhile gives commit back.
+const COMMIT_RETRIES: usize = 3;
+/// Refused commits said in full before only the powers of two are.
+const SAID_REFUSALS: u64 = 8;
+
+/// Live allocations by address.
+static LIVE: Mutex<BTreeMap<usize, LiveRange>> = Mutex::new(BTreeMap::new());
 /// Bytes committed now and at most, pages committed by the handler, and
 /// commits the host refused; then, since [`figures`] last took them, the
 /// commits of [`allocated`], nanoseconds in them, the decommits of
@@ -62,6 +85,8 @@ static FIGURES_FRAME: AtomicU64 = AtomicU64::new(0);
 /// object at `allocator`: from now on the heap's reservation is not
 /// committed. Call before the title runs.
 pub fn arm(allocator: usize) {
+    // Read the switch here, in ordinary code, so a fault handler only loads it.
+    let _ = larp_core::commit::survive_on();
     ALLOCATOR.store(allocator, Relaxed);
 }
 
@@ -85,8 +110,85 @@ fn in_range(at: usize) -> bool {
     base != 0 && base <= at && at < RANGE[1].load(Relaxed)
 }
 
-fn live() -> std::sync::MutexGuard<'static, BTreeMap<usize, usize>> {
+fn live() -> std::sync::MutexGuard<'static, BTreeMap<usize, LiveRange>> {
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Commits `[from, from + bytes)` of the heap, timed and counted; the
+/// host's error if it refused.
+fn commit_pages(from: usize, bytes: usize) -> Result<(), std::io::Error> {
+    let started = std::time::Instant::now();
+    // SAFETY: pages of the heap's reservation; committing a committed page
+    // leaves it as it is.
+    let done = unsafe { VirtualAlloc(from as *const _, bytes, MEM_COMMIT, PROTECT.load(Relaxed) as u32) };
+    // Read before anything else can set the thread's last error.
+    let error = done.is_null().then(std::io::Error::last_os_error);
+    COUNTS[COMMIT_NS].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+    COUNTS[COMMITS].fetch_add(1, Relaxed);
+    error.map_or(Ok(()), Err)
+}
+
+/// How a commit tried again for a live allocation ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recommit {
+    /// The allocation `(at, len)` is no longer live with its commit
+    /// refused (freed, or handed out again and committed): nothing tried.
+    Gone,
+    /// Committed (its mark cleared; the caller credits the bytes).
+    Committed,
+    Refused,
+}
+
+/// Tries again the commit of `[at, at + len)`, if that is still a live
+/// allocation whose commit was refused: a free while the lock was let go
+/// may have given its pages back, and they must not be committed again.
+fn recommit_if_still_failed(
+    live: &mut BTreeMap<usize, LiveRange>,
+    at: usize,
+    len: usize,
+    commit: impl FnOnce(usize, usize) -> bool,
+) -> Recommit {
+    let len = len.max(1);
+    let Some(range) = live.get_mut(&at).filter(|r| r.len == len && r.commit_failed) else {
+        return Recommit::Gone;
+    };
+    let Some(to) = at.checked_add(len).map(|end| end.next_multiple_of(PAGE)) else {
+        return Recommit::Gone;
+    };
+    let from = at & !(PAGE - 1);
+    if !commit(from, to - from) {
+        return Recommit::Refused;
+    }
+    range.commit_failed = false;
+    Recommit::Committed
+}
+
+/// An allocation whose eager commit stays refused: counted, and said for
+/// the first [`SAID_REFUSALS`] and then at each power of two.
+fn refused_commit(at: usize, len: usize, error: &std::io::Error) {
+    let n = COUNTS[3].fetch_add(1, Relaxed) + 1;
+    if n > SAID_REFUSALS && !n.is_power_of_two() {
+        return;
+    }
+    let figures = larp_core::commit::system_commit_mib();
+    tracing::error!(
+        at = format_args!("{at:#x}"),
+        len,
+        error = %error,
+        refused = n,
+        committed_mib = figures.map(|f| f.committed_mib),
+        limit_mib = figures.map(|f| f.limit_mib),
+        "write-combined heap: an allocation's pages could not be committed; they are committed as they are \
+         touched (said for the first {SAID_REFUSALS}, then at each power of two)"
+    );
+}
+
+/// Whether `at` lies in a live allocation of `live` whose eager commit was
+/// refused.
+fn refused_live_at(live: &BTreeMap<usize, LiveRange>, at: usize) -> bool {
+    live.range(..=at)
+        .next_back()
+        .is_some_and(|(&start, range)| range.commit_failed && at - start < range.len)
 }
 
 /// The allocator object `allocator` handed out `[at, at + len)`: its pages
@@ -97,8 +199,8 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
     }
     let len = len.max(1);
     let (from, to) = (at & !(PAGE - 1), (at + len).next_multiple_of(PAGE));
-    let mut live = live();
-    live.insert(at, len);
+    let mut live_map = live();
+    live_map.insert(at, LiveRange { len, commit_failed: false });
     // `LARP_WC_KEEP=1`: pages a free kept committed serve it with no host call.
     let keep = keep_on();
     if keep && kept_take(from, to) {
@@ -106,23 +208,60 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
         COUNTS[1].fetch_max(now, Relaxed);
         return;
     }
-    let started = std::time::Instant::now();
-    // SAFETY: pages of the heap's reservation; committing a committed page
-    // leaves it as it is.
-    let done = unsafe { VirtualAlloc(from as *const _, to - from, MEM_COMMIT, PROTECT.load(Relaxed) as u32) };
-    COUNTS[COMMIT_NS].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
-    COUNTS[COMMITS].fetch_add(1, Relaxed);
-    if done.is_null() {
-        let error = std::io::Error::last_os_error();
+    let mut error = match commit_pages(from, to - from) {
+        Ok(()) => {
+            if keep {
+                kept().mark(from, to, true);
+            }
+            let now = COUNTS[0].fetch_add((to - from) as u64, Relaxed) + (to - from) as u64;
+            COUNTS[1].fetch_max(now, Relaxed);
+            return;
+        }
+        Err(error) => error,
+    };
+    // The old behaviour, exactly: said, counted, and the allocation handed
+    // out uncommitted (its pages fault-commit on touch either way).
+    if !larp_core::commit::survive_on() || !larp_core::commit::is_commitment_limit(&error) {
         COUNTS[3].fetch_add(1, Relaxed);
         tracing::error!(at = format_args!("{at:#x}"), len, %error, "write-combined heap: an allocation's pages could not be committed");
         return;
     }
-    if keep {
-        kept().mark(from, to, true);
+    // At the commit limit: mark it, let the lock go, yield, and try again a
+    // few times: a free on another thread meanwhile gives commit back.
+    live_map.get_mut(&at).expect("the range was just inserted").commit_failed = true;
+    drop(live_map);
+    for _ in 0..COMMIT_RETRIES {
+        std::thread::yield_now();
+        let mut again = None;
+        let outcome = recommit_if_still_failed(&mut live(), at, len, |from, bytes| {
+            commit_pages(from, bytes).map_err(|e| again = Some(e)).is_ok()
+        });
+        match outcome {
+            Recommit::Committed => {
+                if keep {
+                    kept().mark(from, to, true);
+                }
+                let now = COUNTS[0].fetch_add((to - from) as u64, Relaxed) + (to - from) as u64;
+                COUNTS[1].fetch_max(now, Relaxed);
+                return;
+            }
+            // Freed, or handed out again and committed meanwhile: nothing
+            // of ours is left to commit.
+            Recommit::Gone => return,
+            Recommit::Refused => {
+                if let Some(e) = again {
+                    error = e;
+                }
+            }
+        }
     }
-    let now = COUNTS[0].fetch_add((to - from) as u64, Relaxed) + (to - from) as u64;
-    COUNTS[1].fetch_max(now, Relaxed);
+    larp_core::commit::record_failure(
+        larp_core::commit::Subsystem::WriteCombinedHeap,
+        at,
+        len,
+        larp_core::commit::ERROR_COMMITMENT_LIMIT,
+    );
+    refused_commit(at, len, &error);
 }
 
 /// The allocator object `allocator` is about to free the allocation at
@@ -132,10 +271,10 @@ pub fn freeing(allocator: usize, at: usize) {
         return;
     }
     let mut live = live();
-    let Some(len) = live.remove(&at) else {
+    let Some(len) = live.remove(&at).map(|range| range.len) else {
         return;
     };
-    let below = live.range(..at).next_back().map_or(0, |(&a, &n)| a + n);
+    let below = live.range(..at).next_back().map_or(0, |(&a, r)| a + r.len);
     let above = live.range(at..).next().map_or(usize::MAX, |(&a, _)| a);
     let from = (at & !(PAGE - 1)).max(below.next_multiple_of(PAGE));
     let to = (at + len).next_multiple_of(PAGE).min(above & !(PAGE - 1));
@@ -342,7 +481,7 @@ fn kept_take(from: usize, to: usize) -> bool {
 
 /// A free's pages `[from, to)` kept; past the budget the oldest kept are
 /// decommitted. `live` is the live allocations (their lock held).
-fn keep_range(live: &BTreeMap<usize, usize>, from: usize, to: usize) {
+fn keep_range(live: &BTreeMap<usize, LiveRange>, from: usize, to: usize) {
     let budget = keep_budget();
     let mut k = kept();
     k.keep(from, to);
@@ -350,7 +489,7 @@ fn keep_range(live: &BTreeMap<usize, usize>, from: usize, to: usize) {
         let Some((s, e)) = k.oldest() else { break };
         // A live allocation's pages are never kept (`kept_take` takes them
         // out when it is handed out); one found here is left committed.
-        if live.range(..e).next_back().is_some_and(|(&a, &n)| (a + n).next_multiple_of(PAGE) > s) {
+        if live.range(..e).next_back().is_some_and(|(&a, r)| (a + r.len).next_multiple_of(PAGE) > s) {
             MBZ[0].fetch_add(1, Relaxed);
             continue;
         }
@@ -390,15 +529,47 @@ fn install() {
         // SAFETY: a page of the heap's reservation. No lock is taken: a
         // free giving the same page back at this moment leaves it to fault
         // once more.
-        if unsafe { VirtualAlloc(page as *const _, PAGE, MEM_COMMIT, PROTECT.load(Relaxed) as u32) }.is_null() {
+        let commit_page = || unsafe { VirtualAlloc(page as *const _, PAGE, MEM_COMMIT, PROTECT.load(Relaxed) as u32) };
+        let mut done = commit_page();
+        let survive = larp_core::commit::survive_on();
+        if survive {
+            // Refused (the commit limit): again after a yield, a few times,
+            // with no lock held and nothing allocated; then recorded for
+            // the crash report, which this fault, passed on, ends in.
+            for _ in 0..COMMIT_RETRIES {
+                if !done.is_null() {
+                    break;
+                }
+                std::thread::yield_now();
+                done = commit_page();
+            }
+            if done.is_null() {
+                let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                larp_core::commit::record_failure(larp_core::commit::Subsystem::WriteCombinedFault, page, PAGE, code);
+            }
+        }
+        if done.is_null() {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         if COUNTS[2].fetch_add(1, Relaxed) < 8 {
+            // A page of a live allocation whose eager commit was refused is
+            // that allocation's, not an access outside it. Only looked up
+            // (switch on) if the lock is free: a handler never waits for it.
+            let of_refused = survive && match LIVE.try_lock() {
+                Ok(live) => refused_live_at(&live, at),
+                Err(std::sync::TryLockError::Poisoned(e)) => refused_live_at(&e.into_inner(), at),
+                Err(std::sync::TryLockError::WouldBlock) => false,
+            };
             tracing::warn!(
                 at = format_args!("{at:#x}"),
                 code = format_args!("{:#x}", r.ExceptionAddress as usize),
                 write = what == 1,
-                "write-combined heap: an access outside a live allocation, its page committed"
+                "{}",
+                if of_refused {
+                    "write-combined heap: a page of an uncommitted live allocation was committed on fault"
+                } else {
+                    "write-combined heap: an access outside a live allocation, its page committed"
+                }
             );
         }
         EXCEPTION_CONTINUE_EXECUTION
@@ -433,5 +604,70 @@ mod keep_tests {
         k.keep(0x2000, 0x4000);
         assert_eq!(k.bytes, 0x3000);
         assert_eq!(k.oldest(), Some((0x1000, 0x2000)));
+    }
+}
+
+#[cfg(test)]
+mod commit_limit_tests {
+    use super::{LiveRange, PAGE, Recommit, recommit_if_still_failed, refused_live_at};
+    use std::collections::BTreeMap;
+
+    fn live(at: usize, len: usize, commit_failed: bool) -> BTreeMap<usize, LiveRange> {
+        BTreeMap::from([(at, LiveRange { len, commit_failed })])
+    }
+
+    #[test]
+    fn a_retry_commits_only_a_still_refused_range_and_clears_its_mark() {
+        let a = 0x40000;
+        let mut live = live(a, 64, true);
+        // Refused again: still marked.
+        assert_eq!(recommit_if_still_failed(&mut live, a, 64, |_, _| false), Recommit::Refused);
+        assert!(live[&a].commit_failed);
+        // Committed on a retry: asked for its page span, mark cleared.
+        let mut asked = None;
+        let retried = recommit_if_still_failed(&mut live, a, 64, |from, bytes| {
+            asked = Some((from, bytes));
+            true
+        });
+        assert_eq!(retried, Recommit::Committed);
+        assert_eq!(asked, Some((0x40000, PAGE)));
+        assert!(!live[&a].commit_failed);
+        // Committed now: a later retry touches nothing.
+        let again = recommit_if_still_failed(&mut live, a, 64, |_, _| {
+            panic!("a committed range is not committed again")
+        });
+        assert_eq!(again, Recommit::Gone);
+    }
+
+    #[test]
+    fn a_retry_never_commits_a_range_freed_or_handed_out_again_meanwhile() {
+        let a = 0x50000;
+        let never = |_: usize, _: usize| -> bool { panic!("a range no longer refused is not committed") };
+        // Freed while the lock was let go.
+        let mut freed: BTreeMap<usize, LiveRange> = BTreeMap::new();
+        assert_eq!(recommit_if_still_failed(&mut freed, a, 64, never), Recommit::Gone);
+        // Handed out again at the same address with another size: its own
+        // mark is kept, nothing committed for the old size.
+        let mut resized = live(a, 0x2000, true);
+        assert_eq!(recommit_if_still_failed(&mut resized, a, 64, never), Recommit::Gone);
+        assert!(resized[&a].commit_failed, "the new allocation's own mark is kept");
+        // Handed out again with the same size and committed by its own call.
+        let mut committed = live(a, 64, false);
+        assert_eq!(recommit_if_still_failed(&mut committed, a, 64, never), Recommit::Gone);
+    }
+
+    #[test]
+    fn a_fault_is_told_as_a_refused_allocations_only_inside_one() {
+        let (refused, fine) = (0x60000, 0x70000);
+        let mut live = live(refused, 0x1800, true);
+        live.insert(fine, LiveRange { len: 0x1800, commit_failed: false });
+        assert!(refused_live_at(&live, refused));
+        assert!(refused_live_at(&live, refused + 0x17ff));
+        // Past its end (the rest of its last page), a committed allocation,
+        // below every allocation and above the last.
+        assert!(!refused_live_at(&live, refused + 0x1800));
+        assert!(!refused_live_at(&live, fine + 0x10));
+        assert!(!refused_live_at(&live, refused - 1));
+        assert!(!refused_live_at(&live, fine + 0x10_0000));
     }
 }
