@@ -169,6 +169,7 @@ export const META: Record<string, Meta> = {
   LARP_FSR_PRE_EXPOSURE: ['FSR pre-exposure', 'picture', "FSR path only. Fixed pre-exposure per frame; 0.25 pairs with auto off", num('', { min: 0.05, max: 4, step: 0.05, unset: "Title's" })],
   LARP_DLSS_RR_PRESET: ['Ray reconstruction model', 'picture', 'Which model ray reconstruction uses. Empty = the default', { kind: 'text', unset: 'Default' }],
   LARP_DLSS_PRESET: ['DLSS model', 'picture', 'K is faster on RTX 50, M a touch sharper', pick(is('K', 'K'), unset('M'))],
+  LARP_DLSS_INPUT_GUARDS: ['DLSS input guards', 'picture', 'On by default. The DLSS feature render size is held to the output size', INV],
   LARP_RR_KEEP_LARGER_GBUFFER: ['Keep larger G-buffer', 'picture', 'Off by default. On: a smaller bind keeps the fresh larger G-buffer', ZERO],
   LARP_RR_SPEC_ALBEDO: ['RR specular albedo', 'picture', 'Ray Reconstruction only. Environment BRDF guide instead of bare F0', pick(unset('Bare F0 (current)'), is('Environment BRDF', 'envbrdf'), is('F0', 'f0'))],
   LARP_RR_REACTIVE_MASK: ['RR reactive mask', 'picture', 'Ray Reconstruction only. Mask from bright pixels; off by default', B],

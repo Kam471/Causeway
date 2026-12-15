@@ -1,4 +1,4 @@
-# Community larp UI port ΓÇö notes
+# Community larp UI port ╬ô├ç├╢ notes
 
 Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 ("chore(tools): tools/measure/analyze.py, ...", tag v1.2.3). Target: this copy only;
@@ -6,7 +6,7 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Taken from upstream (and how they were adapted)
 
-- `crates/larp-gpu/src/overlay.rs` ΓÇö community overlay root: Painted panels,
+- `crates/larp-gpu/src/overlay.rs` ╬ô├ç├╢ community overlay root: Painted panels,
   `fn fit`, aspect squeeze, blend pass (`DLSSG` HUD-less unaffected).
   Kept our public behaviour: `show`/`hide`, `pub(crate) shown()`,
   `record(host, list, &back, format, w, h) -> Option<Vec<ID3D12Resource>>`,
@@ -15,27 +15,27 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
   `dlssfg`); `second()` keeps this fork's `f64` busy-percent signature;
   `host::private_bytes` is diagnostics-only here, so the RAM row uses
   `private_resident`; `presented_more` was re-added for our `dlssfg` call site.
-- `crates/larp-gpu/src/overlay/font.rs` ΓÇö community font: ASCII glyphs plus
+- `crates/larp-gpu/src/overlay/font.rs` ╬ô├ç├╢ community font: ASCII glyphs plus
   GDI-rasterised Unicode (needs `larp_core::i18n::char_width`).
 - `crates/larp-gpu/src/overlay/painted.rs` + `painted/{canvas,paint,small}.rs`
-  ΓÇö GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
-- `crates/larp-gpu/src/overlay/panels.rs` ΓÇö panel corner/opacity/colour/scale.
-- `crates/larp-gpu/src/overlay/perf.rs` ΓÇö community perf panel (localised,
+  ╬ô├ç├╢ GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
+- `crates/larp-gpu/src/overlay/panels.rs` ╬ô├ç├╢ panel corner/opacity/colour/scale.
+- `crates/larp-gpu/src/overlay/perf.rs` ╬ô├ç├╢ community perf panel (localised,
   small panel painted). Adaptations as above.
 - `crates/larp-core/src/i18n.rs`, `crates/larp-core/build.rs`, `locales/*.json`
-  ΓÇö the community's 10-language catalogue. Added `pub mod i18n;` to
+  ╬ô├ç├╢ the community's 10-language catalogue. Added `pub mod i18n;` to
   `larp-core/src/lib.rs`. `apps/larp/src/main.rs` now initialises it from
   `LARP_LANGUAGE`, defaulting to English (not the OS language, to avoid a
   half-translated UI).
-- `crates/larp-hle/src/settings/look.rs` ΓÇö the community menu's new look,
+- `crates/larp-hle/src/settings/look.rs` ╬ô├ç├╢ the community menu's new look,
   adapted to this tree's data model: three tabs (Display, Controls, Upscaling), our
   22 options in fixed sections, and the menu's own style / transparency / text
   size rows. The Quality/Untested tab appears only when such options exist (none here). Options our SETTINGS does not have (controls editor, console,
   import/export, start options, heap) were removed rather than faked.
-- `crates/larp-hle/src/modules/gameinput.rs` ΓÇö F9 now reports through
+- `crates/larp-hle/src/modules/gameinput.rs` ╬ô├ç├╢ F9 now reports through
   `overlay::perf::key(held)` (the community API; one press is one step; the
   binding itself is unchanged).
-- `crates/larp-hle/src/settings/menu.rs` ΓÇö tab strip, new-look dispatch,
+- `crates/larp-hle/src/settings/menu.rs` ╬ô├ç├╢ tab strip, new-look dispatch,
   menu-style row, `Panel::fit`-era layout constants, localised effect text.
   Default is the **new look** (owner preference); `menu_style.ini` with
   `style = classic` or the "Menu style" row switches to the classic panel.
@@ -86,8 +86,8 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Verified
 
-- `cargo check -p larp-gpu -p larp-hle -p larp` ΓÇö ok.
-- `cargo test -p larp-hle -p larp-gpu` ΓÇö ok (overlay fit tests, GDI new-look
+- `cargo check -p larp-gpu -p larp-hle -p larp` ╬ô├ç├╢ ok.
+- `cargo test -p larp-hle -p larp-gpu` ╬ô├ç├╢ ok (overlay fit tests, GDI new-look
   paint test included).
 - No RT, upscaler, audio, input-binding or gameplay code changed.
 
@@ -345,3 +345,10 @@ Source: larpcity/larp pull request 6875 (gamingwithhomie, GPL-3.0-or-later), ada
 Source: larpcity/larp pull request 6889 ("fix(gpu): retain copyback sources until submission completion", ExzoTikStyle, GPL-3.0-or-later), adapted to Causeway's older `copyback` shape behind `LARP_COPYBACK_RETAIN` (on unless `0`/`off`). No shader-cache impact (`crates/larp-shader` untouched).
 
 - `LARP_COPYBACK_RETAIN` (default on; `0`/`off` restores the old behaviour exactly): `copyback::Back` becomes `(Arc<Kept>, Option<Arc<HostTexture>>, frame)`; `buffers::written` builds backs with the source and `UNSENT`, `buffers::record`/`not_recorded` read the source from the back (`not_recorded` requeues it whole, as before), `buffers::sent` stamps the frame into the back, and `behind` defers via `deferred(kept, retain_sources())` -- on keeps the source in the deferred back until `copyback::ran` drops it after counting, off strips it there so it drops at recording as before. `Resource::drop` forgets the copyback buffers before taking `host.made` and retiring the host copy when on (the late forget is then skipped); when off the early forget is skipped and the late forget after retirement runs exactly as before. Adapted: Causeway's `behind` has no upstream `Behind`/`scope` submission struct (it returns the list and defers onto the last run directly), so upstream's `textures_recorded` helper folds into the local `deferred` step; and there is no `host::pix_test_support::mock_host_list` here, so upstream's recorded-copy test drives `written`/`sent`/`ran` directly (child-process isolated for the process-wide first-copy queue) instead of landing a mock list. Tests: switch parse, deferred keep/strip, `recorded_copy_owns_source_until_it_has_run`, and `retirement_excludes_only_the_released_first_copy` (real `Resource::drop` into a test probe at the retire boundary). Not measured live yet (no game run here): live check is a session with read-Mapped textures being released, on versus off, watching for faults on the readback path and the copies-back account line.
+
+## Ports Dec 15 (deep-dive-13: larpcity PR #6894 DLSS input guards; PR #6893 evaluated, skipped)
+
+Source: larpcity/larp pull requests 6894 and 6893 (gamingwithhomie, GPL-3.0-or-later). No shader-cache impact (`crates/larp-shader` untouched).
+
+- `LARP_DLSS_INPUT_GUARDS` (default on, `0`/`off`/`false` restores): adapted, not cherry-picked. `crates/larp-gpu/src/dlss.rs` gains the pure `feature_render(max_render, render, output, guards_on)`: with the guards on it is the context's largest render size held to the output and never below the dispatch's render size (upstream's `feature_render`); off it is the old per-axis largest of context and dispatch, byte-for-byte the previous `wanted_render`. The dispatch asks through `dlss_input_guards()` (read once, logged via `said_switch`), so both Super Resolution and Ray Reconstruction feature requests take the clamped size, as upstream's single `wanted_render` site does. Upstream's pre-exposure guard (`usable_pre_exposure`: finite and above 0, else 1) is already in this tree and predates this port: `sanitize_scalars` sends exactly that (plus its frame-delta half), so it is left unconditional in both switch states rather than re-gating an older fix behind this port's switch; upstream's pre-exposure test cases are added against `sanitize_scalars`. Tests: upstream's four `feature_render` cases, the guards-off old sizes, the pre-exposure cases, and the switch parse. Not measured live yet; upstream's own runs found neither guard fires on their title/PC, so this shows no regression there, not the fix in action.
+- Skipped, with evidence: PR #6893 only changes the default of upstream's existing midframe pacer (`midframe_decide`/`midframe_on` in upstream `dlssfg.rs`, on for native Windows too) behind `LARP_FG_MIDFRAME`. This tree has no such pacer to default: there is no `midframe_on`, `midframe_decide`, `Midframe` or `graphics_queues` anywhere in `crates/` or `apps/`, and `LARP_FG_MIDFRAME` is read by no code (it appears only in the warm-manifest runtime-knob list in `pipeline/manifest.rs`). `LARP_SL_MIDFRAME_WAIT_BOUND` does not cover it either: that switch only bounds this tree's pace-from-made anchor wait (docs/switches.md), a different mechanism from upstream's GPU-work-midpoint insertion. Porting #6893 would mean porting the whole upstream midframe pacer first, which is a different change; the manifest knob stays as a harmless no-op name until then.

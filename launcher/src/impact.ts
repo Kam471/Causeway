@@ -834,6 +834,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Picks a faster DLSS upscaler model: more frames for a slightly softer picture.',
     detail: 'Switches the DLSS upscaler from model M to model K, which NVIDIA lists as cheaper on RTX 50 cards. A/b with 2+2 runs: 34.2 vs 29.7 base FPS (+15%). Model M is a touch sharper. K is the usual pick because the gain is large and the difference is small.',
   },
+  LARP_DLSS_INPUT_GUARDS: {
+    fps: 'no cost', risk: 'safe', why: 'On by default: a DLSS feature declared larger than its output is held to the output, so NGX does not refuse it.',
+    speed: 'good', ...SAME,
+    simple: 'Stops DLSS being asked for a bigger picture than it shows.',
+    detail: 'DLSS Super Resolution (and Ray Reconstruction) features are made for a render size. Before, that was the largest render size the title declared for its context, even where the title declared it larger than the output picture, and NGX refuses a feature whose render size is larger than its output. Now the feature render size is held to the output size, and never below the size of the dispatch asking for it. For the usual case (largest render size at or under the output) nothing changes. A bad pre-exposure value was already kept from DLSS here (only a finite, above-zero value reaches it, else 1). Off (0) restores the old largest-render-size feature exactly. From larpcity PR 6894 (gamingwithhomie, GPL-3.0-or-later, from VODKA). Not measured on this rig yet.',
+  },
   LARP_RR_SPEC_ALBEDO: {
     fps: 'about the same', risk: 'safe', why: 'Off (bare F0) is the current picture; envbrdf is an experiment to A/B.',
     speed: 'meh', picture: 'meh', pictureText: 'unmeasured in game',
