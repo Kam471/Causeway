@@ -201,6 +201,13 @@ enum Command {
         #[arg(long)]
         progress: bool,
     },
+    /// Hidden: started by a crashing larp to write its memory dump from
+    /// outside it (`larp_loader::crash_dump_helper`, which reads the words).
+    #[command(hide = true)]
+    CrashDump {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        words: Vec<std::ffi::OsString>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -216,6 +223,13 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // The crash dump's helper loads nothing else: no CPU guard, no log, no
+    // Direct3D 12 choice, no profiler wait. The crashed process waits for
+    // its exit code. Parsed first, before anything else here runs.
+    let cli = Cli::parse();
+    if let Command::CrashDump { words } = &cli.command {
+        std::process::exit(larp_loader::crash_dump_helper(words));
+    }
     // Fail fast before any x86-64-v3 code can run (from larp-more-better v0.4.1).
     cpu_guard::check_host_cpu_or_exit();
     agility::choose();
@@ -231,7 +245,6 @@ fn main() -> Result<()> {
     tracing::info!("start: GIMZZY build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
-    let cli = Cli::parse();
     match cli.command {
         Command::Inspect {
             file,
@@ -286,6 +299,8 @@ fn main() -> Result<()> {
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
         Command::Precompile { paths, used_only, if_needed, jobs, progress, translate_only } => precompile::run(paths, used_only, if_needed, jobs, progress, translate_only),
+        // Ended above, before the log is set up.
+        Command::CrashDump { .. } => Ok(()),
     }
 }
 
@@ -339,5 +354,24 @@ mod view_limit_tests {
         for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
             assert_eq!(view_limit_from_env(value), None, "{value:?}");
         }
+    }
+}
+#[cfg(test)]
+mod crash_dump_cli_tests {
+    use super::{Cli, Command};
+    use clap::Parser;
+
+    /// The crash dump's helper takes the words a crashing larp gives it,
+    /// and is not listed in the help. (This tree's NVIDIA command is
+    /// `nvprofile`, upstream's `nv-profile` being absent here.)
+    #[test]
+    fn crash_dump_is_hidden_and_takes_its_words() {
+        let argv = ["larp", "crash-dump", "kind=small", "pid=4892", "thread=7", "pointers=0x1f0", r"out=F:\a b\c.dmp.part"];
+        let Command::CrashDump { words } = Cli::try_parse_from(argv).unwrap().command else {
+            panic!("not crash-dump");
+        };
+        assert_eq!(words, argv[2..].iter().map(std::ffi::OsString::from).collect::<Vec<_>>());
+        let help = <Cli as clap::CommandFactory>::command().render_help().to_string();
+        assert!(help.contains("nvprofile") && !help.contains("crash-dump"), "{help}");
     }
 }

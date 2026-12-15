@@ -1445,6 +1445,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'How big a crash dump is. Small by default, full or none.',
     detail: 'Minidump on a crash, small by default (about 250 MB, newest 3 kept). Full = full dump, 0 = none. From kit 5, on by default in the build; see the line in the script. Not measured on hardware.',
   },
+  LARP_CRASH_DUMP_OUT_OF_PROCESS: {
+    fps: 'not measured', risk: 'watch', why: 'On by default: a crash cannot hang the game while its dump never ends.',
+    speed: 'meh', ...SAME,
+    simple: 'The crash dump is written by a second copy of the program.',
+    detail: 'From larpcity PR #6904 by gamingwithhomie (GPL-3.0-or-later), adapted: at a crash, the parked dump thread starts this same program again with a hidden subcommand and that copy writes the dump from outside, so a lock a stopped thread holds cannot stall the dump forever; the copy serves only another instance of this same program, gives up at the same limits and then ends the crashed process, and the dump is named whole only when the copy ended cleanly with a file. Under Wine, if the copy cannot start, or with a "0" line, the dump is written inside the game as before. Unit-tested; not measured on this PC yet, no shader-cache impact.',
+  },
   LARP_HEAP: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
