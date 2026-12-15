@@ -81,9 +81,11 @@ shows "waiting for a verified hash". Pinned now: VISE (`vise_core.dll`) and nati
 
 - VC++: `aka.ms/vs/17/release/vc_redist.x64.exe` moves to each new Microsoft build, so a pinned hash
   goes stale and the row then fails with "does not match its hash". Re-pin with each launcher release.
-- VISE and native settings: the zip's layout decides what lands in `play\bin\vise\`; one top folder is
-  dropped. Check that `vise_core.dll` ends up directly in `bin\vise\` and `NativeSettings.asi` in
-  `bin\vise\plugins\`.
+- VISE and native settings: the zip's layout decides what lands in `play\bin\vise\`; a single top folder is
+  dropped (VISE 0.6.0 names its bundle folder as an explicit prefix, and only entries under it land).
+  Check that `vise_core.dll` ends up directly in `bin\vise\` and `NativeSettings.asi` in
+  `bin\vise\plugins\`. Updating VISE never empties plugins: NativeSettings and the player's
+  vise.ini / menu settings / locales stay (the keep list in deps.rs).
 - sixm is not downloaded by the launcher: `multiplayer.ps1` fetches and checks it on the first start
   (its zip pin in deps.rs is for reference). Settings has two sixm switches: "keep sixm up to date"
   (off writes `%LOCALAPPDATA%\larp\mods-data\sixm\no-update.txt`) and "rejoin the last server"

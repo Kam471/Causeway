@@ -43,14 +43,15 @@ pub const MANIFEST: &str = r#"[
   },
   {
     "id": "vise",
-    "name": "VISE 0.3.2",
+    "name": "VISE 0.6.0",
     "why": "The script host the in-game menu add-ons run in",
-    "url": "https://github.com/letilav0/VISE/releases/download/v0.3.2/VISE-Runner-Bundle-0.3.2-windows-x64.zip",
-    "sha256": "0041315ed9634add93ee2ebeb27105f3e9d0e62cf5c114d355ac969be8e21c42",
-    "size": 3768827,
+    "url": "https://github.com/letilav0/VISE/releases/download/v0.6.0/VISE-Runner-Bundle-0.6.0-windows-x64.zip",
+    "sha256": "b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae",
+    "size": 5943331,
     "required_when": "menu",
-    "install": { "kind": "unzip", "target": "bin/vise", "remove": ["xinput1_4.dll"], "empty": ["plugins"], "present": ["vise_core.dll"],
-      "files": { "vise_core.dll": "731b0ae52c22bad6e3ff7e26ab197dabdb270aedfc12dbc8c501d362eeebc274" } }
+    "install": { "kind": "unzip", "target": "bin/vise", "prefix": "VISE-Runner-Bundle-0.6.0-windows-x64", "remove": ["xinput1_4.dll"], "present": ["vise_core.dll"],
+      "keep": ["vise.ini", "vise-mnk.ini", "plugins/NativeSettings.xml", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini", "plugins/locales"],
+      "files": { "vise_core.dll": "0584a537e36b110e58ff20eaba50b40647dcb3cb6a878596fda7d22ff1056145" } }
   },
   {
     "id": "native-settings",
@@ -105,9 +106,15 @@ pub enum RequiredWhen {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Install {
     /// unpack into `target` (relative to the play folder), then delete `remove` and empty the
-    /// folders in `empty` (both relative to `target`). `present`: the files that show it is there
+    /// folders in `empty` (both relative to `target`). `present`: the files that show it is there.
+    /// `prefix`: when set, only entries under this folder in the zip are unpacked and the
+    /// folder is stripped, so `remove`/`empty`/`present`/`files`/`only`/`keep` are all
+    /// relative to the stripped root; entries outside `prefix` are never written. Without a
+    /// `prefix` a single top folder shared by every entry is dropped, as before.
     Unzip {
         target: String,
+        #[serde(default)]
+        prefix: Option<String>,
         #[serde(default)]
         remove: Vec<String>,
         #[serde(default)]
@@ -123,7 +130,8 @@ pub enum Install {
         /// when set, only these files of the zip are unpacked; the rest is never written
         #[serde(default)]
         only: Vec<String>,
-        /// files never written over once there (a settings file the player edits)
+        /// files (or folders: everything under them) never written over once there (a settings
+        /// file the player edits); paths relative to `target` (the stripped root, with a `prefix`)
         #[serde(default)]
         keep: Vec<String>,
     },
@@ -184,7 +192,10 @@ pub fn parse_manifest(text: &str) -> Result<Vec<Dep>> {
             bail!("{}: the pinned hash is not a sha256", d.id);
         }
         let target = match &d.install {
-            Install::Unzip { target, remove, empty, files, only, keep, .. } => {
+            Install::Unzip { target, prefix, remove, empty, files, only, keep, .. } => {
+                if let Some(pr) = prefix {
+                    rel_path(pr).with_context(|| format!("{}: prefix {pr}", d.id))?;
+                }
                 for (f, h) in files {
                     rel_path(f).with_context(|| format!("{}: {f}", d.id))?;
                     if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -377,6 +388,41 @@ pub fn status_of(dep: &Dep, is_present: bool, record: Option<&str>) -> Status {
     }
 }
 
+/// Whether the pinned files of an unpacked add-on that are there hash to their pins:
+/// Some(true/false), or None when there is nothing to check (no file pins). A pinned file
+/// that is not there counts as not matching.
+fn present_pins_match(paths: &Paths, dep: &Dep) -> Option<bool> {
+    let Install::Unzip { target, files, .. } = &dep.install else { return None };
+    if files.is_empty() {
+        return None;
+    }
+    let dir = paths.play.join(rel_path(target).ok()?);
+    let mut ok = true;
+    for (f, want) in files {
+        let p = dir.join(rel_path(f).ok()?);
+        if !p.is_file() {
+            return Some(false);
+        }
+        match net::sha256_file(&p, |_| {}, &|| false) {
+            Ok(got) if got.eq_ignore_ascii_case(want) => {}
+            _ => ok = false,
+        }
+    }
+    Some(ok)
+}
+
+/// Status at `paths`: `status_of`, except a present unpacked add-on whose pinned files are
+/// on disk and hash wrong reads Update (and right reads Installed) even with no install
+/// record, so a manually installed old core (say VISE 0.3.2) is offered its update instead
+/// of passing as current.
+fn status_at(paths: &Paths, dep: &Dep, is_present: bool, record: Option<&str>) -> Status {
+    match (is_present, present_pins_match(paths, dep)) {
+        (true, Some(true)) => Status::Installed,
+        (true, Some(false)) => Status::Update,
+        _ => status_of(dep, is_present, record),
+    }
+}
+
 pub fn list(paths: &Paths) -> Vec<DepView> {
     let daily = paths.read_daily().ok();
     let state = daily.as_ref().map(|d| paths.load_state(d)).unwrap_or_default();
@@ -387,7 +433,7 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
         .into_iter()
         .map(|d| {
             let is_present = present(paths, &d);
-            let status = status_of(&d, is_present, records.installed.get(&d.id).map(String::as_str));
+            let status = status_at(paths, &d, is_present, records.installed.get(&d.id).map(String::as_str));
             DepView {
                 needed: needed(&d, multiplayer, menu, weather),
                 optional: d.required_when == RequiredWhen::Optional,
@@ -455,10 +501,10 @@ fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Res
         }
     }
     let result = match &dep.install {
-        Install::Unzip { target, remove, empty, files, only, keep, .. } => {
+        Install::Unzip { target, prefix, remove, empty, files, only, keep, .. } => {
             // the whole zip was checked (its sha256 or its signature): every file in it is known
             let whole = !dep.sha256.trim().is_empty() || dep.signer.as_deref().is_some_and(|s| !s.trim().is_empty());
-            unzip_picked(paths, &dl, target, remove, empty, files, whole, only, keep)
+            unzip_picked(paths, &dl, target, remove, empty, files, whole, only, keep, prefix.as_deref())
         }
         Install::File { target } => copy_verified_file(paths, &dl, target),
         Install::Installer { args, .. } => run_installer(&dl, args),
@@ -583,9 +629,19 @@ fn same_rel(a: &Path, b: &Path) -> bool {
     n(a) == n(b)
 }
 
+/// Does `kept` spare `rel`: the file itself, or anything under a kept folder
+/// (so `plugins/locales` spares every locale file under it, present or added later).
+fn keep_covers(kept: &Path, rel: &Path) -> bool {
+    let n = kept.components().count();
+    rel.components().count() >= n
+        && same_rel(kept, &rel.iter().take(n).collect::<PathBuf>())
+}
+
 /// Unpacks into a fresh folder beside the target first, so a broken zip leaves the target as it
 /// was, then copies over. One top folder shared by every entry is dropped. `whole_zip_checked`
 /// false (only file pins): a file without a pin that would be copied stops the install.
+/// Files already in the target that the zip does not carry are left alone unless `remove` or
+/// `empty` names them: unpacking never deletes extra files on its own.
 pub fn unzip_into(
     paths: &Paths,
     zip_path: &Path,
@@ -595,11 +651,14 @@ pub fn unzip_into(
     pins: &BTreeMap<String, String>,
     whole_zip_checked: bool,
 ) -> Result<()> {
-    unzip_picked(paths, zip_path, target, remove, empty, pins, whole_zip_checked, &[], &[])
+    unzip_picked(paths, zip_path, target, remove, empty, pins, whole_zip_checked, &[], &[], None)
 }
 
-/// `unzip_into`, plus `only` (when not empty, the zip's other files are never unpacked) and
-/// `keep` (files not written over once the target has them).
+/// `unzip_into`, plus `only` (when not empty, the zip's other files are never unpacked),
+/// `keep` (files or folders not written over once the target has them) and `prefix`
+/// (only entries under this zip folder are unpacked, with it stripped; the other paths
+/// stay relative to the stripped root). `prefix` is a plain relative path: no `..`,
+/// drive or root, checked by `rel_path` before anything is staged.
 #[allow(clippy::too_many_arguments)]
 pub fn unzip_picked(
     paths: &Paths,
@@ -611,12 +670,15 @@ pub fn unzip_picked(
     whole_zip_checked: bool,
     only: &[String],
     keep: &[String],
+    prefix: Option<&str>,
 ) -> Result<()> {
     let target_dir = paths.play.join(rel_path(target)?);
     if protected(paths, &target_dir) {
         bail!("That folder is never written");
     }
     let kept: Vec<PathBuf> = keep.iter().map(|k| rel_path(k)).collect::<Result<_>>()?;
+    // a plain relative folder inside the zip (no traversal, drive or root), or none
+    let prefix_dir: Option<PathBuf> = prefix.map(rel_path).transpose()?;
     let stage = target_dir.with_file_name(format!(
         "{}.causeway-new",
         target_dir.file_name().and_then(|n| n.to_str()).unwrap_or("addon")
@@ -631,7 +693,13 @@ pub fn unzip_picked(
             let rel = entry.enclosed_name().context("The ZIP has an unsafe path")?;
             names.push((i, rel, entry.is_dir()));
         }
-        let top = common_top(&names.iter().map(|(_, r, _)| r.clone()).collect::<Vec<_>>());
+        // an explicit prefix wins: only what is under it is unpacked, stripped of it.
+        // without one, a single top folder shared by every entry is dropped, as before.
+        let top = if prefix_dir.is_some() {
+            None
+        } else {
+            common_top(&names.iter().map(|(_, r, _)| r.clone()).collect::<Vec<_>>())
+        };
         let pinned: Vec<PathBuf> = pins.keys().map(|k| rel_path(k)).collect::<Result<_>>()?;
         let removed: Vec<PathBuf> = remove.iter().map(|k| rel_path(k)).collect::<Result<_>>()?;
         let emptied: Vec<PathBuf> = empty.iter().map(|k| rel_path(k)).collect::<Result<_>>()?;
@@ -639,10 +707,22 @@ pub fn unzip_picked(
         let mut files = Vec::new();
         let mut total = 0u64;
         for (i, rel, is_dir) in names {
-            let rel = match &top {
-                Some(t) => rel.strip_prefix(t).map(Path::to_path_buf).unwrap_or(rel),
-                None => rel,
+            let rel = match &prefix_dir {
+                // entries outside the prefix are never unpacked; the prefix folder itself
+                // strips to nothing and is skipped below
+                Some(pr) => match rel.strip_prefix(pr) {
+                    Ok(r) => r.to_path_buf(),
+                    Err(_) => continue,
+                },
+                None => match &top {
+                    Some(t) => rel.strip_prefix(t).map(Path::to_path_buf).unwrap_or(rel),
+                    None => rel,
+                },
             };
+            // belt and braces on top of the zip's enclosed names and the checked prefix
+            if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+                bail!("The ZIP has an unsafe path, so it was not used");
+            }
             if rel.as_os_str().is_empty() {
                 continue;
             }
@@ -708,7 +788,7 @@ pub fn unzip_picked(
             if protected(paths, &to) {
                 bail!("The ZIP has a file Causeway never writes");
             }
-            if to.is_file() && kept.iter().any(|k| same_rel(k, rel)) {
+            if to.is_file() && kept.iter().any(|k| keep_covers(k, rel)) {
                 continue;
             }
             if let Some(d) = to.parent() {
@@ -884,7 +964,9 @@ mod tests {
         assert_eq!(ids, ["vcredist", "frame-warp-runtime", "vise", "native-settings", "sixm", "variable-weather"]);
         let vise = deps.iter().find(|d| d.id == "vise").unwrap();
         assert_eq!(vise.required_when, RequiredWhen::Menu);
-        assert!(matches!(&vise.install, Install::Unzip { target, remove, .. } if target == "bin/vise" && remove == &["xinput1_4.dll"]));
+        assert!(matches!(&vise.install, Install::Unzip { target, prefix, remove, empty, .. }
+            if target == "bin/vise" && prefix.as_deref() == Some("VISE-Runner-Bundle-0.6.0-windows-x64")
+                && remove == &["xinput1_4.dll"] && empty.is_empty()));
         assert!(matches!(&deps[0].install, Install::Installer { args, .. } if args == &["/install", "/quiet", "/norestart"]));
         assert!(matches!(deps.iter().find(|d| d.id == "sixm").unwrap().install, Install::Game { .. }));
         assert_eq!(deps.iter().find(|d| d.id == "native-settings").unwrap().after.as_deref(), Some("vise"));
@@ -922,10 +1004,13 @@ mod tests {
     fn statuses() {
         let mut dep = manifest().into_iter().find(|d| d.id == "vise").unwrap();
         // pinned by the whole zip (every file in it is then known)
-        assert!(pin_of(&dep).starts_with("0041315e"));
+        assert!(pin_of(&dep).starts_with("b4ca6e45"));
         assert_eq!(status_of(&dep, false, None), Status::Missing);
         assert_eq!(status_of(&dep, true, Some(&pin_of(&dep))), Status::Installed);
         assert_eq!(status_of(&dep, true, Some("vise_core.dll=old")), Status::Update);
+        // a 0.3.2 install recorded by the old pin (zip hash, or file pin) reads as Update on 0.6.0
+        assert_eq!(status_of(&dep, true, Some("0041315ed9634add93ee2ebeb27105f3e9d0e62cf5c114d355ac969be8e21c42")), Status::Update);
+        assert_eq!(status_of(&dep, true, Some("vise_core.dll=731b0ae52c22bad6e3ff7e26ab197dabdb270aedfc12dbc8c501d362eeebc274")), Status::Update);
         assert_eq!(status_of(&dep, true, None), Status::Installed);
         dep.sha256 = "a".repeat(64);
         assert_eq!(status_of(&dep, false, None), Status::Missing);
@@ -1066,13 +1151,13 @@ mod tests {
         let only = ["W.dll".to_owned(), "W.ini".to_owned()];
         let keep = ["W.ini".to_owned()];
         let dir = paths.play.join("mods-weather");
-        unzip_picked(&paths, &zip_path, "mods-weather", &[], &[], &BTreeMap::new(), true, &only, &keep).unwrap();
+        unzip_picked(&paths, &zip_path, "mods-weather", &[], &[], &BTreeMap::new(), true, &only, &keep, None).unwrap();
         assert_eq!(fs::read_to_string(dir.join("W.dll")).unwrap(), "dll");
         assert_eq!(fs::read_to_string(dir.join("W.ini")).unwrap(), "fair_share = 40");
         assert!(!dir.join("README.md").exists() && !dir.join("docs").exists());
         // an update keeps the player's settings
         fs::write(dir.join("W.ini"), "fair_share = 70").unwrap();
-        unzip_picked(&paths, &zip_path, "mods-weather", &[], &[], &BTreeMap::new(), true, &only, &keep).unwrap();
+        unzip_picked(&paths, &zip_path, "mods-weather", &[], &[], &BTreeMap::new(), true, &only, &keep, None).unwrap();
         assert_eq!(fs::read_to_string(dir.join("W.ini")).unwrap(), "fair_share = 70");
         // remove: the listed files, then the folder once empty; anything else stays
         fs::write(dir.join("W.log"), "log").unwrap();
@@ -1082,6 +1167,164 @@ mod tests {
         fs::remove_file(dir.join("mine.txt")).unwrap();
         delete_listed(&paths, "mods-weather", &["W.dll".into()]).unwrap();
         assert!(!dir.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vise_060_is_pinned_with_a_prefix_and_no_empty() {
+        let d = manifest().into_iter().find(|d| d.id == "vise").unwrap();
+        // VISE v0.6.0 release bundle and the core inside it, both pinned as published
+        assert_eq!(d.name, "VISE 0.6.0");
+        assert_eq!(d.url, "https://github.com/letilav0/VISE/releases/download/v0.6.0/VISE-Runner-Bundle-0.6.0-windows-x64.zip");
+        assert_eq!(d.sha256, "b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae");
+        assert_eq!(d.size, 5943331);
+        assert_eq!(d.required_when, RequiredWhen::Menu);
+        assert_eq!(pin_of(&d), d.sha256);
+        let Install::Unzip { target, prefix, remove, empty, present: present_list, files, keep, .. } = &d.install else { panic!("not an unzip") };
+        assert_eq!(target, "bin/vise");
+        assert_eq!(prefix.as_deref(), Some("VISE-Runner-Bundle-0.6.0-windows-x64"));
+        assert_eq!(remove, &["xinput1_4.dll"]);
+        // no empty: an update must not wipe plugins (NativeSettings.asi and the rest stay)
+        assert!(empty.is_empty());
+        assert_eq!(present_list, &["vise_core.dll"]);
+        assert_eq!(files.get("vise_core.dll").map(String::as_str), Some("0584a537e36b110e58ff20eaba50b40647dcb3cb6a878596fda7d22ff1056145"));
+        // the user files the bundle would otherwise overwrite are spared on an update
+        for k in ["vise.ini", "vise-mnk.ini", "plugins/NativeSettings.xml", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini", "plugins/locales"] {
+            assert!(keep.iter().any(|x| x == k), "keep is missing {k}");
+        }
+        // native settings still installs after vise, into its plugins folder
+        let ns = manifest().into_iter().find(|d| d.id == "native-settings").unwrap();
+        assert_eq!(ns.after.as_deref(), Some("vise"));
+        // present is the stripped core beside the target, nothing else
+        let root = std::env::temp_dir().join(format!("causeway-deps-vise060-present-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root.clone());
+        assert!(!present(&paths, &d));
+        fs::create_dir_all(paths.play.join("bin").join("vise")).unwrap();
+        fs::write(paths.play.join("bin").join("vise").join("vise_core.dll"), "core").unwrap();
+        assert!(present(&paths, &d));
+        let _ = fs::remove_dir_all(&root);
+        // a prefix is a plain relative path: traversal, a drive and empty are refused
+        let with_prefix = |pr: &str| {
+            format!(r#"[{{"id":"a","name":"a","why":"","url":"https://x/a.zip","sha256":"","size":1,"required_when":"always","install":{{"kind":"unzip","target":"bin/a","prefix":"{pr}"}}}}]"#)
+        };
+        assert!(parse_manifest(&with_prefix("Bundle-0.6.0")).is_ok());
+        assert!(parse_manifest(&with_prefix("a/b")).is_ok());
+        assert!(parse_manifest(&with_prefix("../x")).is_err());
+        assert!(parse_manifest(&with_prefix("a/../x")).is_err());
+        assert!(parse_manifest(&with_prefix("C:/x")).is_err());
+        assert!(parse_manifest(&with_prefix("")).is_err());
+        assert!(parse_manifest(&with_prefix("/x")).is_err());
+    }
+
+    #[test]
+    fn a_prefixed_zip_unpacks_under_its_prefix_and_spares_user_files() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("causeway-deps-vise060-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root.clone());
+        let vise = paths.play.join("bin").join("vise");
+        let plug = vise.join("plugins");
+        fs::create_dir_all(plug.join("locales")).unwrap();
+        // a 0.3.2 install with its plugins and the player's own files
+        for (p, body) in [
+            (vise.join("vise_core.dll"), "core032"),
+            (vise.join("vise.ini"), "mine-ini"),
+            (vise.join("xinput1_4.dll"), "old-proxy"),
+            (plug.join("NativeSettings.asi"), "ns-asi"),
+            (plug.join("NativeSettings.xml"), "mine-xml"),
+            (plug.join("vise-menu-settings.json"), "mine-menu"),
+            (plug.join("vise-mnk.ini"), "mine-mnk"),
+            (plug.join("mine.asi"), "mine-plugin"),
+            (plug.join("locales").join("en.json"), "mine-locale"),
+        ] {
+            fs::write(&p, body).unwrap();
+        }
+        let zip_path = root.join("v060.zip");
+        fs::create_dir_all(&root).unwrap();
+        let top = "VISE-Runner-Bundle-0.6.0-windows-x64";
+        {
+            let mut z = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            for (n, body) in [
+                (format!("{top}/vise_core.dll"), "core060"),
+                (format!("{top}/ViceHook.dll"), "hook060"),
+                (format!("{top}/xinput1_4.dll"), "proxy060"),
+                (format!("{top}/vise.ini"), "upstream-ini"),
+                (format!("{top}/plugins/vise-luau.asi"), "luau060"),
+                (format!("{top}/plugins/vise-menu-settings.json"), "upstream-menu"),
+                (format!("{top}/plugins/vise-mnk.ini"), "upstream-mnk"),
+                (format!("{top}/plugins/locales/en.json"), "upstream-locale"),
+                ("evil.txt".to_owned(), "evil"),
+                ("Other/evil2.txt".to_owned(), "evil2"),
+            ] {
+                z.start_file(n, o).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let pins = BTreeMap::from([(
+            "vise_core.dll".to_owned(),
+            net::sha256_file(&{ let p = root.join("core060.txt"); fs::write(&p, "core060").unwrap(); p }, |_| {}, &|| false).unwrap(),
+        )]);
+        let remove = ["xinput1_4.dll".to_owned()];
+        let keep = [
+            "vise.ini".to_owned(),
+            "plugins/NativeSettings.xml".to_owned(),
+            "plugins/vise-menu-settings.json".to_owned(),
+            "plugins/vise-mnk.ini".to_owned(),
+            "plugins/locales".to_owned(),
+        ];
+        unzip_picked(&paths, &zip_path, "bin/vise", &remove, &[], &pins, true, &[], &keep, Some(top)).unwrap();
+        // the bundle lands stripped of its prefix; the proxy is dropped; outsiders never land
+        assert_eq!(fs::read_to_string(vise.join("vise_core.dll")).unwrap(), "core060");
+        assert_eq!(fs::read_to_string(vise.join("ViceHook.dll")).unwrap(), "hook060");
+        assert!(!vise.join("xinput1_4.dll").exists());
+        assert_eq!(fs::read_to_string(plug.join("vise-luau.asi")).unwrap(), "luau060");
+        assert!(!vise.join("evil.txt").exists() && !vise.join("Other").exists());
+        // user files and pre-existing plugins are spared (no empty, keep covers files and folders)
+        assert_eq!(fs::read_to_string(vise.join("vise.ini")).unwrap(), "mine-ini");
+        assert_eq!(fs::read_to_string(plug.join("NativeSettings.asi")).unwrap(), "ns-asi");
+        assert_eq!(fs::read_to_string(plug.join("NativeSettings.xml")).unwrap(), "mine-xml");
+        assert_eq!(fs::read_to_string(plug.join("vise-menu-settings.json")).unwrap(), "mine-menu");
+        assert_eq!(fs::read_to_string(plug.join("vise-mnk.ini")).unwrap(), "mine-mnk");
+        assert_eq!(fs::read_to_string(plug.join("mine.asi")).unwrap(), "mine-plugin");
+        assert_eq!(fs::read_to_string(plug.join("locales").join("en.json")).unwrap(), "mine-locale");
+        assert!(!paths.play.join("bin").join("vise.causeway-new").exists());
+        // a prefix the zip does not have unpacks nothing and leaves the target as it was
+        assert!(unzip_picked(&paths, &zip_path, "bin/vise", &remove, &[], &pins, true, &[], &keep, Some("NoSuchFolder")).is_err());
+        assert_eq!(fs::read_to_string(vise.join("vise_core.dll")).unwrap(), "core060");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pinned_files_on_disk_decide_update_without_a_record() {
+        let root = std::env::temp_dir().join(format!("causeway-deps-vise060-status-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root.clone());
+        let d = manifest().into_iter().find(|d| d.id == "vise").unwrap();
+        let core = paths.play.join("bin").join("vise").join("vise_core.dll");
+        // nothing there: Missing, whatever the record says
+        assert_eq!(status_at(&paths, &d, false, Some("0041315ed9634add93ee2ebeb27105f3e9d0e62cf5c114d355ac969be8e21c42")), Status::Missing);
+        // a 0.3.2 core with no record at all: Update, not the old Installed
+        fs::create_dir_all(core.parent().unwrap()).unwrap();
+        fs::write(&core, "core032").unwrap();
+        assert_eq!(present_pins_match(&paths, &d), Some(false));
+        assert_eq!(status_at(&paths, &d, true, None), Status::Update);
+        assert_eq!(status_at(&paths, &d, true, Some("0041315ed9634add93ee2ebeb27105f3e9d0e62cf5c114d355ac969be8e21c42")), Status::Update);
+        // a core hashing to its pin: Installed, record or not (pin the content we wrote)
+        let hash = net::sha256_file(&core, |_| {}, &|| false).unwrap();
+        let mut dep = d.clone();
+        dep.sha256 = String::new();
+        if let Install::Unzip { files, .. } = &mut dep.install {
+            files.insert("vise_core.dll".to_owned(), hash);
+        }
+        assert_eq!(present_pins_match(&paths, &dep), Some(true));
+        assert_eq!(status_at(&paths, &dep, true, None), Status::Installed);
+        assert_eq!(status_at(&paths, &dep, true, Some("stale")), Status::Installed);
+        // the pinned file gone: not matching (status_at still says Missing when not present)
+        fs::remove_file(&core).unwrap();
+        assert_eq!(present_pins_match(&paths, &dep), Some(false));
         let _ = fs::remove_dir_all(&root);
     }
 
