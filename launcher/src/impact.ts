@@ -1673,6 +1673,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_BUFOBJ_DIFF: { risk: 'risky', simple: 'Sends only the changed parts of buffers to the card. Untested, may freeze geometry.' },
   LARP_WATER_TAA_SKIP: { picture: 'good', pictureText: 'no shore streaks', simple: 'Removes the bright blue streaks along shore lines.' },
   LARP_PHOTO: { picture: 'good', pictureText: 'same', simple: 'Photo mode, saving pictures as PNG files.' },
+  LARP_CAPTURE_HDR10_PQ: { fps: 'no change', risk: 'safe', why: 'On by default in the build.', speed: 'meh', picture: 'good', pictureText: 'same, HDR colours kept', simple: 'Screenshots and photos taken in HDR keep their colours instead of being dropped or washed out.', detail: 'Capture frames and photos read back in HDR10 (PQ) or scRGB are tone mapped to ordinary sRGB PNGs, so a capture folder gets pictures with HDR on and a photo keeps proper colours. From larpcity PR #6918 by Logan1h (GPL-3.0-or-later), adapted to this tree capture and photo paths. On by default; a "0" line restores the old 8-bit-only capture and untone-mapped photos. CPU cost only while a picture is saved; unit-tested, not measured live yet, no shader-cache impact.' },
   LARP_ULTRAWIDE_HUD: { simple: 'Puts the HUD in the corners of a 32:9 screen.' },
   LARP_PIPELINE_BUDGET_NEWEST: { picture: 'good', pictureText: 'same', simple: 'Gives the shader wait time of each frame to the newest frame.' },
   LARP_FF_DEDUP: { simple: 'Skips sending settings to the card that did not change, so the CPU does less.' },
