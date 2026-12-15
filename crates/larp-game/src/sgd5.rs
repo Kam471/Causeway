@@ -53,6 +53,10 @@ impl Record<'_> {
                 } else {
                     out.len().saturating_mul(2).min(self.unpacked_size)
                 };
+                // The preparation queue charges capacity, not length
+                // (from vodka a99e7d9, GPL-3.0-or-later). Avoid doubling
+                // past the declared size on the last growth step.
+                out.reserve_exact(next_len - out_pos);
                 out.resize(next_len, 0);
             }
             let status = state
@@ -120,4 +124,43 @@ fn name_before(file: &[u8], nul: usize) -> Option<&str> {
     (run.saturating_sub(1)..nul)
         .find(|&l| usize::from(file[l]) == nul - l)
         .and_then(|l| std::str::from_utf8(&file[l + 1..nul]).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn append(file: &mut Vec<u8>, size: u32, packed: &[u8]) {
+        let n = (12 + packed.len() as u32).to_le_bytes();
+        file.extend_from_slice(&[0, 0x32]);
+        file.extend_from_slice(&n);
+        file.extend_from_slice(&MARKER);
+        file.extend_from_slice(&n);
+        file.extend_from_slice(&size.to_le_bytes());
+        file.extend_from_slice(packed);
+    }
+
+    #[test]
+    fn unpack_reserves_exactly_the_declared_growth() {
+        // Raw DEFLATE of 8193 'A's. Forces growth past both 4 and 8 KiB.
+        let run = [
+            0xed, 0xc1, 0x01, 0x0d, 0, 0, 0, 0xc2, 0xa0, 0x6c, 0xef, 0x5f, 0xca, 0x1c, 0x6e, 0x40,
+            1, 0, 0, 0, 0, 0, 0, 0, 0xf7, 6,
+        ];
+        let mut file = MAGIC.to_vec();
+        append(&mut file, 8193, &run);
+        // A back-reference requiring a preset dictionary must fail here.
+        append(&mut file, 15, &[0x43, 3, 0]);
+        append(&mut file, 8192, &run);
+        append(&mut file, 8194, &run);
+        append(&mut file, 8193, &run[..20]);
+        append(&mut file, 0, &[3, 0]);
+        append(&mut file, 8193, &run);
+
+        let expected = [vec![b'A'; 8193], Vec::new(), vec![b'A'; 8193]];
+        let decoded: Vec<_> = records(&file).filter_map(|r| r.unpack()).collect();
+        assert_eq!(decoded, expected);
+        // Growing by one byte beyond 8 KiB used to charge the queue 16 KiB.
+        assert!(decoded[0].capacity() < 16 * 1024);
+    }
 }
