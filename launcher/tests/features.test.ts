@@ -288,6 +288,8 @@ const INVERTED = [
   'LARP_STARTUP_EXEC_IN_PLACE',
   // larpcity PR #6885 pickup: on in the build, a commented "0" line restores holding exited threads' slots
   'LARP_STAGE_SLOT_RECLAIM',
+  // larpcity PR #6901 pickup: on in the build, a commented "0" line restores the plain host commit
+  'LARP_XMEM_LATE_COMMIT',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {

@@ -10,18 +10,21 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_COMMITMENT_LIMIT, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_COMMITMENT_LIMIT, ERROR_INVALID_ADDRESS, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, SetLastError,
 };
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER,
-    MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
-    MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3,
-    MemExtendedParameterAddressRequirements, PAGE_NOACCESS, PAGE_READWRITE, SEC_COMMIT,
-    SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualQueryEx,
+    CreateFileMappingW, GetWriteWatch, MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT,
+    MEM_EXTENDED_PARAMETER, MEM_MAPPED, MEM_PRESERVE_PLACEHOLDER, MEM_PRIVATE, MEM_RELEASE,
+    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION,
+    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3, MemExtendedParameterAddressRequirements,
+    PAGE_NOACCESS, PAGE_READWRITE, SEC_COMMIT, SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc,
+    VirtualAlloc2, VirtualFree, VirtualQueryEx, WIN32_MEMORY_REGION_INFORMATION,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
@@ -31,6 +34,11 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::core::BOOL;
 
 use crate::{HleModule, hle_export};
+
+#[cfg(not(test))]
+use larp_gpu::regions::reserved;
+#[cfg(test)]
+use tests::reserved;
 
 const MIB: usize = 1 << 20;
 
@@ -98,9 +106,7 @@ pub extern "system" fn XMemVirtualAlloc(
     };
     // A reservation of 64 KiB pages takes physical pages later
     // (`XMemMapPhysicalPages`); on the host only a placeholder can.
-    // shortcut: committing part of such a reservation later would fail
-    // (the title's 23 calls never do); replace that part of the
-    // placeholder then.
+    // A later commit replaces only the placeholders between physical views.
     let placeholder = kind & PAGES_64K == PAGES_64K && kind & MEM_COMMIT == 0;
     if placeholder {
         if kind & MEM_REPLACE_PLACEHOLDER != 0 {
@@ -134,23 +140,110 @@ pub extern "system" fn XMemVirtualAlloc(
             kind |= MEM_WRITE_WATCH;
         }
     }
-    // SAFETY: the title's own arguments, cleaned of console bits; the
-    // parameter points at `requirements`, which outlives the call.
-    let at = unsafe {
-        VirtualAlloc2(
-            GetCurrentProcess(),
-            base,
-            size,
-            kind,
-            protect,
-            if constrained {
-                &mut parameter
+    if !late_commit_on() {
+        // The pre-port path, verbatim: one host call, the old bookkeeping.
+        // SAFETY: the title's own arguments, cleaned of console bits; the
+        // parameter points at 'requirements', which outlives the call.
+        let at = unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                base,
+                size,
+                kind,
+                protect,
+                if constrained {
+                    &mut parameter
+                } else {
+                    std::ptr::null_mut()
+                },
+                constrained.into(),
+            )
+        };
+        if base.is_null() {
+            tracing::debug!(
+                size,
+                kind = format_args!("{kind:#x}"),
+                flags = format_args!("{flags:#x}"),
+                at = format_args!("{at:p}"),
+                "XMemVirtualAlloc: placed by the host"
+            );
+        }
+        if !at.is_null() {
+            larp_gpu::regions::reserved(
+                at as usize,
+                size,
+                asked_kind,
+                flags,
+                asked_protect,
+                !base.is_null(),
+            );
+        }
+        if on_demand && !at.is_null() {
+            larp_gpu::wcdemand::reserved(at as usize, size, protect);
+        }
+        // What physical pages are mapped into, for their places
+        // ('Physical::wanted').
+        if kind & MEM_RESERVE_PLACEHOLDER != 0 && !at.is_null() {
+            physical().reservations.insert(at as usize, size);
+        }
+        return at;
+    }
+    let mut allocate = || {
+        // SAFETY: the title's own arguments, cleaned of console bits; the
+        // parameter points at 'requirements', which outlives the call.
+        unsafe {
+            let at = VirtualAlloc2(
+                GetCurrentProcess(),
+                base,
+                size,
+                kind,
+                protect,
+                if constrained {
+                    &mut parameter
+                } else {
+                    std::ptr::null_mut()
+                },
+                constrained.into(),
+            );
+            if at.is_null() {
+                Err(GetLastError())
             } else {
-                std::ptr::null_mut()
-            },
-            constrained.into(),
-        )
+                Ok(at)
+            }
+        }
     };
+    let mut placeholder_commit = false;
+    let result = if !constrained
+        && asked_kind & MEM_COMMIT != 0
+        && let Some(done) = commit_placeholders(base as usize, size, protect)
+    {
+        // The individual private reservations are recorded by commit_placeholders.
+        placeholder_commit = true;
+        kind &= !MEM_RESERVE;
+        done.map(|()| base)
+    } else {
+        allocate()
+    };
+    let (at, code) = match result {
+        Ok(at) => (at, 0),
+        Err(code) => (std::ptr::null_mut(), code),
+    };
+    if at.is_null() {
+        tracing::warn!(
+            base = format_args!("{base:p}"),
+            size,
+            kind = format_args!("{asked_kind:#x}"),
+            protect = format_args!("{asked_protect:#x}"),
+            flags = format_args!("{flags:#x}"),
+            lowest = format_args!("{lowest:#x}"),
+            highest = format_args!("{highest:#x}"),
+            error = %std::io::Error::from_raw_os_error(code as i32),
+            "XMemVirtualAlloc: failed"
+        );
+        // SAFETY: diagnostics may have overwritten the calling thread's error.
+        unsafe { SetLastError(code) };
+        return at;
+    }
     if base.is_null() {
         tracing::debug!(
             size,
@@ -160,16 +253,49 @@ pub extern "system" fn XMemVirtualAlloc(
             "XMemVirtualAlloc: placed by the host"
         );
     }
-    if !at.is_null() {
-        larp_gpu::regions::reserved(at as usize, size, asked_kind, flags, asked_protect, !base.is_null());
+    // Remappable views need safecopy's mapping guard, even in a coherent
+    // reservation. Only a heap committed at reservation may bypass it.
+    if !placeholder_commit
+        && !constrained
+        && kind & (MEM_COMMIT | MEM_RESERVE) == MEM_COMMIT
+        && (!(base as usize).is_multiple_of(PAGE) || !size.is_multiple_of(PAGE))
+    {
+        // An unaligned commit inside a view goes through the host directly.
+        placeholder_commit = physical().wanted(at as usize).is_some();
     }
-    if on_demand && !at.is_null() {
+    let regions_kind = if placeholder_commit {
+        asked_kind & !MEM_COMMIT
+    } else {
+        asked_kind
+    };
+    reserved(
+        at as usize,
+        size,
+        regions_kind,
+        flags,
+        asked_protect,
+        !base.is_null(),
+    );
+    if on_demand {
         larp_gpu::wcdemand::reserved(at as usize, size, protect);
     }
     // What physical pages are mapped into, for their places
-    // (`Physical::wanted`).
-    if kind & MEM_RESERVE_PLACEHOLDER != 0 && !at.is_null() {
-        physical().reservations.insert(at as usize, size);
+    // ('Physical::wanted').
+    if kind & MEM_RESERVE != 0 {
+        let mut physical = physical();
+        let start = at as usize;
+        physical.forget_range(start, size);
+        if kind & MEM_RESERVE_PLACEHOLDER != 0 {
+            // Some hosts expose only the older region flags. Check support on
+            // a known placeholder before using the bit to reject stale entries.
+            if !physical.reports_placeholders {
+                physical.reports_placeholders = allocation_region(start)
+                    .as_ref()
+                    .is_some_and(is_placeholder);
+            }
+            physical.reservations.insert(start, size);
+            physical.placeholders.one(start, size);
+        }
     }
     at
 }
@@ -363,6 +489,16 @@ fn map_overflow_check() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_XMEM_MAP_OVERFLOW"))
 }
 
+/// 'LARP_XMEM_LATE_COMMIT' (default on): a later MEM_COMMIT inside a
+/// 64 KiB-page placeholder reservation replaces the placeholder gaps it
+/// spans (leaving mapped views and already-committed private pages in
+/// place) instead of failing. Source: larpcity pull request 6901
+/// (ExzoTikStyle). Off restores the plain host call exactly.
+fn late_commit_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_XMEM_LATE_COMMIT"))
+}
+
 /// A section, and which of its pages are committed (a bit each, in order;
 /// `commit`; all of them from the start in a section committed whole): once
 /// committed through any view, a page is committed for all.
@@ -524,6 +660,11 @@ struct Physical {
     /// The title's reservations that take physical pages, by base: their
     /// length ([`Physical::wanted`]).
     reservations: BTreeMap<usize, usize>,
+    /// Full write-watched allocations made by replacing placeholders
+    /// ('LARP_XMEM_LATE_COMMIT').
+    private_commits: BTreeMap<usize, usize>,
+    /// Whether the host reports placeholder reservations in region flags.
+    reports_placeholders: bool,
     /// Mapped views by address: their length and what they show.
     views: BTreeMap<usize, (usize, Slice)>,
     /// The placeholders known to cover exactly a range (`map` needs no
@@ -543,24 +684,31 @@ struct Physical {
 #[derive(Default)]
 struct Placeholders(BTreeMap<usize, usize>);
 
+/// Both maps contain disjoint allocations. Any overlap invalidates an
+/// exact allocation record, including one starting before the new range.
+fn forget_allocations(map: &mut BTreeMap<usize, usize>, base: usize, end: usize) {
+    while let Some((&at, &size)) = map.range(..end).next_back() {
+        if at < base && base - at >= size {
+            break;
+        }
+        map.remove(&at);
+    }
+}
+
+
 impl Placeholders {
     /// Whether `[base, base + len)` is known to be exactly one placeholder.
     fn exact(&self, base: usize, len: usize) -> bool {
         self.0.get(&base) == Some(&len)
     }
 
-    /// Forgets the placeholders known to meet `[base, base + len)`.
+    /// Whether a placeholder is known to start at 'base'.
+    fn starts(&self, base: usize) -> bool {
+        self.0.contains_key(&base)
+    }
+
     fn forget(&mut self, base: usize, len: usize) {
-        let end = base + len;
-        if let Some((&at, &size)) = self.0.range(..base).next_back()
-            && at + size > base
-        {
-            self.0.remove(&at);
-        }
-        let inside: Vec<usize> = self.0.range(base..end).map(|(&at, _)| at).collect();
-        for at in inside {
-            self.0.remove(&at);
-        }
+        forget_allocations(&mut self.0, base, base + len);
     }
 
     /// `[base, base + len)` is now exactly one placeholder: a view of it
@@ -592,6 +740,34 @@ impl Placeholders {
 }
 
 impl Physical {
+    /// A release may cover just one piece of a reservation split by a
+    /// mapping or private commit. Keep both surviving pieces usable.
+    fn forget_range(&mut self, base: usize, len: usize) {
+        let Some(end) = base.checked_add(len) else {
+            return;
+        };
+        let first = self
+            .reservations
+            .range(..=base)
+            .next_back()
+            .filter(|&(&at, &size)| base - at < size)
+            .map_or(base, |(&at, _)| at);
+        while let Some((&at, &size)) = self.reservations.range(first..end).next_back() {
+            self.reservations.remove(&at);
+            if let Some(past) = at.checked_add(size)
+                && past > end
+            {
+                self.reservations.insert(end, past - end);
+            }
+            if at < base {
+                self.reservations.insert(at, base - at);
+                break;
+            }
+        }
+        self.placeholders.forget(base, len);
+        forget_allocations(&mut self.private_commits, base, end);
+    }
+
     /// Where `page` lives. A page gets its place in its section the first
     /// time it is asked for: `wanted` if that place is free, else the
     /// first free one. The title chooses which of an allocation's pages go
@@ -1111,6 +1287,429 @@ fn join(physical: &mut Physical, base: usize, len: usize) -> bool {
     joined
 }
 
+fn query_region(at: usize) -> Option<MEMORY_BASIC_INFORMATION> {
+    use windows_sys::Win32::System::Memory::VirtualQuery;
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries our own address space into 'info'.
+    let known = unsafe {
+        VirtualQuery(
+            at as *const c_void,
+            &mut info,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    } != 0;
+    known.then_some(info)
+}
+
+/// The full allocation, even if its pages have different protections or
+/// commitment states. VirtualQuery alone cannot identify a placeholder.
+fn allocation_region(at: usize) -> Option<WIN32_MEMORY_REGION_INFORMATION> {
+    use windows_sys::Win32::System::Memory::{MemoryRegionInfo, QueryVirtualMemoryInformation};
+    let mut region = WIN32_MEMORY_REGION_INFORMATION::default();
+    // SAFETY: query this process into the matching, fully sized region buffer.
+    let ok = unsafe {
+        QueryVirtualMemoryInformation(
+            GetCurrentProcess(),
+            at as *const c_void,
+            MemoryRegionInfo,
+            (&raw mut region).cast(),
+            size_of::<WIN32_MEMORY_REGION_INFORMATION>(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(region)
+}
+
+fn is_placeholder(region: &WIN32_MEMORY_REGION_INFORMATION) -> bool {
+    // MemoryRegionInformation.PlaceholderReservation, unnamed in the Win32 binding.
+    const PLACEHOLDER_RESERVATION: u32 = 1 << 8;
+    // SAFETY: Flags is the integer representation of the region's bit field.
+    unsafe { region.Anonymous.Flags & PLACEHOLDER_RESERVATION != 0 }
+}
+
+fn region_bytes(info: &MEMORY_BASIC_INFORMATION, at: usize, end: usize) -> Option<usize> {
+    let past = (info.BaseAddress as usize).checked_add(info.RegionSize)?;
+    past.min(end).checked_sub(at)
+}
+
+/// Capture the allocation error here: splitting, joining and rolling back
+/// placeholders all call VirtualFree and can change the thread's last error.
+fn commit_private(span: &Range<usize>, kind: u32, protect: u32) -> Result<(), u32> {
+    // SAFETY: fixed addresses only. Windows checks the reservation and,
+    // for a replacement, requires an exact placeholder.
+    unsafe {
+        let at = VirtualAlloc2(
+            GetCurrentProcess(),
+            span.start as *const c_void,
+            span.len(),
+            kind | MEM_COMMIT,
+            protect,
+            std::ptr::null_mut(),
+            0,
+        );
+        if at.is_null() {
+            Err(GetLastError())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// An unhooked release can leave an ordinary allocation at precisely the
+/// old base and size. Probe one byte without resetting the GPU's dirty bits.
+fn write_watched(allocation: usize) -> bool {
+    let mut page = std::ptr::null_mut();
+    let mut count = 1;
+    let mut granularity = 0;
+    // SAFETY: the kernel validates the address. One byte can report at most
+    // one dirty page, and the remaining outputs are local to this call.
+    unsafe {
+        GetWriteWatch(
+            0,
+            allocation as *const c_void,
+            1,
+            &mut page,
+            &mut count,
+            &mut granularity,
+        ) == 0
+    }
+}
+
+/// A fixed-address commit inside a physical reservation. None leaves
+/// ordinary reservations to VirtualAlloc2.
+fn commit_placeholders(base: usize, len: usize, protect: u32) -> Option<Result<(), u32>> {
+    let mut physical = physical();
+    let (&start, &size) = physical.reservations.range(..=base).next_back()?;
+    if base - start >= size {
+        return None;
+    }
+    let invalid = || Some(Err(ERROR_INVALID_ADDRESS));
+    let Some(end) = base.checked_add(len) else {
+        return invalid();
+    };
+    if len == 0 {
+        return invalid();
+    }
+
+    let aligned = base.is_multiple_of(PAGE) && len.is_multiple_of(PAGE) && end - start <= size;
+    // Keep mappings in place, including a view starting before the request.
+    // A previous commit may already have filled part of a gap with private
+    // pages. Never split or release those, even on a failed retry.
+    let mut gaps: Vec<Range<usize>> = Vec::new();
+    let mut private = Vec::new();
+    let mut views = Vec::new();
+    let mut at = base;
+    while at < end {
+        let Some(info) = query_region(at) else {
+            return invalid();
+        };
+        let allocation = info.AllocationBase as usize;
+        if info.Type != MEM_PRIVATE
+            && (info.Type != MEM_MAPPED || !physical.views.contains_key(&allocation))
+        {
+            // The unhooked release path can leave a hole or an unrelated mapping.
+            if let Some((&old, &len)) = physical.private_commits.range(..=at).next_back()
+                && at - old < len
+            {
+                physical.forget_range(old, len);
+            }
+            return if at == base { None } else { invalid() };
+        }
+        let mut placeholder = false;
+        if info.Type == MEM_PRIVATE {
+            let Some(region) = allocation_region(at) else {
+                return invalid();
+            };
+            if region.AllocationBase != info.AllocationBase {
+                // The allocation changed between the two host queries.
+                return invalid();
+            }
+            placeholder = info.State == MEM_RESERVE
+                && info.AllocationProtect == PAGE_NOACCESS
+                && if physical.reports_placeholders {
+                    is_placeholder(&region)
+                } else {
+                    physical.placeholders.starts(allocation)
+                };
+            if placeholder {
+                physical.private_commits.remove(&allocation);
+            } else if physical.private_commits.get(&allocation) != Some(&region.RegionSize)
+                || !write_watched(allocation)
+            {
+                // Only an ordinary host call starting here may commit this
+                // allocation. A walk from a neighbour must leave it untouched.
+                physical.forget_range(allocation, region.RegionSize);
+                return if at == base { None } else { invalid() };
+            }
+            // Without the host flag, a successful plain commit proves reuse.
+            // A real placeholder rejects it without changing its state.
+            if placeholder
+                && at == base
+                && !physical.reports_placeholders
+                && end - allocation <= region.RegionSize
+                && commit_private(&(base..end), 0, protect).is_ok()
+            {
+                physical.forget_range(allocation, region.RegionSize);
+                return Some(Ok(()));
+            }
+        }
+        if !aligned {
+            return if at == base && !placeholder {
+                None
+            } else {
+                invalid()
+            };
+        }
+        // A guard on a system page can split VirtualQuery's report inside
+        // one view. The section still spans the entire mapping.
+        if info.Type == MEM_MAPPED
+            && let Some((size, slice)) = physical.views.get(&allocation)
+            && at - allocation < *size
+        {
+            let bytes = (size - (at - allocation)).min(end - at);
+            let Some(index) = slice.index.checked_add((at - allocation) / PAGE) else {
+                return invalid();
+            };
+            let part = Slice {
+                section: slice.section.clone(),
+                index,
+            };
+            views.push((at..at + bytes, part));
+            at += bytes;
+            continue;
+        }
+        let Some(bytes) = region_bytes(&info, at, end) else {
+            return invalid();
+        };
+        if info.Type != MEM_PRIVATE || bytes == 0 {
+            return invalid();
+        }
+        if placeholder {
+            if !at.is_multiple_of(PAGE) || !bytes.is_multiple_of(PAGE) {
+                return invalid();
+            }
+            if let Some(last) = gaps.last_mut()
+                && last.end == at
+            {
+                last.end += bytes;
+            } else {
+                gaps.push(at..at + bytes);
+            }
+        } else if matches!(info.State, MEM_COMMIT | MEM_RESERVE) {
+            // A protection change or decommit can split a private allocation
+            // at a system page inside a console page.
+            private.push(at..at + bytes);
+        } else {
+            return invalid();
+        }
+        at += bytes;
+    }
+    let done = commit_ranges(&mut physical, &gaps, &private, &views, protect);
+    Some(done)
+}
+
+/// Commit views last: section commits are shared by all aliases and cannot
+/// be undone. Only this call's replacements can be returned to placeholders.
+fn commit_ranges(
+    physical: &mut Physical,
+    gaps: &[Range<usize>],
+    private: &[Range<usize>],
+    views: &[(Range<usize>, Slice)],
+    protect: u32,
+) -> Result<(), u32> {
+    let mut made = 0;
+    let mut result = Ok(());
+    for gap in gaps {
+        let replaced = replace_placeholder(physical, gap.start, gap.len(), || {
+            result = commit_private(
+                gap,
+                MEM_RESERVE | MEM_REPLACE_PLACEHOLDER | MEM_WRITE_WATCH,
+                protect,
+            );
+            result.is_ok()
+        });
+        if !replaced {
+            break;
+        }
+        physical.private_commits.insert(gap.start, gap.len());
+        made += 1;
+    }
+    if result.is_ok() {
+        result = private
+            .iter()
+            .try_for_each(|span| commit_private(span, 0, protect));
+    }
+    if result.is_ok() {
+        for (span, slice) in views {
+            if !commit(span.start, span.len(), slice) {
+                // SAFETY: the section commit restored this thread's error.
+                result = Err(unsafe { GetLastError() });
+                break;
+            }
+        }
+    }
+    let Err(error) = result else { return Ok(()) };
+    for old in gaps[..made].iter().rev() {
+        // SAFETY: our private allocation, still held in full. Preserving
+        // its placeholder requires the exact size, unlike a plain release.
+        if unsafe {
+            VirtualFree(
+                old.start as *mut c_void,
+                old.len(),
+                MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+            )
+        } != 0
+        {
+            physical.private_commits.remove(&old.start);
+            physical.placeholders.one(old.start, old.len());
+        } else {
+            let error = std::io::Error::last_os_error();
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| tracing::warn!(%error, "XMemVirtualAlloc: restoring a placeholder failed (said once)"));
+        }
+    }
+    Err(error)
+}
+
+/// Replaces exactly one placeholder with a view or private memory, splitting
+/// or joining as needed.
+fn replace_placeholder(
+    physical: &mut Physical,
+    base: usize,
+    len: usize,
+    mut replace: impl FnMut() -> bool,
+) -> bool {
+    // Where the range is known to be exactly one placeholder (a page mapped
+    // before and taken away since: every mapping of it after the first), a
+    // split would fail and change nothing: the view is mapped without one.
+    // If that fails the belief was wrong; it is forgotten and the mapping
+    // goes on as it would have: split, map.
+    let was_exact = physical.placeholders.exact(base, len);
+    if was_exact {
+        larp_gpu::mapping_note(4, 1);
+        if replace() {
+            physical.placeholders.forget(base, len);
+            return true;
+        }
+        larp_gpu::mapping_note(5, 1);
+        physical.placeholders.forget(base, len);
+    }
+    // SAFETY: split out the requested range. A split can fail harmlessly
+    // when the range is the whole placeholder or lies over several.
+    let split = larp_gpu::mapping_call_of(
+        larp_gpu::MappingCall::Split,
+        || unsafe {
+            VirtualFree(
+                base as *mut c_void,
+                len,
+                MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+            ) != 0
+        },
+        |&split| split,
+    );
+    if split {
+        physical.placeholders.split(base, len);
+    }
+    // A range of several pages may lie over several placeholders (pages
+    // taken away one by one leave one each, and the split above only works
+    // inside one): they are joined into one, which the view replaces.
+    let done = replace() || (len > PAGE && join(physical, base, len) && replace());
+    if done {
+        physical.placeholders.forget(base, len);
+    } else if !split && was_exact {
+        // SAFETY: preserve the calling thread's mapping error across the query.
+        let error = unsafe { GetLastError() };
+        if query_region(base).is_some_and(|info| {
+            info.AllocationBase as usize == base
+                && info.RegionSize == len
+                && info.Type == MEM_PRIVATE
+                && info.State == MEM_RESERVE
+                && info.AllocationProtect == PAGE_NOACCESS
+        }) {
+            // Hosts without the placeholder bit need this record on retry.
+            physical.placeholders.one(base, len);
+        }
+        // SAFETY: restore only this thread's error.
+        unsafe { SetLastError(error) };
+    }
+    done
+}
+
+/// The 'LARP_XMEM_LATE_COMMIT' form of 'map': the placeholder replace is
+/// factored through 'replace_placeholder'.
+fn map_replaced(
+    physical: &mut Physical,
+    base: usize,
+    len: usize,
+    slice: Slice,
+    fresh: (usize, usize),
+) -> bool {
+    // SAFETY: maps the section in place of the placeholder that is exactly
+    // the range; changes nothing where there is none.
+    let mapped = replace_placeholder(physical, base, len, || {
+        larp_gpu::mapping_call(false, || unsafe {
+            MapViewOfFile3(
+                slice.section.0,
+                GetCurrentProcess(),
+                base as *const c_void,
+                (slice.index * PAGE) as u64,
+                len,
+                MEM_REPLACE_PLACEHOLDER,
+                PAGE_READWRITE,
+                std::ptr::null_mut(),
+                0,
+            )
+        })
+        .Value as usize
+            == base
+    });
+    // Still not: page by page, each inside the placeholder that holds it.
+    if !mapped && len > PAGE {
+        larp_gpu::title_memory_view_short(larp_gpu::ViewShort::Placeholders, len / PAGE);
+        return (0..len / PAGE).all(|k| {
+            let slice = Slice {
+                index: slice.index + k,
+                section: slice.section.clone(),
+            };
+            map(physical, base + k * PAGE, PAGE, slice, fresh)
+        });
+    }
+    if !mapped {
+        tracing::warn!(
+            address = format_args!("{base:#x}"),
+            len,
+            error = %std::io::Error::last_os_error(),
+            "physical pages: mapping failed"
+        );
+        return false;
+    }
+    if !commit(base, len, &slice) {
+        let view = MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: base as *mut c_void,
+        };
+        // SAFETY: the view just mapped, back to a placeholder.
+        if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } != 0 {
+            physical.placeholders.one(base, len);
+        }
+        return false;
+    }
+    let (from, to) = (
+        fresh.0.clamp(base, base + len),
+        fresh.1.clamp(base, base + len),
+    );
+    if from < to {
+        larp_gpu::title_memory_remapped(from, to - from);
+    }
+    larp_gpu::title_memory_view(
+        base,
+        len,
+        slice.section.0 as usize,
+        (slice.index * PAGE) as u64,
+    );
+    physical.views.insert(base, (len, slice));
+    larp_gpu::title_memory_view_call(true, len / PAGE, physical.views.len());
+    true
+}
 /// Maps `slice` and the slices after it over `[base, base + len)`, which
 /// must lie in one placeholder. `fresh` (start, end) is the part of the
 /// range that shows the title something new; the rest showed the same
@@ -1118,6 +1717,9 @@ fn join(physical: &mut Physical, base: usize, len: usize) -> bool {
 /// view cut, a neighbour joined), and the GPU side is told nothing of it
 /// but the view.
 fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice, fresh: (usize, usize)) -> bool {
+    if late_commit_on() {
+        return map_replaced(physical, base, len, slice, fresh);
+    }
     // SAFETY: maps the section in place of the placeholder that is exactly
     // the range; changes nothing where there is none.
     // (Timed with larp_gpu's memory-map calls in diagnostics builds.)
@@ -1229,8 +1831,10 @@ fn commit(base: usize, len: usize, slice: &Slice) -> bool {
         }
         return true;
     }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(ERROR_COMMITMENT_LIMIT as i32) {
+    // SAFETY: preserve the thread's allocation error across diagnostics.
+    let code = unsafe { GetLastError() };
+    let error = std::io::Error::from_raw_os_error(code as i32);
+    if code == ERROR_COMMITMENT_LIMIT {
         let mut info = PERFORMANCE_INFORMATION {
             cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
             ..Default::default()
@@ -1240,6 +1844,10 @@ fn commit(base: usize, len: usize, slice: &Slice) -> bool {
         larp_loader::log_crash(&commit_limit_message(len, &error, queried.then_some(&info)));
     } else {
         tracing::warn!(len, %error, "physical pages: committing failed");
+    }
+    if late_commit_on() {
+        // SAFETY: restore only this thread's error for the caller.
+        unsafe { SetLastError(code) };
     }
     false
 }
@@ -1470,7 +2078,7 @@ pub(crate) fn module() -> HleModule {
 }
 
 #[cfg(test)]
-mod overflow_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -1480,5 +2088,500 @@ mod overflow_tests {
         let base = usize::MAX - 2 * PAGE;
         assert_eq!(physical_mapping_end(base, 2), Some(usize::MAX));
         assert_eq!(physical_mapping_end(base, 3), None);
+    }
+
+    /// Serialize the real-address tests: an address freed by one test may be
+    /// reused by the next, and the walk must not see the gap between a
+    /// direct VirtualFree and a fixed-address allocation.
+    static PHYSICAL_BYTES_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn physical_bytes_guard() -> MutexGuard<'static, ()> {
+        PHYSICAL_BYTES_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reserve_pages(count: usize) -> *mut c_void {
+        let base = XMemVirtualAlloc(
+            std::ptr::null_mut(),
+            count * PAGE,
+            MEM_RESERVE | PAGES_64K,
+            GRAPHICS,
+            PAGE_READWRITE,
+        );
+        assert!(!base.is_null());
+        base
+    }
+
+    fn release_parts(parts: &[*mut c_void]) {
+        for &ptr in parts {
+            // SAFETY: each part is an allocation base this test made.
+            assert_ne!(unsafe { VirtualFree(ptr, 0, MEM_RELEASE) }, 0);
+        }
+    }
+
+    fn commit_at(at: *mut c_void, len: usize) -> *mut c_void {
+        XMemVirtualAlloc(at, len, MEM_COMMIT, GRAPHICS, PAGE_READWRITE)
+    }
+
+    #[test]
+    fn late_commit_walk_counts_only_bytes_after_the_cursor() {
+        let info = MEMORY_BASIC_INFORMATION {
+            BaseAddress: PAGE as *mut c_void,
+            RegionSize: 3 * PAGE,
+            ..Default::default()
+        };
+        assert_eq!(region_bytes(&info, 2 * PAGE, 6 * PAGE), Some(2 * PAGE));
+        assert_eq!(region_bytes(&info, 2 * PAGE, 3 * PAGE), Some(PAGE));
+        assert_eq!(region_bytes(&info, 4 * PAGE, 6 * PAGE), Some(0));
+    }
+
+    #[test]
+    fn forget_range_keeps_both_neighbours_of_a_released_piece() {
+        let base = 0x1_0000usize;
+        let mut p = Physical::default();
+        p.reservations.insert(base, 4 * PAGE);
+        p.private_commits.insert(base + PAGE, 2 * PAGE);
+        p.placeholders.one(base + 3 * PAGE, PAGE);
+        p.forget_range(base + PAGE, PAGE);
+        assert_eq!(p.reservations.get(&base), Some(&PAGE));
+        assert_eq!(p.reservations.get(&(base + 2 * PAGE)), Some(&(2 * PAGE)));
+        assert!(!p.reservations.contains_key(&(base + PAGE)));
+        assert!(
+            p.private_commits.is_empty(),
+            "an overlapped exact allocation is forgotten whole"
+        );
+        assert!(
+            p.placeholders.exact(base + 3 * PAGE, PAGE),
+            "the neighbour placeholder survives"
+        );
+    }
+
+    #[test]
+    fn placeholders_forget_invalidates_a_predecessor_overlapping_the_start() {
+        let base = 0x2_0000usize;
+        let mut ph = Placeholders::default();
+        ph.one(base, 4 * PAGE);
+        ph.forget(base + PAGE, PAGE);
+        assert!(
+            ph.0.is_empty(),
+            "a placeholder starting before the range but meeting it is no longer exact"
+        );
+    }
+
+    // The GPU crate keeps its heap tables private. Observe the actual inputs
+    // to its committed_heap and coherent classifiers on this thread.
+    thread_local! {
+        static LAST_REGION: std::cell::Cell<(usize, usize, u32, u32)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
+    }
+
+    /// Forward the real notification and remember its heap classification inputs.
+    pub(super) fn reserved(
+        base: usize,
+        len: usize,
+        kind: u32,
+        flags: u64,
+        protect: u32,
+        placed: bool,
+    ) {
+        larp_gpu::regions::reserved(base, len, kind, flags, protect, placed);
+        LAST_REGION.set((base, len, kind, protect));
+    }
+
+    #[test]
+    fn late_commit_keeps_the_physical_page_and_the_remaining_placeholders() {
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(4);
+        let mut pages = [0usize; 2];
+        let mut count = pages.len();
+        assert_eq!(
+            XMemAllocatePhysicalPages(0, &mut count, pages.as_mut_ptr()),
+            1
+        );
+        assert_eq!(XMemMapPhysicalPages(base, 1, pages.as_ptr()), base);
+        // SAFETY: the first page is our writable physical mapping.
+        unsafe { base.cast::<u32>().write_volatile(0x1234_abcd) };
+
+        let second = base.wrapping_byte_add(PAGE);
+        let at = XMemVirtualAlloc(
+            second,
+            PAGE,
+            MEM_COMMIT | PAGES_64K,
+            GRAPHICS,
+            PAGE_READWRITE,
+        );
+        assert_eq!(
+            at,
+            second,
+            "late commit failed: {}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: the second page was committed read-write above.
+        unsafe { second.cast::<u32>().write_volatile(0x5678_ef01) };
+        let tail = base.wrapping_byte_add(2 * PAGE);
+        assert_eq!(XMemMapPhysicalPages(tail, 2, pages.as_ptr()), tail);
+        // SAFETY: the tail maps the first physical page again and another
+        // writable page. Writes through either alias must reach the other.
+        unsafe {
+            assert_eq!(tail.cast::<u32>().read_volatile(), 0x1234_abcd);
+            tail.cast::<u32>().write_volatile(42);
+            assert_eq!(base.cast::<u32>().read_volatile(), 42);
+            assert_eq!(second.cast::<u32>().read_volatile(), 0x5678_ef01);
+        }
+        assert_eq!(XMemMapPhysicalPages(base, 4, std::ptr::null()), base);
+        assert_eq!(XMemFreePhysicalPages(pages.len(), pages.as_ptr()), 1);
+        release_parts(&[base, second, tail]);
+    }
+
+    #[test]
+    fn late_commit_overlaps_private_pages_and_updates_protection() {
+        use windows_sys::Win32::System::Memory::PAGE_READONLY;
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(3);
+        let second = base.wrapping_byte_add(PAGE);
+        let third = base.wrapping_byte_add(2 * PAGE);
+        assert_eq!(
+            XMemVirtualAlloc(base, 2 * PAGE, MEM_COMMIT, GRAPHICS, PAGE_READONLY),
+            base
+        );
+        assert_eq!(query_region(third as usize).unwrap().State, MEM_RESERVE);
+        assert_eq!(commit_at(second, 2 * PAGE), second);
+        assert_eq!(query_region(base as usize).unwrap().Protect, PAGE_READONLY);
+        for ptr in [third, second] {
+            let info = query_region(ptr as usize).unwrap();
+            assert_eq!((info.State, info.Protect), (MEM_COMMIT, PAGE_READWRITE));
+            // SAFETY: checked the page is committed and writable above.
+            unsafe { ptr.cast::<u32>().write_volatile(19) };
+        }
+        release_parts(&[base, third]);
+    }
+
+    #[test]
+    fn late_commit_recommits_part_of_a_decommitted_private_allocation() {
+        use windows_sys::Win32::System::Memory::MEM_DECOMMIT;
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(2);
+        let second = base.wrapping_byte_add(PAGE);
+        assert_eq!(commit_at(base, 2 * PAGE), base);
+        // SAFETY: decommitting our own committed private allocation.
+        assert_ne!(unsafe { VirtualFree(base, 2 * PAGE, MEM_DECOMMIT) }, 0);
+        assert_eq!(query_region(second as usize).unwrap().State, MEM_RESERVE);
+        assert_eq!(commit_at(second, PAGE), second);
+        let info = query_region(second as usize).unwrap();
+        assert_eq!(
+            (info.AllocationBase, info.State, info.Protect),
+            (base, MEM_COMMIT, PAGE_READWRITE)
+        );
+        assert_eq!(query_region(base as usize).unwrap().State, MEM_RESERVE);
+        release_parts(&[base]);
+    }
+
+    #[test]
+    fn late_commit_recommits_system_pages_inside_a_private_page() {
+        use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, PAGE_READONLY, VirtualProtect};
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(2);
+        let next = base.wrapping_byte_add(PAGE);
+        assert_eq!(commit_at(base, PAGE), base);
+        let guarded = base.wrapping_byte_add(4096);
+        let hole = base.wrapping_byte_add(8192);
+        // SAFETY: both system pages are within the committed first page.
+        assert_ne!(
+            unsafe { VirtualProtect(guarded, 4096, PAGE_READONLY, &mut 0) },
+            0
+        );
+        assert_ne!(unsafe { VirtualFree(hole, 4096, MEM_DECOMMIT) }, 0);
+        assert_eq!(
+            query_region(guarded as usize).unwrap().Protect,
+            PAGE_READONLY
+        );
+        assert_eq!(query_region(hole as usize).unwrap().State, MEM_RESERVE);
+        assert_eq!(commit_at(base, 2 * PAGE), base);
+        for at in [base, guarded, hole, next] {
+            let info = query_region(at as usize).unwrap();
+            assert_eq!((info.State, info.Protect), (MEM_COMMIT, PAGE_READWRITE));
+        }
+        release_parts(&[base, next]);
+    }
+
+    #[test]
+    fn late_commit_rejects_an_ordinary_allocation_reusing_a_private_page() {
+        use windows_sys::Win32::System::Memory::PAGE_READONLY;
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(2);
+        let other = base.wrapping_byte_add(PAGE);
+        assert_eq!(commit_at(other, PAGE), other);
+        // SAFETY: release our second page directly, then reuse the same address and size.
+        unsafe {
+            assert_ne!(VirtualFree(other, 0, MEM_RELEASE), 0);
+            assert_eq!(
+                VirtualAlloc(other, PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY),
+                other
+            );
+        }
+        let result = commit_at(base, 2 * PAGE);
+        let first = query_region(base as usize).unwrap();
+        let second = query_region(other as usize).unwrap();
+        let intact = physical().placeholders.exact(base as usize, PAGE);
+        let forgotten = physical().wanted(other as usize).is_none();
+        release_parts(&[base, other]);
+        assert_eq!(
+            (result, first.State, second.State, second.Protect),
+            (std::ptr::null_mut(), MEM_RESERVE, MEM_COMMIT, PAGE_READONLY)
+        );
+        assert!(intact && forgotten);
+    }
+
+    #[test]
+    fn late_commit_forgets_released_placeholders_without_the_hook() {
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(2);
+        assert!(physical().reservations.contains_key(&(base as usize)));
+        // SAFETY: release our intact placeholder as the default pass-through does.
+        assert_ne!(unsafe { VirtualFree(base, 0, MEM_RELEASE) }, 0);
+        // SAFETY: reserve the released address as ordinary private memory,
+        // indistinguishable from a placeholder by VirtualQuery alone.
+        assert_eq!(
+            unsafe { VirtualAlloc(base, 2 * PAGE, MEM_RESERVE, PAGE_NOACCESS) },
+            base
+        );
+        let inner = base.wrapping_byte_add(4096);
+        assert_eq!(commit_at(inner, 4096), inner);
+        assert_eq!(query_region(inner as usize).unwrap().State, MEM_COMMIT);
+        assert!(!physical().reservations.contains_key(&(base as usize)));
+        release_parts(&[base]);
+        let base = reserve_pages(2);
+        // SAFETY: release our intact placeholder directly (no hook in this tree).
+        assert_ne!(unsafe { VirtualFree(base, 0, MEM_RELEASE) }, 0);
+        let at = XMemVirtualAlloc(
+            base,
+            2 * PAGE,
+            MEM_RESERVE | MEM_COMMIT,
+            GRAPHICS,
+            PAGE_READWRITE,
+        );
+        assert_eq!(at, base);
+        assert!(!physical().reservations.contains_key(&(base as usize)));
+        assert_eq!(query_region(base as usize).unwrap().State, MEM_COMMIT);
+        release_parts(&[base]);
+    }
+
+    #[test]
+    fn late_commit_defers_unaligned_view_requests_to_the_host() {
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(2);
+        let mut page = 0;
+        let mut count = 1;
+        assert_eq!(XMemAllocatePhysicalPages(0, &mut count, &mut page), 1);
+        assert_eq!(XMemMapPhysicalPages(base, 1, &page), base);
+        let inner = base.wrapping_byte_add(4096);
+        assert_eq!(
+            commit_placeholders(inner as usize, 4096, PAGE_READWRITE),
+            None
+        );
+        let host = commit_private(&(inner as usize..inner as usize + 4096), 0, PAGE_READWRITE);
+        let result = XMemVirtualAlloc(inner, 4096, MEM_COMMIT, GRAPHICS, 0x22004);
+        // SAFETY: read the calling thread's error before any other host call.
+        let error = unsafe { GetLastError() };
+        match host {
+            Ok(()) => {
+                assert_eq!(result, inner);
+                assert_eq!(LAST_REGION.get(), (inner as usize, 4096, 0, 0x22004));
+            }
+            Err(code) => {
+                assert!(result.is_null());
+                assert_eq!(error, code);
+            }
+        }
+        let gap = base.wrapping_byte_add(PAGE);
+        assert_eq!(
+            commit_placeholders(gap as usize, 4096, PAGE_READWRITE),
+            Some(Err(ERROR_INVALID_ADDRESS))
+        );
+        assert_eq!(XMemMapPhysicalPages(base, 1, std::ptr::null()), base);
+        assert_eq!(XMemFreePhysicalPages(1, &page), 1);
+        release_parts(&[base, gap]);
+    }
+
+    #[test]
+    fn late_commit_preserves_the_allocation_error_across_logging() {
+        use tracing::span::{Attributes, Id, Record};
+        use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+
+        struct Logger;
+        impl tracing::Subscriber for Logger {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {
+                // SAFETY: simulate a logger overwriting the caller's thread-local error.
+                unsafe { SetLastError(0) };
+            }
+        }
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(2);
+        let next = base.wrapping_byte_add(PAGE);
+        assert_eq!(commit_at(next, PAGE), next);
+        let (at, error) = tracing::subscriber::with_default(Logger, || {
+            // Two mutually exclusive protections make the replacement fail.
+            let at = XMemVirtualAlloc(
+                base,
+                2 * PAGE,
+                MEM_COMMIT,
+                GRAPHICS,
+                PAGE_NOACCESS | PAGE_READWRITE,
+            );
+            // SAFETY: read the calling thread's error immediately after the failure.
+            (at, unsafe { GetLastError() })
+        });
+        release_parts(&[base, next]);
+        assert!(at.is_null());
+        assert_eq!(error, ERROR_INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn late_commit_leaves_alias_pool_views_reserved() {
+        const COHERENT_RW: u32 = 0x22004;
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(3);
+        let ordinary = XMemVirtualAlloc(
+            std::ptr::null_mut(),
+            PAGE,
+            MEM_RESERVE | MEM_COMMIT,
+            GRAPHICS,
+            COHERENT_RW,
+        );
+        assert!(!ordinary.is_null());
+        assert_eq!(
+            LAST_REGION.get(),
+            (
+                ordinary as usize,
+                PAGE,
+                MEM_RESERVE | MEM_COMMIT,
+                COHERENT_RW
+            )
+        );
+        release_parts(&[ordinary]);
+        let tail = base.wrapping_byte_add(2 * PAGE);
+        let mut pages = [0usize; 2];
+        let mut count = pages.len();
+        // All physical allocators in these tests hold physical_bytes_guard.
+        // Make a reserved section without installing a process-wide fault handler.
+        let previous = ALIAS_POOL_PAGES.swap(count, Ordering::Relaxed);
+        let allocated = XMemAllocatePhysicalPages(0, &mut count, pages.as_mut_ptr());
+        ALIAS_POOL_PAGES.store(previous, Ordering::Relaxed);
+        assert_eq!(allocated, 1);
+        assert_eq!(XMemMapPhysicalPages(base, 2, pages.as_ptr()), base);
+        assert_eq!(query_region(base as usize).unwrap().State, MEM_RESERVE);
+        assert_eq!(
+            XMemVirtualAlloc(base, 3 * PAGE, MEM_COMMIT, GRAPHICS, COHERENT_RW),
+            base
+        );
+        assert_eq!(LAST_REGION.get(), (base as usize, 3 * PAGE, 0, COHERENT_RW));
+        assert_eq!(query_region(tail as usize).unwrap().State, MEM_COMMIT);
+        for ptr in [base, base.wrapping_byte_add(PAGE)] {
+            let info = query_region(ptr as usize).unwrap();
+            assert_eq!((info.State, info.Type), (MEM_RESERVE, MEM_MAPPED));
+        }
+        assert_eq!(XMemMapPhysicalPages(base, 2, std::ptr::null()), base);
+        assert_eq!(XMemFreePhysicalPages(pages.len(), pages.as_ptr()), 1);
+        release_parts(&[base, tail]);
+    }
+
+    #[test]
+    fn late_commit_starts_inside_a_placeholder_and_spans_a_reserved_view() {
+        let _guard = physical_bytes_guard();
+        let base = reserve_pages(6);
+        let second = base.wrapping_byte_add(PAGE);
+        let view = base.wrapping_byte_add(2 * PAGE);
+        let tail = base.wrapping_byte_add(4 * PAGE);
+        // Build a real non-pool view before the eager commit normally done by map.
+        // SAFETY: an unnamed pagefile section, owned by Section below.
+        let handle = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_READWRITE | SEC_RESERVE,
+                0,
+                (2 * PAGE) as u32,
+                std::ptr::null(),
+            )
+        };
+        assert!(!handle.is_null());
+        let section = Arc::new(Section(
+            handle,
+            Box::new([0.into()]),
+            2 * PAGE,
+            Mutex::default(),
+            false,
+        ));
+        {
+            let mut physical = physical();
+            assert!(replace_placeholder(
+                &mut physical,
+                view as usize,
+                2 * PAGE,
+                || {
+                    // SAFETY: replace only the exact placeholder with our two-page section.
+                    unsafe {
+                        MapViewOfFile3(
+                            handle,
+                            GetCurrentProcess(),
+                            view,
+                            0,
+                            2 * PAGE,
+                            MEM_REPLACE_PLACEHOLDER,
+                            PAGE_READWRITE,
+                            std::ptr::null_mut(),
+                            0,
+                        )
+                        .Value
+                            == view
+                    }
+                }
+            ));
+            physical
+                .views
+                .insert(view as usize, (2 * PAGE, Slice { section, index: 0 }));
+        }
+        let inner = view.wrapping_byte_add(PAGE);
+        assert_eq!(query_region(inner as usize).unwrap().State, MEM_RESERVE);
+        assert_eq!(commit_at(inner, PAGE), inner);
+        assert_eq!(query_region(inner as usize).unwrap().State, MEM_COMMIT);
+        assert_eq!(query_region(view as usize).unwrap().State, MEM_RESERVE);
+        // SAFETY: the second page of our view was just committed read-write.
+        unsafe { inner.cast::<u32>().write_volatile(37) };
+        assert!(commit_at(tail, 3 * PAGE).is_null());
+        assert!(commit_at(tail, usize::MAX).is_null());
+        assert!(commit_at(tail, 0).is_null());
+        assert_eq!(query_region(tail as usize).unwrap().State, MEM_RESERVE);
+        assert_eq!(commit_at(second, 5 * PAGE), second);
+        assert_eq!(query_region(base as usize).unwrap().State, MEM_RESERVE);
+        assert_eq!(query_region(view as usize).unwrap().State, MEM_COMMIT);
+        for (ptr, size) in [(second, PAGE), (tail, 2 * PAGE)] {
+            let info = query_region(ptr as usize).unwrap();
+            assert_eq!(
+                (info.State, info.Protect, info.RegionSize),
+                (MEM_COMMIT, PAGE_READWRITE, size)
+            );
+            assert!(!physical().placeholders.starts(ptr as usize));
+        }
+        // SAFETY: both private regions are writable and the view is still mapped.
+        unsafe {
+            tail.cast::<u32>().write_volatile(91);
+            assert_eq!(commit_at(inner, 2 * PAGE), inner);
+            assert_eq!(inner.cast::<u32>().read_volatile(), 37);
+            assert_eq!(tail.cast::<u32>().read_volatile(), 91);
+        }
+        assert_eq!(query_region(inner as usize).unwrap().AllocationBase, view);
+        assert_eq!(XMemMapPhysicalPages(view, 2, std::ptr::null()), view);
+        release_parts(&[base, second, view, tail]);
     }
 }
