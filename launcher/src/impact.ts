@@ -96,6 +96,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Lights the DualSense player light while it is connected.',
     detail: 'Lights the centre player light while connected. From kit 7b (larp-duelsense, rdtg NativeSettings with VISE), on the rig build. On by default; a "0" line turns it off. Type-checked, not yet tried on the PC.',
   },
+  LARP_PAD_HAPTICS_REARM: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: reconnecting a DualSense rearms audio haptics instead of leaving capture stuck, and frames from before a suspend are dropped.',
+    speed: 'meh', ...SAME,
+    simple: 'Reconnecting your DualSense brings haptics back.',
+    detail: 'From larpcity PR #6861 by ExzoTikStyle (GPL-3.0-or-later), adapted: pad haptics mode changes, pad connections, player-thread exit and shutdown are serialized on one latch, capture carries a generation so a mixer frame captured before a suspend-and-resume is dropped instead of landing in the new session, a duplicate connection keeps queued samples, and a dead player thread releases its latch (even on panic) so a reconnect can start it again; shutdown never respawns it. Default on in the layer; a "0" line restores the old behaviour. Unit-tested; not measured live yet, no shader-cache impact.',
+  },
   LARP_BVH_GUARD: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

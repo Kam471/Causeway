@@ -154,6 +154,7 @@ $env:LARP_TEXTURE_AT_CACHE = "1"  # cpu: per-thread placed-texture lookup cache 
 $env:LARP_PROMPTS = "live"  # ab-1215 (VODKA): prompts follow the device used last (keyboard/mouse, DualSense, Xbox pad), no relaunch; "auto" = picked once at start
 $env:LARP_DS_TRIGGERS = "1"  # 2.0.0: the title's DualSense trigger effects
 $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuators (Darner path)
+# $env:LARP_PAD_HAPTICS_REARM = "0"  # on by default (larpcity PR #6861, ExzoTikStyle): pad haptics mode changes, pad connection, player exit and shutdown share one latch and capture carries a generation, so reconnecting the pad rearms capture and stale mixer frames from before a suspend are dropped; uncomment for the old behaviour
 # $env:LARP_DS_TOUCHPAD = "0"  # 2.0.0: touchpad click as View (map); 0 turns it off
 # $env:LARP_DS_PLAYER_INDEX = "0"  # 2.0.0: player LEDs from the slot; 0 turns them off
 if (Test-Path (Join-Path $bin 'shader-replace-200')) { $env:LARP_SHADER_REPLACE = Join-Path $bin 'shader-replace-200' }  # 2.0.0: the build's compiled shader replacements, when the package has them

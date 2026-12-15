@@ -1944,6 +1944,8 @@ mod host {
                 continue;
             };
             tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad connected");
+            // A connecting pad rearms suspended audio-haptics capture (LARP_PAD_HAPTICS_REARM, larpcity PR #6861).
+            super::super::haptics::on_playstation_connected();
             let raw = handle as usize;
             if let Err(error) = std::thread::Builder::new()
                 .name("PlayStation pad reader".into())

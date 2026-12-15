@@ -27,7 +27,7 @@
 //! endpoint is present the player logs once and disables itself; the rest of
 //! the run is unaffected.
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 // The mixer's output step and its first 17 bytes, the mix group manager and the `PadHaptics` group's index: title data (`larp_title`).
 larp_title::items!("crates-larp-hle-src-modules-gameinput-haptics");
@@ -59,8 +59,23 @@ static DESCRIBED: AtomicBool = AtomicBool::new(false);
 /// The mixer's output step is hooked: the player can be turned on and off.
 static HOOKED: AtomicBool = AtomicBool::new(false);
 /// The PadHaptics group's frames go to the pad now (`LARP_DS_HAPTICS`, or the
-/// F10 row): off, the hook copies nothing.
+/// F10 row): off, the hook copies nothing. Under `LARP_PAD_HAPTICS_REARM`
+/// `set_capture` keeps it in step with the capture generation.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Serializes player start, capture suspend/resume, F10 mode changes, the
+/// player thread's exit and shutdown. Take this before the ring lock; the
+/// mixer and the playback loop only take the ring lock. The latch says the
+/// player thread is alive: the exit guard clears it.
+#[cfg(windows)]
+static PLAYER_STARTED: Mutex<bool> = Mutex::new(false);
+/// Odd generations capture, even ones are suspended. The atomic lets the
+/// mixer skip inactive groups without locking; the ring lock serializes
+/// generation changes with the final check and push, so Relaxed suffices.
+static CAPTURE_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The F10 row turned the haptics off: a pad connecting must not turn them
+/// back on.
+#[cfg(windows)]
+static LIVE_DISABLED: AtomicBool = AtomicBool::new(false);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
 /// The player should stop: the game is ending, or the endpoint was absent
@@ -145,6 +160,50 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Ring>> {
     RING_STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `LARP_PAD_HAPTICS_REARM`: on unless `0` or `off` (trimmed, any case),
+/// in which case every path below is the old one exactly. From
+/// larpcity/larp PR #6861 (ExzoTikStyle, GPL-3.0-or-later), adapted: this
+/// tree has no `auto` F10 row value from the menu and no player wake-up
+/// (the player looks for the endpoint again on its own loop), so the
+/// latch, the generation and the exit guard are ported and `auto` is read
+/// only in the serialized mode setter.
+fn rearm() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        rearm_enabled_value(std::env::var("LARP_PAD_HAPTICS_REARM").ok().as_deref())
+    })
+}
+
+fn rearm_enabled_value(value: Option<&str>) -> bool {
+    value.is_none_or(|v| {
+        let v = v.trim();
+        v != "0" && !v.eq_ignore_ascii_case("off")
+    })
+}
+
+/// A live PadHaptics mode, as the F10 menu and the environment spell it.
+#[derive(Debug, PartialEq, Eq)]
+enum HapticsSetting {
+    Off,
+    Auto,
+    ForceOn,
+}
+
+fn parse_haptics_setting(mode: Option<&str>) -> HapticsSetting {
+    match mode {
+        Some(m)
+            if matches!(
+                m.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no"
+            ) =>
+        {
+            HapticsSetting::Off
+        }
+        Some(m) if m.trim().eq_ignore_ascii_case("auto") => HapticsSetting::Auto,
+        _ => HapticsSetting::ForceOn,
+    }
+}
+
 /// Writes `frames` (stereo, before gain) into `out`, an interleaved buffer of
 /// `channels` channels, on channels 3 and 4; every other channel is zero.
 fn interleave(frames: &[[f32; 2]], gain: f32, channels: usize, out: &mut [f32]) {
@@ -187,13 +246,38 @@ unsafe fn pad_haptics_group(base: usize) -> Option<usize> {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct Capture(u64);
+
+impl Capture {
+    fn current() -> Option<Self> {
+        let generation = CAPTURE_GENERATION.load(Ordering::Relaxed);
+        (generation & 1 != 0).then_some(Self(generation))
+    }
+
+    fn push(self, left: &[f32], right: &[f32]) {
+        // A suspend and resume can both finish while the mixer waits.
+        if let Some(ring) = lock().as_mut()
+            && Self::current() == Some(self)
+        {
+            ring.push(left, right);
+        }
+    }
+}
+
 /// In front of the mixer's per-group output step.
 unsafe extern "system" fn output_step(group: usize) -> usize {
     let base = IMAGE.load(Ordering::Relaxed);
     // SAFETY: the title's group, on its mixer thread, after the frame's mix and effects.
     unsafe {
-        if ACTIVE.load(Ordering::Relaxed) && pad_haptics_group(base) == Some(group) {
-            take(group);
+        if rearm() {
+            if let Some(capture) = Capture::current()
+                && pad_haptics_group(base) == Some(group)
+            {
+                take(group, Some(capture));
+            }
+        } else if ACTIVE.load(Ordering::Relaxed) && pad_haptics_group(base) == Some(group) {
+            take(group, None);
         }
         let original = TRAMPOLINE.load(Ordering::Relaxed);
         std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> usize>(original)(group)
@@ -204,7 +288,7 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
 ///
 /// # Safety
 /// `group` is the title's `PadHaptics` group, during its output step.
-unsafe fn take(group: usize) {
+unsafe fn take(group: usize, capture: Option<Capture>) {
     // SAFETY: fields of the title's group; its buffers hold FRAME floats each.
     unsafe {
         let channels = std::ptr::read_volatile((group + GROUP_CHANNELS) as *const u32) as usize;
@@ -231,10 +315,168 @@ unsafe fn take(group: usize) {
         }
         let left = std::slice::from_raw_parts(left, FRAME);
         let right = std::slice::from_raw_parts(right, FRAME);
-        if let Some(ring) = lock().as_mut() {
-            ring.push(left, right);
+        match capture {
+            Some(capture) => capture.push(left, right),
+            None => {
+                if let Some(ring) = lock().as_mut() {
+                    ring.push(left, right);
+                }
+            }
         }
     }
+}
+
+#[cfg(windows)]
+fn player_started() -> std::sync::MutexGuard<'static, bool> {
+    PLAYER_STARTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Suspends or resumes capture. Called with PLAYER_STARTED held. A
+/// repeated connection must keep both queued samples and in-flight frames
+/// from the current session, so an unchanged state is a no-op; a real
+/// change clears the ring and advances the generation under the ring lock,
+/// which drops mixer frames captured before the change.
+#[cfg(windows)]
+fn set_capture(active: bool) {
+    ACTIVE.store(active, Ordering::Release);
+    if Capture::current().is_some() == active {
+        return;
+    }
+    let mut ring = lock();
+    if let Some(ring) = ring.as_mut() {
+        ring.clear();
+    }
+    let generation = CAPTURE_GENERATION.load(Ordering::Relaxed);
+    CAPTURE_GENERATION.store(generation.wrapping_add(1), Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+fn player_exited() {
+    if !rearm() {
+        return;
+    }
+    // COM initialization can fail before the retry loop, and a panic in
+    // the loop skips the running flag's clear. Release capture and the
+    // latch here so the next connection or mode change starts a new
+    // thread instead of pushing into a ring nobody drains.
+    let mut started = player_started();
+    set_capture(false);
+    *started = false;
+    PLAYER_RUNNING.store(false, Ordering::Release);
+}
+
+#[cfg(windows)]
+struct PlayerExit;
+
+#[cfg(windows)]
+impl Drop for PlayerExit {
+    fn drop(&mut self) {
+        player_exited();
+    }
+}
+
+/// Starts the player thread if it is not alive, or resumes capture if it
+/// is. Called with PLAYER_STARTED held; false when the thread could not
+/// start (the latch stays clear, so a later call retries).
+#[cfg(windows)]
+fn activate_player(started: &mut bool) -> bool {
+    if *started {
+        set_capture(true);
+        return true;
+    }
+    lock().get_or_insert_with(|| Ring::new(RING));
+    if let Err(e) = std::thread::Builder::new()
+        .name("larp-haptics".into())
+        .spawn(|| {
+            let _exit = PlayerExit;
+            player::run();
+        })
+    {
+        tracing::warn!(error = %e, "haptics: the player thread did not start");
+        return false;
+    }
+    *started = true;
+    set_capture(true);
+    tracing::info!(
+        gain_db = format_args!(
+            "{:.1}",
+            20.0 * f32::from_bits(GAIN.load(Ordering::Relaxed)).log10()
+        ),
+        log = LOG.load(Ordering::Relaxed),
+        "haptics: the PadHaptics submix goes to the DualSense's actuators (LARP_DS_HAPTICS, LARP_HAPTICS_GAIN_DB, LARP_HAPTICS_LOG)"
+    );
+    true
+}
+
+/// Starts or resumes capture on connection unless the F10 row or shutdown
+/// disabled it. This tree's player looks for the endpoint again on its own
+/// loop, so a live thread needs no wake; a dead one's latch was cleared by
+/// its exit guard and a new thread starts here.
+#[cfg(windows)]
+fn start_player() -> bool {
+    let mut started = player_started();
+    !STOP.load(Ordering::Relaxed)
+        && !LIVE_DISABLED.load(Ordering::Relaxed)
+        && activate_player(&mut started)
+}
+
+/// A PlayStation pad connected: rearms capture suspended by an absent pad
+/// ('auto') or left by a dead player thread. A no-op when
+/// LARP_PAD_HAPTICS_REARM=0, exactly as before (there was no such call).
+#[cfg(windows)]
+pub(super) fn on_playstation_connected() {
+    // Acquire pairs with hook installation in apply_asked.
+    if rearm() && HOOKED.load(Ordering::Acquire) {
+        start_player();
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn on_playstation_connected() {}
+
+/// Applies a live PadHaptics mode under the latch. False if the hook is
+/// unavailable, shutdown has begun or the player thread could not start.
+#[cfg(windows)]
+fn set_live_mode_serialized(mode: &str) -> bool {
+    // Serialize the presence check with hotplug so an absent result cannot
+    // suspend capture after a concurrent connection has already resumed it.
+    let mut started = player_started();
+    // Acquire pairs with hook installation in apply_asked.
+    if !HOOKED.load(Ordering::Acquire) || STOP.load(Ordering::Relaxed) {
+        return false;
+    }
+    let setting = parse_haptics_setting(Some(mode));
+    LIVE_DISABLED.store(setting == HapticsSetting::Off, Ordering::Relaxed);
+    if setting == HapticsSetting::ForceOn
+        || (setting == HapticsSetting::Auto && super::playstation::present())
+    {
+        return activate_player(&mut started);
+    }
+    set_capture(false);
+    true
+}
+
+/// Shutdown's capture half: stop the player and suspend capture under the
+/// latch, so no connection or mode change can respawn either afterwards.
+/// Safe and idempotent when haptics was never started.
+#[cfg(windows)]
+fn stop_haptics() {
+    if rearm() {
+        let started = player_started();
+        // Release pairs with the player's loads in its retry and playback loops.
+        STOP.store(true, Ordering::Release);
+        set_capture(false);
+        drop(started);
+    } else {
+        STOP.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(not(windows))]
+fn stop_haptics() {
+    STOP.store(true, Ordering::Release);
 }
 
 /// Puts the hook in front of the mixer's output step and starts the player.
@@ -322,13 +564,22 @@ unsafe fn apply_asked(base: usize, size: usize) {
         std::ptr::copy_nonoverlapping(patch.as_ptr(), at as *mut u8, patch.len());
         VirtualProtect(at as *const _, patch.len(), old, &mut old);
     }
+    let mut started = player_started();
     if let Err(e) = std::thread::Builder::new()
         .name("larp-haptics".into())
-        .spawn(player::run)
+        .spawn(|| {
+            let _exit = PlayerExit;
+            player::run();
+        })
     {
         tracing::warn!(error = %e, "haptics: the player thread did not start");
         return;
     }
+    *started = true;
+    if rearm() {
+        set_capture(true);
+    }
+    drop(started);
     HOOKED.store(true, Ordering::Release);
     ACTIVE.store(true, Ordering::Release);
     tracing::info!(
@@ -618,7 +869,7 @@ pub(super) fn end() {
     if !HOOKED.load(Ordering::Acquire) {
         return;
     }
-    STOP.store(true, Ordering::Release);
+    stop_haptics();
     super::playstation::stop_native_rumble();
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
     while PLAYER_RUNNING.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
@@ -647,6 +898,10 @@ pub(super) fn no_endpoint() -> bool {
 /// `false` when the mixer is not hooked, and it takes the next start
 /// (larpcity 32fbe23).
 pub(super) fn set_live_mode(mode: &str) -> bool {
+    #[cfg(windows)]
+    if rearm() {
+        return set_live_mode_serialized(mode);
+    }
     if !HOOKED.load(Ordering::Acquire) {
         return false;
     }
@@ -656,6 +911,33 @@ pub(super) fn set_live_mode(mode: &str) -> bool {
         ring.clear();
     }
     true
+}
+
+#[cfg(all(windows, test))]
+pub(super) fn player_started_for_test() -> bool {
+    *player_started()
+}
+
+/// Returns the start/stop statics to their fresh-process values, so a test
+/// that started the player or captured frames leaves no latch behind:
+/// PLAYER_STARTED is the player-alive latch, LOG is the cached
+/// LARP_HAPTICS_LOG switch and DESCRIBED its one-shot first-frame latch,
+/// and the ring is dropped (not merely cleared as in stop_haptics) so its
+/// counters reset too. Hook-install state (HOOKED/IMAGE/TRAMPOLINE) is
+/// left alone: there is no unhook path.
+#[cfg(all(windows, test))]
+pub(super) fn reset_for_test() {
+    let mut started = player_started();
+    *started = false;
+    ACTIVE.store(false, Ordering::Release);
+    LIVE_DISABLED.store(false, Ordering::Release);
+    STOP.store(false, Ordering::Release);
+    PLAYER_RUNNING.store(false, Ordering::Release);
+    LOG.store(false, Ordering::Release);
+    DESCRIBED.store(false, Ordering::Release);
+    let mut ring = lock();
+    *ring = None;
+    CAPTURE_GENERATION.store(0, Ordering::Relaxed);
 }
 
 /// The actuator gain the F10 row asked for, in dB (clamped to `-24..=24`);
@@ -767,5 +1049,195 @@ mod tests {
         ));
         assert!(player::is_dualsense("Speakers (Wireless Controller)"));
         assert!(!player::is_dualsense("Speakers (Realtek(R) Audio)"));
+    }
+
+    #[test]
+    fn rearm_switch_is_on_unless_0_or_off() {
+        assert!(rearm_enabled_value(None));
+        assert!(rearm_enabled_value(Some("1")));
+        assert!(rearm_enabled_value(Some("yes")));
+        assert!(!rearm_enabled_value(Some("0")));
+        assert!(!rearm_enabled_value(Some("off")));
+        assert!(!rearm_enabled_value(Some(" OFF ")));
+    }
+
+    #[test]
+    fn haptics_setting_parses_off_auto_and_on() {
+        assert_eq!(parse_haptics_setting(None), HapticsSetting::ForceOn);
+        assert_eq!(parse_haptics_setting(Some("1")), HapticsSetting::ForceOn);
+        assert_eq!(parse_haptics_setting(Some("on")), HapticsSetting::ForceOn);
+        assert_eq!(parse_haptics_setting(Some("auto")), HapticsSetting::Auto);
+        assert_eq!(parse_haptics_setting(Some("0")), HapticsSetting::Off);
+        assert_eq!(parse_haptics_setting(Some("off")), HapticsSetting::Off);
+        assert_eq!(parse_haptics_setting(Some("false")), HapticsSetting::Off);
+        assert_eq!(parse_haptics_setting(Some("no")), HapticsSetting::Off);
+    }
+
+    #[cfg(windows)]
+    fn isolated_player_test(name: &str) -> bool {
+        isolated_player_test_with(name, None)
+    }
+
+    #[cfg(windows)]
+    fn isolated_player_test_off(name: &str) -> bool {
+        isolated_player_test_with(name, Some("0"))
+    }
+
+    #[cfg(windows)]
+    fn isolated_player_test_with(name: &str, rearm_switch: Option<&str>) -> bool {
+        // Isolate the global player state and make present() false even on
+        // a machine with a pad attached. The connection callback is explicit.
+        const CHILD: &str = "LARP_TEST_HAPTICS_RECONNECT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let exe = std::env::current_exe().expect("this test binary");
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("--exact")
+                .arg(format!("modules::gameinput::haptics::tests::{name}"))
+                .env(CHILD, "1")
+                .env("LARP_DUALSENSE", "0");
+            match rearm_switch {
+                Some(v) => {
+                    cmd.env("LARP_PAD_HAPTICS_REARM", v);
+                }
+                None => {
+                    cmd.env_remove("LARP_PAD_HAPTICS_REARM");
+                }
+            }
+            let out = cmd.output().expect("the isolated haptics test started");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return false;
+        }
+
+        reset_for_test();
+        HOOKED.store(true, Ordering::Relaxed);
+        *player_started() = true;
+        *lock() = Some(Ring::new(4));
+        true
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delayed_mixer_write_is_dropped_after_resume() {
+        if !isolated_player_test("delayed_mixer_write_is_dropped_after_resume") {
+            return;
+        }
+        assert!(set_live_mode("1"));
+        // Pause the callback between output_step's check and the ring lock.
+        let delayed = Capture::current().expect("capture started");
+        assert!(set_live_mode("auto"));
+        on_playstation_connected();
+        delayed.push(&[1.0], &[2.0]);
+        Capture::current()
+            .expect("capture resumed")
+            .push(&[3.0], &[4.0]);
+
+        let mut out = [[0.0; 2]; 2];
+        let count = lock().as_mut().unwrap().pop_into(&mut out);
+        assert_eq!(&out[..count], &[[3.0, 4.0]]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_reactivates_capture_on_reconnect() {
+        if !isolated_player_test("auto_reactivates_capture_on_reconnect") {
+            return;
+        }
+        assert!(set_live_mode("1"));
+        let delayed = Capture::current().expect("capture started");
+        Capture::current().unwrap().push(&[1.0], &[2.0]);
+
+        assert!(set_live_mode("auto"));
+        assert!(player_started_for_test());
+        assert!(Capture::current().is_none());
+        delayed.push(&[1.0], &[2.0]);
+        assert_eq!(lock().as_ref().unwrap().len, 0);
+        on_playstation_connected();
+        assert!(Capture::current().is_some(), "Auto must resume capture");
+        assert!(player_started_for_test());
+        assert_eq!(lock().as_ref().unwrap().len, 0);
+
+        Capture::current().unwrap().push(&[3.0], &[4.0]);
+        on_playstation_connected();
+        assert_eq!(lock().as_ref().unwrap().len, 1, "keep active samples");
+        assert!(set_live_mode("0"));
+        on_playstation_connected();
+        assert!(Capture::current().is_none());
+        assert!(set_live_mode("1"));
+        assert!(Capture::current().is_some());
+        drop(PlayerExit);
+        assert!(!player_started_for_test());
+        assert!(Capture::current().is_none());
+        // Upstream's stop(): this tree's serialized capture half of end().
+        stop_haptics();
+        on_playstation_connected();
+        assert!(!set_live_mode("1"));
+        assert!(Capture::current().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn player_unwind_releases_capture_and_latch() {
+        if !isolated_player_test("player_unwind_releases_capture_and_latch") {
+            return;
+        }
+        assert!(set_live_mode("1"));
+        assert!(Capture::current().is_some());
+        assert!(player_started_for_test());
+        PLAYER_RUNNING.store(true, Ordering::Release);
+        let result = std::panic::catch_unwind(|| {
+            let _exit = PlayerExit;
+            panic!("simulated player failure");
+        });
+        assert!(result.is_err());
+        assert!(Capture::current().is_none());
+        assert!(!player_started_for_test());
+        assert!(!PLAYER_RUNNING.load(Ordering::Acquire));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rearm_off_restores_the_old_active_latch() {
+        if !isolated_player_test_off("rearm_off_restores_the_old_active_latch") {
+            return;
+        }
+        assert!(!rearm());
+        assert!(set_live_mode("1"));
+        assert!(ACTIVE.load(Ordering::Relaxed));
+        assert!(Capture::current().is_none());
+        assert_eq!(CAPTURE_GENERATION.load(Ordering::Relaxed), 0);
+        assert!(set_live_mode("0"));
+        assert!(!ACTIVE.load(Ordering::Relaxed));
+        on_playstation_connected();
+        assert!(!ACTIVE.load(Ordering::Relaxed));
+        assert_eq!(CAPTURE_GENERATION.load(Ordering::Relaxed), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reset_for_test_clears_the_player_latch_and_generation() {
+        *player_started() = true;
+        CAPTURE_GENERATION.store(1, Ordering::Relaxed);
+        ACTIVE.store(true, Ordering::Release);
+        LIVE_DISABLED.store(true, Ordering::Release);
+        STOP.store(true, Ordering::Release);
+        LOG.store(true, Ordering::Release);
+        DESCRIBED.store(true, Ordering::Release);
+        *lock() = Some(Ring::new(4));
+
+        reset_for_test();
+
+        assert!(!player_started_for_test());
+        assert_eq!(CAPTURE_GENERATION.load(Ordering::Relaxed), 0);
+        assert!(!ACTIVE.load(Ordering::Acquire));
+        assert!(!LIVE_DISABLED.load(Ordering::Acquire));
+        assert!(!STOP.load(Ordering::Acquire));
+        assert!(!LOG.load(Ordering::Acquire));
+        assert!(!DESCRIBED.load(Ordering::Acquire));
+        assert!(lock().is_none(), "the ring must return to its fresh None");
     }
 }
