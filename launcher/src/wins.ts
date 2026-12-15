@@ -88,6 +88,12 @@ export function redact(text: string, secrets: string[], profile = ''): string {
     .replace(/(LARP_COOP_NAME\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"',;\]\)}]+)/gi, '$1<hidden>')
 }
 
+/** local wall-clock stamp for reports: YYYY-MM-DD HH:mm */
+export function localStamp(d = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 export interface ReportInput {
   version: string
   build: string

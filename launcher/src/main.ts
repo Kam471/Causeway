@@ -72,6 +72,7 @@ import {
   readPrepMode,
   statusChip,
   supportReport,
+  localStamp,
   iniAuditLines,
   exportPcText,
   twoCrashes,
@@ -4639,7 +4640,7 @@ async function gatherReportInput(log: string[]): Promise<ReportInput> {
     lastRun: r ? { label: runWhen(r), cleanEnd: r.summary.cleanEnd, cause: r.summary.cause, firstError: r.summary.firstError } : null,
     checks: pcChecks?.map(c => ({ title: c.title, tone: c.tone, detail: c.detail })) ?? null,
     log,
-    now: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    now: localStamp(),
     secrets: [...reportSecrets(), ...(coopDraft.trim() ? [coopDraft.trim()] : []), ...(coopStatus ? [coopStatusShown(coopStatus)] : [])],
   }
 }

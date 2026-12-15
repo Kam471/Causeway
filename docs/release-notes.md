@@ -1,22 +1,21 @@
-<!-- Update the What's new section below before tagging a release. The release workflow
-     prepends this file to the GitHub release notes and appends the title-data kind line. -->
+## Causeway v1.4.27
 
-## Causeway v1.4.26
-
-Layer v34 focused on ray tracing reliability, 4K Frame Warp polish, cleaner audio memory reuse, and safer Reflex reporting. No title shader source changed, so existing shader caches stay valid.
+Layer v35 polishes memory handling, storage writes and input, and the packages now include the compiled shader replacements. No title shader source changed, so existing shader caches stay valid.
 
 ### What's new
 
-- **Ray tracing updates are now checked in the right order.** Updates re-check their sources before recording, catch batch refusals in order, and reacquire fallback spans, so updated objects no longer show stale geometry or lose updates.
-- **4K Frame Warp keeps the interface crisp.** On 4K displays the UI renders on its own plane with a dedicated memory budget, and single-plane frames skip warping instead of stretching.
-- **Memory from abandoned recordings is released.** Cancelled or abandoned draw recordings now drop their pinned card-copy notes promptly instead of holding them until a reset.
-- **Audio buffers are reused.** Deactivated APU streams go into bounded per-channel buckets and XMA decoder buffers use a lazy, bounded pool, reducing allocation churn and stutter in busy scenes.
-- **Reflex reporting is serialized safely.** Streamline Reflex state, sleep, options and marker calls take turns instead of colliding with frame generation, and a missing optional Reflex state call no longer disables Streamline features. An optional per-stage latency line is available with `LARP_LATENCY_REPORT=1`.
-- **Updates page changelog** now includes layer v34 in plain English.
+- **Safer memory commits.** Late partial memory commits inside a reserved 64 KiB placeholder range now replace the placeholder gaps they span, and a failed partial commit restores prior spans and protections so it can be retried cleanly.
+- **Shared-memory pressure watched.** On discrete cards the memory manager now looks at both local and shared memory segments and starts trimming when both get tight, while keeping the 8 GB headroom rules.
+- **Batch storage cache writes.** DirectStorage cache writes are grouped toward 256 KiB with one index write per group, reducing overhead while shaders compile.
+- **Weapon-wheel mappings anchor correctly.** PC wheel mappings are created only while the real jump binding is active, instead of being anchored to a transient loading-screen state.
+- **Reflex queue timing.** The opt-in Reflex latency report (`LARP_LATENCY_REPORT=1`) now includes OS queue timing when a valid queue pair is available, alongside the existing stages.
+- **Shader replacements bundled.** Both the setup and portable zip now include `play\bin\shader-replace-200` (compiled replacement shaders and view declarations), fixing fresh play folders on v1.4.25. If the folder is ever missing, `launch.ps1` now falls back to translated shaders instead of stopping.
+- **Times use your local clock.** Last session, session history, co-op recap times and the support report header now show your PC's local time instead of mixing UTC log timestamps with local times.
+- **Updates page** lists layer v35 in plain English.
 
 ### Downloads
 
-The recommended setup includes the launcher, play scripts, and layer. Pick a new empty play folder and your game folder on first start; later updates refresh the layer without touching saves, settings, cache, or `launcher.json`. The portable zip is still available for anyone who prefers no installer.
+The recommended setup includes the launcher, play scripts, compiled shader replacements, and layer. Pick a new empty play folder and your game folder on first start; later updates refresh the layer without touching saves, settings, cache, or `launcher.json`. The portable zip is still available for anyone who prefers no installer.
 
 ---
 

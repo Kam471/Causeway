@@ -23,6 +23,23 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 35,
+    name: "Memory, storage and input polish",
+    summary: "Late memory commits and shared-memory pressure are handled more safely, storage cache writes are grouped, the weapon wheel anchors to the active binding, and Reflex reports queue timing.",
+    groups: [
+      { title: "Memory and stability", items: [
+        "Late memory commits inside reserved address ranges now succeed, and a failed partial commit rolls back cleanly instead of leaving broken ranges behind.",
+        "On cards with separate shared memory, the memory manager now watches the shared segment too and starts trimming sooner when both local and shared memory get tight.",
+        "Reflex latency reports now include OS queue timing whenever a valid queue pair is available.",
+        "Descriptor heap bookkeeping for shared span endpoints now stores common values inline, reducing allocations while recording.",
+      ] },
+      { title: "Storage and input", items: [
+        "DirectStorage cache writes are grouped into larger batches with a single index write per group, reducing overhead while shaders compile.",
+        "Weapon-wheel mappings are now created only while the real jump binding is active, avoiding mappings anchored to a transient loading-screen state.",
+      ] },
+    ],
+  },
+  {
     version: 34,
     name: "Ray tracing, audio and 4K Frame Warp",
     summary: "Ray tracing updates are more reliable, audio memory is reused smoothly, abandoned graphics work releases memory, and 4K Frame Warp keeps the interface crisp.",

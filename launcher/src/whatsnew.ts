@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.27',
+    lines: [
+      'Layer v35: late partial memory commits and failed-commit rollback are handled safely, shared-memory pressure is watched on discrete cards, DirectStorage cache writes are batched, and weapon-wheel mappings wait for the active jump binding',
+      'Packaging fix: compiled shader replacements now ship inside the setup and zip, with a safe fallback to translated shaders if the folder is ever missing',
+      'Times now show in your local time: Last session, session history, co-op recaps and the support report header all use your PC clock instead of mixing UTC and local',
+    ],
+  },
+  {
     version: '1.4.26',
     lines: [
       'Layer v34: ray tracing updates are reordered and rechecked for reliability, 4K Frame Warp puts the interface on its own plane, cancelled recordings release pinned memory, and audio buffers are reused',

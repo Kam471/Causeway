@@ -20,7 +20,13 @@ function base(over: Partial<SessionRecap> = {}): SessionRecap {
 }
 
 test('formatWhen and formatDuration say it plainly', () => {
-  assert.equal(formatWhen('2026-01-02T10:00:00'), '2 Jan 10:00')
+  const local = (iso: string) => {
+    const d = new Date(iso)
+    const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]
+    return `${d.getDate()} ${mon} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  }
+  assert.equal(formatWhen('2026-01-02T10:00:00'), local('2026-01-02T10:00:00Z'))
+  assert.equal(formatWhen('2026-01-02T10:00:00Z'), local('2026-01-02T10:00:00Z'))
   assert.equal(formatWhen(''), '')
   assert.equal(formatWhen('whenever'), 'whenever')
   assert.equal(formatDuration(0), 'under a minute')

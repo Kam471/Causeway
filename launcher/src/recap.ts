@@ -68,10 +68,15 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 /** "2026-01-02T10:00:00" (as the log writes it, UTC) -> "2 Jan 10:00"; anything else passes through */
 export function formatWhen(started: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(started)
-  if (!m) return started
-  const mon = MONTHS[Number(m[2]) - 1]
-  return mon ? `${Number(m[3])} ${mon} ${m[4]}:${m[5]}` : started
+  if (!started) return started
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(started)
+  const d = new Date(hasZone ? started : started + 'Z')
+  if (Number.isNaN(d.getTime())) return started
+  const mon = MONTHS[d.getMonth()]
+  if (!mon) return started
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${d.getDate()} ${mon} ${hh}:${mm}`
 }
 
 /** seconds -> "45 s", "12 min", "1 h 5 min", "2 h" */

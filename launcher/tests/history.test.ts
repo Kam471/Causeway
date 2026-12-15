@@ -18,7 +18,10 @@ function base(over: Partial<SessionRecap> = {}): SessionRecap {
 
 test('a row says when, how long, outcome, base fps, FG, result-39, RR fallbacks and hitches', () => {
   const row = historyRow(base({ fgResult39Episodes: 2, rrFallbacks: 1, hitches: 4 }))
-  assert.equal(row.when, '2 Jan 10:00')
+  const ld = new Date('2026-01-02T10:00:00Z')
+  const lm = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][ld.getMonth()]
+  const lw = `${ld.getDate()} ${lm} ${String(ld.getHours()).padStart(2, '0')}:${String(ld.getMinutes()).padStart(2, '0')}`
+  assert.equal(row.when, lw)
   assert.equal(row.duration, '10 min')
   assert.equal(row.outcomeLabel, 'Clean')
   assert.equal(row.outcomeTone, 'ok')
