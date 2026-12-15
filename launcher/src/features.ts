@@ -209,6 +209,7 @@ export const META: Record<string, Meta> = {
   LARP_SL_RESUME_RESET: ['Frame gen resume reset', 'frames', 'On by default. Long gaps and refused switch-ons reset DLSS-G continuity', INV],
   LARP_SL_RESIZE_RESET: ['Frame gen resize reset', 'frames', 'On by default. Resizes refresh Streamline sizes and clear stale frame-gen state', INV],
   LARP_SL_REARM_RELEASE: ['Frame gen rearm release', 'frames', 'Off by default. A stuck generator releases its resources off and on', B],
+  LARP_SL_MIDFRAME_WAIT_BOUND: ['Bound the frame-gen wait', 'frames', 'On by default. A never-signalling generated picture ends its wait', INV],
   LARP_AUDIO_MMCSS: ['Audio priority', 'audio', 'On by default. Game audio gets pro audio priority', INV],
   // ab-1227 (12-11): on in the build, the "0" line turns them off
   LARP_RT_BUILD_BARRIERS: ['RT build barriers', 'performance', 'Off: tested with merged barriers', INV],
