@@ -4329,6 +4329,23 @@ input[type='range'] {
   100% { box-shadow: none; }
 }
 
+@media (max-width: 1180px) {
+  .is-home .page-head {
+    gap: 14px;
+  }
+  .is-home .page-head-copy {
+    flex: 1 1 auto;
+  }
+  .is-home .cw-command-btn {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .is-home .cw-command-btn span,
+  .is-home .cw-command-btn kbd {
+    display: none;
+  }
+}
 /* the hero keeps its title and Play button; play time lives in the page meta so the title never collides with it */
 .is-home .cw-playtime:not([hidden]) {
   display: none;

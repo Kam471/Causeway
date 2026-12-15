@@ -1122,7 +1122,7 @@ function pageMeta(): string {
       if (running()) return 'Close the game to change these.'
       {
         const sec = playSeconds()
-        return sec === null ? '' : `Play time ${duration(sec)} across the kept session logs.`
+        return sec === null ? '' : `Play time ${duration(sec)}`
       }
     case 'switches':
       return `${snap.switches.length} switches in ${scriptName()}. Hover a row, or change it, for what it costs.`
