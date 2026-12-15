@@ -102,3 +102,9 @@ These are not part of this repository. Each keeps its own licence.
 | VODKA PR #2808 | skuza-oss/vodka | GPL-3.0-or-later | Separate 4K UI overlay plane and single-plane Frame Warp guard (`LARP_FW_UI_PLANE`), adapted. |
 | VODKA PR #2834 | skuza-oss/vodka | GPL-3.0-or-later | Inline heap-span endpoint storage (`LARP_HEAP_LOCK_ALLOC`), adapted. |
 | VODKA PR #2826, #2840 | skuza-oss/vodka | GPL-3.0-or-later | Grouped DirectStorage cache writes (`LARP_DSTORAGE_GROUP_WRITES`) and active wheel-mapping anchor (`LARP_WHEEL_ANCHOR_ACTIVE`), adapted. |
+
+| larpcity/larp PR #6916 | gamingwithhomie | GPL-3.0-or-later | Default 0.2 sharpen for the upscaled picture with switch-aware menu text (`LARP_SHARPEN_UPSCALED`), adapted. |
+| larpcity/larp PR #6918 | Logan1h | GPL-3.0-or-later | HDR10 PQ and scRGB f16 capture readback with tonemapping (`LARP_CAPTURE_HDR10_PQ`), adapted to Causeway's Texel/save_as shape. |
+| larpcity/larp PR #6921 | tasoby | GPL-3.0-or-later | World-map drag release outside the window stops panning (`LARP_MAP_DRAG_RELEASE`), adapted to Causeway menumouse.rs. |
+| VODKA PR #2843 | faisalkindi | GPL-3.0-or-later | Root CBV address validation, root_view failure propagation and heap metadata drops (`LARP_ROOT_BIND_VALID`), adapted. |
+| VODKA PR #2858 | Ki4o112 | GPL-3.0-or-later | Pager release epochs and shortened Frame Warp missing-DLL status (`LARP_PAGER_EPOCH`), adapted. |
