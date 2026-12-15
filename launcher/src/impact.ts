@@ -126,6 +126,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Old ray tracing tables are freed between builds instead of lingering.',
     detail: 'From VODKA pull request 2892, adapted to the single-table cache here: once a sweep has seen a generation become obsolete, the next sweep hands the old table to host retirement outside the lock, so its ranges and spans can be freed while no new top level is built; recordings and standing top levels keep their own references. On by default in the build; a "0" line restores the old keep until the next build behaviour. Unit tested; not measured live yet, no shader cache impact.',
   },
+  LARP_SAFECOPY_NT: {
+    fps: 'not measured', risk: 'safe', why: 'On in the layer, but AVX2 copies are off in the daily script, so it only runs when those are on too.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Large uploads stop pushing hot data out of the processor cache.',
+    detail: 'From VODKA pull request 2869 (skuza-oss/vodka, GPL-3.0-or-later), adapted: reads of 4096 bytes or more into our own upload memory use AVX2 non-temporal streaming stores with prefetch and a fence, and the vectored fault handler recovers exactly as the plain copy does. It sits under LARP_VODKA_AVX2_COPY, which the daily script ships off after measuring no gain for the AVX2 group, so turning only this on changes nothing. On by default in the layer; a "0" line restores the plain AVX2 stores. Runtime only in the warm manifest; no shader cache impact. Not measured here.',
+  },
+  LARP_IDLE_KEY_POLL: {
+    fps: 'not measured', risk: 'watch', why: 'On: when the keyboard is idle (playing on a pad) almost every key scan is skipped.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'The game stops asking about every key when no key was touched.',
+    detail: 'From VODKA pull request 2871 (skuza-oss/vodka, GPL-3.0-or-later), adapted: the keyboard scan runs only when GetLastInputInfo shows new key or mouse input past a 32 ms settle, a held key, a focus change, a window key or focus message, or a 1 second safety rescan; a failed last-input query always scans. On by default in the layer; a "0" line restores the old scan every poll over the full key range exactly. Runtime only in the warm manifest input group; no shader cache impact. Not measured here.',
+  },
   LARP_RT_UPDATE_REVALIDATE: {
     fps: 'not measured', risk: 'safe', why: 'On: a fix from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',

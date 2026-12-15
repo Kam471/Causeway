@@ -77,6 +77,7 @@ $env:LARP_VODKA_SCRATCH_WORDS = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 3
 $env:LARP_VODKA_BYTE_VIEWS = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_VBIB_DEDUP = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_AVX2_COPY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
+# $env:LARP_SAFECOPY_NT = "0"  # on by default (VODKA PR #2869, skuza-oss/vodka): copies of 4096 bytes or more use AVX2 non-temporal streaming stores so a large upload does not evict hot title/layer data from CPU cache; only with LARP_VODKA_AVX2_COPY on (off above); uncomment for the old plain AVX2 stores
 $env:LARP_VODKA_MIPS_WAVE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_MIPS_TRIM_ONCE = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
 $env:LARP_VODKA_SKIP_USED_BY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33.7 on vs 34.5 off base fps, p99 33.0 vs 31.8 ms: no gain
@@ -237,6 +238,7 @@ $env:LARP_KEEP_AWAKE = "1"  # the PC and screen never sleep while the game runs
 $env:LARP_NATIVE_ACTIONS = "1"  # game's own PC actions: wheel = weapons, H headlights, G throw, X shoulder swap, Ctrl dive, RMB aim from cars (mouse+keyboard play)
 # $env:LARP_WHEEL_ANCHOR_ACTIVE = "0"  # on by default (VODKA PR #2840, skuza-oss): mouse-wheel weapon mappings are created only from an active INPUT_JUMP anchor, so they wait for the on-foot context instead of a loading-screen one; "0"/"off" = old first-inactive anchor
 $env:LARP_KEYBOARD_DRIVING = "1"  # WASD pedals/steer, Space handbrake, Shift/Ctrl lean, G/Q/H horn/radio/lights at the wheel
+# $env:LARP_IDLE_KEY_POLL = "0"  # on by default (VODKA PR #2871, skuza-oss/vodka): the keyboard scan is skipped while GetLastInputInfo shows no new key or mouse input (32 ms settle, window-message wakeup, 1 s safety rescan, held keys always scan); uncomment for the old scan-every-poll
 $env:LARP_KEY_STRENGTH = "100"  # Darner 7ddf6d7/de4dd7a (trustno1-coder, GPL-3.0-or-later): keys and mouse buttons press LT/RT at 1-100 percent; 100 = full press as before, lower (e.g. 60) for analog throttle/brake at the wheel; unset/0/off also full
 $env:LARP_FLIGHT_KEYS = "1"  # keyboard flight controls in the pilot seat
 $env:LARP_FLIGHT_MOUSE = "1"  # the mouse pitches and rolls planes/helis

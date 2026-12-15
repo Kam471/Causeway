@@ -56,7 +56,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 61] = [
+const RUNTIME_ONLY: [&str; 62] = [
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -155,6 +155,9 @@ const RUNTIME_ONLY: [&str; 61] = [
     // (LARP_RT_TABLE_RELEASE, VODKA PR #2892): instance-table cache
     // bookkeeping only; no pipeline's description follows from it.
     "LARP_RT_TABLE_RELEASE",
+    // AVX2 non-temporal safecopy stores (LARP_SAFECOPY_NT, VODKA PR #2869):
+    // copy bookkeeping only; no pipeline description follows from it.
+    "LARP_SAFECOPY_NT",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -162,7 +165,7 @@ const RUNTIME_ONLY: [&str; 61] = [
 /// the key press strength, the CPU reverb's bypass and the recording thread count.
 /// `LARP_WARM_MANIFEST_INPUTS` (on unless `0` or `off`); off leaves them in the identity as
 /// before.
-const RUNTIME_ONLY_INPUT: [&str; 8] = [
+const RUNTIME_ONLY_INPUT: [&str; 9] = [
     "LARP_CONTROLS",
     "LARP_PROMPTS",
     "LARP_MOUSE_CAMERA",
@@ -171,6 +174,9 @@ const RUNTIME_ONLY_INPUT: [&str; 8] = [
     "LARP_VEHICLE_AUTO_CENTER",
     "LARP_DSP_REVERB",
     "LARP_SUBRENDER_WORKERS",
+    // Idle key-poll gate (LARP_IDLE_KEY_POLL, VODKA PR #2871): read only by
+    // the input module; no pipeline description follows from it.
+    "LARP_IDLE_KEY_POLL",
 ];
 
 /// Nor does `LARP_ALIAS_SHARE`: alias-pool sharing selects the resources' backing memory, not a
@@ -861,6 +867,7 @@ mod tests {
             ("LARP_STACKS", "10,60"),
             ("LARP_STACKS_AT_KILL", "1"),
             ("LARP_TITLE_WATCHDOG", "0"),
+            ("LARP_SAFECOPY_NT", "0"),
         ] {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
@@ -1127,6 +1134,7 @@ mod tests {
             ("LARP_VEHICLE_AUTO_CENTER", "0"),
             ("LARP_DSP_REVERB", "0"),
             ("LARP_SUBRENDER_WORKERS", "6"),
+            ("LARP_IDLE_KEY_POLL", "0"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));

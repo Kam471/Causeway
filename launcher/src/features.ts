@@ -243,6 +243,7 @@ export const META: Record<string, Meta> = {
   LARP_VODKA_VAS_SKIP: ['Address space skip', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
   LARP_VODKA_BYTE_VIEWS: ['Byte views', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
   LARP_VODKA_AVX2_COPY: ['AVX2 copies', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
+  LARP_SAFECOPY_NT: ['Streaming copies for big uploads', 'performance', 'Big copies stream past the CPU cache. Needs AVX2 copies on. 0 = plain', INV],
   LARP_VODKA_MIPS_TRIM_ONCE: ['Mip trim once', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
   LARP_VODKA_SKIP_USED_BY: ['Skip used-by', 'performance', 'Off: no gain as a group (Vodka waves 5 to 8)', INV],
   // ab-1227 kit 2: on in the build, a "0" line turns them off
@@ -434,6 +435,7 @@ export const META: Record<string, Meta> = {
 
   // input and controller
   LARP_KEYBOARD: ['Mouse and keyboard', 'input', 'WASD and mouse look. F2 frees the pointer', B],
+  LARP_IDLE_KEY_POLL: ['Idle key polling', 'input', 'Skips the keyboard scan while no key or mouse input arrived. 0 = scan every poll', INV],
   LARP_PROMPTS: ['Button prompts', 'input', 'Live follows the device used last. Auto picks once at start', pick(is('Live', 'live'), is('Auto', 'auto'), is('PlayStation', 'playstation'), is('Xbox', 'xbox'))],
   LARP_DS_TRIGGERS: ['DualSense triggers', 'input', "The game's adaptive trigger effects", B],
   LARP_DS_TRIGGER_STRENGTH: ['Trigger strength', 'input', '100 = as the game asks', num('%', { min: 10, max: 100, step: 5, slider: true, unset: '100' })],
