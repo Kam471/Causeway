@@ -1,4 +1,4 @@
-# Community larp UI port ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ notes
+# Community larp UI port Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé notes
 
 Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 ("chore(tools): tools/measure/analyze.py, ...", tag v1.2.3). Target: this copy only;
@@ -6,7 +6,7 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Taken from upstream (and how they were adapted)
 
-- `crates/larp-gpu/src/overlay.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ community overlay root: Painted panels,
+- `crates/larp-gpu/src/overlay.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé community overlay root: Painted panels,
   `fn fit`, aspect squeeze, blend pass (`DLSSG` HUD-less unaffected).
   Kept our public behaviour: `show`/`hide`, `pub(crate) shown()`,
   `record(host, list, &back, format, w, h) -> Option<Vec<ID3D12Resource>>`,
@@ -15,27 +15,27 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
   `dlssfg`); `second()` keeps this fork's `f64` busy-percent signature;
   `host::private_bytes` is diagnostics-only here, so the RAM row uses
   `private_resident`; `presented_more` was re-added for our `dlssfg` call site.
-- `crates/larp-gpu/src/overlay/font.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ community font: ASCII glyphs plus
+- `crates/larp-gpu/src/overlay/font.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé community font: ASCII glyphs plus
   GDI-rasterised Unicode (needs `larp_core::i18n::char_width`).
 - `crates/larp-gpu/src/overlay/painted.rs` + `painted/{canvas,paint,small}.rs`
-  ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
-- `crates/larp-gpu/src/overlay/panels.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ panel corner/opacity/colour/scale.
-- `crates/larp-gpu/src/overlay/perf.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ community perf panel (localised,
+  Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
+- `crates/larp-gpu/src/overlay/panels.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé panel corner/opacity/colour/scale.
+- `crates/larp-gpu/src/overlay/perf.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé community perf panel (localised,
   small panel painted). Adaptations as above.
 - `crates/larp-core/src/i18n.rs`, `crates/larp-core/build.rs`, `locales/*.json`
-  ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ the community's 10-language catalogue. Added `pub mod i18n;` to
+  Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé the community's 10-language catalogue. Added `pub mod i18n;` to
   `larp-core/src/lib.rs`. `apps/larp/src/main.rs` now initialises it from
   `LARP_LANGUAGE`, defaulting to English (not the OS language, to avoid a
   half-translated UI).
-- `crates/larp-hle/src/settings/look.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ the community menu's new look,
+- `crates/larp-hle/src/settings/look.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé the community menu's new look,
   adapted to this tree's data model: three tabs (Display, Controls, Upscaling), our
   22 options in fixed sections, and the menu's own style / transparency / text
   size rows. The Quality/Untested tab appears only when such options exist (none here). Options our SETTINGS does not have (controls editor, console,
   import/export, start options, heap) were removed rather than faked.
-- `crates/larp-hle/src/modules/gameinput.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ F9 now reports through
+- `crates/larp-hle/src/modules/gameinput.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé F9 now reports through
   `overlay::perf::key(held)` (the community API; one press is one step; the
   binding itself is unchanged).
-- `crates/larp-hle/src/settings/menu.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ tab strip, new-look dispatch,
+- `crates/larp-hle/src/settings/menu.rs` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé tab strip, new-look dispatch,
   menu-style row, `Panel::fit`-era layout constants, localised effect text.
   Default is the **new look** (owner preference); `menu_style.ini` with
   `style = classic` or the "Menu style" row switches to the classic panel.
@@ -86,8 +86,8 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Verified
 
-- `cargo check -p larp-gpu -p larp-hle -p larp` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ ok.
-- `cargo test -p larp-hle -p larp-gpu` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬úΓö£┬║╬ô├╢┬ú╬ô├▓├│ ok (overlay fit tests, GDI new-look
+- `cargo check -p larp-gpu -p larp-hle -p larp` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé ok.
+- `cargo test -p larp-hle -p larp-gpu` Γò¼├┤Γö£ΓûôΓö¼Γò¥╬ô├╢┬ú╬ô├╢├▒Γò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬úΓö¼ΓòæΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓûôΓö£Γöé ok (overlay fit tests, GDI new-look
   paint test included).
 - No RT, upscaler, audio, input-binding or gameplay code changed.
 
@@ -365,3 +365,9 @@ Source: larpcity/larp pull requests 6905 ("fix(hle): reject XGameSave blobs that
 Source: skuza-oss/vodka pull request #2746 ("give DLSS-G the warped camera's depth, vectors and constants in Frame Warp", GPL-3.0-or-later; ported upstream from tomk134/vodka-fw Build 30), adapted to Causeway's older framewarp/dlssfg shapes behind `LARP_FRAME_WARP_FG_ALIGN` (on unless `0`/`off`/`false`/`no`). No shader-cache impact (`crates/larp-shader` untouched).
 
 - `LARP_FRAME_WARP_FG_ALIGN` (default ON; `0` restores the exact old choice): `framewarp::generation_path(refused, inputs_refused)` picks the new `WarpPath::WarpedInputs` when align is on, inputs were not refused and NGX has not failed; otherwise `LARP_FRAME_WARP_FG_FIELD` decides as before (pure `for_generation_aligned` + tests, same parse as FG_FIELD). `record_warp` splits into `plan_warp` (prediction + engine readiness, unchanged body) and `record_planned` (the commands), so the direct and both old DLSS-G paths record identically through `record_warp`. In `streamline_frame` the presenter/HUD-less picture and the whole-present gate move before the constants (Causeway's `whole` gate, which upstream has inline elsewhere, suppresses planning on menus/centred/exposure/stretched presents exactly as before), everything fallible for the new pass (formats, pass PSO, textures, a free descriptor slot) is readied before the constants via `reproject::Reproject::ready`, and a refusal logs once and falls back to the field path until a resize (`Presenting::inputs_refused`, reset with the field state in `before_resize`). On the aligned path the constants name `fg_view` (the planned target): axes/position, near/far/fov/aspect, and clip-to-previous matrices against the camera told for the preceding present (Causeway's explicit `clip_to_clip_of` pair stands in for upstream's `set_history`, and Causeway's resume-reset `reset` -- a superset of upstream's `inputs.reset || earlier.is_none()` -- still drives both the constants and the predictor, so switch-off keeps Causeway's exact reset behaviour). The accepted earlier frame stored is `fg_view`, so a following aligned frame chains warped-to-warped. The new `framewarp/reproject.rs` compute pass (upstream file, following Causeway's `margin.rs` fence-leased-slot pattern) re-projects depth to the target camera and vectors from the warped picture to the preceding warped picture (identity when a frame is shown as rendered after one shown as rendered, which then tags the title's own inputs); its outputs are tagged in place of the title copies in the same rest state and extents, retired to the present's fence, and no distortion field is tagged on this path. The warp keeps its translation here (`WarpPath::radius` is 0 only for `RotationField`), so `LARP_FRAME_WARP_ORBIT` applies under FG on this path. Predictor v2 is untouched: `plan_warp` is the same prediction call `record_warp` made. Tests: align parse + path-choice matrix + radius in `framewarp.rs`, warped-picture consumption in `dlssfg.rs`. Not measured live yet (no GPU run here): live check is DLSS-G 2x+ with Frame Warp on, steady mouse/stick pan -- generated frames should step evenly through the turn versus `LARP_FRAME_WARP_FG_ALIGN=0`; watch the `DLSS-G input re-projection targets created` line (once per input size) and `fg_align=true` in the camera-tuning line.
+
+## Port Dec 15 (deep-dive-13: out-of-process crash dump, larpcity/larp PR #6904)
+
+Source: larpcity/larp pull request 6904 ("fix(loader): write the crash dump from outside the crashing process", gamingwithhomie, GPL-3.0-or-later), adapted to Causeway's older `crates/larp-loader/src/crash_dump.rs` and `apps/larp/src/main.rs` shapes behind `LARP_CRASH_DUMP_OUT_OF_PROCESS` (on unless `0`/`off`/`false`/`no`). No shader-cache impact (`crates/larp-shader` untouched; the switch is runtime-only and normal runs are unchanged, only the crash path differs).
+
+- `LARP_CRASH_DUMP_OUT_OF_PROCESS` (default ON; `0`/`off` restores the old behaviour exactly): the parked `larp-crash-dump` thread keeps its snapshot copy and now also the faulting thread's `EXCEPTION_POINTERS` address; it starts this same program as `larp crash-dump kind=... pid=... thread=... pointers=... out=...` (`CreateProcessW`, no window, no inherited handles) and waits a bounded time. The helper is dispatched in `main` before the CPU guard, the log, the D3D12 choice and the profiler (this tree parses the command line first thing in `main` for it, where upstream parses after them), opens the crashed process with query/read/dup-handle access, reads the exception there (`ClientPointers`), and writes with the same `Kind::flags()` as before. The `.part` is named `.dmp` only when the helper exits 0 with a non-empty file (`settle`: rename, remove, or leave a still-writing helper alone). Past its limit (2 min `small`, 20 min `full`) the helper ends the crashed process with the exception's code. The helper serves only another instance of this same program: it refuses its own pid and any process whose full image path differs from its own (case-insensitive), before writing anything or opening a terminate handle. Upstream's opt-out name `LARP_CRASH_DUMP_INSIDE=1` is inverted to this tree's default-on name, so `0`/`off` here is the old in-process path; Wine (no `larp_core::wine` in this tree, so a local ntdll `wine_get_version` check in `crash_dump.rs`) and a helper that does not start also keep the in-process dump, with its old hang risk. `apps/larp` has no upstream `nv-profile`/`tdr` commands, so the hidden-subcommand test checks this tree's `nvprofile` instead. Tests: command-line round trip and quoting, refused/incomplete requests, whole-only naming, a dump of a child process from outside (exception thread and code checked), the whole path through the helper with the test binary as helper, refusal of another program and of its own pid, the switch parse, and the hidden subcommand in `apps/larp`. Not measured on this PC yet: no crash of the game was run here (and none may be); live check is a crash with the switch on (dump written, process ends) versus `0` (old in-process dump), plus a security-product machine where the second process start might be blocked (which falls back inside).

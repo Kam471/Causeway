@@ -294,6 +294,8 @@ const INVERTED = [
   'LARP_STAGE_SLOT_RECLAIM',
   // larpcity PR #6875 pickup: on in the build, a commented "0" line restores the old removal report
   'LARP_TDR_ADVICE',
+  // larpcity PR #6904 pickup: on in the build, a commented "0" line restores the in-process dump
+  'LARP_CRASH_DUMP_OUT_OF_PROCESS',
 ]
 
 test('an off-switch reads as its feature: on while the line is commented out', () => {
