@@ -466,3 +466,29 @@ Source for all: recompdev/tequila 94e3ef8 (v0.2.0, author recompdev), a fork of 
 - `LARP_TEXHEAP_RETRY` (default on, `0`/`off` restores): a failed D3D12 Memory Allocator allocator make is retried after an exponential backoff of 1 s to 60 s from its failure instead of being cached for the run. One make runs at a time outside the lock; a concurrent ask waits on a condvar for the make in flight and shares its result (as the old blocking `OnceLock` did), a waiter woken by a failure returns `None` under the new backoff, and an unwinding make wakes waiters to retry. A placed-texture make that fails is cached as unmade only when the allocator was ready both before and after the attempt; otherwise it stays unsettled so a later frame retries. Concurrent hosted-texture asks also wait for the maker in flight and get its texture, so callers that finalise on `None` (`read_late`, slot asks) keep the old blocking contract. Normal path stays one `OnceLock::get`. Adapted from larpcity 47207067 (PR #4950, saurabhbhoir456; co-authored vanya890), GPL-3.0-or-later; Causeway's own block-size selection, `LARP_MIPS_MAKE_AHEAD` path and startup-cache manifest exemption are kept, so this is adapted rather than cherry-picked. Not measured on this rig yet. No shader-cache impact.
 - `LARP_DESCRIPTOR_HEAP_RETRY` (default off, explicit `1`/`on`/`true`/`yes` only): a failed host descriptor heap make is retried after an exponential backoff of 1 s to 60 s from its failure instead of being cached for the run. One make runs at a time outside the pending lock; a concurrent ask waits on a condvar for the make in flight and shares its result (as the old blocking `OnceLock` did), a waiter woken by a failure returns none under the new backoff, and an unwinding make wakes waiters to retry. Writes queued while no heap is published are bounded (collapsed past twice the heap count) and replayed under the pending lock when a retry publishes; a draw bound to a heap with no host heap yet is dropped before descriptor heaps are set or cached, so a later heap in the same list still binds. Retry off keeps the old permanent `Some(None)` cache, plain pending push and partial bind exactly. Adapted from larpcity PR #4942 (saurabhbhoir456), GPL-3.0-or-later, unmerged upstream; Causeway keeps its old `OnceLock<Option<HostHeap>>` field and readers and adds the bounded queue and bind guard upstream did not need, so this is adapted rather than cherry-picked. Opt-in because there is no live transient-failure recovery evidence yet. Not measured on this rig yet. No shader-cache impact.
 - DRED in-flight window (no switch; diagnostic only, under the existing `LARP_D3D12_DRED`): `in_flight()` bounds the listed commands at both legacy `D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER` and enhanced `D3D12_AUTO_BREADCRUMB_OP_BARRIER`, with unit tests for enhanced, legacy, mixed, barrier-less and edge windows. Source larpcity d7baab88 (PR #6826, Dr.Jumbled), GPL-3.0-or-later. No rendering, scheduling or shader-cache impact.
+
+## Ports 12-15 (fw-pred; VODKA 58888e2 Frame Warp predictor v2)
+
+- `LARP_FRAME_WARP_PREDICTOR` (adaptive by default when Frame Warp runs;
+  `legacy`/`v1`/`0`/`off`/`false`/`no` restores the exact previous
+  predictor): `AxisCalibrator` gains an eased trust weight (the legacy path
+  reads the old direct smoothstep, so rollback is exact); the stick lead
+  follows the title camera's own measured rate (`cam_rate`/`stick_mean`,
+  speed-adaptive follow, reversal snap and `suppressed_cam_sign` across
+  inertial frames, 50 ms stick / 150 ms camera-rate staleness cutoffs,
+  `tuning.stick_pitch` applied inside `stick_rate` so the default PITCH 0
+  still suppresses foretold stick pitch); the mouse lead blends exact counts
+  with `mouse_rate` at the delay cutoff; `span`/`even` normalizes warp
+  timing; `slow_fade` drops sub-visible leads. `reset_prediction` (v2 only)
+  also clears camera rate, frame/warp timing and mouse-rate history, and
+  `Prediction.calibrating` (mouse moved, scale unheld) maps to Causeway's
+  existing status model as "calibrating mouse..." instead of the old
+  idle "calibrating camera...". Causeway's build-5 defaults (ORBIT 0,
+  PITCH 0, EDGE_PAD 96, WITH_FG/FG_FIELD on), direct/FG/rotation-field
+  paths, NGX flow, trace and overlay/status stats are unchanged; the
+  upstream WarpState overlay rewrite and live reach control were not
+  ported. Source: VODKA 58888e2, adapted from tomk134/vodka-fw Build 21
+  0ede3b2 and the chasmlol calibrator, GPL-3.0-or-later. No shader changes
+  and no shader-cache identity change (`crates/larp-shader` untouched).
+  Not measured live yet: watch the next `LARP_FRAME_WARP_TRACE=1` log for
+  dropouts on eased stick pans, reversal leaks, and calibrating wording.
