@@ -1510,11 +1510,55 @@ mod tests {
         assert_eq!(tail[0].1, [1, 2]);
     }
 
-    // Serializes the queue-object tests below: both register in the
-    // process-wide WAITING list, and one test's release_held would
-    // otherwise drain the other's queue mid-assertion. (Upstream spawns
-    // a process per such test; Causeway has no alone_in_process helper.)
-    static QUEUE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // The queue-object tests below register in the process-wide WAITING
+    // list, so any other test in this binary that drains queues could pop
+    // their held waits mid-assertion. Each therefore runs alone in a
+    // child process (this test binary re-run with --exact for just that
+    // test), as upstream's alone_in_process does; a lock between these
+    // tests alone would not exclude sibling tests that drain WAITING.
+    fn alone_in_process(name: &str, body: impl FnOnce()) {
+        const CHILD_ENV: &str = "LARP_GPU_QUEUE_TEST_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            body();
+            return;
+        }
+        let exe = std::env::current_exe().expect("current test exe");
+        let mut child = std::process::Command::new(exe)
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD_ENV, "1")
+            .spawn()
+            .expect("spawn child test process");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait for child test process") {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("child test {name} did not finish in 120 s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(status.success(), "child test {name} failed: {status}");
+    }
+
+    // One real drain pass, as release_held runs it under RELEASING.
+    fn drain_now() {
+        let _guard = releasing(Releaser::Helper);
+        drain_held(false);
+    }
+
+    fn held_len(q: This) -> usize {
+        lock(&queue(q).held).len()
+    }
+
+    fn held_front_wait(q: This) -> (u64, bool) {
+        let held = lock(&queue(q).held);
+        match held.first() {
+            Some(Held::Wait(wait)) => (wait.target, wait.met()),
+            other => panic!("front held item must be a fence wait, got {}", other.is_some()),
+        }
+    }
 
     fn make_fence(initial: u64) -> This {
         let mut out: This = std::ptr::null();
@@ -1551,27 +1595,32 @@ mod tests {
         rel(obj)
     }
 
-    fn held_wait_met(q: This) -> Option<bool> {
-        let held = lock(&queue(q).held);
-        match held.first() {
-            Some(Held::Wait(wait)) => Some(wait.met()),
-            _ => None,
-        }
-    }
-
     /// A queued wait latches a threshold reached before a rewind, even
     /// though no drain ran between the two signals (the cross-queue case:
     /// `fence::set` publishes both before this queue's turn).
     #[test]
     fn queued_wait_remembers_a_threshold_reached_before_rewind() {
-        let _test_guard = QUEUE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        alone_in_process(
+            "queue::tests::queued_wait_remembers_a_threshold_reached_before_rewind",
+            check_queued_wait_latch_drains,
+        );
+    }
+
+    fn check_queued_wait_latch_drains() {
         let (q, gate) = (make_queue(), make_fence(0));
         wait_now(q, gate, 10);
-        assert_eq!(held_wait_met(q), Some(false));
+        assert_eq!(held_front_wait(q), (10, false));
+        drain_now();
+        assert_eq!(held_len(q), 1, "an unmet wait stays through a drain");
+        // Both signals land before any drain runs (the cross-queue case:
+        // fence::set publishes both before this queue's turn), then a
+        // real drain must pass the latched wait even at value 5.
         crate::fence::set(gate, 10);
         crate::fence::set(gate, 5);
         assert_eq!(crate::fence::value(gate), 5);
-        assert_eq!(held_wait_met(q), Some(true));
+        assert_eq!(held_front_wait(q), (10, true));
+        drain_now();
+        assert_eq!(held_len(q), 0, "the latched wait drains after the rewind");
         assert_eq!(release_com(q), 0);
         assert_eq!(release_com(gate), 0);
     }
@@ -1580,27 +1629,53 @@ mod tests {
     /// was registered: at 5 again, reaching 10 must publish after it.
     #[test]
     fn queued_wait_behind_blocked_work_does_not_latch_a_pre_registration_signal() {
-        let _test_guard = QUEUE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        alone_in_process(
+            "queue::tests::queued_wait_behind_blocked_work_does_not_latch_a_pre_registration_signal",
+            check_queued_wait_behind_work_no_pre_registration_latch,
+        );
+    }
+
+    fn check_queued_wait_behind_work_no_pre_registration_latch() {
         let (q, first, gate) = (make_queue(), make_fence(0), make_fence(0));
         wait_now(q, first, 1);
         crate::fence::set(gate, 10);
         wait_now(q, gate, 10);
         crate::fence::set(gate, 5);
         crate::fence::set(first, 1);
-        let held = lock(&queue(q).held);
-        assert_eq!(held.len(), 2);
-        match &held[1] {
-            Held::Wait(wait) => assert!(!wait.met()),
-            _ => panic!("second held item must be the gate wait"),
-        }
-        drop(held);
+        // A real drain passes the cleared front wait, then stops at the
+        // gate wait: the earlier 10 predates its registration, so at 5
+        // it must not have latched.
+        drain_now();
+        assert_eq!(held_len(q), 1);
+        assert_eq!(held_front_wait(q), (10, false));
         crate::fence::set(gate, 10);
-        let held = lock(&queue(q).held);
-        match &held[1] {
-            Held::Wait(wait) => assert!(wait.met()),
-            _ => panic!("second held item must be the gate wait"),
-        }
-        drop(held);
+        drain_now();
+        assert_eq!(held_len(q), 0);
+        assert_eq!(release_com(q), 0);
+        assert_eq!(release_com(first), 0);
+        assert_eq!(release_com(gate), 0);
+    }
+    /// The other behind-work half: a signal published after registration
+    /// (then rewound) does latch the wait, and a drain that reaches it
+    /// after the front wait clears passes it at the rewound value.
+    #[test]
+    fn queued_wait_behind_work_latches_a_post_registration_signal() {
+        alone_in_process(
+            "queue::tests::queued_wait_behind_work_latches_a_post_registration_signal",
+            check_queued_wait_behind_work_latches,
+        );
+    }
+
+    fn check_queued_wait_behind_work_latches() {
+        let (q, first, gate) = (make_queue(), make_fence(0), make_fence(0));
+        wait_now(q, first, 1);
+        wait_now(q, gate, 10);
+        crate::fence::set(gate, 10);
+        crate::fence::set(gate, 5);
+        crate::fence::set(first, 1);
+        assert_eq!(crate::fence::value(gate), 5);
+        drain_now();
+        assert_eq!(held_len(q), 0, "both waits drain; the gate latched at 10");
         assert_eq!(release_com(q), 0);
         assert_eq!(release_com(first), 0);
         assert_eq!(release_com(gate), 0);
