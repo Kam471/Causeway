@@ -57,9 +57,8 @@ pub(crate) struct Pending {
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
     warmed: AtomicBool,
-    /// Created by the title during its world's load (after the menu's hold,
-    /// before the render phases): made and kept, since the world draws it
-    /// within seconds ([`created`], `LARP_KEEP_WORLD_LOAD`).
+    /// Owns a world-load retention place. Set and cleared under QUEUE
+    /// (`LARP_WORLD_PIPE_SERIAL`; off: set by [`created`] alone).
     world: AtomicBool,
     /// A draw or dispatch of an earlier run used it ([`used`]): made before
     /// the title's world and kept, not released for its blob.
@@ -151,13 +150,18 @@ impl Pending {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).is_ok() {
             return;
         }
-        let (lock, done) = &DONE;
-        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let unavailable = if self.made.get().is_some() {
+        // With the serialization on, publish first (it returns the world-load
+        // place under QUEUE, upstream PR #6886); off, the old plain set under DONE.
+        let unavailable = if world_pipe_serial() {
+            self.publish(None);
+            matches!(self.made.get(), Some(None))
+        } else if self.made.get().is_some() {
             matches!(self.made.get(), Some(None))
         } else {
             self.made.set(None).is_ok()
         };
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
         done.notify_all();
         tracing::error!(pipeline = %self.key, unavailable, "pipeline: making panicked");
     }
@@ -168,7 +172,7 @@ impl Pending {
         }
         if let Some(why) = left_out(&self.shaders) {
             tracing::info!(pipeline = %self.key, reason = why, "pipeline: left out");
-            let _ = self.made.set(None);
+            self.publish(None);
             notify_done();
             return;
         }
@@ -297,16 +301,33 @@ impl Pending {
         }
         // A worker or the progress thread can pause retention while the driver builds.
         // A draw that asked meanwhile still wins under the queue lock in release_if_unasked.
-        let keep_finished = always_keep
-            || (made.is_some()
-                && retain_built_graphics(guarded, &GUARDED_BUILDS, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard));
+        // With the serialization on, the world place is re-read under QUEUE in
+        // release_if_unasked, so this sample only keeps drawn/quad candidates
+        // (and, through retain_built_graphics, still samples the guard for them
+        // when a world pipeline is among the guarded builds); off, the old
+        // snapshot above decides exactly as before.
+        let keep_finished = if world_pipe_serial() {
+            always_keep
+                || (made.is_some()
+                    && retain_built_graphics(
+                        keep_drawn || keep_quad || self.world.load(Ordering::Relaxed),
+                        &GUARDED_BUILDS,
+                        &DRAWN_COMMIT_LOW,
+                        refresh_drawn_commit_guard,
+                    )
+                    && (keep_drawn || keep_quad))
+        } else {
+            always_keep
+                || (made.is_some()
+                    && retain_built_graphics(guarded, &GUARDED_BUILDS, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard))
+        };
         if made.is_none() || !self.release_if_unasked(keep_finished) {
-            if world && made.is_some() {
+            if !world_pipe_serial() && world && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
             }
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
             kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
-            let _ = self.made.set(made);
+            self.publish(made);
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
@@ -324,15 +345,51 @@ impl Pending {
         }
     }
 
+    /// Publishes the terminal result of a make. With
+    /// `LARP_WORLD_PIPE_SERIAL` (on unless `0`/`off`; from larpcity/larp PR
+    /// #6886, ExzoTikStyle, GPL-3.0-or-later) a failed make returns its
+    /// world-load place under QUEUE, and a kept world-load pipeline is
+    /// counted there, so an admission that saw it unfinished while holding
+    /// QUEUE has finished accounting. Off: the old plain `set`.
+    fn publish(&self, made: Option<HostPipeline>) {
+        if !world_pipe_serial() {
+            let _ = self.made.set(made);
+            return;
+        }
+        let available = made.is_some();
+        if self.made.set(made).is_err() || self.computes() {
+            return;
+        }
+        let queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        if !available {
+            queue.return_world_place(self);
+        } else if self.world.load(Ordering::Relaxed) {
+            WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Leaves a disk-warmed pipeline available to be queued by its first
-    /// draw. An ask racing the warmup observes this change under QUEUE.
+    /// draw. An ask racing the warmup observes this change under QUEUE. With
+    /// the serialization on, a world-load place is re-checked (the world
+    /// flag and the commit guard) atomically under the same lock, and
+    /// returned when the place is released for low commit headroom; off,
+    /// the old check alone.
     pub(super) fn release_if_unasked(&self, keep_resident: bool) -> bool {
         if keep_resident {
             return false;
         }
-        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         if self.asked.load(Ordering::Relaxed) != u64::MAX {
             return false;
+        }
+        if world_pipe_serial() {
+            if kept_under_commit_guard(
+                self.world.load(Ordering::Relaxed),
+                DRAWN_COMMIT_LOW.load(Ordering::Relaxed),
+            ) {
+                return false;
+            }
+            queue.return_world_place(self);
         }
         self.warmed.store(true, Ordering::Relaxed);
         self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
@@ -1739,8 +1796,34 @@ pub(crate) fn shared(p: Pending) -> Arc<Pending> {
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
-/// shaders is skipped (`LARP_SKIP_PIPELINES`).
-fn queue(p: &Arc<Pending>) {
+/// shaders is skipped (`LARP_SKIP_PIPELINES`). With `LARP_WORLD_PIPE_SERIAL`
+/// a world-load creation reserves its place here first (under QUEUE,
+/// [`mark_for_world_load`]), and a pipeline the queue cannot build (no
+/// shaders, or a skipped one) takes no place; off, the old body below runs
+/// exactly (the caller marked it through [`world_load_admits`] first).
+fn queue(p: &Arc<Pending>, world_load: bool) {
+    if world_pipe_serial() {
+        if p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
+            return;
+        }
+        if world_load {
+            mark_for_world_load(p);
+        }
+        // One made and released already has its blob: its first draw makes
+        // it, unless the title created it during its world's load: a blob
+        // on disk is not a live pipeline, so that one is made and kept now.
+        let world = p.world.load(Ordering::Relaxed);
+        if queue_skips_warmed(p.warmed.load(Ordering::Relaxed), world) {
+            return;
+        }
+        // Only the used ones ([`warm`]) and the world's load: the rest are
+        // made at their first draw.
+        if !p.computes() && p.base.is_none() && !is_used(p) && !world {
+            return;
+        }
+        start(p, QUEUED);
+        return;
+    }
     // One made and released already has its blob: its first draw makes it,
     // unless the title created it during its world's load: a blob on disk
     // is not a live pipeline, so that one is made and kept now.
@@ -1775,7 +1858,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     // kept once made (`LARP_KEEP_WORLD_LOAD`, on unless `0`). Otherwise these
     // are made and let go with nothing asking, and the world's first frames
     // make them again at their draws.
-    if keep_world_load()
+    let world_load = keep_world_load()
         && !p.computes()
         && in_world_load(
             PHASES_HOOKED.load(Ordering::Relaxed),
@@ -1783,12 +1866,17 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
             PHASES_DONE.load(Ordering::Relaxed),
             HOLD_ENDED_MS.load(Ordering::Relaxed),
             crate::host::now_ms(),
-        )
-        && world_load_admits(&p)
-    {
-        p.world.store(true, Ordering::Relaxed);
+        );
+    if world_pipe_serial() {
+        // Reserve the place under QUEUE in [`queue`]; off, the old
+        // mark-then-queue sequence below decides exactly as before.
+        queue(&p, world_load);
+    } else {
+        if world_load && world_load_admits(&p) {
+            p.world.store(true, Ordering::Relaxed);
+        }
+        queue(&p, false);
     }
-    queue(&p);
     p
 }
 
@@ -1856,7 +1944,11 @@ fn world_load_cap(
 /// floor until then.
 static WORLD_LOAD_CAP: AtomicUsize = AtomicUsize::new(WORLD_LOAD_FLOOR);
 
-/// Creations the world's load has marked ([`world_load_admits`]).
+/// Outstanding world-load reservations, including pipelines already
+/// retained: with `LARP_WORLD_PIPE_SERIAL` a place is returned by
+/// [`Pending::publish`] or [`Pending::release_if_unasked`] when a make
+/// fails or is released under the commit guard, so the count is places
+/// in use, not places ever taken (off: places ever taken).
 static WORLD_LOAD_MARKED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether one more creation in the world's load may be marked to keep: not
@@ -1875,6 +1967,60 @@ fn world_load_admits(p: &Pending) -> bool {
         return false;
     }
     take_world_load_place(&WORLD_LOAD_MARKED, cap)
+}
+
+/// Reserves one retention place per unfinished creation, under the same
+/// lock as a worker deciding to release it (`LARP_WORLD_PIPE_SERIAL`, on
+/// unless `0`/`off`; from larpcity/larp PR #6886, ExzoTikStyle,
+/// GPL-3.0-or-later). `made`, the world flag, the commit guard and the cap
+/// are re-checked atomically under QUEUE, so concurrent creations of the
+/// same `Arc<Pending>` claim at most one place and a late world-load mark
+/// cannot be dropped from a stale sample. The sampling stride is the
+/// #6845 reading ([`world_load_reads_commit`] with [`commit_load_fast`]),
+/// kept: with the fast path off it samples at every stride multiple, cap
+/// or not. The pre-#6886 path is [`world_load_admits`] above, used with
+/// the serialization off.
+fn mark_for_world_load(p: &Pending) {
+    if p.made.get().is_some() {
+        return;
+    }
+    // Only contenders for a sampling stride serialize here. Hold SAMPLE
+    // through admission so a waiter sees the new count before deciding to
+    // poll again. Lock order: SAMPLE then GUARD_REFRESH (inside the
+    // refresh), released before QUEUE is taken.
+    static SAMPLE: Mutex<()> = Mutex::new(());
+    let needs_sample = || {
+        !p.world.load(Ordering::Relaxed)
+            && world_load_reads_commit(
+                WORLD_LOAD_MARKED.load(Ordering::Relaxed),
+                WORLD_LOAD_CAP.load(Ordering::Relaxed),
+                commit_load_fast(),
+            )
+    };
+    loop {
+        let sample_guard = needs_sample().then(|| SAMPLE.lock().unwrap_or_else(|e| e.into_inner()));
+        let sampled = sample_guard.is_some() && p.made.get().is_none() && needs_sample();
+        if sampled {
+            refresh_drawn_commit_guard();
+        }
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        if p.made.get().is_some() || p.world.load(Ordering::Relaxed) {
+            return;
+        }
+        let cap = WORLD_LOAD_CAP.load(Ordering::Relaxed);
+        let marked = WORLD_LOAD_MARKED.load(Ordering::Relaxed);
+        if !sampled && world_load_reads_commit(marked, cap, commit_load_fast()) {
+            // A reservation or refund reached a stride while we waited.
+            // Drop QUEUE (and SAMPLE) before taking either sampling lock
+            // or calling the OS.
+            continue;
+        }
+        if world_load_may_mark(marked, cap, DRAWN_COMMIT_LOW.load(Ordering::Relaxed)) {
+            WORLD_LOAD_MARKED.fetch_add(1, Ordering::Relaxed);
+            p.world.store(true, Ordering::Relaxed);
+        }
+        return;
+    }
 }
 
 /// Whether [`world_load_admits`] reads the commit guard first. On the
@@ -1905,6 +2051,20 @@ fn world_load_may_mark(marked: u64, cap: usize, commit_low: bool) -> bool {
 /// Whether `marked` creations so far leave room for one more under `cap`.
 fn under_world_load_cap(marked: u64, cap: usize) -> bool {
     usize::try_from(marked).is_ok_and(|marked| marked < cap)
+}
+
+/// Whether world-load pipeline reservations are serialized under QUEUE
+/// (`LARP_WORLD_PIPE_SERIAL`, on unless `0`/`off`; from larpcity/larp PR
+/// #6886, ExzoTikStyle, GPL-3.0-or-later): place reservation
+/// ([`mark_for_world_load`]) and worker completion release
+/// ([`Pending::release_if_unasked`]) re-check `made`, the world flag, the
+/// commit guard and the cap atomically under the same lock, and a failed
+/// or low-commit release returns the place ([`Pending::publish`],
+/// [`Queue::return_world_place`]). Off: the old racy mark in [`created`]
+/// through [`world_load_admits`] and the plain release check.
+fn world_pipe_serial() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_WORLD_PIPE_SERIAL"))
 }
 
 /// `LARP_KEEP_WORLD_LOAD` (on unless `0` or `off`) keeps the pipelines made
@@ -1997,14 +2157,14 @@ fn listed() {
                 return;
             };
             let p = shared(Pending::new(shaders, listed.graphics()));
-            queue(&p);
+            queue(&p, false);
             if !p.computes() && used_keys().is_some() && !p.used.load(Ordering::Relaxed) {
                 // Not used by any run: made at its first draw.
                 return;
             }
             queued += 1;
             if p.graphics.is_some() && with_variant.contains(p.key()) {
-                queue(&shared(Pending::quad_of(&p)));
+                queue(&shared(Pending::quad_of(&p)), false);
                 variants += 1;
             }
         };
@@ -2497,6 +2657,15 @@ struct Queue {
 }
 
 impl Queue {
+    /// Returns `p`'s world-load reservation, if it holds one. Called with
+    /// QUEUE held, so a place is returned at most once.
+    fn return_world_place(&self, p: &Pending) {
+        if p.world.load(Ordering::Relaxed) {
+            p.world.store(false, Ordering::Relaxed);
+            WORLD_LOAD_MARKED.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     const fn new() -> Self {
         Self {
             queued: VecDeque::new(),
@@ -3076,6 +3245,166 @@ mod tests {
         assert!(!take_world_load_place(&marked, 2));
         assert!(!take_world_load_place(&marked, 2));
         assert_eq!(marked.load(Ordering::Relaxed), 2);
+    }
+
+    // From larpcity/larp PR #6886 (ExzoTikStyle, GPL-3.0-or-later), adapted:
+    // `pending` is the local `shader` helper plus Pending::new, there is no
+    // make_with here (a failed build publishes None, as left_out/catch_make
+    // do), and the child pins LARP_WORLD_PIPE_SERIAL=1. The old
+    // take_world_load_place test above stays for the switch-off path.
+    mod world_admission {
+        use super::*;
+
+        // The commit guard, admission count and shader skip list are process-wide.
+        fn isolated(check: impl FnOnce()) {
+            const CHILD: &str = "LARP_TEST_WORLD_ADMISSION";
+            let thread = std::thread::current();
+            let name = thread.name().expect("named libtest thread");
+            if std::env::var(CHILD).as_deref() == Ok(name) {
+                // One existing reservation also keeps the test off the OS sampling stride.
+                WORLD_LOAD_MARKED.store(1, Ordering::Relaxed);
+                check();
+                return;
+            }
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(CHILD, name)
+                .env("LARP_SKIP_PIPELINES", "0123456789abcdef")
+                .env("LARP_KEEP_DRAWN_PIPELINES", "0")
+                .env("LARP_WARM_MANIFEST", "0")
+                .env("LARP_WORLD_PIPE_SERIAL", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        fn making() -> Arc<Pending> {
+            let p = Arc::new(Pending::new(vec![shader("vertex", "making")], None));
+            p.queue_state.store(MAKING, Ordering::Relaxed);
+            p
+        }
+
+        #[test]
+        fn marking_after_warmup_decided_to_release_keeps_the_pipeline() {
+            isolated(|| {
+                let p = making();
+                assert!(p.needs_blob_only(false));
+                queue(&p, true);
+                assert!(!p.release_if_unasked(false));
+                assert_eq!(p.queue_state.load(Ordering::Relaxed), MAKING);
+                assert!(!p.warmed.load(Ordering::Relaxed));
+                assert!(p.world.load(Ordering::Relaxed));
+            });
+        }
+
+        #[test]
+        fn two_creations_of_one_pipeline_reserve_one_place() {
+            isolated(|| {
+                let p = making();
+                // A second admission can start as soon as the first admission returns.
+                // Neither caller should have to publish the reservation afterwards.
+                mark_for_world_load(&p);
+                mark_for_world_load(&p);
+                assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 2);
+                assert!(p.world.load(Ordering::Relaxed));
+
+                let other = making();
+                let start = std::sync::Barrier::new(4);
+                std::thread::scope(|s| {
+                    for _ in 0..4 {
+                        s.spawn(|| {
+                            start.wait();
+                            queue(&other, true);
+                        });
+                    }
+                });
+                assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 3);
+                assert!(other.world.load(Ordering::Relaxed));
+            });
+        }
+
+        #[test]
+        fn finished_empty_and_skipped_pipelines_take_no_place() {
+            isolated(|| {
+                let finished = making();
+                assert!(finished.made.set(None).is_ok());
+                let empty = Arc::new(Pending::new(Vec::new(), None));
+                let skipped = Arc::new(Pending::new(vec![shader("pixel", "0123456789abcdef")], None));
+                for p in [finished, empty, skipped] {
+                    queue(&p, true);
+                    assert!(!p.world.load(Ordering::Relaxed), "marked {}", p.key());
+                    assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 1);
+                }
+                queue(&making(), true);
+                assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 2);
+            });
+        }
+
+        #[test]
+        fn a_failed_build_returns_its_reservation() {
+            isolated(|| {
+                for panics in [false, true] {
+                    let p = making();
+                    queue(&p, true);
+                    assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 2);
+                    if panics {
+                        p.catch_make(|| panic!("simulated build panic"));
+                    } else {
+                        p.publish(None);
+                    }
+                    assert!(matches!(p.made.get(), Some(None)));
+                    queue(&p, true);
+                    assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 1);
+                    assert!(!p.world.load(Ordering::Relaxed));
+                }
+            });
+        }
+
+        #[test]
+        fn a_commit_release_returns_its_place_and_cannot_bypass_the_guard() {
+            isolated(|| {
+                let p = making();
+                queue(&p, true);
+                assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 2);
+                DRAWN_COMMIT_LOW.store(true, Ordering::Relaxed);
+                assert!(p.release_if_unasked(false));
+                assert!(!p.world.load(Ordering::Relaxed));
+                queue(&p, true);
+                assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+                assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 1);
+                DRAWN_COMMIT_LOW.store(false, Ordering::Relaxed);
+                mark_for_world_load(&p);
+                assert!(p.world.load(Ordering::Relaxed));
+                assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 2);
+            });
+        }
+
+        #[test]
+        fn world_load_places_taken_at_once_never_pass_the_cap() {
+            isolated(|| {
+                for places in [1, 3, 7] {
+                    WORLD_LOAD_MARKED.store(1, Ordering::Relaxed);
+                    WORLD_LOAD_CAP.store(1 + places, Ordering::Relaxed);
+                    let pipelines: [_; 8] = std::array::from_fn(|_| making());
+                    let start = std::sync::Barrier::new(pipelines.len());
+                    std::thread::scope(|s| {
+                        for p in &pipelines {
+                            s.spawn(|| {
+                                start.wait();
+                                queue(p, true);
+                            });
+                        }
+                    });
+                    assert_eq!(pipelines.iter().filter(|p| p.world.load(Ordering::Relaxed)).count(), places);
+                    assert_eq!(WORLD_LOAD_MARKED.load(Ordering::Relaxed), 1 + places as u64);
+                }
+            });
+        }
     }
 
     #[test]
