@@ -110,3 +110,5 @@ These are not part of this repository. Each keeps its own licence.
 | VODKA PR #2858 | Ki4o112 | GPL-3.0-or-later | Pager release epochs and shortened Frame Warp missing-DLL status (`LARP_PAGER_EPOCH`), adapted. |
 | VODKA PR #2892 | skuza-oss/vodka | GPL-3.0-or-later | Release stale ray tracing tables between builds (`LARP_RT_TABLE_RELEASE`), adapted to this tree's single-table `LIVE` cache. |
 | VODKA PR #2886 | fantastic-candy | GPL-3.0-or-later | Stop leaking descriptor heap snapshots: per-thread reused range buffers under a generation instead of a leaked boxed list per heap make/drop (`LARP_DESC_SNAPSHOT_RELEASE`), adapted. |
+| VODKA PR #2855 | skuza-oss/vodka | GPL-3.0-or-later | Empty staging sets given back at once instead of queueing behind a live list (`LARP_STAGE_EMPTY_SET_FAST`), adapted; the upstream sweep reclaim was already covered here by larpcity PR #6885 (`LARP_STAGE_SLOT_RECLAIM`), so only the empty-set piece is ported. |
+| VODKA PR #2874 | skuza-oss/vodka | GPL-3.0-or-later | Creations already on disk skip their record copy in the save queue after the first scan (`LARP_CREATED_RECORD_SKIP`), adapted. |

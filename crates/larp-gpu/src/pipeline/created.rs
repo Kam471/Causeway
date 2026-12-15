@@ -156,6 +156,9 @@ impl Record {
 /// by hash); and the key lists ([`KEY_FILES`]).
 #[derive(Default)]
 struct Noted {
+    /// Shared after the first successful scan, when
+    /// LARP_CREATED_RECORD_SKIP is on. Only the saver takes the disk lock.
+    indexed: Option<Arc<HashSet<String>>>,
     keys: HashSet<String>,
     fresh: Vec<(String, Vec<u8>)>,
     shaders: HashSet<String>,
@@ -166,13 +169,25 @@ struct Noted {
 
 impl Noted {
     fn note(&mut self, key: &str, record: &Record, shaders: &[Arc<Shader>]) {
-        if self.keys.insert(key.to_owned()) {
+        if !self.keys.insert(key.to_owned()) {
+            return;
+        }
+        if !self.indexed.as_ref().is_some_and(|keys| keys.contains(key)) {
             self.fresh.push((key.to_owned(), record.body()));
-            for shader in shaders {
-                if self.shaders.insert(shader.hash.clone()) {
-                    self.fresh_shaders.push(Arc::clone(shader));
-                }
+        }
+        // Even a known pipeline can be missing a container in the separate shader file.
+        for shader in shaders {
+            if self.shaders.insert(shader.hash.clone()) {
+                self.fresh_shaders.push(Arc::clone(shader));
             }
+        }
+    }
+
+    /// Shares the first successful scan with later note calls, once.
+    /// With on off nothing is shared and every body is copied, as before.
+    fn share_index(&mut self, indexed: &Arc<HashSet<String>>, on: bool) {
+        if on {
+            self.indexed.get_or_insert_with(|| Arc::clone(indexed));
         }
     }
 }
@@ -233,7 +248,11 @@ pub(crate) fn waiting() -> bool {
 /// records, the hashes of the stored containers, each file's length up to
 /// its last whole record, and the key lists.
 struct Disk {
-    keys: HashSet<String>,
+    // Noted::keys already deduplicates this run's additions, including
+    // during a save. Keep the initial index immutable and count successful
+    // appends instead of storing a second copy of each new key.
+    initial_keys: Arc<HashSet<String>>,
+    added: usize,
     whole: u64,
     shaders: HashSet<String>,
     shaders_whole: u64,
@@ -256,7 +275,8 @@ impl Disk {
         drop(bytes);
         let (shaders, shaders_whole) = shader_index(&dir.join(SHADERS_FILE))?;
         Ok(Self {
-            keys,
+            initial_keys: Arc::new(keys),
+            added: 0,
             whole,
             shaders,
             shaders_whole,
@@ -399,8 +419,20 @@ fn save_to(
             }
         },
     };
+    // Share the scan with the recording threads from here on: creations
+    // already listed keep only their shaders in the queue. Records taken
+    // above (queued before the scan) already hold their bodies and still
+    // need the disk check below.
+    if crate::perf_flags::created_record_skip()
+        && let Some(noted) = noted.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        noted.share_index(&disk.initial_keys, true);
+    }
     let new_shaders: Vec<_> = fresh_shaders.into_iter().filter(|s| !disk.shaders.contains(&s.hash)).collect();
-    let new: Vec<_> = fresh.into_iter().filter(|(key, _)| !disk.keys.contains(key)).collect();
+    let new: Vec<_> = fresh
+        .into_iter()
+        .filter(|(key, _)| !disk.initial_keys.contains(key))
+        .collect();
     let new_listed: [Vec<String>; 3] =
         std::array::from_fn(|i| fresh_listed[i].iter().filter(|key| !disk.listed[i].contains(*key)).cloned().collect());
     if !new_shaders.is_empty() {
@@ -425,7 +457,8 @@ fn save_to(
         }
     }
     let count = new.len();
-    disk.keys.extend(new.into_iter().map(|(key, _)| key));
+    disk.added += count;
+    drop(new);
     for (list, mut new_keys) in new_listed.into_iter().enumerate() {
         if new_keys.is_empty() {
             continue;
@@ -453,7 +486,7 @@ fn save_to(
             }
         }
     }
-    Some(Ok((count, disk.keys.len())))
+    Some(Ok((count, disk.initial_keys.len() + disk.added)))
 }
 
 fn read_complete(input: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
@@ -828,6 +861,38 @@ mod tests {
         let mut stored = ListedShaders::new(&file);
         assert!(stored.resolve("pixel", "not in the file").is_none());
         for _ in 0..2 { assert!(Arc::ptr_eq(&live, &stored.resolve("pixel", &live.hash).unwrap())); }
+    }
+
+    #[test]
+    fn indexed_creations_skip_the_body_but_still_supply_missing_shaders() {
+        let shader = super::super::shader("pixel", b"missing from the shader file");
+        let shaders = std::slice::from_ref(&shader);
+        let mut record = Record::new(false);
+        record.shader(&shader);
+        let index = Arc::new(HashSet::from(["known".to_owned()]));
+
+        // Switch off: nothing is shared, so a known key still copies its body.
+        let mut off = Noted::default();
+        off.share_index(&index, false);
+        off.note("known", &record, shaders);
+        assert_eq!(off.fresh, [("known".to_owned(), record.body())]);
+
+        let mut noted = Noted::default();
+        let early = Record::new(false);
+        noted.note("early", &early, &[]);
+        noted.share_index(&index, true);
+        assert_eq!(std::mem::take(&mut noted.fresh), [("early".to_owned(), early.body())]);
+        noted.note("known", &record, shaders);
+        assert!(noted.fresh.is_empty());
+        assert_eq!(noted.fresh_shaders.len(), 1);
+        assert!(Arc::ptr_eq(&noted.fresh_shaders[0], &shader));
+
+        noted.note("new", &record, shaders);
+        noted.note("new", &record, shaders);
+        assert_eq!(std::mem::take(&mut noted.fresh), [("new".to_owned(), record.body())]);
+        noted.note("new", &record, shaders);
+        assert!(noted.fresh.is_empty());
+        assert_eq!(noted.fresh_shaders.len(), 1);
     }
 
     #[test]

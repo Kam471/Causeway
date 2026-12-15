@@ -834,6 +834,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Threads that stop recording give their spare descriptor staging slots back straight away.',
     detail: 'From larpcity PR #6885 by ExzoTikStyle (GPL-3.0-or-later), adapted to Causeway stage.rs: the mines registry is weak and pruned by the sweep (the registry lock is released before any mine is locked or dropped), and Mine returns only its unused slots from Drop, with the free-list guard released before its FrameSet retires its views. Default on in the layer; a "0" or "off" line restores the old strong-registry retention exactly (mines held strongly, never pruned, nothing returned on thread exit). Pure tests cover the slot return, its reuse and the registry prune over a real thread exit, plus an ignored native-D3D12 thread-exit test; not measured live yet, no shader-cache impact (runtime-only in the warm manifest).',
   },
+  LARP_STAGE_EMPTY_SET_FAST: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: a staging set that never published a view is given back at once instead of waiting as an empty record behind the oldest live list, so exited threads do not pile up empty records there.',
+    speed: 'meh', ...SAME,
+    simple: 'Empty descriptor staging sets finish straight away instead of queueing.',
+    detail: 'From VODKA pull request 2855 by skuza-oss/vodka (GPL-3.0-or-later), the empty-set piece only, adapted to Causeway stage.rs: Causeway already reclaims an exited thread mine unused slots through the weak registry of larpcity PR 6885, so the upstream sweep replacement is not ported; what was missing is that an ended set with no slots still queued an empty record behind every live list. Default on in the layer; a "0" or "off" line restores queueing every ended set alike exactly. Unit-tested (fast-path gate and a live-list drop); not measured live yet, no shader-cache impact (runtime-only in the warm manifest).',
+  },
+  LARP_CREATED_RECORD_SKIP: {
+    fps: 'not measured', risk: 'safe', why: 'On by default: on a warm start the first save scans the saved pipeline records, and creations already listed there no longer copy their record body into the save queue; their shaders are still collected in case the separate shader store lacks one.',
+    speed: 'meh', ...SAME,
+    simple: 'Pipelines already saved are not copied again on every start.',
+    detail: 'From VODKA pull request 2874 by skuza-oss/vodka (GPL-3.0-or-later), adapted to Causeway created.rs: the first successful scan is shared (an Arc index) with the noting thread, records queued before the scan are still checked by the writer, and the disk index stays immutable with successful appends counted instead of a second copy of each new key. Default on in the layer; a "0" or "off" line restores copying every first-seen record body exactly, with the same files written. Unit-tested (known, new, duplicate and pre-scan creations, missing shaders and the off path); not measured live yet, no shader-cache impact (record keys and formats unchanged, runtime-only in the warm manifest).',
+  },
   LARP_COPYBACK_RETAIN: {
     fps: 'not measured', risk: 'safe', why: 'On by default: a texture recorded for a readback copy stays alive until that copy has run, instead of being released while the copy is still in flight.',
     speed: 'meh', ...SAME,

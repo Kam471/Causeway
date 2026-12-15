@@ -304,6 +304,9 @@ const INVERTED = [
   'LARP_STARTUP_EXEC_IN_PLACE',
   // larpcity PR #6885 pickup: on in the build, a commented "0" line restores holding exited threads' slots
   'LARP_STAGE_SLOT_RECLAIM',
+  // VODKA PR #2855 empty-set piece and PR #2874 pickup: on in the build, commented "0" lines restore queueing empty sets and recopying saved records
+  'LARP_STAGE_EMPTY_SET_FAST',
+  'LARP_CREATED_RECORD_SKIP',
   // larpcity PR #6875 pickup: on in the build, a commented "0" line restores the old removal report
   'LARP_TDR_ADVICE',
   // larpcity PR #6904 pickup: on in the build, a commented "0" line restores the in-process dump
