@@ -1555,6 +1555,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_RECORD_SIDE_PARTS: { simple: 'Part of the extras pack: which parts the side thread records first.' },
   LARP_VIEW_FINISH_GUARD: { simple: 'Skips a missing entry instead of crashing.' },
   LARP_HEAPFEED_PRUNE: { simple: 'Skips memory copies that a later copy replaces anyway.' },
+  LARP_HEAP_LOCK_ALLOC: { simple: 'Heap copies whose views share one range need no tree nodes in span tracking.' },
   LARP_UPSCALER_SCALE: { pictureText: 'upscaled', simple: 'How much the picture is upscaled. 0.5 is the fast Performance choice.' },
   LARP_WIDE_FILLS: { simple: 'Groups small memory fills on the CPU instead of doing them one by one.' },
   LARP_TEXTURE_AT_CACHE: { simple: 'Each thread remembers texture lookups, so the CPU does less work.' },
