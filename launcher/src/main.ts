@@ -2182,7 +2182,7 @@ function fgWarnHtml(): string {
   if (fgIssue === 'oneframe') {
     text = `Streamline is showing only the title's frames (one per present), so DLSS frame generation is not producing frames. If it persists, the log's DLSS-G status line says why. Use the NGX generator if it keeps happening. You are only seeing the title's base frames.`
   } else if (fgIssue === 'budget') {
-    text = `Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so no frames are being generated. Lower the card/stream budget or texture detail, or use the NGX generator.`
+    text = `Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so no frames are being generated. Lower texture detail, or use the NGX generator.`
   } else if (fgIssue === 'off') {
     text = `It stopped generating frames and switched off after showing one frame per present. Streamline is showing only the title's frames (one per present); if it persists, the log's DLSS-G status line says why. Use the NGX generator if it keeps happening.`
   }
@@ -3495,7 +3495,7 @@ async function pollLog(): Promise<void> {
         fgIssue === 'oneframe'
           ? 'Streamline is showing only one frame per present, so DLSS frame generation is not producing frames. If it persists, the log DLSS-G status line says why; use NGX if it keeps happening.'
           : fgIssue === 'budget'
-            ? "Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so frame generation is not running. Lower the card/stream budget or texture detail, or use NGX."
+            ? "Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so frame generation is not running. Lower texture detail, or use NGX."
             : 'DLSS frame generation switched off. Check the Play page in Causeway.'
       void invoke('notify', { title: 'Causeway: frame generation is OFF', body }).catch(() => undefined)
       if (tab === 'play') redrawPreservingFocus()

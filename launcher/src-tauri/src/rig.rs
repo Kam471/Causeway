@@ -496,13 +496,14 @@ pub const RENAMED_OLD_TO_NEW: &[(&str, &str)] = &[
 
 /// Keys the layer or launcher owns in settings.ini: recognised everywhere, never counted and
 /// never flagged. The six extras of crates/larp-hle/src/settings/extras.rs, Legend's [layer]
-/// keys (allowlisting only suppresses a notice; this launcher never writes them), the
-/// machine-budget keys excluded from settings share (share.rs), and the title-owned words
-/// language and volume (each its own entry so deleting one is a one-line change).
+/// keys (allowlisting only suppresses a notice; this launcher never writes them), and the
+/// title-owned words language and volume (each its own entry so deleting one is a one-line
+/// change). The stream and card budgets are deliberately absent: the layer reads them from
+/// play/options.ini through launch.ps1, never from settings.ini, where they would be dead.
 pub const LAUNCHER_OWNED: &[&str] = &[
     "multiplayer", "coop", "next_start", "perf_panel", "support_zip", "copy_invite",
     "pipeline_cache_dir", "keep_graphics_pipelines", "audio_buffer", "audio_reverb",
-    "stream_budget", "card_budget", "language", "volume",
+    "language", "volume",
 ];
 
 /// Canonical (new) spellings of the risky [untested] keys (from Legend cce8ac1 settings guard):
@@ -2474,8 +2475,12 @@ mod tests {
         let cleared = ini_audit_in("people_texture_limit = ultra\npeople_texture_limit = default\n");
         assert!(cleared.risky_untested.is_empty() && cleared.untested_count == 0, "{cleared:?}");
         // launcher-owned keys are never flagged, whatever they hold
-        let owned = ini_audit_in("coop = host\npipeline_cache_dir = C:\\x\nsupport_zip = default\nmultiplayer = on\nstream_budget = 4000\n");
+        let owned = ini_audit_in("coop = host\npipeline_cache_dir = C:\\x\nsupport_zip = default\nmultiplayer = on\naudio_buffer = 100\n");
         assert_eq!(owned, IniAudit::default(), "{owned:?}");
+        // the stream/card budgets are read from play/options.ini by launch.ps1, so in settings.ini
+        // they are dead keys and must be reported rather than silently allowlisted
+        let dead = ini_audit_in("stream_budget = 4000\ncard_budget = high\n");
+        assert_eq!(dead.unknown_keys, vec!["stream_budget", "card_budget"], "{dead:?}");
         // BOM, quotes, spacing, trailing comments and case are forgiven
         let forgiving = ini_audit_in("\u{feff}PED_MAX_TEXTURE_QUALITY = \"Ultra\" ; note\nGrass_Lod = 1 # x\n");
         assert_eq!(forgiving.risky_untested, vec!["people_texture_limit"]);
