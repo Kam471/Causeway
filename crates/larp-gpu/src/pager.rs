@@ -108,7 +108,7 @@
 //! refusal and the wait from being missed.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{self, Relaxed}};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::{self, Relaxed}};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -200,6 +200,113 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
     ASKED.store(budget.unwrap_or(0), Relaxed);
 }
 
+/// Whether the 8 GB stream-pool headroom (with the split kept-drop log)
+/// is on: `LARP_STREAM_8GB_HEADROOM=0`/`off` restores Causeway's
+/// pre-port behaviour exactly (no automatic pool budget -- only an
+/// explicit `--stream-budget` lowers the title's -- and the kept-drop
+/// counts summed into the one old line). Read once and said.
+pub(crate) fn stream_8gb_headroom() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_STREAM_8GB_HEADROOM",
+            parse_stream_8gb_headroom(std::env::var("LARP_STREAM_8GB_HEADROOM").ok().as_deref()),
+            "stream-pool 8 GB headroom and split kept-drop log",
+        )
+    })
+}
+
+/// `LARP_STREAM_8GB_HEADROOM`: on unless `0` or `off` (trimmed, any case).
+fn parse_stream_8gb_headroom(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(v) => {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off")
+        }
+    }
+}
+
+/// Automatic pool budget, or zero to keep the title's. The 10 GiB gate
+/// uses dedicated memory on discrete cards. On UMA that can be just a
+/// reservation, so use the WDDM local budget before `--card-budget`
+/// instead. The process share uses the capped budget from the same
+/// sample (larpcity/larp PR #6865, aptenstudio, GPL-3.0-or-later).
+///
+/// The title's budgets are sized for a console's memory and it asks the
+/// system nothing, so on an 8 GB card the unasked-for budget streams past
+/// what the card can hold beside the title's other memory and the
+/// layer's own heaps. The room is the process budget, capped by the
+/// dedicated memory on a discrete card and the system budget on UMA.
+/// With `headroom` a discrete card's share is that room less
+/// [`DISCRETE_REST`], which leaves a fixed amount for the title's other
+/// memory and the layer's heaps rather than a part that shrinks with
+/// the card, so the share grows by all the room beyond that rest.
+/// Without it the share is a third of the room, as before (#6865's
+/// predecessor). On UMA the share is a third either way, as the
+/// system's other memory comes out of the same budget.
+///
+/// The share is held at [`AUTO_FLOOR`] at least: on a 6 GB card (a
+/// process budget of about 5.1 GB) the room less the rest is about
+/// 1.1 GB, and the title cannot fit what it must show in that. It then
+/// retries refused loads without end, which burns the CPU, leaves
+/// roads, faces and lights unloaded and ends in a crash. At the floor
+/// the card's use can pass its budget by some hundreds of MB, which
+/// the system places in the PC's memory. [`lower_budget`] still only
+/// ever lowers.
+fn auto_stream_budget_for_adapter(
+    figures: Option<crate::cardmem::Figures>,
+    dedicated: u64,
+    uma: Option<bool>,
+    headroom: bool,
+) -> u64 {
+    let (Some(figures), Some(uma)) = (figures, uma) else {
+        return 0;
+    };
+    // A reported zero on UMA means exhaustion, even if the system budget
+    // is also zero or above the gate. Missing telemetry was handled above.
+    if uma && figures.budget == 0 {
+        return AUTO_FLOOR;
+    }
+    let limit = if uma { figures.system } else { dedicated };
+    if limit == 0 || limit >= (10 << 30) {
+        return 0;
+    }
+    let room = figures.budget.min(limit);
+    let third = (room / 3) & !0xFFFF;
+    // Keep the discrete policy. On UMA even a sub-page share needs the
+    // floor, since returning zero would leave the entire title pool intact.
+    if !uma && third == 0 {
+        return 0;
+    }
+    let share = if uma {
+        third
+    } else if headroom {
+        room.saturating_sub(DISCRETE_REST) & !0xFFFF
+    } else {
+        third
+    };
+    share.max(AUTO_FLOOR)
+}
+
+/// The least automatic pool budget (a multiple of 64 KiB).
+const AUTO_FLOOR: u64 = 2400 << 20;
+
+/// What a discrete card's automatic budget leaves of the room: the
+/// title's memory outside the pool, the layer's own heaps and a reserve.
+const DISCRETE_REST: u64 = 4 << 30;
+
+/// Where the title's pool budget came from: [`BUDGET_TITLES`] until
+/// [`lower_budget`] lowers it.
+static BUDGET_FROM: AtomicU8 = AtomicU8::new(BUDGET_TITLES);
+const BUDGET_TITLES: u8 = 0;
+const BUDGET_ASKED: u8 = 1;
+const BUDGET_AUTO: u8 = 2;
+
+/// Only lower a nonempty pool when a smaller, nonzero budget was selected.
+fn lower_pool_budget(own: u64, asked: u64) -> Option<u64> {
+    (asked != 0 && own != 0 && asked < own).then_some(asked)
+}
 /// The budget the launch asked for (`larp run --stream-budget`) takes
 /// the place of the title's, with the category budgets lowered in its
 /// ratio.
@@ -222,21 +329,50 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// refused where the use equals the budget). Only lower: one at or above
 /// the title's leaves the title's.
 fn lower_budget() {
-    let asked = ASKED.load(Relaxed) & !0xFFFF;
-    if asked == 0 {
+    let requested = ASKED.load(Relaxed) & !0xFFFF;
+    let (asked, from, source) = if requested != 0 {
+        (requested, BUDGET_ASKED, "--stream-budget")
+    } else if !stream_8gb_headroom() {
         return;
-    }
+    } else {
+        let Some(host) = crate::host::host() else { return };
+        let uma = host.uma_classification();
+        let dedicated = if uma == Some(false) { host.adapter_memory() } else { 0 };
+        let asked = auto_stream_budget_for_adapter(crate::cardmem::figures(), dedicated, uma, true);
+        if asked == 0 {
+            return;
+        }
+        let source = if uma == Some(true) {
+            "auto for this UMA adapter's WDDM memory budget"
+        } else {
+            "auto for this card's memory"
+        };
+        (asked, BUDGET_AUTO, source)
+    };
     let t = title();
     // SAFETY: the title's pool budget, eight bytes in its mapped image.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
-    if own == 0 || asked >= own {
-        tracing::warn!(
-            asked_mb = asked >> 20,
-            title_mb = own >> 20,
-            "streamed memory: the budget asked for (--stream-budget) is not below the title's, which stays"
-        );
+    let Some(asked) = lower_pool_budget(own, asked) else {
+        // Only a launch option that cannot take effect is worth a warning;
+        // an automatic share at or above the title's pool is expected on
+        // cards with the room for it.
+        if from == BUDGET_ASKED {
+            tracing::warn!(
+                asked_mb = asked >> 20,
+                title_mb = own >> 20,
+                "streamed memory: the budget asked for ({}) is not below the title's, which stays",
+                source
+            );
+        } else {
+            tracing::info!(
+                asked_mb = asked >> 20,
+                title_mb = own >> 20,
+                "streamed memory: the budget asked for ({}) is not below the title's, which stays",
+                source
+            );
+        }
         return;
-    }
+    };
     let mut categories = [[0u64; 2]; CATEGORIES];
     for (i, c) in categories.iter_mut().enumerate() {
         let at = (t.categories + i * 8) as *mut u64;
@@ -252,11 +388,13 @@ fn lower_budget() {
     // SAFETY: the title's pool budget, as above.
     unsafe { (t.budget as *mut u64).write_volatile(asked) };
     APPLIED.store(asked, Relaxed);
+    BUDGET_FROM.store(from, Relaxed);
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
-        "streamed memory: the title's pool budget lowered from {} MB to {} MB (--stream-budget), its category budgets from {} MB to {} MB",
+        "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
         own >> 20,
         asked >> 20,
+        source,
         mb(0),
         mb(1)
     );
@@ -1604,10 +1742,11 @@ const STARVED_REFUSALS: f64 = 10_000.0;
 /// Whether [`budget_starved`] has said its line.
 static STARVED_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether `refused` hand-outs in one period show a budget asked for at launch
-/// (`asked`, bytes; 0: none) keeping the pool full.
-fn starved_by_asked(asked: u64, refused: f64) -> bool {
-    asked != 0 && refused >= STARVED_REFUSALS
+/// Whether `refused` hand-outs in one period show a budget asked for at
+/// launch (`from` is [`BUDGET_ASKED`]; an automatic or the title's own
+/// budget never warns) keeping the pool full.
+fn starved_by_asked(from: u8, refused: f64) -> bool {
+    from == BUDGET_ASKED && refused >= STARVED_REFUSALS
 }
 
 /// Says once, as a warning, that the budget asked for at launch
@@ -1616,7 +1755,7 @@ fn starved_by_asked(asked: u64, refused: f64) -> bool {
 /// missing. `LARP_BUDGET_WARN=0` keeps it quiet.
 fn budget_starved(refused: f64) {
     let asked = APPLIED.load(Relaxed);
-    if !starved_by_asked(asked, refused) || STARVED_SAID.load(Relaxed) {
+    if !starved_by_asked(BUDGET_FROM.load(Relaxed), refused) || STARVED_SAID.load(Relaxed) {
         return;
     }
     if std::env::var("LARP_BUDGET_WARN").is_ok_and(|v| v.trim() == "0") {
@@ -1780,17 +1919,18 @@ mod kept_tests {
 
 #[cfg(test)]
 mod starved_tests {
-    use super::{starved_by_asked, starved_line};
+    use super::{BUDGET_ASKED, BUDGET_AUTO, BUDGET_TITLES, starved_by_asked, starved_line};
 
     #[test]
     fn only_a_budget_asked_for_and_thousands_refused_warn() {
         // #4320's report: 28,034,417 refusals a minute under 2600 MB asked for.
-        assert!(starved_by_asked(2600 << 20, 28_034_417.0));
+        assert!(starved_by_asked(BUDGET_ASKED, 28_034_417.0));
         // A budget the user did not ask for never warns.
-        assert!(!starved_by_asked(0, 28_034_417.0));
+        assert!(!starved_by_asked(BUDGET_AUTO, 28_034_417.0));
+        assert!(!starved_by_asked(BUDGET_TITLES, 28_034_417.0));
         // A start-up blip, and the boundary.
-        assert!(!starved_by_asked(2600 << 20, 9_999.0));
-        assert!(starved_by_asked(2600 << 20, 10_000.0));
+        assert!(!starved_by_asked(BUDGET_ASKED, 9_999.0));
+        assert!(starved_by_asked(BUDGET_ASKED, 10_000.0));
 
         let line = starved_line(2600 << 20, 28_034_417.0);
         assert!(line.contains("2600 MB"), "{line}");
@@ -1800,6 +1940,116 @@ mod starved_tests {
     }
 }
 
+#[cfg(test)]
+mod auto_budget_tests {
+    use super::{AUTO_FLOOR, auto_stream_budget_for_adapter, lower_pool_budget, parse_stream_8gb_headroom};
+
+    const MIB: u64 = 1 << 20;
+
+    fn sample(system: u64, budget: u64) -> Option<crate::cardmem::Figures> {
+        Some(crate::cardmem::Figures { budget, system, used: 0 })
+    }
+
+    fn discrete(dedicated_mib: u64, budget_mib: u64, headroom: bool) -> u64 {
+        auto_stream_budget_for_adapter(sample(9 << 30, budget_mib * MIB), dedicated_mib * MIB, Some(false), headroom)
+    }
+
+    #[test]
+    fn headroom_switch_is_on_unless_zero_or_off() {
+        assert!(parse_stream_8gb_headroom(None));
+        assert!(parse_stream_8gb_headroom(Some("1")));
+        assert!(!parse_stream_8gb_headroom(Some("0")));
+        assert!(!parse_stream_8gb_headroom(Some("off")));
+        assert!(!parse_stream_8gb_headroom(Some(" OFF ")));
+    }
+
+    /// The budget table (larpcity/larp PR #6865, aptenstudio): a discrete
+    /// card under the 10 GiB gate gets the room (the lesser of the
+    /// process budget and the dedicated memory) less 4 GiB with the
+    /// headroom on, a third of the room with it off, never below the
+    /// floor; at or over the gate the title's own budget stays.
+    #[test]
+    fn discrete_budget_table_6_7_8_10_16_gb() {
+        // 6 GB: the room less the rest is about 1.1 GB, so the floor holds either way.
+        assert_eq!(discrete(6_144, 5_226, true), AUTO_FLOOR);
+        assert_eq!(discrete(6_144, 5_226, false), AUTO_FLOOR);
+        // 7 GB.
+        assert_eq!(discrete(7_168, 6_500, true), 2_404 << 20);
+        assert_eq!(discrete(7_168, 6_500, false), AUTO_FLOOR);
+        // 8 GB: a third of 7,188 is 2,396, under the floor; the headroom clears it.
+        assert_eq!(discrete(7_956, 7_188, true), 3_092 << 20);
+        assert_eq!(discrete(7_956, 7_188, false), AUTO_FLOOR);
+        // The room is capped by the dedicated memory as well as the budget.
+        assert_eq!(discrete(7_956, 9_000, true), (7_956 - 4_096) << 20);
+        // Exactly the floor at 6,496 MiB of room.
+        assert_eq!(discrete(7_956, 6_496, true), AUTO_FLOOR);
+        // 10 GB and 16 GB: over the gate, nothing automatic.
+        assert_eq!(discrete(10_240, 9_100, true), 0);
+        assert_eq!(discrete(10_240, 9_100, false), 0);
+        assert_eq!(discrete(16_384, 15_000, true), 0);
+        assert_eq!(AUTO_FLOOR & 0xFFFF, 0);
+    }
+
+    #[test]
+    fn discrete_budget_aligns_and_handles_missing_figures() {
+        let raw = |dedicated_bytes: u64, budget_bytes: u64| {
+            auto_stream_budget_for_adapter(sample(9 << 30, budget_bytes), dedicated_bytes, Some(false), true)
+        };
+        // Unaligned OS budgets round down to whole 64 KiB pages.
+        assert_eq!(raw(7_956 * MIB, 7_188 * MIB + 0x1234), 3_092 << 20);
+        assert_eq!(raw(7_956 * MIB, 7_188 * MIB + 0x1_0000), (3_092 << 20) + 0x1_0000);
+        assert_eq!(auto_stream_budget_for_adapter(None, 8 << 30, Some(false), true), 0);
+        assert_eq!(auto_stream_budget_for_adapter(sample(9 << 30, 8 << 30), 8 << 30, None, true), 0);
+        assert_eq!(discrete(0, 8_192, true), 0);
+        // A discrete share that rounds to zero stays zero (the old policy):
+        // a room under three 64 KiB pages thirds to nothing.
+        assert_eq!(raw(100_000, 100_000), 0);
+    }
+
+    #[test]
+    fn discrete_headroom_never_falls_below_a_third_or_the_floor() {
+        let mut previous = 0;
+        for room_mib in (64..10_240).step_by(64) {
+            let room = room_mib * MIB;
+            let least = ((room / 3) & !0xFFFF).max(AUTO_FLOOR);
+            let asked = discrete(room_mib, room_mib, true);
+            assert!(asked >= least, "room {room_mib} MiB: {asked} below {least}");
+            assert_eq!(asked & 0xFFFF, 0, "room {room_mib} MiB: not whole 64 KiB pages");
+            assert!(asked >= previous, "room {room_mib} MiB: {asked} below {previous}");
+            previous = asked;
+        }
+    }
+
+    #[test]
+    fn uma_budget_is_a_third_either_way() {
+        let uma = |system: u64, budget: u64, headroom: bool| {
+            auto_stream_budget_for_adapter(sample(system, budget), 128 << 20, Some(true), headroom)
+        };
+        assert_eq!(uma(9 << 30, 9 << 30, true), 3 << 30);
+        assert_eq!(uma(9 << 30, 9 << 30, false), 3 << 30);
+        assert_eq!(uma(6 << 30, 6 << 30, true), AUTO_FLOOR);
+        // The gate is the uncapped system budget on UMA.
+        assert_eq!(uma(10 << 30, 6 << 30, true), 0);
+        // A reported zero process budget on UMA means exhaustion: the floor.
+        assert_eq!(uma(9 << 30, 0, true), AUTO_FLOOR);
+    }
+
+    #[test]
+    fn only_a_lower_nonzero_budget_takes_the_title_pools_place() {
+        let share = discrete(7_956, 7_188, true);
+        // Just under the gate the share can exceed a title's pool: then
+        // the title's stays (logged at info when automatic), while a
+        // larger pool still lowers to it.
+        let big = discrete(10_200, 9_100, true);
+        assert_eq!(big, (9_100 - 4_096) * MIB);
+        assert_eq!(lower_pool_budget(4_000 * MIB, big), None);
+        assert_eq!(lower_pool_budget(6_000 * MIB, big), Some(big));
+        assert_eq!(lower_pool_budget(share, share), None);
+        assert_eq!(lower_pool_budget(6_000 * MIB, share), Some(share));
+        assert_eq!(lower_pool_budget(6_000 * MIB, 0), None);
+        assert_eq!(lower_pool_budget(0, share), None);
+    }
+}
 #[cfg(test)]
 mod backoff_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};

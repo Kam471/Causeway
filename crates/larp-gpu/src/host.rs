@@ -15661,6 +15661,24 @@ impl Host {
         Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 
+    /// Dedicated video memory in bytes, or 0 if unavailable. On UMA this
+    /// can be just a reservation. Unlike [`Self::video_memory`]'s budget
+    /// this does not move with other processes or `--card-budget`
+    /// (larpcity/larp PR #6865, aptenstudio, GPL-3.0-or-later).
+    pub(crate) fn adapter_memory(&self) -> u64 {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .map_or(0, |d| d.DedicatedVideoMemory as u64)
+    }
+
+    /// Whether the host device reports a Unified Memory Architecture
+    /// (APU / integrated GPU); `None` if the device cannot be asked, so
+    /// the caller keeps the unknown case apart (PR #6865).
+    pub(crate) fn uma_classification(&self) -> Option<bool> {
+        device_traits(&self.device).map(|(_, uma)| uma)
+    }
+
     /// Whether the host GPU adapter is an AMD GPU (`VendorId == 0x1002`).
     pub(crate) fn is_amd(&self) -> bool {
         self.adapter

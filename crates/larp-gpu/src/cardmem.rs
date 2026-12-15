@@ -320,9 +320,9 @@ static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
 // What was given up and what went past the target, since the last line.
 const LOOKS: usize = 0;
 const LOOKS_OVER: usize = 1;
-/// Kept textures dropped for the target, and their bytes.
-pub(crate) const KEPT_DROPPED: usize = 2;
-pub(crate) const KEPT_DROPPED_BYTES: usize = 3;
+/// Kept textures dropped for the target, and their bytes ([`KeptDrop`]).
+const KEPT_DROPPED: usize = 2;
+const KEPT_DROPPED_BYTES: usize = 3;
 /// Textures placed in a heap made past the target (no room in the heaps
 /// there were), and textures larger than a heap, given one of their own.
 pub(crate) const PAST_TARGET: usize = 4;
@@ -333,7 +333,11 @@ pub(crate) const OWN_HEAP: usize = 5;
 pub(crate) const PLACED: usize = 6;
 pub(crate) const PLACED_SMALL: usize = 7;
 pub(crate) const PLACED_SMALL_SAVED: usize = 8;
-const COUNTS: usize = 9;
+/// Kept textures dropped because the kept side was over its own ceiling,
+/// and their bytes ([`KeptDrop`]).
+const KEPT_CEILING: usize = 9;
+const KEPT_CEILING_BYTES: usize = 10;
+const COUNTS: usize = 11;
 
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -342,6 +346,39 @@ pub(crate) fn add(what: usize, n: u64) {
     COUNT[what].fetch_add(n, Relaxed);
 }
 
+/// Why a kept texture (`crate::mips` `Store::trim`) left the store: each
+/// reason has its own counts on the line, so drops for the card's target
+/// are told apart from the kept side's own trimming (larpcity/larp
+/// PR #6865, aptenstudio, GPL-3.0-or-later).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeptDrop {
+    /// The card's use or its target asked for the room.
+    Target,
+    /// The kept side was over its ceiling, whatever the card's use.
+    Ceiling,
+}
+
+impl KeptDrop {
+    /// Its count of textures and its count of their bytes.
+    fn counts(self) -> [usize; 2] {
+        match self {
+            KeptDrop::Target => [KEPT_DROPPED, KEPT_DROPPED_BYTES],
+            KeptDrop::Ceiling => [KEPT_CEILING, KEPT_CEILING_BYTES],
+        }
+    }
+}
+
+/// Counts a kept texture of `bytes` dropped for `why`.
+pub(crate) fn kept_dropped(why: KeptDrop, bytes: u64) {
+    count_kept_drop(&COUNT, why, bytes);
+}
+
+/// [`kept_dropped`] into the counts `count`.
+fn count_kept_drop(count: &[AtomicU64; COUNTS], why: KeptDrop, bytes: u64) {
+    let [textures, of_bytes] = why.counts();
+    count[textures].fetch_add(1, Relaxed);
+    count[of_bytes].fetch_add(bytes, Relaxed);
+}
 /// The budget's part of the account's line (`crate::hostmem` `line`), with
 /// `kept` bytes of kept textures and the account `a`; the counts are since
 /// the last call.
@@ -372,26 +409,110 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     });
     format!(
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
-         is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
-         it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
-         placed {} on 4 KiB, {} MB less than at 64 KiB",
+         is with the required){heaps}; {}",
         mb(f.target()),
         mb(f.budget),
         if f.budget < f.system { " (--card-budget)" } else { "" },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
-        c[LOOKS_OVER],
-        c[LOOKS],
-        c[KEPT_DROPPED],
-        mb(c[KEPT_DROPPED_BYTES]),
-        c[PAST_TARGET],
-        c[OWN_HEAP],
-        c[PLACED],
-        c[PLACED_SMALL],
-        mb(c[PLACED_SMALL_SAVED]),
+        since_line(&c, crate::pager::stream_8gb_headroom()),
     )
 }
 
+/// The counts `c` of [`line`], taken since the last line. With the split
+/// on (`LARP_STREAM_8GB_HEADROOM`) the target's drops and the ceiling's
+/// are said apart, each with its own MB; with it off they are summed
+/// into the one old clause exactly.
+fn since_line(c: &[u64; COUNTS], split: bool) -> String {
+    let mb = |b: u64| b >> 20;
+    if split {
+        format!(
+            "since the last line: {} of {} looks over the target, {} kept textures dropped for it ({} MB) and {} for the \
+             kept side's ceiling ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} \
+             streamed textures placed {} on 4 KiB, {} MB less than at 64 KiB",
+            c[LOOKS_OVER],
+            c[LOOKS],
+            c[KEPT_DROPPED],
+            mb(c[KEPT_DROPPED_BYTES]),
+            c[KEPT_CEILING],
+            mb(c[KEPT_CEILING_BYTES]),
+            c[PAST_TARGET],
+            c[OWN_HEAP],
+            c[PLACED],
+            c[PLACED_SMALL],
+            mb(c[PLACED_SMALL_SAVED]),
+        )
+    } else {
+        format!(
+            "since the last line: {} of {} looks over the target, {} kept textures dropped for \
+             it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
+             placed {} on 4 KiB, {} MB less than at 64 KiB",
+            c[LOOKS_OVER],
+            c[LOOKS],
+            c[KEPT_DROPPED] + c[KEPT_CEILING],
+            mb(c[KEPT_DROPPED_BYTES] + c[KEPT_CEILING_BYTES]),
+            c[PAST_TARGET],
+            c[OWN_HEAP],
+            c[PLACED],
+            c[PLACED_SMALL],
+            mb(c[PLACED_SMALL_SAVED]),
+        )
+    }
+}
+
+#[cfg(test)]
+mod kept_drop_tests {
+    use super::*;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    /// A kept texture dropped for the card's target and those dropped for
+    /// the kept side's own ceiling land in counts of their own, of sizes
+    /// that differ per reason, so one counted under the other shows.
+    #[test]
+    fn kept_drops_are_counted_by_their_reason() {
+        let count: [AtomicU64; COUNTS] = std::array::from_fn(|_| AtomicU64::new(0));
+        count_kept_drop(&count, KeptDrop::Target, 5 << 20);
+        count_kept_drop(&count, KeptDrop::Ceiling, 3 << 20);
+        count_kept_drop(&count, KeptDrop::Ceiling, 4 << 20);
+        let c: [u64; COUNTS] = std::array::from_fn(|i| count[i].load(Relaxed));
+        let mut want = [0u64; COUNTS];
+        want[KEPT_DROPPED] = 1;
+        want[KEPT_DROPPED_BYTES] = 5 << 20;
+        want[KEPT_CEILING] = 2;
+        want[KEPT_CEILING_BYTES] = 7 << 20;
+        assert_eq!(c, want);
+    }
+
+    fn counts() -> [u64; COUNTS] {
+        let mut c: [u64; COUNTS] = std::array::from_fn(|i| 100 + i as u64);
+        c[KEPT_DROPPED] = 2;
+        c[KEPT_DROPPED_BYTES] = 11 << 20;
+        c[KEPT_CEILING] = 7;
+        c[KEPT_CEILING_BYTES] = 13 << 20;
+        c
+    }
+
+    /// The line says the target's drops "for it" and the ceiling's apart,
+    /// each with its own MB, among counts that all differ.
+    #[test]
+    fn the_line_says_the_targets_and_the_ceilings_drops_apart() {
+        let text = since_line(&counts(), true);
+        assert!(
+            text.contains("2 kept textures dropped for it (11 MB) and 7 for the kept side's ceiling (13 MB), "),
+            "{text}"
+        );
+        assert!(text.starts_with("since the last line: 101 of 100 looks over the target, "), "{text}");
+    }
+
+    /// With the split off the two reasons are summed into the one old
+    /// clause, as before the port.
+    #[test]
+    fn the_line_sums_both_reasons_when_the_split_is_off() {
+        let text = since_line(&counts(), false);
+        assert!(text.contains("9 kept textures dropped for it (24 MB), "), "{text}");
+        assert!(!text.contains("ceiling"), "{text}");
+    }
+}
 #[cfg(test)]
 mod near_tests {
     use super::*;
