@@ -210,15 +210,22 @@ function fieldScore(word: string, f: Field, exact: number, prefix: number, wordP
 
 function parseQuery(query: string) {
   const words = commandWords(query)
-  return { words, normalized: words.join(' '), phrase: query.trim().toLowerCase() }
+  const phrase = query.trim().toLowerCase()
+  // A pasted key should never select an action just because the script lacks it.
+  const key = /^larp[\s_-]/.test(phrase) ? words.join('_').toUpperCase() : ''
+  return { words, key, normalized: words.join(' '), phrase }
 }
 
-function rank(item: CommandItem, { words, normalized, phrase }: ReturnType<typeof parseQuery>): number | null {
+function rank(item: CommandItem, { words, key, normalized, phrase }: ReturnType<typeof parseQuery>): number | null {
   if (!words.length) return 0
+  if (key) {
+    const name = item.switchName?.toUpperCase()
+    if (!name?.startsWith(key)) return null
+    return name === key ? 2 : 1
+  }
   const f = searchFields(item)
-  // A full technical name or its short form must outrank even a perfect title
-  // match (100 per word plus at most 40). Hints can mention neighboring switches.
-  if (item.switchName && normalized === 'larp ' + f.short.lower) return words.length * 100 + 60
+  // A short switch name must outrank even a perfect title match (100 per
+  // word plus at most 40). Hints can mention neighboring switches.
   if (item.switchName && normalized === f.short.lower) return words.length * 100 + 50
   let score = 0
   for (const word of words) {

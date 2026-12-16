@@ -45,3 +45,14 @@ test('searching again uses the latest text when an entry changes', () => {
   assert.equal(searchCommands([entry], 'figgarden').length, 0)
   assert.equal(searchCommands([entry], 'sea').length, 1)
 })
+
+test('explicit keys only match the script, even when a hint or command is similar', () => {
+  const names = (query: string) => searchCommands(index, query).map(item => item.switchName)
+  assert.deepEqual(names('LARP_UPSCALER_SCALE'), ['LARP_UPSCALER_SCALE'])
+  assert.deepEqual(names('LARP_NOT_IN_THIS_SCRIPT'), [])
+  assert.deepEqual(names('LARP_CHECK_UPDATES'), [])
+  const hdr = names('larp hdr')
+  assert.equal(hdr[0], 'LARP_HDR')
+  assert.ok(hdr.length > 1 && hdr.every(name => name?.startsWith('LARP_HDR')))
+  assert.ok(names('larp_').every(Boolean))
+})

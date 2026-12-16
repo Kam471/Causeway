@@ -222,6 +222,7 @@ try {
   await palette.fill('LARP_UPSCALER_SCALE')
   const active = full.locator('#command-results [aria-selected="true"]')
   assert.match(await active.locator('.cw-command-sub').textContent(), /^LARP_UPSCALER_SCALE · /)
+  assert.equal(await full.locator('#command-results [role="option"]').count(), 1)
   await full.keyboard.press('Control+a')
   assert.equal(await palette.evaluate(e => e.selectionEnd - e.selectionStart), 'LARP_UPSCALER_SCALE'.length)
   // Exercise Ctrl+V dispatch without reading or writing the desktop clipboard.
