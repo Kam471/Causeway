@@ -57,6 +57,7 @@ export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
       'Optional runtimes now opens Game files and add-ons directly. VISE 0.6.2 is available there.',
       'Co-op uses FasterMP p11.199 (build 194). Hosts and guests need the same build, so update together.',
       'Layer v45 adds optional texture filtering under Graphics. Original keeps your current filtering.',
+      'On the standard script, Automatic uses bundled shaders when available. Translator only disables replacements.',
     ],
   },
   {

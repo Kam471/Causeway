@@ -179,10 +179,36 @@ impl Daily {
         self.get(name).is_some()
     }
 
-    /// What the daily script does for a switch: on with the value of its last active line,
-    /// else off with the value of its first line.
+    /// The release script tries the bundled folder, then sets "0" only if
+    /// that failed. Treat this particular guarded pair as Automatic. Do not
+    /// infer semantics from arbitrary PowerShell or from the comments.
+    pub fn automatic_shaders(&self, s: &Switch) -> bool {
+        if s.name != "LARP_SHADER_REPLACE" {
+            return false;
+        }
+        let mut active = s.lines.iter().filter(|line| !line.off);
+        let (Some(pack), Some(fallback), None) = (active.next(), active.next(), active.next()) else {
+            return false;
+        };
+        if !pack.val.starts_with("Join-Path ") || fallback.val != "\"0\"" {
+            return false;
+        }
+        let guarded = |line: &Line, expected: &str| {
+            parse_line(&self.lines[line.index]).is_some_and(|p| {
+                p.is_cond && p.prefix.trim().eq_ignore_ascii_case(expected)
+            })
+        };
+        guarded(pack, &format!("if (Test-Path ({})) {{", pack.val))
+            && guarded(fallback, "if (-not $env:LARP_SHADER_REPLACE) {")
+    }
+
+    /// Use the last active line, except when the release's last line is
+    /// the fallback for an absent shader folder. Off uses the first value.
     pub fn default_of(&self, name: &str) -> Option<Value> {
         let s = self.get(name)?;
+        if self.automatic_shaders(s) {
+            return s.lines.iter().find(|l| !l.off).map(|l| Value { on: true, val: l.val.clone() });
+        }
         // PowerShell runs every active line, so the last one wins. (The prototype took the
         // first; they differ only when the script has two active lines of one name.)
         match s.lines.iter().rev().find(|l| !l.off) {
@@ -1923,6 +1949,45 @@ $env:LARP_C = \"1\"
         let beta = got.iter().find(|r| r.name == "LARP_BETA").unwrap();
         assert_eq!(beta.before, "$env:LARP_BETA = \"full\"  # beta");
     }
+    #[test]
+    fn bundled_shaders_default_to_the_guarded_folder_and_keep_the_fallback() {
+        let name = "LARP_SHADER_REPLACE";
+        let daily = Daily::parse(include_str!("../../../package/play/bin/launch.ps1"));
+        let switch = daily.get(name).unwrap();
+        assert!(daily.automatic_shaders(switch));
+        let first = "Join-Path $bin 'shader-replace-200'";
+        assert_eq!(daily.default_of(name).unwrap(), Value { on: true, val: first.into() });
+        let mut state = State::default();
+        assert_eq!(rewrite(&daily, &state).0, daily.lines);
+
+        // An explicit opt-out must remain distinct across a profile round trip.
+        assert!(state.set(&daily, name, true, Some("\"0\"".into())));
+        let (translated, _) = rewrite(&daily, &state);
+        let lines = &switch.lines;
+        assert!(translated[lines[0].index].starts_with("# if "));
+        assert_eq!(translated[lines[1].index], daily.lines[lines[1].index]);
+        let saved = state.overrides.clone();
+        let mut restored = State::default();
+        assert_eq!(restored.apply_code(&daily, &saved, None, None).unwrap(), 0);
+        assert_eq!(rewrite(&daily, &restored).0, translated);
+        restored.overrides.remove(name);
+        assert_eq!(rewrite(&daily, &restored).0, daily.lines);
+
+        // No broad exception to last-active-line semantics for custom scripts.
+        let primary = &daily.lines[lines[0].index];
+        let fallback = &daily.lines[lines[1].index];
+        for script in [
+            format!("{primary}\n$env:{name} = \"0\""),
+            format!("{primary}\n{}", fallback.replace("-not", "-not $other -and")),
+            format!("$env:{name} = {first}\n{fallback}"),
+            format!("{primary}\n{fallback}\n$env:{name} = \"0\""),
+        ] {
+            let other = Daily::parse(&script);
+            assert!(!other.automatic_shaders(other.get(name).unwrap()));
+            assert_eq!(other.default_of(name).unwrap().val, "\"0\"");
+        }
+    }
+
     #[test]
     fn texture_filtering_on_a_custom_script_is_opt_in_and_only_changes_the_run_copy() {
         let d = daily();

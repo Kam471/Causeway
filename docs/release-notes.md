@@ -25,6 +25,8 @@ History loads on demand. The launcher reuses summaries of unchanged rotated logs
 
 ### Layer v45
 
+**Shader set** distinguishes Automatic from Translator only. Automatic keeps both lines of the release script, so the layer can fall back to translation when the bundled folder is missing.
+
 Choose **Play → Game settings → Graphics → Texture filtering**. Original is the default. Pick 2x, 4x, 8x or 16x to set a minimum for dynamic textures that already use anisotropic filtering. Higher levels may cost GPU time. One-tap point, comparison, min/max and static samplers stay unchanged. The setting does not change the shader cache key. Adapted from VIctory Bogdy via [clancy-larp](https://github.com/ka1qux/clancy-larp).
 
 Checks covered launcher interactions and upgrades, session analysis, GPU sampler behavior, archive integrity and co-op file replacement. In-game performance and live multiplayer were not tested for this release.

@@ -55,8 +55,8 @@ npm run tauri build -- --no-bundle
 Use Node 22.18+ with TypeScript stripping, Rust and the Tauri 2 prerequisites on Windows
 (MSVC build tools and WebView2). The executable is written to `src-tauri\target\release\causeway.exe`.
 
-From `launcher/`, run `npm test`, `npm run build`, then `npm run test:ui`. The headless UI
-test uses installed Chrome or the executable named in `PW_CHROME`. It uses a simulated backend,
+From `launcher/`, run `npm run test:release` to build the page, run the unit tests and exercise
+the production UI. The headless UI test uses installed Chrome or the executable named in `PW_CHROME`. It uses a simulated backend,
 the shipped script and local assets. Run `cargo test --locked` in `src-tauri/` for backend tests.
 Run `tools\test-coop-update.ps1` in Windows PowerShell to exercise updates and rollback with
 temporary fixtures.

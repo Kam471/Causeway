@@ -28,6 +28,8 @@ export interface SwitchView {
   /** the `# --- ... ---` header of the script the switch sits under ("" if none) */
   section: string
   lines: SwitchLine[]
+  /** The stock shader folder and its missing-folder fallback form one automatic choice. */
+  shaderAuto?: boolean
   def: SwitchValue
   eff: SwitchValue
   overridden: boolean

@@ -139,11 +139,39 @@ try {
   await full.addInitScript(mock)
   await full.addInitScript(catalog => {
     window.__MOCK_SWITCHES = catalog
+    localStorage.setItem('causeway.mode', 'advanced')
     localStorage.setItem('causeway.lastNews', JSON.stringify({ build: 'ab-1230', names: ['LARP_ANISOTROPY'], added: 1, oldBuild: 'v44', oldVersion: '1.4.36' }))
     localStorage.setItem('causeway.onboarded', '1')
     localStorage.setItem('causeway.seen', JSON.stringify({ version: '0.1.0', build: 'ab-1230', names: [] }))
   }, shipped)
   await full.goto(url)
+  await full.waitForSelector('#tab-play')
+  await full.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    window.shaderEdits = []
+    api.invoke = async (cmd, args) => {
+      if (cmd !== 'set_switches' && cmd !== 'reset_switch') return invoke(cmd, args)
+      window.shaderEdits.push({ cmd, args })
+      const row = window.__MOCK_SWITCHES.find(s => s.name === 'LARP_SHADER_REPLACE')
+      row.overridden = cmd === 'set_switches'
+      row.eff = row.overridden ? { on: args.ops[0].on, val: args.ops[0].val } : row.def
+      return structuredClone(await invoke('load'))
+    }
+  })
+  await full.click('[data-action="home-more"]')
+  await full.click('#game-graphics')
+  const shaders = full.locator('[data-seg="shaders"]')
+  assert.deepEqual(await shaders.allTextContents(), ['Automatic', 'Translator only'])
+  assert.equal(await shaders.first().getAttribute('aria-pressed'), 'true')
+  await shaders.last().click()
+  await full.waitForSelector('[data-seg="shaders"][aria-pressed="true"]:has-text("Translator only")')
+  await shaders.first().click()
+  await full.waitForSelector('[data-seg="shaders"][aria-pressed="true"]:has-text("Automatic")')
+  assert.deepEqual(await full.evaluate(() => window.shaderEdits), [
+    { cmd: 'set_switches', args: { ops: [{ name: 'LARP_SHADER_REPLACE', on: true, val: '"0"' }] } },
+    { cmd: 'reset_switch', args: { name: 'LARP_SHADER_REPLACE' } },
+  ])
   await full.click('#tab-switches')
   await full.click('[data-action="new-only"]')
   assert.equal(await full.locator('#switch-list [data-row-key]').count(), 1)

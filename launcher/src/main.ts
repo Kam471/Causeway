@@ -456,7 +456,7 @@ function changeNames(): string[] {
       out.push(f.label + (s.eff.on ? ' (set)' : ' (off)'))
     } else if (s.name === SHADER_SWITCH) {
       const cur = shaderOpts().find(o => o.current)
-      out.push(`Shader set: ${cur ? cur.label : 'Off'}`)
+      out.push(`Shader set: ${cur ? cur.label : 'Unset'}`)
     } else {
       out.push(`${f.label}: ${stateText(s, f, s.eff)}`)
     }
@@ -892,6 +892,12 @@ function apply(call: string, args: Record<string, unknown>): Promise<void> {
 }
 
 function setSwitches(ops: Op[]): Promise<void> {
+  // Automatic means leaving both guards intact. Picking the first literal
+  // as an override would comment out the missing-folder fallback.
+  if (ops.length === 1 && ops[0].name === SHADER_SWITCH && ops[0].on) {
+    const s = sw(SHADER_SWITCH)
+    if (s?.shaderAuto && ops[0].val === s.def.val) return apply('reset_switch', { name: SHADER_SWITCH })
+  }
   return apply('set_switches', { ops: ops.map(o => ({ name: o.name, on: o.on, val: o.val ?? null })) })
 }
 
@@ -1491,7 +1497,7 @@ function shaderRow(plain: boolean): string {
     control = `
       <div class="select-wrap cw-shader-select${cur?.warn ? ' is-warn' : ''}">
         <select class="select-native" data-shader-pick="1" aria-label="${title}"${lock ? ' disabled' : ''} title="${esc(cur ? tipOf(cur) : '')}">
-          ${cur ? '' : '<option value="" selected disabled>Off</option>'}
+          ${cur ? '' : '<option value="" selected disabled>Unset</option>'}
           ${opts.map(o => `<option value="${esc(o.val)}"${o.current ? ' selected' : ''} title="${esc(tipOf(o))}">${esc(shaderOptText(o, plain))}</option>`).join('')}
         </select>
         <span class="select-chevron">${icons.chevron}</span>
@@ -1506,11 +1512,13 @@ function shaderRow(plain: boolean): string {
   }
   const hint = cur?.warn
     ? `${cur.label}: ${cur.warn}`
-    : cur?.experimental
-      ? 'A test set. Compare the picture'
-      : plain
-        ? 'Can change the picture'
-        : 'One set at a time'
+    : cur && s.shaderAuto
+      ? cur.tip
+      : cur?.experimental
+        ? 'A test set. Compare the picture'
+        : plain
+          ? 'Can change the picture'
+          : 'One set at a time'
   return quickRow(title, hint, control, {
     mod: !!s.overridden,
     warn: !!cur?.warn,
@@ -2246,13 +2254,11 @@ function frameWarpRowHtml(): string {
   if (!s) return ''
   const on = frameWarpOn()
   const dll = !!snap?.latewarpDll
-  const hint = on
-    ? dll
-      ? 'On - nvngx_latewarp.dll found. Also runs alongside Streamline FG (default on, whole frames). Experimental'
-      : 'On, but inactive: nvngx_latewarp.dll not found - it needs to be found first. Put it in play\\bin\\dlss or play\\bin\\streamline. Camera look latency only, not FPS'
-    : dll
-      ? 'Off - nvngx_latewarp.dll found. Runs alongside Streamline frame generation by default. Reduces camera look latency, not FPS'
-      : 'Off - needs nvngx_latewarp.dll you supply (not found - it needs to be found first). Experimental; camera look latency only, not FPS'
+  const hint = dll
+    ? 'Experimental camera latency reduction. Works with Streamline frame generation.'
+    : on
+      ? 'Inactive. Add nvngx_latewarp.dll to play\\bin\\dlss or play\\bin\\streamline.'
+      : 'Experimental camera latency reduction. Requires nvngx_latewarp.dll.'
   const lock = running()
   return quickRow(
     'Reflex 2 Frame Warp',
@@ -2852,7 +2858,7 @@ function rowChoices(s: SwitchView, f: Feature): Choice[] {
     raw: o.val,
     warn: o.warn || undefined,
   }))
-  choices.push({ label: 'Off', on: false })
+  choices.push({ label: 'Unset', on: false })
   return choicesOf(s, { kind: 'enum', choices })
 }
 

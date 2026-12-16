@@ -886,3 +886,18 @@ test('the preview covers conditional assignments without evaluating the guard', 
   assert.deepEqual(rows[0].def, { on: true, val: '"1"' })
   assert.deepEqual(rows[0].lines.map(l => l.off), [false, true])
 })
+
+test('shipped shaders use one automatic fallback and a distinct explicit opt-out', () => {
+  const shipped = new URL('../../package/play/bin/launch.ps1', import.meta.url)
+  const sw = parse(readFileSync(shipped, 'utf8')).find(s => s.name === 'LARP_SHADER_REPLACE')!
+  assert.ok(sw.shaderAuto)
+  assert.match(sw.def.val, /shader-replace-200/)
+  const options = shaderOptions(sw, [])
+  assert.deepEqual(options.map(o => [o.label, o.current]), [['Automatic', true], ['Translator only', false]])
+  const optedOut = withEff(sw, { on: true, val: '"0"' })
+  assert.equal(shaderOptions(optedOut, []).find(o => o.current)?.label, 'Translator only')
+  assert.deepEqual(easyShaderOptions(shaderOptions(optedOut, [])).map(o => o.easyLabel), ['Automatic', 'Translator only'])
+  const custom = parse('$env:LARP_SHADER_REPLACE = "1"\n$env:LARP_SHADER_REPLACE = "0"')[0]
+  assert.equal(custom.shaderAuto, false)
+  assert.equal(custom.def.val, '"0"')
+})

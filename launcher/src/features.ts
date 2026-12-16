@@ -857,6 +857,9 @@ function describePack(val: string, about: string): Omit<ShaderOpt, 'current'> {
   const dir = packDir(val)
   const d = dir.toLowerCase()
   const base = { val, dir, warn: '', experimental: false, easy: false }
+  if (/^"(?:0|off|none)"$/.test(val)) {
+    return { ...base, label: 'Translator only', easyLabel: 'Translator only', tip: 'Skip shader replacements and use translated shaders for every pass.' }
+  }
   if (!dir) {
     return { ...base, label: 'Default', easyLabel: 'Standard', tip: 'The tested everyday shaders', easy: true }
   }
@@ -902,7 +905,11 @@ export function shaderOptions(s: SwitchView, packs: ShaderPack[]): ShaderOpt[] {
     return !d ? 0 : o.experimental && !o.warn ? 1 : o.experimental ? 2 : 3
   }
   return found
-    .map(f => describePack(f.val, f.about))
+    .map(f => {
+      const option = describePack(f.val, f.about)
+      if (!s.shaderAuto || key(f.val) !== key(s.def.val)) return option
+      return { ...option, label: 'Automatic', easyLabel: 'Automatic', tip: 'Use bundled replacements when available. Otherwise use translated shaders.' }
+    })
     .map((o, i) => ({ o, i }))
     .sort((a, b) => rank(a.o) - rank(b.o) || a.i - b.i)
     .map(({ o }) => ({ ...o, current: s.eff.on && key(o.val) === key(s.eff.val) }))

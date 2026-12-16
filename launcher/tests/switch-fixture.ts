@@ -10,7 +10,8 @@ const HEADER_RX = /^\s*#\s*-{3,}\s*(.*?)\s*-*\s*$/
 export function parse(text: string): SwitchView[] {
   const out: SwitchView[] = []
   let section = ''
-  text.split(/\r\n|\n|\r/).forEach((raw, index) => {
+  const lines = text.split(/\r\n|\n|\r/)
+  lines.forEach((raw, index) => {
     const m = LINE_RX.exec(raw) ?? COND_RX.exec(raw)
     if (!m) {
       const h = HEADER_RX.exec(raw)
@@ -28,7 +29,14 @@ export function parse(text: string): SwitchView[] {
     }
   })
   for (const s of out) {
-    const active = [...s.lines].reverse().find(l => !l.off)
+    const enabled = s.lines.filter(l => !l.off)
+    const [primary, fallback] = enabled
+    if (s.name === 'LARP_SHADER_REPLACE' && enabled.length === 2) {
+      s.shaderAuto = primary.val.startsWith('Join-Path ') && fallback.val === '"0"'
+        && lines[primary.index].trimStart().startsWith('if (Test-Path (' + primary.val + ')) {')
+        && lines[fallback.index].trimStart().startsWith('if (-not $env:LARP_SHADER_REPLACE) {')
+    }
+    const active = s.shaderAuto ? primary : enabled.at(-1)
     s.def = active ? { on: true, val: active.val } : { on: false, val: s.lines[0].val }
     s.eff = { ...s.def }
   }
