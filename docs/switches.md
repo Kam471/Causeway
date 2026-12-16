@@ -510,3 +510,27 @@ Runtime only; no shader-cache impact (`LARP_PENDING_PIPELINE_BOX` is runtime-onl
 | Switch | Values | What it does |
 |---|---|---|
 | `LARP_DSTORAGE_CLOSE_RELEASE` | unset / `1` = on; `0` / `off` (trimmed, any case) = off | From VODKA PR #2967 (fantastic-candy, skuza-oss/vodka, GPL-3.0-or-later), adapted: this tree has no in-memory inflate cache, so the disposable decoded bytes of a closed file are the decoded-result store's pending writer queue (at most 256 MiB). Each open carries a generation; queued entries are tagged with it, and when the last file reference drops (queued reads hold their own, so no new entry can arrive) just that generation's queued entries are removed and freed outside the queue lock, surviving order kept. The persisted index/data, memory-source requests and open files are untouched (a second open of the same archive keeps its blocks); an entry the writer already popped is written normally. Default ON because only not-yet-saved queued bytes of a closed file are given back sooner - a shed entry is decoded again on a later miss, never served wrong. `0`/`off` restores the old behaviour exactly (entries drain whenever the writer reaches them). Tests: `closing_one_open_sheds_only_its_queued_entries` in the store tests. Runtime-only in the warm manifest (`RUNTIME_ONLY` 73 to 74); no shader-cache impact (`crates/larp-shader` untouched). Not measured live here. |
+
+## Layer switches added 16 December 2026 (VODKA 19c68e65 / funk-larp 72572227: zero DXGI budget guard)
+
+Runtime only; no shader-cache impact (`LARP_CARDMEM_ZERO_BUDGET` is runtime-only in the warm manifest, 76 -> 77; `crates/larp-shader` untouched). Adapted from VODKA 19c68e65 (PR #2619 follow-up) via funk-larp 72572227, GPL-3.0-or-later.
+
+| Switch | Values | What it does |
+|---|---|---|
+| `LARP_CARDMEM_ZERO_BUDGET` | unset / `1` = on; `0` / `off` (trimmed, any case) = off | A zero DXGI budget (Wine/Proton or some drivers early on) gave target 0, reading as always over it: no room, no heap growth, every look counted over and the tight check could latch. With the guard on, zero-budget figures count as no figures for pressure, room and growth; raw accounting is unchanged. `0`/`off` restores the old arithmetic. |
+
+## Layer switches added 16 December 2026 (funk-larp 6db1130d / DILIH 3cce94856: readback upload snapshot)
+
+Runtime only; no shader-cache impact (`LARP_READBACK_UPLOAD_SNAPSHOT` is runtime-only in the warm manifest, 77 -> 78; `crates/larp-shader` untouched). Adapted from DILIH 3cce94856 via funk-larp 6db1130d, GPL-3.0.
+
+| Switch | Values | What it does |
+|---|---|---|
+| `LARP_READBACK_UPLOAD_SNAPSHOT` | unset / `1` = on; `0` / `off` (trimmed, any case) = off | A readback upload reads title memory and publishes its hash under the `seq` seqlock, retrying up to 8 times after a landing and, if still unsettled, sending the last read and marking the object for resend at the next close (counted in the frame-rate lines). `0`/`off` restores the old single unchecked read and hash. |
+
+## Layer switches added 16 December 2026 (larpcity #3116 / funk-larp 50bc6834: DualSense audio haptics flags)
+
+Runtime only; no shader-cache impact (`LARP_DS_HAPTICS_FLAGS` is runtime-only in the warm manifest, 78 -> 79; `crates/larp-shader` untouched). Adapted from larpcity/larp#3116 via funk-larp 50bc6834, GPL-3.0-or-later.
+
+| Switch | Values | What it does |
+|---|---|---|
+| `LARP_DS_HAPTICS_FLAGS` | unset / `1` = on; `0` / `off` (trimmed, any case) = off | DualSense output reports set the rumble-emulation / audio-haptics-off flag bits (`0x03`) only while a motor runs or in the release/stop report, as SDL does; still-motor trigger and light-bar reports send `0x00` so USB audio haptics stay on. DualShock 4 keeps `0x01`. `0`/`off` restores `0x03` on every DualSense report. |

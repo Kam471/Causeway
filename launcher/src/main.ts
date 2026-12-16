@@ -525,6 +525,7 @@ const CAUSE_TIPS: Record<string, string> = {
   'it ran out of memory': 'Close other apps, or go back to usual: some experiments use more memory.',
   'the game layer stopped on an internal error (a panic)': 'Open the console on this run for the line. Going back to usual usually avoids it.',
   'the game crashed (access violation)': 'Go back to usual, or roll back the exe in settings if it keeps happening.',
+  'the game crashed inside the title (unhandled Windows exception)': 'The layer logged an unhandled Windows exception from the game; the log has the code.',
 }
 
 function runFacts(r: Run): Fact[] {

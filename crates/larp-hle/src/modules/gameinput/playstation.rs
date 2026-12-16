@@ -1250,7 +1250,24 @@ pub(super) fn rumble_report_with_lightbar(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
 ) -> Vec<u8> {
-    rumble_report_player(pad, bluetooth, length, low, high, triggers, lightbar, None)
+    rumble_report_player(pad, bluetooth, length, low, high, triggers, lightbar, None, false)
+}
+
+/// `LARP_DS_HAPTICS_FLAGS` (on unless `0` or `off`): DualSense reports set
+/// the rumble-emulation and audio-haptics-off flags only while a motor runs
+/// (or to stop them on release), as SDL does. Off restores 0x03 on every
+/// DualSense report. From larpcity/larp#3116 via funk-larp 50bc6834.
+fn haptics_flags_gated() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_DS_HAPTICS_FLAGS"))
+}
+
+fn haptics_flags_for(pad: Sony, low: u8, high: u8, stop_motors: bool, gate: bool) -> u8 {
+    match pad {
+        Sony::DualSense if !gate || stop_motors || low != 0 || high != 0 => 0x03,
+        Sony::DualSense => 0x00,
+        Sony::DualShock4 => 0x01,
+    }
 }
 
 /// The centre player LED: the control flag and the pattern (Player 1).
@@ -1272,6 +1289,7 @@ pub(super) fn rumble_report_player(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
     player: Option<bool>,
+    stop_motors: bool,
 ) -> Vec<u8> {
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
     let min_usb = if pad == Sony::DualSense && (lightbar.is_some() || player.is_some()) {
@@ -1302,12 +1320,12 @@ pub(super) fn rumble_report_player(
             3
         }
     };
-    // DualSense: compatible vibration and haptics select, plus the triggers
-    // that carry an effect. DualShock 4: the motors only (not the light bar).
-    r[common] = match pad {
-        Sony::DualSense => 0x03,
-        Sony::DualShock4 => 0x01,
-    };
+    // DualSense: rumble emulation (0x01) and audio haptics off (0x02) only
+    // while a motor runs (or to stop them on exit), as SDL does; with both
+    // clear the pad plays the USB audio haptics on its actuators again
+    // (larpcity/larp#3116; every report setting them silenced the haptics).
+    // Plus the triggers that carry an effect. DualShock 4: the motors only.
+    r[common] = haptics_flags_for(pad, low, high, stop_motors, haptics_flags_gated());
     let motors = match pad {
         Sony::DualSense => common + 2,
         Sony::DualShock4 => common + 3,
@@ -1594,7 +1612,7 @@ mod host {
         let mut sent = (0u16, 0u16);
         loop {
             if SINK_STOP.load(Ordering::Relaxed) {
-                let _ = write_sinks(0, 0);
+                let _ = write_sinks(0, 0, true);
                 SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 SINK_READY.store(false, Ordering::Relaxed);
                 return;
@@ -1616,7 +1634,7 @@ mod host {
             }
             let wanted = *SINK_WANTED.lock().unwrap_or_else(PoisonError::into_inner);
             if wanted != sent {
-                if !write_sinks(wanted.0, wanted.1) {
+                if !write_sinks(wanted.0, wanted.1, false) {
                     // The pad went away: close what is left and look again.
                     SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
                     SINK_READY.store(false, Ordering::Relaxed);
@@ -1691,10 +1709,10 @@ mod host {
     }
 
     /// Writes the motors to every open link; `false` when one did not take it.
-    fn write_sinks(low: u16, high: u16) -> bool {
+    fn write_sinks(low: u16, high: u16, stop_motors: bool) -> bool {
         let mut sinks = SINKS.lock().unwrap_or_else(PoisonError::into_inner);
         for sink in sinks.iter_mut() {
-            let report = rumble_report_with_lightbar(
+            let report = rumble_report_player(
                 Sony::DualSense,
                 sink.bluetooth,
                 sink.output,
@@ -1702,6 +1720,8 @@ mod host {
                 high,
                 Triggers::default(),
                 None,
+                None,
+                stop_motors,
             );
             if !write(sink.handle as HANDLE, sink.event as HANDLE, &report) {
                 return false;
@@ -2035,6 +2055,7 @@ mod host {
                     outgoing_triggers,
                     lightbar,
                     super::player_led().then_some(true),
+                    false,
                 );
                 let written = write(handle, wrote, &report);
                 if retry && written {
@@ -2197,6 +2218,7 @@ mod host {
             off,
             None,
             super::player_led().then_some(player_on),
+            true,
         );
         if !write(handle, wrote, &report) {
             tracing::debug!(
@@ -2625,15 +2647,16 @@ mod tests {
             right: [0x06, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
             left: [0x03, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
         };
+        // Still motors: no rumble emulation, so the audio haptics play on.
         let r = rumble_report(Sony::DualSense, false, 48, 0, 0, triggers);
-        assert_eq!(r[1], 0x03 | 0x04 | 0x08);
+        assert_eq!(r[1], 0x04 | 0x08);
         assert_eq!(&r[11..22], &triggers.right);
         assert_eq!(&r[22..33], &triggers.left);
 
         // Bluetooth moves the shared part three bytes in, so the effects do
         // too.
         let r = rumble_report(Sony::DualSense, true, 547, 0, 0, triggers);
-        assert_eq!(r[3], 0x03 | 0x04 | 0x08);
+        assert_eq!(r[3], 0x04 | 0x08);
         assert_eq!(&r[13..24], &triggers.right);
         assert_eq!(&r[24..35], &triggers.left);
 
@@ -2641,6 +2664,42 @@ mod tests {
         let r = rumble_report(Sony::DualShock4, false, 32, 0, 0, triggers);
         assert_eq!(r[1], 0x01);
         assert!(r[2..].iter().all(|&b| b == 0));
+    }
+
+    /// A DualSense report turns on rumble emulation, and with it switches
+    /// off audio haptics, only while a motor runs (as SDL does): trigger or
+    /// light-bar reports with still motors leave the audio haptics playing
+    /// (larpcity/larp#3116 via funk-larp 50bc6834). `LARP_DS_HAPTICS_FLAGS=0`
+    /// restores the old 0x03 on every DualSense report.
+    #[test]
+    fn still_motors_leave_the_audio_haptics_on() {
+        let still = rumble_report(Sony::DualSense, false, 48, 0, 0, Triggers::default());
+        assert_eq!(still[1] & 0x03, 0, "no rumble emulation, audio haptics on");
+        let still_bt = rumble_report(Sony::DualSense, true, 78, 0, 0, Triggers::default());
+        assert_eq!(still_bt[3] & 0x03, 0);
+        let running = rumble_report(Sony::DualSense, false, 48, 0x4000, 0, Triggers::default());
+        assert_eq!(running[1] & 0x03, 0x03);
+        // The exit report stops the motors for sure.
+        let release = rumble_report_player(
+            Sony::DualSense,
+            false,
+            48,
+            0,
+            0,
+            Triggers::default(),
+            None,
+            None,
+            true,
+        );
+        assert_eq!(release[1] & 0x03, 0x03);
+        // A DualShock 4 has no audio haptics: its motor flag stays.
+        let ds4 = rumble_report(Sony::DualShock4, false, 32, 0, 0, Triggers::default());
+        assert_eq!(ds4[1] & 0x01, 0x01);
+        // The rollback switch keeps 0x03 on a still DualSense report.
+        assert_eq!(haptics_flags_for(Sony::DualSense, 0, 0, false, false), 0x03);
+        assert_eq!(haptics_flags_for(Sony::DualSense, 0, 0, false, true), 0x00);
+        assert_eq!(haptics_flags_for(Sony::DualSense, 0, 1, false, true), 0x03);
+        assert_eq!(haptics_flags_for(Sony::DualSense, 0, 0, true, true), 0x03);
     }
 
     #[test]
@@ -2748,17 +2807,17 @@ mod tests {
         let old = rumble_report_with_lightbar(
             Sony::DualSense, false, 48, 0, 0, Triggers::default(), None,
         );
-        assert_eq!(old[1], 0x03);
+        assert_eq!(old[1], 0x00);
         let none = rumble_report_player(
-            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, None,
+            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, None, false,
         );
         assert_eq!(none[..48], old[..48]);
         let on = rumble_report_player(
-            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, Some(true),
+            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, Some(true), false,
         );
         assert_eq!((on[2], on[44]), (0x10, 0x04));
         let off = rumble_report_player(
-            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, Some(false),
+            Sony::DualSense, false, 48, 0, 0, Triggers::default(), None, Some(false), false,
         );
         assert_eq!((off[2], off[44]), (0x10, 0));
     }

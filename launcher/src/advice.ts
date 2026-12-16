@@ -19,6 +19,7 @@ export const CAUSE_GPU = 'the graphics driver reset (a gpu crash)'
 export const CAUSE_MEMORY = 'it ran out of memory'
 export const CAUSE_PANIC = 'the game layer stopped on an internal error (a panic)'
 export const CAUSE_ACCESS = 'the game crashed (access violation)'
+export const CAUSE_TITLE_EXCEPTION = 'the game crashed inside the title (unhandled Windows exception)'
 
 const LABELS: Record<CrashAction, string> = {
   'safe-start': 'Safe start',
@@ -32,6 +33,7 @@ const ADVICE: Record<string, { text: string; action: CrashAction }> = {
   [CAUSE_MEMORY]: { text: 'Close other apps, then play once with safe start: it uses less memory.', action: 'safe-start' },
   [CAUSE_PANIC]: { text: 'Play once with safe start. If that works, an experiment caused it.', action: 'safe-start' },
   [CAUSE_ACCESS]: { text: 'Prepare the shaders again: a stale cache after an update is one cause of this.', action: 'prepare' },
+  [CAUSE_TITLE_EXCEPTION]: { text: 'The game hit an unhandled error inside its own code. Play once with safe start, and share a support report if it repeats.', action: 'safe-start' },
 }
 
 /** one sentence and one button for a crash cause; null for a cause the launcher does not know.

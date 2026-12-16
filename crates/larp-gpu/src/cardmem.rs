@@ -266,11 +266,50 @@ fn look() -> (Option<Snapshot>, u64) {
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
-    if l.figures.is_some_and(|s| s.local.used > s.local.target()) {
+    let pressured = usable_snapshot(l.figures);
+    if pressured.is_some_and(|s| s.local.used > s.local.target()) {
         add(LOOKS_OVER, 1);
     }
-    note_pressure(l.figures);
+    note_pressure(pressured);
     (l.figures, l.heaps)
+}
+
+/// `LARP_CARDMEM_ZERO_BUDGET` (on unless `0` or `off`): a zero DXGI budget
+/// (seen under Wine/Proton and on some drivers early on) gave a target of
+/// 0, so the card always read as over it: no room, no heap growth, every
+/// look counted over, and the tight-budget check could latch tight forever.
+/// With the guard on, zero-budget figures count as no figures for pressure,
+/// room and growth; off restores the old arithmetic exactly. From VODKA
+/// 19c68e65 (PR #2619 follow-up) / funk-larp 72572227, adapted.
+fn zero_budget_ignored() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_CARDMEM_ZERO_BUDGET",
+            crate::switch_on("LARP_CARDMEM_ZERO_BUDGET"),
+            "zero DXGI budget treated as no card figures",
+        )
+    })
+}
+
+fn usable_figures_when(figures: Option<Figures>, guard: bool) -> Option<Figures> {
+    if guard { figures.filter(|f| f.budget != 0) } else { figures }
+}
+
+fn usable_snapshot_when(snapshot: Option<Snapshot>, guard: bool) -> Option<Snapshot> {
+    if guard {
+        snapshot.filter(|s| s.local.budget != 0)
+    } else {
+        snapshot
+    }
+}
+
+fn usable_figures(figures: Option<Figures>) -> Option<Figures> {
+    usable_figures_when(figures, zero_budget_ignored())
+}
+
+fn usable_snapshot(snapshot: Option<Snapshot>) -> Option<Snapshot> {
+    usable_snapshot_when(snapshot, zero_budget_ignored())
 }
 
 /// The share of the budget, percent, at which the card counts as near it
@@ -280,6 +319,13 @@ pub(crate) const NEAR_PCT: u64 = 90;
 /// Whether the card's use is near or over its budget: at [`NEAR_PCT`] of it,
 /// or past the target (lower than that on a budget under 4 GB).
 pub(crate) fn near_budget(f: &Figures) -> bool {
+    near_budget_with(f, zero_budget_ignored())
+}
+
+fn near_budget_with(f: &Figures, guard: bool) -> bool {
+    if guard && f.budget == 0 {
+        return false;
+    }
     f.used >= f.budget / 100 * NEAR_PCT || f.used > f.target()
 }
 
@@ -309,15 +355,16 @@ pub(crate) fn pressure_figures() -> (u64, u64) {
     (NEAR_USED.load(Relaxed), NEAR_BUDGET.load(Relaxed))
 }
 
-/// Both DXGI segments from this frame's look, if the system reported them.
+/// Both DXGI segments from this frame's look, if the system reported them
+/// and the budget is usable (a zero budget is no limit with the guard on).
 pub(crate) fn snapshot() -> Option<Snapshot> {
-    look().0
+    usable_snapshot(look().0)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
-    snapshot().map(|s| s.local)
+    usable_figures(look().0.map(|s| s.local))
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`
@@ -368,12 +415,22 @@ pub fn texture_drop_status() -> String {
 /// what those heaps grew by since the frame's look, stays at or under the
 /// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(snapshot), at_look) = look() else {
+    may_grow_after(
+        look(),
+        crate::texheap::bytes().map(|[heaps, _]| heaps),
+        bytes,
+    )
+}
+
+/// [`may_grow`] given the look (snapshot, heaps' bytes then) and the heaps'
+/// bytes now; summed wide so no figure can wrap.
+fn may_grow_after((snapshot, at_look): (Option<Snapshot>, u64), heaps: Option<u64>, bytes: u64) -> bool {
+    let Some(snapshot) = usable_snapshot(snapshot) else {
         return true;
     };
     let f = snapshot.local;
-    let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.target()
+    let grown = heaps.map_or(0, |heaps| heaps.saturating_sub(at_look));
+    u128::from(f.used) + u128::from(grown) + u128::from(bytes) <= u128::from(f.target())
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
@@ -840,5 +897,57 @@ mod nonlocal_tests {
             format!("{off}; non-local memory: 9216 MB in use of 10240 MB")
         );
         assert!(off.ends_with("11 MB less than at 64 KiB"), "{off}");
+    }
+}
+
+#[cfg(test)]
+mod zero_budget_tests {
+    use super::*;
+
+    const GB: u64 = 1 << 30;
+    const MB: u64 = 1 << 20;
+
+    fn snapshot(budget: u64, used: u64) -> Snapshot {
+        Snapshot::from_video_memory([budget, used, 0, 0], 0, Some(false), true)
+    }
+
+    /// A zero DXGI budget is no card figures for pressure when the guard is
+    /// on; off keeps the old zero-target behaviour (the rollback switch).
+    #[test]
+    fn zero_budget_gives_no_pressure_figures() {
+        let invalid = Figures { budget: 0, system: 0, used: 6 * GB };
+        assert!(usable_figures_when(Some(invalid), true).is_none());
+        assert!(usable_figures_when(None, true).is_none());
+        assert!(usable_figures_when(Some(invalid), false).is_some());
+        let valid = Figures { budget: 3 * GB, system: 3 * GB, ..invalid };
+        assert!(usable_figures_when(Some(valid), true).is_some_and(|f| f.used > f.target()));
+        // Zero-budget snapshots filtered too; valid ones kept.
+        let zero = snapshot(0, 6 * GB);
+        assert!(usable_snapshot_when(Some(zero), true).is_none());
+        assert!(usable_snapshot_when(Some(zero), false).is_some());
+        assert!(usable_snapshot_when(Some(snapshot(8 * GB, 6 * GB)), true).is_some());
+        // near_budget does not read a zero budget as always near.
+        assert!(!near_budget_with(&invalid, true));
+        assert!(near_budget_with(&invalid, false));
+        assert!(near_budget_with(&valid, true));
+    }
+
+    /// A zero budget used to refuse every heap growth (target 0). With the
+    /// guard on growth is allowed; real budgets still bound it; the sum is
+    /// wide enough not to wrap.
+    #[test]
+    fn zero_budget_allows_heap_growth_and_never_wraps() {
+        let at_look = GB;
+        let grown = 64 * MB;
+        let heaps = Some(at_look + grown);
+        let zero = snapshot(0, 6 * GB);
+        assert!(may_grow_after((Some(zero), at_look), heaps, GB));
+        let f = snapshot(8 * GB, 6 * GB);
+        let room = f.local.target() - f.local.used;
+        assert!(may_grow_after((Some(f), at_look), heaps, room - grown));
+        assert!(!may_grow_after((Some(f), at_look), heaps, room - grown + 1));
+        assert!(may_grow_after((None, at_look), heaps, u64::MAX));
+        let huge = snapshot(u64::MAX, u64::MAX - 1);
+        assert!(!may_grow_after((Some(huge), 0), Some(u64::MAX), u64::MAX));
     }
 }

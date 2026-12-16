@@ -770,11 +770,14 @@ pub struct RunSummary {
 const CAUSES: &[(&[&str], &str)] = &[
     (&["0x887a0005", "device_removed", "0x887a0006", "device_hung", "0x887a0007", "device_reset", "vk_error_device_lost"], "the graphics driver reset (a gpu crash)"),
     (&["out of memory", "out_of_device_memory", "out_of_host_memory", "e_outofmemory"], "it ran out of memory"),
-    // "(must be zero; said once)" is the copyslab/one-maker counters' own error suffix
-    // (copyslab.rs): an internal layer error, so it gets the panic advice. Healthy periodic
-    // statistics lines also say "MUST BE ZERO" in capitals, so the full suffix is required.
-    (&["panicked at", "must be zero; said once"], "the game layer stopped on an internal error (a panic)"),
+    // A real Rust panic. The copyslab/one-maker "(must be zero; said once)" ERROR is a
+    // warning (a slab miss), not a panic: treating it as the crash cause hid the
+    // title's own unhandled exception later in the log.
+    (&["panicked at"], "the game layer stopped on an internal error (a panic)"),
     (&["access violation", "access_violation", "0xc0000005"], "the game crashed (access violation)"),
+    // An unhandled exception raised inside the title image (e.g. 0xc0000094 divide by
+    // zero); access violations above keep their own cause and fault offset.
+    (&["unhandled exception 0x"], "the game crashed inside the title (unhandled Windows exception)"),
 ];
 
 fn cause_of(line: &str) -> Option<&'static str> {
@@ -1519,8 +1522,11 @@ $env:LARP_C = \"1\"
         let s = summarize_log("thread 'main' panicked at src/a.rs:1:1\n");
         assert_eq!(s.cause, "the game layer stopped on an internal error (a panic)");
         assert_eq!(summarize_log("2026-12-10T08:00:00Z INFO host: fine\n").cause, "");
-        let s = summarize_log("2026-12-10T08:00:00Z ERROR larp_gpu::copyslab: LARP_COPY_SLABS / LARP_ONE_MAKER: a card copy committed: its class's stock ran dry and the slab worker, not making a heap of it, had not answered the low stock in 250 ms (under bound and target) (must be zero; said once)\n");
-        assert_eq!(s.cause, "the game layer stopped on an internal error (a panic)", "a must-be-zero copyslab error names the internal-error cause, so the safe-start advice fires");
+        let warning = "2026-12-10T08:00:00Z ERROR larp_gpu::copyslab: LARP_COPY_SLABS / LARP_ONE_MAKER: a card copy committed: its class's stock ran dry and the slab worker, not making a heap of it, had not answered the low stock in 250 ms (under bound and target) (must be zero; said once)\n";
+        let s = summarize_log(warning);
+        assert_eq!(s.cause, "", "a must-be-zero copyslab warning alone is not a crash cause");
+        let s = summarize_log(&format!("{warning}larp: unhandled exception 0xc0000094 at larp-image-00112233aabbccdd.dll+0x2a (write 0x0)\n"));
+        assert_eq!(s.cause, "the game crashed inside the title (unhandled Windows exception)", "the title's unhandled exception is the cause, not the earlier copyslab warning");
         let healthy = summarize_log("2026-12-10T08:00:00Z INFO larp_gpu::copyslab: copy slabs, card kinds (LARP_COPY_SLABS=verify) copy: MUST BE ZERO: stock ran dry with the worker 250 ms+ late on its low stock (under bound and target) 0, reused piece with no fill 0\n");
         assert_eq!(healthy.cause, "", "a healthy periodic statistics line is not a crash cause");
     }
@@ -1540,7 +1546,7 @@ $env:LARP_C = \"1\"
         // a header reporting another code supplies no site (and no access-violation cause)
         let other = summarize_log(&format!("{}+0x1234\n", header.replace("0xc0000005", "0x80000003")));
         assert_eq!(other.fault, "");
-        assert_eq!(other.cause, "");
+        assert_eq!(other.cause, "the game crashed inside the title (unhandled Windows exception)");
         // a site in some other image is not the game image's fault
         let foreign = summarize_log(&format!("larp: unhandled exception 0xc0000005 at other-1234.dll+0x1234\n"));
         assert_eq!(foreign.fault, "");

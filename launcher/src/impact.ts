@@ -588,6 +588,24 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A long hitch with nothing queued no longer trips the watchdog and ends the run.',
     detail: 'From VODKA pull request 2983 (skuza-oss/vodka, GPL-3.0-or-later): the thread that feeds the title watchdog twice a second also feeds it while the frame counter has not moved for about two seconds, covering stalls where the queue is empty and no thread waits, which previously ended the run when the watchdog fired at about 30 seconds. The stall still logs. On by default; a "0" line restores feeding only during pipeline waits. Not measured in game here yet.',
   },
+  LARP_CARDMEM_ZERO_BUDGET: {
+    fps: 'no change expected', risk: 'safe', why: 'On by default: a zero DXGI budget no longer reads as always over target, so heaps can grow and looks are not counted over.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'A driver or Wine reporting 0 MB of VRAM budget no longer blocks texture-heap growth or triggers memory pressure.',
+    detail: 'From VODKA 19c68e65 (PR #2619 follow-up) / funk-larp 72572227 (skuza-oss/vodka, GPL-3.0-or-later): a zero DXGI budget (seen under Wine/Proton and some drivers early on) made target 0, so pressure read as always over target, may_grow refused growth (pop-in), and the tight-budget look could latch tight forever. With the guard on those figures count as no figures for pressure, room and growth; raw accounting is unchanged. On by default; a "0" line restores the old arithmetic. Not measured in game here yet.',
+  },
+  LARP_READBACK_UPLOAD_SNAPSHOT: {
+    fps: 'no change', risk: 'safe', why: 'On by default: readback bytes and their published hash are taken as one seqlock snapshot; a landing between them is retried or resent at the next close.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'A CPU write landing during a readback upload can no longer send stale bytes to the card or leave the wrong hash behind.',
+    detail: 'From funk-larp 6db1130d / DropItLikeItsHot 3cce94856 (GPL-3.0; adapted from DILIH via funk-larp, credit RicerBoy and contributors): an upload read title memory and published its hash in two unsynchronised steps, so a landing between them could send pre-landing bytes up and leave a hash the next close mistook for a CPU write. With the guard on the upload retries under the seq seqlock up to 8 times, then sends the last read and marks the object for resend at the next close. On by default; a "0" line restores the old single read and hash. Not measured live here; unit tests cover retry, exhaustion, unsettled resend and the seqlock.',
+  },
+  LARP_DS_HAPTICS_FLAGS: {
+    fps: 'no change', risk: 'safe', why: 'On by default: DualSense rumble-emulation/audio-haptics-off flags are set only while motors run or on release, so quiet reports keep USB audio haptics on.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'DualSense audio haptics keep working when rumble is idle instead of being switched off by trigger or light-bar reports.',
+    detail: 'From larpcity/larp#3116 via funk-larp 50bc6834 (GPL-3.0-or-later): the DualSense flag byte set 0x03 (rumble emulation and audio haptics off) on every report. As SDL does, 0x03 is now set only while a motor runs or in the release/stop report; still-motor trigger and light-bar reports send 0x00, leaving the pad audio haptics on. DualShock 4 stays 0x01. On by default; a "0" line restores 0x03 on every DualSense report. Not tried on hardware here yet; unit tests cover still motors, running motors, release and the rollback path.',
+  },
   LARP_LIVE_STATE_REUSE: {
     fps: 'not measured', risk: 'safe', why: 'On by default: pipelines created live reuse the identical graphics states already held on that thread.',
     speed: 'meh', picture: 'good', pictureText: 'same',

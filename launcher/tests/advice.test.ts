@@ -8,6 +8,7 @@ import {
   CAUSE_GPU,
   CAUSE_MEMORY,
   CAUSE_PANIC,
+  CAUSE_TITLE_EXCEPTION,
   crashAdvice,
   driverPage,
   fpsText,
@@ -20,7 +21,7 @@ import {
 } from '../src/advice.ts'
 
 test('every known crash cause has one sentence and a button', () => {
-  for (const cause of [CAUSE_GPU, CAUSE_MEMORY, CAUSE_PANIC, CAUSE_ACCESS]) {
+  for (const cause of [CAUSE_GPU, CAUSE_MEMORY, CAUSE_PANIC, CAUSE_ACCESS, CAUSE_TITLE_EXCEPTION]) {
     const a = crashAdvice(cause)
     assert.ok(a, cause)
     assert.ok(a.text.endsWith('.') && !a.text.includes('—'), a.text)
@@ -31,6 +32,7 @@ test('every known crash cause has one sentence and a button', () => {
   assert.equal(crashAdvice(CAUSE_MEMORY)?.action, 'safe-start')
   assert.equal(crashAdvice(CAUSE_PANIC)?.action, 'safe-start')
   assert.equal(crashAdvice(CAUSE_ACCESS)?.action, 'prepare')
+  assert.equal(crashAdvice(CAUSE_TITLE_EXCEPTION)?.action, 'safe-start')
   assert.equal(crashAdvice('something new'), null)
   assert.equal(crashAdvice(''), null)
 })
