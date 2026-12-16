@@ -80,7 +80,7 @@ The launcher detects missing runtimes and offers a one-click install. Every down
 | Microsoft VC++ 2015–2022 x64 | Required runtime libraries |
 | VISE 0.6.0 and NativeSettings 0.2.1 | In-game overlay menus and settings screens |
 | VarIable Weather Everywhere 0.1.1 | Optional varied weather and storms (solo play when co-op is off) |
-| sixm p11.197 | Experimental multiplayer and co-op |
+| sixm p11.199 | Experimental multiplayer and co-op |
 
 No proprietary files are bundled: the launcher fetches the official runtimes when you choose to install them.
 
@@ -102,7 +102,7 @@ Flying: **W** and **S** for throttle, **A** and **D** to yaw, **I J K L** for pi
 
 Co-op is experimental and off by default. Enable **Experimental multiplayer** in the launcher: one player hosts and receives an invite code, and the other pastes it in. There is no server list and there are no accounts.
 
-You share the open world with synchronized players, cars, traffic, radio, time of day, and weather. Missions are not shared yet. Co-op uses the pinned sixm p11.197 build (sixm build 192), which adds smoother other-player movement, visible punches in testing, voice-range information, and race fixes. Disabling the switch restores everything as it was. See [docs/multiplayer.md](docs/multiplayer.md) for setup details.
+You share the open world with synchronized players, cars, traffic, radio, time of day, and weather. Missions are not shared yet. Co-op uses the pinned FasterMP p11.199 release (sixm build 194). Hosts and guests must use the same build. Update together before your next session. Disabling the switch restores everything as it was. See [docs/multiplayer.md](docs/multiplayer.md) for setup details.
 
 ## Troubleshooting
 
@@ -183,7 +183,7 @@ Checks: `cargo xtask policy`, `cargo clippy --workspace --all-targets`, `cargo t
 
 ## Credits
 
-Causeway stands on a lot of other people's work: [VIctory](https://github.com/Marvisak/VIctory) by Marvisak, larp by cnf and [larpcity](https://github.com/larpcity/larp), the GIMZZY build, [Darner](https://git.gtahub.st/TrustNo1/Darner) by TrustNo1, [jaxe](https://git.gtahub.st/MrEikka/jaxe) by MrEikka, [VODKA](https://github.com/skuza-oss/vodka) by skuza, [DILIH](https://github.com/RicerBoy/DropItLikeItsHot), [clancy-larp](https://github.com/ka1qux/clancy-larp), [LarpRTX](https://github.com/cixxwastaken/larp-rtx), [sixm](https://github.com/traidy2222/sixm), [native-settings](https://git.gtahub.st/rdtg/native-settings), and fixes from Delusion, OceanDrive, thanos-larp, SomeRandomGame, bandaid, LarpCeption, funk-larp, larp-duelsense, and others.
+Causeway stands on a lot of other people's work: [VIctory](https://github.com/Marvisak/VIctory) by Marvisak, larp by cnf and [larpcity](https://github.com/larpcity/larp), the GIMZZY build, [Darner](https://git.gtahub.st/TrustNo1/Darner) by TrustNo1, [jaxe](https://git.gtahub.st/MrEikka/jaxe) by MrEikka, [VODKA](https://github.com/skuza-oss/vodka) by skuza, [DILIH](https://github.com/RicerBoy/DropItLikeItsHot), [clancy-larp](https://github.com/ka1qux/clancy-larp), [LarpRTX](https://github.com/cixxwastaken/larp-rtx), [sixm](https://github.com/traidy2222/FasterMP), [native-settings](https://git.gtahub.st/rdtg/native-settings), and fixes from Delusion, OceanDrive, thanos-larp, SomeRandomGame, bandaid, LarpCeption, funk-larp, larp-duelsense, and others.
 
 [CREDITS.md](CREDITS.md) lists every project, what came from it, and its licence. If your work is here and the credit is wrong, please open an issue.
 

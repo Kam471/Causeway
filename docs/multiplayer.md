@@ -3,7 +3,7 @@
 Two launcher settings, both off by default (off: the game starts exactly as before):
 
 - **experimental multiplayer** (`LARP_NATIVE_MODS=1`, also a world quick toggle): loads
-  [sixm](https://github.com/traidy2222/sixm), the community multiplayer mod.
+  [sixm](https://github.com/traidy2222/FasterMP), the community multiplayer mod.
 - **co-op with a friend** (`LARP_COOP`): `host` to host for a friend, a friend's invite code to
   join theirs, or `rejoin` for the last code given. Turns on experimental multiplayer by itself.
 
@@ -18,7 +18,7 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
 ## How a start goes
 
 1. `launch.ps1` runs `multiplayer.ps1`. If `bin\mods` has no `sixm_host.dll` and `sixm.dll`, it
-   downloads sixm's mod zip (pinned to `p11.197`, sixm build 192, about 10 MB) from sixm's own
+   downloads sixm's mod zip (pinned to `p11.199`, sixm build 194, about 13 MB) from sixm's own
    GitHub release, checks its SHA-256 and unpacks it with its licence files. If `sixm.dll` or `sixm_host.dll`
    later differs from the pinned build (sixm updated itself), the pinned one is put back, so
    everyone in a co-op game runs the same sixm.
@@ -121,7 +121,9 @@ What sixm syncs in free roam: players, cars and passengers (H rides along), traf
 time of day, weather, outfits, voice. Story mode (`story on` in its console, End) is each player's own
 story: you see each other, but missions are not shared.
 
-What the pinned build (sixm builds 187 to 192, releases `p11.192` to `p11.197`) adds for players:
+FasterMP build 194 improves vehicle synchronization. Hosts and guests must update together. The client and server archives still use the sixm name.
+
+What the pinned build (sixm builds 187 to 194, releases `p11.192` to `p11.199`) adds for players:
 races where everyone gets their own car and the start waits for stragglers, Tab completion and
 `/help` in chat commands, hats visibly falling off, other players' car steering fixed, early
 steering-wheel and pedal support, joining a busy server again (a 12 MB join message instead of
@@ -170,7 +172,7 @@ release page. sixm is GPL-3.0-or-later; its licence comes with it.
 
 | Mod | What it is | What it needs | Licence |
 |---|---|---|---|
-| [sixm](https://github.com/traidy2222/sixm) | full multiplayer: QUIC server and client, invite codes, server browser, Luau resources, voice | a DLL mods folder | GPL-3.0-or-later |
+| [sixm](https://github.com/traidy2222/FasterMP) | full multiplayer: QUIC server and client, invite codes, server browser, Luau resources, voice | a DLL mods folder | GPL-3.0-or-later |
 | [GotTwoApples](https://github.com/TideOPL/GotTwoApples) | trainer menu plus experimental co-op (players, cars, traffic, police, radio, time, weather), Cloudflare link hosting | a `dxgi.dll` proxy beside `larp.exe`; pad input to its menu needs larpcity's `LARP_TRAINER` (not ported) | GPL-3.0-or-later, credit line required |
 | [furrVI launcher](https://github.com/furrVIco/furrVI-launcher) | launcher multiplayer page: server browser, host over Tailscale, squads, Lucia/Jason pick | its own game plugin | GPL-3.0 per the community's rule |
 

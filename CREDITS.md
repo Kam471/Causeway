@@ -74,7 +74,7 @@ you turn on the switch that needs them, and each keeps its own licence.
 
 | Project | By | Licence | What it does in Causeway |
 |---|---|---|---|
-| [sixm](https://github.com/traidy2222/sixm) | traidy2222 | GPL-3.0 | Experimental co-op with a friend: shared world, cars, traffic, radio, time and weather |
+| [sixm](https://github.com/traidy2222/FasterMP) | traidy2222 | GPL-3.0 | Experimental co-op with a friend: shared world, cars, traffic, radio, time and weather |
 | [native-settings](https://git.gtahub.st/rdtg/native-settings) | Julian (rdtg) | GPL-3.0 | Causeway's settings inside the game's own Settings screen |
 | [VISE](https://github.com/letilav0/VISE) | letilav0 | MIT | The loader native-settings runs in |
 

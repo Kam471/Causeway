@@ -493,6 +493,10 @@ impl State {
                 skipped += 1;
             }
         }
+        // The daily script may change between the launcher preview and this read.
+        if !switches.is_empty() && skipped == switches.len() {
+            return Err("None of those switches are available. Your settings are unchanged.".into());
+        }
         if let Some(v) = series_s {
             next.series_s = v;
         }
@@ -1774,6 +1778,11 @@ $env:LARP_C = \"1\"
         assert_eq!(st.overrides.get("LARP_BETA").map(|v| (v.on, v.val.as_str())), Some((true, "\"lite\"")));
         assert!(!st.series_s && st.intro);
         let before = st.clone();
+        let mut unknown = sw.clone();
+        unknown.remove("LARP_BETA");
+        assert!(st.apply_code(&d, &unknown, Some(true), Some(false)).is_err());
+        assert_eq!(st.overrides, before.overrides);
+        assert_eq!((st.series_s, st.intro), (before.series_s, before.intro));
         let mut bad = BTreeMap::new();
         bad.insert("LARP_BETA".to_owned(), Value { on: true, val: "\"$(calc)\"".to_owned() });
         assert!(st.apply_code(&d, &bad, Some(true), None).is_err());

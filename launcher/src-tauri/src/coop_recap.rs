@@ -18,13 +18,13 @@ use serde::Serialize;
 use crate::rig::Paths;
 
 /// The sixm release multiplayer.ps1 pins (its $release), and that release's sixm build.
-pub const SIXM_PINNED: &str = "p11.197";
-pub const SIXM_BUILD: u32 = 192;
+pub const SIXM_PINNED: &str = "p11.199";
+pub const SIXM_BUILD: u32 = 194;
 /// SHA-256 of the installed sixm DLLs at the pinned release (multiplayer.ps1's $modFiles).
 /// The pin-drift test below parses that script (embedded here at compile time) and fails
 /// if these constants and the script ever disagree, so a pin bump moves both or neither.
-pub const SIXM_DLL_SHA256: &str = "ADFD73DA4B73A34AC4D0E7B7AE6355243EE5E29AE243FBAA06F175FD81F9DE55";
-pub const SIXM_HOST_DLL_SHA256: &str = "C4CF84562BBAD1FC62534360F075E04220D77BEB988BF839B5B1EF4598192900";
+pub const SIXM_DLL_SHA256: &str = "6499F1A41C5F6DB542107B010BB2A9D1832B09E0455224ED0BA9DBE9004B47D9";
+pub const SIXM_HOST_DLL_SHA256: &str = "8CEE37547F8C92CA10597C939A2967CEA97B381AEEE11A811910B53FE774ECEC";
 #[cfg(test)]
 const MULTIPLAYER_PS1: &str = include_str!("../../../package/play/bin/multiplayer.ps1");
 
@@ -687,7 +687,7 @@ mod tests {
         assert!(!r.exists);
         assert_eq!(r.mode, "off");
         assert_eq!(r.outcome, "none");
-        assert_eq!(r.sixm_pinned, "p11.197");
+        assert_eq!(r.sixm_pinned, "p11.199");
         assert_eq!(r.rejoin_seconds_left, None);
     }
 
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn the_ready_check_becomes_booleans() {
         let r = parse_ready(
-            "build=zzzz (must match your friend's)\nsixm=installed (p11.197)\nDualSense=SDL3.dll found\nfirewall=sixm-server allowed\n",
+            "build=zzzz (must match your friend's)\nsixm=installed (p11.199)\nDualSense=SDL3.dll found\nfirewall=sixm-server allowed\n",
         );
         assert!(r.build_checked);
         assert!(r.sixm_ready);
@@ -1020,6 +1020,10 @@ mod tests {
             assert_eq!(pin.len(), 64);
             assert!(pin.bytes().all(|b| b.is_ascii_hexdigit()));
         }
+        let addon = crate::deps::manifest().into_iter().find(|dep| dep.id == "sixm").unwrap();
+        assert!(addon.url.ends_with(&format!("/{SIXM_PINNED}/sixm-mod-p11.zip")));
+        let archive = MULTIPLAYER_PS1.lines().find(|line| line.starts_with("$modZip = ")).unwrap();
+        assert!(archive.contains(&addon.sha256.to_ascii_uppercase()));
         assert_eq!(script_release("no pin here"), None);
         assert_eq!(script_mod_hash("no pin here", "sixm.dll"), None);
     }

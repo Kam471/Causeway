@@ -122,7 +122,7 @@ and the dualsense touchpad became a pick (off, map, map and swipes, split) as th
 - also new: the intro cards slide (not with reduced motion) and the dots can be clicked, notices fade,
   a "new" filter on the switches page, and launcher.json is written through a .tmp file with one .bak
   copy kept; a damaged file falls back to the copy and says so in one line.
-- **sixm** by traidy2222 (https://github.com/traidy2222/sixm, GPL-3.0-or-later) is the multiplayer mod behind
+- **sixm** by traidy2222 (https://github.com/traidy2222/FasterMP, GPL-3.0-or-later) is the multiplayer mod behind
   the multiplayer card on the home page (experimental multiplayer, host or join by invite code). the launcher
   only sets the script's switches and reads `play\coop-invite.txt`; nothing of sixm is in it, and it makes
   no network calls. the play script fetches sixm from its own release page.
@@ -142,7 +142,7 @@ and the add-on downloads the user starts. Every download is checked against a pi
   of it is in causeway.
 - **native-settings** by rdtg (https://git.gtahub.st/rdtg/native-settings, GPL-3.0): the VISE edition's
   `NativeSettings.asi`, downloaded from its own release into `play\bin\vise\plugins\` when the user asks.
-- **sixm** by traidy2222 (https://github.com/traidy2222/sixm, GPL-3.0-or-later): listed only. the play
+- **sixm** by traidy2222 (https://github.com/traidy2222/FasterMP, GPL-3.0-or-later): listed only. the play
   script fetches and checks it itself on the first start with multiplayer on.
 - **Microsoft Visual C++ 2015-2022 redistributable** (x64): downloaded from Microsoft and run by its own installer.
 - **VarIable Weather Everywhere** 0.1.1 by Adstar123 (https://github.com/Adstar123/VarIable-Weather-Everywhere,

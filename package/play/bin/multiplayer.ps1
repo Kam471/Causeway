@@ -3,9 +3,9 @@
 # screen (Causeway tab, Multiplayer rows) asks for it. Returns the co-op server's process when it
 # started one (launch.ps1 stops it when the game ends), else nothing.
 #
-# sixm (https://github.com/traidy2222/sixm, GPL-3.0-or-later) is downloaded from its own release
+# sixm (https://github.com/traidy2222/FasterMP, GPL-3.0-or-later) is downloaded from its own release
 # page on the first start, checked against the SHA-256 below and unpacked with its licence files.
-# Nothing of sixm is in Causeway's zip. sixm updates itself after that.
+# Nothing of sixm is in Causeway's zip. Managed installs stay pinned until Causeway updates.
 #
 # LARP_COOP:
 #   host            starts a sixm server on this PC for friends (downloaded the same way, into
@@ -19,18 +19,18 @@
 # Any failure is a warning: the game still starts, without multiplayer.
 param([Parameter(Mandatory)][string]$Bin, [string]$Title)
 
-$release = 'p11.197'
-$base = "https://github.com/traidy2222/sixm/releases/download/$release"
-$modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = '56665340166DFB121AAE83D0C6AA5D86560365139A299B8C0AE369F51537C3D7' }
+$release = 'p11.199'
+$base = "https://github.com/traidy2222/FasterMP/releases/download/$release"
+$modZip = @{ Name = 'sixm-mod-p11.zip'; Sha256 = 'F8D3CFE8D60CF4F65C0F9E6A70E43D6AFCCF7DA4D9BCC475830FEFEC9FE9EAD9' }
 # The files in the mod zip, so every Causeway player runs the very same sixm (its own updater is
 # off under Causeway, see step 2).
-$modFiles = @{ 'sixm.dll' = 'ADFD73DA4B73A34AC4D0E7B7AE6355243EE5E29AE243FBAA06F175FD81F9DE55'; 'sixm_host.dll' = 'C4CF84562BBAD1FC62534360F075E04220D77BEB988BF839B5B1EF4598192900' }
+$modFiles = @{ 'sixm.dll' = '6499F1A41C5F6DB542107B010BB2A9D1832B09E0455224ED0BA9DBE9004B47D9'; 'sixm_host.dll' = '8CEE37547F8C92CA10597C939A2967CEA97B381AEEE11A811910B53FE774ECEC' }
 # LARP_SIXM_UI=1: sixm as it comes (its browser, console keys, updates); unset: sixm stays underneath.
 $sixmUi = "$env:LARP_SIXM_UI".Trim() -eq '1'
-$serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '1C37B447D53C921D6C84A455ACA75C65368F77D3D57AC156D112E1BE033B6A7A' }
+$serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '368F6AC4B23C0DE11A27D9B53E66383F4B6C1C2D6A5D592643CB4328146A1A55' }
 # The server exe inside that zip, checked the same way: a host folder from an older pin gets the
 # pinned server (and its resources) instead of keeping the old one.
-$serverExeSha256 = 'C6A68ACCA2B255F89F8A0C01B27B6BB2BFA9F7F0A132762FA379890B2743FACB'
+$serverExeSha256 = 'D8D1B10A12AC691C2237288B32CD5E8474564D9D84FEF278B06E720DA23785DF'
 
 $play = Split-Path -Parent $Bin
 

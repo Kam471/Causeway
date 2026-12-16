@@ -55,7 +55,7 @@ import { multiplayerOn } from './varweather-data'
 import { initUpdate, layerBusyNow, onLayerInstalled, onUpdateInfo, promptLayerUpdate, releaseNotesLine, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
 import { STAY_OFFLINE_KEY, newsSub, stayOffline } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
-import { encodeSettingsCode, parseSettingsCode } from './settings-code'
+import { encodeSettingsCode, parseSettingsCode, planSettingsCode, sharedOverrides } from './settings-code'
 import { encodeSetup, readSetup, setupEntries } from './setupcode'
 import type { SetupRead } from './setupcode'
 import { isShortcutOutcome, shortcutErrorMessage, shortcutOutcomeMessage } from './shortcut-data'
@@ -827,40 +827,43 @@ let applyChain: Promise<void> = Promise.resolve()
 /** the choices before the last change, for "undo last change" (this session only) */
 let undoState: { sw: Record<string, { on: boolean; val: string }>; seriesS: boolean; intro: boolean } | null = null
 const UNDOABLE = new Set(['set_switches', 'reset_switch', 'reset_all', 'back_to_daily', 'apply_profile', 'set_start'])
-let undoing = false
 
 function captureState(): typeof undoState {
   if (!snap) return null
   const sw: Record<string, { on: boolean; val: string }> = {}
-  for (const x of snap.switches) sw[x.name] = { on: x.eff.on, val: x.eff.val }
+  for (const x of snap.switches) if (x.overridden) sw[x.name] = { on: x.eff.on, val: x.eff.val }
   return { sw, seriesS: snap.seriesS, intro: snap.intro }
 }
 
 /** puts back every switch and start choice as it was before the last change */
 async function undoLast(): Promise<void> {
   const u = undoState
-  if (!u || !snap || running()) return
-  const ops: Op[] = snap.switches
-    .filter(x => u.sw[x.name] && (u.sw[x.name].on !== x.eff.on || u.sw[x.name].val !== x.eff.val))
-    .map(x => ({ name: x.name, on: u.sw[x.name].on, val: u.sw[x.name].val }))
-  undoing = true
+  if (!u || !snap || running() || busy) return
+  busy = true
   try {
-    if (ops.length) await setSwitches(ops)
-    if (snap.seriesS !== u.seriesS || snap.intro !== u.intro) await apply('set_start', { seriesS: u.seriesS, intro: u.intro })
+    // One atomic edit. A rejected write must leave the previous undo available.
+    const res = await invoke<{ snapshot: Snapshot; skipped: number }>('apply_settings_code', {
+      switches: u.sw, seriesS: u.seriesS, intro: u.intro,
+    })
+    snap = res.snapshot
+    tidySnap()
+    undoState = null
+    setNotice(res.skipped ? 'Restored available choices. Some switches are no longer available.' : 'The last change is undone.')
+  } catch (error) {
+    setNotice(error, true)
   } finally {
-    undoing = false
+    busy = false
   }
-  undoState = null
-  setNotice('The last change is undone.')
   redrawPreservingFocus()
 }
 
 function apply(call: string, args: Record<string, unknown>): Promise<void> {
   const run = async (): Promise<void> => {
     busy = true
-    if (UNDOABLE.has(call) && !undoing) undoState = captureState()
+    const previous = UNDOABLE.has(call) ? captureState() : null
     try {
       snap = await invoke<Snapshot>(call, args)
+      if (previous) undoState = previous
       tidySnap()
     } catch (error) {
       setNotice(error, true)
@@ -2664,7 +2667,7 @@ function renderPlay(): string {
       <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
       ${snap.payloadNote ? `<div class="cw-last cw-home-last"><span class="cw-ro">${esc(snap.payloadNote)}</span></div>` : ''}
       ${playRuntimesHtml()}
-      ${snap.build ? `<div class="cw-last cw-home-last cw-layer-band"><span class="cw-ro">Game layer <b class="cw-accent">${esc(snap.build)}</b></span><button type="button" class="btn sm ghost" data-action="news-reopen">${icons.chip}<span>What's new</span></button><button type="button" class="btn sm ghost" data-tab="settings">${icons.down}<span>Optional runtimes</span></button></div>` : ''}
+      ${snap.build ? `<div class="cw-last cw-home-last cw-layer-band"><span class="cw-ro">Game layer <b class="cw-accent">${esc(snap.build)}</b></span><button type="button" class="btn sm ghost" data-action="news-reopen">${icons.chip}<span>What's new</span></button><button type="button" class="btn sm ghost" data-action="open-addons">${icons.down}<span>Optional runtimes</span></button></div>` : ''}
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
@@ -3370,7 +3373,11 @@ function drawRunPicker(): void {
   if (strip) strip.innerHTML = runStripHtml()
 }
 
+let supportDraft = ''
+let reviewedPlan = ''
+
 function renderSupport(): string {
+  reviewedPlan = ''
   return `
     <div class="settings-shell">
       <div class="adv-section">
@@ -3385,13 +3392,16 @@ function renderSupport(): string {
       <div class="adv-section">
         <h3 class="adv-section-title">Settings code</h3>
         <div class="flat-rows">
-          ${settingRow('Paste a settings code', 'Paste a CAUSEWAY1: code, JSON or LARP_NAME="value" lines from someone helping you. Applying it replaces your switch choices with the code and leaves saves and settings.ini untouched.', `<button type="button" class="btn sm" data-action="copy-settings-code">${icons.copy}<span>Copy my settings code</span></button>`)}
+          ${settingRow('Paste a settings code', 'A CAUSEWAY1: code replaces shared choices. JSON and LARP_NAME="value" lines change only the switches listed. Co-op names, invites and local paths stay on this PC.', `<button type="button" class="btn sm" data-action="copy-settings-code">${icons.copy}<span>Copy my settings code</span></button>`)}
         </div>
         <div class="cw-code-wrap">
-          <textarea id="settings-code" class="input cw-code" rows="4" spellcheck="false" autocomplete="off" placeholder="CAUSEWAY1:... or LARP_HDR=&quot;1&quot;" aria-label="Settings code"></textarea>
+          <textarea id="settings-code" class="input cw-code" rows="4" spellcheck="false" autocomplete="off" placeholder="CAUSEWAY1:... or LARP_HDR=&quot;1&quot;" aria-label="Settings code">${esc(supportDraft)}</textarea>
+          <pre class="cw-code-preview" id="settings-preview" aria-live="polite" hidden></pre>
           <div class="cw-code-actions">
-            <button type="button" class="btn sm primary" data-action="apply-settings-code">${icons.check}<span>Apply settings code</span></button>
-            <span class="cw-ro">Replaces switch choices only. Undo last change restores the previous ones.</span>
+            <button type="button" class="btn sm primary" data-action="apply-settings-code">${icons.check}<span id="settings-code-action">Review changes</span></button>
+            <button type="button" class="btn sm ghost" data-action="clear-settings-code">Clear</button>
+            ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${running() ? ' disabled' : ''}>Undo last change</button>` : ''}
+            <span class="cw-ro">Saves and settings.ini stay untouched.</span>
           </div>
         </div>
       </div>
@@ -3407,19 +3417,29 @@ function renderSupport(): string {
 
 async function copySettingsCode(): Promise<void> {
   if (!snap) return
-  const overrides: Record<string, { on: boolean; val: string }> = {}
-  for (const x of snap.switches) if (x.overridden) overrides[x.name] = { on: x.eff.on, val: x.eff.val }
-  const code = encodeSettingsCode({
-    overrides,
-    seriesS: snap.seriesS || undefined,
-    intro: snap.intro || undefined,
-  })
+  const { overrides, omitted } = sharedOverrides(snap.switches)
+  const code = encodeSettingsCode({ overrides, seriesS: snap.seriesS, intro: snap.intro })
+  if (code.length > 65536) {
+    setNotice('This settings code is too long to share.', true)
+    return
+  }
   try {
     await navigator.clipboard.writeText(code)
-    setNotice('Settings code copied. Paste it to whoever helps you, or into another Causeway Support tab.')
+    setNotice('Settings code copied.' + (omitted ? ' Left out ' + omitted + ' local or private choices.' : ''))
   } catch {
     setNotice('Could not copy the settings code. Check the clipboard permission and try again.', true)
   }
+}
+
+function resetSettingsReview(): void {
+  reviewedPlan = ''
+  const preview = el('settings-preview')
+  const action = el('settings-code-action')
+  if (preview) {
+    preview.hidden = true
+    preview.textContent = ''
+  }
+  if (action) action.textContent = 'Review changes'
 }
 
 async function applySettingsCode(): Promise<void> {
@@ -3429,42 +3449,42 @@ async function applySettingsCode(): Promise<void> {
     return
   }
   const input = el<HTMLTextAreaElement>('settings-code')
-  let parsed
+  const preview = el('settings-preview')
+  const action = el('settings-code-action')
+  if (!input || !preview || !action) return
+  let plan
   try {
-    parsed = parseSettingsCode(input?.value ?? '')
+    plan = planSettingsCode(parseSettingsCode(input.value), snap.switches, snap.seriesS, snap.intro)
   } catch (error) {
+    resetSettingsReview()
     setNotice(friendly(error), true)
     return
   }
-  const switches: Record<string, { on: boolean; val: string }> = {}
-  let skippedUnknown = 0
-  for (const [name, choice] of Object.entries(parsed.overrides)) {
-    const current = snap.switches.find(s => s.name === name)
-    if (!current) {
-      skippedUnknown++
-      continue
-    }
-    let val = choice.val
-    if (val === undefined || val === '') val = current.eff.val || current.def.val
-    switches[name] = { on: choice.on, val }
-  }
-  if (Object.keys(parsed.overrides).length > 0 && Object.keys(switches).length === 0) {
-    setNotice('None of the switches in that settings code exist in this launcher.', true)
+  const key = JSON.stringify(plan)
+  if (key !== reviewedPlan || !plan.changes.length) {
+    const summary = plan.changes.length ? plan.changes.length + (plan.changes.length === 1 ? ' change to review' : ' changes to review') : 'Your settings already match.'
+    preview.textContent = [summary, ...(plan.skipped ? [plan.skipped + ' skipped (private or unavailable)'] : []), ...plan.changes].join('\n')
+    preview.hidden = false
+    action.textContent = plan.changes.length ? 'Apply changes' : 'Review changes'
+    reviewedPlan = key
+    action.scrollIntoView({ block: 'nearest' })
+    setNotice()
     return
   }
-  undoState = captureState()
+  const previous = captureState()
   busy = true
   try {
     const res = await invoke<{ snapshot: Snapshot; kept: number; skipped: number }>('apply_settings_code', {
-      switches,
-      seriesS: parsed.seriesS ?? null,
-      intro: parsed.intro ?? null,
+      switches: plan.switches,
+      seriesS: plan.seriesS,
+      intro: plan.intro,
     })
+    undoState = previous
     snap = res.snapshot
     tidySnap()
-    const skipped = skippedUnknown + res.skipped
-    setNotice(`Settings code applied: ${Object.keys(switches).length} switch(es) in the code${skipped ? `, ${skipped} not in this launcher` : ''}.`)
-    if (input) input.value = ''
+    const skipped = plan.skipped + res.skipped
+    setNotice('Settings code applied.' + (skipped ? ' Skipped ' + skipped + ' unavailable or private switches.' : ''))
+    supportDraft = ''
   } catch (error) {
     setNotice(error, true)
   } finally {
@@ -6533,6 +6553,16 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'copy-diagnostics':
       await copyFullDiagnostics()
       break
+    case 'clear-settings-code': {
+      const field = el<HTMLTextAreaElement>('settings-code')
+      supportDraft = ''
+      resetSettingsReview()
+      if (field) {
+        field.value = ''
+        field.focus()
+      }
+      break
+    }
     case 'apply-settings-code':
       await applySettingsCode()
       break
@@ -7152,6 +7182,9 @@ function wireEvents(): void {
       if (out) out.textContent = crashLookup(t.value)
     } else if (t.id === 'profile-name') {
       profileDraft = t.value
+    } else if (t.id === 'settings-code') {
+      supportDraft = t.value
+      resetSettingsReview()
     } else if (t.id === 'setup-code') {
       setupDraft = t.value
     } else if (t.id === 'coop-code') {

@@ -1,13 +1,14 @@
-## Causeway v1.4.36
+## Causeway v1.4.37
 
-Layer v44 corrects three edge cases in v43's new guards (DualSense motor stops, stale zero-budget pressure figures and readback resend accounting). No title shader source changed, so existing shader caches stay valid.
+**Co-op players should update together.** The optional client and host server now use [FasterMP p11.199 (sixm build 194)](https://github.com/traidy2222/FasterMP/releases/tag/p11.199). Build 194 requires matching clients and servers. Causeway checks the archives and installed binaries against pinned SHA-256 hashes. Multiplayer stays off by default.
 
-### What's changed
+### Launcher
 
-- **DualSense motor stops (`LARP_DS_HAPTICS_FLAGS`, on by default).** Normal reports that change running motors back to zero now send the stop flag (`0x03`) again, in both the native rumble sink and the pad reader. Trigger and light-bar reports with motors already still continue to send `0x00`, so USB audio haptics stay on when idle; `LARP_DS_HAPTICS_FLAGS=0` restores `0x03` on every report.
-- **Zero-budget pressure cache (`LARP_CARDMEM_ZERO_BUDGET`, on by default).** When a zero DXGI budget is treated as no figures, the cached pressure pair clears to 0 MB use and 0 MB budget instead of leaving older figures behind for heap decisions and diagnostics; the account line reports no figures. The wide `u128` sum applies only with the guard on; `LARP_CARDMEM_ZERO_BUDGET=0` restores the old arithmetic and readings exactly.
-- **Readback resend counters (`LARP_READBACK_UPLOAD_SNAPSHOT`, on by default).** A close with a pending resend now counts `UPLOAD_RESENT` on its own, and when the same close also finds a differing CPU write it still counts the write and the no-copy case.
-- **Carries forward v1.4.35 and v1.4.34**: clear crash cause for title unhandled exceptions and copy-slab warnings, zero-budget guard, readback upload snapshots, DualSense audio-haptics flags, HDR sharpening guard (layer v42), Support tab with settings codes and automatic launcher/layer updates.
+- **Support codes.** Paste a code and choose Review changes. Check the switches that will change or reset, then choose Apply changes. A copied profile replaces shared choices. Plain lines and JSON change only the listed switches. You can undo from the same tab. Codes copied from default setups work, including disabled start options.
+- **Private settings.** Co-op names, invites and local paths stay on your PC. Unrelated JSON and codes with no compatible switches leave your choices alone.
+- **Optional runtimes.** The Home shortcut takes you directly to Game files and add-ons in Settings.
+
+Layer v44 and the shader cache format are unchanged. Validation covers launcher logic, archive integrity and the co-op startup format. In-game performance and live multiplayer have not been tested for this release.
 
 ### Downloads
 

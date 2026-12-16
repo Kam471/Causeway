@@ -4563,3 +4563,16 @@ input[type='range'] {
 .cw-code-wrap { padding: 0 0 14px; }
 .cw-code { display: block; width: 100%; min-height: 92px; box-sizing: border-box; margin: 0 0 10px; padding: 10px 12px; font: 12px/1.45 ui-monospace, Consolas, monospace; resize: vertical; }
 .cw-code-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.cw-code-preview {
+  margin: 0 0 12px;
+  padding: 12px;
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 13px/1.6 ui-monospace, Consolas, monospace;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 8px;
+}
+#cw-addons-section { scroll-margin-top: 16px; }

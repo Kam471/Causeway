@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.37',
+    lines: [
+      'Review Support codes before applying. See which switches reset, undo from Support and keep co-op names, invites and local paths private.',
+      'Optional runtimes on Home now jumps straight to Game files and add-ons.',
+      'Co-op uses FasterMP p11.199 (build 194). Hosts and guests need the same build, so update together. Layer v44 is unchanged.',
+    ],
+  },
+  {
     version: '1.4.36',
     lines: [
       'Layer v44: corrections to v43 — DualSense motor stops keep the stop flag, zero-budget pressure figures clear completely, and readback resend counters stay accurate',

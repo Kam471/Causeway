@@ -13,7 +13,14 @@ const MAX_CODE = 6000
 const MAX_ENTRIES = 400
 const MAX_TEXT = 120
 /** switches that are text or a pick but still personal or a path in disguise */
-const NEVER = new Set(['LARP_COOP', 'LARP_BY_HASH_DIR'])
+const NEVER = new Set(['LARP_COOP', 'LARP_COOP_NAME', 'LARP_BY_HASH_DIR', 'LARP_MONITOR', 'LARP_OWNED'])
+
+/** Both sharing formats leave personal and machine-specific switches on this PC. */
+export function shareableSwitch(name: string): boolean {
+  if (!Object.hasOwn(META, name) || NEVER.has(name)) return false
+  const kind = META[name][3].kind
+  return kind !== 'path' && kind !== 'variants' && kind !== 'raw'
+}
 /** letters, digits, space and a few joiners: a resolution, a key, a list of ids. never a quote, a $, a slash */
 const TEXT_RX = /^[A-Za-z0-9 _.,:+@#()-]+$/
 
@@ -38,7 +45,7 @@ export function entryOp(name: string, value: unknown): { op: Op } | { error: str
   if (!Object.hasOwn(META, name) || !/^LARP_[A-Z0-9_]+$/.test(name)) return { error: `Unknown switch ${name.slice(0, 40).toLowerCase()}` }
   const c = META[name][3]
   const label = META[name][0]
-  if (NEVER.has(name) || c.kind === 'path' || c.kind === 'variants' || c.kind === 'raw') return { error: `${label} is not shared` }
+  if (!shareableSwitch(name)) return { error: `${label} is not shared` }
   const bad = { error: `${label}: that value does not fit` }
   switch (c.kind) {
     case 'bool':
@@ -61,12 +68,13 @@ export function entryOp(name: string, value: unknown): { op: Op } | { error: str
       const op = textOp(name, c, value)
       return op ? { op } : bad
     }
+    default: return bad
   }
 }
 
 /** what one overridden switch carries, or undefined when it is not shareable */
 function carried(s: SwitchView): SetupValue | undefined {
-  if (!Object.hasOwn(META, s.name) || NEVER.has(s.name)) return undefined
+  if (!shareableSwitch(s.name)) return undefined
   const f = featureOf(s)
   const c = f.control
   let value: SetupValue

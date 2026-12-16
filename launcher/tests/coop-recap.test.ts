@@ -23,7 +23,7 @@ function base(over: Partial<CoopRecap> = {}): CoopRecap {
     hasInvite: true, hasFriendCode: false, statusKind: 'ready', statusBlocked: false,
     firewallAllowed: true, sdl3Found: true, sixmReady: true, buildChecked: true,
     joins: 2, leaves: 1, playersMax: 2, serverWarns: 0, serverErrors: 0,
-    serverLines: 9, serverListening: true, sixmPinned: 'p11.197', sixmBuild: 192, sixmInstallStatus: 'pinned', sixmUiRaw: false,
+    serverLines: 9, serverListening: true, sixmPinned: 'p11.199', sixmBuild: 194, sixmInstallStatus: 'pinned', sixmUiRaw: false,
     ...over,
   }
 }
@@ -86,7 +86,7 @@ test('lines carry mode, outcome, counts and the pinned build, never a code', () 
   assert.ok(lines.some(l => /\d+ [A-Z][a-z]{2} \d{2}:\d{2}/.test(l) && l.startsWith('When:')))
   assert.ok(lines.some(l => l.includes('Server log: 2 joins, 1 leave, up to 2 playing')))
   assert.ok(lines.some(l => l.includes('Invite code: on file (not shown here)')))
-  assert.ok(lines.some(l => l.includes('sixm: p11.197 pinned build installed (build 192)')))
+  assert.ok(lines.some(l => l.includes('sixm: p11.199 pinned build installed (build 194)')))
 
   const warns = coopRecapLines(base({ serverWarns: 1, serverErrors: 3 }))
   assert.ok(warns.some(l => l.includes('1 warning') && l.includes('3 errors')))
@@ -99,7 +99,7 @@ test('lines carry mode, outcome, counts and the pinned build, never a code', () 
 test('the checklist covers firewall, UDP 30120, SDL3/DualSense and the save backup', () => {
   const host = coopReadinessChecklist(base(), 'host')
   const texts = host.map(i => i.text)
-  assert.ok(texts.some(t => t.includes('sixm p11.197')))
+  assert.ok(texts.some(t => t.includes('sixm p11.199')))
   assert.ok(texts.some(t => t.includes('UDP 30120') && t.includes('UPnP')))
   assert.ok(texts.some(t => t.includes('Firewall: sixm-server was allowed')))
   assert.ok(texts.some(t => t.includes('DualSense') && t.includes('SDL3.dll was found')))
@@ -146,41 +146,41 @@ test('the copy summary is aggregates only: codes, names and paths are scrubbed',
   assert.match(coopRecapSummaryText(null), /Reading the co-op files/)
 })
 test('the sixm install state is live, not the static pinned line', () => {
-  assert.deepEqual(coopSixmInstallItem(base()), { tone: 'ok', text: 'sixm p11.197 pinned build installed (build 192).' })
+  assert.deepEqual(coopSixmInstallItem(base()), { tone: 'ok', text: 'sixm p11.199 pinned build installed (build 194).' })
   assert.deepEqual(coopSixmInstallItem(base({ sixmInstallStatus: 'older-or-different' })),
-    { tone: 'warn', text: 'Older or different sixm files found — next co-op start replaces them with p11.197 (build 192).' })
+    { tone: 'warn', text: 'Older or different sixm files found — next co-op start replaces them with p11.199 (build 194).' })
   assert.deepEqual(coopSixmInstallItem(base({ sixmInstallStatus: 'missing' })),
-    { tone: 'info', text: 'sixm not downloaded yet — first co-op start downloads p11.197 (build 192).' })
+    { tone: 'info', text: 'sixm not downloaded yet — first co-op start downloads p11.199 (build 194).' })
   assert.deepEqual(coopSixmInstallItem(base({ sixmInstallStatus: 'unknown' })),
-    { tone: 'warn', text: 'Could not check the installed sixm files against p11.197 (build 192).' })
+    { tone: 'warn', text: 'Could not check the installed sixm files against p11.199 (build 194).' })
 
   // a live status outranks the last ready check's sixmReady boolean
   const older = coopReadinessChecklist(base({ sixmInstallStatus: 'older-or-different', sixmReady: true }), 'host')
   assert.ok(older.some(i => i.tone === 'warn' && i.text.includes('Older or different')))
   const missingLines = coopRecapLines(base({ sixmInstallStatus: 'missing' }))
-  assert.ok(missingLines.some(l => l.includes('sixm: not downloaded yet; first co-op start downloads p11.197 (build 192)')))
+  assert.ok(missingLines.some(l => l.includes('sixm: not downloaded yet; first co-op start downloads p11.199 (build 194)')))
   const unknownLines = coopRecapLines(base({ sixmInstallStatus: 'unknown' }))
-  assert.ok(unknownLines.some(l => l.includes('sixm: installed files could not be checked against p11.197')))
+  assert.ok(unknownLines.some(l => l.includes('sixm: installed files could not be checked against p11.199')))
 
   // an unrecognized status (an older backend) keeps the ready-check fallback
   assert.match(coopSixmInstallItem(base({ sixmInstallStatus: 'from-an-old-backend' })).text, /was installed at the last start/)
-  assert.match(coopSixmInstallItem(base({ sixmInstallStatus: 'from-an-old-backend', sixmReady: false })).text, /Co-op runs sixm p11\.197, pinned/)
-  assert.match(coopSixmInstallItem(null).text, /Co-op runs sixm p11\.197, pinned/)
+  assert.match(coopSixmInstallItem(base({ sixmInstallStatus: 'from-an-old-backend', sixmReady: false })).text, /Co-op runs sixm p11\.199, pinned/)
+  assert.match(coopSixmInstallItem(null).text, /Co-op runs sixm p11\.199, pinned/)
 })
 
 test('the copy summary carries the live sixm state, scrubbed', () => {
   const text = coopRecapSummaryText(base({ sixmInstallStatus: 'older-or-different' }), ['sixm-abcd-efgh-ijkl-mnop'])
   assert.ok(text.includes('Older or different sixm files found'))
-  assert.ok(text.includes('sixm: older or different files found; next co-op start installs p11.197 (build 192).'))
+  assert.ok(text.includes('sixm: older or different files found; next co-op start installs p11.199 (build 194).'))
   assert.equal(text.includes('sixm-abcd'), false)
 })
 test('Raw sixm changes what an older sixm build means', () => {
   const raw = base({ sixmInstallStatus: 'older-or-different', sixmUiRaw: true })
   assert.deepEqual(coopSixmInstallItem(raw),
-    { tone: 'warn', text: 'Older or different sixm files found — Raw sixm is on, so Causeway puts nothing back; turn it off to restore p11.197 (build 192).' })
+    { tone: 'warn', text: 'Older or different sixm files found — Raw sixm is on, so Causeway puts nothing back; turn it off to restore p11.199 (build 194).' })
   assert.equal(coopSixmInstallItem(raw).text.includes('next co-op start replaces'), false)
   assert.ok(coopReadinessChecklist(raw, 'host').some(i => i.tone === 'warn' && i.text.includes('Raw sixm is on')))
-  assert.ok(coopRecapLines(raw).some(l => l.includes('sixm: older or different files found; Raw sixm is on, so the pinned build is not restored (build 192)')))
+  assert.ok(coopRecapLines(raw).some(l => l.includes('sixm: older or different files found; Raw sixm is on, so the pinned build is not restored (build 194)')))
   assert.ok(coopRecapSummaryText(raw).includes('Raw sixm is on'))
   // missing still downloads on a co-op start, Raw or not: the script only skips putting
   // pinned files back over existing ones, it still fetches a missing sixm
