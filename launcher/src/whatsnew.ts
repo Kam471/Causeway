@@ -50,6 +50,7 @@ export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
     version: '1.4.37',
     lines: [
+      'Coast brings a new Play screen and six Settings sections. Game settings and session history open on demand. Your saved palette is preserved.',
       'Review Support codes before applying. See which switches reset, undo from Support and keep co-op names, invites and local paths private.',
       'Optional runtimes on Home now jumps straight to Game files and add-ons.',
       'Co-op uses FasterMP p11.199 (build 194). Hosts and guests need the same build, so update together. Layer v44 is unchanged.',

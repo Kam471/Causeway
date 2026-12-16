@@ -2,8 +2,8 @@ export type Values = Record<string, string>
 export type Tab = 'play' | 'updates' | 'achievements' | 'friends' | 'switches' | 'profiles' | 'setup' | 'support' | 'settings' | 'console'
 export type Mode = 'easy' | 'advanced'
 export type LogFilter = 'all' | 'info' | 'warn' | 'error'
-export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+export type PresetId = 'coast' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
+export type BackendPresetId = 'coast' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
 
 export interface Theme {
   preset: string

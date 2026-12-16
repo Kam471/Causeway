@@ -49,7 +49,7 @@ import type { Choice, Feature, Op, ShaderOpt } from './features'
 import { icons } from './icons'
 import { ONBOARD_KEY, TOUR_STEPS, tourStep } from './onboarding'
 // game files, add-ons and the self-update keep their own state and clicks (src/addons.ts, src/update.ts)
-import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons, playRuntimesHtml } from './addons'
+import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons } from './addons'
 import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
 import { multiplayerOn } from './varweather-data'
 import { initUpdate, layerBusyNow, onLayerInstalled, onUpdateInfo, promptLayerUpdate, releaseNotesLine, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
@@ -162,10 +162,12 @@ import './theme.css'
 import './style.css'
 import './shell.css'
 import './causeway.css'
+import './coast.css'
+import { coastArt } from './coast'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'play', label: 'Play', icon: icons.play },
-  { id: 'updates', label: 'Updates & news', icon: icons.down },
+  { id: 'updates', label: 'Updates', icon: icons.down },
   { id: 'achievements', label: 'Achievements', icon: icons.trophy },
   { id: 'friends', label: 'Friends', icon: friendsIcon },
   { id: 'setup', label: 'PC setup', icon: icons.wrench },
@@ -318,6 +320,7 @@ let fgNotified = false
 let grouped = loadFlag(GROUPED_KEY, true)
 /** the home shows the most used rows; the rest sit behind "more settings" */
 let homeMore = loadFlag(HOME_MORE_KEY, false)
+let sessionsVisible = false
 /** the last session's recap for the play-page card (null until the backend answers) */
 let recap: SessionRecap | null = null
 let recapLoading = false
@@ -773,9 +776,9 @@ function loadTheme(): Theme {
       if (t && typeof t.preset === 'string' && t.colors && typeof t.colors === 'object') return t
     }
   } catch {
-    // a broken entry falls back to ember
+    // a broken entry falls back to Coast
   }
-  return buildThemeForPreset('ember')
+  return buildThemeForPreset('coast')
 }
 
 function saveTheme(): void {
@@ -1055,7 +1058,16 @@ async function pollStatus(): Promise<void> {
     if (ended) {
       if (closing) setNotice('The game closed cleanly.')
       closing = false
-      window.setTimeout(() => void loadRuns(), 2500)
+      window.setTimeout(() => {
+        void loadRuns()
+        // The cached log summaries belong to the previous run. Refresh only an open history.
+        recap = null
+        history = null
+        if (tab === 'play' && sessionsVisible) {
+          void loadRecap(true)
+          void loadHistory(true)
+        }
+      }, 2500)
       // the game is gone: bring the launcher back with the last session's summary
       void invoke('from_tray').catch(() => undefined)
       window.setTimeout(() => void loadCoopCrash(), 3000)
@@ -1093,7 +1105,7 @@ function playTitleHtml(): string {
   if (running()) return 'GTA VI is <b>running</b>'
   if (starting) return 'Starting <b>GTA VI</b>'
   if (snap?.error) return 'Not <b>ready</b>'
-  return 'Ready to <b>play</b>'
+  return 'Ready to play'
 }
 
 function pageTitleHtml(): string {
@@ -1103,21 +1115,21 @@ function pageTitleHtml(): string {
     case 'updates':
       return 'Updates and <b>news</b>'
     case 'achievements':
-      return 'Your <b>achievements</b>'
+      return 'Achievements'
     case 'friends':
-      return 'Your <b>friends</b>'
+      return 'Friends'
     case 'switches':
-      return 'All <b>switches</b>'
+      return 'Switches'
     case 'profiles':
-      return 'Profiles and <b>diff</b>'
+      return 'Profiles'
     case 'setup':
       return 'PC <b>setup</b>'
     case 'support':
-      return 'Support and <b>tools</b>'
+      return 'Support'
     case 'console':
-      return 'console'
+      return 'Console'
     case 'settings':
-      return 'settings'
+      return 'Settings'
   }
 }
 
@@ -1138,7 +1150,7 @@ function pageMeta(): string {
         return sec === null ? '' : `Play time ${duration(sec)}`
       }
     case 'switches':
-      return `${snap.switches.length} switches in ${scriptName()}. Hover a row, or change it, for what it costs.`
+      return `${snap.switches.length} switches. Select Details to see what a change does.`
     case 'profiles':
       return 'Named sets of choices, and the exact lines your launch changes in the usual script.'
     case 'console':
@@ -1146,9 +1158,9 @@ function pageMeta(): string {
     case 'setup':
       return 'Windows settings that help the game. Nothing changes until you click a fix.'
     case 'support':
-      return 'Send a support zip, read the last run, or paste a settings code from someone helping you.'
+      return 'Share a report or review a settings code.'
     case 'settings':
-      return 'Older builds, saves, look and folders.'
+      return ''
   }
 }
 
@@ -2176,7 +2188,7 @@ function safeOfferHtml(): string {
   return `
     <section class="cw-safe-offer" aria-label="Safe start">
       <span class="dot warn" aria-hidden="true"></span>
-      <span class="cw-safe-text">The last two sessions crashed. A safe start plays once as a Series S, without frame generation, with fast ray tracing and with the copy-slab experiments off. Your choices stay as they are.</span>
+      <span class="cw-safe-text">Two crashes in a row. Try safer settings for one session. Your profile stays unchanged.</span>
       <button type="button" class="btn sm primary" data-action="safe-start">${icons.play}<span>Safe start</span></button>
       <button type="button" class="btn sm" data-action="report">${icons.copy}<span>Support report</span></button>
     </section>`
@@ -2600,7 +2612,7 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       selectTab('updates')
       const check = document.querySelector<HTMLButtonElement>('[data-cw-update="check"]')
       if (check) check.click()
-      else setNotice('Open Updates & news to check for a new launcher.')
+      else setNotice('Open Updates to check for a new launcher.')
     } else if (item.action === 'fg-ngx') {
       if (running()) setNotice('Close the game first, then switch frame generation to NGX.', true)
       else await runAction('fg-fix-ngx', dummy)
@@ -2617,27 +2629,12 @@ function runSelectedCommand(): void {
   if (item) void runCommandItem(item)
 }
 
-function renderPlay(): string {
-  if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
-  if (snap.error) {
-    return `
-      <div class="play-stack cw-home">
-        <section class="cw-daily is-broken" aria-label="Not ready">
-          <div class="cw-daily-copy"><span class="cw-daily-text">Looked for it here</span><span class="cw-changes-list"><code>${esc(snap.paths.src)}</code></span></div>
-          <div class="cw-daily-actions">
-            <button type="button" class="btn sm" data-open="play">${icons.folder}<span>Open the play folder</span></button>
-          </div>
-        </section>
-      </div>`
-  }
-  const plain = mode === 'easy'
+function renderAdjustments(plain: boolean): string {
+  if (!snap) return ''
   const picture = plain
     ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING')
     : QUICK.picture
-  // console, frame cap and profile stay in view (every crash tip says to lower the frame cap);
-  // the rest is in "adjust before you play" (closed by default, remembered)
-  const everyday = [seriesRow(), capRow(), profileRow(plain), frameWarpRowHtml()].join('')
-  const core = valueRowsHtml(true)
+  const core = seriesRow() + frameWarpRowHtml() + valueRowsHtml(true)
   const rows = [
     pillRow('Picture', 'Right-click a pill for what it does and costs', picture, plain),
     pillRow('Play comforts', 'Right-click a pill for what it does and costs', QUICK.qol, plain),
@@ -2656,30 +2653,57 @@ function renderPlay(): string {
   const weather = weatherCardHtml(plain)
   const varWeather = varWeatherHtml({ coop: multiplayerOn(sw('LARP_NATIVE_MODS')?.eff ?? null, sw('LARP_COOP')?.eff ?? null), locked: running() })
   const mp = multiplayerCardHtml()
+  return `<div class="quick-grid">${core}${rows}</div>${weather}${varWeather}${mp}`
+}
+
+function renderPlay(): string {
+  if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
+  if (snap.error) {
+    return `
+      <div class="play-stack cw-home">
+        <section class="cw-daily is-broken" aria-label="Not ready">
+          <div class="cw-daily-copy"><span class="cw-daily-text">Looked for it here</span><span class="cw-changes-list"><code>${esc(snap.paths.src)}</code></span></div>
+          <div class="cw-daily-actions">
+            <button type="button" class="btn sm" data-open="play">${icons.folder}<span>Open the play folder</span></button>
+          </div>
+        </section>
+      </div>`
+  }
+  const plain = mode === 'easy'
+  const everyday = [profileRow(plain), capRow()].join('')
+  const adjustments = homeMore ? renderAdjustments(plain) : ''
   const adjust = `
     <button type="button" class="cw-more" data-action="home-more" aria-expanded="${homeMore}" aria-controls="cw-adjust-body">
       <span class="cw-more-chevron">${icons.chevron}</span>
-      <span class="cw-more-label">Adjust before you play</span>
-      <span class="cw-more-hint">${homeMore ? '' : 'Smoother motion, picture, multiplayer and more'}</span>
+      <span class="cw-more-label">Game settings</span>
+      <span class="cw-more-hint">${homeMore ? '' : 'Graphics, controller and co-op'}</span>
     </button>`
   return `
     <div class="play-stack cw-home">
-      <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
+      <div class="coast-status">
+        <div class="cw-home-top" id="home-chip">${chipHtml()}</div>
+        <button type="button" class="btn sm ghost" data-action="open-addons">${icons.down}<span>Optional runtimes</span></button>
+      </div>
       ${snap.payloadNote ? `<div class="cw-last cw-home-last"><span class="cw-ro">${esc(snap.payloadNote)}</span></div>` : ''}
-      ${playRuntimesHtml()}
-      ${snap.build ? `<div class="cw-last cw-home-last cw-layer-band"><span class="cw-ro">Game layer <b class="cw-accent">${esc(snap.build)}</b></span><button type="button" class="btn sm ghost" data-action="news-reopen">${icons.chip}<span>What's new</span></button><button type="button" class="btn sm ghost" data-action="open-addons">${icons.down}<span>Optional runtimes</span></button></div>` : ''}
+      ${snap.build ? `<div class="cw-last cw-home-last cw-layer-band"><span class="cw-ro">Game layer <b class="cw-accent">${esc(snap.build)}</b></span><button type="button" class="btn sm ghost" data-action="news-reopen">${icons.chip}<span>What's new</span></button></div>` : ''}
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
-      <div data-recap>${recapCardHtml()}</div>
-      <div data-history>${historyCardHtml()}</div>
       ${fgWarnHtml()}
       ${coopWarnHtml()}
       ${iniShadowHtml()}
       <div class="quick-grid">${everyday}</div>
-      <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Adjust before you play">
+      <section class="cw-adjust${homeMore ? ' is-open' : ''}" aria-label="Game settings">
         ${adjust}
-        ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body"><div class="quick-grid">${core}${rows}</div>${weather}${varWeather}${mp}</div>` : ''}
+        ${homeMore ? `<div class="cw-adjust-body" id="cw-adjust-body">${adjustments}</div>` : ''}
+      </section>
+      <section class="cw-adjust coast-sessions${sessionsVisible ? ' is-open' : ''}">
+        <button type="button" class="cw-more" data-action="sessions" aria-expanded="${sessionsVisible}">
+          <span class="cw-more-chevron">${icons.chevron}</span>
+          <span class="cw-more-label">Session history</span>
+          <span class="cw-more-hint">Performance and logs</span>
+        </button>
+        ${sessionsVisible ? `<div data-recap>${recapCardHtml()}</div><div data-history>${historyCardHtml()}</div>` : ''}
       </section>
       ${changeCount() || undoState ? dailyBarHtml(plain) : ''}
       <nav class="cw-tiles" id="play-tiles" aria-label="More places">${tilesHtml()}</nav>
@@ -3381,13 +3405,16 @@ function renderSupport(): string {
   return `
     <div class="settings-shell">
       <div class="adv-section">
-        <h3 class="adv-section-title">Support bundle</h3>
+        <h3 class="adv-section-title">Troubleshooting</h3>
         <div class="flat-rows">
-          ${settingRow('Export support zip', 'One file to send: the support report, the newest run log (or the run picked in Console), settings.ini and pc.txt. Names and codes are removed.', `<button type="button" class="btn sm primary" data-action="export-logs">${icons.down}<span>Export support zip</span></button>`)}
-          ${settingRow('Copy support report', 'Short report: launcher, build, GPU, checks, last session and the end of the log. You see it before you copy it.', `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button>`)}
-          ${settingRow('Copy full diagnostics', 'The support report plus the whole selected run log in one text.', `<button type="button" class="btn sm" data-action="copy-diagnostics">${icons.copy}<span>Copy full diagnostics</span></button>`)}
-          ${settingRow('Logs folder', 'Open play\logs to find the exported zip, last-exit.txt and older run logs.', `<button type="button" class="btn sm" data-action="open-logs">${icons.folder}<span>Open logs folder</span></button>`)}
+          ${settingRow('Support zip', 'Includes the report, selected run log, settings.ini and pc.txt. Review the files before sharing.', `<button type="button" class="btn sm primary" data-action="export-logs">${icons.down}<span>Export support zip</span></button>`)}
+          ${settingRow('Short report', 'Preview your build, GPU, checks and last session before copying.', `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button>`)}
         </div>
+        <details class="coast-diagnostics">
+          <summary>Full diagnostics and logs</summary>
+          ${settingRow('Full diagnostics', 'Includes the complete selected run log.', `<button type="button" class="btn sm" data-action="copy-diagnostics">${icons.copy}<span>Copy full diagnostics</span></button>`)}
+          ${settingRow('Logs folder', 'Find exported zip files and previous runs.', `<button type="button" class="btn sm" data-action="open-logs">${icons.folder}<span>Open logs folder</span></button>`)}
+        </details>
       </div>
       <div class="adv-section">
         <h3 class="adv-section-title">Settings code</h3>
@@ -3494,7 +3521,7 @@ async function applySettingsCode(): Promise<void> {
 }
 
 function openAddonsSection(): void {
-  selectTab('settings')
+  showSettings('addons')
   const section = el('cw-addons-section')
   if (section) {
     section.scrollIntoView({ block: 'start', behavior: 'smooth' })
@@ -3981,7 +4008,7 @@ const CRASH_CODES: { codes: number[]; what: string; fix: string }[] = [
   { codes: [0xc0000409], what: 'The game stopped itself (a safety check or an abort).', fix: 'Go back to usual and send the log to the rig side.' },
   { codes: [0x80000003], what: 'An assertion in the game.', fix: 'Go back to usual. The log has the line.' },
   { codes: [0xc000001d], what: 'The processor lacks an instruction the game layer needs.', fix: 'It needs a CPU with AVX2.' },
-  { codes: [0xc0000135, 0xc0000142], what: 'A DLL is missing or failed to start.', fix: 'Roll back the exe, or install the latest Visual C++ Redistributable (x64) and restart Windows.' },
+  { codes: [0xc0000135, 0xc0000142], what: 'A DLL is missing or failed to start.', fix: 'Previous builds, or install the latest Visual C++ Redistributable (x64) and restart Windows.' },
   { codes: [0xc0000017, 0x8007000e, 0xc000012d], what: 'Out of memory.', fix: 'Keep the pagefile system managed, close browsers, or play as a Series S.' },
   { codes: [0xc00000fd, 0xc0000374], what: 'Stack overflow or heap damage inside the game.', fix: 'Go back to usual. Some experiments cause it.' },
   { codes: [0xe06d7363], what: 'An unhandled C++ error, usually in the graphics driver.', fix: 'Update the graphics driver, then let the shader cache rebuild once.' },
@@ -5021,8 +5048,28 @@ function syncPlayMenu(): void {
   if (at) (menu.querySelector<HTMLButtonElement>(`[data-action="${at}"]:not(:disabled)`) ?? menuItems()[0])?.focus()
 }
 
+const settingsSections = {
+  appearance: 'Appearance', addons: 'Add-ons', storage: 'Saves & files',
+  controls: 'Controls', activity: 'Activity', about: 'About & builds',
+}
+type SettingsSection = keyof typeof settingsSections
+let settingsSection: SettingsSection = 'appearance'
+
+function showSettings(section: SettingsSection): void {
+  if (!Object.hasOwn(settingsSections, section)) return
+  settingsSection = section
+  if (tab !== 'settings') selectTab('settings')
+  else {
+    renderPane()
+    const canvas = el('canvas')
+    if (canvas) canvas.scrollTop = 0
+  }
+  el('section-' + section)?.focus({ preventScroll: true })
+}
+
 function renderSettings(): string {
   if (!snap) return ''
+  const current = snap
   const active = detectActivePreset(theme)
   const custom = hasCustomTokenOverrides(theme)
   const preset = getPreset(active)
@@ -5074,39 +5121,10 @@ function renderSettings(): string {
       which ? `<button type="button" class="btn sm" data-open="${which}">${icons.folder}<span>Open</span></button>` : '',
     )
 
-  return `
-    <div class="settings-shell">
-      <div class="adv-section cw-first">
-        <h3 class="adv-section-title">Roll back the exe</h3>
-        <div class="flat-rows">
-          <div class="setting-row cw-rollback">
-            <div class="setting-info">
-              <div class="setting-label-row"><span class="setting-label">Installed: <b class="cw-accent">${esc(snap.build)}</b></span></div>
-              <p class="setting-desc">${running() ? 'Close the game first.' : 'Roll back puts an older build in place of the installed one. Saves stay. Click twice.'}</p>
-            </div>
-            <div class="cw-rollbacks">${rollbacks}</div>
-          </div>
-        </div>
-      </div>
+  const pages: Record<SettingsSection, () => string> = {
+    appearance: () => `
       <div class="adv-section">
-        <h3 class="adv-section-title">Saves</h3>
-        <div class="flat-rows">
-          ${settingRow(
-            'Save backups',
-            `<span id="pc-saves">${esc(savesText())}</span>`,
-            `<button type="button" class="btn sm" data-action="backup-saves"${running() ? ' disabled title="Close the game first"' : ''}>${icons.copy}<span>Back up now</span></button>
-             <button type="button" class="btn sm" data-action="copy-backup-to" title="Copies the newest backup into a folder you pick">${icons.copy}<span>Copy a backup to...</span></button>
-             <button type="button" class="btn sm" data-open="backups">${icons.folder}<span>Open</span></button>
-             <span id="save-keep-host">${backupKeepSelectHtml()}</span>
-             <span id="save-prune-host">${pruneBackupsButtonHtml()}</span>`,
-          )}
-          <div id="save-list">${saveListHtml()}</div>
-          <div id="save-import">${saveImportHtml()}</div>
-        </div>
-      </div>
-      ${cacheCardHtml()}
-      <div class="adv-section">
-        <h3 class="adv-section-title">Look</h3>
+        <h3 class="adv-section-title">Appearance</h3>
         <div class="flat-rows">
           ${settingRow(
             'Mode',
@@ -5116,7 +5134,7 @@ function renderSettings(): string {
               <button type="button" class="seg-btn" data-mode="advanced" aria-pressed="${mode === 'advanced'}">Advanced</button>
             </div>`,
           )}
-          ${settingRow('Theme', 'Six palettes. Default: Ember.', `<div class="theme-presets-inline">${chips}</div>`, 'cw-row-wrap')}
+          ${settingRow('Theme', 'Choose a palette or customize individual colors.', `<div class="theme-presets-inline">${chips}</div>`, 'cw-row-wrap')}
           ${settingRow(
             'Palette studio',
             'Fine tune each colour of the theme.',
@@ -5161,7 +5179,27 @@ function renderSettings(): string {
              <span class="cw-ro" id="bg-scrim-out">${bgScrim}%</span>`,
           )}
         </div>
+      </div>`,
+    addons: () => `
+      ${addonsSectionHtml()}`,
+    storage: () => `
+      <div class="adv-section">
+        <h3 class="adv-section-title">Saves</h3>
+        <div class="flat-rows">
+          ${settingRow(
+            'Save backups',
+            `<span id="pc-saves">${esc(savesText())}</span>`,
+            `<button type="button" class="btn sm" data-action="backup-saves"${running() ? ' disabled title="Close the game first"' : ''}>${icons.copy}<span>Back up now</span></button>
+             <button type="button" class="btn sm" data-action="copy-backup-to" title="Copies the newest backup into a folder you pick">${icons.copy}<span>Copy a backup to...</span></button>
+             <button type="button" class="btn sm" data-open="backups">${icons.folder}<span>Open</span></button>
+             <span id="save-keep-host">${backupKeepSelectHtml()}</span>
+             <span id="save-prune-host">${pruneBackupsButtonHtml()}</span>`,
+          )}
+          <div id="save-list">${saveListHtml()}</div>
+          <div id="save-import">${saveImportHtml()}</div>
+        </div>
       </div>
+      ${cacheCardHtml()}
       <div class="adv-section">
         <h3 class="adv-section-title">Folders</h3>
         <div class="flat-rows">
@@ -5171,7 +5209,8 @@ function renderSettings(): string {
           ${pathRow('Run copy', `${p.run}, written at each start`)}
           ${pathRow('Choices', p.state)}
         </div>
-      </div>
+      </div>`,
+    controls: () => `
       <div class="adv-section">
         <h3 class="adv-section-title">Keys</h3>
         <div class="cw-keys">
@@ -5184,7 +5223,8 @@ function renderSettings(): string {
         <div class="flat-rows">
           ${settingRow('Pressed now', '<span id="pad-check">Press any button on the controller.</span>', '')}
         </div>
-      </div>
+      </div>`,
+    activity: () => `
       <div class="adv-section">
         <h3 class="adv-section-title">Notifications and sounds</h3>
         <div class="flat-rows">
@@ -5198,13 +5238,13 @@ function renderSettings(): string {
         <div class="flat-rows">
           ${discordRowHtml()}
         </div>
-      </div>
-      ${addonsSectionHtml()}
+      </div>`,
+    about: () => `
       <div class="adv-section">
         <h3 class="adv-section-title">About</h3>
         <div class="flat-rows">
           ${settingRow(
-            `Causeway <span class="cw-ro">v${esc(snap.version)}</span>`,
+            `Causeway <span class="cw-ro">v${esc(current.version)}</span>`,
             'Based on Vodka launcher (GPL-3.0). A modified version of the Vodka launcher by Skuza and contributors, GPL-3.0-or-later: its shell, themes and palette studio are theirs. Ideas from OceanDrive, thanos LARP, ignition, vicestation, kira and the LARP bat launchers. See LICENSE and CREDITS.md in the source folder. Network calls: the update check on GitHub, add-on downloads you start, achievement pictures and save thumbnails (cached once), and the friends server only if you turn friends on. Discord status is shown only if you turn it on in Settings, through your own Discord app. Stay offline stops all of these except add-on downloads you start.',
             '',
           )}
@@ -5212,6 +5252,26 @@ function renderSettings(): string {
           ${settingRow('Support report', 'Launcher, build, graphics card, the last session, the PC checks and the end of the log. You see it before you copy it.', `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button>`)}
         </div>
       </div>
+      <div class="adv-section cw-first">
+        <h3 class="adv-section-title">Previous builds</h3>
+        <div class="flat-rows">
+          <div class="setting-row cw-rollback">
+            <div class="setting-info">
+              <div class="setting-label-row"><span class="setting-label">Installed: <b class="cw-accent">${esc(current.build)}</b></span></div>
+              <p class="setting-desc">${running() ? 'Close the game first.' : 'Roll back puts an older build in place of the installed one. Saves stay. Click twice.'}</p>
+            </div>
+            <div class="cw-rollbacks">${rollbacks}</div>
+          </div>
+        </div>
+      </div>`,
+  }
+  return `
+    <div class="settings-shell">
+      <nav class="coast-sections" aria-label="Settings sections">
+        ${Object.entries(settingsSections).map(([id, label]) =>
+          `<button type="button" class="btn sm ghost" id="section-${id}" data-action="settings-section" data-section="${id}" aria-pressed="${id === settingsSection}">${esc(label)}</button>`).join('')}
+      </nav>
+      ${pages[settingsSection]()}
     </div>`
 }
 
@@ -5510,7 +5570,7 @@ function maybeShowNews(): void {
   const parts: string[] = []
   if (found.oldVersion) parts.push(`Causeway ${now.version}`)
   if (found.oldBuild) parts.push(`layer ${now.build}`)
-  setNotice(`${parts.length ? parts.join(' and ') + ' ' : 'Update '}installed. What's new is on the Play band and Updates & news.`)
+  setNotice(`${parts.length ? parts.join(' and ') + ' ' : 'Update '}installed. What's new is on Play and Updates.`)
 }
 
 /** closes the sheet; `remember` false: the game started, so it shows again afterwards */
@@ -5740,8 +5800,8 @@ function updatePaletteReset(): void {
   const btn = el<HTMLButtonElement>('palette-reset-btn')
   if (!btn) return
   const custom = hasCustomTokenOverrides(theme)
-  btn.textContent = custom ? 'Reset overrides' : 'Reset to Ember'
-  btn.disabled = !custom && detectActivePreset(theme) === 'ember'
+  btn.textContent = custom ? 'Reset overrides' : 'Reset to Coast'
+  btn.disabled = !custom && detectActivePreset(theme) === 'coast'
 }
 
 function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccent = false): void {
@@ -5867,8 +5927,10 @@ function renderPane(): void {
   switch (tab) {
     case 'play':
       pane.innerHTML = renderPlay()
-      void loadRecap()
-      void loadHistory()
+      if (sessionsVisible) {
+        void loadRecap()
+        void loadHistory()
+      }
       break
     case 'updates':
       pane.innerHTML = renderUpdates()
@@ -5904,10 +5966,12 @@ function renderPane(): void {
       break
     case 'settings':
       pane.innerHTML = renderSettings()
-      void loadSaves()
-      void loadCache()
-      void loadCacheCard()
-      startPadCheck()
+      if (settingsSection === 'storage') {
+        void loadSaves()
+        void loadCache()
+        void loadCacheCard()
+      }
+      if (settingsSection === 'controls') startPadCheck()
       break
   }
   updateChrome()
@@ -6014,6 +6078,11 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'see-run':
       selectTab('console')
       break
+    case 'sessions':
+      sessionsVisible = !sessionsVisible
+      redrawPreservingFocus()
+      if (sessionsVisible) document.querySelector('[data-recap]')?.scrollIntoView({ block: 'nearest' })
+      break
     case 'home-more':
       homeMore = !homeMore
       saveFlag(HOME_MORE_KEY, homeMore)
@@ -6104,8 +6173,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       applyDensity(density)
       redrawPreservingFocus()
       break
-    }    case 'older-builds':
-      selectTab('settings')
+    }
+    case 'settings-section':
+      showSettings(btn.dataset.section as SettingsSection)
+      break
+    case 'older-builds':
+      showSettings('about')
       break
     case 'older-rollbacks':
       rbOlderOpen = !rbOlderOpen
@@ -6493,7 +6566,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       setInfoOpen('')
       break
     case 'palette-reset':
-      setPreset(hasCustomTokenOverrides(theme) ? detectActivePreset(theme) : 'ember')
+      setPreset(hasCustomTokenOverrides(theme) ? detectActivePreset(theme) : 'coast')
       break
     case 'palette-copy': {
       await navigator.clipboard.writeText(formatCssTokensSnippet(theme))
@@ -7424,7 +7497,7 @@ const FOLDERS: [string, string, string, string][] = [
 
 function navItemHtml(t: { id: Tab; label: string; icon: string }): string {
   return `
-              <button type="button" class="nav-item" id="tab-${t.id}" role="tab" data-tab="${t.id}" aria-controls="pane" aria-selected="${t.id === tab}">
+              <button type="button" class="nav-item" id="tab-${t.id}" aria-label="${esc(t.label)}" title="${esc(t.label)}" role="tab" data-tab="${t.id}" aria-controls="pane" aria-selected="${t.id === tab}">
                 ${t.icon}
                 <span class="nav-label">${t.label}</span>
                 <span class="nav-meta">
@@ -7468,7 +7541,11 @@ function mountShell(): void {
         <aside class="rail" aria-label="Navigation">
           <div class="wordmark" data-tauri-drag-region aria-label="Causeway">
             <span class="wordmark-name" data-tauri-drag-region>Causeway</span>
-            <span class="wordmark-by" data-tauri-drag-region>GTA VI</span>
+            <svg class="coast-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+              <circle cx="18" cy="18" r="16" fill="currentColor"/>
+              <path d="M1 19h34M1 24h34M3 29h29" stroke="var(--bg)" stroke-width="2.4"/>
+              <path d="M0 23Q17 8 36 20" stroke="var(--bg)" stroke-width="3"/>
+            </svg>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Pages">
             ${TABS.filter(t => EASY_TABS.includes(t.id)).map(navItemHtml).join('')}
@@ -7489,7 +7566,7 @@ function mountShell(): void {
             </div>
           </div>
           <div class="rail-footer cw-rail-foot">
-            <button type="button" class="cw-foot-link" data-tab="settings" title="About Causeway, in settings"><span id="rail-ver">Causeway</span> · About</button>
+            <button type="button" class="cw-foot-link" data-action="older-builds" title="About Causeway, in settings"><span id="rail-ver">Causeway</span> · About</button>
             <button type="button" class="cw-foot-link cw-collapse" id="rail-collapse" data-action="rail-collapse" aria-pressed="${railCollapsed}">${icons.collapse}<span>Collapse</span></button>
           </div>
         </aside>
@@ -7498,7 +7575,9 @@ function mountShell(): void {
           <main class="canvas" id="canvas">
             <div class="canvas-inner">
               <header class="page-head">
+                <img class="coast-art" alt="" draggable="false" src="${coastArt}">
                 <div class="page-head-copy">
+                  <span class="coast-game">GTA VI</span>
                   <h1 class="page-title" id="topbar-title">Play</h1>
                   <p class="page-meta" id="topbar-meta"></p>
                 </div>

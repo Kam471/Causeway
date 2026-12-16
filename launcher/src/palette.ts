@@ -1,4 +1,4 @@
-import type { BackendPresetId, PresetId, Theme, Values } from './types'
+import type { BackendPresetId, PresetId, Theme, Values } from './types.ts'
 
 export interface ThemeTokenMeta {
   key: string
@@ -35,6 +35,29 @@ export const THEME_TOKENS: ThemeTokenMeta[] = [
 export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
 export const PALETTE_PRESETS: PalettePreset[] = [
+  {
+    id: 'coast',
+    backendPreset: 'coast',
+    name: 'Coast',
+    tagline: 'Midnight blue and sunset coral',
+    scheme: 'dark',
+    tokens: {
+      bg: '#0c1220',
+      'bg-elevated': '#111a2b',
+      surface: '#1c2940',
+      'surface-hover': '#273755',
+      border: '#26354d',
+      'border-strong': '#435775',
+      fg: '#f6f7fd',
+      'fg-muted': '#b6c2d8',
+      'fg-subtle': '#93a4c0',
+      accent: '#ff9b88',
+      'accent-fg': '#291320',
+      ok: '#69dfc5',
+      warn: '#ffd38b',
+      danger: '#ff809a',
+    },
+  },
   {
     id: 'ember',
     backendPreset: 'ember',
@@ -259,7 +282,7 @@ export function applyThemeToDocument(theme: Theme): void {
     const custom = theme.colors[key]
     if (custom && isValidHex(custom)) {
       root.style.setProperty('--' + key, normalizeHex(custom))
-    } else if (active === 'ink') {
+    } else if (active === 'ink' || active === 'coast') {
       root.style.setProperty('--' + key, resolved[key])
     } else {
       root.style.removeProperty('--' + key)

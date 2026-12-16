@@ -15,7 +15,7 @@
 > [!IMPORTANT]
 > **No game files, code, or assets are included.** You need your own legally obtained copy of the title's Xbox Series build, version 1.0.2.1. Causeway is not affiliated with or endorsed by the title's developer or publisher, Microsoft, NVIDIA, AMD, or Intel.
 
-![The Causeway launcher: compact Play page with optional add-ons and a short Last session summary](docs/images/launcher-home.png)
+![The Coast Play page with profile, frame cap and runtime downloads (example data)](docs/images/launcher-home.png)
 
 ## What is Causeway?
 
@@ -35,6 +35,9 @@ Launcher and game layer updates are automatic on every launch. Every download is
 Prefer a portable install? Each release also includes the layer as a zip: unzip it, run `play\configure.cmd` once to point it at your game folder, then start `Causeway.cmd`. Full steps are in the [install guide](docs/install.md).
 
 ## Features
+
+- **Coast.** Choose a profile and frame cap on Play. Open Game settings for graphics, controller and co-op controls, or Session history for recent runs. Choose Settings → Appearance to change the palette.
+- **Support.** Export a diagnostic zip or review settings before applying them. A full CAUSEWAY1 code replaces shareable choices. Pasted JSON and individual switch lines affect only the listed choices. Use Undo last change to go back.
 
 - **Plug and play.** The setup carries the play scripts and layer, provisions a new play folder on first use, and refreshes them in place on later updates.
 - **Settings that fit your PC.** The launcher reads your graphics card, video memory, CPU, RAM, and monitor, then picks a sensible starting point. Easy and advanced modes are both available.
