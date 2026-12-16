@@ -661,3 +661,19 @@ fn upload_snapshot_under_a_landing_is_sent_again_at_the_next_close() {
     closing(&rb);
     assert!(!rb.resend.load(Relaxed));
 }
+
+/// A close that resends an unsettled upload and also finds title memory
+/// changed counts both facts: the resend and the CPU write.
+#[test]
+fn resent_close_that_found_a_cpu_write_counts_both() {
+    let mut title = vec![0x11u8; 4096];
+    let rb = test_readback(&title);
+    rb.resend.store(true, Ordering::Release);
+    title[0] = 0x22;
+    let resends = EVER[UPLOAD_RESENT].load(Relaxed);
+    let writes = EVER[CPU_WRITES].load(Relaxed);
+    closing(&rb);
+    assert!(!rb.resend.load(Relaxed));
+    assert!(EVER[UPLOAD_RESENT].load(Relaxed) > resends, "the unsettled resend is counted");
+    assert!(EVER[CPU_WRITES].load(Relaxed) > writes, "the differing close is a CPU write too");
+}

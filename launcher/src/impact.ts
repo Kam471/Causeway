@@ -592,7 +592,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'no change expected', risk: 'safe', why: 'On by default: a zero DXGI budget no longer reads as always over target, so heaps can grow and looks are not counted over.',
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'A driver or Wine reporting 0 MB of VRAM budget no longer blocks texture-heap growth or triggers memory pressure.',
-    detail: 'From VODKA 19c68e65 (PR #2619 follow-up) / funk-larp 72572227 (skuza-oss/vodka, GPL-3.0-or-later): a zero DXGI budget (seen under Wine/Proton and some drivers early on) made target 0, so pressure read as always over target, may_grow refused growth (pop-in), and the tight-budget look could latch tight forever. With the guard on those figures count as no figures for pressure, room and growth; raw accounting is unchanged. On by default; a "0" line restores the old arithmetic. Not measured in game here yet.',
+    detail: 'From VODKA 19c68e65 (PR #2619 follow-up) / funk-larp 72572227 (skuza-oss/vodka, GPL-3.0-or-later): a zero DXGI budget (seen under Wine/Proton and some drivers early on) made target 0, so pressure read as always over target, may_grow refused growth (pop-in), and the tight-budget look could latch tight forever. With the guard on those figures count as no figures for pressure, room and growth (and stale cached pressure numbers clear); the account line reports no figures for a zero budget. On by default; a "0" line restores the old arithmetic. Not measured in game here yet.',
   },
   LARP_READBACK_UPLOAD_SNAPSHOT: {
     fps: 'no change', risk: 'safe', why: 'On by default: readback bytes and their published hash are taken as one seqlock snapshot; a landing between them is retried or resent at the next close.',
@@ -604,7 +604,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'no change', risk: 'safe', why: 'On by default: DualSense rumble-emulation/audio-haptics-off flags are set only while motors run or on release, so quiet reports keep USB audio haptics on.',
     speed: 'meh', picture: 'good', pictureText: 'same',
     simple: 'DualSense audio haptics keep working when rumble is idle instead of being switched off by trigger or light-bar reports.',
-    detail: 'From larpcity/larp#3116 via funk-larp 50bc6834 (GPL-3.0-or-later): the DualSense flag byte set 0x03 (rumble emulation and audio haptics off) on every report. As SDL does, 0x03 is now set only while a motor runs or in the release/stop report; still-motor trigger and light-bar reports send 0x00, leaving the pad audio haptics on. DualShock 4 stays 0x01. On by default; a "0" line restores 0x03 on every DualSense report. Not tried on hardware here yet; unit tests cover still motors, running motors, release and the rollback path.',
+    detail: 'From larpcity/larp#3116 via funk-larp 50bc6834 (GPL-3.0-or-later): the DualSense flag byte set 0x03 (rumble emulation and audio haptics off) on every report. As SDL does, 0x03 is now set while a motor runs, in a release report, or when a nonzero motor request returns to zero; still-motor trigger and light-bar reports send 0x00, leaving the pad audio haptics on. DualShock 4 stays 0x01. On by default; a "0" line restores 0x03 on every DualSense report. Not tried on hardware here yet; unit tests cover still motors, running motors, stops, release and the rollback path.',
   },
   LARP_LIVE_STATE_REUSE: {
     fps: 'not measured', risk: 'safe', why: 'On by default: pipelines created live reuse the identical graphics states already held on that thread.',

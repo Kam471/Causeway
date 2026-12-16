@@ -1270,6 +1270,13 @@ fn haptics_flags_for(pad: Sony, low: u8, high: u8, stop_motors: bool, gate: bool
     }
 }
 
+/// A report stops motors for sure when an earlier report ran them and the
+/// wanted speeds are now zero; still-zero reports (trigger or light-bar
+/// changes) are not stops and leave the audio haptics alone.
+fn motors_stopping(sent: (u16, u16), wanted: (u16, u16)) -> bool {
+    wanted == (0, 0) && sent != (0, 0)
+}
+
 /// The centre player LED: the control flag and the pattern (Player 1).
 pub(super) fn set_player_indicator(common: &mut [u8], active: bool) {
     common[1] |= 0x10;
@@ -1486,8 +1493,8 @@ mod host {
 
     use super::{
         DONGLE, PadState, SONY, Sony, Triggers, apply_split_click, dongle_empty, effect_off, lightbar,
-        mac, parse, raw_clicks, resolve_trigger_transition, rumble_report_player, rumble_report_with_lightbar, serial_mac,
-        triggers,
+        mac, motors_stopping, parse, raw_clicks, resolve_trigger_transition, rumble_report_player,
+        rumble_report_with_lightbar, serial_mac, triggers,
     };
 
     /// How often to look for newly connected pads.
@@ -1634,7 +1641,8 @@ mod host {
             }
             let wanted = *SINK_WANTED.lock().unwrap_or_else(PoisonError::into_inner);
             if wanted != sent {
-                if !write_sinks(wanted.0, wanted.1, false) {
+                let stop = motors_stopping(sent, wanted);
+                if !write_sinks(wanted.0, wanted.1, stop) {
                     // The pad went away: close what is left and look again.
                     SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
                     SINK_READY.store(false, Ordering::Relaxed);
@@ -2040,6 +2048,7 @@ mod host {
                 && !wrote.is_null()
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
+                let stop = motors_stopping(sent, wanted);
                 let retry = super::hid_retry();
                 if !retry {
                     sent = wanted;
@@ -2055,7 +2064,7 @@ mod host {
                     outgoing_triggers,
                     lightbar,
                     super::player_led().then_some(true),
-                    false,
+                    stop,
                 );
                 let written = write(handle, wrote, &report);
                 if retry && written {
@@ -2700,6 +2709,12 @@ mod tests {
         assert_eq!(haptics_flags_for(Sony::DualSense, 0, 0, false, true), 0x00);
         assert_eq!(haptics_flags_for(Sony::DualSense, 0, 1, false, true), 0x03);
         assert_eq!(haptics_flags_for(Sony::DualSense, 0, 0, true, true), 0x03);
+        // A nonzero-to-zero motor change is a stop (0x03); zero-to-zero or
+        // running reports are not.
+        assert!(motors_stopping((0x4000, 0), (0, 0)));
+        assert!(!motors_stopping((0, 0), (0, 0)));
+        assert!(!motors_stopping((0, 0), (0x4000, 0)));
+        assert!(!motors_stopping((0x1000, 0), (0x4000, 0)));
     }
 
     #[test]

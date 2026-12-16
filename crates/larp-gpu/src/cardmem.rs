@@ -337,10 +337,17 @@ static NEAR_USED: AtomicU64 = AtomicU64::new(0);
 static NEAR_BUDGET: AtomicU64 = AtomicU64::new(0);
 
 fn note_pressure(snapshot: Option<Snapshot>) {
-    NEAR.store(snapshot.is_some_and(Snapshot::is_pressed), Relaxed);
-    if let Some(s) = snapshot {
-        NEAR_USED.store(s.local.used, Relaxed);
-        NEAR_BUDGET.store(s.local.budget, Relaxed);
+    match snapshot {
+        Some(s) => {
+            NEAR.store(s.is_pressed(), Relaxed);
+            NEAR_USED.store(s.local.used, Relaxed);
+            NEAR_BUDGET.store(s.local.budget, Relaxed);
+        }
+        None => {
+            NEAR.store(false, Relaxed);
+            NEAR_USED.store(0, Relaxed);
+            NEAR_BUDGET.store(0, Relaxed);
+        }
     }
 }
 
@@ -423,14 +430,29 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 }
 
 /// [`may_grow`] given the look (snapshot, heaps' bytes then) and the heaps'
-/// bytes now; summed wide so no figure can wrap.
+/// bytes now.
 fn may_grow_after((snapshot, at_look): (Option<Snapshot>, u64), heaps: Option<u64>, bytes: u64) -> bool {
-    let Some(snapshot) = usable_snapshot(snapshot) else {
+    may_grow_with((snapshot, at_look), heaps, bytes, zero_budget_ignored())
+}
+
+/// [`may_grow_after`] with the guard passed in; on sums in `u128` so no figure
+/// can wrap, off keeps the old wrapping arithmetic exactly.
+fn may_grow_with(
+    (snapshot, at_look): (Option<Snapshot>, u64),
+    heaps: Option<u64>,
+    bytes: u64,
+    guard: bool,
+) -> bool {
+    let Some(snapshot) = usable_snapshot_when(snapshot, guard) else {
         return true;
     };
     let f = snapshot.local;
     let grown = heaps.map_or(0, |heaps| heaps.saturating_sub(at_look));
-    u128::from(f.used) + u128::from(grown) + u128::from(bytes) <= u128::from(f.target())
+    if guard {
+        u128::from(f.used) + u128::from(grown) + u128::from(bytes) <= u128::from(f.target())
+    } else {
+        f.used + grown + bytes <= f.target()
+    }
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
@@ -941,13 +963,16 @@ mod zero_budget_tests {
         let grown = 64 * MB;
         let heaps = Some(at_look + grown);
         let zero = snapshot(0, 6 * GB);
-        assert!(may_grow_after((Some(zero), at_look), heaps, GB));
+        assert!(may_grow_with((Some(zero), at_look), heaps, GB, true));
+        assert!(!may_grow_with((Some(zero), at_look), heaps, GB, false));
         let f = snapshot(8 * GB, 6 * GB);
         let room = f.local.target() - f.local.used;
-        assert!(may_grow_after((Some(f), at_look), heaps, room - grown));
-        assert!(!may_grow_after((Some(f), at_look), heaps, room - grown + 1));
-        assert!(may_grow_after((None, at_look), heaps, u64::MAX));
+        assert!(may_grow_with((Some(f), at_look), heaps, room - grown, true));
+        assert!(!may_grow_with((Some(f), at_look), heaps, room - grown + 1, true));
+        assert!(may_grow_with((Some(f), at_look), heaps, room - grown, false));
+        assert!(!may_grow_with((Some(f), at_look), heaps, room - grown + 1, false));
+        assert!(may_grow_with((None, at_look), heaps, u64::MAX, true));
         let huge = snapshot(u64::MAX, u64::MAX - 1);
-        assert!(!may_grow_after((Some(huge), 0), Some(u64::MAX), u64::MAX));
+        assert!(!may_grow_with((Some(huge), 0), Some(u64::MAX), u64::MAX, true));
     }
 }

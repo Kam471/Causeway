@@ -533,4 +533,4 @@ Runtime only; no shader-cache impact (`LARP_DS_HAPTICS_FLAGS` is runtime-only in
 
 | Switch | Values | What it does |
 |---|---|---|
-| `LARP_DS_HAPTICS_FLAGS` | unset / `1` = on; `0` / `off` (trimmed, any case) = off | DualSense output reports set the rumble-emulation / audio-haptics-off flag bits (`0x03`) only while a motor runs or in the release/stop report, as SDL does; still-motor trigger and light-bar reports send `0x00` so USB audio haptics stay on. DualShock 4 keeps `0x01`. `0`/`off` restores `0x03` on every DualSense report. |
+| `LARP_DS_HAPTICS_FLAGS` | unset / `1` = on; `0` / `off` (trimmed, any case) = off | DualSense output reports set the rumble-emulation / audio-haptics-off flag bits (`0x03`) while a motor runs, in the release report, or when a nonzero motor request returns to zero, as SDL does; still-motor trigger and light-bar reports send `0x00` so USB audio haptics stay on. DualShock 4 keeps `0x01`. `0`/`off` restores `0x03` on every DualSense report. |

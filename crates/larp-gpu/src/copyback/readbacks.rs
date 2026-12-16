@@ -762,6 +762,7 @@ pub(crate) fn closing(rb: &Readback) {
     add(CLOSES, 1);
     // An upload that went up unsettled: sent again whatever is found.
     let resend = rb.resend.swap(false, Ordering::AcqRel);
+    let mut judged_different = false;
     match rb.compare_seqlocked(|| title_hash(rb)) {
         Compared::NotJudged if !resend => {
             add(CLOSE_NOT_JUDGED, 1);
@@ -772,6 +773,7 @@ pub(crate) fn closing(rb: &Readback) {
             return;
         }
         Compared::Different { .. } => {
+            judged_different = true;
             add(CPU_WRITES, 1);
             add(CPU_WRITE_BYTES, rb.len as u64);
             #[cfg(feature = "diagnostics")]
@@ -780,9 +782,14 @@ pub(crate) fn closing(rb: &Readback) {
                 add(CPU_WRITES_IN_AIR, 1);
             }
         }
-        _ => add(UPLOAD_RESENT, 1),
+        _ => {}
     }
-    if !crate::shadow::readback_written(rb.start as u64) && !resend {
+    if resend {
+        // Count the resend on its own: a close can both resend an unsettled
+        // upload and judge a CPU write.
+        add(UPLOAD_RESENT, 1);
+    }
+    if !crate::shadow::readback_written(rb.start as u64) && (!resend || judged_different) {
         add(CPU_WRITES_NO_COPY, 1);
     }
 }
