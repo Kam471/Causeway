@@ -1,14 +1,14 @@
-## Causeway v1.4.34
+## Causeway v1.4.35
 
-Layer v42 fixes the HDR bloom/whiteout bursts introduced by v41's light default sharpening, and the launcher gains a dedicated Support tab for support zips, logs and shareable settings codes. No title shader source changed, so existing shader caches stay valid.
+Layer v43 hardens three edge cases from upstream (VODKA, funk-larp and DropItLikeItsHot) and the launcher now names a title-side unhandled exception as the crash cause instead of misreading an earlier copy-slab warning. No title shader source changed, so existing shader caches stay valid.
 
 ### What's new
 
-- **HDR sharpening guard (`LARP_SHARPEN_HDR_SAFE`, on by default).** v41 turned on a light 0.2 sharpening pass when no strength was set, but the NIS/CAS linear-HDR math has no local radiance ceiling: on HDR10 output bright lamps and windows could spike into white-blue bloom/whiteout bursts. Linear-HDR DLSS output is now left unsharpened by default; SDR sharpening and explicit SDR strengths are unchanged. `LARP_SHARPEN_HDR_SAFE=0` restores the old HDR sharpening pass.
-- **New Support tab.** One page in the sidebar (also in Easy mode and Ctrl+K) with Export support zip, Copy support report, Copy full diagnostics and Open logs folder, plus a settings-code box.
-- **Settings codes.** Copy a compact `CAUSEWAY1:` code of your switch choices and paste it on another PC's Support tab; or paste JSON / simple `LARP_NAME="value"` lines. It replaces switch overrides only; saves and settings.ini are untouched, and Undo last change restores the previous choices.
-- **Optional runtimes fix.** The PC setup → Optional runtimes button now opens Settings and scrolls straight to the Game files and add-ons list instead of the top of the page.
-- **Carries forward v1.4.33 through v1.4.30**: live state reuse, compact pending pipeline records, DirectStorage close release, low-RAM worker pacing, watchdog feeding, fault offsets, automatic launcher/layer updates with the Yes/No rebuild prompt, compact shader dock, per-user installer and crash recovery.
+- **Zero VRAM budget guard (`LARP_CARDMEM_ZERO_BUDGET`, on by default).** A driver or Wine reporting a 0 MB DXGI budget used to make the memory target 0, so the layer always read as over budget: heaps refused to grow (texture pop-in) and tight-memory checks could latch. Zero-budget figures now count as no figures for pressure, room and growth. `LARP_CARDMEM_ZERO_BUDGET=0` restores the old arithmetic.
+- **Consistent readback uploads (`LARP_READBACK_UPLOAD_SNAPSHOT`, on by default).** Readback uploads now read title memory and publish their hash as one snapshot under the seqlock, retrying if a CPU write lands meanwhile, and resending at the next close if still unsettled. `LARP_READBACK_UPLOAD_SNAPSHOT=0` restores the old single read.
+- **DualSense audio haptics flags (`LARP_DS_HAPTICS_FLAGS`, on by default).** Rumble-emulation and audio-haptics-off flags are set only while a motor runs or on release, so quiet trigger and light-bar reports keep USB audio haptics on. `LARP_DS_HAPTICS_FLAGS=0` restores the old flag on every report.
+- **Clearer crash summaries.** A copy-slab "(must be zero; said once)" warning is no longer treated as a panic; an unhandled Windows exception inside the title is reported as its own cause with safe-start advice.
+- **Carries forward v1.4.34**: HDR sharpening guard (layer v42), Support tab with settings codes, Optional runtimes add-ons jump, and automatic launcher/layer updates.
 
 ### Downloads
 

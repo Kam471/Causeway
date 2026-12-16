@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.35',
+    lines: [
+      'Layer v43: a zero VRAM budget counts as no limit instead of always over target, readback uploads take bytes and hash as one seqlock snapshot, and DualSense reports keep audio haptics on while motors are still',
+      'Crash history: copy-slab warnings no longer hide the real crash; an unhandled Windows exception inside the title is named as its own cause with safe-start advice',
+      'Upstream fixes from VODKA, funk-larp and DropItLikeItsHot (credits in CREDITS.md); new switches roll back each change',
+    ],
+  },
+  {
     version: '1.4.34',
     lines: [
       'Layer v42: DLSS linear-HDR output is left unsharpened by default so the light HDR sharpening pass cannot blow bright lamps and windows into white-blue bloom bursts; SDR sharpening stays',

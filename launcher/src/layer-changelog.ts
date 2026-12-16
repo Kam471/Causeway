@@ -23,6 +23,20 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 43,
+    name: "Cleaner memory pressure, readbacks and DualSense haptics",
+    summary: "Readback uploads take their bytes and hash together, a zero VRAM budget no longer reads as always over target, and DualSense audio haptics stay on while its motors are still.",
+    groups: [
+      { title: "Stability and memory", items: [
+        "A driver or Wine reporting 0 MB of VRAM budget no longer counts as always over target: texture heaps can grow and memory pressure is not latched over. LARP_CARDMEM_ZERO_BUDGET=0 restores the old arithmetic.",
+        "Readback uploads snapshot title memory and its hash under the seqlock, retrying after a CPU landing and sending once more at the next close if still unsettled. LARP_READBACK_UPLOAD_SNAPSHOT=0 restores the old single read.",
+      ] },
+      { title: "Controllers", items: [
+        "DualSense output reports set the rumble-emulation and audio-haptics-off flags only while a motor runs or in the release report, so trigger and light-bar reports with still motors keep USB audio haptics playing. LARP_DS_HAPTICS_FLAGS=0 restores 0x03 on every report.",
+      ] },
+    ],
+  },
+  {
     version: 42,
     name: "Steadier HDR picture",
     summary: "Linear-HDR DLSS output is left unsharpened by default so the light HDR sharpening pass cannot blow bright lamps and windows into bloom bursts; SDR sharpening is unchanged.",
