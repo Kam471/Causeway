@@ -86,6 +86,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_KEPT_MIPS_MB` | kept texture cache | cap on kept texture detail levels. 0 = keep nothing, empty = auto (sized from the card budget) | on: 2048 |
 | `LARP_RT_FAST_TRACE` | ray tracing structures | how they are built. same picture either way | on: 1 |
 | `LARP_SAMPLER_POINT_1X` | one-tap point samplers | a console point sampler at 1x anisotropy stays a point tap instead of an anisotropic filter (default on; 0/off restores) | on: 1 |
+| `LARP_ANISOTROPY` | texture filtering | minimum anisotropy from 2 to 16 on ordinary dynamic anisotropic samplers. The launcher offers 2x, 4x, 8x and 16x. Point taps, comparison, min/max reduction and static samplers stay as they were. Unset, 0 or off keeps the original. | off |
 | `LARP_F16_NATIVE` | short 16-bit math | same result, shorter shaders. a change rebuilds the shader cache | on: 1 |
 | `LARP_MESH_EXACT` | exact mesh counts | mesh shaders pass their real vertex and primitive counts | on: 1 |
 | `LARP_VIEW_SLACK` | view slack past buffer copies | views reach up to 4096 bytes past their count, still clamped to their host copy (default on; 0/off restores) | on: 1 |

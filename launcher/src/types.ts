@@ -31,6 +31,8 @@ export interface SwitchView {
   def: SwitchValue
   eff: SwitchValue
   overridden: boolean
+  /** Whether launcher.json explicitly includes this choice, even if identical to the default. */
+  configured?: boolean
 }
 
 /** a folder under play\shader-packs offered without a line of its own in the script */
@@ -88,6 +90,7 @@ export interface IniShadows {
 }
 
 export interface Snapshot {
+  reviewKey: string
   paths: Paths
   error: string | null
   /** one line when launcher.json was damaged and a fallback copy (or no choices) was used */

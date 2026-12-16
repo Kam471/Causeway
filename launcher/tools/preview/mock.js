@@ -5,6 +5,7 @@
   const off = (name, val = '1', note = '') => ({ name, on: false, val: q(val), note })
   // [name, section, defOn, defVal, effOn, effVal]  (eff differs from def = "changed")
   const rows = [
+    ['LARP_ANISOTROPY', 'display', 0, '16', 0, '16'],
     ['LARP_RESOLUTION', 'display', 1, '5120x1440', 1, '5120x1440'],
     ['LARP_FULLSCREEN', 'display', 1, 'on', 1, 'on'],
     ['LARP_ULTRAWIDE_HUD', 'display', 1, '1', 1, '1'],
@@ -60,7 +61,7 @@
     paths: { root: 'C:\\GTA6', play: 'C:\\GTA6\\play', bin: 'C:\\GTA6\\play\\bin', src: 'C:\\GTA6\\play\\launch-200-fix.ps1', run: 'C:\\GTA6\\play\\run.ps1', options: 'C:\\GTA6\\play\\options.json', state: 'C:\\GTA6\\play\\launcher.json', exe: 'C:\\GTA6\\play\\bin\\game.exe', log: 'C:\\GTA6\\play\\logs\\latest.log', logs: 'C:\\GTA6\\play\\logs' },
     error: null,
     stateNote: null,
-    switches,
+    switches: window.__MOCK_SWITCHES ?? switches,
     seriesS: false,
     intro: true,
     profiles: [{ name: 'daily', count: 38, missing: 0, seriesS: false, intro: true, active: true, names: [] }],
@@ -68,6 +69,7 @@
     rollbacks: [{ name: 'ab-1226', path: 'C:\\GTA6\\play\\rollback\\ab-1226', tip: 'the build before', when: '2026-12-12' }],
     shaderPacks: [],
     srcStamp: '1',
+    reviewKey: 'test-revision',
     running: false,
     build: 'ab-1230',
     version: '0.1.0',

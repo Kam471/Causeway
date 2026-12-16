@@ -23,6 +23,10 @@ export interface SessionRecap {
   rayTracing: string
   fpsMedian: number | null
   fpsLow: number | null
+  fpsSamples?: number
+  fpsTrace?: number[]
+  longestHitchMs?: number | null
+  severeHitches?: number
   fgPresentedEachLast: number | null
   fgPresentedEachMax: number | null
   fgResult39Lines: number
@@ -63,6 +67,12 @@ export const RESULT39_EPISODE_HINT = 2
 /** long frames (hitches) at or after this earn a hint; at HitchBadHint it turns bad */
 export const HITCH_HINT = 5
 export const HITCH_BAD_HINT = 20
+
+/** Keep the five and twenty event minimums for short runs. Longer runs need the
+ * same frequency per ten minutes before suggesting a settings change. */
+function hitchScore(r: SessionRecap): number {
+  return r.hitches / Math.max(1, r.seconds / 600)
+}
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -151,10 +161,12 @@ export function recapHints(r: SessionRecap): RecapHint[] {
       text: `Frame Warp warped ${r.frameWarpWarped.toLocaleString('en')} frames. No distortion-field line appeared in the log, which is expected while that experimental option is off.`,
     })
   }
-  if (r.hitches >= HITCH_BAD_HINT) {
-    hints.push({ tone: 'bad', text: `${r.hitches} long frames (hitches) is a lot. If the stutter showed while driving or streaming in, it is worth a lower frame cap or fewer generated frames next time.` })
-  } else if (r.hitches >= HITCH_HINT) {
-    hints.push({ tone: 'warn', text: `${r.hitches} long frames (hitches) slowed that session down at times. One hitch is normal while the world streams in; this many is worth watching.` })
+  if (hitchScore(r) >= HITCH_HINT) {
+    const frequent = hitchScore(r) >= HITCH_BAD_HINT
+    const rate = r.seconds >= 60 ? ' (' + (r.hitches * 60 / r.seconds).toFixed(1) + ' per minute)' : ''
+    const worst = r.longestHitchMs != null ? ' The longest was ' + Math.round(r.longestHitchMs) + ' ms.' : ''
+    hints.push({ tone: frequent ? 'bad' : 'warn', text: r.hitches + ' long frames logged' + rate + '.' + worst
+      + (frequent ? ' If you noticed stutter, try a lower cap on the same route.' : ' Compare another run on the same route.') })
   }
   if (r.outcome === 'clean' && hints.length === 0) {
     hints.push({ tone: 'ok', text: 'Clean session, nothing in the log asks for attention.' })
@@ -199,8 +211,8 @@ export function recapFixes(r: SessionRecap): RecapFix[] {
       note: 'Rollback: turn LARP_FRAME_WARP_FG_FIELD off (0) to go back to no distortion field.',
     })
   }
-  if (r.hitches >= HITCH_HINT) {
-    add({ id: 'hitches-frame-cap', label: 'Open Play to lower the frame cap', kind: 'open-tab', tab: 'play' })
+  if (hitchScore(r) >= HITCH_HINT) {
+    add({ id: 'hitches-frame-cap', label: 'Show frame cap', kind: 'open-tab', tab: 'play' })
   }
   return fixes
 }
@@ -231,7 +243,7 @@ export function recapPrimaryIssue(r: SessionRecap): RecapPrimaryIssue | null {
     fixes = all.filter(f => f.id === 'rr-upscaler' || f.id === 'rr-rt-preset')
   } else if (r.frameWarpWarped > 0 && r.distortionField === 'unavailable') {
     fixes = all.filter(f => f.id === 'warp-field')
-  } else if (r.hitches >= HITCH_HINT) {
+  } else if (hitchScore(r) >= HITCH_HINT) {
     fixes = all.filter(f => f.id === 'hitches-frame-cap')
   }
   return { tone: hint.tone as 'bad' | 'warn', text: hint.text, fixes }

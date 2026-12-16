@@ -48,12 +48,15 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
-    version: '1.4.37',
+    version: '2.0.0',
     lines: [
       'Coast brings a new Play screen and six Settings sections. Game settings and session history open on demand. Your saved palette is preserved.',
       'Review Support codes before applying. See which switches reset, undo from Support and keep co-op names, invites and local paths private.',
-      'Optional runtimes on Home now jumps straight to Game files and add-ons.',
-      'Co-op uses FasterMP p11.199 (build 194). Hosts and guests need the same build, so update together. Layer v44 is unchanged.',
+      'Press Ctrl+K to find a page or setting. Star switches to reach them from Play → Game settings → Favorites.',
+      'Compare two runs in Session history. See base FPS, hitches per minute and the graphics settings that differed.',
+      'Optional runtimes now opens Game files and add-ons directly. VISE 0.6.2 is available there.',
+      'Co-op uses FasterMP p11.199 (build 194). Hosts and guests need the same build, so update together.',
+      'Layer v45 adds optional texture filtering under Graphics. Original keeps your current filtering.',
     ],
   },
   {

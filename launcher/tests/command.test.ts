@@ -147,3 +147,11 @@ test('the palette does not open over a sheet, the news, prep or the intro', () =
   assert.ok(!paletteMayOpen({ prepOpen: true }))
   assert.ok(!paletteMayOpen({ tourOpen: true }))
 })
+
+test('section commands route searches straight to the relevant tools', () => {
+  for (const [query, id] of [
+    ['optional runtimes', 'settings:addons'], ['save backups', 'settings:storage'],
+    ['controller test', 'settings:controls'], ['fastermp', 'game:multiplayer'],
+    ['compare sessions', 'action:compare'], ['weather rain', 'game:world'], ['pinned switches', 'game:favorites'],
+  ]) assert.ok(searchCommands(INDEX, query, 5).some(item => item.id === id), query)
+})

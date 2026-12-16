@@ -95,12 +95,84 @@ function Get-SixmZip($zip, $work) {
     $ProgressPreference = 'SilentlyContinue'
     $file = Join-Path $work $zip.Name
     Write-Host "multiplayer: downloading $($zip.Name) ($release, first start only)"
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Uri "$base/$($zip.Name)" -OutFile $file
+    Invoke-WebRequest -ErrorAction Stop -UseBasicParsing -TimeoutSec 180 -Uri "$base/$($zip.Name)" -OutFile $file
     $got = (Get-FileHash -Algorithm SHA256 $file).Hash
     if ($got -ne $zip.Sha256) { throw "$($zip.Name) is not the expected file (SHA-256 $got)" }
     $out = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($zip.Name))
-    Expand-Archive -LiteralPath $file -DestinationPath $out
+    Expand-Archive -LiteralPath $file -DestinationPath $out -ErrorAction Stop
     $out
+}
+
+# Stage a verified release on the destination volume. A locked file must not leave half
+# of a new client or server installed. Keep rollback copies until the on-disk check passes.
+function Install-SixmBundle {
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Destination,
+        [Parameter(Mandatory)][hashtable]$Pins,
+        [string[]]$Keep = @()
+    )
+    $ErrorActionPreference = 'Stop'
+    $src = [IO.Path]::GetFullPath($Source).TrimEnd('\') + '\'
+    $dest = [IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\'
+    foreach ($name in $Pins.Keys) {
+        if ((Get-FileHash -LiteralPath (Join-Path $src $name) -Algorithm SHA256).Hash -ne $Pins[$name]) {
+            throw "The downloaded $name does not match the expected release."
+        }
+    }
+    $stage = Join-Path $dest ('.causeway-update-' + [Guid]::NewGuid().ToString('N'))
+    $plan = [Collections.Generic.List[object]]::new()
+    $done = 0
+    $keepBackup = $false
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    try {
+        foreach ($item in (Get-ChildItem -LiteralPath $src -File -Recurse -Force | Sort-Object FullName)) {
+            $rel = $item.FullName.Substring($src.Length)
+            $target = [IO.Path]::GetFullPath((Join-Path $dest $rel))
+            if (-not $target.StartsWith($dest, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid add-on file path.' }
+            if ($Keep -contains $rel -and (Test-Path -LiteralPath $target)) { continue }
+            $parent = [IO.Path]::GetDirectoryName($target)
+            $path = $target
+            while ($path.Length -ge $dest.Length) {
+                if ((Test-Path -LiteralPath $path) -and ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Cannot update a linked add-on file or folder ($rel)."
+                }
+                $path = [IO.Path]::GetDirectoryName($path)
+            }
+            [IO.Directory]::CreateDirectory($parent) | Out-Null
+            $temp = Join-Path $stage "$($plan.Count).new"
+            $plan.Add(@{ Next = $temp; Target = $target; Old = (Join-Path $stage "$($plan.Count).old"); Exists = [IO.File]::Exists($target) })
+            [IO.File]::Copy($item.FullName, $temp)
+        }
+        foreach ($row in $plan) {
+            if ($row.Exists) { [IO.File]::Replace($row.Next, $row.Target, $row.Old) }
+            else { [IO.File]::Move($row.Next, $row.Target) }
+            $done++
+        }
+        foreach ($name in $Pins.Keys) {
+            if ((Get-FileHash -LiteralPath (Join-Path $dest $name) -Algorithm SHA256).Hash -ne $Pins[$name]) {
+                throw "The installed $name does not match the expected release."
+            }
+        }
+    } catch {
+        $reason = $_.Exception.Message
+        for ($i = $done - 1; $i -ge 0; $i--) {
+            $row = $plan[$i]
+            try {
+                if ($row.Exists) { [IO.File]::Replace($row.Old, $row.Target, $row.Next) }
+                else { [IO.File]::Delete($row.Target) }
+            } catch { $keepBackup = $true }
+        }
+        if ($keepBackup) { throw "$reason Restore unfinished. Backup files remain in $stage" }
+        throw $reason
+    } finally {
+        if (-not $keepBackup) {
+            foreach ($row in $plan) {
+                Remove-Item -LiteralPath $row.Next, $row.Old -Force -ErrorAction SilentlyContinue
+            }
+            try { [IO.Directory]::Delete($stage) } catch { Write-Warning 'Could not remove the empty update folder.' }
+        }
+    }
 }
 
 function New-WorkFolder {
@@ -153,9 +225,8 @@ if ($ready -and -not $sixmUi) {
 if (-not $ready) {
     $work = New-WorkFolder
     try {
-        New-Item -ItemType Directory -Force $mods | Out-Null
         $unpacked = Get-SixmZip $modZip $work
-        Get-ChildItem -LiteralPath $unpacked -File | Copy-Item -Destination $mods -Force
+        Install-SixmBundle -Source $unpacked -Destination $mods -Pins $modFiles
         $ready = $true
         Write-Host "multiplayer: sixm $release installed in $mods"
     } catch {
@@ -253,7 +324,7 @@ try {
 function Get-ReadyCheck([string]$serverExe) {
     $ready = [ordered]@{}
     try { $ready['build'] = "$(Get-BuildTag) (must match your friend's)" } catch { $ready['build'] = 'unknown' }
-    $ready['sixm'] = "installed ($release)"
+    $ready['sixm'] = if ($sixmUi) { 'managed by sixm' } else { "installed ($release)" }
     $ready['DualSense'] = if (Test-Path (Join-Path $Bin 'SDL3.dll')) { 'SDL3.dll found' } else { 'no SDL3.dll: sixm cannot read a DualSense' }
     if ($serverExe) {
         $allowed = $null
@@ -342,15 +413,7 @@ try {
         $work = New-WorkFolder
         try {
             $unpacked = Get-SixmZip $serverZip $work
-            New-Item -ItemType Directory -Force $serverDir | Out-Null
-            # The player's server.toml (a tunnel endpoint there matters) and admins.txt stay theirs.
-            $keep = @{ }
-            foreach ($f in 'server.toml', 'admins.txt') {
-                $p = Join-Path $serverDir $f
-                if (Test-Path -LiteralPath $p) { $keep[$f] = [IO.File]::ReadAllBytes($p) }
-            }
-            Copy-Item -Path (Join-Path $unpacked 'sixm-server-p11\*') -Destination $serverDir -Recurse -Force
-            foreach ($f in $keep.Keys) { [IO.File]::WriteAllBytes((Join-Path $serverDir $f), $keep[$f]) }
+            Install-SixmBundle -Source (Join-Path $unpacked 'sixm-server-p11') -Destination $serverDir -Pins @{ 'sixm-server.exe' = $serverExeSha256 } -Keep 'server.toml', 'admins.txt'
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }

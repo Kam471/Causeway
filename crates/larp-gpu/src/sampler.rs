@@ -259,9 +259,7 @@ fn level_bias(first: f32, second: f32) -> f32 {
 /// minification, mip and depth filters, filter mode, three address modes,
 /// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
 /// and threshold, comparison, border color, then tuning words.
-///
-/// `aniso_point_mip`: as [`aniso_point_mip`] reports.
-pub(crate) fn console(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER_DESC {
+fn console_fields(words: &[u32; 27]) -> Fields {
     let f = |i: usize| f32::from_bits(words[i]);
     Fields {
         mag: words[1],
@@ -276,12 +274,49 @@ pub(crate) fn console(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
     }
-    .host(aniso_point_mip)
+}
+
+/// Dynamic descriptors only. The upstream idea is from VIctory Bogdy via
+/// ka1qux/clancy-larp 305adda and 7e77c9c1 (GPL-3.0). Opt in at launch.
+/// Apply after the point-tap correction and the device capability check, so the
+/// floor cannot turn a point or linear lookup into an anisotropic one.
+pub(crate) fn dynamic(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER_DESC {
+    static FLOOR: OnceLock<u32> = OnceLock::new();
+    let floor = *FLOOR.get_or_init(|| {
+        let value = requested_floor(std::env::var("LARP_ANISOTROPY").ok().as_deref());
+        if value > 0 {
+            tracing::info!(floor = value, "dynamic texture sampler anisotropy floor");
+        }
+        value
+    });
+    let fields = console_fields(words);
+    with_floor(&fields, fields.host(aniso_point_mip), floor)
+}
+
+fn requested_floor(raw: Option<&str>) -> u32 {
+    let Some(text) = raw.map(str::trim) else { return 0 };
+    let value = text.strip_suffix(['x', 'X']).unwrap_or(text);
+    value.parse::<u32>().ok().filter(|n| (2..=16).contains(n)).unwrap_or(0)
+}
+
+fn with_floor(fields: &Fields, mut desc: D3D12_SAMPLER_DESC, floor: u32) -> D3D12_SAMPLER_DESC {
+    // Ordinary anisotropy with point or linear mip selection. Comparison, minimum
+    // and maximum reduction have different filter codes and keep the original.
+    // Keep the original point tap even when LARP_SAMPLER_POINT_1X=0 lets
+    // the host encode it as a one-tap anisotropic sampler.
+    if floor > 0 && !fields.is_point_1x() && matches!(desc.Filter.0, 0x54 | 0x55) {
+        desc.MaxAnisotropy = desc.MaxAnisotropy.max(floor.min(16));
+    }
+    desc
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn console(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER_DESC {
+        console_fields(words).host(aniso_point_mip)
+    }
 
     /// Creates an isolated D3D12 device (default adapter, then WARP) without
     /// touching `crate::host` or `aniso_point_mip`'s `OnceLock`, returning
@@ -348,6 +383,47 @@ mod tests {
     }
 
     #[test]
+    fn texture_floor_is_opt_in_and_has_no_effect_on_special_samplers() {
+        assert_eq!(requested_floor(None), 0);
+        for off in ["0", "off", "title", "1", "17", "8xx", "2 x", "-1", ""] {
+            assert_eq!(requested_floor(Some(off)), 0);
+        }
+        for (text, n) in [(" 2 ", 2), ("4X", 4), ("8x", 8), ("16", 16)] {
+            assert_eq!(requested_floor(Some(text)), n);
+        }
+        let mut words = [0u32; 27];
+        (words[1], words[2], words[3], words[13]) = (3, 3, 1, 4);
+        for supported in [true, false] {
+            let original = console(&words, supported);
+            assert_eq!(with_floor(&console_fields(&words), original, 0), original);
+            assert_eq!(with_floor(&console_fields(&words), original, 2), original);
+            for floor in [8, 16, u32::MAX] {
+                let mut expected = original;
+                expected.MaxAnisotropy = floor.min(16);
+                assert_eq!(with_floor(&console_fields(&words), original, floor), expected);
+            }
+        }
+        for (xy, mode, compare, taps) in [
+            (0, 0, 0, 1), (1, 0, 0, 1), (2, 0, 0, 1),
+            (3, 1, 0, 2), (3, 2, 0, 2), (3, 0, 4, 2),
+        ] {
+            (words[1], words[2], words[5], words[16], words[13]) = (xy, xy, mode, compare, taps);
+            let original = console(&words, true);
+            assert_eq!(with_floor(&console_fields(&words), original, 16), original);
+        }
+    }
+
+    #[test]
+    fn texture_floor_respects_point_taps_even_with_the_legacy_mapping() {
+        let fields = one_tap_fields();
+        for point_1x in [true, false] {
+            for desc in [fields.sanitized(true, point_1x), fields.plain(point_1x)] {
+                assert_eq!(with_floor(&fields, desc, 16), desc);
+            }
+        }
+    }
+
+    #[test]
     fn anisotropy_is_clamped_to_d3d12_limits() {
         let mut w = [0u32; 27];
         w[1] = 2; // anisotropic magnification
@@ -404,7 +480,8 @@ mod tests {
         };
         let supported = query_aniso_point_mip(&device);
         let mut w = [0u32; 27];
-        (w[1], w[2], w[3], w[13]) = (3, 3, 1, 16);
+        (w[1], w[2], w[3], w[13]) = (3, 3, 1, 4);
+        let point_fields = console_fields(&w);
         let point_mip = console(&w, supported);
         assert_eq!(point_mip.Filter.0, if supported { 0x54 } else { 0x55 });
 
@@ -436,6 +513,8 @@ mod tests {
             let slot = heap.GetCPUDescriptorHandleForHeapStart();
             device.CreateSampler(&point_mip, slot);
             device.CreateSampler(&linear_mip, slot);
+            device.CreateSampler(&with_floor(&point_fields, point_mip, 16), slot);
+            device.CreateSampler(&with_floor(&console_fields(&w), linear_mip, 16), slot);
             device.CreateSampler(&sanitized, slot);
             let reason = device.GetDeviceRemovedReason();
             assert!(

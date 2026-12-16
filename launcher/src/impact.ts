@@ -1769,6 +1769,7 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_SOFT_RT: { picture: 'good', pictureText: 'ray correct', simple: 'Runs ray walks in software for cards without hardware ray tracing. Slower, but ray correct.' },
   LARP_ALLOW_NO_RT: { simple: 'Runs on a card below ray-tracing tier 1.1 instead of exiting with code 78; ray-traced programs are skipped.' },
   LARP_WATER_CLEAR: { picture: 'good', pictureText: 'fewer water glitches', simple: 'Clears the water simulation targets where the title clears them, for cleaner water.' },
+  LARP_ANISOTROPY: { simple: 'Raises the minimum filtering level for textures that already use anisotropy. Try roads at a shallow angle. Original keeps the settings chosen by the game. Higher values may cost GPU time.' },
   LARP_SAMPLER_POINT_1X: { picture: 'good', pictureText: 'same as console', simple: 'Keeps a console point sampler at 1x anisotropy a true point tap, not a filtered one.' },
   LARP_VIEW_SLACK: { picture: 'good', pictureText: 'fewer sky squares', simple: 'Lets typed buffer views reach 4096 bytes past their count, still clamped to the host copy.' },
   LARP_KEPT_OVER_DROP: { simple: 'Drops kept mip textures oldest first while card use is over target, at most 64 MiB a frame.' },

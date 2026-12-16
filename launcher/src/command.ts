@@ -7,6 +7,9 @@ export type CommandKind = 'switch' | 'page' | 'action'
 /** the quick actions the palette can run; main.ts maps each id to the existing handler */
 export type CommandActionId =
   | 'support'
+  | 'settings-section'
+  | 'game-section'
+  | 'compare-runs'
   | 'export-logs'
   | 'open-logs'
   | 'copy-support-report'
@@ -51,6 +54,32 @@ export interface PageCommandSource {
   keywords?: string
 }
 
+export const settingsSections = {
+  appearance: 'Appearance', addons: 'Add-ons', storage: 'Saves & files',
+  controls: 'Controls', activity: 'Activity', about: 'About & builds',
+}
+export type SettingsSection = keyof typeof settingsSections
+export const gameSections = {
+  graphics: 'Graphics', input: 'Controls', world: 'Weather', multiplayer: 'Co-op', favorites: 'Favorites',
+}
+export type GameSection = keyof typeof gameSections
+
+const settingsTerms: Record<SettingsSection, string> = {
+  appearance: 'theme palette coast background colors size couch motion shortcut',
+  addons: 'optional runtimes dlss streamline sdl3 vise game files downloads install',
+  storage: 'save backups restore import folders disk cache files',
+  controls: 'controller test gamepad keyboard shortcuts keys',
+  activity: 'notifications sounds discord presence',
+  about: 'rollback roll back older versions update installed build',
+}
+const gameTerms: Record<GameSection, string> = {
+  favorites: 'favorites favourites pinned stars my switches shortcuts',
+  graphics: 'graphics picture render frame generation performance ray tracing hdr shaders',
+  input: 'controller prompts input keyboard driving dualsense',
+  world: 'weather rain wind storms variable',
+  multiplayer: 'multiplayer invite host join co op friends sixm fastermp',
+}
+
 /** the quick actions, in the order an empty palette shows them */
 export const QUICK_ACTIONS: Omit<CommandItem, 'kind'>[] = [
   { id: 'action:open-support', title: 'Open Support tab', subtitle: 'Support zip, logs and settings code', keywords: 'support help paste settings code export zip logs', action: 'support' },
@@ -69,6 +98,15 @@ export const QUICK_ACTIONS: Omit<CommandItem, 'kind'>[] = [
   { id: 'action:switches-frames', title: 'Open switches: Frame generation and shaders', subtitle: 'Streamline, DLSS, shader sets', keywords: 'switches frames tag filter frame generation shaders streamline dlss', action: 'switches-tag', tag: 'Frame generation and shaders' },
   { id: 'action:switches-performance', title: 'Open switches: Performance', subtitle: 'Speed, memory and stutter', keywords: 'switches performance tag filter speed memory stutter', action: 'switches-tag', tag: 'Performance' },
   { id: 'action:switches-diagnostics', title: 'Open switches: Diagnostics and folders', subtitle: 'Logging, reports, where files go', keywords: 'switches diagnostics tag filter logging reports folders', action: 'switches-tag', tag: 'Diagnostics and folders' },
+  { id: 'action:compare', title: 'Compare sessions', subtitle: 'Check FPS, frame hitches and graphics settings', keywords: 'session history comparison compare performance runs benchmark low fps', action: 'compare-runs' },
+  ...Object.entries(settingsSections).map(([tag, label]) => ({
+    id: 'settings:' + tag, title: label, subtitle: 'Settings', keywords: settingsTerms[tag as SettingsSection],
+    action: 'settings-section' as const, tag,
+  })),
+  ...Object.entries(gameSections).map(([tag, label]) => ({
+    id: 'game:' + tag, title: 'Game settings · ' + label, subtitle: 'Play', keywords: gameTerms[tag as GameSection],
+    action: 'game-section' as const, tag,
+  })),
 ]
 
 /** switches whose current value is a secret (a join invite, the co-op name): the

@@ -201,6 +201,7 @@ pub struct Profile {
 }
 
 /// A layer switch the launcher can opt into even when the daily script has no line for it.
+pub const ANISOTROPY_SWITCH: &str = "LARP_ANISOTROPY";
 pub const FRAME_WARP_SWITCH: &str = "LARP_FRAME_WARP";
 pub const FRAME_WARP_WITH_FG_SWITCH: &str = "LARP_FRAME_WARP_WITH_FG";
 pub const FRAME_WARP_FG_FIELD_SWITCH: &str = "LARP_FRAME_WARP_FG_FIELD";
@@ -229,6 +230,7 @@ pub struct OptionalSwitch {
 }
 
 pub const OPTIONAL_SWITCHES: &[OptionalSwitch] = &[
+    OptionalSwitch { name: ANISOTROPY_SWITCH, note: "Layer v45 and newer. Unset keeps the original texture filtering.", section: "Picture", line_val: "\"16\"", line_off: true, def_val: "\"16\"" },
     OptionalSwitch { name: FRAME_WARP_SWITCH, note: "Experimental NVIDIA Reflex 2 Frame Warp. Needs nvngx_latewarp.dll you supply; never bundled.", section: "Frame generation and shaders", line_val: "\"on\"", line_off: false, def_val: "\"off\"" },
     OptionalSwitch { name: FRAME_WARP_WITH_FG_SWITCH, note: "Frame Warp with frame generation: on by default (unset); 0 rolls back to FG-off only. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
     OptionalSwitch { name: FRAME_WARP_FG_FIELD_SWITCH, note: "DLSS-G gets the warped picture plus a rotation distortion field. On by default (tomk134 build 5); 0 turns it off (the old un-fielded warp). The field is rotation-only, so raising ORBIT above 0 under FG needs 0 here. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
@@ -261,6 +263,10 @@ fn quoted_content(val: &str) -> Option<&str> {
 fn optional_allowed(name: &str, val: &str) -> bool {
     let content = quoted_content(val).map(str::trim).unwrap_or("");
     match name {
+        ANISOTROPY_SWITCH => {
+            let value = content.strip_suffix(['x', 'X']).unwrap_or(content);
+            matches!(content, "0" | "off" | "title") || matches!(value.parse::<u32>(), Ok(2..=16))
+        }
         FRAME_WARP_SWITCH => ieq(val, "\"on\"") || ieq(val, "\"off\""),
         FRAME_WARP_WITH_FG_SWITCH | FRAME_WARP_FG_FIELD_SWITCH => matches!(content.to_ascii_lowercase().as_str(), "0" | "1" | "on" | "off" | "true" | "false" | "yes" | "no"),
         FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => content.parse::<f64>().is_ok_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
@@ -273,6 +279,7 @@ fn optional_allowed(name: &str, val: &str) -> bool {
 /// The explicit value `set(..., on=true, val=None)` writes for an optional switch.
 fn optional_on_default(name: &str) -> &'static str {
     match name {
+        ANISOTROPY_SWITCH => "\"16\"",
         FRAME_WARP_SWITCH => "\"on\"",
         FRAME_WARP_WITH_FG_SWITCH | FRAME_WARP_FG_FIELD_SWITCH => "\"1\"",
         FRAME_WARP_ORBIT_SWITCH | FRAME_WARP_PITCH_SWITCH => "\"0\"",
@@ -297,7 +304,8 @@ fn optional_value_ok(daily: &Daily, name: &str, val: &str) -> bool {
 }
 
 pub fn optional_run_line(name: &str, val: &str) -> String {
-    format!("$env:{name} = {val}  # added by Causeway (Reflex 2 Frame Warp)")
+    let feature = if name == ANISOTROPY_SWITCH { "texture filtering" } else { "Reflex 2 Frame Warp" };
+    format!("$env:{name} = {val}  # added by Causeway ({feature})")
 }
 
 /// Run-copy lines for optional switches the daily script lacks, in table order.
@@ -469,6 +477,28 @@ impl State {
         self.series_s = p.series_s;
         self.intro = p.intro;
         Some(skipped)
+    }
+
+    /// Optimistic concurrency check for the Support preview and one-step undo.
+    /// Include the actual script so a change in defaults also invalidates a review.
+    /// Profiles, save retention and unknown keys are kept from the fresh disk read.
+    pub fn review_key(&self, daily: &Daily) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for line in &daily.lines {
+            hash.update(line.as_bytes());
+            hash.update(b"\n");
+        }
+        hash.update(serde_json::to_vec(&(&self.overrides, self.series_s, self.intro))
+            .expect("switches and start options are serializable"));
+        format!("{:x}", hash.finalize())
+    }
+
+    pub fn check_review(&self, daily: &Daily, expected: &str) -> Result<(), String> {
+        if expected != self.review_key(daily) {
+            return Err("Settings changed on disk. Review the current choices before trying again.".into());
+        }
+        Ok(())
     }
 
     /// Applies a settings code: replaces the switch overrides with the code's choices, skipping
@@ -731,10 +761,37 @@ pub fn diff(daily: &Daily, state: &State) -> Vec<DiffLine> {
     lines
 }
 
-static ANSI_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
-
+/// Drop the same CSI sequences as the reference pattern in the tests. A log can
+/// carry several per line. Scan ASCII escapes and copy only the gaps between them.
 pub fn strip_ansi(line: &str) -> std::borrow::Cow<'_, str> {
-    ANSI_RX.replace_all(line, "")
+    let bytes = line.as_bytes();
+    let mut scan = 0;
+    let mut kept = 0;
+    let mut out = String::new();
+    while let Some(offset) = line[scan..].find('\x1b') {
+        let start = scan + offset;
+        scan = start + 1;
+        if bytes.get(scan) != Some(&b'[') {
+            continue;
+        }
+        scan += 1;
+        while matches!(bytes.get(scan), Some(b'0'..=b'9' | b';' | b'?')) {
+            scan += 1;
+        }
+        if bytes.get(scan).is_some_and(u8::is_ascii_alphabetic) {
+            if kept == 0 {
+                out.reserve(line.len());
+            }
+            out.push_str(&line[kept..start]);
+            scan += 1;
+            kept = scan;
+        }
+    }
+    if kept == 0 {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    out.push_str(&line[kept..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// A frame this long counts as a freeze (the daily script's LARP_LONG_FRAME_MS is 250 too).
@@ -785,8 +842,11 @@ const CAUSES: &[(&[&str], &str)] = &[
 ];
 
 fn cause_of(line: &str) -> Option<&'static str> {
-    let low = line.to_ascii_lowercase();
-    CAUSES.iter().find(|(needles, _)| needles.iter().any(|n| low.contains(n))).map(|(_, what)| *what)
+    static RX: LazyLock<regex::RegexSet> = LazyLock::new(|| {
+        let patterns = CAUSES.iter().map(|(terms, _)| terms.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|"));
+        regex::RegexSetBuilder::new(patterns).case_insensitive(true).unicode(false).build().unwrap()
+    });
+    RX.matches(line).iter().next().map(|i| CAUSES[i].1)
 }
 
 /// The fault offset of an access violation in the game image, from a real header line only
@@ -796,6 +856,7 @@ fn cause_of(line: &str) -> Option<&'static str> {
 /// title line merely quotes (or one reporting another code) supplies no site, so two runs
 /// that fault at different offsets stay told apart without either being given a guessed cause.
 fn game_fault_offset(line: &str) -> Option<u64> {
+    if !matches!(line.trim_start().as_bytes().first(), Some(b'l' | b'L' | b'u' | b'U')) { return None }
     let lower = line.to_ascii_lowercase();
     let trimmed = lower.trim();
     let header = trimmed.strip_prefix("larp: ").unwrap_or(trimmed).strip_prefix("unhandled exception ")?;
@@ -826,10 +887,66 @@ fn gpu_of(line: &str) -> Option<String> {
     Some(out)
 }
 
-pub fn summarize_log(text: &str) -> RunSummary {
+/// Parsed tracing header, shared by the console and the session recap. The message
+/// borrows the rest of the line, so long diagnostics are never scanned by the header regex.
+#[derive(Debug, PartialEq)]
+pub struct LogLine<'a> {
+    pub stamp: &'a str,
+    pub level: &'a str,
+    pub target: &'a str,
+    pub message: &'a str,
+}
+
+pub fn log_line(line: &str) -> Option<LogLine<'_>> {
+    // Tracing's common UTC prefix uses only ASCII. Fall back for other accepted
+    // forms, including Unicode digits and non-ASCII whitespace.
+    let b = line.as_bytes();
+    if b.len() >= 25 && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':' && b[16] == b':'
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18].iter().all(|&i| b[i].is_ascii_digit())
+    {
+        let mut i = 19;
+        if b[i] == b'.' && b[i + 1].is_ascii_digit() {
+            i += 2;
+            while b.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+        }
+        if b.get(i) == Some(&b'Z') {
+            i += 1;
+        }
+        if b.get(i) == Some(&b' ') {
+            let after = line[i..].trim_start();
+            if let Some((level, rest)) = after.split_once(char::is_whitespace)
+                && matches!(level, "INFO" | "WARN" | "ERROR" | "DEBUG" | "TRACE")
+            {
+                let body = rest.trim_start();
+                if !body.is_empty() {
+                    let (target, message) = body.split_once(char::is_whitespace)
+                        .and_then(|(first, msg)| Some((first.strip_suffix(':')?, msg)))
+                        .filter(|(name, _)| !name.is_empty())
+                        .unwrap_or(("", body));
+                    return Some(LogLine { stamp: &line[..19], level, target, message });
+                }
+            }
+        }
+    }
+    log_line_regex(line)
+}
+
+fn log_line_regex(line: &str) -> Option<LogLine<'_>> {
     static LINE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z?\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+(?:(\S+?):\s)?(.*)$").unwrap()
+        Regex::new(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z?\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+(?:(\S+?):\s)?").unwrap()
     });
+    let m = LINE.captures(line)?;
+    Some(LogLine {
+        stamp: m.get(1)?.as_str(),
+        level: m.get(2)?.as_str(),
+        target: m.get(3).map(|t| t.as_str()).unwrap_or(""),
+        message: &line[m.get(0)?.end()..],
+    })
+}
+
+pub fn summarize_log(text: &str) -> RunSummary {
     static FPS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+(?:\.\d+)?) fps\b").unwrap());
     static LONGEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\blongest (\d+(?:\.\d+)?)").unwrap());
     let mut s = RunSummary::default();
@@ -850,19 +967,20 @@ pub fn summarize_log(text: &str) -> RunSummary {
                 s.fault = format!("larp-image+0x{offset:x}");
             }
         }
-        let Some(m) = LINE.captures(&line) else {
+        let Some(m) = log_line(&line) else {
             if s.gpu.is_empty() && line.starts_with("gpu") {
                 s.gpu = gpu_of(&line).unwrap_or_default();
             }
             continue;
         };
         if s.started.is_empty() {
-            s.started = m[1].to_owned();
+            s.started = m.stamp.to_owned();
         }
-        s.ended = m[1].to_owned();
-        let target = m.get(3).map(|t| t.as_str()).unwrap_or("");
-        let msg = &m[4];
-        match &m[2] {
+        s.ended.clear();
+        s.ended.push_str(m.stamp);
+        let target = m.target;
+        let msg = m.message;
+        match m.level {
             "WARN" => s.warns += 1,
             "ERROR" => {
                 s.errors += 1;
@@ -1021,6 +1139,47 @@ $env:LARP_RATE = $opt['frame_rate']\r\n";
 
     fn set(st: &mut State, d: &Daily, n: &str, on: bool, v: Option<&str>) {
         st.set(d, n, on, v.map(str::to_owned));
+    }
+
+    #[test]
+    fn log_header_matches_the_reference_on_different_separators_and_targets() {
+        for stamp in ["2026-01-01T02:03:04", "2026-01-01T02:03:04.10Z", "2026-01-01T02:03:04Z",
+                      "2026-01-01T02:03:04.Z", "a", "2026-01-01T02:03:04.01234"] {
+            for sep in ["", " ", "   ", "\t", "\u{2002}"] {
+                for level in ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "WRONG"] {
+                    for body in ["", "message", "a::b: hello", "a:   two", ": empty", ":: t", "é: ok", "a:\tb", "name no: msg"] {
+                        let line = format!("{stamp}{sep}{level}{sep}{body}");
+                        assert_eq!(log_line(&line), log_line_regex(&line), "{line:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crash_matcher_keeps_the_first_rule_even_if_the_signs_arrive_in_reverse_order() {
+        for (terms, expected) in CAUSES {
+            for term in *terms {
+                assert_eq!(cause_of(&format!("… {} …", term.to_ascii_uppercase())), Some(*expected));
+            }
+        }
+        assert_eq!(cause_of("panicked at: out of memory, DEVICE_HUNG"), Some(CAUSES[0].1));
+        assert_eq!(cause_of("no diagnostic here"), None);
+    }
+
+    #[test]
+    fn ansi_scan_matches_the_original_pattern_including_partial_sequences() {
+        let reference = Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap();
+        let pieces = ["", "plain", "été 😎", "\x1b[31m", "\x1b[0m", "\x1b[?", "\x1b[", "\x1b", "[K", "\x1b[?25h", "\x1b[;中", "123M", "\x1b[1:2m"];
+        for a in pieces {
+            for b in pieces {
+                for c in pieces {
+                    let input = format!("{a}{b}{c}");
+                    assert_eq!(strip_ansi(&input), reference.replace_all(&input, ""), "{input:?}");
+                }
+            }
+        }
+        assert!(matches!(strip_ansi("no color"), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]
@@ -1764,6 +1923,40 @@ $env:LARP_C = \"1\"
         let beta = got.iter().find(|r| r.name == "LARP_BETA").unwrap();
         assert_eq!(beta.before, "$env:LARP_BETA = \"full\"  # beta");
     }
+    #[test]
+    fn texture_filtering_on_a_custom_script_is_opt_in_and_only_changes_the_run_copy() {
+        let d = daily();
+        let mut state = State::default();
+        let initial = rewrite(&d, &state);
+        for bad in ["\"17\"", "\"8xX\"", "\"1\"", "\"-1\"", "16"] {
+            assert!(!state.set(&d, ANISOTROPY_SWITCH, true, Some(bad.to_owned())));
+        }
+        assert_eq!(initial, rewrite(&d, &state));
+        assert!(state.set(&d, ANISOTROPY_SWITCH, true, Some("\"8\"".into())));
+        let (out, _) = rewrite(&d, &state);
+        assert!(out.contains(&optional_run_line(ANISOTROPY_SWITCH, "\"8\"")));
+        assert!(!d.contains(ANISOTROPY_SWITCH));
+        assert!(state.set(&d, ANISOTROPY_SWITCH, false, None));
+        assert_eq!(initial, rewrite(&d, &state));
+    }
+
+    #[test]
+    fn stale_reviews_cannot_replace_newer_settings_or_use_different_defaults() {
+        let mut d = daily();
+        let mut s = State::default();
+        let key = s.review_key(&d);
+        s.backup_keep = Some(5);
+        assert!(s.check_review(&d, &key).is_ok());
+        s.intro = true;
+        assert!(s.check_review(&d, &key).is_err());
+        s.intro = false;
+        s.overrides.insert("LARP_TEST".into(), Value { on: true, val: "1".into() });
+        assert!(s.check_review(&d, &key).is_err());
+        s.overrides.clear();
+        d.lines.push("# newer daily".into());
+        assert!(s.check_review(&d, &key).is_err());
+    }
+
     #[test]
     fn settings_code_replaces_overrides_skips_unknown_and_is_atomic() {
         let d = daily();

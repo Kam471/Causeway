@@ -164,6 +164,10 @@ import './shell.css'
 import './causeway.css'
 import './coast.css'
 import { coastArt } from './coast'
+import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
+import { comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
+import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './favorites'
+import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'play', label: 'Play', icon: icons.play },
@@ -342,6 +346,7 @@ let density: Density = storedDensity()
 /** the Ctrl+K command palette overlay (src/command.ts): open state, query, selection, focus return */
 let commandOpen = false
 let commandQuery = ''
+let cachedCommands: CommandItem[] | null = null
 let commandSel = 0
 /** the results as last drawn: Enter and row clicks run exactly the highlighted drawn
  * item, never a list recomputed after the draw (a snapshot reload in between could
@@ -447,7 +452,9 @@ function changeNames(): string[] {
   if (snap?.intro) out.push('Intro video: On')
   for (const s of overrides()) {
     const f = featureOf(s)
-    if (s.name === SHADER_SWITCH) {
+    if (s.name === 'LARP_COOP_NAME' || s.name === 'LARP_COOP') {
+      out.push(f.label + (s.eff.on ? ' (set)' : ' (off)'))
+    } else if (s.name === SHADER_SWITCH) {
       const cur = shaderOpts().find(o => o.current)
       out.push(`Shader set: ${cur ? cur.label : 'Off'}`)
     } else {
@@ -802,7 +809,9 @@ function scheduleColorSave(): void {
  * nothing for it, so it does not count as a change anywhere (rows, badges, counts). A name with
  * two active lines is the exception: there the choice does rewrite the script. */
 function tidySnap(): void {
+  cachedCommands = null
   for (const s of snap?.switches ?? []) {
+    s.configured ??= s.overridden
     if (!s.overridden) continue
     const same = s.eff.on === s.def.on && (!s.eff.on || s.eff.val.toLowerCase() === s.def.val.toLowerCase())
     if (same && s.lines.filter(l => !l.off).length <= 1) s.overridden = false
@@ -828,14 +837,14 @@ function noteState(): void {
 // writes run one after another: a click made while one is saving waits its turn, never dropped
 let applyChain: Promise<void> = Promise.resolve()
 /** the choices before the last change, for "undo last change" (this session only) */
-let undoState: { sw: Record<string, { on: boolean; val: string }>; seriesS: boolean; intro: boolean } | null = null
+let undoState: { expected: string; sw: Record<string, { on: boolean; val: string }>; seriesS: boolean; intro: boolean } | null = null
 const UNDOABLE = new Set(['set_switches', 'reset_switch', 'reset_all', 'back_to_daily', 'apply_profile', 'set_start'])
 
 function captureState(): typeof undoState {
   if (!snap) return null
   const sw: Record<string, { on: boolean; val: string }> = {}
-  for (const x of snap.switches) if (x.overridden) sw[x.name] = { on: x.eff.on, val: x.eff.val }
-  return { sw, seriesS: snap.seriesS, intro: snap.intro }
+  for (const x of snap.switches) if (x.configured ?? x.overridden) sw[x.name] = { on: x.eff.on, val: x.eff.val }
+  return { expected: snap.reviewKey, sw, seriesS: snap.seriesS, intro: snap.intro }
 }
 
 /** puts back every switch and start choice as it was before the last change */
@@ -846,14 +855,14 @@ async function undoLast(): Promise<void> {
   try {
     // One atomic edit. A rejected write must leave the previous undo available.
     const res = await invoke<{ snapshot: Snapshot; skipped: number }>('apply_settings_code', {
-      switches: u.sw, seriesS: u.seriesS, intro: u.intro,
+      expected: u.expected, switches: u.sw, seriesS: u.seriesS, intro: u.intro,
     })
     snap = res.snapshot
     tidySnap()
     undoState = null
     setNotice(res.skipped ? 'Restored available choices. Some switches are no longer available.' : 'The last change is undone.')
   } catch (error) {
-    setNotice(error, true)
+    await handleReviewError(error)
   } finally {
     busy = false
   }
@@ -866,7 +875,7 @@ function apply(call: string, args: Record<string, unknown>): Promise<void> {
     const previous = UNDOABLE.has(call) ? captureState() : null
     try {
       snap = await invoke<Snapshot>(call, args)
-      if (previous) undoState = previous
+      if (previous) undoState = { ...previous, expected: snap.reviewKey }
       tidySnap()
     } catch (error) {
       setNotice(error, true)
@@ -1150,7 +1159,7 @@ function pageMeta(): string {
         return sec === null ? '' : `Play time ${duration(sec)}`
       }
     case 'switches':
-      return `${snap.switches.length} switches. Select Details to see what a change does.`
+      return `${snap.switches.length} switches. Star a control to use it in Play → Game settings → Favorites.`
     case 'profiles':
       return 'Named sets of choices, and the exact lines your launch changes in the usual script.'
     case 'console':
@@ -1391,6 +1400,7 @@ function fgRowHtml(plain = false): string {
   const current = genVal === 'streamline' ? 'streamline' : 'ngx'
   const otherGen = genVal && genVal !== 'streamline' && genVal !== 'dlss' ? genVal.toUpperCase() : ''
   const absent = !hasGen && !hasDir
+  if (plain && absent) return ''
   const hint = absent
     ? 'Not in the usual launcher right now'
     : plain
@@ -1431,15 +1441,16 @@ function valueRow(name: string, label: string, hint: string, pills: [string, str
   )
 }
 
-/** the settings measured on this pc on 12-10, each a plain choice */
+/** Common graphics options. Results depend on GPU, resolution and scene. */
 const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, string][]; unset: [string, string] }[] = [
-  { name: 'LARP_FRAME_GENERATION', label: 'Smoother motion', hint: 'Extra frames between real ones. 4x runs best here. In game: pick it in F10', pills: [['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
-  { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast measured +16% FPS, picture checked', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
-  { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'On: 50 ms lag. Skip: +9% FPS, 92 ms lag', pills: [['0', 'Skip']], unset: ['on', 'On'] },
-  { name: 'LARP_DLSS_PRESET', label: 'DLSS model', hint: 'K: +15% FPS here. M: a bit sharper', pills: [['K', 'K (faster)']], unset: ['m', 'M (sharper)'] },
+  { name: 'LARP_FRAME_GENERATION', label: 'Smoother motion', hint: 'Add generated frames, or choose in the F10 menu', pills: [['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
+  { name: 'LARP_ANISOTROPY', label: 'Texture filtering', hint: 'Minimum anisotropy for surfaces viewed at an angle', pills: [['2', '2x'], ['4', '4x'], ['8', '8x'], ['16', '16x']], unset: ['original', 'Original'] },
+  { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast trades some ray tracing detail for speed', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
+  { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Skipping the wait may increase input latency', pills: [['0', 'Skip']], unset: ['on', 'On'] },
+  { name: 'LARP_DLSS_PRESET', label: 'DLSS model', hint: 'Compare detail and frame rate on your GPU', pills: [['K', 'Model K']], unset: ['m', 'Model M'] },
 ]
 
-/** frames shown stays on the home; the other measured rows sit behind "more settings" */
+/** Show the frame multiplier before the other graphics controls */
 const VALUE_ROW_CORE = 'LARP_FRAME_GENERATION'
 
 function valueRowsHtml(core: boolean): string {
@@ -1968,21 +1979,14 @@ async function setCoopCode(text: string): Promise<void> {
 function dailyBarHtml(plain: boolean): string {
   const n = changeCount()
   const live = running()
-  const all = changeNames()
-  const shown = all.slice(0, 3)
-  const text = !n
-    ? 'You are on your usual setup'
-    : n === 1
-      ? 'One thing differs from usual'
-      : `<b>${n}</b> things differ from usual`
-  const names = n
-    ? `<span class="cw-changes-list" title="${esc(all.join('\n'))}">${shown.map(t => `<code>${esc(t)}</code>`).join('')}${
-        all.length > shown.length ? `<span class="cw-ro">+${all.length - shown.length} more</span>` : ''
-      }</span>`
-    : ''
+  const summary = n
+    ? `<details class="daily-summary"><summary>${n} ${n === 1 ? 'change' : 'changes'} from default</summary>
+         <div class="cw-changes-list">${changeNames().map(t => `<code>${esc(t)}</code>`).join('')}</div>
+       </details>`
+    : '<span class="cw-daily-text">Default settings</span>'
   return `
-    <section class="cw-daily${n ? ' has-changes' : ''}" aria-label="Usual setup">
-      <div class="cw-daily-copy"><span class="cw-daily-text">${text}</span>${names}</div>
+      <section class="cw-daily${n ? ' has-changes' : ''}" aria-label="Current changes">
+        <div class="cw-daily-copy">${summary}</div>
       <div class="cw-daily-actions">
         ${plain || !n ? '' : `<button type="button" class="link-btn" data-tab="profiles" title="The exact lines your launch changes">See the diff</button>`}
         ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${live ? ' disabled' : ''} title="Puts back the choices from before the last change">${icons.revert}<span>Undo last change</span></button>` : ''}
@@ -2305,10 +2309,30 @@ async function loadHistory(force = false): Promise<void> {
   }
   const host = document.querySelector<HTMLElement>('[data-history]')
   if (host) host.innerHTML = historyCardHtml()
+  if (jumpToComparison) focusComparison()
 }
 
 function historyKeyOf(r: SessionRecap): string {
   return `${r.sourceName}|${r.started}|${r.ended}`
+}
+
+let pickedRuns: Pair | undefined
+
+function renderRunComparison(): string {
+  return comparisonHtml(history?.sessions ?? [], running(), pickedRuns, esc)
+}
+
+function changeComparison(side: keyof Pair | 'swap', value = ''): void {
+  const runs = comparisonRuns(history?.sessions ?? [], running())
+  const pair = resolvePair(runs, pickedRuns)
+  const host = el('run-comparison')
+  if (!pair || !host) return
+  const baseline = sessionId(pair.a)
+  const candidate = sessionId(pair.b)
+  pickedRuns = side === 'swap' ? { baseline: candidate, candidate: baseline } : { baseline, candidate, [side]: value }
+  host.innerHTML = renderRunComparison()
+  const focus = side === 'swap' ? host.querySelector<HTMLButtonElement>('[data-action="swap-runs"]') : el('compare-' + side)
+  focus?.focus({ preventScroll: true })
 }
 
 function historyCardHtml(): string {
@@ -2358,7 +2382,7 @@ function historyCardHtml(): string {
   const body = historyCollapsed
     ? ''
     : sessions.length
-      ? `${sparkHtml}<div class="cw-history-rows">${rows}</div>${note}`
+      ? `<div class="coast-comparison"><h3>Compare sessions</h3><div id="run-comparison">${renderRunComparison()}</div></div>${sparkHtml}<div class="cw-history-rows">${rows}</div>${note}`
       : `<p class="cw-recap-note">No readable session logs yet. Play once and recent sessions show up here.</p>`
   return `<section class="cw-history" aria-label="Recent sessions">
     <div class="cw-recap-head"><span class="cw-recap-title">Recent sessions</span>${sessions.length && !historyCollapsed ? `<span class="cw-recap-note">newest first</span>` : ''}${tools}</div>
@@ -2445,12 +2469,13 @@ const PAGE_ALIASES: Record<string, string> = {
 }
 
 function commandIndexItems(): CommandItem[] {
+  if (cachedCommands) return cachedCommands
   const switches: SwitchCommandSource[] = (snap?.switches ?? []).map(s => {
     const f = featureOf(s)
-    const group = GROUPS.find(g => g.id === f.group)?.label ?? GROUPS.find(g => g.id === f.home)?.label ?? s.section
+    const group = GROUPS.find(g => g.id === f.group)?.label ?? s.section
     return { name: s.name, label: f.label, hint: f.hint, section: group, currentValue: paletteCurrentValue(s.name, stateText(s, f, s.eff), s.eff.on) }
   })
-  return buildCommandIndex(switches, TABS.map(t => ({ id: t.id, label: t.label, keywords: PAGE_ALIASES[t.id] ?? '' })))
+  return cachedCommands = buildCommandIndex(switches, TABS.map(t => ({ id: t.id, label: t.label, keywords: PAGE_ALIASES[t.id] ?? '' })))
 }
 
 function commandResultsNow(): CommandItem[] {
@@ -2505,6 +2530,7 @@ function openCommand(): void {
 }
 
 function closeCommand(restore = true): void {
+  cachedCommands = null
   if (!commandOpen) return
   commandOpen = false
   const host = el('command-backdrop')
@@ -2522,11 +2548,11 @@ function flashSwitchRow(name: string): void {
   window.setTimeout(() => row.classList.remove('cw-command-flash'), 2200)
 }
 
-/** after a jump or a pre-filter: the search box and list follow, even when already on the switches page */
-function refreshSwitchSearchUi(): void {
-  const input = el<HTMLInputElement>('switch-search')
-  if (input) input.value = switchSearch
-  if (el('switch-list')) drawSwitchList()
+// Switching tabs already draws the list. An in-page jump also needs fresh filter
+// buttons and a cleared search field, even when no tab change takes place.
+function showSwitchResults(focus = false): void {
+  if (tab === 'switches' && mode === 'advanced') renderPane()
+  selectTab('switches', focus)
 }
 
 /** jump to one switch: open its group, show it unfiltered, scroll to it and flash it (never toggles) */
@@ -2540,8 +2566,7 @@ function jumpToSwitch(name: string): void {
   newOnly = false
   changedOnly = false
   switchSearch = ''
-  selectTab('switches')
-  refreshSwitchSearchUi()
+  showSwitchResults()
   window.setTimeout(() => flashSwitchRow(name), 40)
 }
 
@@ -2550,8 +2575,7 @@ function openSwitchesSearch(search: string): void {
   newOnly = false
   changedOnly = false
   switchSearch = search
-  selectTab('switches')
-  refreshSwitchSearchUi()
+  showSwitchResults()
   window.setTimeout(() => {
     const row = document.querySelector<HTMLElement>('[data-row-key]')
     if (row) flashSwitchRow(row.dataset.rowKey ?? '')
@@ -2572,8 +2596,7 @@ function openSwitchTag(tag: string): void {
     newOnly = false
     switchSearch = tag
   }
-  selectTab('switches')
-  refreshSwitchSearchUi()
+  showSwitchResults()
 }
 
 /** run one picked item through the handlers the buttons already use */
@@ -2593,6 +2616,15 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       await runAction('export-logs', dummy)
     } else if (item.action === 'open-logs') {
       await runAction('open-logs', dummy)
+    } else if (item.action === 'settings-section' && item.tag) {
+      showSettings(item.tag as SettingsSection)
+    } else if (item.action === 'game-section' && item.tag) {
+      showGameSection(item.tag as GameSection)
+    } else if (item.action === 'compare-runs') {
+      historyCollapsed = false
+      showSessions()
+      jumpToComparison = !history && !historyFailed
+      if (!jumpToComparison) focusComparison()
     } else if (item.action === 'support') {
       selectTab('support', true)
     } else if (item.action === 'copy-support-report') {
@@ -2600,9 +2632,10 @@ async function runCommandItem(item: CommandItem): Promise<void> {
     } else if (item.action === 'copy-diagnostics') {
       await copyFullDiagnostics()
     } else if (item.action === 'refresh-recap') {
+      showSessions()
       await runAction('recap-refresh', dummy)
     } else if (item.action === 'refresh-coop-recap') {
-      selectTab('play')
+      showGameSection('multiplayer')
       await loadCoopRecap()
       { const card = el('cw-mp'); if (card && card.isConnected) card.outerHTML = multiplayerCardHtml() }
     } else if (item.action === 'toggle-density') {
@@ -2629,31 +2662,88 @@ function runSelectedCommand(): void {
   if (item) void runCommandItem(item)
 }
 
+let favorites = readFavorites(store(FAVORITES_KEY))
+let gameSection: GameSection = favorites.length ? 'favorites' : 'graphics'
+
+function favoritePanel(rows: SwitchView[]): string {
+  const items = favoriteRows(favorites, rows)
+  const intro = items.length
+    ? 'These controls follow the active profile. Stars stay on this PC.'
+    : 'Star a switch to put its control here. Your choices stay on this PC.'
+  const count = favorites.length - items.length
+  const missing = count > 0 ? '<p class="cw-ro">' + count + ' unavailable in this build. Stars are kept for later.</p>' : ''
+  return `<div class="favorite-panel">
+    <div class="favorite-head"><span>${intro}</span>
+      <button class="btn sm" type="button" data-action="favorite-browse">Browse switches</button>
+    </div>
+    <div class="flat-rows">${items.map(s => switchRowHtml(s)).join('')}</div>
+    ${missing}
+  </div>`
+}
+
+function showGameSection(next: GameSection): void {
+  if (!Object.hasOwn(gameSections, next)) return
+  homeMore = true
+  gameSection = next
+  if (tab !== 'play') selectTab('play')
+  else redrawPreservingFocus()
+  el('game-' + next)?.focus({ preventScroll: true })
+  document.querySelector('[data-action="home-more"]')?.scrollIntoView({ block: 'start' })
+}
+
+let jumpToComparison = false
+
+function focusComparison(): void {
+  jumpToComparison = false
+  if (tab !== 'play' || !sessionsVisible) return
+  el('compare-baseline')?.focus({ preventScroll: true })
+  document.querySelector('.coast-comparison')?.scrollIntoView({ block: 'start' })
+}
+
+function showSessions(): void {
+  sessionsVisible = true
+  if (tab !== 'play') selectTab('play')
+  else redrawPreservingFocus()
+  const target = document.querySelector<HTMLButtonElement>('[data-action="sessions"]')
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView({ block: 'start' })
+}
+
 function renderAdjustments(plain: boolean): string {
   if (!snap) return ''
-  const picture = plain
-    ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING')
-    : QUICK.picture
-  const core = seriesRow() + frameWarpRowHtml() + valueRowsHtml(true)
-  const rows = [
-    pillRow('Picture', 'Right-click a pill for what it does and costs', picture, plain),
-    pillRow('Play comforts', 'Right-click a pill for what it does and costs', QUICK.qol, plain),
-    fgRowHtml(plain),
-    valueRowsHtml(false),
-    shaderRow(plain),
-    speedRow(),
-    inputRow(),
-    plain ? '' : pillRow('Controller', 'DualSense feedback, and the pointer while a pad is used', QUICK.pad, false),
-    promptsRow(),
-    plain
-      ? ''
-      : quickRow('Intro video', 'Off skips to the title screen', toggle('data-start="intro"', snap.intro, running()), { mod: snap.intro }),
-    plain ? '' : extrasRow(),
-  ].join('')
-  const weather = weatherCardHtml(plain)
-  const varWeather = varWeatherHtml({ coop: multiplayerOn(sw('LARP_NATIVE_MODS')?.eff ?? null, sw('LARP_COOP')?.eff ?? null), locked: running() })
-  const mp = multiplayerCardHtml()
-  return `<div class="quick-grid">${core}${rows}</div>${weather}${varWeather}${mp}`
+  const current = snap
+  const content = () => {
+    switch (gameSection) {
+      case 'favorites': return favoritePanel(current.switches)
+      case 'graphics': {
+        const picture = plain ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING') : QUICK.picture
+        return [
+          speedRow(), seriesRow(), valueRowsHtml(true), frameWarpRowHtml(),
+          pillRow('Picture', 'Right-click an option for details', picture, plain),
+          fgRowHtml(plain), valueRowsHtml(false), shaderRow(plain),
+          plain ? '' : extrasRow(),
+        ].join('')
+      }
+      case 'input':
+        return [
+          inputRow(), promptsRow(),
+          pillRow('Gameplay', 'Right-click an option for details', QUICK.qol, plain),
+          plain ? '' : pillRow('Controller', 'DualSense feedback and pointer behavior', QUICK.pad, false),
+          plain ? '' : quickRow('Intro video', 'Off skips to the title screen', toggle('data-start="intro"', current.intro, running()), { mod: current.intro }),
+        ].join('')
+      case 'world':
+        return weatherCardHtml(plain) + varWeatherHtml({
+          coop: multiplayerOn(sw('LARP_NATIVE_MODS')?.eff ?? null, sw('LARP_COOP')?.eff ?? null),
+          locked: running(),
+        })
+      case 'multiplayer':
+        return multiplayerCardHtml() || '<p class="cw-ro">Your current launch script does not include multiplayer.</p>'
+    }
+  }
+  return `<nav class="coast-sections" aria-label="Game settings">
+    ${Object.entries(gameSections).map(([key, label]) =>
+      `<button type="button" class="btn sm ghost" id="game-${key}" data-action="game-section" data-section="${key}" aria-pressed="${gameSection === key}">${esc(label)}</button>`).join('')}
+    </nav><div class="quick-grid">${content()}</div>`
 }
 
 function renderPlay(): string {
@@ -2676,7 +2766,7 @@ function renderPlay(): string {
     <button type="button" class="cw-more" data-action="home-more" aria-expanded="${homeMore}" aria-controls="cw-adjust-body">
       <span class="cw-more-chevron">${icons.chevron}</span>
       <span class="cw-more-label">Game settings</span>
-      <span class="cw-more-hint">${homeMore ? '' : 'Graphics, controller and co-op'}</span>
+      <span class="cw-more-hint">${homeMore ? '' : 'Graphics, controls, weather and co-op'}</span>
     </button>`
   return `
     <div class="play-stack cw-home">
@@ -2685,7 +2775,6 @@ function renderPlay(): string {
         <button type="button" class="btn sm ghost" data-action="open-addons">${icons.down}<span>Optional runtimes</span></button>
       </div>
       ${snap.payloadNote ? `<div class="cw-last cw-home-last"><span class="cw-ro">${esc(snap.payloadNote)}</span></div>` : ''}
-      ${snap.build ? `<div class="cw-last cw-home-last cw-layer-band"><span class="cw-ro">Game layer <b class="cw-accent">${esc(snap.build)}</b></span><button type="button" class="btn sm ghost" data-action="news-reopen">${icons.chip}<span>What's new</span></button></div>` : ''}
       ${running() ? `<div class="cw-last cw-home-last" data-last-run>${lastRunHtml()}</div>` : ''}
       <div id="home-safe">${safeOfferHtml()}</div>
       <div id="home-reoffer">${reofferHtml()}</div>
@@ -2701,7 +2790,7 @@ function renderPlay(): string {
         <button type="button" class="cw-more" data-action="sessions" aria-expanded="${sessionsVisible}">
           <span class="cw-more-chevron">${icons.chevron}</span>
           <span class="cw-more-label">Session history</span>
-          <span class="cw-more-hint">Performance and logs</span>
+          <span class="cw-more-hint">Compare runs and review logs</span>
         </button>
         ${sessionsVisible ? `<div data-recap>${recapCardHtml()}</div><div data-history>${historyCardHtml()}</div>` : ''}
       </section>
@@ -2861,22 +2950,26 @@ function dailyText(s: SwitchView, f: Feature): string {
 /** switch rows opened with "more": their tags and script line show */
 const openRows = new Set<string>()
 
-function switchRowHtml(s: SwitchView): string {
-  const f = featureOf(s)
+function switchRowHtml(s: SwitchView, f = featureOf(s)): string {
   const c = f.control
   const id = 'sw-' + s.name
   const lock = running()
   const off = c.kind === 'bool' ? !boolOn(c, s.eff) : c.kind === 'raw' ? !s.eff.on : false
-  const home = GROUPS.find(g => g.id === f.home)?.label ?? ''
-  const chips =
-    (f.isNew ? `<span class="cw-chip is-new" title="${f.known ? 'Added to the script lately' : 'This launcher does not know it yet: shown as its script line'}">New</span>` : '') +
-    (f.isNew && f.known && home ? `<span class="cw-chip">${esc(home)}</span>` : '')
+  const chips = f.isNew ? '<span class="cw-chip is-new" title="Added with this update">New</span>' : ''
   const tip = `${s.name}${s.note ? `\n${s.note}` : ''}`
   const im = explainSw(s.name, s.note)
+  const favorite = favorites.includes(s.name)
+  const pinLabel = favorite ? 'Remove from Favorites' : 'Add to Favorites on Play'
   // name, description and control by default; the tags and the script line come in when the row
   // is changed, risky, hovered or focused (causeway.css)
   return `
     <div class="setting-row cw-sw ${s.overridden ? 'is-modified' : ''} ${off ? 'is-off' : ''}${im.risk === 'risky' ? ' is-risky' : ''}${openRows.has(s.name) ? ' is-open' : ''}" data-row-key="${esc(s.name)}">
+      <button type="button" class="star-control" data-action="favorite" data-name="${esc(s.name)}"
+        aria-pressed="${favorite}" aria-label="Favorite ${esc(f.label)}" title="${pinLabel}">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="m12 2 3.09 6.26 6.91 1-5 4.88 1.18 6.86L12 17.75 5.82 21 7 14.14 2 9.26l6.91-1Z"/>
+        </svg>
+      </button>
       <div class="setting-info" title="${esc(tip)}">
         <div class="setting-label-row">
           <label class="setting-label" for="${esc(id)}">${esc(f.label)}</label>
@@ -3013,30 +3106,29 @@ function onBindMouse(e: MouseEvent): void {
   else stopBinding()
 }
 
-function switchListHtml(): string {
+const drawnMatches = new WeakMap<HTMLElement, Matches>()
+
+function currentMatches(): Matches {
+  // Prefer the difference between this PC's two builds. Old script comments
+  // date entire sections, which used to hide ordinary controls under New.
+  const last = lastNews()
+  const names = last && last.build === snap?.build
+    ? last.names : layerRelease(layerBuildNumber(snap?.build))?.addedSwitches
+  return switchMatches(snap?.switches ?? [], switchSearch, changedOnly, newOnly, names && new Set(names))
+}
+
+function switchListHtml({ rows, words, filtering }: Matches = currentMatches()): string {
   if (!snap) return ''
-  const words = switchSearch.toLowerCase().trim().split(/\s+/).filter(Boolean)
-  const rows = snap.switches
-    .map(s => ({ s, f: featureOf(s) }))
-    .filter(({ s, f }) => {
-      if (changedOnly && !s.overridden) return false
-      if (newOnly && !f.isNew) return false
-      if (!words.length) return true
-      const groups = GROUPS.filter(g => g.id === f.group || g.id === f.home).map(g => g.label).join(' ')
-      const hay = `${f.label} ${f.hint} ${groups} ${f.isNew ? 'new' : ''} ${s.name} ${short(s.name)} ${s.note} ${s.lines.map(l => l.val).join(' ')}`.toLowerCase()
-      return words.every(w => hay.includes(w))
-    })
   if (!rows.length) {
     return `<div class="empty-state">${
       newOnly && !words.length && !changedOnly
-        ? 'No new switches in the script right now.'
+        ? 'No new switches in this update.'
         : changedOnly && !words.length
         ? 'Nothing changed from usual. Every switch is as the script has it.'
         : `No switch matches "${esc(switchSearch.trim())}". Try a word from its name or its description.`
     }</div>`
   }
-  if (!grouped) return `<div class="flat-rows">${rows.map(r => switchRowHtml(r.s)).join('')}</div>`
-  const filtering = words.length > 0 || changedOnly || newOnly
+  if (!grouped) return `<div class="flat-rows">${rows.map(r => switchRowHtml(r.s, r.f)).join('')}</div>`
   return GROUPS.map(g => {
     const mine = rows.filter(r => r.f.group === g.id)
     if (!mine.length) return ''
@@ -3051,7 +3143,7 @@ function switchListHtml(): string {
           ${changed ? `<span class="nav-pill" title="Changed from usual">${changed}</span>` : ''}
           <span class="cw-group-count">${mine.length}</span>
         </button>
-        ${open ? `<div class="flat-rows">${mine.map(r => switchRowHtml(r.s)).join('')}</div>` : ''}
+        ${open ? `<div class="flat-rows">${mine.map(r => switchRowHtml(r.s, r.f)).join('')}</div>` : ''}
       </section>`
   }).join('')
 }
@@ -3072,7 +3164,7 @@ function renderSwitches(): string {
           <button type="button" class="filter-pill" data-action="changed-only" aria-pressed="${changedOnly}">
             <span>Changed</span><span class="filter-pill-count" id="changed-count">${n}</span>
           </button>
-          <button type="button" class="filter-pill" data-action="new-only" aria-pressed="${newOnly}" title="Only the switches added to the script lately"><span>New</span></button>
+          <button type="button" class="filter-pill" data-action="new-only" aria-pressed="${newOnly}" title="Switches added with the latest update"><span>New</span></button>
           <button type="button" class="filter-pill" data-action="toggle-grouped" aria-pressed="${grouped}" title="Group the switches by what they are for"><span>Grouped</span></button>
           <button type="button" class="btn sm ghost" id="switches-reset" data-action="reset-all"${n && !running() ? '' : ' disabled'}>${icons.revert}<span>Back to usual</span></button>
         </div>
@@ -3081,9 +3173,14 @@ function renderSwitches(): string {
     </div>`
 }
 
-function drawSwitchList(): void {
+function drawSwitchList(typing = false): void {
   const host = el('switch-list')
-  if (host) host.innerHTML = switchListHtml()
+  if (host) {
+    const next = currentMatches()
+    if (typing && sameNonemptyResults(drawnMatches.get(host), next)) return
+    host.innerHTML = switchListHtml(next)
+    drawnMatches.set(host, next)
+  }
   const count = el('changed-count')
   if (count) count.textContent = String(overrides().length)
   const reset = el<HTMLButtonElement>('switches-reset')
@@ -3469,6 +3566,18 @@ function resetSettingsReview(): void {
   if (action) action.textContent = 'Review changes'
 }
 
+async function handleReviewError(error: unknown): Promise<void> {
+  if (String(error).includes('Settings changed on disk')) {
+    undoState = null
+    resetSettingsReview()
+    try { await reload() } catch (readError) {
+      setNotice(readError, true)
+      return
+    }
+  }
+  setNotice(error, true)
+}
+
 async function applySettingsCode(): Promise<void> {
   if (!snap || busy) return
   if (running()) {
@@ -3487,7 +3596,7 @@ async function applySettingsCode(): Promise<void> {
     setNotice(friendly(error), true)
     return
   }
-  const key = JSON.stringify(plan)
+  const key = JSON.stringify([snap.reviewKey, plan])
   if (key !== reviewedPlan || !plan.changes.length) {
     const summary = plan.changes.length ? plan.changes.length + (plan.changes.length === 1 ? ' change to review' : ' changes to review') : 'Your settings already match.'
     preview.textContent = [summary, ...(plan.skipped ? [plan.skipped + ' skipped (private or unavailable)'] : []), ...plan.changes].join('\n')
@@ -3502,18 +3611,19 @@ async function applySettingsCode(): Promise<void> {
   busy = true
   try {
     const res = await invoke<{ snapshot: Snapshot; kept: number; skipped: number }>('apply_settings_code', {
+      expected: snap.reviewKey,
       switches: plan.switches,
       seriesS: plan.seriesS,
       intro: plan.intro,
     })
-    undoState = previous
+    undoState = previous && { ...previous, expected: res.snapshot.reviewKey }
     snap = res.snapshot
     tidySnap()
     const skipped = plan.skipped + res.skipped
     setNotice('Settings code applied.' + (skipped ? ' Skipped ' + skipped + ' unavailable or private switches.' : ''))
     supportDraft = ''
   } catch (error) {
-    setNotice(error, true)
+    await handleReviewError(error)
   } finally {
     busy = false
   }
@@ -3902,8 +4012,9 @@ function pcApplyList(): PcCheck[] {
 function pcChecksHtml(): string {
   if (pcLoading && !pcChecks) return `<p class="setting-desc cw-pc-wait">Checking this PC...</p>`
   if (!pcChecks) return `<p class="setting-desc cw-pc-wait">Not checked yet.</p>`
-  return pcChecks
-    .map(c => {
+  const passed = pcChecks.filter(c => c.tone === 'ok' && !c.fix && !pcFixed.has(c.id))
+  const visible = pcChecks.filter(c => !passed.includes(c))
+  const row = (c: PcCheck) => {
       // every check says where it stands; a note with nothing to do says "note"
       const chips = c.fix
         ? `${c.admin ? '<span class="cw-chip" title="Windows asks for administrator rights">Administrator</span>' : ''}${
@@ -3929,8 +4040,14 @@ function pcChecksHtml(): string {
               ? `<span class="cw-fix-tick">${icons.check}<span>Fixed. Restart Windows, then check again.</span></span>`
               : ''
       return settingRow(`<span class="dot ${TONE_DOT[shownTone]}"></span>${esc(c.title)}${badge}${chips}`, esc(c.detail) + tick, btn + link, 'cw-pc-row')
-    })
-    .join('')
+  }
+  const expanded = document.querySelector<HTMLDetailsElement>('#pc-passed')?.open
+  const ok = passed.length
+    ? `<details class="coast-expand" id="pc-passed"${expanded ? ' open' : ''}>
+        <summary>${passed.length} ${passed.length === 1 ? 'check' : 'checks'} passed</summary>
+        ${passed.map(row).join('')}
+      </details>` : ''
+  return visible.map(row).join('') + ok
 }
 
 /** the head of the pc setup page: one line and one button (fix all); check again stays small */
@@ -4064,15 +4181,18 @@ function renderUpdates(): string {
   return `
     <div class="settings-shell">
       <div class="adv-section">
-        <h3 class="adv-section-title">Launcher update</h3>
+        <div class="installed-summary">
+          <div><span>Launcher</span><strong>v${esc(snap.version)}</strong></div>
+          <div><span>Game layer</span><strong>${esc(snap.build || 'Unknown')}</strong></div>
+          <button type="button" class="btn sm" data-action="news-reopen">${icons.chip}<span>What's new</span></button>
+        </div>
         <div class="flat-rows">${updateRowHtml()}</div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">Game layer</h3>
+        <h3 class="adv-section-title">Maintenance</h3>
         <div class="flat-rows">
-          ${settingRow('Installed layer', `<span>${esc(snap.build)}</span>`, `<button type="button" class="btn sm" data-action="news-reopen">${icons.chip}<span>What's new</span></button>`)}
-          ${settingRow('Bundled game files', 'The installer carries the play scripts and layer. A launcher update refreshes them on the next start; saves, settings, cache and launcher.json are kept.', `<button type="button" class="btn sm" data-open="play">${icons.folder}<span>Open play folder</span></button>`)}
-          ${settingRow('Repair game files', 'Re-copies the bundled layer and scripts if one is missing or older. Saves, settings, cache and launcher.json are never touched.', `<button type="button" class="btn sm" data-action="payload-repair"${running() || payloadRepairing ? ' disabled' : ''}>${icons.refresh}<span>${payloadRepairing ? 'Repairing...' : 'Repair'}</span></button>`)}
+          ${settingRow('Bundled game files', 'Find the play scripts, logs and installed layer.', `<button type="button" class="btn sm" data-open="play">${icons.folder}<span>Open play folder</span></button>`)}
+          ${settingRow('Repair game files', 'Restore missing or older launcher files. Keep saves, settings and cache.', `<button type="button" class="btn sm" data-action="payload-repair"${running() || payloadRepairing ? ' disabled' : ''}>${icons.refresh}<span>${payloadRepairing ? 'Repairing...' : 'Repair'}</span></button>`)}
           ${known ? '' : settingRow('Layer notes', 'This build is newer than the launcher\'s changelog; the raw release notes are in docs/port-notes.md.', '')}
         </div>
       </div>
@@ -5048,11 +5168,6 @@ function syncPlayMenu(): void {
   if (at) (menu.querySelector<HTMLButtonElement>(`[data-action="${at}"]:not(:disabled)`) ?? menuItems()[0])?.focus()
 }
 
-const settingsSections = {
-  appearance: 'Appearance', addons: 'Add-ons', storage: 'Saves & files',
-  controls: 'Controls', activity: 'Activity', about: 'About & builds',
-}
-type SettingsSection = keyof typeof settingsSections
 let settingsSection: SettingsSection = 'appearance'
 
 function showSettings(section: SettingsSection): void {
@@ -5248,7 +5363,7 @@ function renderSettings(): string {
             'Based on Vodka launcher (GPL-3.0). A modified version of the Vodka launcher by Skuza and contributors, GPL-3.0-or-later: its shell, themes and palette studio are theirs. Ideas from OceanDrive, thanos LARP, ignition, vicestation, kira and the LARP bat launchers. See LICENSE and CREDITS.md in the source folder. Network calls: the update check on GitHub, add-on downloads you start, achievement pictures and save thumbnails (cached once), and the friends server only if you turn friends on. Discord status is shown only if you turn it on in Settings, through your own Discord app. Stay offline stops all of these except add-on downloads you start.',
             '',
           )}
-          ${updateRowHtml()}
+          ${settingRow('Updates', 'Check versions, choose update preferences or reinstall a previous release.', `<button type="button" class="btn sm" data-tab="updates">Open updates</button>`)}
           ${settingRow('Support report', 'Launcher, build, graphics card, the last session, the PC checks and the end of the log. You see it before you copy it.', `<button type="button" class="btn sm" data-action="report">${icons.copy}<span>Copy support report</span></button>`)}
         </div>
       </div>
@@ -5654,8 +5769,7 @@ function showNewSwitches(): void {
   newOnly = true
   changedOnly = false
   switchSearch = ''
-  if (tab === 'switches' && mode === 'advanced') drawSwitchList()
-  selectTab('switches', true)
+  showSwitchResults(true)
 }
 
 /* ============================================================================
@@ -6079,18 +6193,26 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       selectTab('console')
       break
     case 'sessions':
-      sessionsVisible = !sessionsVisible
-      redrawPreservingFocus()
-      if (sessionsVisible) document.querySelector('[data-recap]')?.scrollIntoView({ block: 'nearest' })
+      if (sessionsVisible) {
+        sessionsVisible = false
+        redrawPreservingFocus()
+      } else showSessions()
+      break
+    case 'game-section':
+      showGameSection(btn.dataset.section as GameSection)
       break
     case 'home-more':
       homeMore = !homeMore
       saveFlag(HOME_MORE_KEY, homeMore)
-      redrawPreservingFocus()
+      if (homeMore) showGameSection(gameSection)
+      else redrawPreservingFocus()
       break
     case 'recap-refresh':
       await loadRecap(true)
       void loadHistory(true)
+      break
+    case 'swap-runs':
+      changeComparison('swap')
       break
     case 'history-refresh':
       await loadHistory(true)
@@ -6164,6 +6286,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         openSwitchesSearch(fix.search ?? '')
       } else if (fix.kind === 'open-tab' && fix.tab) {
         selectTab(fix.tab as Tab)
+        if (fix.id === 'hitches-frame-cap') {
+          const cap = document.querySelector<HTMLButtonElement>('[data-seg="fps"][aria-pressed="true"]')
+            ?? document.querySelector<HTMLButtonElement>('[data-seg="fps"]')
+          cap?.scrollIntoView({ block: 'center' })
+          cap?.focus({ preventScroll: true })
+        }
       }
       break
     }
@@ -6745,6 +6873,26 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       await loadCacheCard(true)
       break
     }
+    case 'favorite-browse':
+      openSwitchesSearch('')
+      el('switch-search')?.focus()
+      break
+    case 'favorite': {
+      const name = btn.dataset.name ?? ''
+      if (!sw(name)) break
+      favorites = toggleFavorite(favorites, name)
+      storeSet(FAVORITES_KEY, JSON.stringify(favorites))
+      const pinned = favorites.includes(name)
+      if (tab === 'play') {
+        redrawPreservingFocus()
+        el('game-favorites')?.focus({ preventScroll: true })
+      } else {
+        btn.setAttribute('aria-pressed', String(pinned))
+        btn.title = pinned ? 'Remove from Favorites' : 'Add to Favorites on Play'
+        if (pinned && favorites.length === 1) gameSection = 'favorites'
+      }
+      break
+    }
     case 'sw-open': {
       const name = btn.dataset.name ?? ''
       const open = !openRows.has(name)
@@ -7153,6 +7301,10 @@ function wireEvents(): void {
     const t = event.target as HTMLInputElement | HTMLSelectElement
     const d = t.dataset
     const checked = (t as HTMLInputElement).checked
+    if (d.compare === 'baseline' || d.compare === 'candidate') {
+      changeComparison(d.compare, t.value)
+      return
+    }
     const ach = achievementsChange(t)
     if (ach.handled) {
       if (ach.error) setNotice(ach.error, true)
@@ -7238,7 +7390,7 @@ function wireEvents(): void {
       switchSearch = t.value
       const clear = document.querySelector<HTMLButtonElement>('.search-clear')
       if (clear) clear.hidden = !switchSearch
-      drawSwitchList()
+      drawSwitchList(true)
     } else if (t.id === 'log-search') {
       logSearch = t.value
       const clear = document.querySelector<HTMLButtonElement>('[data-action="clear-log-search"]')

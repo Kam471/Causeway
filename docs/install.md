@@ -21,15 +21,13 @@ You need your own copy of the title's Xbox Series build, version 1.0.2.1 (the fo
      folder from an existing zip install. The game build, saves, logs and the shader cache
      go here, so pick a drive with a few GB free;
    - your **game folder**: the one that holds `game_scarlett_master.exe`.
-4. Press play. The first start builds every shader before the first frame: this takes a while,
-   once per version.
+4. Press play. The first start builds shaders before the first frame. Later releases can reuse a compatible cache.
 
 The launcher checks this repository's releases on every launch and updates itself and the game
 layer automatically, verifying each download against `SHA256SUMS`. Launcher updates install
 without an administrator prompt and restart Causeway. A layer update installs only when no
 prepared pipelines need rebuilding; when they do, Causeway asks with a Yes / No pop-up before
-updating and rebuilding them. Both automatic updates have switches in Updates & news and
-Settings > About to return to manual Download and Restart. Your play folder, saves and settings
+updating and rebuilding them. Turn off either automatic update under **Updates** to return to manual Download and Restart. Your play folder, saves and settings
 are kept across updates: the layer, scripts and compiled shader replacements are refreshed and
 the rest is yours.
 

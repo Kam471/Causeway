@@ -17,6 +17,10 @@
 
 ![The Coast Play page with profile, frame cap and runtime downloads (example data)](docs/images/launcher-home.png)
 
+## What’s new in Causeway 2
+
+Press **Ctrl+K** to find a setting, action or page. Star any switch to put it in **Play → Game settings → Favorites**. Open **Session history** to compare two recorded runs, including graphics settings, base FPS and hitches per minute. Your saved profiles and palette carry over. [Read the release notes](docs/release-notes.md).
+
 ## What is Causeway?
 
 Causeway is a Direct3D 12 compatibility layer for Windows, paired with a launcher that takes care of the rest.
@@ -28,9 +32,9 @@ The **layer** runs the game natively on your PC. The **launcher** installs it, k
 1. Download `Causeway_<version>_x64-setup.exe` from the [latest release](../../releases/latest). SHA-256 checksums are listed in `SHA256SUMS` and in the [install guide](docs/install.md).
 2. Run the installer. It installs Causeway for your Windows user under `%LOCALAPPDATA%\Causeway` with no administrator prompt and creates a Start menu shortcut. The setup includes the play scripts, compiled shader replacements and layer, so no separate zip is needed. The installer is unsigned, so Windows SmartScreen may warn about an unknown publisher: choose **More info**, then **Run anyway**.
 3. Open Causeway and follow the short introduction. Choose an empty folder for the play files (saves, logs, and shader cache live there), then select the folder containing `game_scarlett_master.exe`.
-4. Press **Play**. The first launch builds every shader before the first frame, which can take a few minutes. This happens once per layer version.
+4. Press **Play**. The first launch builds every shader before the first frame, which can take a few minutes. A compatible shader cache can be reused across layer versions.
 
-Launcher and game layer updates are automatic on every launch. Every download is verified against `SHA256SUMS` and installs without an administrator prompt; the layer and play scripts refresh without touching saves, settings, cache, or `launcher.json`. When a new layer would need its prepared pipelines rebuilt, Causeway does not update it silently: it asks with a Yes / No pop-up and rebuilds only after you choose Yes. Both automatic updates can be switched off in **Updates & news** or **Settings > About** to return to manual Download and Restart. If the game is running, updates wait until you close it.
+Launcher and game layer updates are automatic on every launch. Every download is verified against `SHA256SUMS` and installs without an administrator prompt; the layer and play scripts refresh without touching saves, settings, cache, or `launcher.json`. When a new layer would need its prepared pipelines rebuilt, Causeway does not update it silently: it asks with a Yes / No pop-up and rebuilds only after you choose Yes. Both automatic updates can be switched off in **Updates** to return to manual Download and Restart. If the game is running, updates wait until you close it.
 
 Prefer a portable install? Each release also includes the layer as a zip: unzip it, run `play\configure.cmd` once to point it at your game folder, then start `Causeway.cmd`. Full steps are in the [install guide](docs/install.md).
 
@@ -38,7 +42,7 @@ Prefer a portable install? Each release also includes the layer as a zip: unzip 
 
 - **Coast.** Choose a profile and frame cap on Play. Open Game settings for graphics, controller and co-op controls, or Session history for recent runs. Choose Settings → Appearance to change the palette.
 - **Support.** Export a diagnostic zip or review settings before applying them. A full CAUSEWAY1 code replaces shareable choices. Pasted JSON and individual switch lines affect only the listed choices. Use Undo last change to go back.
-
+- **Texture filtering.** Layer v45 adds optional 2x, 4x, 8x and 16x minimum anisotropy under **Play → Game settings → Graphics**. Original keeps the game’s filtering.
 - **Plug and play.** The setup carries the play scripts and layer, provisions a new play folder on first use, and refreshes them in place on later updates.
 - **Settings that fit your PC.** The launcher reads your graphics card, video memory, CPU, RAM, and monitor, then picks a sensible starting point. Easy and advanced modes are both available.
 - **Frame generation and upscaling.** NVIDIA Streamline DLSS-G at 2x, 3x, or 4x (RTX 50 for 3x and 4x) with Reflex, or the layer's own NGX path. Frame Warp smoothing is included.
@@ -81,7 +85,7 @@ The launcher detects missing runtimes and offers a one-click install. Every down
 | NVIDIA Reflex 2 Frame Warp runtime 310.7 | Frame Warp support |
 | SDL3 3.4.22 | DualSense controller support |
 | Microsoft VC++ 2015–2022 x64 | Required runtime libraries |
-| VISE 0.6.0 and NativeSettings 0.2.1 | In-game overlay menus and settings screens |
+| VISE 0.6.2 and NativeSettings 0.2.1 | In-game overlay menus and settings screens |
 | VarIable Weather Everywhere 0.1.1 | Optional varied weather and storms (solo play when co-op is off) |
 | sixm p11.199 | Experimental multiplayer and co-op |
 
@@ -110,7 +114,7 @@ You share the open world with synchronized players, cars, traffic, radio, time o
 ## Troubleshooting
 
 - Open the launcher's **Console** page, or read `play\logs\play.log` in your play folder.
-- Run **PC setup** and **Updates & news → Repair game files** in the launcher.
+- Run **PC setup** and **Updates → Repair game files** in the launcher.
 - If the problem remains, [open an issue](../../issues/new/choose) with your GPU, driver version, Windows version, Causeway release, and the log.
 
 More help is available in the [install guide](docs/install.md).

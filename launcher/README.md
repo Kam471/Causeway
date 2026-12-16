@@ -13,7 +13,7 @@ It is built on the VODKA launcher. See [CREDITS.md](CREDITS.md). Licence: GPL-3.
 
 ```
 <root>\launcher\causeway.exe
-<root>\play\bin\launch.ps1        the daily script (launch-200-fix.ps1 also works and wins if both exist)
+<root>\play\bin\launch.ps1        the daily script (launch-200-fix.ps1 also works when launch.ps1 is absent)
 <root>\play\bin\<layer exe>       the exe the script starts (larp.exe or larp-200-fix.exe)
 <root>\game\                      your own game files
 ```
@@ -24,14 +24,26 @@ optional: the rollback section only shows when some exist.
 
 ## First run
 
-The launcher finds `<root>` in this order:
+The launcher looks for a `play\bin` folder with a supported launch script. It checks the
+parent of the folder containing `causeway.exe`, then the executable folder itself, then
+the saved location in `%LOCALAPPDATA%\Causeway\root.txt`. It also recognizes the older
+default installation folder. When both launch scripts exist, `launch.ps1` wins.
 
-1. the folder above the one `causeway.exe` is in, if it holds `play\bin\launch.ps1`
-2. the `CAUSEWAY_ROOT` environment variable
-3. the folder you saved on the first-run screen (kept in `%APPDATA%\Causeway\root.txt`)
+For a first installation, choose a play folder and your own game folder when prompted.
+The [install guide](../docs/install.md) covers installer and portable copies.
 
-If none of them works, the window asks for the folder. Type or paste it (the one that holds `play`),
-press the button, and the launcher restarts on it.
+## Causeway 2
+
+- **Play** keeps the profile and frame cap in reach. Expand **Game settings** for graphics,
+  controls, weather, co-op and Favorites. Star a switch on the **Switches** page to pin it.
+- **Ctrl+K** finds pages, settings, actions and switches. **New** shows switches added by the
+  update on this PC. They also remain in their usual groups.
+- **Session history** compares two recorded runs. The shared FPS scale is before frame
+  generation. The horizontal axis shows progress through the samples in each run. The same
+  position on the two curves may represent different times.
+- **Support** previews a settings code before applying it. A copied profile can reset
+  unlisted shared settings. JSON and individual switch lines only edit the specified switches.
+  A change on disk invalidates the preview. Use **Undo last change** to restore the previous choices.
 
 ## Build
 
@@ -40,14 +52,18 @@ npm ci
 npm run tauri build -- --no-bundle
 ```
 
-This needs Node, Rust and the Tauri 2 prerequisites for Windows (MSVC build tools and WebView2).
-The exe is written to `src-tauri\target\release\causeway.exe`. Tests: `npm test` (set
-`CAUSEWAY_LIVE_SCRIPT` to a daily script to also check it against the switch table) and
-`cargo test` in `src-tauri` on Windows.
+Use Node 22.18+ with TypeScript stripping, Rust and the Tauri 2 prerequisites on Windows
+(MSVC build tools and WebView2). The executable is written to `src-tauri\target\release\causeway.exe`.
+
+From `launcher/`, run `npm test`, `npm run build`, then `npm run test:ui`. The headless UI
+test uses installed Chrome or the executable named in `PW_CHROME`. It uses a simulated backend,
+the shipped script and local assets. Run `cargo test --locked` in `src-tauri/` for backend tests.
+Run `tools\test-coop-update.ps1` in Windows PowerShell to exercise updates and rollback with
+temporary fixtures.
 
 ## Desktop shortcut (Quick Play)
 
-Settings > Desktop shortcut > Create shortcut adds `Causeway Quick Play.lnk` to your desktop (the
+Settings → Appearance → Desktop shortcut → Create shortcut adds `Causeway Quick Play.lnk` to your desktop (the
 real Desktop folder, including a OneDrive-redirected one). The shortcut runs `causeway.exe --play`:
 on success the game starts with no launcher window, and the result is written to
 `causeway-launch.txt` beside the exe. If starting the game fails, the normal launcher opens so you

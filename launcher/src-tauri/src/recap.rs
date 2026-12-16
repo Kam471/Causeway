@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::model::strip_ansi;
+use crate::model::{FREEZE_MS, log_line, strip_ansi};
 use crate::rig::Paths;
 
 /// What the newest session log says about that session. A field the log does not give stays
@@ -41,6 +41,12 @@ pub struct SessionRecap {
     /// median and 10th percentile of the meter lines (title frames, before frame generation)
     pub fps_median: Option<f32>,
     pub fps_low: Option<f32>,
+    pub fps_samples: usize,
+    /// Mean values in chronological, equal-count buckets. These are samples, not seconds.
+    pub fps_trace: Vec<f32>,
+    pub longest_hitch_ms: Option<f32>,
+    /// Count of reported frame intervals lasting at least a quarter second.
+    pub severe_hitches: u32,
     pub fg_presented_each_last: Option<u32>,
     pub fg_presented_each_max: Option<u32>,
     pub fg_result39_lines: u32,
@@ -75,14 +81,13 @@ pub const HISTORY_MAX_SESSIONS: usize = 12;
 /// partial logs must not turn one Refresh into a full directory audit)
 pub const HISTORY_MAX_CANDIDATES: usize = 40;
 
-static LINE_RX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z?\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+(?:(\S+?):\s)?(.*)$").unwrap()
-});
 static SETTING_RX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(resolution|upscaler|upscaler_mode|ray_tracing)=([^\s,;()]+)").unwrap()
 });
 static RES_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bresolution\s+(\d+x\d+)").unwrap());
 static FPS_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+(?:\.\d+)?) fps\b").unwrap());
+static HITCH_MS_RX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bdt_ms\s*=\s*(\d+(?:\.\d+)?)\b").unwrap());
 static EACH_RX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bpresented_each\s*=\s*(\d+)").unwrap());
 static WARPED_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwarped\s*=\s*(\d+)").unwrap());
@@ -152,16 +157,17 @@ impl Acc {
             };
         }
 
-        let Some(m) = LINE_RX.captures(&line) else {
+        let Some(m) = log_line(&line) else {
             return;
         };
         if r.started.is_empty() {
-            r.started = m[1].to_owned();
+            r.started = m.stamp.to_owned();
         }
-        r.ended = m[1].to_owned();
-        let target = m.get(3).map(|t| t.as_str()).unwrap_or("");
-        let msg = &m[4];
-        match &m[2] {
+        r.ended.clear();
+        r.ended.push_str(m.stamp);
+        let target = m.target;
+        let msg = m.message;
+        match m.level {
             "WARN" => r.warns += 1,
             "ERROR" => {
                 r.errors += 1;
@@ -175,11 +181,15 @@ impl Acc {
             r.clean_end = true;
         }
         if target.ends_with("host::meter") {
-            if let Some(f) = FPS_RX.captures(msg).and_then(|c| c[1].parse::<f32>().ok()) {
+            if let Some(f) = FPS_RX
+                .captures(msg)
+                .and_then(|c| c[1].parse::<f32>().ok())
+                .filter(|f| f.is_finite())
+            {
                 self.fps.push(f);
             }
         }
-        if let Some(n) = EACH_RX.captures(msg).and_then(|c| c[1].parse::<u32>().ok()) {
+        if msg.contains("presented_each") && let Some(n) = EACH_RX.captures(msg).and_then(|c| c[1].parse::<u32>().ok()) {
             r.fg_presented_each_last = Some(n);
             r.fg_presented_each_max = Some(r.fg_presented_each_max.map_or(n, |old| old.max(n)));
             if n >= 2 {
@@ -202,6 +212,14 @@ impl Acc {
         }
         if msg.contains("hitch: frame interval") {
             r.hitches += 1;
+            if let Some(ms) = HITCH_MS_RX
+                .captures(msg)
+                .and_then(|c| c[1].parse::<f32>().ok())
+                .filter(|n| n.is_finite())
+            {
+                r.longest_hitch_ms = Some(r.longest_hitch_ms.map_or(ms, |old| old.max(ms)));
+                r.severe_hitches += u32::from(ms >= FREEZE_MS);
+            }
         }
         if target.contains("framewarp") || msg.contains("frame warp") {
             if let Some(n) = WARPED_RX
@@ -254,6 +272,15 @@ impl Acc {
             r.seconds = (b - a).num_seconds().max(0) as u64;
         }
         if !self.fps.is_empty() {
+            r.fps_samples = self.fps.len();
+            let buckets = r.fps_samples.min(90);
+            r.fps_trace = (0..buckets)
+                .map(|i| {
+                    let samples = &self.fps[i * r.fps_samples / buckets..(i + 1) * r.fps_samples / buckets];
+                    let sum: f64 = samples.iter().map(|&v| f64::from(v)).sum();
+                    (sum / samples.len() as f64) as f32
+                })
+                .collect();
             self.fps.sort_by(|a, b| a.total_cmp(b));
             r.fps_median = Some(self.fps[self.fps.len() / 2]);
             r.fps_low = Some(self.fps[self.fps.len() / 10]);
@@ -466,25 +493,55 @@ pub fn finish_history(recaps: Vec<SessionRecap>, scanned: u32) -> SessionHistory
     }
 }
 
-/// Recent sessions: a read-only, streaming pass over the newest play logs (play.log plus the
-/// rotated play-*.log files), bounded to HISTORY_MAX_CANDIDATES looks and
-/// HISTORY_MAX_SESSIONS real sessions. A missing logs folder is an empty history, never an
-/// error; empty/partial/unreadable files are skipped and counted. Nothing is written.
-pub fn session_history(paths: &Paths) -> SessionHistory {
-    let mut cands = candidates(paths);
-    sort_history_candidates(&mut cands);
-    let mut recaps = Vec::new();
-    let mut scanned: u32 = 0;
-    for (name, _) in cands.into_iter().take(HISTORY_MAX_CANDIDATES) {
-        scanned += 1;
-        let r = parse_log_file(&path_for(paths, &name), &name);
-        let real = r.exists;
-        recaps.push(r);
-        if real && recaps.iter().filter(|x| x.exists).count() >= HISTORY_MAX_SESSIONS {
-            break;
-        }
+/// Bounded to one history window. Only rotated, stable logs are reusable. The live
+/// file is read each time because Windows can defer its modification timestamp.
+#[derive(Default)]
+pub struct HistoryCache {
+    entries: std::collections::HashMap<PathBuf, (SystemTime, u64, SessionRecap)>,
+}
+
+fn signature(path: &std::path::Path) -> Option<(SystemTime, u64)> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_file() || m.file_type().is_symlink() {
+        return None;
     }
-    finish_history(recaps, scanned)
+    Some((m.modified().ok()?, m.len()))
+}
+
+impl HistoryCache {
+    /// Reuse summaries only when the last write and byte count agree. Never retain
+    /// raw error text in this cache, including for a single failed run.
+    pub fn read(&mut self, paths: &Paths) -> SessionHistory {
+        let mut cands = candidates(paths);
+        sort_history_candidates(&mut cands);
+        let mut next = Self::default();
+        let mut recaps = Vec::new();
+        let mut scanned = 0;
+        for (name, _) in cands.into_iter().take(HISTORY_MAX_CANDIDATES) {
+            scanned += 1;
+            let path = path_for(paths, &name);
+            let Some(stamp) = signature(&path) else { continue };
+            let reusable = !name.eq_ignore_ascii_case("play.log");
+            let cached = self.entries.get(&path).filter(|(time, size, _)| reusable && (*time, *size) == stamp);
+            let mut r = match cached {
+                Some((_, _, row)) => row.clone(),
+                None => parse_log_file(&path, &name),
+            };
+            if !r.exists {
+                continue;
+            }
+            r.first_error.clear();
+            if reusable && signature(&path) == Some(stamp) {
+                next.entries.insert(path, (stamp.0, stamp.1, r.clone()));
+            }
+            recaps.push(r);
+            if recaps.len() == HISTORY_MAX_SESSIONS {
+                break;
+            }
+        }
+        *self = next;
+        finish_history(recaps, scanned)
+    }
 }
 
 #[cfg(test)]
@@ -526,6 +583,10 @@ mod tests {
         assert_eq!(r.hdr, "HDR10");
         assert_eq!(r.fps_median, Some(50.0));
         assert_eq!(r.fps_low, Some(30.0));
+        assert_eq!(r.fps_samples, 3);
+        assert_eq!(r.fps_trace, [60.0, 30.0, 50.0]);
+        assert_eq!(r.longest_hitch_ms, Some(300.0));
+        assert_eq!(r.severe_hitches, 1);
         assert_eq!(r.fg_presented_each_last, Some(2));
         assert_eq!(r.fg_result39_lines, 3);
         // two result-39 runs separated by a generating (presented_each=2) line
@@ -538,6 +599,29 @@ mod tests {
         assert_eq!(r.distortion_field, "unavailable");
         assert_eq!(r.rr_fallbacks, 1);
         assert_eq!(r.hitches, 1);
+    }
+
+    #[test]
+    fn trace_buckets_cover_the_tail_and_unknown_durations_stay_unknown() {
+        let mut acc = Acc::default();
+        for n in 1..=181 {
+            acc.ingest(&format!("2026-01-02T10:00:10Z  INFO larp_gpu::host::meter: {n} fps"));
+        }
+        for dt in ["missing", "249.9", "250", "253.5", "not-a-number"] {
+            acc.ingest(&format!("2026-01-02T10:00:11Z  WARN larp_gpu::hitch: hitch: frame interval dt_ms={dt}"));
+        }
+        let r = acc.finish("play.log");
+        assert_eq!(r.fps_samples, 181);
+        assert_eq!(r.fps_trace.len(), 90);
+        assert_eq!(r.fps_trace[0], 1.5);
+        assert_eq!(r.fps_trace[89], 180.0);
+        assert_eq!(r.fps_median, Some(91.0));
+        assert_eq!(r.hitches, 5);
+        assert_eq!(r.longest_hitch_ms, Some(253.5));
+        assert_eq!(r.severe_hitches, 2);
+        let empty = parse_recap("2026-01-02T10:00:11Z  WARN test: hitch: frame interval", "play.log");
+        assert_eq!(empty.longest_hitch_ms, None);
+        assert!(empty.fps_trace.is_empty());
     }
 
     #[test]
@@ -670,6 +754,31 @@ mod tests {
         let p = dir.join("play.log");
         std::fs::write(&p, bytes).unwrap();
         p
+    }
+
+    #[test]
+    fn history_cache_tracks_rotation_changes_and_deletion_without_retaining_errors() {
+        let root = std::env::temp_dir().join(format!("causeway-history-cache-{}", std::process::id()));
+        let paths = Paths::at(root.clone());
+        std::fs::create_dir_all(&paths.logs).unwrap();
+        let rotated = paths.logs.join("play-20260102-100000.log");
+        std::fs::write(&rotated, "2026-01-02T10:00:01Z ERROR example: private detail\n").unwrap();
+        std::fs::write(&paths.log, SAMPLE).unwrap();
+        let mut cache = HistoryCache::default();
+        let first = cache.read(&paths);
+        assert_eq!(first.sessions.len(), 2);
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries[&rotated].2.first_error.is_empty());
+        assert_eq!(first, cache.read(&paths));
+        std::fs::write(&rotated, SAMPLE).unwrap();
+        assert!(cache.read(&paths).sessions.iter().all(|r| r.fps_median.is_some()));
+        std::fs::remove_file(&rotated).unwrap();
+        std::fs::write(&paths.log, "new live log").unwrap();
+        let fresh = cache.read(&paths);
+        assert_eq!(fresh.sessions.len(), 1);
+        assert_eq!(fresh.sessions[0].fps_median, None);
+        assert!(cache.entries.is_empty());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn drop_temp(p: &PathBuf) {

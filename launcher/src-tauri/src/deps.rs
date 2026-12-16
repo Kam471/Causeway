@@ -83,15 +83,15 @@ pub const MANIFEST: &str = r#"[
   },
   {
     "id": "vise",
-    "name": "VISE 0.6.0",
+    "name": "VISE 0.6.2",
     "why": "The script host the in-game menu add-ons run in",
-    "url": "https://github.com/letilav0/VISE/releases/download/v0.6.0/VISE-Runner-Bundle-0.6.0-windows-x64.zip",
-    "sha256": "b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae",
-    "size": 5943331,
+    "url": "https://github.com/letilav0/VISE/releases/download/v0.6.2/VISE-Runner-Bundle-0.6.2-windows-x64.zip",
+    "sha256": "55b56d9967b983a8c5e0f09a433e051b9914887eb33e6e427603b5f421fc5cb2",
+    "size": 6045432,
     "required_when": "menu",
-    "install": { "kind": "unzip", "target": "bin/vise", "prefix": "VISE-Runner-Bundle-0.6.0-windows-x64", "remove": ["xinput1_4.dll"], "present": ["vise_core.dll"],
+    "install": { "kind": "unzip", "target": "bin/vise", "prefix": "VISE-Runner-Bundle-0.6.2-windows-x64", "remove": ["xinput1_4.dll"], "present": ["vise_core.dll"],
       "keep": ["vise.ini", "vise-mnk.ini", "plugins/NativeSettings.xml", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini", "plugins/locales"],
-      "files": { "vise_core.dll": "0584a537e36b110e58ff20eaba50b40647dcb3cb6a878596fda7d22ff1056145" } }
+      "files": { "vise_core.dll": "f36bd31a1a3d88875c42a768246e923d0f4a663fc35e9ab6c8df112e4b2a26a7" } }
   },
   {
     "id": "native-settings",
@@ -108,7 +108,7 @@ pub const MANIFEST: &str = r#"[
   {
     "id": "sixm",
     "name": "Multiplayer add-on (FasterMP / sixm)",
-    "why": "Build 194. Hosts and friends need the same build. Downloaded and verified on first multiplayer start.",
+    "why": "Build 194. Host and guests must match. Co-op installs or repairs the client at launch unless you manage it in sixm.",
     "url": "https://github.com/traidy2222/FasterMP/releases/download/p11.199/sixm-mod-p11.zip",
     "sha256": "f8d3cfe8d60cf4f65c0f9e6a70e43d6afccf7da4d9bcc475830fefec9fe9ead9",
     "size": 13051880,
@@ -357,6 +357,8 @@ pub enum Status {
     WaitingForHash,
     /// fetched by the game on its first start
     ByGame,
+    DifferentBuild,
+    Unverified,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -380,7 +382,7 @@ pub struct DepView {
 pub fn switches_on(daily: Option<&Daily>, state: &State) -> (bool, bool) {
     let Some(daily) = daily else { return (false, true) };
     let set = |name: &str| state.effective(daily, name).filter(|v| v.on).map(|v| v.val.trim_matches('"').to_owned());
-    let multiplayer = set("LARP_NATIVE_MODS").is_some_and(|v| v != "0");
+    let multiplayer = crate::varweather::multiplayer_on(daily, state);
     // the menu and vise are on unless a line turns them off
     let menu = set("LARP_MENU").as_deref() != Some("0") && set("LARP_VISE").as_deref() != Some("0");
     (multiplayer, menu)
@@ -463,6 +465,18 @@ fn status_at(paths: &Paths, dep: &Dep, is_present: bool, record: Option<&str>) -
     }
 }
 
+/// Keep the Add-ons list consistent with the co-op panel. Two files with the right names
+/// can still belong to another build. Only the co-op helper manages this download.
+fn multiplayer_status(status: crate::coop_recap::SixmInstallStatus) -> Status {
+    use crate::coop_recap::SixmInstallStatus as S;
+    match status {
+        S::Pinned => Status::Installed,
+        S::Missing => Status::ByGame,
+        S::OlderOrDifferent => Status::DifferentBuild,
+        S::Unknown => Status::Unverified,
+    }
+}
+
 pub fn list(paths: &Paths) -> Vec<DepView> {
     let daily = paths.read_daily().ok();
     let state = daily.as_ref().map(|d| paths.load_state(d)).unwrap_or_default();
@@ -473,7 +487,14 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
         .into_iter()
         .map(|d| {
             let is_present = present(paths, &d);
-            let status = status_at(paths, &d, is_present, records.installed.get(&d.id).map(String::as_str));
+            let status = if d.id == "sixm" {
+                let mods = daily.as_ref().and_then(|day| state.effective(day, "LARP_MODS"))
+                    .filter(|v| v.on).map(|v| v.val.to_owned());
+                let dir = crate::coop_recap::resolve_mods_dir(&paths.bin, mods.as_deref());
+                multiplayer_status(crate::coop_recap::sixm_install_status(&dir))
+            } else {
+                status_at(paths, &d, is_present, records.installed.get(&d.id).map(String::as_str))
+            };
             DepView {
                 needed: needed(&d, multiplayer, menu, weather),
                 optional: d.required_when == RequiredWhen::Optional,
@@ -661,7 +682,7 @@ fn signer_ok(line: &str, signer: &str) -> Result<()> {
 const MAX_UNPACKED: u64 = 512 << 20;
 /// small in tests, so the too-big case is quick to build
 #[cfg(test)]
-const MAX_UNPACKED: u64 = 1 << 20;
+const MAX_UNPACKED: u64 = 16 << 20; // fits the real 14.5 MiB VISE archive fixture
 
 /// Same path, whatever the case and slashes.
 fn same_rel(a: &Path, b: &Path) -> bool {
@@ -1010,7 +1031,7 @@ mod tests {
         let vise = deps.iter().find(|d| d.id == "vise").unwrap();
         assert_eq!(vise.required_when, RequiredWhen::Menu);
         assert!(matches!(&vise.install, Install::Unzip { target, prefix, remove, empty, .. }
-            if target == "bin/vise" && prefix.as_deref() == Some("VISE-Runner-Bundle-0.6.0-windows-x64")
+            if target == "bin/vise" && prefix.as_deref() == Some("VISE-Runner-Bundle-0.6.2-windows-x64")
                 && remove == &["xinput1_4.dll"] && empty.is_empty()));
         assert!(matches!(&deps[0].install, Install::Installer { args, .. } if args == &["/install", "/quiet", "/norestart"]));
         assert!(matches!(deps.iter().find(|d| d.id == "sixm").unwrap().install, Install::Game { .. }));
@@ -1046,14 +1067,24 @@ mod tests {
     }
 
     #[test]
+    fn multiplayer_badges_use_the_same_checks_as_the_coop_panel() {
+        use crate::coop_recap::SixmInstallStatus as S;
+        assert_eq!(multiplayer_status(S::Pinned), Status::Installed);
+        assert_eq!(multiplayer_status(S::OlderOrDifferent), Status::DifferentBuild);
+        assert_eq!(multiplayer_status(S::Missing), Status::ByGame);
+        assert_eq!(multiplayer_status(S::Unknown), Status::Unverified);
+    }
+
+    #[test]
     fn statuses() {
         let mut dep = manifest().into_iter().find(|d| d.id == "vise").unwrap();
         // pinned by the whole zip (every file in it is then known)
-        assert!(pin_of(&dep).starts_with("b4ca6e45"));
+        assert!(pin_of(&dep).starts_with("55b56d99"));
         assert_eq!(status_of(&dep, false, None), Status::Missing);
         assert_eq!(status_of(&dep, true, Some(&pin_of(&dep))), Status::Installed);
         assert_eq!(status_of(&dep, true, Some("vise_core.dll=old")), Status::Update);
-        // a 0.3.2 install recorded by the old pin (zip hash, or file pin) reads as Update on 0.6.0
+        assert_eq!(status_of(&dep, true, Some("b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae")), Status::Update);
+        // a 0.3.2 install recorded by the old pin (zip hash, or file pin) reads as Update on 0.6.2
         assert_eq!(status_of(&dep, true, Some("0041315ed9634add93ee2ebeb27105f3e9d0e62cf5c114d355ac969be8e21c42")), Status::Update);
         assert_eq!(status_of(&dep, true, Some("vise_core.dll=731b0ae52c22bad6e3ff7e26ab197dabdb270aedfc12dbc8c501d362eeebc274")), Status::Update);
         assert_eq!(status_of(&dep, true, None), Status::Installed);
@@ -1216,23 +1247,50 @@ mod tests {
     }
 
     #[test]
-    fn vise_060_is_pinned_with_a_prefix_and_no_empty() {
+    #[ignore = "set CAUSEWAY_VISE_TEST_ZIP to the published optional archive"]
+    fn published_vise_bundle_upgrades_in_an_isolated_folder() {
+        let d = manifest().into_iter().find(|dep| dep.id == "vise").unwrap();
+        let archive = PathBuf::from(std::env::var_os("CAUSEWAY_VISE_TEST_ZIP").unwrap());
+        assert_eq!(fs::metadata(&archive).unwrap().len(), d.size);
+        assert_eq!(net::sha256_file(&archive, |_| {}, &|| false).unwrap(), d.sha256);
+        let root = std::env::temp_dir().join(format!("causeway-vise-release-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let paths = Paths::at(root.clone());
+        let dir = paths.bin.join("vise");
+        fs::create_dir_all(dir.join("plugins")).unwrap();
+        fs::write(dir.join("vise.ini"), "keep settings").unwrap();
+        fs::write(dir.join("plugins/NativeSettings.asi"), "keep plugin").unwrap();
+        let Install::Unzip { target, prefix, remove, empty, only, files, keep, .. } = &d.install else { panic!("expected bundle") };
+        for _ in 0..2 {
+            unzip_picked(&paths, &archive, target, remove, empty, files, true, only, keep, prefix.as_deref()).unwrap();
+            assert_eq!(present_pins_match(&paths, &d), Some(true));
+            assert!(!dir.join("xinput1_4.dll").exists());
+            assert!(dir.join("ViceHook.dll").is_file());
+            assert!(dir.join("plugins/vise-menu.asi").is_file());
+            assert_eq!(fs::read_to_string(dir.join("vise.ini")).unwrap(), "keep settings");
+            assert_eq!(fs::read_to_string(dir.join("plugins/NativeSettings.asi")).unwrap(), "keep plugin");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vise_062_is_pinned_with_a_prefix_and_no_empty() {
         let d = manifest().into_iter().find(|d| d.id == "vise").unwrap();
-        // VISE v0.6.0 release bundle and the core inside it, both pinned as published
-        assert_eq!(d.name, "VISE 0.6.0");
-        assert_eq!(d.url, "https://github.com/letilav0/VISE/releases/download/v0.6.0/VISE-Runner-Bundle-0.6.0-windows-x64.zip");
-        assert_eq!(d.sha256, "b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae");
-        assert_eq!(d.size, 5943331);
+        // VISE v0.6.2 release bundle and the core inside it, both pinned as published
+        assert_eq!(d.name, "VISE 0.6.2");
+        assert_eq!(d.url, "https://github.com/letilav0/VISE/releases/download/v0.6.2/VISE-Runner-Bundle-0.6.2-windows-x64.zip");
+        assert_eq!(d.sha256, "55b56d9967b983a8c5e0f09a433e051b9914887eb33e6e427603b5f421fc5cb2");
+        assert_eq!(d.size, 6045432);
         assert_eq!(d.required_when, RequiredWhen::Menu);
         assert_eq!(pin_of(&d), d.sha256);
         let Install::Unzip { target, prefix, remove, empty, present: present_list, files, keep, .. } = &d.install else { panic!("not an unzip") };
         assert_eq!(target, "bin/vise");
-        assert_eq!(prefix.as_deref(), Some("VISE-Runner-Bundle-0.6.0-windows-x64"));
+        assert_eq!(prefix.as_deref(), Some("VISE-Runner-Bundle-0.6.2-windows-x64"));
         assert_eq!(remove, &["xinput1_4.dll"]);
         // no empty: an update must not wipe plugins (NativeSettings.asi and the rest stay)
         assert!(empty.is_empty());
         assert_eq!(present_list, &["vise_core.dll"]);
-        assert_eq!(files.get("vise_core.dll").map(String::as_str), Some("0584a537e36b110e58ff20eaba50b40647dcb3cb6a878596fda7d22ff1056145"));
+        assert_eq!(files.get("vise_core.dll").map(String::as_str), Some("f36bd31a1a3d88875c42a768246e923d0f4a663fc35e9ab6c8df112e4b2a26a7"));
         // the user files the bundle would otherwise overwrite are spared on an update
         for k in ["vise.ini", "vise-mnk.ini", "plugins/NativeSettings.xml", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini", "plugins/locales"] {
             assert!(keep.iter().any(|x| x == k), "keep is missing {k}");
@@ -1287,7 +1345,7 @@ mod tests {
         }
         let zip_path = root.join("v060.zip");
         fs::create_dir_all(&root).unwrap();
-        let top = "VISE-Runner-Bundle-0.6.0-windows-x64";
+        let top = "VISE-Runner-Bundle-0.6.2-windows-x64";
         {
             let mut z = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
             let o = zip::write::SimpleFileOptions::default();

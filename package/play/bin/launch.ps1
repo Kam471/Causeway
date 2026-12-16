@@ -146,6 +146,7 @@ $env:LARP_SMALL_CARD_HEAPS = "1"  # Des and Shy pack v5 design: 32 MiB card heap
 $env:LARP_VIEW_SLACK = "1"  # Gimzzy V4.8: typed views reach 4096 bytes past their count, clamped to the host copy
 $env:LARP_KEPT_OVER_DROP = "1"  # Gimzzy V4.8: drop kept mips oldest first over target, at most 64 MiB a frame
 $env:LARP_SAMPLER_POINT_1X = "1"  # Gimzzy V4.8 / Legend: a 1x point sampler stays a point tap
+# $env:LARP_ANISOTROPY = "16"  # clancy-larp: 2 to 16 sets a minimum on ordinary anisotropic textures. Unset keeps the original.
 $env:LARP_WATER_CLEAR = "1"  # CNF v1.0.10 / Gimzzy V4: clear water targets where the title clears them (0 restores the old way)
 $env:LARP_TEX_MEDIUM_KB = "2048"  # Gimzzy V4.8: medium texture heaps up to this size; 0 puts them with the large ones
 # $env:LARP_SOFT_RT = "1"  # gleb4456: software ray walks for cards without hardware ray tracing (slower; clear the shader cache after flipping)

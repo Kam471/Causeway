@@ -1312,6 +1312,18 @@ mod tests {
     }
 
     #[test]
+    fn v2_upgrade_is_offered_to_v1_without_reoffering_or_downgrading() {
+        let assets = release("v2.0.0", &["Causeway_2.0.0_x64-setup.exe", "Causeway-v2.0.0.zip", "SHA256SUMS", "layer.json"]);
+        let offer = read_release(&assets, "1.4.36");
+        assert!(offer.available);
+        assert_eq!(offer.latest.as_deref(), Some("2.0.0"));
+        assert_eq!(offer.zip_name, "Causeway-v2.0.0.zip");
+        assert!(!read_release(&assets, "2.0.0").available);
+        assert!(!read_release(&assets, "2.0.1").available);
+        assert!(!read_release(&release("v1.4.36", &["Causeway_1.4.36_x64-setup.exe", "SHA256SUMS"]), "2.0.0").available);
+    }
+
+    #[test]
     fn releases_are_read() {
         let r = release("launcher-v0.2.0", &["Causeway_0.2.0_x64-setup.exe", "SHA256SUMS", "causeway-build.zip"]);
         let i = read_release(&r, "0.1.0");

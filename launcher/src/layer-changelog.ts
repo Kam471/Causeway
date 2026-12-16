@@ -13,6 +13,8 @@ export interface LayerGroup {
 export interface LayerRelease {
   /** build number, as in the installed marker (v32 -> 32) */
   version: number
+  /** Fresh installs have no previous snapshot to compare. */
+  addedSwitches?: string[]
   /** a short name for the release, not a marketing title */
   name: string
   /** one sentence for the card and the release note */
@@ -22,6 +24,18 @@ export interface LayerRelease {
 
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
+  {
+    version: 45,
+    addedSwitches: ['LARP_ANISOTROPY'],
+    name: "Optional texture filtering",
+    summary: "Set a minimum anisotropy for angled textures in Play → Game settings → Graphics. Original keeps the existing image.",
+    groups: [
+      { title: "Texture filtering", items: [
+        "Choose 2x, 4x, 8x or 16x for dynamic texture samplers that already use anisotropic filtering. Higher values can cost GPU time.",
+        "Point taps, comparison filters, minimum and maximum filters, static samplers and shader cache keys stay unchanged.",
+      ] },
+    ],
+  },
   {
     version: 44,
     name: "Corrections to the memory, readback and haptics guards",

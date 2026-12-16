@@ -1,7 +1,7 @@
 // Data and words for the add-ons, the game file check and the self-update: no window, no tauri,
 // so `tests/addons.test.ts` can read them. src/addons.ts draws them.
 
-export type AddonStatus = 'installed' | 'missing' | 'update' | 'waiting-for-hash' | 'by-game'
+export type AddonStatus = 'installed' | 'missing' | 'update' | 'waiting-for-hash' | 'by-game' | 'different-build' | 'unverified'
 
 /** one row of `addons_list` (deps.rs DepView) */
 export interface Addon {
@@ -81,7 +81,9 @@ export const STATUS_TEXT: Record<AddonStatus, string> = {
   missing: 'Missing',
   update: 'Update',
   'waiting-for-hash': 'Waiting for a verified hash',
-  'by-game': 'Fetched by the game',
+  'by-game': 'Installs at co-op launch',
+  'different-build': 'Different build',
+  unverified: 'Could not verify',
 }
 
 /** 3768827 -> "3.6 MB" */

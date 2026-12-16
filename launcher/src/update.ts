@@ -297,96 +297,63 @@ export function syncUpdatePrefs(): Promise<void> {
   return syncUpdatePrefsImpl()
 }
 
+function preference(id: string, label: string, help: string, checked: boolean): string {
+  return `<div class="setting-row">
+    <div class="setting-info">
+      <div class="setting-label-row"><label class="setting-label" for="update-${id}">${label}</label></div>
+      <p class="setting-desc" id="update-${id}-help">${help}</p>
+    </div>
+    <div class="setting-control-cell">
+      <input type="checkbox" role="switch" class="coast-toggle" id="update-${id}" data-cw-update="${id}"
+        aria-describedby="update-${id}-help"${checked ? ' checked' : ''}>
+    </div>
+  </div>`
+}
+
 function rowInner(): string {
   const autoLauncher = autoLauncherOn()
   const autoLayer = autoLayerOn()
-  const launcherDesc = autoLauncher
-    ? 'Causeway checks GitHub on every launch, downloads the new version, checks its SHA256 hash and restarts into it. No administrator prompt. Nothing about you is sent.'
-    : 'Causeway never installs a launcher update without you: Download and Restart to update stay manual. Nothing about you is sent.'
+  const channel = tests() ? 'Includes test builds.' : 'Stable releases only.'
+  const launcherDesc = offline() ? 'Automatic checks are paused while offline.' : channel + ' Downloads are checked against the release checksum.'
   const layerAction = layerActionHtml()
+  const historyText = history.length
+    ? history.slice(0, 5).map(h => `v${h.version.replace(/^v/, '')} · ${h.since}`).join('  /  ')
+    : 'Versions appear here when you start a new release.'
   return `
     <div class="setting-row">
       <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">Updates</span></div>
+        <div class="setting-label-row"><span class="setting-label">Check for updates</span></div>
         <p class="setting-desc">${launcherDesc}</p>
         ${statusLine()}
       </div>
       <div class="setting-control-cell">${actionHtml()}</div>
     </div>
-    <div class="setting-row">
-      <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">Install launcher updates automatically</span></div>
-        <p class="setting-desc">On: every launch updates Causeway without asking and restarts it. Off: checking and installing are up to you here.</p>
-      </div>
-      <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="autoInstall"${autoLauncher ? ' checked' : ''}> <span>${autoLauncher ? 'On' : 'Off'}</span></label>
-      </div>
-    </div>
-    <div class="setting-row">
-      <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">Update the game layer automatically</span></div>
-        <p class="setting-desc">On: a new layer installs at launch when no shader or pipeline rebuild is needed. When pipelines have to be rebuilt, Causeway asks with a Yes / No choice first. Off: layer updates wait for you on this page. Saves, settings, cache and launcher.json are always kept.</p>
-        ${layerStatusHtml()}
-      </div>
-      <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="autoLayer"${autoLayer ? ' checked' : ''}> <span>${autoLayer ? 'On' : 'Off'}</span></label>
-        ${layerAction}
-      </div>
-    </div>
-    <div class="setting-row">
+    ${layerAction || layerStatusHtml() ? `<div class="setting-row">
       <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">Game layer</span></div>
-        <p class="setting-desc">The layer is refreshed from the latest release zip, with its scripts and compiled shader replacements. A prepared pipeline cache is rebuilt only after you say Yes.</p>
         ${layerStatusHtml()}
       </div>
-      <div class="setting-control-cell">${layerAction || `<button type="button" class="btn sm" data-cw-update="check">Check now</button>`}</div>
-    </div>
-    <div class="setting-row">
-      <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">Stay offline</span></div>
-        <p class="setting-desc">On: Causeway sends nothing: no friends server, no update check, no achievement pictures or save thumbnails, and no Discord status. Everything else works.</p>
-      </div>
-      <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="offline"${offline() ? ' checked' : ''}> <span>${offline() ? 'On' : 'Off'}</span></label>
-      </div>
-    </div>
-    <div class="setting-row">
-      <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">Show the game console</span></div>
-        <p class="setting-desc">Off: the game starts with no black window. The log still goes to logs\\play.log. On: the old console, for troubleshooting.</p>
-      </div>
-      <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="console"${showConsole() ? ' checked' : ''}> <span>${showConsole() ? 'On' : 'Off'}</span></label>
-      </div>
-    </div>
-    <div class="setting-row">
-      <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">Test updates</span></div>
-        <p class="setting-desc">On: also offers test builds from the same GitHub releases. They can break more often. Off: finished releases only.</p>
-      </div>
-      <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="tests"${tests() ? ' checked' : ''}> <span>${tests() ? 'On' : 'Off'}</span></label>
-      </div>
-    </div>
+      <div class="setting-control-cell">${layerAction}</div>
+    </div>` : ''}
+    ${preference('autoInstall', 'Automatic launcher updates', 'Check on startup, install a verified release and restart Causeway.', autoLauncher)}
+    ${preference('autoLayer', 'Automatic layer updates', 'Update the layer at launch. Ask first if the pipelines need rebuilding.', autoLayer)}
+    ${preference('offline', 'Stay offline', 'Pause update checks, friends, remote images and Discord status. Manual add-on downloads remain available.', offline())}
+    <details class="coast-expand" id="update-advanced">
+      <summary>Test builds, console and manual checks</summary>
+      ${preference('tests', 'Include test releases', 'Try early builds that may be less stable.', tests())}
+      ${preference('console', 'Show the game console', 'Open the console for troubleshooting. Logs are saved either way.', showConsole())}
+      ${preference('auto', 'Daily update check', 'Check once a day when both automatic update options are off.', auto())}
+    </details>
     <div class="setting-row">
       <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">Update history</span></div>
-        <p class="setting-desc">${history.length ? esc(history.slice(0, 5).map(h => `${h.version} since ${h.since}`).join(' · ')) : 'Versions show here as they start on this PC.'}${previous ? ` Reinstall previous downloads ${esc(previous)} again and checks its SHA256SUMS like an update.` : ''}</p>
+        <p class="setting-desc">${esc(historyText)}</p>
       </div>
       <div class="setting-control-cell">${
         previous
           ? `<button type="button" class="btn sm${armedPrev ? ' is-armed' : ''}" data-cw-update="previous"${phase !== 'idle' ? ' disabled' : ''}>${armedPrev ? `Put back ${esc(previous)}? Click again` : `Reinstall ${esc(previous)}`}</button>`
           : ''
       }</div>
-    </div>
-    <div class="setting-row">
-      <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">Check by itself</span></div>
-        <p class="setting-desc">When both automatic updates are off: checks once a day. Off: Causeway only checks when you press Check now.</p>
-      </div>
-      <div class="setting-control-cell">
-        <label class="cw-update-toggle"><input type="checkbox" data-cw-update="auto"${auto() ? ' checked' : ''}> <span>${auto() ? 'On' : 'Off'}</span></label>
-      </div>
     </div>`
 }
 
@@ -441,7 +408,11 @@ function redraw(): void {
     // a controller or keyboard keeps its place: focus goes back to the same control
     const a = document.activeElement as HTMLElement | null
     const kept = a && row.contains(a) ? a.dataset.cwUpdate : undefined
+    const open = row.querySelector<HTMLDetailsElement>('#update-advanced')?.open
+    const inSummary = a?.matches('#update-advanced > summary')
     row.innerHTML = rowInner()
+    if (open) row.querySelector('#update-advanced')?.setAttribute('open', '')
+    if (inSummary) row.querySelector<HTMLElement>('#update-advanced > summary')?.focus({ preventScroll: true })
     if (kept) row.querySelector<HTMLElement>(`[data-cw-update="${kept}"]:not(:disabled)`)?.focus()
   }
   let host = document.getElementById('cw-update-host')

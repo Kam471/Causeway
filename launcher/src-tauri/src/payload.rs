@@ -927,6 +927,35 @@ mod tests {
     }
 
     #[test]
+    fn v2_refreshes_a_v1_install_without_replacing_profiles_or_saves() {
+        let root = fresh("v2-upgrade");
+        let payload = fake_payload(&root.join("src"));
+        let dest = Paths::at(root.join("dest"));
+        install_payload_from(&payload, &dest, "1.4.36").unwrap();
+        let user_files = [
+            (dest.state.clone(), r#"{"profiles":[{"name":"quiet"}],"seriesS":true}"#),
+            (dest.play.join("data/slot1/save.bin"), "saved progress"),
+            (dest.play.join("options.ini"), "frame_rate = 40"),
+            (dest.bin.join("mods/custom.ini"), "player preferences"),
+        ];
+        for (path, contents) in &user_files {
+            write(path, contents);
+        }
+        write(&payload.join("play/bin/multiplayer.ps1"), "new helper");
+        install_payload_from(&payload, &dest, "2.0.0").unwrap();
+        assert_eq!(fs::read_to_string(dest.bin.join("multiplayer.ps1")).unwrap(), "new helper");
+        // Neither a repair nor starting a leftover v1 executable should revert the new scripts.
+        install_payload_from(&payload, &dest, "2.0.0").unwrap();
+        write(&payload.join("play/bin/multiplayer.ps1"), "older helper");
+        install_payload_from(&payload, &dest, "1.4.36").unwrap();
+        assert_eq!(fs::read_to_string(dest.bin.join("multiplayer.ps1")).unwrap(), "new helper");
+        for (path, contents) in user_files {
+            assert_eq!(fs::read_to_string(path).unwrap(), contents);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_newer_marker_refreshes_scripts_and_layer_but_keeps_user_data() {
         let root = fresh("payload-refresh");
         let payload = fake_payload(&root.join("src"));

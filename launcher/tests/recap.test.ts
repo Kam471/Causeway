@@ -200,3 +200,11 @@ test('density parses stored values and toggles', () => {
   assert.equal(nextDensity('comfort'), 'compact')
   assert.equal(nextDensity('compact'), 'comfort')
 })
+test('occasional long frames on a long run do not trigger an unnecessary settings change', () => {
+  const long = base({ seconds: 3600, hitches: 20 })
+  assert.equal(recapPrimaryIssue(long), null)
+  assert.equal(recapFixes(long).length, 0)
+  const frequent = base({ seconds: 1200, hitches: 40, longestHitchMs: 275.2 })
+  assert.equal(recapPrimaryIssue(frequent)?.tone, 'bad')
+  assert.match(recapPrimaryIssue(frequent)!.text, /2.0 per minute.*275 ms/)
+})

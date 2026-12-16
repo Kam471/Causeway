@@ -2,7 +2,7 @@
 
 Two launcher settings, both off by default (off: the game starts exactly as before):
 
-- **experimental multiplayer** (`LARP_NATIVE_MODS=1`, also a world quick toggle): loads
+- **experimental multiplayer** (`LARP_NATIVE_MODS=1`, also available under Co-op): loads
   [sixm](https://github.com/traidy2222/FasterMP), the community multiplayer mod.
 - **co-op with a friend** (`LARP_COOP`): `host` to host for a friend, a friend's invite code to
   join theirs, or `rejoin` for the last code given. Turns on experimental multiplayer by itself.
@@ -17,11 +17,14 @@ Causeway has no netcode of its own: servers, player sync, voice and chat are six
 
 ## How a start goes
 
-1. `launch.ps1` runs `multiplayer.ps1`. If `bin\mods` has no `sixm_host.dll` and `sixm.dll`, it
-   downloads sixm's mod zip (pinned to `p11.199`, sixm build 194, about 13 MB) from sixm's own
-   GitHub release, checks its SHA-256 and unpacks it with its licence files. If `sixm.dll` or `sixm_host.dll`
-   later differs from the pinned build (sixm updated itself), the pinned one is put back, so
-   everyone in a co-op game runs the same sixm.
+1. Choose **Play → Game settings → Co-op**. On the next start with multiplayer enabled,
+   `launch.ps1` runs `multiplayer.ps1`. If either client DLL is missing or differs from the pinned
+   version, the helper downloads [FasterMP p11.199](https://github.com/traidy2222/FasterMP/releases/tag/p11.199)
+   (sixm build 194) to a temporary folder. It checks the archive and both client DLLs before
+   copying files to `play\bin\mods`. Hosting uses the same checks for the server archive and executable.
+   The helper keeps existing `server.toml` and `admins.txt` files. It checks installed files again
+   and tries to restore the previous files if a copy fails. Close any running client or server
+   before retrying an update. Hosts and guests must use the same build.
 2. sixm runs underneath, Causeway runs it (unless `LARP_SIXM_UI=1`). In
    `%LOCALAPPDATA%\larp\mods-data\sixm` the script writes `no-browser.txt` (its server browser
    does not open on start), `no-update.txt` (it does not update itself), a `bindings.json` that

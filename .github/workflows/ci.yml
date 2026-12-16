@@ -54,6 +54,11 @@ jobs:
         run: npm run build
       - name: Tests (page)
         run: npm test
+      - name: Exercise the production launcher UI with synthetic data
+        run: npm run test:ui
+      - name: Co-op update and rollback (Windows PowerShell)
+        shell: powershell
+        run: .\tools\test-coop-update.ps1
       - name: Tests (backend)
         working-directory: launcher/src-tauri
         run: cargo test --locked

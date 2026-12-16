@@ -22,6 +22,8 @@ test('only missing or outdated add-ons with a hash get a button, and never the g
   assert.ok(canInstall(row('a', 'missing')))
   assert.ok(canInstall(row('a', 'update')))
   assert.ok(!canInstall(row('a', 'installed')))
+  assert.ok(!canInstall(row('sixm', 'different-build', true, true)))
+  assert.ok(!canInstall(row('sixm', 'unverified', true, true)))
   assert.ok(!canInstall(row('a', 'waiting-for-hash')))
   assert.ok(!canInstall(row('a', 'missing', true, true)))
   const list = [row('vise', 'missing'), row('native', 'missing'), row('sixm', 'by-game', true, true), row('x', 'missing', false)]

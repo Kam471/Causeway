@@ -105,3 +105,9 @@ test('a disabled line uses the default literal, matching the backend', () => {
   assert.deepEqual(plan.switches.LARP_HDR, { on: false, val: '"1"' })
   assert.match(plan.changes[0], /unset/)
 })
+
+test('a partial fix keeps explicitly configured choices that equal the displayed default', () => {
+  const local = { ...row('LARP_SHARPEN_HDR_SAFE', '"1"'), overridden: false, configured: true }
+  const plan = planSettingsCode(parseSettingsCode('LARP_HDR=0'), [row('LARP_HDR', '"1"'), local], false, false)
+  assert.deepEqual(plan.switches[local.name], local.eff)
+})

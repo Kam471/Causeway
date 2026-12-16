@@ -146,3 +146,60 @@ test('collapse preference defaults to expanded', () => {
   assert.equal(historyCollapsedFrom(undefined), false)
   assert.equal(historyCollapsedFrom('yes'), false)
 })
+
+import { comparison, comparisonHtml, comparisonRuns, deltaText, resolvePair, sessionId } from '../src/compare.ts'
+
+test('session comparisons use log identities, exclude live and empty runs and survive rotation', () => {
+  const a = base({ sourceName: 'one.log' })
+  const b = base({ sourceName: 'two.log' })
+  const rows = comparisonRuns([base(), base({ exists: false }), b, a, a], true)
+  assert.deepEqual(rows, [b, a])
+  assert.deepEqual(resolvePair(rows), { a, b })
+  assert.deepEqual(resolvePair([base(), b, a], { baseline: sessionId(a), candidate: sessionId(b) }), { a, b })
+  assert.equal(resolvePair([a]), null)
+  assert.deepEqual(comparisonRuns([base({ fpsLow: null, fpsMedian: null })], false), [])
+})
+
+test('comparison normalizes hitches, distinguishes missing samples, and flags different settings', () => {
+  const a = base({ seconds: 120, hitches: 4, fpsLow: null })
+  const b = base({ seconds: 60, hitches: 2, fpsMedian: 55, rayTracing: 'full' })
+  const c = comparison(a, b)
+  assert.deepEqual(c.metrics.map(deltaText), ['+5.0', '—', '0.00'])
+  assert.deepEqual(c.changed, [['Ray tracing', 'reduced', 'full']])
+  const short = comparison(a, base({ seconds: 0, cleanEnd: false, fpsMedian: NaN }))
+  assert.equal(short.metrics[2].b, null)
+  assert.equal(short.metrics[0].b, null)
+  assert.equal(short.notes.length, 2)
+})
+
+test('the comparison UI never renders unescaped log values or paths', () => {
+  const html = comparisonHtml([base(), base({ sourceName: 'run.log', resolution: '<b>oops</b>' })], false, undefined,
+    v => String(v).replaceAll('<', '&lt;').replaceAll('"', '&quot;'))
+  assert.ok(!html.includes('<b>oops'))
+  assert.ok(html.includes('&lt;b>oops'))
+})
+
+test('a short or interrupted launch stays available without displacing two complete runs', () => {
+  const newest = base({ seconds: 19, cleanEnd: false })
+  const b = base({ sourceName: 'two.log' })
+  const a = base({ sourceName: 'one.log' })
+  const runs = comparisonRuns([newest, b, a], false)
+  assert.deepEqual(resolvePair(runs), { a, b })
+  assert.deepEqual(resolvePair(runs, { baseline: sessionId(a), candidate: sessionId(newest) }), { a, b: newest })
+  assert.deepEqual(resolvePair([newest, b]), { a: newest, b })
+})
+
+test('traces share a scale and need at least two valid readings on both sides', () => {
+  const a = base({ sourceName: 'one.log', fpsTrace: [30, 60], fpsSamples: 2, longestHitchMs: 430, severeHitches: 2 })
+  const b = base({ fpsTrace: [40, 60, 50], fpsSamples: 3 })
+  const render = (row: SessionRecap) => comparisonHtml([row, a], false, undefined, String)
+  const html = render(b)
+  assert.ok(html.includes('0.00,50.00 600.00,4.00'))
+  assert.ok(html.includes('300.00,4.00'))
+  assert.ok(html.includes('2 ≥250 ms'))
+  assert.ok(html.includes('Longest hitch (ms)'))
+  assert.equal(comparison(a, b).metrics[3].b, null)
+  for (const fpsTrace of [undefined, [1], [2, NaN], [10, Infinity], [1, -1], new Array(91).fill(50)]) {
+    assert.ok(!render({ ...b, fpsTrace }).includes('<svg'))
+  }
+})

@@ -7,7 +7,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import {
-  abTag,
   boolOn,
   boolOp,
   choiceIndex,
@@ -37,39 +36,10 @@ import {
 } from '../src/features.ts'
 import type { Control } from '../src/features.ts'
 import { explain, IMPACT } from '../src/impact.ts'
-import type { SwitchLine, SwitchValue, SwitchView } from '../src/types.ts'
+import type { SwitchValue, SwitchView } from '../src/types.ts'
 
-const LINE_RX = /^(\s*)(#\s*)?\$env:(LARP_[A-Z0-9_]+)\s*=\s*("[^"]*"|Join-Path\s+\$\w+\s+'[^']*')(.*)$/
-const HEADER_RX = /^\s*#\s*-{3,}\s*(.*?)\s*-*\s*$/
-
-/** the backend's Daily::parse and default_of, enough of it for these tests */
-function parse(text: string): SwitchView[] {
-  const out: SwitchView[] = []
-  let section = ''
-  text.split(/\r\n|\n|\r/).forEach((raw, index) => {
-    const m = LINE_RX.exec(raw)
-    if (!m) {
-      const h = HEADER_RX.exec(raw)
-      if (h) section = h[1]
-      return
-    }
-    const note = m[5].replace(/^\s*#\s*/, '').trim()
-    const line: SwitchLine = { index, off: !!m[2], val: m[4], note }
-    const have = out.find(s => s.name === m[3])
-    if (have) {
-      if (!have.note && note) have.note = note
-      have.lines.push(line)
-    } else {
-      out.push({ name: m[3], note, section, lines: [line], def: { on: false, val: '' }, eff: { on: false, val: '' }, overridden: false })
-    }
-  })
-  for (const s of out) {
-    const active = [...s.lines].reverse().find(l => !l.off)
-    s.def = active ? { on: true, val: active.val } : { on: false, val: s.lines[0].val }
-    s.eff = { ...s.def }
-  }
-  return out
-}
+import { parse } from './switch-fixture.ts'
+import { sameNonemptyResults, switchMatches } from '../src/switch-search.ts'
 
 const one = (line: string): SwitchView => parse(line)[0]
 const withEff = (s: SwitchView, eff: SwitchValue): SwitchView => ({ ...s, eff, overridden: true })
@@ -612,30 +582,21 @@ test('text: typed text cannot break out of the script string', () => {
   assert.equal(showVal("Join-Path $bin 'dlss'"), 'bin\\dlss')
 })
 
-test('new: by the tag of the comment, else by the header the line sits under', () => {
-  const sw = parse(
-    [
-      '$env:LARP_HDR = "1"  # quality: hdr',
-      '# --- ab-1214 (12-09 evening): fork ports ---',
-      '$env:LARP_HOLD_CLOCKS = "1"  # ab-1214 fps (VODKA): clocks',
-      '$env:LARP_MESH_WARM = "1"  # ab-1209 fps (Bandaid): older, though under the header',
-      '$env:LARP_TWIN_SKIP = "1"',
-      '# --- ab-1215 (12-09 night): QoL ---',
-      '$env:LARP_EXIT_GAME = "1"  # (DILIH): Exit Game in the pause menu',
-      '# --- ab-1300: later ---',
-      '# $env:LARP_FIRST_PERSON = "1"',
-      '$env:LARP_SHADER_REPLACE = Join-Path $bin "x"',
-    ].join('\r\n'),
-  )
-  const by = Object.fromEntries(sw.map(s => [s.name, featureOf(s)]))
-  assert.equal(by.LARP_HDR.group, 'picture')
-  assert.equal(by.LARP_HOLD_CLOCKS.group, 'new')
-  assert.equal(by.LARP_HOLD_CLOCKS.home, 'performance')
-  assert.equal(by.LARP_MESH_WARM.group, 'performance', "its own tag wins over the header's")
-  assert.equal(by.LARP_TWIN_SKIP.group, 'new', 'no tag of its own: the header decides')
-  assert.equal(by.LARP_EXIT_GAME.group, 'new')
-  assert.equal(by.LARP_FIRST_PERSON.group, 'new', 'a newer ab number is new too')
-  assert.equal(abTag(sw.find(s => s.name === 'LARP_FIRST_PERSON')!), 1300)
+test('New follows the actual update and keeps known switches in their categories', () => {
+  const sw = parse([
+    '# --- ab-1300: later ---',
+    '$env:LARP_HDR = "1"',
+    '# $env:LARP_ANISOTROPY = "16"',
+    '$env:LARP_HOLD_CLOCKS = "1"  # ab-1214',
+  ].join('\n'))
+  const filter = (names: string[]) => switchMatches(sw, '', false, true, new Set(names)).rows
+  assert.deepEqual(filter([]), [])
+  const [row] = filter(['LARP_ANISOTROPY'])
+  assert.equal(row.f.group, 'picture')
+  assert.equal(row.f.isNew, true)
+  assert.deepEqual(filter(['LARP_HOLD_CLOCKS']).map(r => r.f.group), ['performance'])
+  assert.deepEqual(filter([]), [], 'new flags clear on the next release even with cached metadata')
+  assert.equal(featureOf(sw[0]).isNew, false)
 })
 
 test('a switch the table does not know: generic, marked new, never guessed past its comment', () => {
@@ -891,4 +852,37 @@ test('the daily script on this machine: every switch explains itself', { skip: !
   const sw = parse(readFileSync(LIVE, 'utf8').replace(/^\uFEFF/, ''))
   assert.ok(sw.length > 0)
   for (const s of sw) plainOk(s.name, explain(s.name, s.note, featureOf(s).hint))
+})
+
+test('texture filtering is opt-in, the original choice removes the floor', () => {
+  const s = one('# $env:LARP_ANISOTROPY = "16"')
+  const choices = choicesOf(s, featureOf(s).control)
+  assert.deepEqual(choices.map(c => c.label), ['2x', '4x', '8x', '16x', 'Original'])
+  assert.equal(choices[choiceIndex(choices, s.def)].label, 'Original')
+  assert.equal(choices[choiceIndex(choices, { on: true, val: '"8"' })].label, '8x')
+  assert.equal(choices.at(-1)?.on, false)
+})
+
+test('switch search only reuses consecutive nonempty results for the same snapshot', () => {
+  const catalog = parse('# $env:LARP_ANISOTROPY = "16"  # road detail\n$env:LARP_HDR = "1"')
+  const query = (q: string) => switchMatches(catalog, q, false, false)
+  const a = query('LARP_')
+  assert.equal(a.rows.length, 2)
+  assert.equal(sameNonemptyResults(query(''), a), false, 'opening closed groups')
+  assert.equal(sameNonemptyResults(query('larp'), a), true)
+  assert.equal(sameNonemptyResults(a, query('anisotropy')), false)
+  assert.equal(sameNonemptyResults(query('ANISO'), query('  road  filtering  ')), true)
+  assert.equal(sameNonemptyResults(query('no match 1'), query('no match 2')), false)
+  assert.equal(sameNonemptyResults(a, switchMatches([...catalog].reverse(), 'larp', false, false)), false)
+  assert.equal(sameNonemptyResults(a, switchMatches(structuredClone(catalog), 'larp', false, false)), false)
+  const first = { ...catalog[0], overridden: true }
+  assert.deepEqual(switchMatches([first, catalog[1]], 'LARP_', true, false).rows.map(r => r.s), [first])
+})
+
+test('the preview covers conditional assignments without evaluating the guard', () => {
+  const rows = parse('if ($enabled) { $env:LARP_HDR = "1" }  # on request\n# if ($env:TEST) { $env:LARP_HDR = "0" }\nif ($a) { $env:LARP_FAKE = "1"; other }')
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].note, 'on request')
+  assert.deepEqual(rows[0].def, { on: true, val: '"1"' })
+  assert.deepEqual(rows[0].lines.map(l => l.off), [false, true])
 })

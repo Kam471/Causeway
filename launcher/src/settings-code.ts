@@ -151,7 +151,7 @@ export function parseSettingsCode(text: string): SettingsCode {
 }
 
 type Choice = { on: boolean; val: string }
-type Current = Pick<SwitchView, 'name' | 'eff' | 'def' | 'overridden'>
+type Current = Pick<SwitchView, 'name' | 'eff' | 'def' | 'overridden' | 'configured'>
 
 function localOnly(name: string, val: string): boolean {
   return !shareableSwitch(name) || /[\\/]|\$|[\x00-\x1f\x7f]/.test(val)
@@ -178,7 +178,7 @@ export function planSettingsCode(parsed: SettingsCode, rows: Current[], seriesS:
     const choice = parsed.overrides[name]
     const val = choice?.on === false ? def.val : choice?.val || eff.val || def.val
     if ((!choice && !parsed.replace) || localOnly(name, eff.val) || (choice && localOnly(name, val))) {
-      if (overridden) switches[name] = { on: eff.on, val: eff.val }
+      if (row.configured ?? overridden) switches[name] = { on: eff.on, val: eff.val }
       continue
     }
     if (choice) {

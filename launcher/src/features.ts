@@ -50,8 +50,6 @@ export interface Feature {
   name: string
   label: string
   hint: string
-  /** where it lives when it is not new */
-  home: GroupId
   /** the section it is listed in */
   group: GroupId
   isNew: boolean
@@ -61,7 +59,7 @@ export interface Feature {
 }
 
 export const GROUPS: { id: GroupId; label: string; hint: string }[] = [
-  { id: 'new', label: 'New', hint: 'Added lately, and switches this launcher does not know yet' },
+  { id: 'new', label: 'Other', hint: 'Switches from your script without a built-in control' },
   { id: 'picture', label: 'Picture', hint: 'HDR, ray tracing, upscaling, camera' },
   { id: 'display', label: 'Display', hint: 'Resolution, window, monitor, HUD shape' },
   { id: 'performance', label: 'Performance', hint: 'Speed, memory and stutter' },
@@ -71,9 +69,6 @@ export const GROUPS: { id: GroupId; label: string; hint: string }[] = [
   { id: 'game', label: 'Game and world', hint: 'Weather, photo mode, add-ons' },
   { id: 'diagnostics', label: 'Diagnostics and folders', hint: 'Logging, reports, where files go' },
 ]
-
-/** switches tagged ab-NNNN from this number on are "new" */
-export const NEW_FROM = 1214
 
 const B: Control = { kind: 'bool' }
 const INV: Control = { kind: 'bool', inverted: true }
@@ -108,6 +103,7 @@ export const META: Record<string, Meta> = {
   LARP_FIRST_PERSON: ['First person', 'picture', 'Also in the F10 menu, display > camera', B],
   LARP_WATER_TAA_SKIP: ['No blue streaks on shore lines', 'picture', 'Skips the water reflection resolve', B],
   LARP_WATER_CLEAR: ['Clear water targets', 'picture', 'Zeroes the water simulation targets on the card where the title clears them', ZERO],
+  LARP_ANISOTROPY: ['Texture filtering', 'picture', 'Minimum anisotropy on angled textures. Higher levels can cost GPU time', pick(is('2x', '2'), is('4x', '4'), is('8x', '8'), is('16x', '16'), unset('Original'))],
   LARP_SAMPLER_POINT_1X: ['One-tap point samplers', 'picture', 'A console point sampler at 1x anisotropy stays a point tap instead of filtering', ZERO],
   LARP_SOFT_RT: ['Software ray tracing', 'picture', 'Skips hardware ray tracing for cards without it (slower). Clear the shader cache', B],
 
@@ -554,20 +550,6 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
  * which feature a switch is
  * ------------------------------------------------------------------------ */
 
-function abOf(text: string): number | null {
-  const m = /^\s*ab-(\d+)\b/i.exec(text)
-  return m ? Number(m[1]) : null
-}
-
-/** the ab-NNNN a switch came with: the tag of its own comment, else of the header it sits under */
-export function abTag(s: Pick<SwitchView, 'note' | 'section' | 'lines'>): number | null {
-  for (const text of [s.note, ...s.lines.map(l => l.note)]) {
-    const n = abOf(text)
-    if (n !== null) return n
-  }
-  return abOf(s.section ?? '')
-}
-
 function shortName(name: string): string {
   const t = name.replace(/^LARP_/, '').toLowerCase().replace(/_/g, ' ')
   return t.charAt(0).toUpperCase() + t.slice(1)
@@ -593,18 +575,15 @@ function derive(s: SwitchView): Control {
   return { kind: 'raw' }
 }
 
-export function featureOf(s: SwitchView): Feature {
+export function featureOf(s: SwitchView, added?: boolean): Feature {
   const meta = META[s.name]
-  const tag = abTag(s)
-  const isNew = !meta || (tag !== null && tag >= NEW_FROM)
-  const home: GroupId = meta ? meta[1] : 'new'
   return {
     name: s.name,
     label: meta ? meta[0] : shortName(s.name),
     hint: meta ? meta[2] : hintFrom(s.note) || 'New in the script. No description yet',
-    home,
-    group: isNew ? 'new' : home,
-    isNew,
+    // A release can mark a switch as new without moving it out of its category.
+    group: meta ? meta[1] : 'new',
+    isNew: added ?? !meta,
     known: !!meta,
     control: meta ? meta[3] : derive(s),
   }

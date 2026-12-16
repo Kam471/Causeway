@@ -51,6 +51,7 @@ struct App {
     build: Mutex<(u128, String)>,
     /// summaries of the run logs, read again only when a log changes
     runs: Mutex<rig::RunCache>,
+    history: Mutex<recap::HistoryCache>,
     /// the last quick check of the game files, for build_id
     game_check: Mutex<Option<gamefiles::Report>>,
     /// one line when the bundled game files were installed or updated this session
@@ -178,6 +179,7 @@ struct Snapshot {
     error: Option<String>,
     /// one line when launcher.json was damaged and a fallback copy (or no choices) was used
     state_note: Option<String>,
+    review_key: String,
     switches: Vec<SwitchView>,
     series_s: bool,
     intro: bool,
@@ -204,7 +206,8 @@ struct Snapshot {
 fn snapshot(app: &App) -> Snapshot {
     let p = &app.paths;
     let stamp = p.src_stamp();
-    let (switches, state, profiles, ini_shadows, error, state_note) = match p.read_daily() {
+    let build = app.build();
+    let (switches, state, profiles, ini_shadows, error, state_note, review_key) = match p.read_daily() {
         Ok(daily) => {
             let (state, state_note) = p.load_state_noted(&daily);
             let mut views: Vec<SwitchView> = daily
@@ -224,10 +227,18 @@ fn snapshot(app: &App) -> Snapshot {
                     }
                 })
                 .collect();
-            // The Frame Warp switches are optional and may have no line in the daily script. Show
+            // Optional switches may have no line in a customized daily script. Show
             // them anyway so the launcher can opt in without editing the user's launch script;
             // their choices are written into the generated run copy only.
             for opt in model::OPTIONAL_SWITCHES {
+                // Older custom layers cannot use a new texture floor. Keep a configured
+                // value visible across a rollback so it can still be removed or restored.
+                if opt.name == model::ANISOTROPY_SWITCH
+                    && update::layer_version_of(&build).unwrap_or(0) < 45
+                    && !state.overrides.contains_key(opt.name)
+                {
+                    continue;
+                }
                 if !views.iter().any(|v| v.name == opt.name) {
                     let def = model::optional_default(opt.name).unwrap_or_else(|| Value { on: false, val: String::new() });
                     let eff = state.effective(&daily, opt.name).unwrap_or_else(|| def.clone());
@@ -244,14 +255,16 @@ fn snapshot(app: &App) -> Snapshot {
             }
             let profiles = profile_views(&daily, &state);
             let ini_shadows = rig::ini_shadows(p, &daily, &state);
-            (views, state, profiles, ini_shadows, None, state_note)
+            let review_key = state.review_key(&daily);
+            (views, state, profiles, ini_shadows, None, state_note, review_key)
         }
-        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None),
+        Err(e) => (Vec::new(), model::State::default(), Vec::new(), rig::IniShadows::default(), Some(format!("{e:#}")), None, String::new()),
     };
     Snapshot {
         paths: p.clone(),
         error,
         state_note,
+        review_key,
         switches,
         series_s: state.series_s,
         intro: state.intro,
@@ -261,7 +274,7 @@ fn snapshot(app: &App) -> Snapshot {
         shader_packs: rig::shader_packs(p),
         src_stamp: stamp,
         running: game_up(),
-        build: app.build(),
+        build,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         ini_shadows,
         latewarp_dll: latewarp_dll_present(p),
@@ -398,6 +411,7 @@ struct AppliedSettings {
 #[tauri::command(async)]
 fn apply_settings_code(
     app: State<'_, App>,
+    expected: String,
     switches: std::collections::BTreeMap<String, CodeSwitch>,
     series_s: Option<bool>,
     intro: Option<bool>,
@@ -410,6 +424,7 @@ fn apply_settings_code(
         let _lock = app.io.lock().unwrap();
         let daily = app.paths.read_daily()?;
         let mut state = app.paths.load_state_for_edit(&daily)?;
+        state.check_review(&daily, &expected).map_err(anyhow::Error::msg)?;
         let skipped = match state.apply_code(&daily, &map, series_s, intro) {
             Ok(n) => n,
             Err(e) => anyhow::bail!("{e}"),
@@ -526,10 +541,10 @@ fn last_session(app: State<'_, App>) -> recap::SessionRecap {
 }
 
 /// recent sessions for the Play page history card: read-only over the newest play logs,
-/// bounded (see recap::session_history); a missing logs folder is an empty history
+/// bounded (see recap::HistoryCache); a missing logs folder is an empty history
 #[tauri::command(async)]
 fn session_history(app: State<'_, App>) -> recap::SessionHistory {
-    recap::session_history(&app.paths)
+    app.history.lock().unwrap_or_else(|e| e.into_inner()).read(&app.paths)
 }
 
 #[tauri::command(async)]
@@ -1407,7 +1422,7 @@ fn main() {
             // the bounded hardware probe runs in the background from the start, so the
             // launch-time system log and the PC setup rows read a cache, never a wait
             pcsetup::warm_system_probe();
-            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
+            app.manage(App { paths: Paths::discover(), io: Mutex::new(()), build: Mutex::new((0, String::new())), runs: Mutex::new(Default::default()), history: Mutex::new(Default::default()), game_check: Mutex::new(None), payload_note: Mutex::new(None), payload_checked: Mutex::new(false), payload_status: Mutex::new(None), payload_pending: Mutex::new(None) });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
             Ok(())
