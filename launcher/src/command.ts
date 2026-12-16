@@ -156,11 +156,6 @@ export function commandWords(text: string): string[] {
   return text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
 }
 
-/** the characters a fuzzy match may skip through: words joined, separators gone */
-function squashed(text: string): string {
-  return commandWords(text).join('')
-}
-
 function isSubsequence(needle: string, haystack: string): boolean {
   let i = 0
   for (const ch of haystack) {
@@ -170,41 +165,80 @@ function isSubsequence(needle: string, haystack: string): boolean {
   return needle.length === 0
 }
 
+// A palette lives for one snapshot. Reuse its tokenized fields across keystrokes
+// without retaining old snapshots or relying on a switch name to identify a value.
+function field(text: string) {
+  const words = commandWords(text)
+  return { text, lower: text.toLowerCase(), words, joined: words.join('') }
+}
+
+type Field = ReturnType<typeof field>
+
+interface SearchFields {
+  title: Field
+  keywords: Field
+  subtitle: Field
+  switchName?: string
+  short: Field
+}
+
+const prepared = new WeakMap<CommandItem, SearchFields>()
+
+function searchFields(item: CommandItem): SearchFields {
+  const saved = prepared.get(item)
+  if (saved && saved.title.text === item.title && saved.keywords.text === item.keywords
+    && saved.subtitle.text === item.subtitle && saved.switchName === item.switchName) return saved
+  const fields = {
+    title: field(item.title), keywords: field(item.keywords), subtitle: field(item.subtitle),
+    switchName: item.switchName, short: field(shortSwitchName(item.switchName ?? '')),
+  }
+  prepared.set(item, fields)
+  return fields
+}
+
 /** score one query word against one field; 0 is no match at all */
-function fieldScore(word: string, field: string, exact: number, prefix: number, wordPrefix: number, inside: number): number {
-  const f = field.toLowerCase()
-  if (!f) return 0
-  if (f === word) return exact
-  if (f.startsWith(word)) return prefix
-  if (commandWords(f).some(w => w.startsWith(word))) return wordPrefix
-  if (f.includes(word)) return inside
+function fieldScore(word: string, f: Field, exact: number, prefix: number, wordPrefix: number, inside: number): number {
+  if (!f.text) return 0
+  if (f.lower === word) return exact
+  if (f.lower.startsWith(word)) return prefix
+  if (f.words.some(w => w.startsWith(word))) return wordPrefix
+  if (f.lower.includes(word)) return inside
   // fuzzy: the letters in order, skipping through the field (fw -> Frame Warp)
-  if (word.length >= 2 && isSubsequence(word, squashed(f))) return Math.max(4, Math.round(inside / 3))
+  if (word.length >= 2 && isSubsequence(word, f.joined)) return Math.max(4, Math.round(inside / 3))
   return 0
 }
 
-/** score one item for the whole query; null when any word matches nothing (AND semantics) */
-export function scoreCommand(item: CommandItem, query: string): number | null {
+function parseQuery(query: string) {
   const words = commandWords(query)
+  return { words, normalized: words.join(' '), phrase: query.trim().toLowerCase() }
+}
+
+function rank(item: CommandItem, { words, normalized, phrase }: ReturnType<typeof parseQuery>): number | null {
   if (!words.length) return 0
+  const f = searchFields(item)
+  // A full technical name or its short form must outrank even a perfect title
+  // match (100 per word plus at most 40). Hints can mention neighboring switches.
+  if (item.switchName && normalized === 'larp ' + f.short.lower) return words.length * 100 + 60
+  if (item.switchName && normalized === f.short.lower) return words.length * 100 + 50
   let score = 0
   for (const word of words) {
     const best = Math.max(
-      fieldScore(word, item.title, 100, 80, 70, 60),
-      fieldScore(word, shortSwitchName(item.switchName ?? ''), 95, 75, 70, 55),
-      fieldScore(word, item.keywords, 60, 45, 40, 30),
-      fieldScore(word, item.subtitle, 50, 35, 30, 20),
+      fieldScore(word, f.title, 100, 80, 70, 60),
+      fieldScore(word, f.short, 95, 75, 70, 55),
+      fieldScore(word, f.keywords, 60, 45, 40, 30),
+      fieldScore(word, f.subtitle, 50, 35, 30, 20),
     )
     if (best === 0) return null
     score += best
   }
-  // the whole phrase in the title is worth a little extra, every word already matched
-  const phrase = query.trim().toLowerCase()
-  if (phrase && item.title.toLowerCase().includes(phrase)) score += 15
-  // the switch named exactly this (frame warp -> LARP_FRAME_WARP) beats a longer family member
-  if (item.switchName && shortSwitchName(item.switchName) === words.join(' ')) score += 25
-  if (phrase && item.title.toLowerCase() === phrase) score += 25
+  if (f.title.lower.includes(phrase)) score += 15
+  if (f.title.lower === phrase) score += 25
   return score
+}
+
+/** score one item for the whole query; null when any word matches nothing (AND semantics) */
+export function scoreCommand(item: CommandItem, query: string): number | null {
+  return rank(item, parseQuery(query))
 }
 
 /**
@@ -212,8 +246,8 @@ export function scoreCommand(item: CommandItem, query: string): number | null {
  * Ties keep the index order, so an action beats a page beats a switch at the same score.
  */
 export function searchCommands(items: CommandItem[], query: string, limit = 14): CommandItem[] {
-  const words = commandWords(query)
-  if (!words.length) {
+  const parsed = parseQuery(query)
+  if (!parsed.words.length) {
     // actions first, then the first switches, then pages: the useful order on an empty palette
     const ordered = [
       ...items.filter(i => i.kind === 'action'),
@@ -224,7 +258,7 @@ export function searchCommands(items: CommandItem[], query: string, limit = 14):
   }
   const scored: { item: CommandItem; score: number; order: number }[] = []
   items.forEach((item, order) => {
-    const score = scoreCommand(item, query)
+    const score = rank(item, parsed)
     if (score !== null) scored.push({ item, score, order })
   })
   scored.sort((a, b) => b.score - a.score || a.order - b.order)

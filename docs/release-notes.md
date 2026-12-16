@@ -7,7 +7,7 @@ Causeway 2 brings a redesigned launcher, local session comparisons and a new tex
 ### A quieter Play screen
 
 - **Coast** puts Play, profiles, the frame cap and runtime downloads up front. Open Game settings for Graphics, Controls, Weather, Co-op and Favorites. You can select the new palette under Settings → Appearance.
-- Press **Ctrl+K** to find a page, command or switch. Star switches to keep them on Play. Favorites follow the current profile and stay on this PC. The New filter uses the changes since your last build and keeps known switches in their usual categories.
+- Press **Ctrl+K** to find a page, command or switch. Paste a switch name to jump straight to it. Exact names take priority over related controls. Star switches to keep them on Play. Favorites follow the current profile and stay on this PC. The New filter uses the changes since your last build and keeps known switches in their usual categories.
 - **Settings** now has six sections. **Optional runtimes** takes you straight to Game files and add-ons. Passed PC checks and advanced update controls fold away.
 
 ### Compare two runs

@@ -2496,13 +2496,30 @@ function drawCommandResults(): void {
   if (commandSel >= items.length) commandSel = Math.max(0, items.length - 1)
   if (commandSel < 0 && items.length) commandSel = 0
   const kindLabel = (k: CommandItem['kind']) => (k === 'switch' ? 'Switch' : k === 'page' ? 'Page' : 'Action')
+  const technical = /^larp[\s_-]/i.test(commandQuery.trim())
+  const subtitle = (item: CommandItem) => technical && item.switchName ? item.switchName + ' · ' + item.subtitle : item.subtitle
   host.innerHTML = items.length
-    ? items.map((item, i) => `<button type="button" class="cw-command-row${i === commandSel ? ' is-selected' : ''}" role="option" id="command-opt-${i}" aria-selected="${i === commandSel}" data-command-index="${i}"><span class="cw-command-kind">${kindLabel(item.kind)}</span><span class="cw-command-main"><span class="cw-command-title">${esc(item.title)}</span><span class="cw-command-sub">${esc(item.subtitle)}</span></span></button>`).join('')
+    ? items.map((item, i) => `<button type="button" class="cw-command-row${i === commandSel ? ' is-selected' : ''}" role="option" id="command-opt-${i}" aria-selected="${i === commandSel}" data-command-index="${i}"><span class="cw-command-kind">${kindLabel(item.kind)}</span><span class="cw-command-main"><span class="cw-command-title">${esc(item.title)}</span><span class="cw-command-sub">${esc(subtitle(item))}</span></span></button>`).join('')
     : `<div class="cw-command-empty">No match. Try a word from a switch name, a page, or an action.</div>`
   const input = el('command-input')
   if (input) input.setAttribute('aria-activedescendant', items.length ? 'command-opt-' + commandSel : '')
   const sel = host.querySelector('.cw-command-row.is-selected')
   sel?.scrollIntoView?.({ block: 'nearest' })
+}
+
+/** Keep the highlight on the list the player can see while a snapshot reloads. */
+function selectCommand(index: number, scroll: boolean): void {
+  if (index === commandSel || !commandDrawn[index]) return
+  const row = el('command-opt-' + index)
+  if (!row) return
+  const current = el('command-opt-' + commandSel)
+  current?.classList.remove('is-selected')
+  current?.setAttribute('aria-selected', 'false')
+  commandSel = index
+  row.classList.add('is-selected')
+  row.setAttribute('aria-selected', 'true')
+  el('command-input')?.setAttribute('aria-activedescendant', row.id)
+  if (scroll) row.scrollIntoView({ block: 'nearest' })
 }
 
 function paletteBlockedNow(): boolean {
@@ -7124,14 +7141,10 @@ function wireEvents(): void {
     commandSel = Number(b.dataset.commandIndex)
     runSelectedCommand()
   })
-  results?.addEventListener('mouseover', event => {
+  results?.addEventListener('mousemove', event => {
     const b = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-command-index]')
     if (!b) return
-    const i = Number(b.dataset.commandIndex)
-    if (i !== commandSel) {
-      commandSel = i
-      drawCommandResults()
-    }
+    selectCommand(Number(b.dataset.commandIndex), false)
   })
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
@@ -7450,6 +7463,7 @@ function wireEvents(): void {
     event => {
       if (tourIndex >= 0 && tourKey(event)) return
       if (commandOpen) {
+        if (event.isComposing) return
         if (event.key === 'Escape') {
           event.preventDefault()
           closeCommand()
@@ -7462,15 +7476,12 @@ function wireEvents(): void {
         }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
-          commandSel = moveSelection(commandSel, event.key === 'ArrowDown' ? 1 : -1, commandResultsNow().length)
-          drawCommandResults()
+          selectCommand(moveSelection(commandSel, event.key === 'ArrowDown' ? 1 : -1, commandDrawn.length), true)
           return
         }
         if (event.key === 'Home' || event.key === 'End') {
           event.preventDefault()
-          const n = commandResultsNow().length
-          commandSel = event.key === 'Home' ? 0 : Math.max(0, n - 1)
-          drawCommandResults()
+          selectCommand(event.key === 'Home' ? 0 : commandDrawn.length - 1, true)
           return
         }
         if (event.key === 'Tab') {
@@ -7486,8 +7497,10 @@ function wireEvents(): void {
           runSelectedCommand()
           return
         }
-        // typing goes to the palette's own field; no shortcut behind the overlay fires
-        if (event.ctrlKey || event.metaKey || event.key === 'F5') event.preventDefault()
+        // Leave native editing shortcuts available in the search field, including paste.
+        const edit = (event.target as HTMLElement).id === 'command-input'
+          && ['a', 'c', 'v', 'x', 'y', 'z', 'arrowleft', 'arrowright', 'backspace', 'delete'].includes(event.key.toLowerCase())
+        if (event.key === 'F5' || ((event.ctrlKey || event.metaKey) && !edit)) event.preventDefault()
         return
       }
       if (menuOpen) {

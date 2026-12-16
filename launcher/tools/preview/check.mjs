@@ -215,6 +215,38 @@ try {
     const canvas = document.querySelector('#canvas').getBoundingClientRect()
     return box.top > canvas.top && box.top < canvas.bottom - 12
   }, last, { timeout: 3000 })
+  // Exact keys win even when a sibling has a stronger human label. Preserve the
+  // drawn rows during keyboard travel, without taking over native text editing.
+  await full.keyboard.press('Control+k')
+  const palette = full.locator('#command-input')
+  await palette.fill('LARP_UPSCALER_SCALE')
+  const active = full.locator('#command-results [aria-selected="true"]')
+  assert.match(await active.locator('.cw-command-sub').textContent(), /^LARP_UPSCALER_SCALE · /)
+  await full.keyboard.press('Control+a')
+  assert.equal(await palette.evaluate(e => e.selectionEnd - e.selectionStart), 'LARP_UPSCALER_SCALE'.length)
+  // Exercise Ctrl+V dispatch without reading or writing the desktop clipboard.
+  assert.ok(await palette.evaluate(e => e.dispatchEvent(new KeyboardEvent('keydown',
+    { bubbles: true, cancelable: true, ctrlKey: true, key: 'v' }))))
+  await full.keyboard.press('Enter')
+  await full.waitForSelector('[data-row-key="LARP_UPSCALER_SCALE"].cw-command-flash')
+  await full.keyboard.press('Control+k')
+  await palette.fill('frame')
+  const options = full.locator('#command-results [role="option"]')
+  const n = await options.count()
+  assert.ok(n > 2)
+  await options.first().evaluate(e => { e.dataset.original = 'yes' })
+  for (const [key, index] of [['ArrowDown', 1], ['End', n - 1], ['ArrowDown', 0], ['ArrowUp', n - 1], ['Home', 0]]) {
+    await full.keyboard.press(key)
+    assert.equal(await active.getAttribute('id'), 'command-opt-' + index)
+    assert.equal(await palette.getAttribute('aria-activedescendant'), 'command-opt-' + index)
+  }
+  assert.equal(await options.first().getAttribute('data-original'), 'yes')
+  await options.nth(1).hover()
+  await full.waitForSelector('#command-opt-1[aria-selected="true"]')
+  await palette.fill('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz')
+  await full.keyboard.press('ArrowUp')
+  assert.equal(await options.count(), 0)
+  await full.keyboard.press('Escape')
   assert.deepEqual(errors, [])
   console.log('Launcher interaction checks passed with ' + shipped.length + ' shipped switches.')
 } finally {
