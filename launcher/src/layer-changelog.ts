@@ -23,6 +23,20 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 44,
+    name: "Corrections to the memory, readback and haptics guards",
+    summary: "Fixes edge cases from the v43 guards: motor stops keep the DualSense stop flag, zero-budget pressure figures clear completely, and readback resend counters report both facts.",
+    groups: [
+      { title: "Controllers", items: [
+        "DualSense reports that change running motors back to zero send the stop flag (0x03) again, while trigger and light-bar reports with motors already still keep audio haptics on. LARP_DS_HAPTICS_FLAGS=0 still restores 0x03 on every report.",
+      ] },
+      { title: "Memory and readbacks", items: [
+        "A zero VRAM budget clears the cached pressure figures (0 MB use and budget) instead of leaving older figures behind, and the account line reports no figures; LARP_CARDMEM_ZERO_BUDGET=0 restores the old arithmetic.",
+        "A readback close that resends an unsettled upload counts the resend even when the same close also finds a CPU write, and keeps the no-copy write count for that case.",
+      ] },
+    ],
+  },
+  {
     version: 43,
     name: "Cleaner memory pressure, readbacks and DualSense haptics",
     summary: "Readback uploads take their bytes and hash together, a zero VRAM budget no longer reads as always over target, and DualSense audio haptics stay on while its motors are still.",

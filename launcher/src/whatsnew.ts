@@ -48,6 +48,14 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '1.4.36',
+    lines: [
+      'Layer v44: corrections to v43 — DualSense motor stops keep the stop flag, zero-budget pressure figures clear completely, and readback resend counters stay accurate',
+      'Includes v43: zero VRAM budget guard, readback upload snapshots and DualSense audio-haptics flags; credits in CREDITS.md',
+      'Carries forward v1.4.35 and v1.4.34: clear crash cause for title unhandled exceptions and copy-slab warnings, HDR sharpening guard, Support tab and settings codes',
+    ],
+  },
+  {
     version: '1.4.35',
     lines: [
       'Layer v43: a zero VRAM budget counts as no limit instead of always over target, readback uploads take bytes and hash as one seqlock snapshot, and DualSense reports keep audio haptics on while motors are still',

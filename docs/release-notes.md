@@ -1,14 +1,13 @@
-## Causeway v1.4.35
+## Causeway v1.4.36
 
-Layer v43 hardens three edge cases from upstream (VODKA, funk-larp and DropItLikeItsHot) and the launcher now names a title-side unhandled exception as the crash cause instead of misreading an earlier copy-slab warning. No title shader source changed, so existing shader caches stay valid.
+Layer v44 corrects three edge cases in v43's new guards (DualSense motor stops, stale zero-budget pressure figures and readback resend accounting). No title shader source changed, so existing shader caches stay valid.
 
-### What's new
+### What's changed
 
-- **Zero VRAM budget guard (`LARP_CARDMEM_ZERO_BUDGET`, on by default).** A driver or Wine reporting a 0 MB DXGI budget used to make the memory target 0, so the layer always read as over budget: heaps refused to grow (texture pop-in) and tight-memory checks could latch. Zero-budget figures now count as no figures for pressure, room and growth. `LARP_CARDMEM_ZERO_BUDGET=0` restores the old arithmetic.
-- **Consistent readback uploads (`LARP_READBACK_UPLOAD_SNAPSHOT`, on by default).** Readback uploads now read title memory and publish their hash as one snapshot under the seqlock, retrying if a CPU write lands meanwhile, and resending at the next close if still unsettled. `LARP_READBACK_UPLOAD_SNAPSHOT=0` restores the old single read.
-- **DualSense audio haptics flags (`LARP_DS_HAPTICS_FLAGS`, on by default).** Rumble-emulation and audio-haptics-off flags are set only while a motor runs or on release, so quiet trigger and light-bar reports keep USB audio haptics on. `LARP_DS_HAPTICS_FLAGS=0` restores the old flag on every report.
-- **Clearer crash summaries.** A copy-slab "(must be zero; said once)" warning is no longer treated as a panic; an unhandled Windows exception inside the title is reported as its own cause with safe-start advice.
-- **Carries forward v1.4.34**: HDR sharpening guard (layer v42), Support tab with settings codes, Optional runtimes add-ons jump, and automatic launcher/layer updates.
+- **DualSense motor stops (`LARP_DS_HAPTICS_FLAGS`, on by default).** Normal reports that change running motors back to zero now send the stop flag (`0x03`) again, in both the native rumble sink and the pad reader. Trigger and light-bar reports with motors already still continue to send `0x00`, so USB audio haptics stay on when idle; `LARP_DS_HAPTICS_FLAGS=0` restores `0x03` on every report.
+- **Zero-budget pressure cache (`LARP_CARDMEM_ZERO_BUDGET`, on by default).** When a zero DXGI budget is treated as no figures, the cached pressure pair clears to 0 MB use and 0 MB budget instead of leaving older figures behind for heap decisions and diagnostics; the account line reports no figures. The wide `u128` sum applies only with the guard on; `LARP_CARDMEM_ZERO_BUDGET=0` restores the old arithmetic and readings exactly.
+- **Readback resend counters (`LARP_READBACK_UPLOAD_SNAPSHOT`, on by default).** A close with a pending resend now counts `UPLOAD_RESENT` on its own, and when the same close also finds a differing CPU write it still counts the write and the no-copy case.
+- **Carries forward v1.4.35 and v1.4.34**: clear crash cause for title unhandled exceptions and copy-slab warnings, zero-budget guard, readback upload snapshots, DualSense audio-haptics flags, HDR sharpening guard (layer v42), Support tab with settings codes and automatic launcher/layer updates.
 
 ### Downloads
 
