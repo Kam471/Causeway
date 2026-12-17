@@ -23,11 +23,13 @@
 //! Gain: the default is +8 dB (in play the group peaks around -5 dBFS, so
 //! the title's +14 would clip the loudest events). `LARP_HAPTICS_GAIN_DB`
 //! overrides it. `LARP_HAPTICS_LOG=1` logs the group's state once and the
-//! levels and frame counts every few seconds. When no 4-channel DualSense
-//! endpoint is present the player logs once and disables itself; the rest of
-//! the run is unaffected.
+//! levels and frame counts every few seconds. If the USB endpoint goes
+//! away, the existing output thread can stream the same ring to a wireless
+//! DualSense. Only one transport consumes frames at any time.
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+pub(super) mod bluetooth;
 
 // The mixer's output step and its first 17 bytes, the mix group manager and the `PadHaptics` group's index: title data (`larp_title`).
 larp_title::items!("crates-larp-hle-src-modules-gameinput-haptics");
@@ -83,9 +85,126 @@ static GAIN: AtomicU32 = AtomicU32::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// The player thread is alive; `end` waits briefly for it to go.
 static PLAYER_RUNNING: AtomicBool = AtomicBool::new(false);
-/// The player's last look found no 4-channel DualSense endpoint: no pad
-/// on USB (over Bluetooth Windows offers none), so nothing plays.
+/// The player's last look found no 4-channel DualSense endpoint.
 static NO_ENDPOINT: AtomicBool = AtomicBool::new(false);
+static USB_PLAYING: AtomicBool = AtomicBool::new(false);
+static BT_OUTPUT: AtomicBool = AtomicBool::new(false);
+// Resolve the switch before installing the mixer callback. That thread must
+// not initialize an environment lookup or wait for a player draining audio.
+static MIXER_GUARD: AtomicBool = AtomicBool::new(true);
+
+fn capture_needed(guard: bool, usb: bool, bluetooth: bool) -> bool {
+    !guard || usb || bluetooth
+}
+
+// Use the existing output enumeration. No HID, MMDevice or COM calls are
+// made by the title mixer. Keep a slow fallback for pads hidden from HID.
+#[cfg(windows)]
+static USB_LINK: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static PROBE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+
+#[cfg(windows)]
+fn wake_probe() {
+    if MIXER_GUARD.load(Ordering::Relaxed) {
+        *PROBE.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        PROBE.1.notify_one();
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn note_usb_link(connected: bool) {
+    if !USB_LINK.swap(connected, Ordering::AcqRel) && connected {
+        wake_probe();
+    }
+}
+
+#[cfg(windows)]
+fn probe_seconds(guard: bool, usb: bool) -> u64 {
+    if guard && !usb { 30 } else { 3 }
+}
+
+#[cfg(windows)]
+fn wait_for_probe() {
+    let guard = MIXER_GUARD.load(Ordering::Relaxed);
+    let delay = std::time::Duration::from_secs(probe_seconds(guard, USB_LINK.load(Ordering::Acquire)));
+    if !guard {
+        std::thread::sleep(delay);
+        return;
+    }
+    let pending = PROBE.0.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut pending, _) = PROBE.1
+        .wait_timeout_while(pending, delay, |v| !*v && !STOP.load(Ordering::Acquire))
+        .unwrap_or_else(|e| e.into_inner());
+    *pending = false;
+}
+
+/// A single consumer for the shared pad mix. Change ownership under the
+/// same lock as ring reads. A reconnect must never replay an old effect.
+#[cfg(windows)]
+pub(super) fn set_bluetooth_output(open: bool) {
+    let mut ring = lock();
+    if BT_OUTPUT.swap(open, Ordering::AcqRel) != open
+        && !USB_PLAYING.load(Ordering::Acquire)
+        && let Some(ring) = ring.as_mut()
+    {
+        ring.clear();
+    }
+}
+
+pub(super) fn bluetooth_output() -> bool {
+    BT_OUTPUT.load(Ordering::Acquire) && !USB_PLAYING.load(Ordering::Acquire)
+}
+
+pub(super) fn bluetooth_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| larp_core::switch_on("LARP_DS_BT_HAPTICS"));
+    *ENABLED
+}
+
+#[cfg(windows)]
+struct Wired;
+
+#[cfg(windows)]
+impl Wired {
+    fn enter() -> Self {
+        let _ring = lock();
+        USB_PLAYING.store(true, Ordering::Release);
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Wired {
+    fn drop(&mut self) {
+        let mut ring = lock();
+        if BT_OUTPUT.load(Ordering::Acquire)
+            && let Some(ring) = ring.as_mut()
+        {
+            ring.clear();
+        }
+        USB_PLAYING.store(false, Ordering::Release);
+    }
+}
+
+/// The mixer can run while USB is unplugged. Bound the backlog so a
+/// delayed reader gets recent effects. Do no HID I/O under this lock.
+#[cfg(windows)]
+pub(super) fn take_for_bluetooth(out: &mut [[f32; 2]]) -> Option<(usize, f32)> {
+    let mut guard = lock();
+    if !bluetooth_output() || !ACTIVE.load(Ordering::Acquire)
+        || LIVE_DISABLED.load(Ordering::Acquire) || STOP.load(Ordering::Acquire)
+    {
+        return None;
+    }
+    let ring = guard.as_mut()?;
+    if !super::rumble_enabled() {
+        ring.clear();
+        return None;
+    }
+    ring.trim(BACKLOG);
+    Some((ring.pop_into(out), f32::from_bits(GAIN.load(Ordering::Relaxed))))
+}
 
 /// Stereo frames from the mixer to the player.
 struct Ring {
@@ -160,13 +279,24 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Ring>> {
     RING_STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Inspired by GIMZZY #90. Lose one pad packet on contention rather than
+/// waiting for a controller while mixing the game's main audio.
+fn mixer_ring() -> Option<std::sync::MutexGuard<'static, Option<Ring>>> {
+    if !MIXER_GUARD.load(Ordering::Relaxed) {
+        return Some(lock());
+    }
+    match RING_STATE.try_lock() {
+        Ok(ring) => Some(ring),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// `LARP_PAD_HAPTICS_REARM`: on unless `0` or `off` (trimmed, any case),
 /// in which case every path below is the old one exactly. From
 /// larpcity/larp PR #6861 (ExzoTikStyle, GPL-3.0-or-later), adapted: this
-/// tree has no `auto` F10 row value from the menu and no player wake-up
-/// (the player looks for the endpoint again on its own loop), so the
-/// latch, the generation and the exit guard are ported and `auto` is read
-/// only in the serialized mode setter.
+/// tree reads `auto` in the serialized mode setter. Endpoint wake-ups
+/// happen independently of the capture latch and generation.
 fn rearm() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -256,8 +386,9 @@ impl Capture {
     }
 
     fn push(self, left: &[f32], right: &[f32]) {
-        // A suspend and resume can both finish while the mixer waits.
-        if let Some(ring) = lock().as_mut()
+        // Recheck the generation after acquiring the ring.
+        if let Some(mut guard) = mixer_ring()
+            && let Some(ring) = guard.as_mut()
             && Self::current() == Some(self)
         {
             ring.push(left, right);
@@ -270,14 +401,20 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
     let base = IMAGE.load(Ordering::Relaxed);
     // SAFETY: the title's group, on its mixer thread, after the frame's mix and effects.
     unsafe {
-        if rearm() {
-            if let Some(capture) = Capture::current()
-                && pad_haptics_group(base) == Some(group)
-            {
-                take(group, Some(capture));
+        if capture_needed(
+            MIXER_GUARD.load(Ordering::Relaxed),
+            USB_PLAYING.load(Ordering::Acquire),
+            BT_OUTPUT.load(Ordering::Acquire),
+        ) {
+            if rearm() {
+                if let Some(capture) = Capture::current()
+                    && pad_haptics_group(base) == Some(group)
+                {
+                    take(group, Some(capture));
+                }
+            } else if ACTIVE.load(Ordering::Relaxed) && pad_haptics_group(base) == Some(group) {
+                take(group, None);
             }
-        } else if ACTIVE.load(Ordering::Relaxed) && pad_haptics_group(base) == Some(group) {
-            take(group, None);
         }
         let original = TRAMPOLINE.load(Ordering::Relaxed);
         std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> usize>(original)(group)
@@ -318,7 +455,9 @@ unsafe fn take(group: usize, capture: Option<Capture>) {
         match capture {
             Some(capture) => capture.push(left, right),
             None => {
-                if let Some(ring) = lock().as_mut() {
+                if let Some(mut guard) = mixer_ring()
+                    && let Some(ring) = guard.as_mut()
+                {
                     ring.push(left, right);
                 }
             }
@@ -384,6 +523,7 @@ impl Drop for PlayerExit {
 fn activate_player(started: &mut bool) -> bool {
     if *started {
         set_capture(true);
+        wake_probe();
         return true;
     }
     lock().get_or_insert_with(|| Ring::new(RING));
@@ -411,9 +551,7 @@ fn activate_player(started: &mut bool) -> bool {
 }
 
 /// Starts or resumes capture on connection unless the F10 row or shutdown
-/// disabled it. This tree's player looks for the endpoint again on its own
-/// loop, so a live thread needs no wake; a dead one's latch was cleared by
-/// its exit guard and a new thread starts here.
+/// disabled it. A dead player's latch was cleared by its exit guard.
 #[cfg(windows)]
 fn start_player() -> bool {
     let mut started = player_started();
@@ -450,7 +588,7 @@ fn set_live_mode_serialized(mode: &str) -> bool {
     let setting = parse_haptics_setting(Some(mode));
     LIVE_DISABLED.store(setting == HapticsSetting::Off, Ordering::Relaxed);
     if setting == HapticsSetting::ForceOn
-        || (setting == HapticsSetting::Auto && super::playstation::present())
+        || (setting == HapticsSetting::Auto && (bluetooth_output() || super::playstation::present()))
     {
         return activate_player(&mut started);
     }
@@ -655,22 +793,27 @@ mod player {
                 }
                 Ok(None) if !announced => {
                     NO_ENDPOINT.store(true, Ordering::Relaxed);
-                    tracing::warn!(
-                        "haptics: no 4-channel DualSense audio endpoint: audio haptics are USB only (over Bluetooth \
-                         the pad gets triggers and rumble only); connect it by USB; looking again every few seconds"
-                    );
+                    if super::bluetooth_enabled() {
+                        tracing::info!("haptics: no USB audio endpoint. Bluetooth output enabled for a connected DualSense (LARP_DS_BT_HAPTICS)");
+                    } else {
+                        tracing::warn!("haptics: no USB audio endpoint. Connect a DualSense by USB or enable Bluetooth haptics");
+                    }
                     announced = true;
                 }
                 Ok(None) => NO_ENDPOINT.store(true, Ordering::Relaxed),
                 Err(e) => tracing::warn!(error = %e, "haptics: could not list audio endpoints"),
             }
-            if let Some(ring) = lock().as_mut() {
+            // The USB probe must not discard a wireless
+            // effect mid-stream. Check ownership inside the ring lock.
+            if let Some(ring) = lock().as_mut()
+                && !super::bluetooth_output()
+            {
                 ring.clear();
             }
             if STOP.load(Ordering::Relaxed) {
                 break;
             }
-            std::thread::sleep(Duration::from_secs(3));
+            super::wait_for_probe();
         }
         // Nobody consumes the ring any more: the mixer's copies become a
         // no-op instead of filling and dropping.
@@ -760,6 +903,7 @@ mod player {
             let size = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
+            let _wired = super::Wired::enter();
             tracing::info!(
                 name,
                 channels,
@@ -845,6 +989,7 @@ pub(super) fn install() {
     if INSTALLED.swap(true, Ordering::AcqRel) || !crate::settings::haptics_wanted() {
         return;
     }
+    MIXER_GUARD.store(larp_core::switch_on("LARP_PAD_MIXER_GUARD"), Ordering::Relaxed);
     // Rumble has to leave SDL for the pad's motors to stay compatible with
     // the haptics channel; this link only writes, SDL keeps the reads.
     super::playstation::start_native_rumble();
@@ -870,6 +1015,8 @@ pub(super) fn end() {
         return;
     }
     stop_haptics();
+    #[cfg(windows)]
+    wake_probe();
     super::playstation::stop_native_rumble();
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
     while PLAYER_RUNNING.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
@@ -888,8 +1035,7 @@ pub(super) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-/// Whether the player looked and found no DualSense audio endpoint (no pad
-/// on USB): the haptics cannot play however the row is set.
+/// Whether the last device scan found no wired DualSense audio endpoint.
 pub(super) fn no_endpoint() -> bool {
     NO_ENDPOINT.load(Ordering::Relaxed)
 }
@@ -929,6 +1075,8 @@ pub(super) fn player_started_for_test() -> bool {
 pub(super) fn reset_for_test() {
     let mut started = player_started();
     *started = false;
+    BT_OUTPUT.store(false, Ordering::Release);
+    USB_PLAYING.store(false, Ordering::Release);
     ACTIVE.store(false, Ordering::Release);
     LIVE_DISABLED.store(false, Ordering::Release);
     STOP.store(false, Ordering::Release);
@@ -1118,6 +1266,98 @@ mod tests {
         *player_started() = true;
         *lock() = Some(Ring::new(4));
         true
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mixer_guard_never_waits_on_the_controller_or_captures_for_an_idle_link() {
+        if !isolated_player_test("mixer_guard_never_waits_on_the_controller_or_captures_for_an_idle_link") {
+            return;
+        }
+        assert!(!capture_needed(true, false, false));
+        assert!(capture_needed(true, true, false));
+        assert!(capture_needed(true, false, true));
+        assert!(capture_needed(false, false, false));
+        assert!(set_live_mode("1"));
+        let busy = lock();
+        assert!(mixer_ring().is_none());
+        Capture::current().unwrap().push(&[1.0], &[2.0]);
+        assert_eq!(busy.as_ref().unwrap().len, 0);
+        drop(busy);
+        Capture::current().unwrap().push(&[3.0], &[4.0]);
+        let mut out = [[0.0; 2]; 2];
+        let count = lock().as_mut().unwrap().pop_into(&mut out);
+        assert_eq!(&out[..count], &[[3.0, 4.0]]);
+        MIXER_GUARD.store(false, Ordering::Relaxed);
+        Capture::current().unwrap().push(&[5.0], &[6.0]);
+        assert_eq!(lock().as_ref().unwrap().len, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn usb_probe_backs_off_and_a_connection_or_shutdown_cannot_lose_a_wake() {
+        if !isolated_player_test("usb_probe_backs_off_and_a_connection_or_shutdown_cannot_lose_a_wake") {
+            return;
+        }
+        assert_eq!(probe_seconds(true, false), 30);
+        assert_eq!(probe_seconds(true, true), 3);
+        assert_eq!(probe_seconds(false, false), 3);
+        note_usb_link(true);
+        assert!(*PROBE.0.lock().unwrap());
+        wait_for_probe();
+        assert!(!*PROBE.0.lock().unwrap());
+        note_usb_link(true);
+        assert!(!*PROBE.0.lock().unwrap());
+        note_usb_link(false);
+        on_playstation_connected();
+        assert!(*PROBE.0.lock().unwrap());
+        wait_for_probe();
+        STOP.store(true, Ordering::Release);
+        wait_for_probe();
+        assert!(!*PROBE.0.lock().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bluetooth_hands_off_to_usb_and_drops_audio_during_disconnect_or_mute() {
+        if !isolated_player_test("bluetooth_hands_off_to_usb_and_drops_audio_during_disconnect_or_mute") {
+            return;
+        }
+        let fill = || lock().as_mut().unwrap().push(&[0.25, 0.5], &[-0.5, -0.25]);
+        let mut samples = [[0.0; 2]; 4];
+        GAIN.store(0.75f32.to_bits(), Ordering::Relaxed);
+        set_bluetooth_output(true);
+        assert!(set_live_mode("auto"));
+        fill();
+        assert_eq!(take_for_bluetooth(&mut samples), Some((2, 0.75)));
+        assert_eq!(samples[1], [0.5, -0.25]);
+        {
+            let _usb = Wired::enter();
+            fill();
+            assert_eq!(take_for_bluetooth(&mut samples), None);
+            set_bluetooth_output(false);
+            assert_eq!(lock().as_mut().unwrap().len, 2);
+            set_bluetooth_output(true);
+        }
+        assert_eq!(take_for_bluetooth(&mut samples), Some((0, 0.75)));
+        fill();
+        set_bluetooth_output(false);
+        assert_eq!(take_for_bluetooth(&mut samples), None);
+        fill();
+        set_bluetooth_output(true);
+        assert_eq!(take_for_bluetooth(&mut samples), Some((0, 0.75)));
+        fill();
+        super::super::set_rumble_enabled(false);
+        assert_eq!(take_for_bluetooth(&mut samples), None);
+        super::super::set_rumble_enabled(true);
+        assert_eq!(take_for_bluetooth(&mut samples), Some((0, 0.75)));
+        assert!(set_live_mode("off"));
+        on_playstation_connected();
+        assert_eq!(take_for_bluetooth(&mut samples), None);
+        assert!(set_live_mode("1"));
+        fill();
+        stop_haptics();
+        assert_eq!(take_for_bluetooth(&mut samples), None);
     }
 
     #[cfg(windows)]

@@ -1,73 +1,73 @@
-# causeway launcher
+# Causeway launcher
 
-A small Windows launcher for a game layer that is started by a PowerShell script. It reads the
-`$env:LARP_*` lines of that script (the "daily script"), shows them as switches, keeps your choices
-in `launcher.json`, and starts the game from a copy of the script with your choices applied. The
-daily script itself is never changed. It also shows the game log, backs up saves before each start
-and checks a few PC settings.
+The launcher is a Tauri 2 Windows application. A TypeScript interface presents the settings that the local PowerShell launch script supports. The Rust backend keeps profile state, provisions the layer, prepares a run script and starts it. This keeps manual script changes separate from launcher choices.
 
-It is built on the VODKA launcher. See [CREDITS.md](CREDITS.md). Licence: GPL-3.0-or-later
-([LICENSE](LICENSE)).
+Built on the [VODKA launcher](https://github.com/skuza-oss/vodka). See [launcher credits](CREDITS.md) and the [GPL-3.0-or-later license](LICENSE).
 
 ## Folder layout
 
-```
-<root>\launcher\causeway.exe
-<root>\play\bin\launch.ps1        the daily script (launch-200-fix.ps1 also works when launch.ps1 is absent)
-<root>\play\bin\<layer exe>       the exe the script starts (larp.exe or larp-200-fix.exe)
-<root>\game\                      your own game files
+```text
+<root>\
+  launcher\causeway.exe
+  launcher.json
+  play\
+    bin\launch.ps1
+    bin\larp.exe
+    bin\_launcher-run.ps1
+    options.ini
+    data\
+    logs\play.log
+  backups\
 ```
 
-The launcher also uses `play\options.ini`, `play\logs\play.log` and `play\data` (saves), and writes
-`play\bin\_launcher-run.ps1` and `<root>\backups`. Rollback scripts (`play\Rollback-To-*.cmd`) are
-optional: the rollback section only shows when some exist.
+The installer can place `causeway.exe` outside the play folder. At startup, Causeway checks the executable's parent, its own directory, the location in `%LOCALAPPDATA%\Causeway\root.txt` and the older default install location. A supported `play\bin` script identifies a play folder. `launch.ps1` takes priority over `launch-200-fix.ps1`. The latter can use a custom `larp-200-fix.exe`.
+
+On Play, the launcher writes `_launcher-run.ps1` with the effective switches, takes a save backup and follows the game's log. Changing switches through the interface leaves the daily script intact. Rollback appears when the folder contains `play\Rollback-To-*.cmd` scripts.
 
 ## First run
 
-The launcher looks for a `play\bin` folder with a supported launch script. It checks the
-parent of the folder containing `causeway.exe`, then the executable folder itself, then
-the saved location in `%LOCALAPPDATA%\Causeway\root.txt`. It also recognizes the older
-default installation folder. When both launch scripts exist, `launch.ps1` wins.
+Choose the play and game folders as described in the [install guide](../docs/install.md). On a normal interactive start, the V2 welcome runs once per local WebView profile. The stored `causeway.welcome.v2` flag controls the highlights independently from the original `causeway.onboarded` setup flag. Finishing or skipping saves the choice. Merely rendering a page leaves the tour available.
 
-For a first installation, choose a play folder and your own game folder when prompted.
-The [install guide](../docs/install.md) covers installer and portable copies.
+Returning players see four highlights. Fresh installations also get PC checks, selective settings review, add-ons and a final review. Stepping through the highlights manually pauses automatic progress. Window focus, document visibility and the system or launcher reduced-motion preference control playback. Use **Settings → Appearance** to replay the tour or open setup again.
 
-## Causeway 2
+## Working on the launcher
 
-- **Play** keeps the profile and frame cap in reach. Expand **Game settings** for graphics,
-  controls, weather, co-op and Favorites. Star a switch on the **Switches** page to pin it.
-- **Ctrl+K** finds pages, settings, actions and switches. **New** shows switches added by the
-  update on this PC. They also remain in their usual groups.
-- **Session history** compares two recorded runs. The shared FPS scale is before frame
-  generation. The horizontal axis shows progress through the samples in each run. The same
-  position on the two curves may represent different times.
-- **Support** previews a settings code before applying it. A copied profile can reset
-  unlisted shared settings. JSON and individual switch lines only edit the specified switches.
-  A change on disk invalidates the preview. Use **Undo last change** to restore the previous choices.
+| Change | Start here | Check |
+| --- | --- | --- |
+| Add a layer switch | `src/features.ts` and `../package/play/bin/launch.ps1` | `tests/features.test.ts` reads the real script. Review the version gate for older play folders. |
+| Change navigation or search | `src/main.ts` and `src/command.ts` | **Ctrl+K**, Favorites and both modes at narrow and wide sizes |
+| Change the tour | `src/onboarding.ts`, `src/welcome.ts`, `src/shoreline.ts` and `src/welcome.css` | `tools/preview/welcome.mjs` |
+| Check controller output | `src/controller-status.ts` and `tests/controller-status.test.ts` | Keep the last recognized log event separate from the Bluetooth preference. Clear it when the log changes. |
+| Change live metrics | `src/monitor-data.ts`, `src/monitor.ts` and `src-tauri/src/recap.rs` | Check stale data, sparse logs and a new session. Preserve the distinction between rendered FPS and reported generation. |
+| Change updates | `src/update.ts` and `src-tauri/src/update/` | `tools/preview/updates.mjs` and the native replace, rollback and running-copy tests |
+| Change co-op | `src/main.ts`, `src-tauri/src/coop_recap.rs` and `../package/play/bin/multiplayer.ps1` | `tools/preview/coop.mjs` and the [offline Windows helper tests](../docs/multiplayer.md#maintainer-checks) |
+
+A settings review is valid only for the snapshot it came from. Recheck the version on disk before applying a preview. A full settings code can reset unlisted shared choices. JSON and individual switch lines apply only the choices they name.
 
 ## Build
 
-```
+Install Node 22.18 or newer, Rust, MSVC build tools and the Windows Tauri 2 prerequisites, including WebView2. Run these commands in `launcher`.
+
+```powershell
 npm ci
+npm run test:release
 npm run tauri build -- --no-bundle
+Set-Location src-tauri
+cargo test --locked
 ```
 
-Use Node 22.18+ with TypeScript stripping, Rust and the Tauri 2 prerequisites on Windows
-(MSVC build tools and WebView2). The executable is written to `src-tauri\target\release\causeway.exe`.
+The local executable is `src-tauri\target\release\causeway.exe`. `npm run test:release` builds and type-checks the frontend, runs the unit tests and exercises the production UI with a simulated Tauri backend. The headless checks use installed Chrome or the Chromium executable specified by `PW_CHROME`. The preview uses synthetic data and local assets.
 
-From `launcher/`, run `npm run test:release` to build the page, run the unit tests and exercise
-the production UI. The headless UI test uses installed Chrome or the executable named in `PW_CHROME`. It uses a simulated backend,
-the shipped script and local assets. Run `cargo test --locked` in `src-tauri/` for backend tests.
-Run `tools\test-coop-update.ps1` in Windows PowerShell to exercise updates and rollback with
-temporary fixtures.
+The [release workflow](../.github/workflows/release.yml) assembles the layer, scripts, shader replacements and installer resources. The installer and ZIP have separate checksums. See [automatic updates](../docs/install.md#automatic-updates) for staging, cancellation and normal exit.
 
 ## Desktop shortcut (Quick Play)
 
-Settings → Appearance → Desktop shortcut → Create shortcut adds `Causeway Quick Play.lnk` to your desktop (the
-real Desktop folder, including a OneDrive-redirected one). The shortcut runs `causeway.exe --play`:
-on success the game starts with no launcher window, and the result is written to
-`causeway-launch.txt` beside the exe. If starting the game fails, the normal launcher opens so you
-can see the error. Remove shortcut deletes only the shortcut this launcher made; a different or
-customized shortcut with that name is left alone and reported as an error. `causeway.exe --launch`
-still runs the same start with no window and exits 1 on failure (for scripts and tests), and
-`--dry-run` prints the run copy diff as before.
+Choose **Settings → Appearance → Desktop shortcut → Create shortcut**. Causeway creates `Causeway Quick Play.lnk` in the Windows desktop folder, including redirected desktops. Removing it checks that the shortcut belongs to this launcher and leaves customized shortcuts alone.
+
+| Command | Behavior |
+| --- | --- |
+| `causeway.exe --play` | Starts without a launcher window. A failure opens the normal launcher. The result goes into `causeway-launch.txt` beside the executable. |
+| `causeway.exe --launch` | Runs without a window and returns exit code 1 on failure. |
+| `causeway.exe --dry-run` | Prints the run-script differences without starting the game. |
+
+Use the regular launcher to view the V2 welcome. A successful Quick Play launch leaves it for the next interactive start.

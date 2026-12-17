@@ -5,6 +5,9 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { preview } from 'vite'
 import { parse } from '../../tests/switch-fixture.ts'
+import { verifyUpdateFlow } from './updates.mjs'
+import { verifyWelcome } from './welcome.mjs'
+import { verifyCoop } from './coop.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const mock = readFileSync(new URL('./mock.js', import.meta.url), 'utf8')
@@ -21,6 +24,7 @@ try {
   await page.addInitScript(mock)
   await page.addInitScript(() => {
     localStorage.setItem('causeway.onboarded', '1')
+    localStorage.setItem('causeway.welcome.v2', '1')
     localStorage.setItem('causeway.seen', JSON.stringify({ version: '0.1.0', build: 'ab-1230', names: [] }))
   })
   await page.goto(url)
@@ -37,7 +41,20 @@ try {
       fgPresentedEachLast: 2, fgResult39Episodes: 0, fgResult39Lines: 0, rrFallbacks: 0, frameWarpWarped: 0,
     }))
     window.writes = []
+    let ultrawide = 'installed'
     api.invoke = async (command, args) => {
+      if (command === 'addons_list') {
+        return [...await invoke(command, args), {
+          id: 'vi-ultrawide', name: 'VI-Ultrawide', why: 'Keeps uw-options.ini', size: 433152, optional: true,
+          needed: false, byGame: false, removable: ultrawide === 'installed', status: ultrawide,
+        }]
+      }
+      if (args?.id === 'vi-ultrawide') {
+        if (command === 'addon_remove') ultrawide = 'disabled'
+        else if (command === 'addon_install') ultrawide = 'installed'
+        else throw Error('Unexpected command for VI-Ultrawide')
+        return 'VI-Ultrawide ' + ultrawide
+      }
       if (command === 'last_session') return runs[0]
       if (command === 'session_history') return { sessions: runs, scanned: 3, skipped: 0 }
       if (command === 'apply_settings_code') {
@@ -53,6 +70,8 @@ try {
       }
       return invoke(command, args)
     }
+    // Initial add-on discovery can finish before the test bridge is installed.
+    window.dispatchEvent(new CustomEvent('cw-addons-changed'))
   })
   const action = name => page.locator('[data-action="' + name + '"]').first()
   const tab = name => page.locator('#tab-' + name).click()
@@ -69,6 +88,19 @@ try {
   assert.ok(!await page.evaluate(() => window.__MOCK_CALLS.includes('session_history')))
   await action('open-addons').click()
   await page.waitForSelector('#cw-addons-section h3:focus')
+  const wideButton = page.locator('[data-cw-addon][data-id="vi-ultrawide"]')
+  await wideButton.waitFor()
+  assert.equal(await wideButton.innerText(), 'Disable')
+  await wideButton.click()
+  await page.waitForSelector('[data-cw-addon="install"][data-id="vi-ultrawide"]:enabled')
+  assert.equal(await wideButton.innerText(), 'Enable')
+  assert.ok(await wideButton.evaluate(button => document.activeElement === button), 'Return focus to Enable')
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('[data-cw-addon="remove"][data-id="vi-ultrawide"]:enabled')
+  assert.equal(await wideButton.innerText(), 'Disable')
+  assert.ok(await wideButton.evaluate(button => document.activeElement === button), 'Return focus to Disable')
+  assert.ok(await page.locator('#cw-addons .cw-addon-group').count() >= 2)
+  await fits()
   for (const id of ['appearance', 'addons', 'storage', 'controls', 'activity', 'about']) {
     await page.click('#section-' + id)
     assert.equal(await page.getAttribute('#section-' + id, 'aria-pressed'), 'true')
@@ -142,6 +174,7 @@ try {
     localStorage.setItem('causeway.mode', 'advanced')
     localStorage.setItem('causeway.lastNews', JSON.stringify({ build: 'ab-1230', names: ['LARP_ANISOTROPY'], added: 1, oldBuild: 'v44', oldVersion: '1.4.36' }))
     localStorage.setItem('causeway.onboarded', '1')
+    localStorage.setItem('causeway.welcome.v2', '1')
     localStorage.setItem('causeway.seen', JSON.stringify({ version: '0.1.0', build: 'ab-1230', names: [] }))
   }, shipped)
   await full.goto(url)
@@ -150,8 +183,28 @@ try {
     const api = window.__TAURI_INTERNALS__
     const invoke = api.invoke
     window.shaderEdits = []
+    window.frameEdits = []
+    window.padEdits = []
     api.invoke = async (cmd, args) => {
       if (cmd !== 'set_switches' && cmd !== 'reset_switch') return invoke(cmd, args)
+      if (args.ops?.[0]?.name === 'LARP_DS_BT_HAPTICS') {
+        window.padEdits.push(args.ops)
+        const op = args.ops[0]
+        const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
+        row.eff = { on: op.on, val: op.val ?? row.def.val }
+        row.overridden = row.eff.on !== row.def.on
+        return structuredClone(await invoke('load'))
+      }
+      if (args.ops?.[0]?.name === 'LARP_FRAME_GENERATOR') {
+        if (window.failFrameEdit) throw new Error('Frame choices could not be saved')
+        window.frameEdits.push(args.ops)
+        for (const op of args.ops) {
+          const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
+          row.overridden = true
+          row.eff = { on: op.on, val: op.val ?? row.def.val }
+        }
+        return structuredClone(await invoke('load'))
+      }
       window.shaderEdits.push({ cmd, args })
       const row = window.__MOCK_SWITCHES.find(s => s.name === 'LARP_SHADER_REPLACE')
       row.overridden = cmd === 'set_switches'
@@ -160,7 +213,37 @@ try {
     }
   })
   await full.click('[data-action="home-more"]')
+  await full.click('#game-input')
+  const padToggle = '[data-pill="LARP_DS_BT_HAPTICS"]'
+  assert.equal(await full.getAttribute(padToggle, 'aria-pressed'), 'true')
+  await full.click(padToggle)
+  await full.waitForSelector(padToggle + '[aria-pressed="false"]')
+  await full.click(padToggle)
+  await full.waitForSelector(padToggle + '[aria-pressed="true"]')
+  assert.deepEqual(await full.evaluate(() => window.padEdits.map(ops => ops.map(o => [o.name, o.on]))), [
+    [['LARP_DS_BT_HAPTICS', true]], [['LARP_DS_BT_HAPTICS', false]],
+  ])
+  assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
   await full.click('#game-graphics')
+  const frames = full.locator('[data-seg="fg"]')
+  assert.deepEqual(await frames.allTextContents(), ['Streamline', 'NGX'])
+  assert.equal(await frames.first().getAttribute('aria-pressed'), 'true')
+  await full.evaluate(() => { window.failFrameEdit = true })
+  await frames.last().click()
+  await full.waitForSelector('#notice:has-text("Frame choices could not be saved")')
+  assert.equal(await frames.first().getAttribute('aria-pressed'), 'true')
+  await full.evaluate(() => { window.failFrameEdit = false })
+  await frames.last().click()
+  await full.waitForSelector('[data-seg="fg"][data-val="ngx"][aria-pressed="true"]')
+  await full.getByText('Frame Warp pauses while NGX generates frames.', { exact: false }).first().waitFor()
+  await full.keyboard.press('Control+k')
+  await full.fill('#command-input', 'streamline')
+  await full.keyboard.press('Enter')
+  await full.waitForSelector('[data-seg="fg"][data-val="streamline"][aria-pressed="true"]')
+  assert.deepEqual(await full.evaluate(() => window.frameEdits), [
+    [{ name: 'LARP_FRAME_GENERATOR', on: false, val: null }, { name: 'LARP_STREAMLINE_DIR', on: true, val: "Join-Path $bin 'no-streamline'" }],
+    [{ name: 'LARP_FRAME_GENERATOR', on: true, val: '"streamline"' }, { name: 'LARP_STREAMLINE_DIR', on: true, val: "Join-Path $bin 'streamline'" }],
+  ])
   const shaders = full.locator('[data-seg="shaders"]')
   assert.deepEqual(await shaders.allTextContents(), ['Automatic', 'Translator only'])
   assert.equal(await shaders.first().getAttribute('aria-pressed'), 'true')
@@ -248,8 +331,158 @@ try {
   await full.keyboard.press('ArrowUp')
   assert.equal(await options.count(), 0)
   await full.keyboard.press('Escape')
+  // The optional frame cap writes a different file. Never change it
+  // on a failed switch review or if only a switch was selected.
+  await full.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    window.autoWrites = []
+    window.failAuto = true
+    api.invoke = async (cmd, args) => {
+      if (cmd !== 'set_switches' && cmd !== 'set_frame_rate') return invoke(cmd, args)
+      window.autoWrites.push({ cmd, args })
+      if (window.failAuto) throw Error('Could not save recommendations')
+      const state = structuredClone(await invoke('load'))
+      for (const op of args.ops ?? []) {
+        state.switches.find(s => s.name === op.name).eff = { on: op.on, val: op.val ?? '' }
+      }
+      if (cmd === 'set_frame_rate') state.frameRate = String(args.fps)
+      return state
+    }
+  })
+  await full.click('#tab-setup')
+  const auto = full.locator('[data-cw-auto-host="setup"]')
+  const detect = auto.locator('[data-cw-auto="detect"]')
+  if (await detect.isVisible()) await detect.click()
+  const capChoice = auto.locator('[data-cw-pick="frame_rate"]')
+  const runChoice = auto.locator('[data-cw-pick^="LARP_"]').first()
+  const saveAuto = auto.locator('[data-cw-auto="apply"]')
+  await capChoice.waitFor()
+  assert.equal(await capChoice.isChecked(), false)
+  assert.ok(await runChoice.isChecked())
+  const toggle = auto.locator('[data-cw-auto="toggle"]')
+  await toggle.click()
+  assert.equal(await capChoice.isChecked(), true)
+  await toggle.click()
+  assert.ok(await saveAuto.isDisabled())
+  const chosen = await runChoice.getAttribute('data-cw-pick')
+  await runChoice.focus()
+  await full.keyboard.press('Space')
+  assert.ok(await runChoice.evaluate(e => e === document.activeElement))
+  await capChoice.check()
+  await saveAuto.click()
+  await auto.locator('.cw-auto-err').waitFor()
+  assert.deepEqual(await full.evaluate(() => window.autoWrites.map(w => w.cmd)), ['set_switches'])
+  await full.evaluate(() => { window.failAuto = false })
+  await capChoice.uncheck()
+  await saveAuto.click()
+  await auto.locator('.cw-auto-ok').waitFor()
+  const writes = await full.evaluate(() => window.autoWrites)
+  assert.deepEqual(writes.map(w => w.cmd), ['set_switches', 'set_switches'])
+  assert.equal(writes[1].args.expected, 'test-revision')
+  assert.deepEqual(writes[1].args.ops.map(o => o.name), [chosen])
+  await auto.locator('[data-cw-auto="show"]').click()
+  await capChoice.check()
+  await saveAuto.click()
+  await auto.locator('.cw-auto-ok').waitFor()
+  assert.deepEqual(await full.evaluate(() => window.autoWrites.at(-1)), { cmd: 'set_frame_rate', args: { fps: 60, expected: '30' } })
+  // Local-only monitor. Feed actual log syntax, including a provider
+  // falling back to one present per frame despite its higher target.
+  await full.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke
+    const stamp = Date.now() - 10000
+    const line = (n, fps, focus) => new Date(stamp + n * 1000).toISOString()
+      + '  INFO larp_gpu::monitor: v1 render=30.00 output=' + fps + '.00 path=Streamline target=4 focus=' + focus
+      + ' gpu=91 vram=' + (n === 2 ? '11333/11269' : '12000/15100') + ' us=33333,33000,54000'
+    window.logBatches = [{ lines: [line(1, 120, 1), line(2, 30, 0)], reset: true }]
+    window.nextSample = () => window.logBatches.push({ lines: [line(3, 117, 1)], reset: false })
+    window.imported = []
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.summary = text } } })
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'read_log') return { stamp: 'test', exists: true, offset: 100, reset: false, lines: [], ...window.logBatches.shift() }
+      if (cmd === 'plugin:dialog|open') return 'fixtures'
+      if (cmd === 'save_import_scan') return [{
+        slot: 'SARC0003', when: '2026-10-01 08:59', selection: 'a', mission: 'Old', percent: 30,
+        local: { when: '2026-11-01 12:30', mission: 'New <img>', percent: 55, older: true, count: 2 },
+      }]
+      if (cmd === 'save_import') {
+        window.imported.push(args)
+        return { backup: 'test', mission: 'Old', percent: 30, replaced: true }
+      }
+      return invoke(cmd, args)
+    }
+  })
+  await full.click('#tab-monitor')
+  await full.waitForSelector('#monitor-svg svg')
+  const monitor = key => full.locator('[data-monitor="' + key + '"]')
+  assert.match(await full.innerText('#monitor-state'), /Streamline · 4× target/)
+  assert.match(await full.innerText('#monitor-details'), /background for 1 of 2/)
+  assert.match(await full.innerText('#monitor-details'), /64 MiB over/)
+  await monitor('freeze').click()
+  await monitor('15').click()
+  await monitor('fps').click()
+  assert.equal(await monitor('15').getAttribute('aria-pressed'), 'true')
+  await full.focus('#monitor-plot')
+  await full.keyboard.press('Home')
+  assert.ok(await full.isVisible('#monitor-inspect'))
+  await full.keyboard.press('End')
+  assert.match(await full.innerText('#monitor-inspect'), /30/)
+  await full.keyboard.press('Escape')
+  assert.ok(await full.isHidden('#monitor-inspect'))
+  await full.evaluate(() => window.nextSample())
+  await full.waitForFunction(() => !window.logBatches.length)
+  await monitor('copy').click()
+  const summary = await full.evaluate(() => window.summary)
+  assert.match(summary, /Frozen/)
+  assert.match(summary, /Reported output 30.0 FPS/)
+  assert.match(summary, /64 MiB over/)
+  assert.match(summary, /over 50 ms 2/)
+  await monitor('freeze').click()
+  assert.match(await full.innerText('#monitor-metrics'), /117\.0/)
+  assert.doesNotMatch(await full.innerText('#monitor-details'), /MiB over/)
+  await full.evaluate(() => window.logBatches.push({ reset: true, lines: [
+    new Date().toISOString() + '  INFO larp_gpu::host::meter: 28.4 fps, 35.2 ms/frame (1.1 ms preparing)',
+  ] }))
+  await full.waitForFunction(() => document.querySelector('#monitor-state').textContent.includes('Meter averages'))
+  assert.match(await full.innerText('#monitor-metrics'), /28\.4/)
+  assert.doesNotMatch(await full.innerText('#monitor-metrics'), /117\.0/)
+  await full.evaluate(() => window.logBatches.push({ reset: true, lines: [] }))
+  await full.waitForSelector('.monitor-blank')
+  assert.ok(await monitor('copy').isDisabled())
+  assert.ok(await monitor('freeze').isDisabled())
+  await full.click('#tab-settings')
+  await full.click('#section-controls')
+  const padNote = full.locator('#pad-output')
+  assert.match(await padNote.innerText(), /No output report/)
+  const outputLine = (from, text) => full.evaluate(([target, message]) => window.logBatches.push({
+    lines: [new Date().toISOString() + '  INFO larp_hle::modules::gameinput::' + target + ': ' + message],
+  }), [from, text])
+  await outputLine('haptics::player', 'haptics: no USB audio endpoint. Bluetooth output enabled for a connected DualSense (LARP_DS_BT_HAPTICS)')
+  await padNote.filter({ hasText: 'No wireless actuator report' }).waitFor()
+  await outputLine('playstation::host', 'DualSense Bluetooth haptics: sent first actuator report')
+  await padNote.filter({ hasText: 'sent a Bluetooth actuator report' }).waitFor()
+  await outputLine('haptics::player', "haptics: playing on the controller's channels 3 and 4")
+  await padNote.filter({ hasText: 'wired output takes priority' }).waitFor()
+  await full.evaluate(() => window.logBatches.push({ reset: true, lines: [] }))
+  await padNote.filter({ hasText: 'No output report' }).waitFor()
+  await full.click('#section-storage')
+  await full.click('[data-action="import-pick"]')
+  const bring = full.locator('[data-import="a"]')
+  await bring.waitFor()
+  assert.match(await full.innerText('#save-import'), /Older than your local save/)
+  assert.match(await full.innerText('#save-import'), /2 copies.*New <img>, 55%/)
+  assert.equal(await full.locator('#save-import img').count(), 0)
+  await bring.click()
+  assert.match(await bring.innerText(), /replace newer save/)
+  assert.deepEqual(await full.evaluate(() => window.imported), [])
+  await bring.click()
+  await full.waitForFunction(() => window.imported.length === 1)
+  assert.deepEqual(await full.evaluate(() => window.imported), [{ dir: 'fixtures', selection: 'a' }])
   assert.deepEqual(errors, [])
   console.log('Launcher interaction checks passed with ' + shipped.length + ' shipped switches.')
+  await verifyUpdateFlow(browser, url, mock)
+  await verifyWelcome(browser, url, mock)
+  await verifyCoop(browser, url, mock, shipped)
 } finally {
   await browser?.close()
   await server.close()

@@ -2,6 +2,7 @@
 // so `tests/addons.test.ts` can read them. src/addons.ts draws them.
 
 export type AddonStatus = 'installed' | 'missing' | 'update' | 'waiting-for-hash' | 'by-game' | 'different-build' | 'unverified'
+  | 'disabled' | 'dxgi-in-use'
 
 /** one row of `addons_list` (deps.rs DepView) */
 export interface Addon {
@@ -16,6 +17,34 @@ export interface Addon {
   byGame: boolean
   /** it has a remove button: installed, and its own files are listed (deps.rs `uninstall`) */
   removable?: boolean
+}
+
+/** Keep the order stable when an install finishes or a required setting changes. */
+export function addonGroups(list: Addon[]): { label: string; rows: Addon[] }[] {
+  const groups = [
+    { label: 'Game and menus', rows: [] as Addon[] },
+    { label: 'Optional graphics and input', rows: [] as Addon[] },
+    { label: 'Multiplayer and weather', rows: [] as Addon[] },
+  ]
+  for (const row of list) {
+    const group = row.byGame || row.id === 'sixm' || row.id === 'variable-weather'
+      ? 2 : row.optional ? 1 : 0
+    groups[group].rows.push(row)
+  }
+  return groups.filter(group => group.rows.length)
+}
+
+export function addonState(a: Addon): string {
+  if (a.status === 'missing' && (a.optional || !a.needed)) return 'Available'
+  if (a.status === 'update') return 'Update available'
+  return STATUS_TEXT[a.status]
+}
+
+export function addonHint(a: Addon): string {
+  if (a.status === 'dxgi-in-use') return 'Another DXGI file or loader is present. Causeway keeps it in place.'
+  if (a.id === 'vi-ultrawide' && a.status === 'disabled') return 'Settings kept in uw-options.ini. Enable without downloading again.'
+  if (a.id === 'vi-ultrawide' && a.status === 'installed') return 'Adjust the safe zone in uw-options.ini. Disabling keeps your settings.'
+  return a.why
 }
 
 /** gamefiles.rs Report */
@@ -84,6 +113,8 @@ export const STATUS_TEXT: Record<AddonStatus, string> = {
   'by-game': 'Installs at co-op launch',
   'different-build': 'Different build',
   unverified: 'Could not verify',
+  disabled: 'Disabled',
+  'dxgi-in-use': 'DXGI in use',
 }
 
 /** 3768827 -> "3.6 MB" */
@@ -103,7 +134,7 @@ export function percent(done: number, total: number): number | null {
 
 /** a row gets a download button: missing or update, with a verified hash, not the game's own */
 export function canInstall(a: Addon): boolean {
-  return !a.byGame && (a.status === 'missing' || a.status === 'update')
+  return !a.byGame && (a.status === 'missing' || a.status === 'update' || (a.id === 'vi-ultrawide' && a.status === 'disabled'))
 }
 
 /** a row gets a remove button: installed (or an update waits) and its files are listed */
@@ -113,7 +144,7 @@ export function canRemove(a: Addon): boolean {
 
 /** what the one onboarding button installs, in manifest order (vise before native settings) */
 export function missingNeeded(list: Addon[]): Addon[] {
-  return list.filter(a => a.needed && canInstall(a))
+  return list.filter(a => a.needed && !a.optional && a.status !== 'disabled' && canInstall(a))
 }
 
 /** the automatic check: on unless turned off or stay offline is on, at most once a day */

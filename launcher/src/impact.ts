@@ -600,6 +600,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'A CPU write landing during a readback upload can no longer send stale bytes to the card or leave the wrong hash behind.',
     detail: 'From funk-larp 6db1130d / DropItLikeItsHot 3cce94856 (GPL-3.0; adapted from DILIH via funk-larp, credit RicerBoy and contributors): an upload read title memory and published its hash in two unsynchronised steps, so a landing between them could send pre-landing bytes up and leave a hash the next close mistook for a CPU write. With the guard on the upload retries under the seq seqlock up to 8 times, then sends the last read and marks the object for resend at the next close. On by default; a "0" line restores the old single read and hash. Not measured live here; unit tests cover retry, exhaustion, unsettled resend and the seqlock.',
   },
+  LARP_PAD_MIXER_GUARD: {
+    fps: 'not measured', risk: 'watch', why: 'An inactive pad needs no new audio. A controller that is busy reading its buffer can skip one block without holding up game sound.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Keep game audio moving when a DualSense is disconnected or busy.',
+    detail: 'Checks less often for a wired audio endpoint while there is no wired connection. Reconnecting a pad requests a fresh check. Turn this off and restart to compare the earlier behavior if you notice gaps in controller vibration.',
+  },
+  LARP_DS_BT_HAPTICS: {
+    fps: 'not measured', risk: 'watch', why: 'The existing DualSense output thread carries haptic effects over Bluetooth when the wired audio endpoint is unavailable.',
+    speed: 'meh', picture: 'good', pictureText: 'same',
+    simple: 'Feel more detailed vibration on a wireless DualSense. Turn this off if you prefer standard rumble.',
+    detail: 'Experimental, adapted from Kradnah’s VODKA #3878. Enable Haptics and rumble, then restart the game. The wireless controller uses the same gain as the USB connection. Wired audio takes priority. If effects drop out, try USB or turn this switch off. Packet tests cover timing and handoff. Physical wireless feedback still needs a player check.',
+  },
   LARP_DS_HAPTICS_FLAGS: {
     fps: 'no change', risk: 'safe', why: 'On by default: DualSense rumble-emulation/audio-haptics-off flags are set only while motors run or on release, so quiet reports keep USB audio haptics on.',
     speed: 'meh', picture: 'good', pictureText: 'same',

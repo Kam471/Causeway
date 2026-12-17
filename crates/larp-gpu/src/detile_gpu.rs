@@ -458,8 +458,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a D3D12 device"]
+    #[ignore = "requires a D3D12 device and the optional Windows Graphics Tools debug layer"]
     fn gpu_matches_cpu_detile_byte_for_byte() {
+        check_gpu_detile(true);
+    }
+
+    /// Keep the strict debug variant above. Check the same inputs and
+    /// output bytes on a normal gaming PC without Graphics Tools, too.
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn gpu_matches_cpu_detile_without_debug_tools() {
+        check_gpu_detile(false);
+    }
+
+    fn check_gpu_detile(validate_api: bool) {
         use windows::core::Interface;
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
@@ -471,15 +483,21 @@ mod tests {
 
         // SAFETY: the device, queue, buffers and list live until the fence completes.
         unsafe {
-            let mut debug = None;
-            D3D12GetDebugInterface(&mut debug).expect("D3D12 debug layer");
-            let debug: ID3D12Debug = debug.expect("D3D12 debug layer");
-            debug.EnableDebugLayer();
+            let _debug = validate_api.then(|| {
+                let mut debug = None;
+                D3D12GetDebugInterface(&mut debug).expect("D3D12 debug layer");
+                let debug: ID3D12Debug = debug.expect("D3D12 debug layer");
+                debug.EnableDebugLayer();
+                debug
+            });
             let mut device = None;
             D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).expect("D3D12 device");
             let device: ID3D12Device = device.expect("D3D12 device");
-            let messages: ID3D12InfoQueue = device.cast().expect("debug messages");
-            messages.ClearStoredMessages();
+            let messages = validate_api.then(|| {
+                let queue: ID3D12InfoQueue = device.cast().expect("debug messages");
+                queue.ClearStoredMessages();
+                queue
+            });
             let pass = make_pass_for(&device).expect("detile shader");
             let queue: ID3D12CommandQueue = device
                 .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -712,6 +730,7 @@ mod tests {
                     );
                 }
                 readback.Unmap(0, None);
+                let Some(messages) = &messages else { continue };
                 let mut errors = Vec::new();
                 for i in 0..messages.GetNumStoredMessages() {
                     let mut size = 0;

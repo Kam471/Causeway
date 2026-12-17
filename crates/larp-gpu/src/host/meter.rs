@@ -7,6 +7,119 @@
 
 use super::*;
 
+/// The profiler's plots (`larp_tracy`), at each present: the frame's
+/// time and its share of counters, some of which the lines below take
+/// every second (`Second`) or every five (`Lines`, diagnostics builds).
+/// Each is read at every present and the difference plotted; a counter
+/// taken by a line counts from 0 again.
+struct Plots {
+    at: Option<std::time::Instant>,
+    last: [u64; PLOTTED],
+}
+
+/// [`Plots::read`]'s figures, and those of them the one-second lines take.
+const PLOTTED: usize = 17;
+const TAKEN_EACH_SECOND: [usize; 7] = [2, 4, 5, 6, 7, 8, 9];
+#[cfg(feature = "diagnostics")]
+const TAKEN_BY_LINES: [usize; 7] = [10, 11, 12, 13, 14, 15, 16];
+
+impl Plots {
+    fn new() -> Plots {
+        Plots { at: None, last: Plots::read() }
+    }
+
+    fn read() -> [u64; PLOTTED] {
+        let mut v = [0; PLOTTED];
+        if !larp_tracy::ON {
+            return v;
+        }
+        v[0] = crate::draw::drawn();
+        v[1] = crate::draw::dispatched();
+        v[2] = crate::draw::dropped_now();
+        v[3] = STARTED.load(Ordering::Relaxed);
+        v[4] = SUBMISSION_US[0].load(Ordering::Relaxed);
+        v[5] = SUBMISSION_US[1].load(Ordering::Relaxed);
+        for i in 0..2 {
+            v[6 + i] = PREPARING[i].load(Ordering::Relaxed);
+        }
+        v[8] = COPY_BACK[0].load(Ordering::Relaxed);
+        v[9] = COPY_BACK[1].load(Ordering::Relaxed);
+        #[cfg(feature = "diagnostics")]
+        {
+            use crate::copystat::{C, count};
+            for (i, c) in [C::Copies, C::CopyBytes, C::Refreshes, C::RefreshBytes, C::RecordCalls, C::RecordNs, C::WatchUs]
+                .into_iter()
+                .enumerate()
+            {
+                v[10 + i] = count(c);
+            }
+        }
+        v
+    }
+
+    /// A frame was presented: its plots.
+    fn frame(&mut self) {
+        if !larp_tracy::ON {
+            return;
+        }
+        let now = Plots::read();
+        let d: [f64; PLOTTED] = std::array::from_fn(|i| now[i].saturating_sub(self.last[i]) as f64);
+        self.last = now;
+        let at = std::time::Instant::now();
+        if let Some(before) = self.at.replace(at) {
+            larp_tracy::plot!("frame ms", (at - before).as_secs_f64() * 1e3);
+        }
+        larp_tracy::plot!("draws", d[0]);
+        larp_tracy::plot!("dispatches", d[1]);
+        larp_tracy::plot!("draws dropped", d[2]);
+        larp_tracy::plot!("pipelines being made", crate::pipeline::making() as f64);
+        larp_tracy::plot!("submissions", d[3]);
+        larp_tracy::plot!("submissions: preparing ms", d[4] / 1e3);
+        larp_tracy::plot!("submissions: waiting for the card ms", d[5] / 1e3);
+        larp_tracy::plot!("copies ms", d[6] / 1e3);
+        larp_tracy::plot!("copies MB", d[7] / 1e6);
+        larp_tracy::plot!("copying back ms", d[8] / 1e3);
+        larp_tracy::plot!("copying back MB", d[9] / 1e6);
+        #[cfg(feature = "diagnostics")]
+        {
+            larp_tracy::plot!("title copies", d[10]);
+            larp_tracy::plot!("title copies MB", d[11] / 1e6);
+            larp_tracy::plot!("refreshes", d[12]);
+            larp_tracy::plot!("refreshes MB", d[13] / 1e6);
+            larp_tracy::plot!("list calls", d[14]);
+            larp_tracy::plot!("list calls ms", d[15] / 1e6);
+            larp_tracy::plot!("write-watch askings ms", d[16] / 1e3);
+        }
+    }
+
+    /// The counters `which` were taken (set to 0) by a line.
+    fn taken(&mut self, which: &[usize]) {
+        for &i in which {
+            self.last[i] = 0;
+        }
+    }
+}
+
+/// The frame rate, shown in the window's caption every second and logged
+/// every few seconds.
+pub(super) struct Meter {
+    since: std::time::Instant,
+    frames: u32,
+    #[cfg(feature = "diagnostics")]
+    copy_stats_frames: u64,
+    drawn: u64,
+    logged: std::time::Instant,
+    /// When the frame before was presented, and the times between
+    /// presents since the last logged line, in microseconds
+    /// ([`Meter::intervals_line`]).
+    presented: Option<std::time::Instant>,
+    intervals: Vec<u32>,
+    monitor: crate::overlay::perf::monitor::Counter,
+    /// The caption the window had, once read.
+    caption: Option<Vec<u16>>,
+    plots: Plots,
+}
+
 impl Meter {
     pub(super) fn new() -> Self {
         let now = std::time::Instant::now();
@@ -19,6 +132,7 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            monitor: crate::overlay::perf::monitor::Counter::new(),
             caption: None,
             plots: Plots::new(),
         }
@@ -184,6 +298,7 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         crate::nullviews::line(frames);
         crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
+        self.monitor.sample(elapsed, frames as u32, &self.intervals);
         crate::hostmem::second();
         crate::drivercache::second();
         super::objects_line();

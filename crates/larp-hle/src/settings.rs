@@ -514,12 +514,22 @@ fn ours_status(target: Target) -> String {
         Target::DsHaptics => {
             if !crate::modules::gameinput::dualsense_haptics_live() {
                 "The mixer is not hooked: on takes effect at the next start.".to_owned()
-            } else if crate::modules::gameinput::dualsense_haptics_no_usb() {
-                "USB only: no DualSense on USB, nothing plays (over Bluetooth, triggers and rumble only).".to_owned()
-            } else if crate::modules::gameinput::dualsense_haptics_active() {
-                "Playing now.".to_owned()
-            } else {
+            } else if !crate::modules::gameinput::dualsense_haptics_active() {
                 "Not playing now.".to_owned()
+            } else if crate::modules::gameinput::dualsense_haptics_wireless() {
+                if crate::modules::gameinput::rumble_enabled() {
+                    "Bluetooth haptics ready.".to_owned()
+                } else {
+                    "Bluetooth haptics muted. Turn on rumble to play them.".to_owned()
+                }
+            } else if crate::modules::gameinput::dualsense_haptics_no_usb() {
+                if crate::modules::gameinput::dualsense_bluetooth_enabled() {
+                    "Waiting for a DualSense over USB or Bluetooth.".to_owned()
+                } else {
+                    "Connect a DualSense by USB or enable Bluetooth haptics in the launcher.".to_owned()
+                }
+            } else {
+                "Playing now.".to_owned()
             }
         }
         Target::Rumble => {

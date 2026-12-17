@@ -31,6 +31,7 @@ use crate::pipeline::{WindowsIdentity, set_windows_identity};
 mod small_fast;
 mod removal;
 mod removal_diag;
+mod retirement;
 
 pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
 
@@ -79,6 +80,9 @@ pub(crate) struct Host {
     /// LARP_FG_ASYNC: a true COMPUTE queue for frame generation's
     /// evaluation (the second DIRECT queue time-slices with the first).
     fg_queue: ID3D12CommandQueue,
+    /// Optional direct NGX presentation queue. The choice lasts for the
+    /// device so a resize never changes which queue owns the swap chain.
+    display: OnceLock<Option<crate::ngx_present::Display>>,
     /// Each queue's fence, signalled behind what goes to it.
     fences: [ID3D12Fence; 2],
     /// The last value signalled on each queue's fence, behind the
@@ -143,7 +147,8 @@ unsafe impl Sync for Host {}
 /// releases reach the host at once, from its own threads, while the host
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
-static RETIRED: Mutex<Vec<(u64, Retired)>> = Mutex::new(Vec::new());
+static RETIRED: std::sync::LazyLock<Mutex<retirement::Queue<Retired>>> =
+    std::sync::LazyLock::new(retirement::queue);
 /// Submissions started and finished (waited for).
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1225,8 +1230,10 @@ pub(crate) fn retire<T: 'static>(object: T) {
 /// Bounded background reaper for release-only GPU objects (upload buffers,
 /// shadow Arcs) whose `Drop` performs only COM `Release()` / memory free —
 /// never completion side effects such as `rt::Remake`.
-type ReleaseEntry = (u64, usize, Box<dyn std::any::Any + Send>);
-static RETIRED_RELEASE: Mutex<Vec<ReleaseEntry>> = Mutex::new(Vec::new());
+type ReleasePayload = (usize, Box<dyn std::any::Any + Send>);
+type ReleaseEntry = (u64, ReleasePayload);
+static RETIRED_RELEASE: std::sync::LazyLock<Mutex<retirement::Queue<ReleasePayload>>> =
+    std::sync::LazyLock::new(retirement::queue);
 /// Approximate upload bytes currently queued in `larp-reaper`; batches that
 /// would push retained memory over `REAPER_BYTE_BUDGET` drop inline instead.
 static REAPER_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1243,7 +1250,7 @@ pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
     RETIRED_RELEASE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push((stamp, bytes, Box::new(object)));
+        .push((stamp, (bytes, Box::new(object))));
 }
 
 fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<ReleaseEntry>)>> {
@@ -1282,39 +1289,17 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
 /// uploads/shadows) is handed to the bounded `larp-reaper` worker when enabled
 /// and within `REAPER_BYTE_BUDGET`, falling back to inline drop otherwise.
 fn bury(finished: u64) {
-    let done: Vec<(u64, Retired)> = {
-        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        if retired.is_empty() {
-            Vec::new()
-        } else {
-            let (done, keep) = std::mem::take(&mut *retired)
-                .into_iter()
-                .partition(|(at, _)| *at <= finished);
-            *retired = keep;
-            done
-        }
-    };
+    let done = RETIRED.lock().unwrap_or_else(|e| e.into_inner()).take_ready(finished);
     RETIRED_QUEUED.fetch_sub(done.len() as u64, Ordering::Relaxed);
     drop(done);
-    let release_done: Vec<ReleaseEntry> = {
-        let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
-        if retired.is_empty() {
-            Vec::new()
-        } else {
-            let (done, keep) = std::mem::take(&mut *retired)
-                .into_iter()
-                .partition(|(at, ..)| *at <= finished);
-            *retired = keep;
-            done
-        }
-    };
+    let release_done = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner()).take_ready(finished);
     RETIRED_QUEUED.fetch_sub(release_done.len() as u64, Ordering::Relaxed);
     if release_done.is_empty() {
         return;
     }
     let batch_bytes = release_done
         .iter()
-        .fold(0usize, |acc, (_, b, _)| acc.saturating_add(*b));
+        .fold(0usize, |acc, (_, (b, _))| acc.saturating_add(*b));
     if crate::perf_flags::opt_release_held()
         && batch_bytes <= REAPER_BYTE_BUDGET
         && let Some(tx) = reaper_tx()
@@ -1347,7 +1332,7 @@ pub(crate) fn reap_now<T: Send + 'static>(bytes: usize, object: T) {
     {
         let prev = REAPER_BYTES.fetch_add(bytes, Ordering::Relaxed);
         if prev.saturating_add(bytes) <= REAPER_BYTE_BUDGET {
-            let entry: ReleaseEntry = (0, bytes, Box::new(object));
+            let entry: ReleaseEntry = (0, (bytes, Box::new(object)));
             if let Err(
                 std::sync::mpsc::TrySendError::Full((b, batch))
                 | std::sync::mpsc::TrySendError::Disconnected((b, batch)),
@@ -2185,6 +2170,7 @@ fn create() -> windows::core::Result<Host> {
         }
         tracing::info!("host device: D3D12 device made");
         Ok(Host {
+            display: OnceLock::new(),
             device,
             queues: [queue, compute],
             fg_queue,
@@ -10089,13 +10075,19 @@ impl Host {
         submitted: &mut [u64; 2],
         queue: usize,
         lists: &[Option<ID3D12CommandList>],
+        present: bool,
     ) -> windows::core::Result<u64> {
         // (None where every list of the submission was left out: then only
         // the signal is sent.)
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
-            // SAFETY: closed lists and our queue.
-            unsafe { crate::residency::execute(&self.queues[queue], lists) };
+            if present && let Some(d) = self.display() {
+                debug_assert_eq!(queue, crate::queues::GRAPHICS);
+                d.plain(&self.queues[queue], lists)?;
+            } else {
+                // SAFETY: closed lists and our queue.
+                unsafe { crate::residency::execute(&self.queues[queue], lists) };
+            }
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -10124,6 +10116,7 @@ impl Host {
         queue: usize,
         lists: &[Option<ID3D12CommandList>],
         ends: &[usize],
+        present: bool,
     ) -> windows::core::Result<(Vec<u64>, u64)> {
         let mut marks = Vec::with_capacity(ends.len());
         let mut start = 0;
@@ -10135,7 +10128,9 @@ impl Host {
             crate::queues::marked(queue);
             start = end;
         }
-        let last = self.send_lists(submitted, queue, &lists[start..])?;
+        // The single presentation list is always last (after helper
+        // lists), with no trailing copyback.
+        let last = self.send_lists(submitted, queue, &lists[start..], present)?;
         Ok((marks, last))
     }
 
@@ -10494,9 +10489,21 @@ impl Host {
         drop(submitted);
     }
 
-    /// Runs `list`, a closed list of frame generation's
-    /// (`crate::dlssfg`), on the graphics queue, behind everything sent to
-    /// it so far, and signals `fence` with `value` behind it. The list
+    fn display(&self) -> Option<&crate::ngx_present::Display> {
+        self.display.get().and_then(Option::as_ref)
+    }
+
+    pub(crate) fn separate_display(&self) -> bool {
+        self.display().is_some()
+    }
+
+    fn swap_queue(&self) -> &ID3D12CommandQueue {
+        self.display().map_or(&self.queues[crate::queues::GRAPHICS], |display| &display.queue)
+    }
+
+    /// Runs a closed list of frame generation's (`crate::dlssfg`).
+    /// Evaluation reads title textures and remains on graphics. Only
+    /// final copies of private pictures may use a second queue. The list
     /// reads the texture the title presents and textures of the caller's
     /// own, and writes those and the swap chain's buffer: nothing a flight
     /// lands, so it is no flight and nothing settles for it.
@@ -10505,18 +10512,28 @@ impl Host {
         list: &ID3D12GraphicsCommandList,
         fence: &ID3D12Fence,
         value: u64,
+        painting: bool,
         reflex: Option<&mut crate::reflex::Presentation>,
     ) -> windows::core::Result<()> {
         let _active = ActiveGuard::enter(&RUN_OWN_ACTIVE);
-        // SAFETY: a closed list, our queue and the caller's fence.
+        let queue = if painting { self.swap_queue() } else { &self.queues[crate::queues::GRAPHICS] };
+        // SAFETY: a closed list, our queue and the caller's fence. The
+        // presentation lock serializes submissions on this fence. Every
+        // wait targets a value already signalled. This orders evaluation
+        // before painting and all reads before the next picture reuse.
         let signal = unsafe {
-            crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
-            self.queues[crate::queues::GRAPHICS].Signal(fence, value)
+            if self.separate_display() && value > 1 && fence.GetCompletedValue() < value - 1 {
+                queue.Wait(fence, value - 1)?;
+            }
+            crate::residency::execute(queue, &[Some(list.cast()?)]);
+            queue.Signal(fence, value)
         };
         // Only this list's successful signal ends the frame's submission:
         // it is the list that will be presented.
         crate::reflex::before_fence(signal, reflex, |()| Ok(()))?;
-        self.card_sent(crate::queues::GRAPHICS);
+        if !painting || !self.separate_display() {
+            self.card_sent(crate::queues::GRAPHICS);
+        }
         Ok(())
     }
 
@@ -11121,7 +11138,7 @@ impl Host {
                 // thread queued it: the lists may read what any of them
                 // copies.
                 self.behind_copies(queue);
-                self.send_groups(&mut submitted, queue, &lists, &ends)
+                self.send_groups(&mut submitted, queue, &lists, &ends, own)
             });
             self.card_sent(queue);
             crate::submitzones::to(crate::submitzones::Place::After);
@@ -11209,7 +11226,7 @@ impl Host {
             let started = std::time::Instant::now();
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
-                let waited = self.send_lists(&mut submitted, crate::queues::GRAPHICS, group).and_then(|value| {
+                let waited = self.send_lists(&mut submitted, crate::queues::GRAPHICS, group, own).and_then(|value| {
                     self.card_sent(crate::queues::GRAPHICS);
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)
                 });
@@ -14731,117 +14748,7 @@ struct Presenter {
     meter: Meter,
 }
 
-/// The profiler's plots (`larp_tracy`), at each present: the frame's
-/// time and its share of counters, some of which the lines below take
-/// every second (`Second`) or every five (`Lines`, diagnostics builds).
-/// Each is read at every present and the difference plotted; a counter
-/// taken by a line counts from 0 again.
-struct Plots {
-    at: Option<std::time::Instant>,
-    last: [u64; PLOTTED],
-}
-
-/// [`Plots::read`]'s figures, and those of them the one-second lines take.
-const PLOTTED: usize = 17;
-const TAKEN_EACH_SECOND: [usize; 7] = [2, 4, 5, 6, 7, 8, 9];
-#[cfg(feature = "diagnostics")]
-const TAKEN_BY_LINES: [usize; 7] = [10, 11, 12, 13, 14, 15, 16];
-
-impl Plots {
-    fn new() -> Plots {
-        Plots { at: None, last: Plots::read() }
-    }
-
-    fn read() -> [u64; PLOTTED] {
-        let mut v = [0; PLOTTED];
-        if !larp_tracy::ON {
-            return v;
-        }
-        v[0] = crate::draw::drawn();
-        v[1] = crate::draw::dispatched();
-        v[2] = crate::draw::dropped_now();
-        v[3] = STARTED.load(Ordering::Relaxed);
-        v[4] = SUBMISSION_US[0].load(Ordering::Relaxed);
-        v[5] = SUBMISSION_US[1].load(Ordering::Relaxed);
-        for i in 0..2 {
-            v[6 + i] = PREPARING[i].load(Ordering::Relaxed);
-        }
-        v[8] = COPY_BACK[0].load(Ordering::Relaxed);
-        v[9] = COPY_BACK[1].load(Ordering::Relaxed);
-        #[cfg(feature = "diagnostics")]
-        {
-            use crate::copystat::{C, count};
-            for (i, c) in [C::Copies, C::CopyBytes, C::Refreshes, C::RefreshBytes, C::RecordCalls, C::RecordNs, C::WatchUs]
-                .into_iter()
-                .enumerate()
-            {
-                v[10 + i] = count(c);
-            }
-        }
-        v
-    }
-
-    /// A frame was presented: its plots.
-    fn frame(&mut self) {
-        if !larp_tracy::ON {
-            return;
-        }
-        let now = Plots::read();
-        let d: [f64; PLOTTED] = std::array::from_fn(|i| now[i].saturating_sub(self.last[i]) as f64);
-        self.last = now;
-        let at = std::time::Instant::now();
-        if let Some(before) = self.at.replace(at) {
-            larp_tracy::plot!("frame ms", (at - before).as_secs_f64() * 1e3);
-        }
-        larp_tracy::plot!("draws", d[0]);
-        larp_tracy::plot!("dispatches", d[1]);
-        larp_tracy::plot!("draws dropped", d[2]);
-        larp_tracy::plot!("pipelines being made", crate::pipeline::making() as f64);
-        larp_tracy::plot!("submissions", d[3]);
-        larp_tracy::plot!("submissions: preparing ms", d[4] / 1e3);
-        larp_tracy::plot!("submissions: waiting for the card ms", d[5] / 1e3);
-        larp_tracy::plot!("copies ms", d[6] / 1e3);
-        larp_tracy::plot!("copies MB", d[7] / 1e6);
-        larp_tracy::plot!("copying back ms", d[8] / 1e3);
-        larp_tracy::plot!("copying back MB", d[9] / 1e6);
-        #[cfg(feature = "diagnostics")]
-        {
-            larp_tracy::plot!("title copies", d[10]);
-            larp_tracy::plot!("title copies MB", d[11] / 1e6);
-            larp_tracy::plot!("refreshes", d[12]);
-            larp_tracy::plot!("refreshes MB", d[13] / 1e6);
-            larp_tracy::plot!("list calls", d[14]);
-            larp_tracy::plot!("list calls ms", d[15] / 1e6);
-            larp_tracy::plot!("write-watch askings ms", d[16] / 1e3);
-        }
-    }
-
-    /// The counters `which` were taken (set to 0) by a line.
-    fn taken(&mut self, which: &[usize]) {
-        for &i in which {
-            self.last[i] = 0;
-        }
-    }
-}
-
-/// The frame rate, shown in the window's caption every second and logged
-/// every few seconds.
-struct Meter {
-    since: std::time::Instant,
-    frames: u32,
-    #[cfg(feature = "diagnostics")]
-    copy_stats_frames: u64,
-    drawn: u64,
-    logged: std::time::Instant,
-    /// When the frame before was presented, and the times between
-    /// presents since the last logged line, in microseconds
-    /// ([`Meter::intervals_line`]).
-    presented: Option<std::time::Instant>,
-    intervals: Vec<u32>,
-    /// The caption the window had, once read.
-    caption: Option<Vec<u16>>,
-    plots: Plots,
-}
+use meter::Meter;
 
 
 impl Host {
@@ -14928,7 +14835,7 @@ impl Host {
             settle_now(WHY_SYNC);
             // Deferred (LARP_SL_SETOPTIONS_STRICT): Streamline still holds
             // the old buffers; keep this presenter and retry next present.
-            if !crate::dlssfg::before_resize() {
+            if !crate::dlssfg::before_resize() || self.display().is_some_and(|d| !d.drain()) {
                 return None;
             }
             crate::framewarp::before_resize();
@@ -14952,7 +14859,7 @@ impl Host {
             settle_now(WHY_SYNC);
             // Deferred (LARP_SL_SETOPTIONS_STRICT): keep the old buffers;
             // the size mismatch above retries this at the next present.
-            if !crate::dlssfg::before_resize() {
+            if !crate::dlssfg::before_resize() || self.display().is_some_and(|d| !d.drain()) {
                 return None;
             }
             crate::framewarp::before_resize();
@@ -15179,7 +15086,7 @@ impl Host {
                 None => {
                     // The synchronous copy is sent and waited for inside
                     // `submit`; only a sent copy ends the submission.
-                    if self.submit(&[copy], false, false, crate::queues::GRAPHICS, [0; 2]).is_some() {
+                    if self.submit(&[copy], false, self.separate_display(), crate::queues::GRAPHICS, [0; 2]).is_some() {
                         reflex.submitted();
                     }
                     0
@@ -15285,9 +15192,28 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            let swap_chain = factory
-                .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                .cast::<IDXGISwapChain3>()?;
+            // The queue passed to DXGI must also own every back-buffer
+            // write. Only commit to the extra queue if DXGI accepts it.
+            let create = |queue: &ID3D12CommandQueue| factory.CreateSwapChainForHwnd(queue, hwnd, &desc, None, None);
+            let mut first = None;
+            self.display.get_or_init(|| {
+                let display = crate::ngx_present::Display::create(&self.device)?;
+                match create(&display.queue) {
+                    Ok(chain) => {
+                        first = Some(chain);
+                        tracing::info!("direct NGX: separate presentation queue with GPU-paced frames");
+                        Some(display)
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "direct NGX: DXGI rejected the presentation queue, keeping graphics");
+                        None
+                    }
+                }
+            });
+            let swap_chain = match first {
+                Some(chain) => chain,
+                None => create(self.swap_queue())?,
+            }.cast::<IDXGISwapChain3>()?;
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until
@@ -15559,8 +15485,8 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 /// said once for each result, since a swap chain that shows nothing says
 /// why only there.
 pub(crate) fn presented(result: windows::core::HRESULT) {
-    crate::overlay::perf::presented();
     if result.0 == 0 {
+        crate::overlay::perf::presented();
         return;
     }
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
@@ -16665,7 +16591,7 @@ fn pump() {
 
 #[cfg(test)]
 pub(crate) mod wait_test_support;
-/// The frame meter's methods ([`Meter`]).
+/// The frame meter, plots and per-second reports.
 mod meter;
 
 #[cfg(test)]

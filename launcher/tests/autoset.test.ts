@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { META } from '../src/features.ts'
 import {
   AUTO_SWITCHES,
+  CAP_KEY,
   NOT_NVIDIA_NOTE,
   REFLEX_NOTE,
   WHY,
@@ -14,8 +15,21 @@ import {
   pickFrameCap,
   pickNotes,
   pickProfile,
+  reviewedChanges,
 } from '../src/autoset-pick.ts'
 import type { Detected, Series, Vendor } from '../src/autoset-pick.ts'
+
+test('a review edits only checked names still in the current plan, with a separate cap', () => {
+  const ops = [{ name: 'LARP_FRAME_GENERATION', on: true, val: '"4"' }, { name: 'LARP_ULTRAWIDE_HUD', on: false }]
+  const selected = new Set(['LARP_ULTRAWIDE_HUD', 'LARP_UPSCALER'])
+  assert.deepEqual(reviewedChanges(ops, 60, selected), { ops: [ops[1]], fps: null, count: 1 })
+  selected.add(CAP_KEY)
+  assert.deepEqual(reviewedChanges(ops, 60, selected), { ops: [ops[1]], fps: 60, count: 2 })
+  assert.deepEqual(reviewedChanges([], 30, selected), { ops: [], fps: 30, count: 1 })
+  assert.deepEqual(reviewedChanges([], null, selected), { ops: [], fps: null, count: 0 })
+  assert.deepEqual(reviewedChanges(ops, 60, new Set()), { ops: [], fps: null, count: 0 })
+  for (const message of [...Object.values(WHY), REFLEX_NOTE]) assert.doesNotMatch(message, /\d+\s*(%|FPS|ms)/)
+})
 
 const pc = (name: string, vendor: Vendor, series: Series, gb: number, w: number, h: number, cores = 8): Detected => ({
   gpu: { name, vendor, vramMb: gb * 1024, series },

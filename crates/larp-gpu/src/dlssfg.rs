@@ -207,6 +207,8 @@ impl Generator {
 /// The count last given to [`ask`].
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
+pub(crate) mod report;
+
 /// The generator last given to [`ask_generator`]: 1 DLSS (NGX), 2 FSR,
 /// 3 MVFG, 4 DLSS through Streamline, 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
@@ -1389,6 +1391,18 @@ static PRESENTING: Mutex<Option<Presenting>> = Mutex::new(None);
 
 /// Told when [`Presenting::waiting`] gains a picture.
 static WAITING: Condvar = Condvar::new();
+/// Only the producer waits here. WAITING's notify_one must always wake the pacer.
+static GROUP_SHOWN: Condvar = Condvar::new();
+
+/// Pick the queue when DXGI first needs it. By then the layer has read
+/// both launch overrides and saved settings and probed the actual device.
+pub(crate) fn direct_at_start() -> bool {
+    !one_list() && pace_from_made() && asked() > 0 && chosen() == Generator::Dlss && can(Generator::Dlss)
+}
+
+fn direct_spacing(host: &Host) -> bool {
+    host.separate_display() && running() == Some(Generator::Dlss)
+}
 
 impl Presenting {
     fn new(host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
@@ -1520,7 +1534,7 @@ impl Presenting {
                 record(&own.list);
                 crate::cardzones::layer_close(&own.list);
                 own.list.Close()?;
-                host.run_own(&own.list, &self.fence, self.sent + 1, reflex)
+                host.run_own(&own.list, &self.fence, self.sent + 1, !on_fg, reflex)
             })()
         };
         match ran {
@@ -1614,7 +1628,9 @@ impl Presenting {
     /// when the wait resolves and `take_due` counts the superseded ones.
     /// Bound off: exactly the old clearing and letting go.
     fn catch_up(&mut self, host: &Host) {
-        let bound_on = midframe_wait_bound();
+        // A timeout must not allow a generated picture index to
+        // outlive the current set. The next evaluation reuses that set.
+        let bound_on = midframe_wait_bound() && !host.separate_display();
         self.anchor = anchor_after_catch_up(bound_on, self.anchor);
         let split = catch_up_split(
             std::mem::take(&mut self.waiting),
@@ -2142,6 +2158,18 @@ pub(crate) fn present(
     }
     let mut presenting = held(&PRESENTING);
     let _zone = larp_tracy::zone!("frame generation: present");
+    // Allow the pacer to finish this picture group before reusing its
+    // textures. The wait releases PRESENTING and is capped even if the GPU
+    // stalls. catch_up below handles a timeout or an interrupted group.
+    if direct_spacing(host) && target.0 == Generator::Dlss && target.1 != 0
+        && let Some(p) = presenting.as_ref()
+        && !p.waiting.is_empty()
+    {
+        let budget = crate::ngx_present::budget(p.interval);
+        presenting = GROUP_SHOWN
+            .wait_timeout_while(presenting, budget, |s| s.as_ref().is_some_and(|p| !p.waiting.is_empty()))
+            .unwrap_or_else(|e| e.into_inner()).0;
+    }
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);
     if each == 0 {
         return false;
@@ -2161,7 +2189,12 @@ pub(crate) fn present(
         // Half the last step and half the one before: one long frame does
         // not double the next frame's steps.
         let step = p.step.clamp(Duration::from_millis(4), Duration::from_millis(100));
-        p.interval = (p.interval + step) / 2;
+        p.interval = if direct_spacing(host) {
+            // Smooth short CPU bursts without following a long pause.
+            crate::ngx_present::smooth(p.interval, p.step)
+        } else {
+            (p.interval + step) / 2
+        };
     }
     let inputs = held(&SUBMITTED).take();
     // The layer's own generators do not warp (upstream falls back cleanly): this
@@ -3241,7 +3274,9 @@ fn streamline_frame(
     }
     if let Some((status, presented, most, est_vram_bytes, min_width_or_height)) = state {
         // The panel's shown rate (F9) counts the frames Streamline added to the last present.
-        crate::overlay::perf::presented_more(u64::from(presented.saturating_sub(1)));
+        if status == 0 {
+            crate::overlay::perf::presented_more(u64::from(presented.saturating_sub(1)));
+        }
         // What the menu offers and a count asked for is held to.
         DLSS_MOST.store(most, Relaxed);
         static STATUS: AtomicU32 = AtomicU32::new(0);
@@ -3354,13 +3389,17 @@ fn streamline_frame(
                 }
             }
         }
-        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-        let mut last = held(&LAST);
-        if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
-            *last = Some(Instant::now());
+        static LAST: Mutex<report::Window> = Mutex::new(report::Window::new());
+        let details = report::enabled();
+        let reading = (details && state_result == 0).then_some(presented);
+        let summary = held(&LAST).observe(Instant::now(), reading);
+        if let Some(summary) = summary {
             tracing::info!(
                 status = format_args!("{status:#x}"),
                 presented_each = presented,
+                recent_samples = details.then_some(summary.total),
+                recent_1x = details.then_some(summary.single),
+                foreground_now = details.then(report::foreground).flatten(),
                 most_generated = most,
                 hudless = hudless.is_some(),
                 est_vram_mb = crate::streamline::est_vram_mb(est_vram_bytes),
@@ -3660,6 +3699,7 @@ fn pacer() {
     }
     let Some(host) = crate::host::host() else { return };
     let mut presenting = held(&PRESENTING);
+    let mut wake = None;
     loop {
         // The first generated picture not yet made: once the card has made
         // it, the pictures that wait move by the time that took, so that
@@ -3691,10 +3731,26 @@ fn pacer() {
                         "frame generation: timed out waiting for the first generated picture"
                     );
                 }
-                let shift = took.min(most);
-                for (at, _) in p.waiting.iter_mut() {
-                    *at += shift;
+                if made && direct_spacing(host) && !p.waiting.is_empty() {
+                    // The first copy's completion, not the CPU submit
+                    // time, anchors the remaining display deadlines.
+                    let start = since + took.min(crate::ngx_present::budget(p.interval));
+                    let count = p.waiting.len() as u32;
+                    for (n, (at, _)) in p.waiting.iter_mut().enumerate() {
+                        *at = start + crate::ngx_present::deadline(p.interval, count, n as u32);
+                    }
+                } else {
+                    let shift = took.min(most);
+                    for (at, _) in p.waiting.iter_mut() {
+                        *at += shift;
+                    }
                 }
+            } else if direct_spacing(host) {
+                let fence = p.fence.clone();
+                drop(presenting);
+                wake.get_or_insert_with(crate::ngx_present::Wake::new).wait(&fence, value);
+                presenting = held(&PRESENTING);
+                continue;
             } else {
                 presenting = WAITING
                     .wait_timeout(presenting, Duration::from_micros(500))
@@ -3708,7 +3764,13 @@ fn pacer() {
             None => WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner()),
             Some(at) => {
                 let now = Instant::now();
-                if at > now {
+                if at > now && direct_spacing(host) {
+                    // Neither the sleep nor its short yield tail holds the
+                    // lock. Recheck the queue on wake after a resize or reset.
+                    drop(presenting);
+                    crate::perf_flags::wait_until(at.min(now + Duration::from_millis(11)));
+                    held(&PRESENTING)
+                } else if at > now {
                     WAITING.wait_timeout(presenting, at - now).unwrap_or_else(|e| e.into_inner()).0
                 } else {
                     if let Some(p) = presenting.as_mut()
@@ -3717,6 +3779,9 @@ fn pacer() {
                         if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
                         let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
                         p.show(host, shown, None);
+                        if p.waiting.is_empty() && direct_spacing(host) {
+                            GROUP_SHOWN.notify_one();
+                        }
                     }
                     presenting
                 }

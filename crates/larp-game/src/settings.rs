@@ -501,7 +501,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "ds_haptics",
         page: Page::Picture,
         label: "Pad haptics",
-        about: "The PS5 build's haptic sounds played on a DualSense's actuators. USB only (a 4-channel endpoint): over Bluetooth they do not play, only the triggers and rumble. On, the mixer is hooked at the start and this row turns them on and off at once; off unless set.",
+        about: "Play haptic sounds on a DualSense. USB takes priority. Bluetooth needs rumble and Bluetooth haptics enabled in the launcher. Enable pad haptics before starting to control them here.",
         target: Target::DsHaptics,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,

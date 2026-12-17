@@ -37,8 +37,45 @@ let history: { version: string; since: string }[] = []
 let previous: string | null = null
 let armedPrev = false
 let armTimer = 0
-/** a download started by the automatic every-launch update installs as soon as it is verified */
+/** Automatic updates are normally applied at the next quiet exit. */
 let autoQueued = false
+let armedOnClose = false
+let quietOffer = false
+let revision = 0
+let retryAfter = 0
+let failures = 0
+const RESTART_NOW = 'causeway.update.restartNow'
+const restartNow = () => readStore(RESTART_NOW) === '1'
+export const quietUpdates = () => autoLauncherOn() && !restartNow()
+
+// Reuse the launcher's status poll. A game or shader preparation can
+// extend past a startup check, especially when the launcher is in the tray.
+export function resumeUpdates(busy: boolean): void {
+  if (!started || !retryAfter || busy || offline() || phase !== 'idle' || layerBusy || layerPrompt || autoUpdating) return
+  if (Date.now() < retryAfter || (!autoLayerOn() && !autoLauncherOn())) return
+  retryAfter = 0
+  void check(false)
+}
+
+function retryCheck(): void {
+  // Bound unattended retries on a missing release or unreliable network.
+  retryAfter = Date.now() + [60_000, 5 * 60_000, 30 * 60_000, 6 * 3600_000][Math.min(3, failures++)]
+}
+
+function cancelAutomatic(): void {
+  revision++
+  const cancel = autoQueued || armedOnClose
+  quietOffer = cancel
+  if ((autoQueued || armedOnClose) && phase === 'ready') {
+    phase = 'idle'
+    setupPath = ''
+  }
+  autoQueued = false
+  if (cancel) {
+    armedOnClose = false
+    void invoke('update_on_close', { path: null, version: null }).catch(() => {})
+  }
+}
 
 /** the layer update in flight, its progress and message */
 let layerBusy = false
@@ -173,7 +210,8 @@ async function gameBusy(): Promise<boolean> {
     const st = await invoke<{ running: boolean; preparing?: boolean }>('status')
     return !!st.running || !!st.preparing
   } catch {
-    return false
+    // A failed probe is never permission to replace files.
+    return true
   }
 }
 
@@ -214,7 +252,7 @@ function actionHtml(): string {
     const p = percent(prog[0], prog[1])
     return `<div class="cw-addon-bar${p === null ? ' is-unknown' : ''}" role="progressbar"><span style="width:${p ?? 100}%"></span></div>`
   }
-  if (phase === 'ready') return '<button type="button" class="btn sm primary" data-cw-update="install">Restart to update</button>'
+  if (phase === 'ready') return `<button type="button" class="btn sm primary" data-cw-update="install">${armedOnClose ? 'Update now' : 'Restart to update'}</button>`
   if (phase === 'installing') return '<span class="cw-ro">Updating</span>'
   if (info?.available) {
     const size = formatSize(info.zipSize || info.setupSize)
@@ -225,6 +263,7 @@ function actionHtml(): string {
 
 function statusLine(): string {
   if (error) return `<p class="cw-addon-err">${esc(error)}</p>`
+  if (armedOnClose) return `<p class="cw-addon-ok">Causeway ${esc(info?.latest ?? '')} is verified. It will install when you quit with the game and shader preparation closed.</p>`
   if (phase === 'ready') return `<p class="cw-addon-ok">${putBack ? `Causeway ${esc(putBack)} is downloaded and its hash matches.` : 'The update is downloaded and its hash matches.'}</p>`
   if (isPinnedToCurrent()) return `<p class="cw-ro">Put back to ${esc(pinnedVersion() ?? '')}: automatic updates are paused. Download a newer version to resume them.</p>`
   if (info?.available) return `<p class="cw-addon-ok">Causeway ${esc(info.latest)} is out.</p>`
@@ -335,12 +374,13 @@ function rowInner(): string {
       </div>
       <div class="setting-control-cell">${layerAction}</div>
     </div>` : ''}
-    ${preference('autoInstall', 'Automatic launcher updates', 'Check on startup, install a verified release and restart Causeway.', autoLauncher)}
+    ${preference('autoInstall', 'Automatic launcher updates', restartNow() ? 'Download a verified release and restart Causeway when ready.' : 'Download quietly and install when you quit. The next launch uses the update.', autoLauncher)}
     ${preference('autoLayer', 'Automatic layer updates', 'Update the layer at launch. Ask first if the pipelines need rebuilding.', autoLayer)}
     ${preference('offline', 'Stay offline', 'Pause update checks, friends, remote images and Discord status. Manual add-on downloads remain available.', offline())}
     <details class="coast-expand" id="update-advanced">
       <summary>Test builds, console and manual checks</summary>
       ${preference('tests', 'Include test releases', 'Try early builds that may be less stable.', tests())}
+      ${preference('restart', 'Restart immediately', 'For automatic updates, restart as soon as the download is verified instead of waiting for you to quit.', restartNow())}
       ${preference('console', 'Show the game console', 'Open the console for troubleshooting. Logs are saved either way.', showConsole())}
       ${preference('auto', 'Daily update check', 'Check once a day when both automatic update options are off.', auto())}
     </details>
@@ -359,7 +399,7 @@ function rowInner(): string {
 
 /** a new causeway is out (for the status chip on the home) */
 export function updateAvailable(): boolean {
-  return !!info?.available
+  return !!info?.available && !quietOffer
 }
 
 /** settings > about and Updates & news: the update rows */
@@ -376,6 +416,7 @@ export function cancelledInstall(message: string): boolean {
 }
 
 function bannerHtml(): string {
+  if ((quietOffer || offline()) && !putBack) return ''
   const cancelled = phase === 'ready' && cancelledInstall(error)
   if (dismissed || (error && !cancelled) || !(info?.available || putBack || phase === 'ready' || phase === 'downloading' || phase === 'installing')) return ''
   const label = cancelled
@@ -455,7 +496,7 @@ function redraw(): void {
 }
 
 async function check(manual: boolean): Promise<void> {
-  if (phase !== 'idle') return
+  if (phase !== 'idle' || layerBusy) return
   if (offline()) {
     if (manual) {
       error = 'Stay offline is on. Turn it off to check'
@@ -463,55 +504,89 @@ async function check(manual: boolean): Promise<void> {
     }
     return
   }
+  const token = revision
   phase = 'checking'
+  quietOffer = !manual && quietUpdates()
   error = ''
   redraw()
+  let ok = false
   try {
-    info = await invoke<UpdateInfo>('update_check', { tests: tests() })
+    if (!manual && await gameBusy()) {
+      retryAfter = Date.now()
+      return
+    }
+    if (token !== revision || offline()) return
+    const result = await invoke<UpdateInfo>('update_check', { tests: tests() })
+    if (token !== revision || offline()) return
+    info = result
+    quietOffer = quietOffer && (!!result.zipName || !result.available || isPinnedToCurrent())
     writeStore(UPDATE_LAST_KEY, String(Date.now()))
     if (manual) dismissed = false
+    if (!result.available || manual || !autoLauncherOn() || !result.zipName) failures = 0
+    retryAfter = Date.now() + 6 * 3600_000
+    ok = true
   } catch (e) {
+    if (token !== revision) return
     error = plainError(e)
+    retryCheck()
   } finally {
     phase = 'idle'
     checkAttempted = true
     redraw()
-    onInfo?.()
+    // A quiet check must not replace a focused field or reset Play's scroll.
+    if (!quietOffer) onInfo?.()
   }
-  if (!manual && info) await afterCheck()
-  else if (autoLayerOn()) maybeAutoLayer()
+  if (ok && !manual) await afterCheck()
+  else if (autoLayerOn() && !(await gameBusy())) maybeAutoLayer()
 }
 
 async function afterCheck(): Promise<void> {
-  if (!info) return
-  if (isPinnedToCurrent()) return
-  if (autoLauncherOn() && info.available && !putBack) {
-    const started = await autoUpdate()
-    if (started) return
+  if (!info || isPinnedToCurrent() || offline()) return
+  if (autoLauncherOn() && info.available && !putBack && info.zipName) {
+    // The ZIP already includes the game layer. Do not send a second
+    // request for the same archive if the first attempt failed.
+    await autoUpdate()
+    return
   }
   if (autoLayerOn() && !(await gameBusy())) maybeAutoLayer()
 }
 
-/** every-launch launcher update: check the archive, then install it and restart into it.
- *  True when it reached the install step (the window will restart); false when it did not run. */
-async function autoUpdate(): Promise<boolean> {
-  if (autoUpdating || phase !== 'idle' || !info?.available || !autoLauncherOn() || putBack || isPinnedToCurrent()) return false
-  if (offline()) return false
+/** Keep unattended work in the trusted ZIP path. A setup-only release,
+ * downgrade or manual check still offers an explicit install action. */
+async function autoUpdate(): Promise<void> {
+  const offered = info
+  if (autoUpdating || phase !== 'idle' || !offered?.available || !offered.zipName || !offered.latest
+    || !autoLauncherOn() || putBack || isPinnedToCurrent() || offline()) return
+  const token = revision
+  const current = () => token === revision && autoQueued && autoLauncherOn() && !offline() && !putBack
   autoUpdating = true
+  autoQueued = true
+  quietOffer = !restartNow()
   try {
-    if (await gameBusy()) return false
-    autoQueued = true
-    dismissed = false
     await download(false)
-    if (autoQueued && autoLauncherOn() && (phase as Phase) === 'ready' && setupPath) {
-      autoQueued = false
+    if (!current() || (phase as Phase) !== 'ready' || !setupPath) return
+    if (restartNow()) {
       await installNow()
-      return true
+      return
     }
-    autoQueued = false
-    return false
+    await invoke('update_on_close', { path: setupPath, version: offered.latest })
+    if (!current()) {
+      await invoke('update_on_close', { path: null, version: null })
+      return
+    }
+    armedOnClose = true
+    failures = 0
+  } catch (e) {
+    if (current()) {
+      error = plainError(e)
+      phase = 'idle'
+      setupPath = ''
+      retryCheck()
+    }
   } finally {
+    autoQueued = false
     autoUpdating = false
+    redraw()
   }
 }
 
@@ -530,6 +605,7 @@ async function loadHistory(): Promise<void> {
 /** reinstall previous: the release of the version before, hash checked like an update */
 async function downloadPrevious(): Promise<void> {
   if (phase !== 'idle' || !previous) return
+  quietOffer = false
   if (offline()) {
     error = 'Stay offline is on. Turn it off first'
     redraw()
@@ -561,7 +637,9 @@ async function downloadPrevious(): Promise<void> {
 }
 
 async function download(manual = true): Promise<void> {
-  if (phase !== 'idle') return
+  if (phase !== 'idle' || layerBusy) return
+  const token = revision
+  if (manual) quietOffer = false
   if (offline()) {
     error = 'Stay offline is on. Turn it off first'
     redraw()
@@ -574,25 +652,44 @@ async function download(manual = true): Promise<void> {
   dismissed = false
   redraw()
   if (await gameBusy()) {
-    error = 'Close the game first: Causeway never updates while it runs'
+    if (manual) error = 'Close the game or finish shader preparation first.'
+    else retryAfter = Date.now()
     phase = 'idle'
     redraw()
     return
   }
   try {
-    setupPath = await invoke<string>('update_download', { tests: tests(), version: null })
+    if (token !== revision || offline()) {
+      phase = 'idle'
+      redraw()
+      return
+    }
+    const path = await invoke<string>('update_download', { tests: tests(), version: null, expected: manual ? null : info?.latest })
+    if (token !== revision || offline()) {
+      phase = 'idle'
+      redraw()
+      return
+    }
+    setupPath = path
     putBack = null
     phase = 'ready'
   } catch (e) {
     // a hash mismatch lands here: the archive was deleted and is never run
-    error = plainError(e)
+    if (token === revision) {
+      error = plainError(e)
+      if (!manual && error === 'Background update paused') {
+        error = ''
+        retryAfter = Date.now()
+      } else if (!manual) retryCheck()
+    }
     phase = 'idle'
   }
   redraw()
 }
 
 async function installNow(): Promise<void> {
-  if (phase !== 'ready' || !setupPath) return
+  if (phase !== 'ready' || !setupPath || layerBusy) return
+  const token = revision
   phase = 'installing'
   redraw()
   if (await gameBusy()) {
@@ -601,8 +698,16 @@ async function installNow(): Promise<void> {
     redraw()
     return
   }
+  if (autoUpdating && (token !== revision || !autoLauncherOn() || offline() || !restartNow())) {
+    phase = 'idle'
+    setupPath = ''
+    redraw()
+    return
+  }
   if (putBack) writeStore(UPDATE_PIN_KEY, putBack)
   else writeStore(UPDATE_PIN_KEY, '')
+  armedOnClose = false
+  quietOffer = false
   try {
     await invoke('update_install', { path: setupPath })
   } catch (e) {
@@ -615,7 +720,16 @@ async function installNow(): Promise<void> {
 
 /* ---- game layer updates ---- */
 
+let promptsDeferred = false
+
+/** Let the welcome or setup finish before asking to rebuild pipelines. */
+export function deferLayerPrompts(active: boolean): void {
+  promptsDeferred = active
+  if (!active && !layerPrompt) void gameBusy().then(busy => { if (!busy) maybeAutoLayer() })
+}
+
 function maybeAutoLayer(): void {
+  if (promptsDeferred) return
   if (!started || !autoLayerOn() || !checkAttempted) return
   if (layerBusy || phase !== 'idle' || layerPrompt || autoUpdating) return
   if (isPinnedToCurrent()) return
@@ -731,6 +845,8 @@ function onClick(event: MouseEvent): void {
   const what = el.dataset.cwUpdate
   if (what === 'offline') {
     writeStore(STAY_OFFLINE_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    cancelAutomatic()
+    retryAfter = offline() ? 0 : Date.now()
     error = ''
     redraw()
     window.dispatchEvent(new CustomEvent('causeway-offline'))
@@ -745,6 +861,12 @@ function onClick(event: MouseEvent): void {
   if (what === 'tests') {
     writeStore(UPDATE_TESTS_KEY, (el as HTMLInputElement).checked ? '1' : '0')
     // the next check asks the other channel
+    cancelAutomatic()
+    if (phase === 'ready' && !putBack) {
+      phase = 'idle'
+      setupPath = ''
+    }
+    retryAfter = Date.now()
     info = null
     layerPrompt = null
     redraw()
@@ -758,9 +880,17 @@ function onClick(event: MouseEvent): void {
   }
   if (what === 'autoInstall') {
     writeStore(AUTO_LAUNCHER_KEY, (el as HTMLInputElement).checked ? '1' : '0')
+    cancelAutomatic()
     syncPrefs()
     redraw()
-    if (autoLauncherOn() && info?.available) void afterCheck()
+    if (autoLauncherOn()) retryAfter = Date.now()
+    return
+  }
+  if (what === 'restart') {
+    writeStore(RESTART_NOW, (el as HTMLInputElement).checked ? '1' : '0')
+    cancelAutomatic()
+    retryAfter = Date.now()
+    redraw()
     return
   }
   if (what === 'autoLayer') {
@@ -776,7 +906,7 @@ function onClick(event: MouseEvent): void {
     autoQueued = false
     void download(true)
   }
-  else if (what === 'install') void installNow()
+  else if (what === 'install' && !autoUpdating) void installNow()
   else if (what === 'layer-update') requestLayerUpdate()
   else if (what === 'layer-yes') {
     const offer = layerPrompt
@@ -824,7 +954,7 @@ export function initUpdate(): void {
       return
     }
     prog = [e.payload.done, e.payload.total]
-    redraw()
+    if (!quietOffer || document.getElementById('cw-update-row')) redraw()
   }).catch(() => {})
   document.addEventListener('keydown', e => {
     if (!layerPrompt) return

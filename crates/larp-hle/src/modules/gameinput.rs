@@ -99,10 +99,18 @@ pub fn dualsense_haptics_active() -> bool {
     haptics::active()
 }
 
-/// Whether no DualSense audio endpoint was found: no pad on USB, and the
-/// haptics are USB only.
+/// Whether there is no wired DualSense audio endpoint.
 pub fn dualsense_haptics_no_usb() -> bool {
     haptics::no_endpoint()
+}
+
+/// True while a wireless output link owns the pad mix.
+pub fn dualsense_haptics_wireless() -> bool {
+    haptics::bluetooth_output()
+}
+
+pub fn dualsense_bluetooth_enabled() -> bool {
+    haptics::bluetooth_enabled()
 }
 
 /// The F10 "Haptics gain" row: the actuator gain in dB, at once.

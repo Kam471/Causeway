@@ -463,6 +463,15 @@ export function pcCounts<C extends PcCheckLike>(checks: readonly C[], fixed: Rea
 
 export type FgLogIssue = 'oneframe' | 'budget' | 'off' | null
 
+/** One message for the Play banner and the Windows notification. */
+export function frameWarning(issue: NonNullable<FgLogIssue>): string {
+  switch (issue) {
+    case 'budget': return 'Streamline refused frame generation (result 39). Lower texture detail to free video memory, or try NGX on the next start.'
+    case 'off': return 'Streamline switched off after repeated 1× output. Check whether generation resumes in gameplay before switching to NGX.'
+    case 'oneframe': return 'Streamline reported 1× with HDR10. Keep the game in focus and check again during play. If it persists, try NGX on the next start.'
+  }
+}
+
 /** a live log line that says DLSS frame generation is not producing frames */
 export function fgLogIssue(line: string): FgLogIssue {
   if (!line.includes('frame generation')) return null

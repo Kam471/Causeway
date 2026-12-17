@@ -1,6 +1,6 @@
-//! Self-update without signing keys: the latest release of Kam471/Causeway on GitHub carries the
-//! setup exe and a SHA256SUMS file. The setup is used only when its sha256 is the one SHA256SUMS
-//! names. Unauthenticated, user agent "causeway-launcher", no user data in the request.
+//! Self-update from Kam471/Causeway releases. Verify the archive against SHA256SUMS at
+//! download and before use. Automatic updates only use ZIPs. A setup requires a manual
+//! action. Unauthenticated requests carry no user data.
 
 use std::cmp::Ordering;
 use std::fs;
@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::net;
 use crate::rig::Paths;
 
+mod quiet;
+use quiet::Verified;
+pub use quiet::{finish_on_close, queue_on_close, transfer, yield_to_play};
+
 pub const LATEST_URL: &str = "https://api.github.com/repos/Kam471/Causeway/releases/latest";
 /// The release list (newest first, 30 a page): test builds and older versions come from here.
 pub const RELEASES_URL: &str = "https://api.github.com/repos/Kam471/Causeway/releases";
@@ -30,15 +34,13 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ERROR_CANCELLED: i32 = 1223;
 /// What the page shows when the owner refuses the update's UAC prompt.
 pub const UPDATE_CANCELLED: &str = "Update cancelled";
-/// The folder of the downloaded, verified update archive (a PrivateDir kept for install).
-static CURRENT: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Only a successful download publishes an exact path, hash and version.
+/// The webview cannot supply the expected digest or select another file.
+static CURRENT: Mutex<Option<Verified>> = Mutex::new(None);
 /// One update download/install at a time (the launcher page can ask for both kinds).
 static UPDATE_LOCK: Mutex<()> = Mutex::new(());
 static PREFS_LOCK: Mutex<()> = Mutex::new(());
-static CURRENT_HASH: Mutex<Option<String>> = Mutex::new(None);
 const MAX_ZIP_ENTRIES: usize = 20_000;
-/// The version the staged archive carries, for a per-user staged install.
-static CURRENT_VERSION: Mutex<Option<String>> = Mutex::new(None);
 
 /// The automatic update switches (mirrored from the launcher page so the backend applies them
 /// before the page loads). Both on by default.
@@ -74,6 +76,9 @@ pub fn prefs() -> AutoPrefs {
 }
 
 pub fn save_prefs(p: &AutoPrefs) -> Result<AutoPrefs> {
+    if !p.auto_launcher {
+        queue_on_close(None, None)?;
+    }
     let _guard = PREFS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let f = prefs_file()?;
     if let Some(dir) = f.parent() {
@@ -619,14 +624,27 @@ fn fetch_verified(
     url: &str,
     dir: &Path,
     max: u64,
-    progress: impl FnMut(u64, u64),
+    mut progress: impl FnMut(u64, u64),
+    cancelled: impl Fn() -> bool,
 ) -> Result<(PathBuf, String)> {
+    if cancelled() {
+        bail!("Stopped");
+    }
     let sums_path = dir.join("SHA256SUMS");
-    net::download(sums_url, &sums_path, MAX_SUMS, |_, _| {}, || false).context("Downloading SHA256SUMS")?;
+    net::download(sums_url, &sums_path, MAX_SUMS, |_, _| {}, &cancelled).context("Downloading SHA256SUMS")?;
     let sums = fs::read_to_string(&sums_path).context("Reading SHA256SUMS")?;
     let expected = sum_for(&sums, name).context("SHA256SUMS does not list the download, so it was not used")?;
     let dest = dir.join(name);
-    let actual = net::download(url, &dest, max, progress, || false).with_context(|| format!("Downloading {name}"))?;
+    let actual = if max == MAX_ZIP && quiet::reuse(&dest, &expected) {
+        let size = dest.metadata()?.len();
+        progress(size, size);
+        expected.clone()
+    } else {
+        if cancelled() {
+            bail!("Stopped");
+        }
+        net::download(url, &dest, max, progress, &cancelled).with_context(|| format!("Downloading {name}"))?
+    };
     net::verify_sha256(&expected, &actual)?;
     let _ = fs::remove_file(&sums_path);
     Ok((dest, actual))
@@ -642,7 +660,7 @@ fn safe_asset_name(name: &str) -> Option<String> {
 
 /// Downloads the update archive (the release's zip when it has one, else the setup) and
 /// SHA256SUMS to a fresh PrivateDir and checks the archive against the sum. Returns its path.
-pub fn download(info: &UpdateInfo, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+pub fn download(info: &UpdateInfo, cancelled: impl Fn() -> bool, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
     let _guard = UPDATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !info.available {
         bail!("No update to download");
@@ -650,15 +668,16 @@ pub fn download(info: &UpdateInfo, progress: impl FnMut(u64, u64)) -> Result<Pat
     let use_zip = !info.zip_url.is_empty() && !info.zip_name.is_empty() && release_url_ok(&info.zip_url, &info.tag);
     let (name, url, max) = if use_zip { (&info.zip_name, &info.zip_url, MAX_ZIP) } else { (&info.setup_name, &info.setup_url, MAX_SETUP) };
     let name = safe_asset_name(name).context("The update has no usable file name")?;
-    // only the newest download is kept
+    // A closed or busy launcher can leave a completed archive behind.
+    // Reuse it only against a freshly downloaded checksum.
     *CURRENT.lock().unwrap() = None;
-    *CURRENT_HASH.lock().unwrap() = None;
-    *CURRENT_VERSION.lock().unwrap() = info.latest.clone();
-    sweep_private("update");
     let dir = PrivateDir::new("update")?;
-    let (archive, hash) = fetch_verified(&info.sums_url, &name, url, dir.path(), max, progress)?;
-    *CURRENT_HASH.lock().unwrap() = Some(hash);
-    *CURRENT.lock().unwrap() = Some(dir.keep());
+    let (archive, hash) = fetch_verified(&info.sums_url, &name, url, dir.path(), max, progress, &cancelled)
+        .map_err(|e| if cancelled() { anyhow::anyhow!("Background update paused") } else { e })?;
+    let version = info.latest.clone().or_else(|| version_from_archive_name(&archive)).context("No launcher version in the download")?;
+    quiet::discard_prior(dir.path());
+    dir.keep();
+    *CURRENT.lock().unwrap() = Some(Verified { archive: archive.clone(), hash, version, on_close: false });
     Ok(archive)
 }
 
@@ -818,20 +837,69 @@ fn activate_payload_dir(stage: &Path, dest: &Path) -> Result<Option<PathBuf>> {
     Ok(had.then_some(old))
 }
 
-/// Puts new_exe in place over the running launcher: the running exe is renamed aside (windows
-/// lets a running exe be renamed), the new one renamed into its name.
-fn swap_exe(me: &Path, new_exe: &Path) -> Result<()> {
-    let dir = me.parent().context("Finding Causeway's folder")?;
-    let name = me.file_name().and_then(|n| n.to_str()).unwrap_or("causeway.exe");
-    let tmp = dir.join(format!("{name}.new-{}", std::process::id()));
-    fs::copy(new_exe, &tmp).with_context(|| format!("Copying the new launcher to {}", tmp.display()))?;
-    let old = dir.join(format!("{name}.old-{}", std::process::id()));
-    let _ = fs::remove_file(&old);
-    fs::rename(me, &old).with_context(|| format!("Moving the running launcher aside ({})", me.display()))?;
-    if let Err(e) = fs::rename(&tmp, me) {
-        let _ = fs::rename(&old, me);
+/// Publish the packaged files and executable together. Retain the old pair
+/// until the version marker (for a redirected install) is written too.
+fn replace_pair(root: &Path, exe: &Path, marker: Option<&str>) -> Result<()> {
+    let dir = exe.parent().context("Finding Causeway's folder")?;
+    let name = exe.file_name().and_then(|n| n.to_str()).context("Finding Causeway's filename")?;
+    fs::create_dir_all(dir)?;
+    let nonce = random_name();
+    let tmp = dir.join(format!("{name}.new-{nonce}"));
+    let old = dir.join(format!("{name}.old-{nonce}"));
+    let payload = dir.join("resources").join("payload");
+    let stage = stage_payload_dir(root, &payload)?;
+    let mut before = None;
+    let (mut published, mut moved, mut replaced) = (false, false, false);
+    let result = (|| -> Result<()> {
+        let from = root.join("launcher").join("causeway.exe");
+        let copied = fs::copy(&from, &tmp).context("Staging the new launcher")?;
+        if copied == 0 || copied != from.metadata()?.len() {
+            bail!("The staged launcher is incomplete");
+        }
+        before = activate_payload_dir(&stage, &payload)?;
+        published = true;
+        if exe.try_exists()? {
+            fs::rename(exe, &old).context("Moving the previous launcher aside")?;
+            moved = true;
+        }
+        fs::rename(&tmp, exe).context("Putting the new launcher in place")?;
+        replaced = true;
+        if let Some(version) = marker {
+            write_version_file(dir, version)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
         let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("Putting the new launcher in place ({})", me.display()));
+        // Attempt both restorations even if one is prevented by a lock.
+        let rollback_exe = (|| -> std::io::Result<()> {
+            if replaced {
+                fs::remove_file(exe)?;
+            }
+            if moved {
+                fs::rename(&old, exe)?;
+            }
+            Ok(())
+        })();
+        let rollback_files = (|| -> std::io::Result<()> {
+            if published {
+                fs::rename(&payload, &stage)?;
+                if let Some(saved) = before {
+                    fs::rename(saved, &payload)?;
+                }
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&stage);
+        rollback_exe.context("Could not restore the previous launcher")?;
+        rollback_files.context("Could not restore the previous bundled files")?;
+        return Err(error);
+    }
+    // Windows keeps the old executable mapped until this process exits.
+    // cleanup_old_exes removes it on the next launch.
+    let _ = fs::remove_file(&old);
+    if let Some(saved) = before {
+        let _ = fs::remove_dir_all(saved);
     }
     Ok(())
 }
@@ -855,9 +923,13 @@ pub fn staged_app_dir() -> Result<PathBuf> {
 }
 
 fn write_version_file(app_dir: &Path, version: &str) -> Result<()> {
-    let tmp = app_dir.join("version.txt.tmp");
-    fs::write(&tmp, format!("{version}\n")).with_context(|| format!("Writing {}", tmp.display()))?;
-    fs::rename(&tmp, app_dir.join("version.txt")).with_context(|| format!("Writing {}", app_dir.join("version.txt").display()))
+    let tmp = app_dir.join(format!("version-{}.tmp", random_name()));
+    let marker = app_dir.join("version.txt");
+    let result = fs::write(&tmp, format!("{version}\n")).and_then(|()| fs::rename(&tmp, &marker));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("Writing {}", marker.display()))
 }
 
 /// Removes launcher exes renamed aside by earlier in-place updates (best effort).
@@ -908,84 +980,38 @@ pub fn handoff_if_newer() {
     // the helper did not start: keep running this copy instead of vanishing silently
 }
 
-/// Applies a downloaded, verified update zip without administrator rights: unpacks it, swaps the
-/// launcher exe and bundled payload in place when the folder is writable, or stages them under
-/// %LOCALAPPDATA%\Causeway\app; then a helper waits for this process to exit and starts the new
-/// launcher. Never while the game runs.
-fn install_zip(zip_path: &Path) -> Result<()> {
+/// Install a fresh, verified ZIP in place or in the per-user directory.
+/// Closing normally never starts a helper. An explicit restart uses the
+/// existing handoff with the user's launch arguments.
+fn install_zip(download: &Verified, restart: bool) -> Result<()> {
     if crate::rig::game_running() || crate::precompile::active() {
         bail!("Close the game first: Causeway never updates while it runs");
     }
-    let dir = CURRENT.lock().unwrap().clone().context("That is not a downloaded update")?;
-    if zip_path.parent() != Some(dir.as_path()) || !zip_path.is_file() {
-        bail!("That is not a downloaded update");
-    }
-    if let Some(expected) = CURRENT_HASH.lock().unwrap().clone() {
-        let actual = net::sha256_file(zip_path, |_| {}, &|| false)?;
-        net::verify_sha256(&expected, &actual).context("The downloaded update changed after it was verified, so it was not used")?;
-    }
-    let root = extract_zip(zip_path, &dir.join("unpacked"))?;
-    let new_exe = root.join("launcher").join("causeway.exe");
-    if !new_exe.is_file() || !root.join("play").join("bin").join("larp.exe").is_file() || !root.join("play").join("bin").join("launch.ps1").is_file() {
+    let held = download.check()?;
+    let unpack = PrivateDir::new("apply-update")?;
+    let root = extract_zip(&download.archive, &unpack.path().join("unpacked"))?;
+    drop(held);
+    if !root.join("launcher").join("causeway.exe").is_file()
+        || !root.join("play").join("bin").join("larp.exe").is_file()
+        || !root.join("play").join("bin").join("launch.ps1").is_file()
+    {
         bail!("The update archive is incomplete");
     }
     let me = std::env::current_exe().context("Finding Causeway's own exe")?;
-    let install_dir = me.parent().context("Finding Causeway's folder")?.to_path_buf();
-    let version = CURRENT_VERSION
-        .lock()
-        .unwrap()
-        .clone()
-        .filter(|v| Version::parse(v).is_some())
-        .or_else(|| version_from_archive_name(zip_path))
-        .unwrap_or_default();
-    let target_exe = if dir_writable(&install_dir) {
-        // stage the payload and copy the new exe first; swap the exe, then publish the payload
-        let payload_dest = install_dir.join("resources").join("payload");
-        let stage = stage_payload_dir(&root, &payload_dest)?;
-        if let Err(e) = swap_exe(&me, &new_exe) {
-            let _ = fs::remove_dir_all(&stage);
-            return Err(e);
-        }
-        if let Err(e) = activate_payload_dir(&stage, &payload_dest) {
-            return Err(e.context("The launcher updated, but the bundled game files did not; restart Causeway and press Repair"));
-        }
-        // an in-place update of the staged per-user copy keeps its version marker current
-        if let Ok(app) = staged_app_dir()
-            && install_dir == app
-            && Version::parse(&version).is_some()
-        {
-            let _ = write_version_file(&app, &version);
-        }
-        me.clone()
-    } else {
-        let app = staged_app_dir()?;
-        fs::create_dir_all(&app).with_context(|| format!("Making {}", app.display()))?;
-        let payload_dest = app.join("resources").join("payload");
-        let stage = stage_payload_dir(&root, &payload_dest)?;
-        let old_payload = activate_payload_dir(&stage, &payload_dest)?;
-        let dest = app.join("causeway.exe");
-        let tmp = app.join(format!("causeway.exe.new-{}", std::process::id()));
-        let install = (|| -> Result<()> {
-            fs::copy(&new_exe, &tmp).with_context(|| format!("Copying the new launcher to {}", tmp.display()))?;
-            fs::rename(&tmp, &dest).with_context(|| format!("Putting the new launcher in place ({})", dest.display()))?;
-            if Version::parse(&version).is_some() {
-                write_version_file(&app, &version)?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = install {
-            let _ = fs::remove_file(&tmp);
-            let _ = fs::remove_dir_all(&payload_dest);
-            if let Some(old) = old_payload {
-                let _ = fs::rename(old, &payload_dest);
-            }
-            return Err(e);
-        }
-        if let Some(old) = old_payload {
-            let _ = fs::remove_dir_all(old);
-        }
-        dest
-    };
+    let install_dir = me.parent().context("Finding Causeway's folder")?;
+    let writable = dir_writable(install_dir);
+    let target_exe = if writable { me.clone() } else { staged_app_dir()?.join("causeway.exe") };
+    let redirected = !writable || staged_app_dir().is_ok_and(|p| p == install_dir);
+    if redirected && Version::parse(&download.version).is_none() {
+        bail!("No launcher version in the download");
+    }
+    if crate::rig::game_running() || crate::precompile::active() {
+        bail!("The game or shader preparation started during the update");
+    }
+    replace_pair(&root, &target_exe, redirected.then_some(download.version.as_str()))?;
+    if !restart {
+        return Ok(());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let script = relaunch_script_with(std::process::id(), &target_exe, &args);
     let spawn = Command::new(powershell_exe())
@@ -1028,7 +1054,7 @@ pub fn install_layer(
     sweep_private("layer-update");
     let dir = PrivateDir::new("layer-update")?;
     let name = safe_asset_name(&layer.zip_name).context("The layer zip has no usable file name")?;
-    let (zip, _hash) = fetch_verified(&info.sums_url, &name, &layer.zip_url, dir.path(), MAX_ZIP, progress)?;
+    let (zip, _hash) = fetch_verified(&info.sums_url, &name, &layer.zip_url, dir.path(), MAX_ZIP, progress, || false)?;
     let root = extract_zip(&zip, &dir.path().join("unpacked"))?;
     if !crate::payload::valid_payload(&root) {
         bail!("The release zip carries no complete game layer");
@@ -1141,22 +1167,24 @@ fn relaunch_script(elevated_pid: u32, me: &Path) -> String {
 /// Never while the game runs.
 pub fn install(archive: &Path) -> Result<()> {
     let _guard = UPDATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
-        return install_zip(archive);
-    }
-    install_setup(archive)
+    let download = {
+        let mut guard = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        let d = guard.as_mut().filter(|d| d.archive == archive).context("That is not a downloaded update")?;
+        d.on_close = false;
+        d.clone()
+    };
+    if download.zip() { install_zip(&download, true) } else { install_setup(&download) }
 }
 
-fn install_setup(setup: &Path) -> Result<()> {
-    if crate::rig::game_running() {
+fn install_setup(download: &Verified) -> Result<()> {
+    if crate::rig::game_running() || crate::precompile::active() {
         bail!("Close the game first: Causeway never updates while it runs");
     }
-    let dir = CURRENT.lock().unwrap().clone().context("That is not a downloaded update")?;
-    if setup.parent() != Some(dir.as_path()) || !setup.is_file() {
-        bail!("That is not a downloaded update");
-    }
+    let setup = &download.archive;
+    let _held = download.check()?;
+    let dir = setup.parent().context("Finding the downloaded setup folder")?;
     let me = std::env::current_exe().context("Finding Causeway's own exe")?;
-    let outer = elevate_script(&install_script(setup, &dir, std::process::id()));
+    let outer = elevate_script(&install_script(setup, dir, std::process::id()));
     let out = Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &outer])
         .stdin(Stdio::null())

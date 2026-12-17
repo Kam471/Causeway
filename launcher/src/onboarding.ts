@@ -1,125 +1,68 @@
-// The first-run intro: eight short cards shown once (`causeway.onboarded` in local storage).
-// Data only, so `tests/onboarding.test.ts` can read it without a window. main.ts draws it in
-// the slide-over drawer and rings the rail item named by `nav`.
-// Sixth pass (2026-12-13): the flow follows Kira-Launcher's first-start setup (realBritakee/Kira-Launcher,
-// GPL-3.0, ui/setup.html and ui/setup.js): the pc checks answer inside their card, and a last
-// "you're set" card ends on play. Written anew; no code copied.
-
-import type { icons } from './icons'
-import type { Tab } from './types'
-
+// Keep setup separate from the once-per-major welcome. The original
+// in-place PC checks were inspired by Kira-Launcher (GPL-3.0).
 export const ONBOARD_KEY = 'causeway.onboarded'
-
-/** a button on a card; main.ts runs it */
+export const WELCOME_KEY = 'causeway.welcome.v2'
+export const STORY_SECONDS = 9
 export type TourAction = 'check-pc' | 'open-setup' | 'open-settings'
-
-/** what main.ts draws live inside a card: the pc check rows, the auto settings (src/autoset.ts), the missing add-ons (src/addons.ts), or the build and gpu of the last card */
 export type TourLive = 'pc' | 'auto' | 'addons' | 'ready'
+export type Scene = 'welcome' | 'play' | 'monitor' | 'updates' | TourLive
 
 export interface TourStep {
-  id: string
+  id: Scene
   title: string
-  /** one to three short sentences */
-  body: string[]
-  /** the small picture: icons from icons.ts, drawn in a row */
-  art: (keyof typeof icons)[]
-  /** the rail item ringed while this card is shown */
-  nav: Tab
-  action?: { id: TourAction; label: string }
+  body: string
   live?: TourLive
+  action?: { id: TourAction; label: string }
 }
 
-export const TOUR_STEPS: TourStep[] = [
+export const HIGHLIGHTS: readonly TourStep[] = [
   {
     id: 'welcome',
-    title: 'Welcome to Causeway',
-    body: [
-      'Causeway starts the game with your choices.',
-      'Your choices go into a copy of the usual script, so the usual setup is never changed.',
-      'Back to usual undoes everything.',
-    ],
-    art: ['play', 'copy', 'revert'],
-    nav: 'play',
+    title: 'Causeway 2',
+    body: 'Pin your favorite settings, track frame times and get updates when you quit.',
   },
   {
     id: 'play',
-    title: 'Play and quick settings',
-    body: [
-      'The big play button starts the game.',
-      'Home keeps the few settings most people change. The rest wait under Adjust before you play.',
-      'Easy shows the basics, advanced shows every switch. Ctrl + M swaps them.',
-    ],
-    art: ['play', 'toggles', 'stack'],
-    nav: 'play',
+    title: 'Your setup, one search away.',
+    body: 'Press Ctrl+K to find a setting or open a page. Star any switch to keep it in Favorites on Play.',
   },
   {
-    id: 'pc',
-    title: 'PC setup',
-    body: [
-      'One-click fixes for Windows and the graphics driver.',
-      'The checks only read. A fix asks Windows for permission first.',
-    ],
-    art: ['wrench', 'shield', 'check'],
-    nav: 'setup',
-    action: { id: 'check-pc', label: 'Check again' },
-    live: 'pc',
+    id: 'monitor',
+    title: 'See where it stutters.',
+    body: 'Open FPS monitor to freeze a spike and compare rendered frames with reported output. With layer v46, press F9 twice from Off to see the graph in game.',
   },
   {
-    id: 'auto',
-    title: 'Recommended for your PC',
-    body: [
-      'Causeway looked at your graphics card and screen and proposes a few settings.',
-      'Apply changes only the run copy. Back to usual undoes it.',
-    ],
-    art: ['chip', 'bolt', 'check'],
-    nav: 'setup',
-    live: 'auto',
-  },
-  {
-    id: 'addons',
-    title: 'Add-ons',
-    body: [
-      'The in-game menu and multiplayer need a few extra files.',
-      'Causeway downloads them from their own release pages and checks each one before it is used.',
-    ],
-    art: ['stack', 'shield', 'check'],
-    nav: 'settings',
-    live: 'addons',
-  },
-  {
-    id: 'switches',
-    title: 'Switches and what they cost',
-    body: [
-      'Each switch has a speed tag and a picture tag: green is cheap, yellow costs a bit, red costs a lot.',
-      'Right-click a pill to open its details page.',
-      'A profile saves a set of switches.',
-    ],
-    art: ['toggles', 'bolt', 'gem'],
-    nav: 'switches',
-  },
-  {
-    id: 'help',
-    title: 'If something breaks',
-    body: [
-      'Roll back in settings puts an older build back, and your saves are backed up before every start.',
-      'Crash help on PC setup explains error codes.',
-      'The logs are in the folders menu on the left.',
-    ],
-    art: ['revert', 'copy', 'console'],
-    nav: 'settings',
-    action: { id: 'open-settings', label: 'Open settings' },
-  },
-  {
-    id: 'ready',
-    title: "You're set",
-    body: ['This is what starts when you press play.'],
-    art: ['check', 'chip', 'play'],
-    nav: 'play',
-    live: 'ready',
+    id: 'updates',
+    title: 'Updates on your time.',
+    body: 'With automatic updates on, Causeway verifies the download and installs it when you quit. The new version opens next time. Change this anytime in Updates.',
   },
 ]
 
-/** the card shown after `i` for a key or button press; clamped to the list */
-export function tourStep(i: number, step: number): number {
-  return Math.max(0, Math.min(TOUR_STEPS.length - 1, i + step))
+const SETUP: readonly TourStep[] = [
+  {
+    id: 'pc', live: 'pc', title: 'Check your PC',
+    body: 'These checks only read your setup. You choose which fixes to make.',
+    action: { id: 'check-pc', label: 'Check again' },
+  },
+  {
+    id: 'auto', live: 'auto', title: 'Pick your settings',
+    body: 'Review suggestions for this graphics card and display. Only the rows you select will change.',
+  },
+  {
+    id: 'addons', live: 'addons', title: 'Choose your add-ons',
+    body: 'Install what you need here or come back later in Settings.',
+  },
+  {
+    id: 'ready', live: 'ready', title: 'Ready to go',
+    body: 'Return to Play to check your profile or start the game now. The first shader build may take a few minutes.',
+  },
+]
+export const TOUR_STEPS: readonly TourStep[] = [...HIGHLIGHTS, ...SETUP]
+
+export function tourFor(returning: boolean): readonly TourStep[] {
+  return returning ? HIGHLIGHTS : TOUR_STEPS
+}
+
+export function tourStep(i: number, step: number, length = TOUR_STEPS.length): number {
+  return Math.min(length - 1, Math.max(0, i + step))
 }

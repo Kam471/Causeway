@@ -332,9 +332,14 @@ fn lightbar_effect(ty: i32, values: [u8; 16]) -> Option<[u8; 3]> {
     }
 }
 
-/// A DualSense has been seen through SDL. The effect path keys off
-/// `LARP_DS_TRIGGERS` and the pad's vendor/product id, so nothing is kept.
-pub(super) fn note_dualsense() {}
+/// SDL may see a new wireless pad while a stale USB handle still looks
+/// open. Ask the output thread to re-enumerate, even without rumble.
+pub(super) fn note_dualsense() {
+    #[cfg(windows)]
+    if super::haptics::bluetooth_enabled() {
+        host::REFRESH_OUTPUT.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
 
 /// `LARP_DS_TRIGGERS` is on.
 pub(super) fn triggers_on() -> bool {
@@ -1211,7 +1216,7 @@ fn dongle_empty(report: &[u8]) -> bool {
 }
 
 /// CRC-32 (IEEE) as Sony's Bluetooth output reports carry it.
-fn crc32(parts: &[&[u8]]) -> u32 {
+pub(super) fn crc32(parts: &[&[u8]]) -> u32 {
     let mut crc = !0u32;
     for byte in parts.iter().flat_map(|p| p.iter()) {
         crc ^= u32::from(*byte);
@@ -1464,6 +1469,8 @@ pub(super) fn in_path(path: &str) -> Option<Sony> {
 
 #[cfg(windows)]
 mod host {
+    use super::super::haptics;
+    use haptics::bluetooth::{BtHaptics, REPORT_SIZE};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex, Once, PoisonError};
     use std::time::{Duration, Instant};
@@ -1567,6 +1574,7 @@ mod host {
     static SINK_STARTED: Once = Once::new();
     /// A link is open: rumble can go through it rather than SDL.
     static SINK_READY: AtomicBool = AtomicBool::new(false);
+    pub(super) static REFRESH_OUTPUT: AtomicBool = AtomicBool::new(false);
     /// The could-not-open warning was said.
     static SINK_SAID: AtomicBool = AtomicBool::new(false);
     /// The game is ending: write silence, close, and let the thread return.
@@ -1617,16 +1625,43 @@ mod host {
 
     fn sink_loop() {
         let mut sent = (0u16, 0u16);
+        // Causeway uses SDL for input and an existing native output link
+        // for motors. Use this thread for the actuator samples too. A
+        // second HID writer in the input reader would miss SDL-only pads.
+        let mut wireless = wireless_link();
+        let mut report = [0u8; REPORT_SIZE];
+        let mut retry: Option<Instant> = None;
+        let mut announced = false;
+        let mut warned = false;
         loop {
             if SINK_STOP.load(Ordering::Relaxed) {
+                if let Some(stream) = wireless.as_mut()
+                    && stream.silence(&mut report)
+                {
+                    let _ = write_wireless(&report);
+                }
+                haptics::set_bluetooth_output(false);
                 let _ = write_sinks(0, 0, true);
                 SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 SINK_READY.store(false, Ordering::Relaxed);
                 return;
             }
+            if REFRESH_OUTPUT.swap(false, Ordering::AcqRel)
+                || retry.is_some_and(|at| Instant::now() >= at)
+            {
+                // New connection, or a report failed and its retry delay
+                // elapsed. A reconnected pad always gets a fresh sequence.
+                haptics::set_bluetooth_output(false);
+                wireless = None;
+                SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                SINK_READY.store(false, Ordering::Relaxed);
+                sent = (0, 0);
+                retry = None;
+            }
             if SINKS.lock().unwrap_or_else(PoisonError::into_inner).is_empty() {
                 let sinks = open_sinks();
                 if sinks.is_empty() {
+                    haptics::note_usb_link(false);
                     SINK_READY.store(false, Ordering::Relaxed);
                     if !SINK_SAID.swap(true, Ordering::Relaxed) {
                         tracing::warn!(
@@ -1638,6 +1673,10 @@ mod host {
                 }
                 *SINKS.lock().unwrap_or_else(PoisonError::into_inner) = sinks;
                 SINK_READY.store(true, Ordering::Relaxed);
+                if retry.is_none() {
+                    wireless = wireless_link();
+                    announced = false;
+                }
             }
             let wanted = *SINK_WANTED.lock().unwrap_or_else(PoisonError::into_inner);
             if wanted != sent {
@@ -1646,13 +1685,68 @@ mod host {
                     // The pad went away: close what is left and look again.
                     SINKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
                     SINK_READY.store(false, Ordering::Relaxed);
+                    haptics::set_bluetooth_output(false);
+                    wireless = None;
                     sent = (0, 0);
                     continue;
                 }
                 sent = wanted;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            let mut wait = Duration::from_millis(5);
+            if let Some(stream) = wireless.as_mut()
+                && haptics::bluetooth_output()
+            {
+                if stream.poll(Instant::now(), &mut report, haptics::take_for_bluetooth) {
+                    if !write_wireless(&report) {
+                        if !warned {
+                            tracing::warn!("DualSense Bluetooth haptics write failed. Keeping rumble and retrying after two seconds");
+                            warned = true;
+                        }
+                        haptics::set_bluetooth_output(false);
+                        wireless = None;
+                        retry = Some(Instant::now() + SCAN);
+                        continue;
+                    }
+                    if !announced {
+                        tracing::info!("DualSense Bluetooth haptics: sent first actuator report");
+                        announced = true;
+                        warned = false;
+                    }
+                }
+                wait = stream.wait(Instant::now(), wait);
+            }
+            std::thread::sleep(wait);
         }
+    }
+
+    fn wireless_link() -> Option<BtHaptics> {
+        let (usb, bluetooth) = {
+            let sinks = SINKS.lock().unwrap_or_else(PoisonError::into_inner);
+            (sinks.iter().any(|s| !s.bluetooth), sinks.iter().any(|s| s.bluetooth))
+        };
+        haptics::note_usb_link(usb);
+        let open = haptics::bluetooth_enabled() && bluetooth;
+        haptics::set_bluetooth_output(open);
+        if open {
+            haptics::on_playstation_connected();
+            Some(BtHaptics::default())
+        } else {
+            None
+        }
+    }
+
+    /// Consume the audio block once. Every wireless DualSense receives
+    /// the same sequence, and no wired or DualShock link gets a packet.
+    fn write_wireless(report: &[u8; REPORT_SIZE]) -> bool {
+        let sinks = SINKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut sent = false;
+        for sink in sinks.iter().filter(|s| s.bluetooth) {
+            if !write(sink.handle as HANDLE, sink.event as HANDLE, report) {
+                return false;
+            }
+            sent = true;
+        }
+        sent
     }
 
     /// Every controller HID device present, opened for output only.
@@ -1973,7 +2067,10 @@ mod host {
             };
             tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad connected");
             // A connecting pad rearms suspended audio-haptics capture (LARP_PAD_HAPTICS_REARM, larpcity PR #6861).
-            super::super::haptics::on_playstation_connected();
+            haptics::on_playstation_connected();
+            if pad == Sony::DualSense && bluetooth {
+                super::note_dualsense();
+            }
             let raw = handle as usize;
             if let Err(error) = std::thread::Builder::new()
                 .name("PlayStation pad reader".into())

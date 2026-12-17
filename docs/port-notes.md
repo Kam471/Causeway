@@ -1,4 +1,8 @@
-# Community larp UI port ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ notes
+# Causeway port notes
+
+[Latest changes for layer v46 and launcher 2.1](#17-december-2026--layer-v46-and-launcher-21) · [Credits and licenses](../CREDITS.md)
+
+## Community larp UI port
 
 Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 ("chore(tools): tools/measure/analyze.py, ...", tag v1.2.3). Target: this copy only;
@@ -6,7 +10,7 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Taken from upstream (and how they were adapted)
 
-- `crates/larp-gpu/src/overlay.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ community overlay root: Painted panels,
+- `crates/larp-gpu/src/overlay.rs` — community overlay root: Painted panels,
   `fn fit`, aspect squeeze, blend pass (`DLSSG` HUD-less unaffected).
   Kept our public behaviour: `show`/`hide`, `pub(crate) shown()`,
   `record(host, list, &back, format, w, h) -> Option<Vec<ID3D12Resource>>`,
@@ -15,27 +19,27 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
   `dlssfg`); `second()` keeps this fork's `f64` busy-percent signature;
   `host::private_bytes` is diagnostics-only here, so the RAM row uses
   `private_resident`; `presented_more` was re-added for our `dlssfg` call site.
-- `crates/larp-gpu/src/overlay/font.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ community font: ASCII glyphs plus
+- `crates/larp-gpu/src/overlay/font.rs` — community font: ASCII glyphs plus
   GDI-rasterised Unicode (needs `larp_core::i18n::char_width`).
 - `crates/larp-gpu/src/overlay/painted.rs` + `painted/{canvas,paint,small}.rs`
-  ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
-- `crates/larp-gpu/src/overlay/panels.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ panel corner/opacity/colour/scale.
-- `crates/larp-gpu/src/overlay/perf.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ community perf panel (localised,
+  — GDI-painted F9 small panel, colour/position/scale from `overlay::panels`.
+- `crates/larp-gpu/src/overlay/panels.rs` — panel corner/opacity/colour/scale.
+- `crates/larp-gpu/src/overlay/perf.rs` — community perf panel (localised,
   small panel painted). Adaptations as above.
 - `crates/larp-core/src/i18n.rs`, `crates/larp-core/build.rs`, `locales/*.json`
-  ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ the community's 10-language catalogue. Added `pub mod i18n;` to
+  — the community's 10-language catalogue. Added `pub mod i18n;` to
   `larp-core/src/lib.rs`. `apps/larp/src/main.rs` now initialises it from
   `LARP_LANGUAGE`, defaulting to English (not the OS language, to avoid a
   half-translated UI).
-- `crates/larp-hle/src/settings/look.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ the community menu's new look,
+- `crates/larp-hle/src/settings/look.rs` — the community menu's new look,
   adapted to this tree's data model: three tabs (Display, Controls, Upscaling), our
   22 options in fixed sections, and the menu's own style / transparency / text
   size rows. The Quality/Untested tab appears only when such options exist (none here). Options our SETTINGS does not have (controls editor, console,
   import/export, start options, heap) were removed rather than faked.
-- `crates/larp-hle/src/modules/gameinput.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ F9 now reports through
+- `crates/larp-hle/src/modules/gameinput.rs` — F9 now reports through
   `overlay::perf::key(held)` (the community API; one press is one step; the
   binding itself is unchanged).
-- `crates/larp-hle/src/settings/menu.rs` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ tab strip, new-look dispatch,
+- `crates/larp-hle/src/settings/menu.rs` — tab strip, new-look dispatch,
   menu-style row, `Panel::fit`-era layout constants, localised effect text.
   Default is the **new look** (owner preference); `menu_style.ini` with
   `style = classic` or the "Menu style" row switches to the classic panel.
@@ -86,8 +90,8 @@ Source: a local clone of the larp upstream, origin/main = `a8d0dee`
 
 ## Verified
 
-- `cargo check -p larp-gpu -p larp-hle -p larp` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ ok.
-- `cargo test -p larp-hle -p larp-gpu` ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬╝╬ô├▓┬ÑΓò¼├┤Γö£ΓòóΓö¼├║Γò¼├┤Γö£ΓòóΓö£ΓûÆ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£ΓòæΓò¼├┤Γö£ΓòóΓö¼├║╬ô├╢┬╝╬ô├▓├ª╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├▓├│╬ô├╢┬╝Γö£Γòæ╬ô├▓┬╝Γö£Γöñ╬ô├╢┬ú╬ô├╗├┤╬ô├╢┬ú╬ô├╢├⌐ ok (overlay fit tests, GDI new-look
+- `cargo check -p larp-gpu -p larp-hle -p larp` — ok.
+- `cargo test -p larp-hle -p larp-gpu` — ok (overlay fit tests, GDI new-look
   paint test included).
 - No RT, upscaler, audio, input-binding or gameplay code changed.
 
@@ -162,7 +166,7 @@ Verified: read only (no cargo, no launch). The switch is untested in play;
 
 ## Ports 12-11
 
-- `LARP_FG_RESUME` (default on, `0` off): DLSS-G through Streamline no longer stays stuck after the map, pause menu or a skipped cutscene: the state is read where Streamline warns of memory, the first present after one made without DLSS-G is not read, the off-and-on retry starts again after each map or pause and then repeats every ten times the wait (this rig's 600 presents), and pauses and resumes are logged. Source: RicerBoy/DropItLikeItsHot c39a535 (larp-dilih 1.3, ParkerMcI). GPL-3.0.
+- `LARP_FG_RESUME` (default on, `0` off): Streamline retries DLSS-G after the map, pause menu or a skipped cutscene. It can still refuse the restart under memory pressure (result 39). The state is read where Streamline warns of memory, the first present after one made without DLSS-G is not read, the off-and-on retry starts again after each map or pause and then repeats every ten times the wait (this rig's 600 presents), and pauses and resumes are logged. Source: RicerBoy/DropItLikeItsHot c39a535 (larp-dilih 1.3, ParkerMcI). GPL-3.0.
 
 - `LARP_AUDIO_MMCSS` (default on, `0` or `off` off): the title's audio threads (the ones that run Opus, DSP and XMA read commands) join Windows' Pro Audio scheduling class on their first call, unless they are sorted frame threads. Source: RicerBoy/DropItLikeItsHot c39a535 (larp-dilih 1.3, ParkerMcI). Gap counting and the minute line are not ported. GPL-3.0.
 
@@ -494,3 +498,35 @@ None touches `crates/larp-shader` (no shader-cache rebuild); every switch restor
 **VIctory Bogdy via [clancy-larp](https://github.com/ka1qux/clancy-larp) (ka1qux, 305adda and 7e77c9c1, GPL-3.0).** Adapted the anisotropy floor to the dynamic sampler path only. `LARP_ANISOTROPY` accepts 2 through 16 with an optional x. It raises the existing level only for ordinary anisotropic point-mip or linear-mip filters. It cannot lower a higher level. One-tap point samplers stay unchanged even with `LARP_SAMPLER_POINT_1X=0`. Comparison, min/max reduction and static samplers also stay unchanged. The upstream distance bias is separate and is not part of this change.
 
 This is a visual preference with a possible GPU cost, so it ships unset. Original restores that state. Pure tests cover the bounds, exclusions and legacy mapping. The host test creates both mip variants at 16x where D3D12 is available. This is a runtime setting in the warm manifest and leaves the shader cache key unchanged. No in-game quality or performance measurement was made for this port.
+
+## 17 December 2026 · Layer v46 and launcher 2.1
+
+### Frame delivery and measurement
+
+- **Direct NGX pacing** (`LARP_NGX_PACING`, on). On supported direct DLSS frame generation, the swap chain and the copies that feed it use a separate DIRECT queue. Graphics commands produce the pictures. A GPU fence tells the pacer when the first picture is ready. Later pictures have distinct deadlines. The producer can yield the lock while a previous group finishes. Waiting is bounded. Resize and ordinary frames still wait for the resources they use. Disabling the switch brings back the original queue and timing. Streamline, other providers and unsupported configurations retain their existing paths.
+- AMER `43caa0d` and larp-more-better 0.6.3 informed the queue design. VODKA [#1839](https://github.com/skuza-oss/vodka/pull/1839) and [#3691](https://github.com/skuza-oss/vodka/pull/3691), JAXE [#74](https://git.gtahub.st/MrEikka/jaxe/pulls/74) and Darner [#1147](https://git.gtahub.st/TrustNo1/Darner/pulls/1147) informed comparisons. An experimental second group of generated images hurt the night drive on the test card, so it was removed. See [measurements and limitations](performance.md).
+- **Monitor** (`LARP_FPS_MONITOR`, on) adds an F9 view and local frame-time samples to the log. `LARP_PERF_OVERLAY` can select the initial view. The launcher reads the existing log tail. The split between rendered and reported output rates, time history and per-setting review were inspired by Kelvaroq and Delusion. The renderer, log format and graphs are local implementations. `LARP_FG_REPORT` counts Streamline single-frame readings and records focus, following VODKA #3726 and #1502.
+
+### Work per frame and per launch
+
+- **Audio** (`LARP_XMA_BLOCK_COPY`). Adapted VODKA `fcffdc1` to copy decoded XMA samples across the two spans of a ring buffer at normal gain. The original mixer still handles custom gain. Tests compare samples, silence, peak and consumed length.
+- **GPU cleanup** (`LARP_RETIRE_GROUPS`). Darner #930 by Jesper-A and #274 by MystifiedSky inspired grouping adjacent records behind one submission. Retire in original order, including when an older stamp arrives late. Check each group against its own fence.
+- **Warm indexes** (`LARP_WARM_PROFILES`). Retain up to four pipeline indexes. Match the full identity before use. Respect existing blob checks and pending writes. VODKA #3405 by fantastic-candy informed concurrent reads and compact names. VODKA #3617 by VGLALALA inspired exposing the existing `LARP_PIPELINE_WORKERS` setting. Automatic sizing is still the default. **Shader cache keys did not change.**
+
+### DualSense over Bluetooth
+
+Adapted the report builder, timing and tests from [Kradnah’s VODKA #3878](https://github.com/skuza-oss/vodka/pull/3878) at `4f582bae` (GPL-3.0-or-later). `LARP_DS_BT_HAPTICS` is experimental and on by default with pad haptics and rumble. Set it to `0` for standard Bluetooth rumble.
+
+The native output thread already serves SDL. It now reads a block from the actuator mix once for all wireless pads, allowing a wired WASAPI player to take priority. A failed wireless write delays the retry. No audio goes to speakers or the microphone. Tests cover the known silent packet, gain, timing, partial blocks, counter wrap, mute, reconnect and USB handoff. Physical feel, battery life and controller firmware differences remain unverified.
+
+The author closed the original proposal in favor of [VODKA #3451](https://github.com/skuza-oss/vodka/pull/3451). Causeway keeps the smaller haptics transport. It does not include the extra speaker and radio features.
+
+The controller audio guard (`LARP_PAD_MIXER_GUARD`) draws on [GIMZZY #90](https://git.gtahub.st/gimzzy/GimzzyLarp/pulls/90) by undeadhuman37. It checks for either active transport before sampling the pad mix. A busy ring skips a haptic block. A newly opened USB output or a controller reconnect wakes the endpoint check. Idle checks fall back to 30 seconds when HID reports no wired output. No change to the controller gain curve. Set the switch to `0` to restore blocking writes and three-second probes. Tests cover a busy ring, idle capture, USB handoff, a wake before the wait and shutdown.
+
+### Launcher and play scripts
+
+The welcome tour and automatic update timing are local designs. Settings can replay the tour and Updates can opt into immediate restarts. The updater rechecks a downloaded ZIP while holding it open, pairs the launcher with its bundled files and rolls back on replacement failure. Existing layer update and shader preparation choices still apply.
+
+VODKA #3796 informed the warning when a save import would replace a newer copy. Tequila 0.3.0 inspired separating Windows commit exhaustion from GPU memory failures. The optional installers verify VI-Ultrawide 0.1.11 and VISE 0.7.1 before use. `LARP_COOP_SESSION` restores the previous sixm join settings. The pinned FasterMP pair stays at p11.199. See the [offline test scope](multiplayer.md#what-was-checked).
+
+[Project, author and license details](../CREDITS.md) · [Switch reference](switches.md)

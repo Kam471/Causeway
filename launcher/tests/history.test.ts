@@ -172,6 +172,16 @@ test('comparison normalizes hitches, distinguishes missing samples, and flags di
   assert.equal(short.notes.length, 2)
 })
 
+test('the single-frame share is a percentage of valid Streamline readings, with no inferred baseline', () => {
+  const a = base({ fgSamples: 100, fgSingle: 1, fgBackgroundReports: 1 })
+  const b = base({ fgSamples: 40, fgSingle: 2 })
+  const c = comparison(a, b)
+  assert.equal(deltaText(c.metrics.at(-1)!), '+4.00')
+  assert.match(c.notes.join(' '), /background/)
+  assert.equal(deltaText(comparison(base(), b).metrics.at(-1)!), '—')
+  assert.equal(comparison(b, base({ fgSamples: 0, fgSingle: 0 })).metrics.at(-1)?.b, null)
+})
+
 test('the comparison UI never renders unescaped log values or paths', () => {
   const html = comparisonHtml([base(), base({ sourceName: 'run.log', resolution: '<b>oops</b>' })], false, undefined,
     v => String(v).replaceAll('<', '&lt;').replaceAll('"', '&quot;'))

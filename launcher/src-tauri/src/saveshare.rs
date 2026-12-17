@@ -76,6 +76,11 @@ fn slot_base(folder: &str) -> &str {
     folder.split('~').next().unwrap_or(folder)
 }
 
+/// Preview and installation must agree, including when the suffix differs.
+pub(crate) fn replaces(folder: &str, existing: &str) -> bool {
+    !existing.to_ascii_lowercase().ends_with(".partial") && slot_base(folder).eq_ignore_ascii_case(slot_base(existing))
+}
+
 /// Zips one slot folder with its manifest. Deflate only. Refuses a zip over 8 MB.
 pub fn pack(slot: &SlotDir, causeway_build: &str) -> Result<(Vec<u8>, Manifest)> {
     let manifest = Manifest {
@@ -230,11 +235,17 @@ pub struct Installed {
 /// comes first, always; only a slot with the same SARC number is replaced, never any other.
 /// Refuses while the game runs; the backup comes first, always.
 pub fn install(paths: &Paths, unpacked: &Path, manifest: &Manifest) -> Result<Installed> {
-    install_tagged(paths, unpacked, manifest, BACKUP_TAG)
+    install_tagged(paths, unpacked, manifest, BACKUP_TAG, |_| Ok(()))
 }
 
 /// install, with the backup named `<tag>-<time>` (the save import uses its own tag).
-pub fn install_tagged(paths: &Paths, unpacked: &Path, manifest: &Manifest, tag: &str) -> Result<Installed> {
+pub fn install_tagged(
+    paths: &Paths,
+    unpacked: &Path,
+    manifest: &Manifest,
+    tag: &str,
+    check: impl FnOnce(&[PathBuf]) -> Result<()>,
+) -> Result<Installed> {
     let from = unpacked.join(&manifest.folder);
     if !from.is_dir() || !slot_folder_ok(&manifest.folder) {
         bail!("The unpacked save is not there");
@@ -267,7 +278,7 @@ pub fn install_tagged(paths: &Paths, unpacked: &Path, manifest: &Manifest, tag: 
     if staging.exists() {
         fs::remove_dir_all(&staging)?;
     }
-    if let Err(e) = rig::copy_tree(&from, &staging) {
+    if let Err(e) = rig::copy_slot(&from, &staging) {
         let _ = fs::remove_dir_all(&staging);
         return Err(e);
     }
@@ -275,17 +286,20 @@ pub fn install_tagged(paths: &Paths, unpacked: &Path, manifest: &Manifest, tag: 
     // 4. only now, with the backup made: the slot with the same number is moved aside (not yet
     // deleted), the new one named in, and only then the old one goes. Any failure puts the old
     // slot back where it was, so play\data is never left without it.
-    let base = slot_base(&manifest.folder).to_ascii_uppercase();
-    let old: Vec<PathBuf> = fs::read_dir(&title_dir)?
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            e.path() != staging && !name.ends_with(".partial") && slot_base(&name).to_ascii_uppercase() == base && e.file_type().map(|t| t.is_dir()).unwrap_or(false)
-        })
-        .map(|e| e.path())
-        .collect();
     let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
     let swapped = (|| -> Result<()> {
+        let mut old = Vec::new();
+        for entry in fs::read_dir(&title_dir)? {
+            let entry = entry?;
+            if replaces(&manifest.folder, &entry.file_name().to_string_lossy()) && entry.file_type()?.is_dir() {
+                old.push(entry.path());
+            }
+        }
+        old.sort();
+        check(&old)?;
+        if rig::game_running() {
+            bail!("Close the game first");
+        }
         for (i, p) in old.iter().enumerate() {
             let to = title_dir.join(format!("replaced-{}-{i}.partial", std::process::id()));
             fs::rename(p, &to).with_context(|| format!("Moving {} aside", p.display()))?;

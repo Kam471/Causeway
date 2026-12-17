@@ -64,6 +64,10 @@ $env:LARP_SL_BUFFERS = "2"  # ON 12-11: 35.3 vs 33.2 base fps, 44 vs 49 ms, p99 
 # $env:LARP_FG_OFF_CLEANUP = "0"  # on by default (vodka PR 2918): after frame generation switches off, finished depth/motion input copies are let go on later presents instead of staying in the pool; uncomment for the old one-check cleanup
 # $env:LARP_HEAP_LOCK_ALLOC = "0"  # on by default (vodka PR 2834): heap-copy view spans keep their outer endpoints inline, so tracking a copy whose views share one range allocates no tree nodes under the heap lock; uncomment for the old two-tree spans
 # $env:LARP_SL_SETOPTIONS_STRICT = "0"  # on by default: a refused DLSS-G switch-off for a resize defers the swap-chain change to the next present instead of resizing over buffers Streamline still holds (larpcity PR #6869); uncomment for the old proceed-anyway
+# $env:LARP_NGX_PACING = "0"  # Direct NGX only. Space generated frames on a separate queue from GPU completion. Set to 0 for the old graphics queue.
+# $env:LARP_FG_REPORT = "0"  # Include 1x sample counts and focus at report time in Streamline status lines. Set to 0 for the previous fields.
+# $env:LARP_FPS_MONITOR = "0"  # Set to 0 for the old F9 cycle and no per-second monitor samples in the local log.
+# $env:LARP_PERF_OVERLAY = "monitor"  # F9 starting view. 0 = off, mini = compact, monitor = FPS and plot, medium = full diagnostics.
 # $env:LARP_SL_MIDFRAME_WAIT_BOUND = "0"  # on by default: while the FG pacer is armed on the first generated picture, a fence that never signals ends the wait at max(plain cap, 4 frame intervals, 250 ms) and logs fence+elapsed once; uncomment for the old plain cap
 # $env:LARP_DLSS_INPUT_GUARDS = "0"  # on by default (larpcity PR 6894, gamingwithhomie): the DLSS feature render size is held to the output size (never below the dispatch size), so NGX is not handed a feature larger than its output; uncomment for the old largest-render-size feature (bad pre-exposure values were already sanitised here)
 # $env:LARP_SUBRENDER_STRICT = "0"  # on by default: viewport allocation/sized-free patches land before the viewport copy hooks, callback state publishes only after the final thread-count patch, and a partial recording-thread install stops startup (pad release/cleanup run) instead of running half-patched; uncomment for the old hook order and swallowed failure (larpcity PR #6860)
@@ -87,6 +91,9 @@ $env:LARP_VODKA_SKIP_USED_BY = "0"  # OFF 12-11 (vodka waves 5-8 as a group): 33
 $env:LARP_TARGETED_BARRIERS = "0"  # OFF 12-13 (kit 6, LarpRTX): on, the game closed ~18 s after start (host command list would not close); off in code too
 $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resolution on, 30.8-33.2 vs 33.2 fps with both off; one start hung with both on
 # $env:LARP_WARM_MANIFEST_LCITY = "0"  # larpcity 729379e1/79b713e0: panel, overlay, display, DualSense, haptics and host fast path switches keep the warm manifest (0 restores the old identity)
+# $env:LARP_WARM_PROFILES = "0"  # Keep up to four warm pipeline indexes. Set to 0 to use the original single file.
+# $env:LARP_RETIRE_GROUPS = "0"  # Group GPU objects waiting on the same submission. Set to 0 for the original per-object checks.
+# $env:LARP_PIPELINE_WORKERS = "4"  # Shader compile threads, 1 to 24. Leave commented for Auto. Preload thread overrides take priority.
 # $env:LARP_WORLD_LOAD_HIGH_CAP = "0"  # larpcity 79b713e0: world load caps 2048/4096 on PCs with 32/48 GiB commit headroom and enough physical RAM (0 restores the 1024 ceiling; only with LARP_KEEP_WORLD_LOAD on)
 # $env:LARP_WORLD_PIPE_SERIAL = "0"  # on by default (larpcity PR #6886, ExzoTikStyle): world-load pipeline places are reserved and released under one lock, so a build finishing cannot drop a late world's place (0 restores the old reserve/release)
 # $env:LARP_CONSOLE_ORDERLY = "0"  # larpcity 6d00aae1: Ctrl+C / console close drains queued saves before releasing the pads (0 restores the pad-only release)
@@ -155,6 +162,7 @@ $env:LARP_STALL_S = "5"  # stall reports at 5 s and every thread's stack at 15 s
 $env:LARP_LONG_FRAME_MS = "250"  # a line for each frame over 250 ms (0 = off)
 $env:LARP_AUDIO_BUFFER_MS = "100"  # 60 ms of XMA decoded ahead crackled at ~26 fps; 100 rides the heavy sections
 $env:LARP_AUDIO_LOCK = "1"  # keep the APU heap in the working set (long-session crackle)
+# $env:LARP_XMA_BLOCK_COPY = "0"  # VODKA fcffdc1. Copy decoded samples in blocks at normal volume. Set to 0 for the original loop.
 $env:LARP_MEM_ACCOUNT = "1"  # the card account at info while over the target
 $env:LARP_FULLSCREEN = "on"  # borderless over the monitor
 # $env:LARP_HDR = "1"  # quality: HDR10 output when Windows HDR is on
@@ -189,6 +197,8 @@ $env:LARP_TEXTURE_AT_CACHE = "1"  # cpu: per-thread placed-texture lookup cache 
 $env:LARP_PROMPTS = "live"  # ab-1215 (VODKA): prompts follow the device used last (keyboard/mouse, DualSense, Xbox pad), no relaunch; "auto" = picked once at start
 $env:LARP_DS_TRIGGERS = "1"  # 2.0.0: the title's DualSense trigger effects
 $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuators (Darner path)
+# $env:LARP_DS_BT_HAPTICS = "0"  # Layer v46: wireless DualSense haptics with haptics and rumble on. USB takes priority. Set to 0 for standard rumble over Bluetooth.
+# $env:LARP_PAD_MIXER_GUARD = "0"  # Layer v46: skip inactive pad audio, never stall the game mixer and back off idle USB checks. Set to 0 for the old capture path.
 # $env:LARP_PAD_HAPTICS_REARM = "0"  # on by default (larpcity PR #6861, ExzoTikStyle): pad haptics mode changes, pad connection, player exit and shutdown share one latch and capture carries a generation, so reconnecting the pad rearms capture and stale mixer frames from before a suspend are dropped; uncomment for the old behaviour
 # $env:LARP_DS_HAPTICS_FLAGS = "0"  # on by default (larpcity #3116 / funk-larp 50bc6834): DualSense rumble/haptics-off flags are set only while motors run or on release, keeping USB audio haptics on when idle; uncomment for 0x03 on every report
 # $env:LARP_XGAMESAVE_READ_LENGTH = "0"  # on by default (larpcity PR #6905, ExzoTikStyle): a save blob is read against the length from its opened handle and refused (NO_ACCESS, buffers untouched) if it shrinks or grows during the read, reading at most one probe byte past the expected length; uncomment for the old unbounded read
@@ -308,10 +318,11 @@ $env:LARP_PAD_HIDES_CURSOR = "1"  # ab-1215 (DILIH): the mouse cursor hides whil
 # $env:LARP_NATIVE_MODS = "1"  # ab-1229: experimental multiplayer (sixm, GPL-3.0) underneath, run by Causeway: the pinned sixm goes into bin\mods on the first start, its browser and console stay closed (Insert, End), first person stays on F8. off = as always
 # $env:LARP_COOP_NAME = "Player"  # co-op: the name friends see (3 to 16 letters or digits). not set: the name you had, else a Player number
 # $env:LARP_SIXM_UI = "1"  # co-op: sixm as it comes (its own browser, keys and updates) instead of run by Causeway
+# $env:LARP_COOP_SESSION = "0"  # Restore the sixm profile after each invite. Set to 0 for the old persistent autojoin behaviour.
 # $env:LARP_COOP = "host"  # ab-1229: co-op with a friend (turns on experimental multiplayer): host = host for a friend, the invite code is copied for you; or a friend's invite code to join theirs
 $coopServer = $null
 # causeway: multiplayer-start
-if (Test-Path (Join-Path $bin 'multiplayer.ps1')) {
+if (Test-Path -LiteralPath (Join-Path $bin 'multiplayer.ps1')) {
     try { $coopServer = & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -Title $title }  # does nothing unless the switches above or the game's Settings screen ask for multiplayer
     catch {
         Write-Warning "multiplayer setup failed, starting without it: $($_.Exception.Message)"
@@ -379,6 +390,10 @@ try {
     $exitCode = 1
 } finally {
     if ($coopServer) { Stop-Process -Id $coopServer.Id -Force -ErrorAction SilentlyContinue }  # the co-op server ends with the game
+    if ($env:LARP_COOP_MODE) {
+        try { & (Join-Path $bin 'multiplayer.ps1') -Bin $bin -EndJoin }
+        catch { Write-Warning "co-op: could not restore sixm preferences. The next multiplayer start will try again: $($_.Exception.Message)" }
+    }
 }
 if (Test-Path "$log.err") { Get-Content "$log.err" -ErrorAction SilentlyContinue | Add-Content $log; Remove-Item -LiteralPath "$log.err" -ErrorAction SilentlyContinue }
 # The exit code used to exist only in this console, which the launcher hides by default.

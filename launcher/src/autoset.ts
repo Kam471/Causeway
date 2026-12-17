@@ -10,7 +10,7 @@ import { currentMonitor, primaryMonitor } from '@tauri-apps/api/window'
 
 import { featureOf, stateText } from './features'
 import type { Op } from './features'
-import { changesOnly, detectedMore, detectedText, pickFrameCap, pickNotes, pickProfile, WHY } from './autoset-pick'
+import { CAP_KEY, changesOnly, detectedMore, detectedText, pickFrameCap, pickNotes, pickProfile, reviewedChanges, WHY } from './autoset-pick'
 import type { Detected } from './autoset-pick'
 import { pickSig, readPickSeen, REOFFER_KEY, shouldReoffer } from './advice'
 import type { PickSeen } from './advice'
@@ -22,8 +22,10 @@ export interface AutosetHost {
   running(): boolean
   /** options.ini's frame_rate as the snapshot has it */
   frameRate(): string
-  setSwitches(ops: Op[]): Promise<void>
-  setFrameRate(fps: number): Promise<void>
+  reviewKey(): string
+  openReview(): void
+  setSwitches(ops: Op[], expected: string): Promise<boolean>
+  setFrameRate(fps: number, expected: string): Promise<boolean>
 }
 
 type Phase = 'idle' | 'looking' | 'ready' | 'error' | 'applied' | 'kept'
@@ -34,6 +36,9 @@ let found: Detected | null = null
 let error = ''
 let applying = false
 let appliedCap = 0
+let appliedSwitches = 0
+let result = ''
+const skipped = new Set<string>([CAP_KEY])
 
 function esc(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!)
@@ -42,7 +47,11 @@ function esc(value: unknown): string {
 interface Plan {
   ops: Op[]
   fps: number | null
-  rows: { label: string; from: string; to: string; why: string }[]
+  rows: { key: string; label: string; from: string; to: string; why: string }[]
+  revision: string
+  currentCap: string
+  picked: ReturnType<typeof reviewedChanges>
+  mark: string
 }
 
 function plan(): Plan | null {
@@ -55,12 +64,15 @@ function plan(): Plan | null {
   const rows = ops.map(o => {
     const s = byName.get(o.name)!
     const f = featureOf(s)
-    return { label: f.label, from: stateText(s, f, s.eff), to: stateText(s, f, { on: o.on, val: o.val ?? '' }), why: WHY[o.name] ?? '' }
+    return { key: o.name, label: f.label, from: stateText(s, f, s.eff), to: stateText(s, f, { on: o.on, val: o.val ?? '' }), why: WHY[o.name] ?? '' }
   })
   const cap = pickFrameCap(found)
-  const fps = host.frameRate() === String(cap) ? null : cap
-  if (fps !== null) rows.push({ label: 'Frame cap', from: host.frameRate() || 'Not set', to: String(cap), why: cap === 30 ? 'Steadier on this PC' : '' })
-  return { ops, fps, rows }
+  const currentCap = host.frameRate()
+  const fps = currentCap === String(cap) ? null : cap
+  if (fps !== null) rows.push({ key: CAP_KEY, label: 'Frame cap', from: currentCap || 'Not set', to: `${cap} FPS`, why: 'Saved in options.ini. Undo and Back to usual leave this cap in place.' })
+  const revision = host.reviewKey()
+  const picked = reviewedChanges(ops, fps, new Set(rows.filter(r => !skipped.has(r.key)).map(r => r.key)))
+  return { ops, fps, rows, revision, currentCap, picked, mark: JSON.stringify([revision, currentCap, picked]) }
 }
 
 function inner(): string {
@@ -81,29 +93,35 @@ function inner(): string {
   const more = detectedMore(d)
   const head = `<p class="cw-auto-found">${esc(detectedText(d))}</p>${more ? `<p class="cw-ro">${esc(more)}</p>` : ''}`
   if (phase === 'applied') {
-    const cap = appliedCap ? ` the frame cap is ${appliedCap} now; back to usual does not change it.` : ''
-    return `${head}<p class="cw-auto-ok">Applied to the run copy. Back to usual undoes it.${esc(cap)}</p>`
+    const picked = appliedSwitches ? `${appliedSwitches} run setting${appliedSwitches === 1 ? '' : 's'} saved. Undo last change restores the previous choices.` : ''
+    const cap = appliedCap ? ` Frame cap set to ${appliedCap} FPS in options.ini.` : ''
+    return `${head}<p class="cw-auto-ok">${esc(picked + cap)}</p>
+      <div class="cw-auto-actions"><button type="button" class="btn sm ghost" data-cw-auto="show">Review again</button></div>`
   }
   const p = plan()!
-  const notes = pickNotes(d)
-    .map(n => `<li>${esc(n)}</li>`)
-    .join('')
-  const list = p.rows.length
-    ? `<ul class="cw-auto-list">${p.rows
-        .map(
-          r =>
-            `<li><span class="cw-auto-k">${esc(r.label)}:</span> <span class="cw-auto-v">${esc(r.from)} to ${esc(r.to)}</span>${r.why ? `<span class="cw-auto-why">${esc(r.why)}</span>` : ''}</li>`,
-        )
-        .join('')}</ul>`
-    : '<p class="cw-auto-ok">Your settings already fit this PC.</p>'
+  const notes = pickNotes(d).map(n => `<li>${esc(n)}</li>`).join('')
   const lock = host?.running() ?? false
-  const none = !p.rows.length
-  return `${head}${list}<ul class="cw-auto-notes">${notes}</ul>
+  const disabled = applying || lock ? ' disabled' : ''
+  if (!p.rows.length) return `${head}<p class="cw-auto-ok">Your settings already fit this PC.</p>`
+  const list = p.rows.map(r => `
+    <li><label class="cw-auto-choice">
+      <input type="checkbox" data-cw-pick="${esc(r.key)}"${skipped.has(r.key) ? '' : ' checked'}${disabled}>
+      <span><span class="cw-auto-k">${esc(r.label)}</span><span class="cw-auto-v">${esc(r.from)} → ${esc(r.to)}</span>
+      ${r.why ? `<span class="cw-auto-why">${esc(r.why)}</span>` : ''}</span>
+    </label></li>`).join('')
+  const all = p.rows.length === p.picked.count
+  return `${head}<div class="cw-auto-count">
+      <span>${p.picked.count} of ${p.rows.length} changes selected</span>
+      <button type="button" class="link-btn" data-cw-auto="toggle"${disabled}>${all ? 'Clear selection' : 'Select all'}</button>
+    </div>
+    <ul class="cw-auto-list">${list}</ul>
+    <ul class="cw-auto-notes">${notes}</ul>
     <div class="cw-auto-actions">
-      <button type="button" class="btn sm primary" data-cw-auto="apply"${lock || none || applying ? ' disabled' : ''} title="${lock ? 'Close the game first' : 'Changes the run copy, never the usual script'}">Apply</button>
+      <button type="button" class="btn sm primary" data-cw-auto="apply" data-cw-reviewed="${esc(p.mark)}"${lock || !p.picked.count || applying ? ' disabled' : ''}>${applying ? 'Saving…' : 'Apply selected'}</button>
       <button type="button" class="btn sm ghost" data-cw-auto="keep"${applying ? ' disabled' : ''}>Keep mine</button>
     </div>
-    ${lock ? '<p class="cw-ro">Close the game first.</p>' : ''}`
+    ${result ? `<p class="cw-auto-err">${esc(result)}</p>` : ''}
+    ${lock && !applying ? '<p class="cw-ro">Finish other changes and close the game to apply.</p>' : ''}`
 }
 
 function box(where: string): string {
@@ -129,9 +147,14 @@ function redraw(): void {
   const html = inner()
   for (const n of document.querySelectorAll<HTMLElement>('[data-cw-auto-host]')) {
     // keep a controller's or keyboard's place: focus goes back to the same button
-    const focused = (document.activeElement as HTMLElement | null)?.closest('[data-cw-auto-host]') === n ? (document.activeElement as HTMLElement).dataset.cwAuto : undefined
+    const current = document.activeElement as HTMLElement | null
+    const focused = current?.closest('[data-cw-auto-host]') === n ? current.dataset : undefined
     n.innerHTML = html
-    if (focused) (n.querySelector<HTMLElement>(`[data-cw-auto="${focused}"]:not(:disabled)`) ?? n.querySelector<HTMLElement>('button:not(:disabled)'))?.focus()
+    if (focused) {
+      const selector = focused.cwPick ? `[data-cw-pick="${CSS.escape(focused.cwPick)}"]` : `[data-cw-auto="${CSS.escape(focused.cwAuto ?? '')}"]`
+      const next = n.querySelector<HTMLElement>(selector + ':not(:disabled)') ?? n.querySelector<HTMLElement>('button:not(:disabled)')
+      next?.focus({ preventScroll: true })
+    }
   }
 }
 
@@ -164,22 +187,41 @@ async function detect(): Promise<void> {
   redraw()
 }
 
-async function applyPlan(): Promise<void> {
+async function applyPlan(mark: string | undefined): Promise<void> {
   const p = plan()
-  if (!p || !host || host.running() || applying) return
+  if (!p || !host || host.running() || applying || !p.picked.count) return
+  if (mark !== p.mark) {
+    result = 'Settings changed. Review the new choices and apply again.'
+    redraw()
+    return
+  }
   applying = true
+  result = ''
   redraw()
+  const { ops, fps } = p.picked
+  let wroteSwitches = false
   try {
-    if (p.ops.length) await host.setSwitches(p.ops)
-    if (p.fps !== null) await host.setFrameRate(p.fps)
-    appliedCap = p.fps ?? 0
-    // a failed write shows its own notice (main.ts) and leaves the changes listed
-    const left = plan()
-    phase = left && left.rows.length ? 'ready' : 'applied'
+    if (ops.length) {
+      if (!await host.setSwitches(ops, p.revision)) {
+        result = 'Run settings were not saved. Review the choices and try again.'
+        return
+      }
+      wroteSwitches = true
+    }
+    if (fps !== null && !await host.setFrameRate(fps, p.currentCap)) {
+      result = (wroteSwitches ? 'Run settings saved. ' : '') + 'Frame cap was not saved. Check the current value and try again.'
+      return
+    }
+    appliedCap = fps ?? 0
+    appliedSwitches = ops.length
+    phase = 'applied'
+    closeReoffer()
+  } catch (e) {
+    result = (wroteSwitches ? 'Run settings saved. ' : '') + String(e)
   } finally {
     applying = false
+    redraw()
   }
-  redraw()
 }
 
 /* ---- "new recommended settings for your pc" after an update (the idea of clancy-larp's m_reco_new) ---- */
@@ -199,16 +241,12 @@ function remember(seen: PickSeen): void {
 /** the home's card; empty unless an update changed what auto settings would pick */
 export function reofferHtml(): string {
   if (!reofferShown) return ''
-  const p = plan()
-  const lock = host?.running() ?? false
-  const list = p?.rows.length
-    ? `<ul class="cw-auto-list">${p.rows.map(r => `<li><span class="cw-auto-k">${esc(r.label)}:</span> <span class="cw-auto-v">${esc(r.from)} to ${esc(r.to)}</span></li>`).join('')}</ul>`
-    : ''
+  if (!plan()?.rows.length) return ''
   return `
     <section class="cw-safe-offer cw-reoffer" aria-label="New recommended settings">
       <span class="dot warn" aria-hidden="true"></span>
-      <span class="cw-safe-text">New recommended settings for your PC after the update.${list}</span>
-      <button type="button" class="btn sm primary" data-cw-auto="re-apply"${lock || applying ? ' disabled title="Close the game first"' : ''}>Apply</button>
+      <span class="cw-safe-text">New recommended settings for your PC after the update.</span>
+      <button type="button" class="btn sm primary" data-cw-auto="review">Review changes</button>
       <button type="button" class="btn sm ghost" data-cw-auto="re-keep"${applying ? ' disabled' : ''}>Keep mine</button>
     </section>`
 }
@@ -263,17 +301,30 @@ function onClick(event: MouseEvent): void {
   event.preventDefault()
   const what = btn.dataset.cwAuto
   if (what === 'detect') void detect()
-  else if (what === 'apply') void applyPlan()
-  else if (what === 're-apply') void applyPlan().then(() => (phase === 'applied' ? closeReoffer() : drawReoffer()))
-  else if (what === 're-keep') {
-    closeReoffer()
-    phase = 'kept'
+  else if (what === 'apply') void applyPlan(btn.dataset.cwReviewed)
+  else if (what === 'review') {
+    phase = 'ready'
+    host?.openReview()
+    const section = document.querySelector<HTMLElement>('[data-cw-auto-host="setup"]')
+    section?.scrollIntoView({ block: 'center' })
+    section?.querySelector<HTMLElement>('input:enabled')?.focus({ preventScroll: true })
+  } else if (what === 'toggle') {
+    const p = plan()
+    if (!p || applying || host?.running()) return
+    const clear = p.rows.length === p.picked.count
+    for (const r of p.rows) {
+      if (clear) skipped.add(r.key)
+      else skipped.delete(r.key)
+    }
     redraw()
-  }
-  else if (what === 'keep') {
+  } else if (what === 're-keep' || what === 'keep') {
+    closeReoffer()
+    result = ''
     phase = 'kept'
     redraw()
   } else if (what === 'show') {
+    skipped.add(CAP_KEY)
+    result = ''
     phase = found ? 'ready' : 'idle'
     redraw()
   }
@@ -287,4 +338,11 @@ export function initAutoset(h: AutosetHost): void {
   if (started) return
   started = true
   document.addEventListener('click', onClick)
+  document.addEventListener('change', event => {
+    const input = event.target
+    if (!(input instanceof HTMLInputElement) || !input.dataset.cwPick || input.disabled || applying) return
+    if (input.checked) skipped.delete(input.dataset.cwPick)
+    else skipped.add(input.dataset.cwPick)
+    redraw()
+  })
 }

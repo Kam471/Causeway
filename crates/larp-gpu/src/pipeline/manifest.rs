@@ -17,7 +17,8 @@
 //! shader replacements, the driver, the static samplers' places
 //! (`super::samplers`), the host's D3D12 runtime and the environment's
 //! switches. The file holds a hash of all of them ([`Parts`]); a file of
-//! another identity is not read, and the next save writes it anew. A name
+//! another identity is never used. A few otherwise independent profiles
+//! can be kept side by side (see `slots`). A name
 //! with this run's own sampler places is never kept ([`note`]). A pipeline
 //! passed over by the manifest still has its blob checked on disk
 //! (`super::blobs::on_disk`), so a missing or deleted blob is made as before.
@@ -40,7 +41,9 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
+
+mod slots;
 
 const FILE: &str = "warm-manifest-v1.bin";
 const MAGIC: &[u8; 8] = b"VICMAN01";
@@ -56,7 +59,18 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 80] = [
+const RUNTIME_ONLY: [&str; 88] = [
+    "LARP_PAD_MIXER_GUARD",
+    "LARP_DS_BT_HAPTICS",
+    // Only the CPU bookkeeping for pending releases changes.
+    "LARP_RETIRE_GROUPS",
+    "LARP_FG_REPORT",
+    "LARP_FPS_MONITOR",
+    "LARP_XMA_BLOCK_COPY",
+    // Only changes which manifest file holds the unchanged identity.
+    "LARP_WARM_PROFILES",
+    // Direct presentation scheduling never changes a pipeline or shader.
+    "LARP_NGX_PACING",
     // The floor applies when creating a dynamic sampler, never to shaders or static samplers.
     "LARP_ANISOTROPY",
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
@@ -412,7 +426,7 @@ struct Loaded {
     mode: Mode,
     path: PathBuf,
     identity: [u8; IDENTITY],
-    state: Mutex<State>,
+    state: RwLock<State>,
 }
 
 struct State {
@@ -425,8 +439,8 @@ static MANIFEST: OnceLock<Loaded> = OnceLock::new();
 /// One save at a time, in the order their contents were taken.
 static FLUSHING: Mutex<()> = Mutex::new(());
 
-fn state(loaded: &Loaded) -> std::sync::MutexGuard<'_, State> {
-    loaded.state.lock().unwrap_or_else(|e| e.into_inner())
+fn write_state(loaded: &Loaded) -> std::sync::RwLockWriteGuard<'_, State> {
+    loaded.state.write().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Reads the manifest of this build, if it is on (`make::listed`, before
@@ -447,7 +461,8 @@ pub(crate) fn load() {
     };
     let began = std::time::Instant::now();
     let Some(identity) = identity_now(dir) else { return };
-    let path = dir.join(FILE);
+    let path = slots::select(dir, &identity, slots::enabled(std::env::var("LARP_WARM_PROFILES").ok().as_deref()));
+    let profile = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let (entries, found) = match std::fs::read(&path) {
         Ok(bytes) => match decode(&bytes, &identity) {
             Some(entries) => (entries, "this build's"),
@@ -460,13 +475,13 @@ pub(crate) fn load() {
         }
     };
     let count = entries.len();
-    let loaded = Loaded { mode, path, identity, state: Mutex::new(State { entries, dirty: false }) };
+    let loaded = Loaded { mode, path, identity, state: RwLock::new(State { entries, dirty: false }) };
     if MANIFEST.set(loaded).is_err() {
         return;
     }
     let ms = began.elapsed().as_millis() as u64;
     if count > 0 {
-        tracing::info!(entries = count, ?mode, ms, "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed");
+        tracing::info!(entries = count, ?mode, ms, %profile, "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed");
     } else if found == STALE {
         // Every pipeline is then described again (a minute or more): say
         // so where a release build's log shows it.
@@ -476,7 +491,7 @@ pub(crate) fn load() {
             "pipeline warm manifest: made under another build, driver or another setting a pipeline depends on; not used, written anew"
         );
     } else {
-        tracing::debug!(file = found, ?mode, ms, "pipeline warm manifest: no entries");
+        tracing::info!(file = found, ?mode, ms, %profile, "pipeline warm manifest: no entries");
     }
 }
 
@@ -486,10 +501,12 @@ pub(crate) fn mode() -> Mode {
 }
 
 /// The blob's name the manifest has for the title pipeline with `key`.
-pub(crate) fn expected(key: &str) -> Option<String> {
+pub(super) fn expected(key: &str) -> Option<BlobName> {
     let loaded = MANIFEST.get()?;
     let key = hex16(key)?;
-    let name = *state(loaded).entries.get(&key)?;
+    // Copy only the ID while sharing the lock. Conversion and the independent
+    // writer queue / disk existence check both run outside it (VODKA #3405).
+    let name = *loaded.state.read().unwrap_or_else(|e| e.into_inner()).entries.get(&key)?;
     Some(to_hex(&name))
 }
 
@@ -501,7 +518,7 @@ pub(crate) fn expected(key: &str) -> Option<String> {
 /// and would pass the pipeline over for an older one of another name.
 pub(crate) fn note(key: &str, name: Option<String>, run_own: bool) {
     let Some(loaded) = MANIFEST.get() else { return };
-    let mut state = state(loaded);
+    let mut state = write_state(loaded);
     if described_into(&mut state.entries, key, name.as_deref(), run_own) {
         state.dirty = true;
     }
@@ -524,7 +541,7 @@ fn note_into(entries: &mut Entries, key: &str, name: &str) -> bool {
 /// Drops the entry of the title pipeline with `key`.
 pub(crate) fn forget(key: &str) {
     let (Some(loaded), Some(key)) = (MANIFEST.get(), hex16(key)) else { return };
-    let mut state = state(loaded);
+    let mut state = write_state(loaded);
     if state.entries.remove(&key).is_some() {
         state.dirty = true;
     }
@@ -555,7 +572,7 @@ pub(crate) fn flush() -> Option<io::Result<usize>> {
     let loaded = MANIFEST.get()?;
     let _one = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
     let entries: Vec<([u8; 16], [u8; 16])> = {
-        let mut state = state(loaded);
+        let mut state = write_state(loaded);
         if !state.dirty {
             return None;
         }
@@ -575,7 +592,7 @@ pub(crate) fn flush() -> Option<io::Result<usize>> {
             Some(Ok(count))
         }
         Err(e) => {
-            state(loaded).dirty = true;
+            write_state(loaded).dirty = true;
             Some(Err(e))
         }
     }
@@ -644,12 +661,26 @@ fn hex16(text: &str) -> Option<[u8; 16]> {
     Some(bytes)
 }
 
-fn to_hex(bytes: &[u8; 16]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(32), |mut text, b| {
-        let _ = write!(text, "{b:02x}");
-        text
-    })
+/// A manifest hit still checks the same path. Its fixed-width name needs
+/// no heap allocation or formatting machinery, even in verification mode.
+pub(super) struct BlobName([u8; 32]);
+
+impl std::ops::Deref for BlobName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("hex digits are ASCII")
+    }
+}
+
+fn to_hex(bytes: &[u8; 16]) -> BlobName {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut text = [0; 32];
+    for (pair, &byte) in text.chunks_exact_mut(2).zip(bytes) {
+        pair[0] = HEX[(byte >> 4) as usize];
+        pair[1] = HEX[(byte & 15) as usize];
+    }
+    BlobName(text)
 }
 
 /// What a blob's name follows from, beyond the title pipeline's key.
@@ -898,6 +929,8 @@ mod tests {
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
             "LARP_FENCE_NO_INIT", "LARP_TEX_BLOCK_STREAMING", "LARP_TEX_BLOCK_MB", "LARP_UPLOAD_ARENA_SHARED",
             "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL", "LARP_ANISOTROPY",
+            "LARP_NGX_PACING", "LARP_FG_REPORT", "LARP_WARM_PROFILES", "LARP_XMA_BLOCK_COPY",
+            "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
             "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_TEXHEAP_RETRY", "LARP_DESCRIPTOR_HEAP_RETRY", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
@@ -1098,6 +1131,16 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), twice);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file left");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_names_match_the_disk_format_for_every_byte() {
+        for b in u8::MIN..=u8::MAX {
+            let bytes = [b; 16];
+            let name = to_hex(&bytes);
+            assert_eq!(&*name, format!("{b:02x}").repeat(16));
+            assert_eq!(hex16(&name), Some(bytes));
+        }
     }
 
     #[test]

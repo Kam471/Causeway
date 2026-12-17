@@ -1,5 +1,5 @@
 import type { SessionRecap } from './recap.ts'
-import { formatDuration, formatWhen } from './recap.ts'
+import { formatDuration, formatWhen, singleShare } from './recap.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
@@ -42,6 +42,10 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   if (a.longestHitchMs != null || b.longestHitchMs != null) {
     metrics.push({ label: 'Longest hitch (ms)', a: valid(a.longestHitchMs ?? null), b: valid(b.longestHitchMs ?? null), digits: 0 })
   }
+  const oneA = singleShare(a), oneB = singleShare(b)
+  if (oneA !== null || oneB !== null) {
+    metrics.push({ label: 'Streamline 1× samples (%)', a: oneA, b: oneB, digits: 2 })
+  }
   const fields = [
     ['Resolution', a.resolution, b.resolution],
     ['Upscaler', a.upscaler, b.upscaler],
@@ -52,6 +56,7 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   ]
   const changed = fields.filter(([, x, y]) => x && y && x !== y)
   const notes: string[] = []
+  if (a.fgBackgroundReports || b.fgBackgroundReports) notes.push('The game was in the background at some Streamline checks.')
   if (!a.cleanEnd || !b.cleanEnd) notes.push('One or both runs ended unexpectedly.')
   if (Math.min(a.seconds, b.seconds) < 60) notes.push('At least one run is shorter than a minute.')
   if (fields.some(([, x, y]) => !x || !y)) notes.push('Some graphics settings were not logged.')

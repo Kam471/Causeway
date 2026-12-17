@@ -1,40 +1,44 @@
-## Causeway v2.0.0
+## Causeway 2.1.0 · Layer v46
 
-Causeway 2 brings a redesigned launcher, local session comparisons and a new texture filtering option in layer v45. Your profiles and saved palette carry over.
+**See a hitch in the frame-time graph, compare the next run and switch frame generators without losing your multiplier.** The launcher also has a new first-run tour and can update when you quit.
 
-**Co-op players should update together.** Hosts and guests need [FasterMP p11.199 (sixm build 194)](https://github.com/traidy2222/FasterMP/releases/tag/p11.199). Multiplayer stays off by default.
+[Installation and upgrades](https://github.com/Kam471/Causeway/blob/v2.1.0/docs/install.md) · [Performance measurements](https://github.com/Kam471/Causeway/blob/v2.1.0/docs/performance.md) · [Co-op guide](https://github.com/Kam471/Causeway/blob/v2.1.0/docs/multiplayer.md)
 
-### A quieter Play screen
+### Start here
 
-- **Coast** puts Play, profiles, the frame cap and runtime downloads up front. Open Game settings for Graphics, Controls, Weather, Co-op and Favorites. You can select the new palette under Settings → Appearance.
-- Press **Ctrl+K** to find a page, command or switch. Paste a switch name to jump straight to it. Exact names take priority over related controls. Star switches to keep them on Play. Favorites follow the current profile and stay on this PC. The New filter uses the changes since your last build and keeps known switches in their usual categories.
-- **Settings** now has six sections. **Optional runtimes** takes you straight to Game files and add-ons. Passed PC checks and advanced update controls fold away.
+- **Returning players** see the four V2 highlights once on the next normal launch. Pause, skip or use the arrow keys. Replay the tour in **Settings → Appearance**. It respects reduced motion.
+- **New players** can continue into PC checks and choose individual recommendations. The frame cap stays unchecked. Review add-ons before installing any of them.
+- **Automatic launcher updates** download in the background, verify the ZIP against the release checksum and install on a normal quit. Next time you open Causeway, the new version is ready. Closing to the tray keeps the app open. You can still update immediately in **Updates**. Older versions use their existing updater for this first upgrade.
 
-### Compare two runs
+### Find a stutter
 
-Open **Play → Session history** and choose two runs. Swap them to change the baseline. The chart shows base FPS before frame generation. Compare the median, 10th percentile, hitches per minute, longest hitch and recorded graphics settings. Short or interrupted runs carry a warning. Test the same route with a warm cache several times before drawing conclusions.
+Open **More → FPS monitor**. Freeze the graph, inspect a frame and compare rendered FPS with reported output. In game, press **F9 twice** from Off for the new overlay. Session history shows how often Streamline reported 1× and whether the game had focus at the time.
 
-History loads on demand. The launcher reuses summaries of unchanged rotated logs and always rereads the active log.
+**Direct NGX** can now present generated frames on a separate queue and space them from GPU completion. In **Play → Game settings → Graphics**, pick Streamline or NGX before starting. Frame Warp still requires Streamline. You can turn off **Direct NGX pacing** to compare the old behavior.
 
-### Settings and add-ons
+**If Streamline stays at 1× after a pause**, check the monitor for video memory use above the Windows budget. The session recap flags repeated refusals (result 39) even when the provider sends no valid FPS samples. It also shows whether a later report confirmed recovery. You can review Frame Warp without switching providers.
 
-- **Support** now previews changes and resets before you apply shared settings. A full `CAUSEWAY1` code replaces shareable choices. Plain lines and JSON affect only listed switches. Undo is available from Support. A stale preview cannot overwrite newer choices.
-- Co-op names, invites and local paths stay out of shared settings. Codes from a default setup work too.
-- **VISE 0.6.2** is available through the optional add-on manager. Updating the runner keeps local settings and additional plugins.
-- Co-op checks the downloaded archives and the installed client and server binaries against pinned SHA-256 hashes. If copying fails, the helper attempts to restore the previous files. Server configuration and admin lists are preserved.
+On an RTX 5070 Ti at 5120 × 1440 HDR with a 30 FPS render cap and 4× generation, direct NGX went from **84.0 to 114.5 displayed FPS** downtown. The 99th-percentile gap fell from **41.3 to 14.5 ms**. The night drive still favored Streamline for consistent spacing. These figures come from warm, alternating runs on one PC.
 
-### Layer v45
+At 2×, intervals over 25 ms dropped from 81 to 10 across two city passes. The longest single gap grew from 31 to 42 ms. Occasional hitches remain.
 
-**Shader set** distinguishes Automatic from Translator only. Automatic keeps both lines of the release script, so the layer can fall back to translation when the bundled folder is missing.
+Layer v46 also keeps up to four warm pipeline indexes, groups completed GPU resources for cleanup and copies decoded audio in blocks at normal gain. The shader cache key is unchanged. If shader preparation takes over your CPU, search **Ctrl+K** for **Shader compile threads**.
 
-Choose **Play → Game settings → Graphics → Texture filtering**. Original is the default. Pick 2x, 4x, 8x or 16x to set a minimum for dynamic textures that already use anisotropic filtering. Higher levels may cost GPU time. One-tap point, comparison, min/max and static samplers stay unchanged. The setting does not change the shader cache key. Adapted from VIctory Bogdy via [clancy-larp](https://github.com/ka1qux/clancy-larp).
+### Saves, friends and add-ons
 
-Checks covered launcher interactions and upgrades, session analysis, GPU sampler behavior, archive integrity and co-op file replacement. In-game performance and live multiplayer were not tested for this release.
+- Save import distinguishes copies of the same slot, warns about older saves and checks the selected files again before replacement.
+- Joining a friend waits for the current invite to save. Temporary join settings are restored after play. Offline tests covered the helper and the pinned client and server archives. A live multiplayer session remains untested.
+- Find add-ons by purpose in **Settings**. **VI-Ultrawide 0.1.11** can be disabled without losing your layout. **VISE 0.7.1** includes the pause-map fix. Both are optional.
+- DualSense haptics can play over Bluetooth. This experimental feature is on when haptics and rumble are enabled. Wired USB audio takes priority. The controller mixer can skip a busy block instead of delaying game audio. See the latest output message in **Settings → Controls → Controller check**. Report and handoff tests passed. Physical vibration over Bluetooth still needs a hands-on check. Search **Bluetooth haptics** to go back to standard rumble.
+- The launcher distinguishes a Windows commit limit error from a video memory error so you can address the right problem.
 
-### Downloads
+### Pick one download
 
-**Recommended** — Run the x64 setup to install for your Windows user. Administrator rights are not required. It includes the layer, scripts and compiled shader replacements. Choose an empty play folder and your game folder on first start. Existing installations keep saves, settings and cache. The installer is unsigned and Windows SmartScreen may warn about an unknown publisher.
+| Download | How to start |
+| --- | --- |
+| **x64 setup** | Install for your Windows user. Open Causeway from Start and choose your play folder and game folder. |
+| **Portable ZIP** | Extract to a writable folder. Run `play\configure.cmd` once, then open `Causeway.cmd`. |
 
-**Portable** — Unzip the release, run `play\configure.cmd` once to choose your game folder, then start `Causeway.cmd`. See the [installation guide](https://github.com/Kam471/Causeway/blob/main/docs/install.md).
+Keep your existing play folder on upgrade. The launcher and the game layer update separately. Custom scripts keep their layer until you update it yourself. **The new F9 monitor, direct NGX pacing and Bluetooth haptics require v46.**
 
-You need your own copy of the Xbox Series build 1.0.2.1. Both downloads exclude game files, DLSS, Streamline and SDL3. Check the setup and zip against `SHA256SUMS` or the corresponding `.sha256` file. The zip includes `SOURCE.txt`. See [credits](https://github.com/Kam471/Causeway/blob/main/CREDITS.md) for the projects and contributors behind Causeway.
+You need your own legally obtained Xbox Series build 1.0.2.1. Neither download includes the game, DLSS, Streamline or SDL3. The installer is unsigned. Compare the SHA-256 of your download with `SHA256SUMS`. The portable ZIP includes `SOURCE.txt`. See [credits](https://github.com/Kam471/Causeway/blob/v2.1.0/CREDITS.md) for the projects and contributors behind this release.

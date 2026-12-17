@@ -228,6 +228,16 @@ pub struct Profile {
 
 /// A layer switch the launcher can opt into even when the daily script has no line for it.
 pub const ANISOTROPY_SWITCH: &str = "LARP_ANISOTROPY";
+const PIPELINE_WORKERS: &str = "LARP_PIPELINE_WORKERS";
+const NGX_PACING: &str = "LARP_NGX_PACING";
+const FPS_MONITOR: &str = "LARP_FPS_MONITOR";
+const PERF_OVERLAY: &str = "LARP_PERF_OVERLAY";
+const FG_REPORT: &str = "LARP_FG_REPORT";
+const WARM_PROFILES: &str = "LARP_WARM_PROFILES";
+const RETIRE_GROUPS: &str = "LARP_RETIRE_GROUPS";
+const XMA_BLOCK_COPY: &str = "LARP_XMA_BLOCK_COPY";
+const BT_HAPTICS: &str = "LARP_DS_BT_HAPTICS";
+const MIXER_GUARD: &str = "LARP_PAD_MIXER_GUARD";
 pub const FRAME_WARP_SWITCH: &str = "LARP_FRAME_WARP";
 pub const FRAME_WARP_WITH_FG_SWITCH: &str = "LARP_FRAME_WARP_WITH_FG";
 pub const FRAME_WARP_FG_FIELD_SWITCH: &str = "LARP_FRAME_WARP_FG_FIELD";
@@ -255,7 +265,35 @@ pub struct OptionalSwitch {
     pub def_val: &'static str,
 }
 
+impl OptionalSwitch {
+    /// Inject only controls a recognized layer understands. A stored choice
+    /// stays visible across a rollback so it can still be cleared.
+    pub fn visible(&self, layer: u32, configured: bool) -> bool {
+        let minimum = match self.name {
+            NGX_PACING | FG_REPORT | FPS_MONITOR | PERF_OVERLAY | WARM_PROFILES | RETIRE_GROUPS | XMA_BLOCK_COPY | BT_HAPTICS | MIXER_GUARD => 46,
+            ANISOTROPY_SWITCH => 45,
+            PIPELINE_WORKERS => 44,
+            _ => 0,
+        };
+        configured || layer >= minimum
+    }
+}
+
+const fn optional_off(name: &'static str, note: &'static str, section: &'static str) -> OptionalSwitch {
+    OptionalSwitch { name, note, section, line_val: "\"0\"", line_off: true, def_val: "\"0\"" }
+}
+
 pub const OPTIONAL_SWITCHES: &[OptionalSwitch] = &[
+    optional_off(NGX_PACING, "Direct NGX only. Set to 0 for the original graphics queue.", "Frame generation and shaders"),
+    optional_off(FG_REPORT, "Include the share of single-frame samples in Streamline status reports.", "Diagnostics and folders"),
+    optional_off(FPS_MONITOR, "Set to 0 to restore the old F9 cycle and omit the local monitor readings.", "Diagnostics and folders"),
+    OptionalSwitch { name: PERF_OVERLAY, note: "Select the F9 view at startup. Leave unset to keep in-game settings.", section: "Diagnostics and folders", line_val: "\"monitor\"", line_off: true, def_val: "\"monitor\"" },
+    optional_off(WARM_PROFILES, "Remember up to four pipeline indexes per cache folder.", "Performance"),
+    optional_off(RETIRE_GROUPS, "Check GPU objects waiting on the same submission together.", "Performance"),
+    optional_off(BT_HAPTICS, "Use the pad mix over Bluetooth when no wired DualSense is playing.", "Input and controller"),
+    optional_off(MIXER_GUARD, "Skip idle controller audio and avoid mixer stalls.", "Input and controller"),
+    optional_off(XMA_BLOCK_COPY, "Copy decoded XMA audio in blocks at normal gain.", "Audio"),
+    OptionalSwitch { name: PIPELINE_WORKERS, note: "Leave unset for automatic sizing. Explicit preload thread settings take priority.", section: "Performance", line_val: "\"4\"", line_off: true, def_val: "\"4\"" },
     OptionalSwitch { name: ANISOTROPY_SWITCH, note: "Layer v45 and newer. Unset keeps the original texture filtering.", section: "Picture", line_val: "\"16\"", line_off: true, def_val: "\"16\"" },
     OptionalSwitch { name: FRAME_WARP_SWITCH, note: "Experimental NVIDIA Reflex 2 Frame Warp. Needs nvngx_latewarp.dll you supply; never bundled.", section: "Frame generation and shaders", line_val: "\"on\"", line_off: false, def_val: "\"off\"" },
     OptionalSwitch { name: FRAME_WARP_WITH_FG_SWITCH, note: "Frame Warp with frame generation: on by default (unset); 0 rolls back to FG-off only. Read at launch.", section: "Frame generation and shaders", line_val: "\"0\"", line_off: true, def_val: "\"0\"" },
@@ -289,6 +327,9 @@ fn quoted_content(val: &str) -> Option<&str> {
 fn optional_allowed(name: &str, val: &str) -> bool {
     let content = quoted_content(val).map(str::trim).unwrap_or("");
     match name {
+        NGX_PACING | FG_REPORT | FPS_MONITOR | WARM_PROFILES | RETIRE_GROUPS | XMA_BLOCK_COPY | BT_HAPTICS | MIXER_GUARD => matches!(content, "0" | "1"),
+        PIPELINE_WORKERS => matches!(content.parse::<u32>(), Ok(1..=24)),
+        PERF_OVERLAY => matches!(content.to_ascii_lowercase().as_str(), "0" | "1" | "off" | "mini" | "small" | "monitor" | "medium"),
         ANISOTROPY_SWITCH => {
             let value = content.strip_suffix(['x', 'X']).unwrap_or(content);
             matches!(content, "0" | "off" | "title") || matches!(value.parse::<u32>(), Ok(2..=16))
@@ -305,6 +346,9 @@ fn optional_allowed(name: &str, val: &str) -> bool {
 /// The explicit value `set(..., on=true, val=None)` writes for an optional switch.
 fn optional_on_default(name: &str) -> &'static str {
     match name {
+        NGX_PACING | FG_REPORT | FPS_MONITOR | WARM_PROFILES | RETIRE_GROUPS | XMA_BLOCK_COPY | BT_HAPTICS | MIXER_GUARD => "\"0\"",
+        PIPELINE_WORKERS => "\"4\"",
+        PERF_OVERLAY => "\"monitor\"",
         ANISOTROPY_SWITCH => "\"16\"",
         FRAME_WARP_SWITCH => "\"on\"",
         FRAME_WARP_WITH_FG_SWITCH | FRAME_WARP_FG_FIELD_SWITCH => "\"1\"",
@@ -330,7 +374,20 @@ fn optional_value_ok(daily: &Daily, name: &str, val: &str) -> bool {
 }
 
 pub fn optional_run_line(name: &str, val: &str) -> String {
-    let feature = if name == ANISOTROPY_SWITCH { "texture filtering" } else { "Reflex 2 Frame Warp" };
+    let feature = match name {
+        ANISOTROPY_SWITCH => "texture filtering",
+        NGX_PACING => "direct NGX timing",
+        FG_REPORT => "Streamline status",
+        FPS_MONITOR => "FPS monitor",
+        PERF_OVERLAY => "F9 starting view",
+        WARM_PROFILES => "pipeline indexes",
+        RETIRE_GROUPS => "GPU object releases",
+        XMA_BLOCK_COPY => "block audio copies",
+        BT_HAPTICS => "DualSense Bluetooth haptics",
+        MIXER_GUARD => "Controller audio guard",
+        PIPELINE_WORKERS => "shader compile threads",
+        _ => "Reflex 2 Frame Warp",
+    };
     format!("$env:{name} = {val}  # added by Causeway ({feature})")
 }
 
@@ -853,10 +910,15 @@ pub struct RunSummary {
     pub fault: String,
 }
 
-/// Known crash signs, first match wins: (needles, lowercase; what it means).
+const MEMORY: &str = "it ran out of memory";
+const COMMIT: &str = "Windows reached its memory commit limit";
+const VRAM: &str = "the graphics card ran out of video memory";
+
+/// Known crash signs. A specific fault takes priority over memory
+/// pressure, which the allocator can recover from. The distinction
+/// between commitment and VRAM follows Tequila 0.3.0's launcher.
 const CAUSES: &[(&[&str], &str)] = &[
     (&["0x887a0005", "device_removed", "0x887a0006", "device_hung", "0x887a0007", "device_reset", "vk_error_device_lost"], "the graphics driver reset (a gpu crash)"),
-    (&["out of memory", "out_of_device_memory", "out_of_host_memory", "e_outofmemory"], "it ran out of memory"),
     // A real Rust panic. The copyslab/one-maker "(must be zero; said once)" ERROR is a
     // warning (a slab miss), not a panic: treating it as the crash cause hid the
     // title's own unhandled exception later in the log.
@@ -865,11 +927,17 @@ const CAUSES: &[(&[&str], &str)] = &[
     // An unhandled exception raised inside the title image (e.g. 0xc0000094 divide by
     // zero); access violations above keep their own cause and fault offset.
     (&["unhandled exception 0x"], "the game crashed inside the title (unhandled Windows exception)"),
+    (&["windows commit limit reached", "os error 1455", "error_commitment_limit", "paging file is too small", "0x800705af"], COMMIT),
+    (&["out of vram", "out of video memory", "out_of_device_memory"], VRAM),
+    (&["out of memory", "out_of_host_memory", "e_outofmemory"], MEMORY),
 ];
 
 fn cause_of(line: &str) -> Option<&'static str> {
     static RX: LazyLock<regex::RegexSet> = LazyLock::new(|| {
-        let patterns = CAUSES.iter().map(|(terms, _)| terms.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|"));
+        let patterns = CAUSES.iter().map(|(terms, kind)| {
+            let terms = terms.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
+            if *kind == COMMIT { format!(r"\b(?:{terms})\b") } else { terms }
+        });
         regex::RegexSetBuilder::new(patterns).case_insensitive(true).unicode(false).build().unwrap()
     });
     RX.matches(line).iter().next().map(|i| CAUSES[i].1)
@@ -983,9 +1051,13 @@ pub fn summarize_log(text: &str) -> RunSummary {
             continue;
         }
         s.lines += 1;
-        if s.cause.is_empty() {
+        if matches!(s.cause.as_str(), "" | MEMORY | COMMIT | VRAM) {
             if let Some(what) = cause_of(&line) {
-                s.cause = what.to_owned();
+                // No extra scans during normal play. Refine a general
+                // memory hint, or supersede it with the actual fault.
+                if matches!(s.cause.as_str(), "" | MEMORY) || !matches!(what, MEMORY | COMMIT | VRAM) {
+                    s.cause = what.to_owned();
+                }
             }
         }
         if s.fault.is_empty() {
@@ -1705,6 +1777,29 @@ $env:LARP_C = \"1\"
     }
 
     #[test]
+    fn separates_pagefile_failures_and_video_memory_without_hiding_a_crash() {
+        for msg in [
+            "Windows commit limit reached while committing 64 bytes",
+            "E_OUTOFMEMORY (os error 1455)",
+            "0x800705AF",
+            "The paging file is too small for this operation to complete.",
+        ] {
+            assert_eq!(summarize_log(msg).cause, COMMIT);
+        }
+        assert_eq!(summarize_log("GPU thread 1455 started, os error 14550").cause, "");
+        assert_eq!(summarize_log("commit limit 64 GB, VRAM budget 6 GB").cause, "");
+        assert_eq!(summarize_log("E_OUTOFMEMORY").cause, MEMORY);
+        assert_eq!(summarize_log("out of memory\nOut of VRAM").cause, VRAM);
+        assert_eq!(summarize_log("VK_ERROR_OUT_OF_DEVICE_MEMORY").cause, VRAM);
+        assert_eq!(summarize_log("os error 1455\nE_OUTOFMEMORY").cause, COMMIT);
+        assert_eq!(summarize_log("out of VRAM\nDEVICE_HUNG").cause, CAUSES[0].1);
+        let panic = summarize_log("thread panicked at game.rs\nout of VRAM").cause;
+        assert_eq!(panic, summarize_log("os error 1455\nthread panicked at game.rs").cause);
+        assert_eq!(panic, summarize_log("thread panicked at game.rs: out of memory").cause);
+        assert!(panic.contains("panic"));
+    }
+
+    #[test]
     fn log_summary_names_the_first_crash_sign() {
         let s = summarize_log("2026-12-10T08:00:00Z ERROR host::gpu: present failed: 0x887A0005\nthread 'x' panicked at src/a.rs\n");
         assert_eq!(s.cause, "the graphics driver reset (a gpu crash)");
@@ -1800,6 +1895,54 @@ $env:LARP_C = \"1\"
         set(&mut st, &d, FRAME_WARP_SWITCH, false, None);
         assert!(st.overrides.is_empty());
         assert!(rewrite(&d, &st).0.iter().all(|l| !l.contains("LARP_FRAME_WARP")));
+    }
+
+    #[test]
+    fn custom_scripts_get_only_supported_controls_and_only_choices_enter_the_run_copy() {
+        let daily = Daily::parse("$env:LARP_ALPHA = \"1\"\r\n$logs = Join-Path $here 'logs'\r\n");
+        let mut st = State::default();
+        for name in [NGX_PACING, FG_REPORT, FPS_MONITOR, WARM_PROFILES, RETIRE_GROUPS, XMA_BLOCK_COPY, BT_HAPTICS, MIXER_GUARD] {
+            let row = optional_info(name).unwrap();
+            assert!(!row.visible(45, false));
+            assert!(row.visible(46, false));
+            assert!(row.visible(44, true));
+            assert_eq!(optional_default(name), Some(Value { on: false, val: "\"0\"".into() }));
+            assert!(!st.set(&daily, name, true, Some("\"2\"".into())));
+            assert!(st.set(&daily, name, true, Some("\"0\"".into())));
+        }
+        let view = optional_info(PERF_OVERLAY).unwrap();
+        assert!(!view.visible(45, false));
+        assert!(view.visible(46, false));
+        assert!(!st.set(&daily, PERF_OVERLAY, true, Some("\"unknown\"".into())));
+        for choice in ["0", "mini", "medium", "monitor"] {
+            assert!(st.set(&daily, PERF_OVERLAY, true, Some(format!("\"{choice}\""))));
+        }
+        let threads = optional_info(PIPELINE_WORKERS).unwrap();
+        assert!(!threads.visible(0, false));
+        assert!(threads.visible(44, false));
+        for bad in ["\"0\"", "\"-1\"", "\"25\"", "\"1.5\"", "\"auto\"", "\"2\"; x"] {
+            assert!(!st.set(&daily, PIPELINE_WORKERS, true, Some(bad.into())));
+        }
+        for n in [1, 3, 24] {
+            assert!(st.set(&daily, PIPELINE_WORKERS, true, Some(format!("\"{n}\""))));
+        }
+        let (out, changed) = rewrite(&daily, &st);
+        let controls = [NGX_PACING, FG_REPORT, FPS_MONITOR, PERF_OVERLAY, WARM_PROFILES, RETIRE_GROUPS, XMA_BLOCK_COPY, BT_HAPTICS, MIXER_GUARD, PIPELINE_WORKERS];
+        assert_eq!(changed.len(), controls.len());
+        assert_eq!(out[1..=controls.len()], changed);
+        assert!(out[1 + controls.len()].starts_with("$logs"));
+        assert!(out.contains(&optional_run_line(BT_HAPTICS, "\"0\"")));
+        assert!(out.contains(&optional_run_line(MIXER_GUARD, "\"0\"")));
+        assert!(out.contains(&optional_run_line(PERF_OVERLAY, "\"monitor\"")));
+        assert!(out.contains(&optional_run_line(PIPELINE_WORKERS, "\"24\"")));
+        assert!(out.iter().all(|l| !l.contains("Frame Warp")));
+        st.prune(&daily);
+        assert_eq!(diff(&daily, &st).len(), controls.len());
+        for name in controls {
+            assert!(st.set(&daily, name, false, None));
+        }
+        assert_eq!(rewrite(&daily, &st).0, daily.lines);
+        assert!(st.overrides.is_empty());
     }
 
     #[test]

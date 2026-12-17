@@ -1,0 +1,300 @@
+//! The F9 monitor, painted on the panel thread. The large rates share
+//! one interval. The plot is one point per rendered frame, never one per
+//! generated picture. Inspired by Kelvaroq's performance panel.
+
+use super::canvas::{Align, Canvas};
+use super::paint::Snapshot;
+use crate::overlay::{panels, perf};
+
+pub(super) const POINTS: usize = 120;
+const WIDTH: f32 = 324.;
+const HEIGHT: f32 = 242.;
+type Rgb = [u8; 3];
+const PAPER: Rgb = [247, 249, 255];
+const LABEL: Rgb = [181, 200, 224];
+const CORAL: Rgb = [255, 154, 126];
+const MINT: Rgb = [118, 235, 203];
+const AMBER: Rgb = [255, 199, 112];
+const BLUE: Rgb = [138, 197, 255];
+
+#[derive(Clone)]
+pub(super) struct Details {
+    pub width: u32,
+    pub provider: &'static str,
+    pub seconds: u32,
+    pub tenth: Option<f32>,
+    pub times: Vec<f32>,
+}
+
+/// Optional readings belong on this worker. In particular, the CPU
+/// counter can walk the process's threads.
+#[derive(Default, Clone, Copy)]
+pub(super) struct System {
+    cpu: Option<f32>,
+    gpu: Option<f32>,
+    vram: Option<(u64, u64)>,
+    focused: Option<bool>,
+}
+
+impl System {
+    pub(super) fn read() -> Self {
+        Self {
+            cpu: perf::cpu_percent().map(|(_, system, _)| system),
+            gpu: perf::monitor::gpu(),
+            vram: perf::monitor::local_memory(),
+            focused: crate::dlssfg::report::foreground(),
+        }
+    }
+}
+
+struct Card(Canvas);
+
+impl Card {
+    fn text(&mut self, x: f32, y: f32, size: f32, color: Rgb, value: &str) -> f32 {
+        let k = self.0.k;
+        let weight = if size >= 14. { 600 } else { 400 };
+        self.0.text(
+            x * k,
+            y * k,
+            size * k,
+            weight,
+            color,
+            1.,
+            Align::Left,
+            value,
+        ) / k
+    }
+
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgb, alpha: f32) {
+        if w <= 0. || h <= 0. {
+            return;
+        }
+        let k = self.0.k;
+        let (left, top) = ((x * k).round() as i32, (y * k).round() as i32);
+        for row in top..(((y + h) * k).round() as i32).max(top + 1) {
+            for col in left..(((x + w) * k).round() as i32).max(left + 1) {
+                self.0.put(col, row, color, alpha);
+            }
+        }
+    }
+
+    fn rate(&mut self, x: f32, label: &str, value: f64, color: Rgb) {
+        self.text(x, 38., 12., LABEL, label);
+        let amount = if value.is_finite() && value > 0. {
+            format!("{value:.0}")
+        } else {
+            "--".into()
+        };
+        let w = self.text(x, 48., 39., color, &amount);
+        self.text(x + w + 6., 69., 12., LABEL, "FPS");
+    }
+
+    fn figure(&mut self, x: f32, label: &str, value: Option<f64>) {
+        self.text(x, 157., 11., LABEL, label);
+        let number = value
+            .filter(|v| *v > 0. && v.is_finite())
+            .map_or_else(|| "--".into(), |v| format!("{v:.1}"));
+        self.text(x, 168., 18., PAPER, &number);
+    }
+
+    fn gauge(
+        &mut self,
+        (x, w): (f32, f32),
+        label: &str,
+        text: &str,
+        ratio: Option<f32>,
+        color: Rgb,
+    ) {
+        let width = self.text(x, 205., 11., LABEL, label);
+        let high = ratio.is_some_and(|r| r >= 0.95) && label == "VRAM";
+        let ink = if high { AMBER } else { color };
+        self.text(x + width + 6., 202., 14., ink, text);
+        self.rect(x, 224., w, 3., LABEL, 0.24);
+        if let Some(r) = ratio {
+            self.rect(x, 224., w * r.clamp(0., 1.), 3., ink, 1.);
+        }
+    }
+
+    fn plot(&mut self, times: &[f32]) {
+        // A fixed baseline makes a stutter visible even after a long stall.
+        // The ceiling is 50 ms. Mark a clipped outlier at the top edge.
+        const LEFT: f32 = 14.;
+        const BOTTOM: f32 = 149.;
+        const W: f32 = 262.;
+        const H: f32 = 54.;
+        self.rect(LEFT, BOTTOM - H, W, H, BLUE, 0.06);
+        for (value, label) in [(1000. / 30., "33"), (1000. / 60., "17")] {
+            let y = BOTTOM - value * H / 50.;
+            self.rect(LEFT, y, W, 1., LABEL, 0.24);
+            self.text(282., y - 5., 10., LABEL, label);
+        }
+        self.text(282., BOTTOM - H - 2., 10., LABEL, "ms");
+        if times.len() < 2 {
+            self.text(24., 114., 12., LABEL, "Collecting frame times...");
+            return;
+        }
+        let mut sorted = times.to_vec();
+        sorted.sort_unstable_by(f32::total_cmp);
+        let hitch = 1.5 * sorted[sorted.len() / 2];
+        let k = self.0.k;
+        let step = W / (POINTS - 1) as f32;
+        let mut previous = None;
+        for (i, &ms) in times.iter().rev().take(POINTS).enumerate() {
+            let x = ((LEFT + W - step * i as f32) * k).round() as i32;
+            let y = (BOTTOM - ms.clamp(0., 50.) * H / 50.) * k;
+            let color = if ms > hitch || ms > 50. { AMBER } else { MINT };
+            if let Some((x0, y0)) = previous {
+                for xi in x..x0 {
+                    let yi: f32 = y + (y0 - y) * (xi - x) as f32 / (x0 - x) as f32;
+                    let next: f32 = y + (y0 - y) * (xi + 1 - x) as f32 / (x0 - x) as f32;
+                    let edge = yi.max(next).round() as i32;
+                    for row in edge..(BOTTOM * k).round() as i32 {
+                        self.0.put(xi, row, color, 0.13);
+                    }
+                    for row in (yi.min(next) - 0.7 * k).round() as i32..=edge {
+                        self.0.put(xi, row, color, 0.98);
+                    }
+                }
+            }
+            previous = Some((x, y));
+        }
+    }
+}
+
+pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
+    let k = (s.height as f32 / 1080. * panels::scale())
+        .clamp(0.75, 3.)
+        .min((d.width.max(1) as f32 * 0.9 / WIDTH).max(0.1))
+        .min((s.height.max(1) as f32 * 0.8 / HEIGHT).max(0.1));
+    let mut canvas = Canvas::new((WIDTH * k).ceil() as u32, (HEIGHT * k).ceil() as u32);
+    canvas.k = k;
+    let mut c = Card(canvas);
+    c.rect(0., 0., WIDTH, 31., BLUE, 0.085);
+    for (x, h) in [(14., 6.), (19., 12.), (24., 9.)] {
+        c.rect(x, 21. - h, 3., h, CORAL, 1.);
+    }
+    c.text(35., 6., 15., PAPER, "CAUSEWAY");
+    let caption = if s.generation.0 > 1 {
+        format!("{}  {}x", d.provider, s.generation.0)
+    } else {
+        "FG off".into()
+    };
+    c.text(125., 9., 12., LABEL, &caption);
+    if sys.focused == Some(false) {
+        c.text(242., 9., 11., AMBER, "Focus lost");
+    } else {
+        c.text(288., 9., 11., CORAL, "F9");
+    }
+    c.rate(14., "Rendered", s.fps, PAPER);
+    c.rect(155., 42., 1., 40., LABEL, 0.24);
+    c.rate(172., "Reported output", s.screen_fps, CORAL);
+    c.plot(&d.times);
+    c.figure(14., "Frame (ms)", Some(s.frame_ms));
+    c.figure(
+        119.,
+        &format!("1% low / {}s", d.seconds),
+        s.counted.then_some(s.low1_fps),
+    );
+    c.figure(
+        217.,
+        &format!("0.1% low / {}s", d.seconds),
+        d.tenth.map(f64::from),
+    );
+    c.rect(14., 196., 296., 1., LABEL, 0.2);
+    let percent = |load: Option<f32>| load.map_or_else(|| "--".into(), |v| format!("{v:.0}%"));
+    c.gauge(
+        (14., 72.),
+        "CPU",
+        &percent(sys.cpu),
+        sys.cpu.map(|v| v * 0.01),
+        BLUE,
+    );
+    c.gauge(
+        (100., 72.),
+        "GPU",
+        &percent(sys.gpu),
+        sys.gpu.map(|v| v * 0.01),
+        MINT,
+    );
+    let vram = sys.vram.filter(|(_, budget)| *budget > 0);
+    let mem = vram.map_or_else(
+        || "--".into(),
+        |(u, b)| format!("{:.1}/{:.1} GiB", u as f64 / 1024., b as f64 / 1024.),
+    );
+    c.gauge(
+        (186., 124.),
+        "VRAM",
+        &mem,
+        vram.map(|(u, b)| u as f32 / b as f32),
+        CORAL,
+    );
+    c.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_common_screen_sizes_with_and_without_data() {
+        for (width, height) in [(1280, 720), (1920, 1080), (5120, 1440), (3840, 2160)] {
+            for known in [false, true] {
+                let s = Snapshot {
+                    fps: 29.5,
+                    frame_ms: 33.9,
+                    low1_fps: 23.7,
+                    generation: (4, false),
+                    screen_fps: 117.8,
+                    counted: known,
+                    height,
+                    monitor: None,
+                };
+                let sys = if known {
+                    System {
+                        cpu: Some(42.),
+                        gpu: Some(95.),
+                        vram: Some((12830, 15310)),
+                        focused: Some(true),
+                    }
+                } else {
+                    System {
+                        focused: Some(false),
+                        ..Default::default()
+                    }
+                };
+                let d = Details {
+                    width,
+                    provider: "Streamline",
+                    seconds: if known { 60 } else { 0 },
+                    tenth: known.then_some(17.6),
+                    times: if known {
+                        (0..POINTS)
+                            .map(|i| {
+                                if i == 45 {
+                                    83.
+                                } else {
+                                    33. + (i * 17 % 7) as f32 - 3.
+                                }
+                            })
+                            .collect()
+                    } else {
+                        vec![]
+                    },
+                };
+                let mut canvas = paint(&s, &d, sys);
+                assert!(canvas.w < width && canvas.h < height);
+                assert_eq!(canvas.px.len(), (canvas.w * canvas.h * 4) as usize);
+                assert!(canvas.px.chunks_exact(4).any(|p| p[3] == 255));
+                if let Some(dir) = std::env::var_os("LARP_PANEL_PICTURES") {
+                    super::super::shade(&mut canvas.px, canvas.w, |_| 0.875);
+                    let mut out = format!("P6 {} {} 255\n", canvas.w, canvas.h).into_bytes();
+                    for p in canvas.px.chunks_exact(4) {
+                        out.extend(p[..3].iter().map(|v| v.saturating_add((255 - p[3]) / 3)));
+                    }
+                    let file = format!("monitor-{width}-{known}.ppm");
+                    std::fs::write(std::path::Path::new(&dir).join(file), out).unwrap();
+                }
+            }
+        }
+    }
+}

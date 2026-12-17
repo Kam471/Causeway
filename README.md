@@ -1,199 +1,163 @@
 <div align="center">
 
-# Causeway
+# Causeway 2
 
-**Run the Xbox Series build of the title natively on Windows, with one installer, one launcher, and no config files to edit.**
+**A Windows launcher and Direct3D 12 compatibility layer for the Xbox Series build.**
 
-[![Latest release](https://img.shields.io/github/v/release/Kam471/Causeway?style=flat-square&label=release)](../../releases/latest)
-[![License](https://img.shields.io/github/license/Kam471/Causeway?style=flat-square&label=license)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-475569?style=flat-square)
+[![Latest version](https://img.shields.io/github/v/release/Kam471/Causeway?style=flat-square&label=Download&color=168579)](https://github.com/Kam471/Causeway/releases/latest)
+![Windows 10 and 11 x64](https://img.shields.io/badge/Windows_10_%2F_11-x64-374561?style=flat-square)
+[![GPL 3.0 or later](https://img.shields.io/badge/License-GPL--3.0--or--later-8c5265?style=flat-square)](LICENSE)
 
-[Download](../../releases/latest) · [Install guide](docs/install.md) · [Switches](docs/switches.md) · [Report a problem](../../issues/new/choose)
+[Get Causeway](https://github.com/Kam471/Causeway/releases/latest) · [Installation](docs/install.md) · [What's new](docs/release-notes.md) · [Every switch](docs/switches.md) · [Get help](https://github.com/Kam471/Causeway/issues/new/choose)
 
 </div>
 
+![The Play page in Causeway 2 with a profile, a frame cap and a recent session. All values are examples.](docs/images/launcher-home.png)
+
 > [!IMPORTANT]
-> **No game files, code, or assets are included.** You need your own legally obtained copy of the title's Xbox Series build, version 1.0.2.1. Causeway is not affiliated with or endorsed by the title's developer or publisher, Microsoft, NVIDIA, AMD, or Intel.
+> Bring your own legally obtained **Xbox Series build 1.0.2.1**. Causeway runs it on your PC. Neither the installer nor the portable download contains the game or its assets.
 
-![The Coast Play page with profile, frame cap and runtime downloads (example data)](docs/images/launcher-home.png)
+## Play for the first time
 
-## What’s new in Causeway 2
+1. Get the **x64 setup** from [the latest release](https://github.com/Kam471/Causeway/releases/latest). It includes the launcher, layer and play scripts. You only need one download.
+2. [Check the download](docs/install.md#verify-your-download), then run setup. It installs for your Windows user. The installer is unsigned, so Windows may show an unknown publisher warning.
+3. Open **Causeway** from Start. Pick a writable **play folder** for saves, settings, logs and caches. Then point **game folder** at the folder containing `game_scarlett_master.exe`. Leave the original game where it is.
+4. Review the settings suggested for your PC and press **Play**. Preparing shaders can take several minutes on the first launch. Later starts reuse compatible work.
 
-Press **Ctrl+K** to find a setting, action or page. Star any switch to put it in **Play → Game settings → Favorites**. Open **Session history** to compare two recorded runs, including graphics settings, base FPS and hitches per minute. Your saved profiles and palette carry over. [Read the release notes](docs/release-notes.md).
+Prefer to keep everything together? [Use the portable ZIP](docs/install.md#the-zip-no-installer).
 
-## What is Causeway?
+## Coming back to Causeway
 
-Causeway is a Direct3D 12 compatibility layer for Windows, paired with a launcher that takes care of the rest.
+Open the launcher normally to see the V2 highlights. Use the arrows, **Pause** or **Skip**. You can replay the tour from **Settings → Appearance**. Existing players keep their profiles and saves. The welcome screen never starts the game for you.
 
-The **layer** runs the game natively on your PC. The **launcher** installs it, keeps it updated, chooses starting settings that match your hardware, backs up saves, checks your PC setup, and explains failures in plain language. There are no config files to edit and no DLLs to hunt down.
+| I want to… | Where to go |
+| --- | --- |
+| Find a setting quickly | Press **Ctrl+K** and type a name, such as `NGX` or `frame cap`. |
+| Keep a few settings on Play | Star a row in **Switches**. Open **Play → Game settings → Favorites**. |
+| Try a recommendation | Open **PC setup** and review the changes. Check only the ones you want. |
+| See a hitch as it happens | Open **More → FPS monitor**, or click the live FPS value on Play. Freeze the graph to inspect a spike. |
+| Compare two runs | Open **Session history** on Play. Pick two sessions and compare base FPS, hitches and changed settings. |
+| Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |
+| Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. |
+| Share a setup | Preview a settings code in **Support**. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
 
-## Quick start
+### Updates that wait for you
 
-1. Download `Causeway_<version>_x64-setup.exe` from the [latest release](../../releases/latest). SHA-256 checksums are listed in `SHA256SUMS` and in the [install guide](docs/install.md).
-2. Run the installer. It installs Causeway for your Windows user under `%LOCALAPPDATA%\Causeway` with no administrator prompt and creates a Start menu shortcut. The setup includes the play scripts, compiled shader replacements and layer, so no separate zip is needed. The installer is unsigned, so Windows SmartScreen may warn about an unknown publisher: choose **More info**, then **Run anyway**.
-3. Open Causeway and follow the short introduction. Choose an empty folder for the play files (saves, logs, and shader cache live there), then select the folder containing `game_scarlett_master.exe`.
-4. Press **Play**. The first launch builds every shader before the first frame, which can take a few minutes. A compatible shader cache can be reused across layer versions.
+With automatic launcher updates enabled, Causeway downloads a new release while idle and verifies it against `SHA256SUMS`. **Quit normally** to install it. Your next launch opens the new version. If you start playing or preparing shaders, the update can wait. Closing to the tray keeps Causeway open.
 
-Launcher and game layer updates are automatic on every launch. Every download is verified against `SHA256SUMS` and installs without an administrator prompt; the layer and play scripts refresh without touching saves, settings, cache, or `launcher.json`. When a new layer would need its prepared pipelines rebuilt, Causeway does not update it silently: it asks with a Yes / No pop-up and rebuilds only after you choose Yes. Both automatic updates can be switched off in **Updates** to return to manual Download and Restart. If the game is running, updates wait until you close it.
+**Updates** shows the download and lets you install immediately. Game layer updates have their own switch. A custom play script keeps its existing layer. Older launchers follow their previous update behavior for the first upgrade. [How updates and rollback work](docs/install.md#automatic-updates)
 
-Prefer a portable install? Each release also includes the layer as a zip: unzip it, run `play\configure.cmd` once to point it at your game folder, then start `Causeway.cmd`. Full steps are in the [install guide](docs/install.md).
+## Make motion smoother
 
-## Features
+Start in **Play → Game settings → Graphics**. On supported RTX hardware, **Streamline** supports Frame Warp with frame generation. **NGX** runs generation directly. Layer v46 gives that path a dedicated presentation queue to space generated frames more evenly. You can change the provider without losing your multiplier. Restart the game to apply it.
 
-- **Coast.** Choose a profile and frame cap on Play. Open Game settings for graphics, controller and co-op controls, or Session history for recent runs. Choose Settings → Appearance to change the palette.
-- **Support.** Export a diagnostic zip or review settings before applying them. A full CAUSEWAY1 code replaces shareable choices. Pasted JSON and individual switch lines affect only the listed choices. Use Undo last change to go back.
-- **Texture filtering.** Layer v45 adds optional 2x, 4x, 8x and 16x minimum anisotropy under **Play → Game settings → Graphics**. Original keeps the game’s filtering.
-- **Plug and play.** The setup carries the play scripts and layer, provisions a new play folder on first use, and refreshes them in place on later updates.
-- **Settings that fit your PC.** The launcher reads your graphics card, video memory, CPU, RAM, and monitor, then picks a sensible starting point. Easy and advanced modes are both available.
-- **Frame generation and upscaling.** NVIDIA Streamline DLSS-G at 2x, 3x, or 4x (RTX 50 for 3x and 4x) with Reflex, or the layer's own NGX path. Frame Warp smoothing is included.
-- **Display support.** 16:9, 16:10, 21:9, and 32:9, including an optional corner HUD layout for 32:9. Ray tracing, DLSS Super Resolution, Ray Reconstruction, FSR fallback, and HDR.
-- **Controls.** Xbox controllers and DualSense work out of the box, including adaptive triggers, haptics, light bar, and touchpad map. Keyboard and mouse use a GTA V–style layout and can be remapped.
-- **Save safety and recovery.** Saves are copied before every launch with a one-click restore. The launcher shows save details, explains crash exit codes, and keeps previous layer builds and switches one click away.
-- **PC setup check.** Checks the NVIDIA shader heap, hardware GPU scheduling, pagefile, overlays, disk space, RAM speed (XMP/EXPO), and driver age, offering a one-click fix where Windows allows one.
-- **One-click add-ons.** Optional runtimes and tools install from inside the launcher, pinned to official builds and verified by SHA-256.
-- **Updates and news.** A dedicated page with release history, a plain-language layer changelog, and game-file repair.
-- **Redacted system logs.** Every launch writes `play\logs\system-<time>.log` with OS, GPU, driver, CPU, RAM, and active launch options. No user names, machine names, paths, or invite codes.
+**Rendered FPS** measures frames the game produced. **Reported output** includes generation when available. At 30 rendered FPS, a 4× reading can say 120 FPS even if the frames arrive in bursts. Look at frame time as well. A long spike can explain a hitch that the average hides. Keep the game in focus when comparing runs. Menus and lost focus can make Streamline report 1×.
 
-Every change sits behind a `LARP_*` switch that restores the previous behaviour when disabled. The full list with defaults is in [docs/switches.md](docs/switches.md).
+On layer v46, press **F9 twice** from Off to open the in-game graph. For an A/B test, repeat the same route with a warm cache and change one setting. See [performance notes](docs/performance.md) for the measurements and their limits.
 
-![The launcher's switches page, grouped with plain descriptions and switch names](docs/images/launcher-switches.png)
+<details>
+<summary><strong>Graphics, displays and add-ons</strong></summary>
 
-## Compatibility
+| Hardware or goal | Starting point |
+| --- | --- |
+| Lower frame rates | Try a lower render scale, the Fast ray tracing preset or the Series S profile. |
+| NVIDIA RTX | DLSS Super Resolution and Ray Reconstruction where supported. Try 2× generation on RTX 40 or 50. RTX 50 can also use 3× and 4×. |
+| AMD or Intel | Start with the Direct3D 12 path and FSR. Results on these cards are less well tested. |
+| 16∶9 or 16∶10 | Choose the monitor's native resolution and enable HDR if supported. |
+| 21∶9 or 32∶9 | Try the optional HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). Disabling it keeps `uw-options.ini`. |
+| Sharper textures | Try a minimum of 2×, 4×, 8× or 16× anisotropic filtering. Original keeps the game's choice. |
 
-| Your PC | Starting point |
-|---|---|
-| Lower-end hardware | Fast ray tracing preset, DLSS Performance, and a frame cap that fits |
-| RTX 40 or 50 | DLSS frame generation at 2x or 4x |
-| Limited video memory or CPU | Switch the console profile to Series S in the launcher |
+[Optional files](docs/install.md#optional-files) include Streamline, the Reflex 2 Frame Warp runtime, SDL3, VISE, NativeSettings, Variable Weather Everywhere and sixm. These are separate downloads from their makers.
 
-| Your screen | Support |
-|---|---|
-| 16:9 — 1920x1080, 2560x1440, 3840x2160 | Default |
-| 16:10 — 2560x1600 and up | Yes |
-| 21:9 — 3440x1440, 5120x2160 | Yes |
-| 32:9 — 5120x1440, 7680x2160 | Yes, with optional HUD spread to the corners |
+![Search, filters and favorite stars above the graphics options in Switches. All values are examples.](docs/images/launcher-switches.png)
 
-NVIDIA RTX cards are the tested path. AMD and Intel cards should run through the Direct3D 12 path with FSR in place of DLSS; reports for either are welcome.
+</details>
 
-## Optional add-ons
+<details>
+<summary><strong>Keyboard, controllers and shortcuts</strong></summary>
 
-The launcher detects missing runtimes and offers a one-click install. Every download is pinned to an official build and checked against its SHA-256 hash.
+| Control | Action |
+| --- | --- |
+| **F10** | Open the in-game settings. Use arrows and Enter, or the d-pad and A. Escape or B goes back. |
+| **F9** | Cycle through compact, monitor, detailed and off. Older layers may have fewer views. |
+| **F8** | First person. Raw sixm uses **F12** instead. |
+| **F2** | Release or recapture the mouse. |
+| On foot | **WASD** to move, mouse to look, **Shift** to sprint, **Space** to jump, **R** to reload and **C** or **Ctrl** to crouch. |
+| Driving | **WASD** to drive, **Space** for the handbrake, **G** for the horn, **Q** for radio and **H** for lights. |
+| Flying | **W/S** for throttle, **A/D** for yaw, **I J K L** for pitch and roll and **G** for landing gear. |
 
-| Add-on | Purpose |
-|---|---|
-| NVIDIA Streamline 2.14.16 | DLSS Super Resolution, Frame Generation, and Reflex |
-| NVIDIA Reflex 2 Frame Warp runtime 310.7 | Frame Warp support |
-| SDL3 3.4.22 | DualSense controller support |
-| Microsoft VC++ 2015–2022 x64 | Required runtime libraries |
-| VISE 0.6.2 and NativeSettings 0.2.1 | In-game overlay menus and settings screens |
-| VarIable Weather Everywhere 0.1.1 | Optional varied weather and storms (solo play when co-op is off) |
-| sixm p11.199 | Experimental multiplayer and co-op |
+Xbox controllers and DualSense are supported. DualSense features include adaptive triggers, haptics, light bar and the touchpad map. With layer v46, **Play → Game settings → Controls → Controller** includes **Bluetooth**. Wireless haptics are experimental and on by default with haptics and rumble. USB audio takes priority. To keep standard rumble over Bluetooth, turn the Bluetooth switch off and restart the game.
 
-No proprietary files are bundled: the launcher fetches the official runtimes when you choose to install them.
+Open **Settings → Controls → Controller check** to read the latest output message from the game. “Bluetooth enabled” means wireless output is available. “Bluetooth report sent” means the game sent a packet to the controller. Only the player can confirm how it felt.
 
-## Controls
+Use **Settings → Appearance** to create a [Quick Play shortcut](launcher/README.md#desktop-shortcut-quick-play).
 
-A controller works out of the box. Keyboard and mouse follow the GTA V PC layout: **WASD** to move, mouse to look, **Shift** to sprint, **Space** to jump, **R** to reload, **C** or **Ctrl** to crouch.
+</details>
 
-| Key | Action |
-|---|---|
-| **F10** | Open or close the in-game settings menu (arrows, Enter, Escape; or d-pad, A, B on a controller) |
-| **F9** | Show or hide the performance panel |
-| **F8** | Toggle first person (or **F12** when co-op is on) |
-| **F2** | Free the mouse pointer; press again to return it to the game |
+## Play with a friend
 
-Driving: **WASD** to drive, **Space** for the handbrake, **G** for the horn, **Q** for the radio, **H** for the lights.  
-Flying: **W** and **S** for throttle, **A** and **D** to yaw, **I J K L** for pitch and roll, **G** for the landing gear.
+Co-op is experimental and off by default. Both players should use the same game build, layer and FasterMP release. Open **Play → Game settings → Co-op**. One player selects **Host** and shares the full invite privately. The other selects **Join** and pastes it. Start the game on both PCs.
 
-## Playing with a friend
+Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) handles the server, voice and synchronization. Expect shared free roam. Mission progress stays local. A fresh invite takes priority over a previous session, and the helper restores your sixm preferences on exit. [Hosting, rejoining and troubleshooting](docs/multiplayer.md)
 
-Co-op is experimental and off by default. Enable **Experimental multiplayer** in the launcher: one player hosts and receives an invite code, and the other pastes it in. There is no server list and there are no accounts.
+## Before you report a problem
 
-You share the open world with synchronized players, cars, traffic, radio, time of day, and weather. Missions are not shared yet. Co-op uses the pinned FasterMP p11.199 release (sixm build 194). Hosts and guests must use the same build. Update together before your next session. Disabling the switch restores everything as it was. See [docs/multiplayer.md](docs/multiplayer.md) for setup details.
+| Symptom | First check |
+| --- | --- |
+| Black screen on first start | Look at **Console** for shader progress. Keep free space on the play drive. |
+| Settings seem to revert | Check the matching in-game setting. An explicit in-game choice can override the launcher's switch. |
+| A high FPS reading still feels uneven | Check the monitor for spikes, repeat the route with the game focused and compare with generation off. |
+| Streamline stays at 1× after closing the map | Return to gameplay with the window focused. If the session reports result 39, check the Windows VRAM budget in **FPS monitor**. Free video memory, try turning Frame Warp off for a run or lower the output resolution. |
+| Crashes at startup | Check the exit message and **PC setup**. Windows error 1455 points to the memory commit limit. Check the page file and free disk space. |
+| A file went missing | Use **Updates → Repair game files** for Causeway's files. For the game itself, check the selected folder. |
 
-## Troubleshooting
-
-- Open the launcher's **Console** page, or read `play\logs\play.log` in your play folder.
-- Run **PC setup** and **Updates → Repair game files** in the launcher.
-- If the problem remains, [open an issue](../../issues/new/choose) with your GPU, driver version, Windows version, Causeway release, and the log.
-
-More help is available in the [install guide](docs/install.md).
-
-## How it works
-
-```mermaid
-flowchart LR
-    A["Start menu: Causeway"] --> B["launcher<br/>causeway.exe"]
-    B -- "your picks, applied to a copy of" --> C["play\bin\launch.ps1"]
-    C -- "LARP_* switches" --> D["play\bin\larp.exe<br/>the layer"]
-    D -- "runs" --> E["your game folder"]
-    D -- "Direct3D 12" --> F["your graphics card"]
-    D -. "writes" .-> G["play\logs\play.log"]
-    G -. "last-run summary" .-> B
-    H["GitHub releases"] -. "updates" .-> B
-```
-
-The launcher never edits your daily `launch.ps1`. It writes your choices into a fresh copy on each start, so **back to daily** is always one click away. Layer updates preserve saves, settings, cache, options, and `launcher.json`.
+[Open an issue](https://github.com/Kam471/Causeway/issues/new/choose) with the release, layer version, GPU, driver, Windows version and steps to reproduce. Preview the report in **Support**. Remove personal paths, invites and addresses from any extra logs. Never attach game files or saves.
 
 ## Requirements
 
-| | Minimum | Tested on |
-|---|---|---|
-| Windows | Windows 10 or 11, 64-bit | Windows 11 |
-| CPU | AVX2 (Intel Haswell, AMD Zen or newer) | Core i7-14700KF |
-| Graphics | Direct3D 12 GPU; NVIDIA RTX for DLSS, RTX 40 or 50 for DLSS frame generation | RTX 5070 Ti 16 GB |
-| RAM | 32 GB recommended | 32 GB |
-| Disk | The game, plus a few GB for the shader cache | |
-| Game | Your own Xbox Series build 1.0.2.1 | |
+| Component | What you need |
+| --- | --- |
+| Windows | 10 or 11, 64-bit |
+| CPU | AVX2 and FMA support. The packaged build targets x86-64-v3. |
+| GPU | Direct3D 12. NVIDIA RTX is the most tested path. |
+| Memory | 32 GB of RAM recommended |
+| Storage | Your copy of the game, plus several GB for play files, caches and backups |
 
-Systems with less than 32 GB of RAM and cards other than NVIDIA RTX have not been tested yet.
+The main test system runs Windows 11 with a Core i7-14700KF, 32 GB RAM and a 16 GB RTX 5070 Ti. See [test notes](docs/performance.md) before comparing numbers from another PC.
 
-## Title data and public builds
+## Build and contribute
 
-The game-specific values the layer needs to hook the title and fix some shaders (addresses, code signatures, shader hashes) are never stored in this repository. Every release states which kind of build it is:
+The [launcher](launcher/README.md) stores your choices in `launcher.json` and applies them to a temporary copy of `play\bin\launch.ps1`. The script starts `play\bin\larp.exe`, which renders through Direct3D 12. Causeway reads the session log and reports back on Play.
 
-| | Built with title data | Built without it |
-|---|---|---|
-| Hooks and per-shader fixes that need it | On | Off, with one log line each |
-| Everything else | On | On |
+Public source excludes title-specific data. Without it, the layer skips the hooks and per-shader fixes that require it. Each release states which kind of build it contains. Read the [asset policy](docs/asset-policy.md) before contributing.
 
-### Building
+<details>
+<summary><strong>Build commands and checks</strong></summary>
 
-**The layer** requires Rust (the version pinned in `rust-toolchain.toml`), the MSVC build tools, and `dxc` from the Windows SDK:
+Use the pinned Rust toolchain, Visual Studio's MSVC tools and the Windows SDK with `dxc`. For the launcher, install Node 22.18 or later and the Tauri 2 prerequisites. Run from a Windows developer shell at the repository root.
 
 ```powershell
-cargo build --release -p larp
-# with title data: set $env:LARP_TITLE_DATA to its folder first
-```
+cargo build --release --locked -p larp
+cargo xtask policy
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked
 
-**The launcher** requires Node 22 and the Tauri 2 prerequisites:
-
-```powershell
-cd launcher
+Set-Location launcher
 npm ci
+npm run test:release
 npm run tauri build
 ```
 
-Checks: `cargo xtask policy`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`, and `npm test` in `launcher/`. Releases are built by `.github/workflows/release.yml`.
+Builders with a private data folder can set `LARP_TITLE_DATA` before compiling the layer. [Launcher tests](launcher/README.md#build) cover the native backend and Windows helpers too. The [release workflow](.github/workflows/release.yml) assembles and verifies the downloads.
 
-## Documentation
+</details>
 
-| | |
-|---|---|
-| [Install guide](docs/install.md) | Installer and zip, folder layout, optional files, getting help |
-| [Switches](docs/switches.md) | Every switch, what it does, its default |
-| [Multiplayer](docs/multiplayer.md) | Co-op setup, invite codes, sixm details |
-| [Asset policy](docs/asset-policy.md) | What may never go in the repository, and how title data works |
-| [Launcher](launcher/README.md) | How the launcher finds its folder, building it |
-| [Port notes](docs/port-notes.md) | Notes on the bigger ports |
-| [Contributing](CONTRIBUTING.md) | Reporting problems and sending changes |
+[Contributing](CONTRIBUTING.md) · [Port notes](docs/port-notes.md) · [Switch reference](docs/switches.md) · [Release notes](docs/release-notes.md)
 
-## Credits
+## Credits and license
 
-Causeway stands on a lot of other people's work: [VIctory](https://github.com/Marvisak/VIctory) by Marvisak, larp by cnf and [larpcity](https://github.com/larpcity/larp), the GIMZZY build, [Darner](https://git.gtahub.st/TrustNo1/Darner) by TrustNo1, [jaxe](https://git.gtahub.st/MrEikka/jaxe) by MrEikka, [VODKA](https://github.com/skuza-oss/vodka) by skuza, [DILIH](https://github.com/RicerBoy/DropItLikeItsHot), [clancy-larp](https://github.com/ka1qux/clancy-larp), [LarpRTX](https://github.com/cixxwastaken/larp-rtx), [sixm](https://github.com/traidy2222/FasterMP), [native-settings](https://git.gtahub.st/rdtg/native-settings), and fixes from Delusion, OceanDrive, thanos-larp, SomeRandomGame, bandaid, LarpCeption, funk-larp, larp-duelsense, and others.
+Causeway builds on [VIctory](https://github.com/Marvisak/VIctory) by Marvisak, larp by cnf and [larpcity](https://github.com/larpcity/larp), GIMZZY, [Darner](https://git.gtahub.st/TrustNo1/Darner), [jaxe](https://git.gtahub.st/MrEikka/jaxe), [VODKA](https://github.com/skuza-oss/vodka), [DILIH](https://github.com/RicerBoy/DropItLikeItsHot), [clancy-larp](https://github.com/ka1qux/clancy-larp), [LarpRTX](https://github.com/cixxwastaken/larp-rtx), [sixm](https://github.com/traidy2222/FasterMP) and [native-settings](https://git.gtahub.st/rdtg/native-settings). Thanks also to Delusion, OceanDrive, thanos-larp, SomeRandomGame, bandaid, LarpCeption, funk-larp, larp-duelsense and everyone in [CREDITS.md](CREDITS.md). That file records each contribution and license.
 
-[CREDITS.md](CREDITS.md) lists every project, what came from it, and its licence. If your work is here and the credit is wrong, please open an issue.
+[GPL-3.0-or-later](LICENSE). GIMZZY material carries [an attribution term under section 7(b)](COPYRIGHT-GIMZZY.txt). [Third-party components](THIRD-PARTY-NOTICES.txt) retain their own licenses.
 
-## License
-
-GPL-3.0-or-later, like VIctory, larp, and its forks ([LICENSE](LICENSE)). The GIMZZY material carries an attribution term under section 7(b) ([COPYRIGHT-GIMZZY.txt](COPYRIGHT-GIMZZY.txt)). Third-party parts keep their own licences ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).
+This community project is independent of the game's developer and publisher, Microsoft, NVIDIA, AMD and Intel.

@@ -17,6 +17,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::alloc::Layout;
+mod pcm;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -610,6 +611,7 @@ struct Tuning {
     lead_ms: u32,
     hold_ms: u32,
     refill: bool,
+    block_copy: bool,
     /// `LARP_AUDIO_GAIN`; `None` at 1 (samples untouched).
     gain: Option<f32>,
     reverb: bool,
@@ -670,6 +672,7 @@ fn tuning() -> &'static Tuning {
             lead_ms: parse_ms(var("LARP_AUDIO_BUFFER_MS").as_deref(), 60, 500),
             hold_ms: parse_ms(var("LARP_XMA_HOLD_MS").as_deref(), 50, 1000),
             refill: on_unless_0(var("LARP_XMA_REFILL").as_deref()),
+            block_copy: on_unless_off(var("LARP_XMA_BLOCK_COPY").as_deref()),
             gain: Some(parse_gain(var("LARP_AUDIO_GAIN").as_deref())).filter(|&g| g != 1.0),
             reverb: on_unless_0(var("LARP_AUDIO_REVERB").as_deref()),
         };
@@ -679,10 +682,11 @@ fn tuning() -> &'static Tuning {
             buffer_ms = tuning.lead_ms,
             hold_ms = tuning.hold_ms,
             refill = tuning.refill,
+            block_copy = tuning.block_copy,
             gain = tuning.gain.unwrap_or(1.0),
             reverb = tuning.reverb,
             "audio switches (LARP_AUDIO_PRIORITY, LARP_AUDIO_MMCSS, LARP_AUDIO_BUFFER_MS, LARP_XMA_HOLD_MS, LARP_XMA_REFILL, \
-             LARP_AUDIO_GAIN, LARP_AUDIO_REVERB)"
+             LARP_XMA_BLOCK_COPY, LARP_AUDIO_GAIN, LARP_AUDIO_REVERB)"
         );
         tuning
     })
@@ -1453,14 +1457,18 @@ fn fill_block(voice: &mut Voice, words: &ContextWords, write: u32) -> Option<u32
     }
     let address = words.get(7) as usize + write as usize * BLOCK_BYTES;
     let out = heap_bytes(address as u32, BLOCK_BYTES)?;
-    let gain = output_gain();
-    for pair in out.as_chunks_mut::<2>().0 {
-        let mut sample = voice.pcm.pop_front().unwrap_or(0);
-        if let Some(g) = gain {
-            sample = (apply_gain(f32::from(sample) / 32768.0, g) * 32767.0).round() as i16;
+    let tuning = tuning();
+    if tuning.block_copy && tuning.gain.is_none() {
+        voice.trace.peak = voice.trace.peak.max(pcm::write_block(&mut voice.pcm, out));
+    } else {
+        for pair in out.as_chunks_mut::<2>().0 {
+            let mut sample = voice.pcm.pop_front().unwrap_or(0);
+            if let Some(g) = tuning.gain {
+                sample = (apply_gain(f32::from(sample) / 32768.0, g) * 32767.0).round() as i16;
+            }
+            voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
+            pair.copy_from_slice(&sample.to_le_bytes());
         }
-        voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
-        pair.copy_from_slice(&sample.to_le_bytes());
     }
     voice.trace.produced += SAMPLES_PER_BLOCK / words.channels();
     Some((write + 1) % size)

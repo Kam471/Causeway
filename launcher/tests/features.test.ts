@@ -66,6 +66,13 @@ const INVERTED = [
   'LARP_MVFG_RETIRE',
   'LARP_SL_39_BACKOFF',
   'LARP_SL_MIDFRAME_WAIT_BOUND',
+  'LARP_NGX_PACING',
+  'LARP_FG_REPORT',
+  'LARP_FPS_MONITOR',
+  'LARP_COOP_SESSION',
+  'LARP_WARM_PROFILES',
+  'LARP_RETIRE_GROUPS',
+  'LARP_XMA_BLOCK_COPY',
   'LARP_DLSS_INPUT_GUARDS',
   'LARP_SL_RESUME_RESET',
   'LARP_SL_RESIZE_RESET',
@@ -178,6 +185,8 @@ const INVERTED = [
   'LARP_WORLD_PIPE_SERIAL',
   'LARP_PAD_HAPTICS_REARM',
   'LARP_DS_HAPTICS_FLAGS',
+  'LARP_DS_BT_HAPTICS',
+  'LARP_PAD_MIXER_GUARD',
   'LARP_CARDMEM_ZERO_BUDGET',
   'LARP_READBACK_UPLOAD_SNAPSHOT',
   'LARP_COPYBACK_RETAIN',
@@ -384,6 +393,18 @@ test('a switch whose comment names 0 as off gets "0", and both off states read a
   assert.equal(boolOn(c, { on: true, val: '"0"' }), false)
   assert.equal(boolOn(c, { on: false, val: '"1"' }), false)
   assert.deepEqual(boolOp(s.name, c, true), { name: 'LARP_WIDE_FILLS', on: true, val: '"1"' })
+})
+
+test('shader compile threads default to Auto and preserve custom counts', () => {
+  const s = one('# $env:LARP_PIPELINE_WORKERS = "4"  # Number of threads')
+  const choices = choicesOf(s, featureOf(s).control)
+  assert.deepEqual(choices.map(ch => ch.label), ['Auto', '1', '2', '4', '6', '8', '12', '16', '24'])
+  assert.equal(choiceIndex(choices, s.eff), 0)
+  assert.deepEqual(choiceOp(s.name, choices[0]), { name: s.name, on: false })
+  assert.deepEqual(choiceOp(s.name, choices[8]), { name: s.name, on: true, val: '"24"' })
+  const custom = one('$env:LARP_PIPELINE_WORKERS = "5"')
+  const options = choicesOf(custom, featureOf(custom).control)
+  assert.deepEqual(choiceOp(s.name, options[choiceIndex(options, custom.eff)]), { name: s.name, on: true, val: '"5"' })
 })
 
 test('enumerations: a pick is a line state, and the current state is always one of the picks', () => {
@@ -726,8 +747,12 @@ test('the join field: invite shapes are accepted, everything else gets a reason'
   }
   assert.match(coopJoinCheck('').hint, /Paste/)
   assert.match(coopJoinCheck('host').hint, /Host button/)
-  assert.match(coopJoinCheck('off').hint, /Play alone/)
+  assert.match(coopJoinCheck('off').hint, /solo play/)
   assert.match(coopJoinCheck('two words').hint, /One word/)
+  for (const invalid of ['sixm-u000-0000-0000', 'sixm-5nrh-cgnq-4tr4-iiii', 'example.com:0', 'example.com:65536']) {
+    assert.equal(coopJoinCheck(invalid).ok, false, invalid)
+  }
+  assert.equal(coopJoinCheck('sixm-OiL1-0000-0000').ok, true)
   assert.match(coopJoinCheck('a"b').hint, /One word/)
   assert.match(coopJoinCheck('x'.repeat(201)).hint, /longer/)
   assert.match(coopJoinCheck('hello').hint, /sixm-xxxx-xxxx-xxxx-tttt/)

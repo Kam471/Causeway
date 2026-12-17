@@ -19,6 +19,28 @@ function base(over: Partial<SessionRecap> = {}): SessionRecap {
   }
 }
 
+test('Streamline windows distinguish repeated single-frame output from the latest sample', () => {
+  const detailed = base({ fgSamples: 150, fgSingle: 2, fgFocusReports: 5, fgBackgroundReports: 1 })
+  assert.ok(recapChips(detailed).includes('Streamline 1× in 2/150 samples'))
+  assert.match(recapSummaryText(detailed), /background at 1 of 5 status checks/)
+  for (const r of [base(), base({ fgSamples: 0, fgSingle: 0 }), base({ fgSamples: 5, fgSingle: 8 })]) {
+    assert.ok(recapChips(r).includes('FG 2/present'))
+    assert.doesNotMatch(recapSummaryText(r), /Streamline reported/)
+  }
+})
+
+test('focus suggests a fair comparison without diagnosing a failure or changing settings', () => {
+  const dropped = base({ fgSamples: 300, fgSingle: 300, fgFocusReports: 2, fgBackgroundReports: 1 })
+  assert.ok(recapHints(dropped).some(h => h.tone === 'info' && h.text.includes('in focus')))
+  assert.equal(recapPrimaryIssue(dropped), null)
+  assert.deepEqual(recapFixes(dropped), [])
+  assert.ok(recapHints({ ...dropped, fgBackgroundReports: 0 }).some(h => h.text.includes('multiplier in F10')))
+  for (const r of [{ ...dropped, fgSingle: 1 }, { ...dropped, fgSamples: 1, fgSingle: 1 },
+    { ...dropped, fgSingle: 301 }, { ...dropped, fgResult39Lines: 4 }]) {
+    assert.ok(!recapHints(r).some(h => h.text.includes('often reported')))
+  }
+})
+
 test('formatWhen and formatDuration say it plainly', () => {
   const local = (iso: string) => {
     const d = new Date(iso)
@@ -125,6 +147,23 @@ test('quick fixes follow the hints that earn them, and a quiet session has none'
   assert.deepEqual(recapFixes(base({ exists: false })), [])
   // a single stray line earns neither the hint nor the fix
   assert.deepEqual(recapFixes(base({ fgResult39Episodes: 1, fgResult39Lines: 1 })), [])
+})
+
+test('a long refusal with empty driver windows suggests reviewing active Frame Warp', () => {
+  const r = base({ frameWarpEnabled: true, fgPresentedEachMax: 4, fgPresentedEachLast: 1, fgPausedLines: 1,
+    fgResult39Episodes: 1, fgResult39Lines: 2, fgResult39Pending: true, fgSamples: 0 })
+  const issue = recapPrimaryIssue(r)!
+  assert.match(issue.text, /result 39/)
+  assert.match(issue.text, /No later report/)
+  assert.deepEqual(issue.fixes.map(f => f.id), ['result39-warp', 'result39-ngx'])
+  assert.equal(issue.fixes[0].kind, 'open-switches')
+  assert.equal(issue.fixes[0].search, 'LARP_FRAME_WARP')
+  assert.deepEqual(recapFixes({ ...r, frameWarpEnabled: false }).map(f => f.id), ['result39-ngx'])
+  assert.deepEqual(recapFixes({ ...r, fgResult39Lines: 1 }), [])
+  assert.deepEqual(recapFixes({ ...r, fgResult39Pending: false, fgPresentedEachLast: 4 }), [])
+  const recovered = recapPrimaryIssue({ ...r, fgResult39Pending: false, fgPresentedEachLast: 4, fgResult39Lines: 5 })!
+  assert.match(recovered.text, /running again/)
+  assert.ok(!recovered.fixes.some(f => f.id === 'result39-warp'))
 })
 
 test('result-39 stalls map to the existing NGX next-start fix', () => {

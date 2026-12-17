@@ -2245,152 +2245,9 @@
 }
 
 /* ---------------------------------------------------------------------------
- * the intro (first start): the slide-over drawer with five cards. the rail sits above the
- * dimmed page so the ringed item of each card stays visible; it takes no clicks meanwhile.
+ * Shared PC check rows in the guided setup. The full welcome is in welcome.css.
  * ------------------------------------------------------------------------ */
 
-.app-frame.cw-touring .rail {
-  z-index: 45;
-  pointer-events: none;
-}
-
-.cw-tour-ring {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent);
-  border-radius: var(--r, 8px);
-  transition: box-shadow var(--dur, 160ms) var(--ease, ease);
-}
-
-.cw-tour {
-  width: min(420px, 92vw);
-}
-
-.cw-tour-count {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg-muted);
-}
-
-.cw-tour-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.cw-tour-art {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 6px;
-}
-
-.cw-tour-icon {
-  display: grid;
-  place-items: center;
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  border: 1px solid var(--border);
-  color: var(--accent);
-}
-
-.cw-tour-icon:first-child {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
-}
-
-.cw-tour-icon svg {
-  width: 20px;
-  height: 20px;
-}
-
-.cw-tour-title {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.25;
-  font-weight: 650;
-  letter-spacing: -0.015em;
-  color: var(--fg);
-}
-
-.cw-tour-text {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--fg-muted);
-}
-
-.cw-tour-card > .btn {
-  margin-top: 4px;
-}
-
-.cw-tour-foot {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.cw-tour-foot .btn {
-  flex: none;
-}
-
-.cw-tour-dots {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-right: auto;
-}
-
-.cw-tour-dot {
-  box-sizing: content-box;
-  width: 8px;
-  height: 8px;
-  /* a bigger target than the dot itself */
-  padding: 6px 3px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--border-strong);
-  background-clip: content-box;
-  cursor: pointer;
-  transition: width var(--dur, 160ms) var(--ease, ease), background-color var(--dur, 160ms) var(--ease, ease);
-}
-
-.cw-tour-dot:hover {
-  background-color: var(--fg-subtle);
-}
-
-.cw-tour-dot:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 0;
-  border-radius: 6px;
-}
-
-.cw-tour-dot[aria-current="step"] {
-  width: 20px;
-  border-radius: 4px;
-  background-color: var(--accent);
-}
-
-@media (max-height: 620px) {
-  .cw-tour .drawer-body { padding: 14px 18px; }
-  .cw-tour-icon { width: 38px; height: 38px; }
-  .cw-tour-title { font-size: 18px; }
-  .cw-tour-text { font-size: 13px; }
-}
-
-/* the cards slide a little on next and back (sixth pass) */
-@keyframes cw-tour-next {
-  from { opacity: 0; transform: translateX(18px); }
-  to { opacity: 1; transform: none; }
-}
-
-@keyframes cw-tour-back {
-  from { opacity: 0; transform: translateX(-18px); }
-  to { opacity: 1; transform: none; }
-}
-
-.cw-tour-card.is-in-next { animation: cw-tour-next 220ms var(--ease, ease) both; }
-.cw-tour-card.is-in-back { animation: cw-tour-back 220ms var(--ease, ease) both; }
 
 .cw-tour-actions {
   display: flex;
@@ -2495,12 +2352,6 @@
   text-align: right;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .cw-tour-ring { transition: none; }
-  .cw-tour-dot { transition: none; }
-  .cw-tour-card.is-in-next,
-  .cw-tour-card.is-in-back { animation: none; }
-}
 
 /* ---------------------------------------------------------------------------
  * sixth pass: the what's new sheet, press to bind, fading notices

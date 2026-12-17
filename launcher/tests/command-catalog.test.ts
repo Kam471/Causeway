@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { buildCommandIndex, paletteCurrentValue, searchCommands, shortSwitchName } from '../src/command.ts'
 import { featureOf, GROUPS, stateText } from '../src/features.ts'
 import { parse } from './switch-fixture.ts'
+import { framePaths, warpHint } from '../src/frame-generation.ts'
 
 const catalog = parse(readFileSync(new URL('../../package/play/bin/launch.ps1', import.meta.url), 'utf8'))
 const index = buildCommandIndex(catalog.map(s => {
@@ -19,6 +20,13 @@ const index = buildCommandIndex(catalog.map(s => {
   }
 }), [])
 
+test('a frame path alone selects the action and a specific setting stays a switch', () => {
+  assert.equal(searchCommands(index, ' StreamLine ')[0]?.action, 'fg-streamline')
+  assert.equal(searchCommands(index, 'NGX')[0]?.action, 'fg-ngx')
+  assert.equal(searchCommands(index, 'ngx pacing')[0]?.switchName, 'LARP_NGX_PACING')
+  assert.equal(searchCommands(index, 'streamline dir')[0]?.switchName, 'LARP_STREAMLINE_DIR')
+})
+
 test('every explicit switch name beats all of its neighbors with the real catalog', () => {
   assert.ok(catalog.length > 200)
   for (const { name } of catalog) {
@@ -26,6 +34,63 @@ test('every explicit switch name beats all of its neighbors with the real catalo
       assert.equal(searchCommands(index, query, 1)[0]?.switchName, name, query)
     }
   }
+})
+
+test('both frame paths are searchable and edit the same two lines, leaving the multiplier alone', () => {
+  const gen = catalog.find(s => s.name === 'LARP_FRAME_GENERATOR')!
+  const dir = catalog.find(s => s.name === 'LARP_STREAMLINE_DIR')!
+  const start = framePaths(gen, dir, true)
+  assert.equal(start.current, 'streamline')
+  for (const key of ['ngx', 'streamline'] as const) {
+    const hits = searchCommands(index, 'switch frame generation to ' + key)
+    assert.equal(hits[0]?.action, 'fg-' + key)
+    const ops = start.plans[key]!
+    assert.deepEqual(ops.map(o => o.name), [gen.name, dir.name])
+    const apply = (s: typeof gen, i: number) => ({ ...s, eff: { on: ops[i].on, val: ops[i].val ?? '' } })
+    assert.equal(framePaths(apply(gen, 0), apply(dir, 1), true).current, key)
+  }
+  assert.deepEqual(start.plans.ngx, [
+    { name: gen.name, on: false },
+    { name: dir.name, on: true, val: "Join-Path $bin 'no-streamline'" },
+  ])
+})
+
+test('other generators, incomplete scripts and missing runtimes do not light the wrong button', () => {
+  const gen = catalog.find(s => s.name === 'LARP_FRAME_GENERATOR')!
+  const dir = catalog.find(s => s.name === 'LARP_STREAMLINE_DIR')!
+  const choose = (val: string) => ({ ...gen, eff: { on: true, val } })
+  const direct = { ...dir, eff: { on: true, val: "Join-Path $bin 'no-streamline'" } }
+  for (const val of ['"fsr"', '"MVFG"', '2', '3', '"custom"']) {
+    assert.equal(framePaths(choose(val), direct, true).current, null)
+    assert.equal(framePaths(choose(val), dir, true).current, null)
+  }
+  assert.equal(framePaths(choose('"dlss"'), direct, false).current, 'ngx')
+  assert.equal(framePaths(choose('"dlss"'), dir, true).current, null)
+  assert.equal(framePaths(gen, direct, true).current, null)
+  assert.equal(framePaths(gen, dir, undefined).current, 'streamline')
+  const missing = framePaths(gen, dir, false)
+  assert.equal(missing.current, null)
+  assert.equal(missing.plans.streamline, null)
+  assert.ok(missing.plans.ngx)
+  assert.match(missing.hint, /Add-ons/)
+  assert.equal(framePaths(gen, undefined, true).plans.ngx, null)
+  assert.equal(framePaths(undefined, dir, true).plans.streamline, null)
+  const custom = framePaths(gen, { ...dir, lines: [] }, true)
+  assert.equal(custom.plans.streamline, null)
+  assert.equal(custom.current, null)
+  assert.equal(custom.hint, custom.blocked.streamline)
+})
+
+test('Frame Warp hints observe both the generation path and the rollback setting', () => {
+  assert.match(warpHint('ngx', '', '', true, true), /while NGX/)
+  assert.match(warpHint('ngx', '', '', false, true), /Missing .*while NGX/)
+  assert.match(warpHint(null, '2', '', true, true), /while FSR/)
+  assert.match(warpHint(null, 'mvfg', '', true, false), /while MVFG/)
+  assert.match(warpHint('streamline', '4', '', true, true), /Works with Streamline/)
+  for (const value of ['off', 'NO', '0', 'false']) {
+    assert.match(warpHint('streamline', '4', value, true, true), /only with frame generation off/)
+  }
+  assert.match(warpHint('streamline', '4', '', false, true), /Inactive/)
 })
 
 test('pasted names accept mixed case, whitespace and separators', () => {

@@ -1,6 +1,7 @@
 // icons from the vodka launcher (GPL-3.0-or-later), trimmed to the ones causeway uses
 /* Crisp 1.5px stroke monochrome SVG icons (100% inline, CSP 'self' compliant) */
 export const icons = {
+  monitor: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M1 8h3l2-6 3.5 12L12 6l1 2h2"/></svg>`,
   toggles: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="4.6" rx="2.3"/><circle cx="11.9" cy="4.9" r="1.2" fill="currentColor" stroke="none"/><rect x="1.8" y="8.8" width="12.4" height="4.6" rx="2.3"/><circle cx="4.1" cy="11.1" r="1.2" fill="currentColor" stroke="none"/></svg>`,
   chip: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.4"/><path d="M6.5 2v2M9.5 2v2M6.5 12v2M9.5 12v2M2 6.5h2M2 9.5h2M12 6.5h2M12 9.5h2"/></svg>`,
   play: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a.6.6 0 0 1 .9-.52l8.1 4.8a.6.6 0 0 1 0 1.04l-8.1 4.8a.6.6 0 0 1-.9-.52V2.8Z"/></svg>`,

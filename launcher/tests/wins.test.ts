@@ -28,6 +28,7 @@ import {
   fgIssueClearedBy,
   fgIssuePriority,
   fgNextIssue,
+  frameWarning,
   redact,
 } from '../src/wins.ts'
 
@@ -280,6 +281,12 @@ test('pc setup: recommended and optional counts, and what waits for a restart', 
   assert.equal(pcFixState(checks[3], { ok: false, text: 'denied' }), 'failed')
   // once windows restarted the check is fine: nothing waits any more
   assert.deepEqual(pcCounts([{ ...checks[0], tone: 'ok' }], fixed).restart, [])
+})
+
+test('generation advice distinguishes focus, budget and switch-off messages', () => {
+  assert.match(frameWarning('oneframe'), /focus/)
+  assert.match(frameWarning('budget'), /result 39/)
+  assert.match(frameWarning('off'), /resumes/)
 })
 
 test('FG warning: reads the live failure lines from play.log', () => {

@@ -17,12 +17,14 @@ use crate::model::{Daily, State};
 use crate::net;
 use crate::rig::Paths;
 
+mod ultrawide;
+
 /// The pinned list. The rig fills in the sha256 values after checking each file itself.
 pub const MANIFEST: &str = r#"[
   {
     "id": "vcredist",
     "name": "Microsoft VC++ 2015-2022 x64",
-    "why": "The runtime the game layer and the add-ons are built against",
+    "why": "Required by the game layer and its add-ons.",
     "url": "https://aka.ms/vs/17/release/vc_redist.x64.exe",
     "sha256": "",
     "signer": "Microsoft Corporation",
@@ -33,7 +35,7 @@ pub const MANIFEST: &str = r#"[
   {
     "id": "frame-warp-runtime",
     "name": "NVIDIA Reflex 2 Frame Warp runtime 310.7",
-    "why": "Optional: nvngx_latewarp.dll for Frame Warp, fetched on demand from the pinned skuza-oss/vodka-runtimes release only when you press its button here; never bundled and never required",
+    "why": "Frame Warp for supported NVIDIA GPUs. From the VODKA runtimes release.",
     "url": "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7/nvngx_latewarp.dll",
     "sha256": "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2",
     "size": 931952,
@@ -43,8 +45,8 @@ pub const MANIFEST: &str = r#"[
   },
   {
     "id": "streamline",
-    "name": "NVIDIA Streamline 2.14.16 (DLSS, Frame Generation, Reflex)",
-    "why": "Optional: NVIDIA's Streamline runtime plus DLSS upscaling, Ray Reconstruction and frame-generation DLLs, fetched only when you press Download here. One click instead of hunting NVIDIA SDK zips; never bundled and never required",
+    "name": "NVIDIA Streamline 2.14.16",
+    "why": "DLSS upscaling, Ray Reconstruction, frame generation and Reflex.",
     "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
     "sha256": "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
     "size": 276016170,
@@ -73,7 +75,7 @@ pub const MANIFEST: &str = r#"[
   {
     "id": "sdl3",
     "name": "SDL3 3.4.22 (DualSense)",
-    "why": "Optional: SDL3.dll for DualSense/PlayStation pad support, fetched on demand from the official SDL release. One click instead of a separate download; never bundled",
+    "why": "PlayStation controller support from the official SDL release.",
     "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip",
     "sha256": "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
     "size": 1168379,
@@ -82,21 +84,31 @@ pub const MANIFEST: &str = r#"[
       "files": { "SDL3.dll": "6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1" } }
   },
   {
+    "id": "vi-ultrawide",
+    "name": "VI-Ultrawide 0.1.11",
+    "why": "Adds ultrawide display and safe zone controls using dxgi.dll.",
+    "url": "https://github.com/outcome/VI-Ultrawide/releases/download/v0.1.11/dxgi.dll",
+    "sha256": "51cd1d4b0b2140ff4dd130c1549ba71dad56b3d608a26dc05ec3deebcd61d289",
+    "size": 433152,
+    "required_when": "optional",
+    "install": { "kind": "file", "target": "bin/dxgi.dll" }
+  },
+  {
     "id": "vise",
-    "name": "VISE 0.6.2",
-    "why": "The script host the in-game menu add-ons run in",
-    "url": "https://github.com/letilav0/VISE/releases/download/v0.6.2/VISE-Runner-Bundle-0.6.2-windows-x64.zip",
-    "sha256": "55b56d9967b983a8c5e0f09a433e051b9914887eb33e6e427603b5f421fc5cb2",
-    "size": 6045432,
+    "name": "VISE 0.7.1",
+    "why": "Runs the scripts used by in-game menus.",
+    "url": "https://github.com/letilav0/VISE/releases/download/v0.7.1/VISE-Runner-Bundle-0.7.1-windows-x64.zip",
+    "sha256": "fe435141e72282498aea1e2e82fd5a4058b3642964179a5935f323ef9100d2ad",
+    "size": 6509257,
     "required_when": "menu",
-    "install": { "kind": "unzip", "target": "bin/vise", "prefix": "VISE-Runner-Bundle-0.6.2-windows-x64", "remove": ["xinput1_4.dll"], "present": ["vise_core.dll"],
+    "install": { "kind": "unzip", "target": "bin/vise", "prefix": "VISE-Runner-Bundle-0.7.1-windows-x64", "remove": ["xinput1_4.dll"], "present": ["vise_core.dll"],
       "keep": ["vise.ini", "vise-mnk.ini", "plugins/NativeSettings.xml", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini", "plugins/locales"],
-      "files": { "vise_core.dll": "f36bd31a1a3d88875c42a768246e923d0f4a663fc35e9ab6c8df112e4b2a26a7" } }
+      "files": { "vise_core.dll": "f7773f6b41f012008325a9302d549e5e1e6465d2221fd6c7cbc540e8d0dd6688" } }
   },
   {
     "id": "native-settings",
     "name": "NativeSettings 0.2.1 (VISE edition)",
-    "why": "The settings pages inside the in-game menu",
+    "why": "Adds settings pages to the in-game menu.",
     "url": "https://git.gtahub.st/rdtg/native-settings/releases/download/release3/NativeSettings-vise-v0.2.1.zip",
     "sha256": "a6630a414cac2f0e3dc10c835fbec04f441fb6a98f66c35f52a81aee5c788952",
     "size": 397587,
@@ -108,7 +120,7 @@ pub const MANIFEST: &str = r#"[
   {
     "id": "sixm",
     "name": "Multiplayer add-on (FasterMP / sixm)",
-    "why": "Build 194. Host and guests must match. Co-op installs or repairs the client at launch unless you manage it in sixm.",
+    "why": "Build 194. Hosts and guests need the same version. Co-op checks it on launch.",
     "url": "https://github.com/traidy2222/FasterMP/releases/download/p11.199/sixm-mod-p11.zip",
     "sha256": "f8d3cfe8d60cf4f65c0f9e6a70e43d6afccf7da4d9bcc475830fefec9fe9ead9",
     "size": 13051880,
@@ -118,7 +130,7 @@ pub const MANIFEST: &str = r#"[
   {
     "id": "variable-weather",
     "name": "VarIable Weather Everywhere 0.1.1",
-    "why": "More varied weather and storms, by Adstar123. Solo only: it loads when Variable weather is on and co-op is off",
+    "why": "More varied storms by Adstar123. Runs in solo play with Variable weather on.",
     "url": "https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/download/v0.1.1/VarIable-Weather-Everywhere-0.1.1.zip",
     "sha256": "7c6d96a7f056d9ace4f82d54a8d4f2e0f00cdf68ddd7accde417e7edf1d09d7f",
     "size": 181911,
@@ -359,6 +371,8 @@ pub enum Status {
     ByGame,
     DifferentBuild,
     Unverified,
+    Disabled,
+    DxgiInUse,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -487,7 +501,9 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
         .into_iter()
         .map(|d| {
             let is_present = present(paths, &d);
-            let status = if d.id == "sixm" {
+            let status = if d.id == ultrawide::ID {
+                ultrawide::status(&paths.bin, &d)
+            } else if d.id == "sixm" {
                 let mods = daily.as_ref().and_then(|day| state.effective(day, "LARP_MODS"))
                     .filter(|v| v.on).map(|v| v.val.to_owned());
                 let dir = crate::coop_recap::resolve_mods_dir(&paths.bin, mods.as_deref());
@@ -499,10 +515,12 @@ pub fn list(paths: &Paths) -> Vec<DepView> {
                 needed: needed(&d, multiplayer, menu, weather),
                 optional: d.required_when == RequiredWhen::Optional,
                 by_game: matches!(d.install, Install::Game { .. }),
-                removable: is_present && !d.uninstall.is_empty(),
+                removable: if d.id == ultrawide::ID { status == Status::Installed } else { is_present && !d.uninstall.is_empty() },
                 id: d.id,
                 name: d.name,
-                why: d.why,
+                why: if status == Status::DxgiInUse {
+                    "A different dxgi.dll, a second copy or a loader install is present. Causeway leaves those files alone.".into()
+                } else { d.why },
                 size: d.size,
                 status,
             }
@@ -528,6 +546,14 @@ pub fn install(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Resul
 
 fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Result<String> {
     let dep = manifest().into_iter().find(|d| d.id == id).context("Unknown add-on")?;
+    if id == ultrawide::ID {
+        match ultrawide::status(&paths.bin, &dep) {
+            Status::Disabled => return ultrawide::toggle(&paths.bin, &dep, true),
+            Status::Installed => return Ok("VI-Ultrawide is already enabled".into()),
+            Status::Missing => {}
+            _ => bail!("Check for a different DXGI file or loader before installing VI-Ultrawide"),
+        }
+    }
     if matches!(dep.install, Install::Game { .. }) {
         bail!("The game fetches {} itself on its first start", dep.name);
     }
@@ -567,6 +593,7 @@ fn install_inner(paths: &Paths, id: &str, progress: impl FnMut(u64, u64)) -> Res
             let whole = !dep.sha256.trim().is_empty() || dep.signer.as_deref().is_some_and(|s| !s.trim().is_empty());
             unzip_picked(paths, &dl, target, remove, empty, files, whole, only, keep, prefix.as_deref())
         }
+        Install::File { .. } if id == ultrawide::ID => ultrawide::install(&paths.bin, &dep, &dl),
         Install::File { target } => copy_verified_file(paths, &dl, target),
         Install::Installer { args, .. } => run_installer(&dl, args),
         Install::Game { .. } => unreachable!(),
@@ -593,6 +620,9 @@ pub fn remove(paths: &Paths, id: &str) -> Result<String> {
 
 fn remove_inner(paths: &Paths, id: &str) -> Result<String> {
     let dep = manifest().into_iter().find(|d| d.id == id).context("Unknown add-on")?;
+    if id == ultrawide::ID {
+        return ultrawide::toggle(&paths.bin, &dep, false);
+    }
     if dep.uninstall.is_empty() {
         bail!("{} can't be removed here", dep.name);
     }
@@ -682,7 +712,7 @@ fn signer_ok(line: &str, signer: &str) -> Result<()> {
 const MAX_UNPACKED: u64 = 512 << 20;
 /// small in tests, so the too-big case is quick to build
 #[cfg(test)]
-const MAX_UNPACKED: u64 = 16 << 20; // fits the real 14.5 MiB VISE archive fixture
+const MAX_UNPACKED: u64 = 20 << 20; // fits the 16.1 MiB VISE archive fixture
 
 /// Same path, whatever the case and slashes.
 fn same_rel(a: &Path, b: &Path) -> bool {
@@ -1022,7 +1052,7 @@ mod tests {
     fn the_manifest_parses() {
         let deps = manifest();
         let ids: Vec<_> = deps.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["vcredist", "frame-warp-runtime", "streamline", "sdl3", "vise", "native-settings", "sixm", "variable-weather"]);
+        assert_eq!(ids, ["vcredist", "frame-warp-runtime", "streamline", "sdl3", "vi-ultrawide", "vise", "native-settings", "sixm", "variable-weather"]);
         let sl = deps.iter().find(|d| d.id == "streamline").unwrap();
         assert_eq!(sl.required_when, RequiredWhen::Optional);
         assert!(matches!(&sl.install, Install::Unzip { target, prefix, only, .. }
@@ -1031,7 +1061,7 @@ mod tests {
         let vise = deps.iter().find(|d| d.id == "vise").unwrap();
         assert_eq!(vise.required_when, RequiredWhen::Menu);
         assert!(matches!(&vise.install, Install::Unzip { target, prefix, remove, empty, .. }
-            if target == "bin/vise" && prefix.as_deref() == Some("VISE-Runner-Bundle-0.6.2-windows-x64")
+            if target == "bin/vise" && prefix.as_deref() == Some("VISE-Runner-Bundle-0.7.1-windows-x64")
                 && remove == &["xinput1_4.dll"] && empty.is_empty()));
         assert!(matches!(&deps[0].install, Install::Installer { args, .. } if args == &["/install", "/quiet", "/norestart"]));
         assert!(matches!(deps.iter().find(|d| d.id == "sixm").unwrap().install, Install::Game { .. }));
@@ -1079,12 +1109,12 @@ mod tests {
     fn statuses() {
         let mut dep = manifest().into_iter().find(|d| d.id == "vise").unwrap();
         // pinned by the whole zip (every file in it is then known)
-        assert!(pin_of(&dep).starts_with("55b56d99"));
+        assert!(pin_of(&dep).starts_with("fe435141"));
         assert_eq!(status_of(&dep, false, None), Status::Missing);
         assert_eq!(status_of(&dep, true, Some(&pin_of(&dep))), Status::Installed);
         assert_eq!(status_of(&dep, true, Some("vise_core.dll=old")), Status::Update);
         assert_eq!(status_of(&dep, true, Some("b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae")), Status::Update);
-        // a 0.3.2 install recorded by the old pin (zip hash, or file pin) reads as Update on 0.6.2
+        // a 0.3.2 install recorded by the old pin (zip hash, or file pin) reads as Update on 0.7.1
         assert_eq!(status_of(&dep, true, Some("0041315ed9634add93ee2ebeb27105f3e9d0e62cf5c114d355ac969be8e21c42")), Status::Update);
         assert_eq!(status_of(&dep, true, Some("vise_core.dll=731b0ae52c22bad6e3ff7e26ab197dabdb270aedfc12dbc8c501d362eeebc274")), Status::Update);
         assert_eq!(status_of(&dep, true, None), Status::Installed);
@@ -1274,23 +1304,23 @@ mod tests {
     }
 
     #[test]
-    fn vise_062_is_pinned_with_a_prefix_and_no_empty() {
+    fn vise_071_is_pinned_with_a_prefix_and_no_empty() {
         let d = manifest().into_iter().find(|d| d.id == "vise").unwrap();
-        // VISE v0.6.2 release bundle and the core inside it, both pinned as published
-        assert_eq!(d.name, "VISE 0.6.2");
-        assert_eq!(d.url, "https://github.com/letilav0/VISE/releases/download/v0.6.2/VISE-Runner-Bundle-0.6.2-windows-x64.zip");
-        assert_eq!(d.sha256, "55b56d9967b983a8c5e0f09a433e051b9914887eb33e6e427603b5f421fc5cb2");
-        assert_eq!(d.size, 6045432);
+        // VISE v0.7.1 release bundle and the core inside it, both pinned as published
+        assert_eq!(d.name, "VISE 0.7.1");
+        assert_eq!(d.url, "https://github.com/letilav0/VISE/releases/download/v0.7.1/VISE-Runner-Bundle-0.7.1-windows-x64.zip");
+        assert_eq!(d.sha256, "fe435141e72282498aea1e2e82fd5a4058b3642964179a5935f323ef9100d2ad");
+        assert_eq!(d.size, 6509257);
         assert_eq!(d.required_when, RequiredWhen::Menu);
         assert_eq!(pin_of(&d), d.sha256);
         let Install::Unzip { target, prefix, remove, empty, present: present_list, files, keep, .. } = &d.install else { panic!("not an unzip") };
         assert_eq!(target, "bin/vise");
-        assert_eq!(prefix.as_deref(), Some("VISE-Runner-Bundle-0.6.2-windows-x64"));
+        assert_eq!(prefix.as_deref(), Some("VISE-Runner-Bundle-0.7.1-windows-x64"));
         assert_eq!(remove, &["xinput1_4.dll"]);
         // no empty: an update must not wipe plugins (NativeSettings.asi and the rest stay)
         assert!(empty.is_empty());
         assert_eq!(present_list, &["vise_core.dll"]);
-        assert_eq!(files.get("vise_core.dll").map(String::as_str), Some("f36bd31a1a3d88875c42a768246e923d0f4a663fc35e9ab6c8df112e4b2a26a7"));
+        assert_eq!(files.get("vise_core.dll").map(String::as_str), Some("f7773f6b41f012008325a9302d549e5e1e6465d2221fd6c7cbc540e8d0dd6688"));
         // the user files the bundle would otherwise overwrite are spared on an update
         for k in ["vise.ini", "vise-mnk.ini", "plugins/NativeSettings.xml", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini", "plugins/locales"] {
             assert!(keep.iter().any(|x| x == k), "keep is missing {k}");
@@ -1345,7 +1375,7 @@ mod tests {
         }
         let zip_path = root.join("v060.zip");
         fs::create_dir_all(&root).unwrap();
-        let top = "VISE-Runner-Bundle-0.6.2-windows-x64";
+        let top = "VISE-Runner-Bundle-0.7.1-windows-x64";
         {
             let mut z = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
             let o = zip::write::SimpleFileOptions::default();

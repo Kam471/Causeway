@@ -3,11 +3,40 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { STATUS_TEXT, canInstall, formatSize, missingNeeded, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
+import { STATUS_TEXT, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
 import type { Addon } from '../src/addons-data.ts'
 
 const row = (id: string, status: Addon['status'], needed = true, byGame = false, optional = false): Addon => ({
   id, name: id, why: '', size: 1, status, needed, byGame, optional,
+})
+
+test('add-ons keep their places when a download completes and optional items are not warnings', () => {
+  const rows = [
+    row('vi-ultrawide', 'missing', false, false, true), row('variable-weather', 'installed', false),
+    row('vise', 'update'), row('streamline', 'installed', false, false, true), row('sixm', 'by-game', false, true),
+  ]
+  const groups = () => addonGroups(rows).map(g => g.rows.map(a => a.id))
+  const order = [['vise'], ['vi-ultrawide', 'streamline'], ['variable-weather', 'sixm']]
+  assert.deepEqual(groups(), order)
+  assert.equal(addonState(rows[0]), 'Available')
+  assert.equal(addonState(row('vcredist', 'missing')), 'Missing')
+  assert.equal(addonState(rows[2]), 'Update available')
+  rows[0].status = 'installed'
+  assert.deepEqual(groups(), order)
+  assert.match(addonHint(rows[0]), /uw-options.ini/)
+  assert.match(addonHint({ ...rows[0], status: 'dxgi-in-use' }), /keeps it in place/)
+  assert.match(addonHint({ ...rows[0], status: 'disabled' }), /without downloading/)
+  assert.deepEqual(addonGroups([]), [])
+})
+
+test('VI-Ultrawide can be restored locally and never joins bulk setup', () => {
+  const off = row('vi-ultrawide', 'disabled', false, false, true)
+  const clash = { ...off, status: 'dxgi-in-use' as const, removable: true }
+  assert.ok(canInstall(off))
+  assert.ok(!canInstall(clash))
+  assert.ok(!canRemove(clash))
+  assert.ok(!canInstall(row('other', 'disabled')))
+  assert.deepEqual(missingNeeded([{ ...off, needed: true }, { ...off, status: 'missing', needed: true }]), [])
 })
 
 test('the status words are short and start with a capital', () => {

@@ -46,13 +46,17 @@ import {
   unq,
 } from './features'
 import type { Choice, Feature, Op, ShaderOpt } from './features'
+import { frameLabels, framePaths, warpHint, type FramePath } from './frame-generation.ts'
 import { icons } from './icons'
-import { ONBOARD_KEY, TOUR_STEPS, tourStep } from './onboarding'
+import { ONBOARD_KEY, WELCOME_KEY, HIGHLIGHTS, tourFor, tourStep } from './onboarding'
+import { WelcomeClock, preview as welcomePreview } from './welcome'
+import { shoreline } from './shoreline'
+import { deferLayerPrompts } from './update'
 // game files, add-ons and the self-update keep their own state and clicks (src/addons.ts, src/update.ts)
 import { addonsSectionHtml, addonsTourHtml, gameMismatch, initAddons } from './addons'
 import { initVarWeather, refreshVarWeather, varWeatherHtml } from './varweather'
 import { multiplayerOn } from './varweather-data'
-import { initUpdate, layerBusyNow, onLayerInstalled, onUpdateInfo, promptLayerUpdate, releaseNotesLine, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
+import { initUpdate, layerBusyNow, onLayerInstalled, onUpdateInfo, promptLayerUpdate, quietUpdates, releaseNotesLine, resumeUpdates, setBundledPending, syncUpdatePrefs, updateAvailable, updateRowHtml } from './update'
 import { STAY_OFFLINE_KEY, newsSub, stayOffline } from './offline-data'
 import { discordPoke, discordRowHtml, initDiscord } from './discord'
 import { encodeSettingsCode, parseSettingsCode, planSettingsCode, sharedOverrides } from './settings-code'
@@ -82,6 +86,7 @@ import {
   pcFixState,
   fgLogIssue,
   fgNextIssue,
+  frameWarning,
 } from './wins.ts'
 import type { PcCounts, PcFixResult, PrepProgress, ReportInput } from './wins.ts'
 import { vramGb } from './autoset-pick'
@@ -104,7 +109,7 @@ import { newsSince, readSeen, recentHighlights, SEEN_KEY } from './whatsnew'
 import { LAYER_RELEASES, layerBuildNumber, layerLabel, layerNewsFor, layerRelease, layerSummaryLines } from './layer-changelog'
 import type { LayerRelease } from './layer-changelog'
 // 1.3: crash advice, live frame time, the cache card's numbers (src/advice.ts)
-import { crashAdvice, driverPage, fpsText, fromFps, parseMeterFps, prepStatsText } from './advice'
+import { crashAdvice, driverPage, fpsText, fromFps, prepStatsText } from './advice'
 import type { CrashAdvice, LiveFrame, PrepStats } from './advice'
 import type { News, Seen } from './whatsnew'
 import { RISK_TEXT, explain, pictureTag, speedTag } from './impact'
@@ -163,11 +168,15 @@ import './style.css'
 import './shell.css'
 import './causeway.css'
 import './coast.css'
+import './welcome.css'
 import { coastArt } from './coast'
 import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
 import { comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
 import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './favorites'
 import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
+import { monitorHtml, readMonitor, refreshMonitor, wireMonitor } from './monitor'
+import { isFresh } from './monitor-data'
+import { padReport, padLabel, padDetails, type PadReport } from './controller-status'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'play', label: 'Play', icon: icons.play },
@@ -180,6 +189,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'switches', label: 'Switches', icon: icons.toggles },
   { id: 'profiles', label: 'Profiles', icon: icons.stack },
   { id: 'console', label: 'Console', icon: icons.console },
+  { id: 'monitor', label: 'FPS monitor', icon: icons.monitor },
 ]
 
 /** the pages of easy mode. the rail shows every page in both modes, the others under "more";
@@ -226,6 +236,7 @@ const QUICK: Record<string, QuickToggle[]> = {
   ],
   pad: [
     { name: 'LARP_DS_HAPTICS', label: 'Haptics', hint: 'DualSense audio haptics on the actuators' },
+    { name: 'LARP_DS_BT_HAPTICS', label: 'Bluetooth', hint: 'Play DualSense haptics over Bluetooth when Haptics and rumble are on. USB takes priority.' },
     { name: 'LARP_DS_TRIGGERS', label: 'Triggers', hint: "The game's DualSense trigger effects" },
     { name: 'LARP_PAD_HIDES_CURSOR', label: 'Hide pointer', hint: 'The mouse pointer hides while a pad is used' },
   ],
@@ -312,6 +323,7 @@ let logFilter: LogFilter = 'all'
 let logOffset: number | null = null
 let logStamp: string | null = null
 let logExists = false
+let latestPad: PadReport = 'none'
 let autoScroll = true
 let mode: Mode = loadMode()
 let runs: Run[] = []
@@ -374,7 +386,9 @@ let shortcutStatusError = false
 let tourIndex = -1
 let tourReturn: HTMLElement | null = null
 /** the intro waits for the game to close; this stops it from opening twice in one session */
-let tourDone = loadFlag(ONBOARD_KEY, false)
+let tourDone = loadFlag(WELCOME_KEY, false)
+let tourSteps = tourFor(loadFlag(ONBOARD_KEY, false))
+const tourClock = new WelcomeClock()
 /** which way the last card change went, for the slide: 1 on, -1 back, 0 none */
 let tourDir = 0
 /** the what's new sheet, while it is shown */
@@ -428,8 +442,6 @@ function variant(name: string, test: (val: string) => boolean): string | undefin
   return sw(name)?.lines.find(l => test(l.val))?.val
 }
 
-const isStreamline = (v: string) => /'streamline'$/i.test(v)
-const isNoStreamline = (v: string) => /'no-streamline'$/i.test(v)
 const isPack = (v: string) => /shader-packs/i.test(v)
 
 function running(): boolean {
@@ -610,11 +622,13 @@ function startGamepad(): void {
     if (tourIndex >= 0) {
       // the intro: a goes on (or presses its own button when that has focus), b goes back or skips
       const active = document.activeElement as HTMLElement | null
-      if (b === 0 && active?.closest('#tour-drawer') && active.dataset.tour && !['next', 'back'].includes(active.dataset.tour)) active.click()
+      if (b === 0 && active?.closest('#tour-drawer') && active.matches('button,input')) active.click()
       else if (b === 0) tourNext()
       else if (b === 1) tourBack()
-      else if (b === 12 || b === 14) move(-1)
-      else if (b === 13 || b === 15) move(1)
+      else if (b === 12 || b === 14 || b === 13 || b === 15) {
+        tourClock.manual()
+        move(b === 12 || b === 14 ? -1 : 1)
+      }
       return
     }
     const active = document.activeElement as HTMLElement | null
@@ -659,7 +673,7 @@ function liveTimeText(): string {
 function lastRunHtml(): string {
   if (running()) {
     const fps = liveFps === null ? 'Waiting for the first frames' : `${fpsText(liveFps)} right now`
-    return `<span class="cw-last-label">Now</span><span class="cw-fact is-ok" id="live-fps" title="Game frames a second and the average time of one frame, before frame generation">${esc(fps)}</span><span class="cw-fact" id="live-time">${esc(liveTimeText())}</span>`
+    return `<span class="cw-last-label">Now</span><button type="button" class="link-btn cw-fact is-ok" data-tab="monitor" id="live-fps" title="Open the FPS monitor for frame times and reported output">${esc(fps)}</button><span class="cw-fact" id="live-time">${esc(liveTimeText())}</span>`
   }
   if (!runsLoaded) return `<span class="cw-last-label">Last run:</span><span class="cw-fact">Reading the logs...</span>`
   const r = runs[0]
@@ -869,7 +883,7 @@ async function undoLast(): Promise<void> {
   redrawPreservingFocus()
 }
 
-function apply(call: string, args: Record<string, unknown>): Promise<void> {
+function apply(call: string, args: Record<string, unknown>, saved?: () => void): Promise<void> {
   const run = async (): Promise<void> => {
     busy = true
     const previous = UNDOABLE.has(call) ? captureState() : null
@@ -877,8 +891,10 @@ function apply(call: string, args: Record<string, unknown>): Promise<void> {
       snap = await invoke<Snapshot>(call, args)
       if (previous) undoState = { ...previous, expected: snap.reviewKey }
       tidySnap()
+      saved?.()
     } catch (error) {
-      setNotice(error, true)
+      if (typeof args.expected === 'string') await handleReviewError(error)
+      else setNotice(error, true)
     } finally {
       busy = false
     }
@@ -891,14 +907,14 @@ function apply(call: string, args: Record<string, unknown>): Promise<void> {
   return applyChain
 }
 
-function setSwitches(ops: Op[]): Promise<void> {
+function setSwitches(ops: Op[], saved?: () => void): Promise<void> {
   // Automatic means leaving both guards intact. Picking the first literal
   // as an override would comment out the missing-folder fallback.
   if (ops.length === 1 && ops[0].name === SHADER_SWITCH && ops[0].on) {
     const s = sw(SHADER_SWITCH)
-    if (s?.shaderAuto && ops[0].val === s.def.val) return apply('reset_switch', { name: SHADER_SWITCH })
+    if (s?.shaderAuto && ops[0].val === s.def.val) return apply('reset_switch', { name: SHADER_SWITCH }, saved)
   }
-  return apply('set_switches', { ops: ops.map(o => ({ name: o.name, on: o.on, val: o.val ?? null })) })
+  return apply('set_switches', { ops: ops.map(o => ({ name: o.name, on: o.on, val: o.val ?? null })) }, saved)
 }
 
 let pendingRollback = ''
@@ -990,6 +1006,16 @@ const TRAY_TOLD = 'This window went to the tray: click the Causeway icon by the 
 async function launch(safe = false, rejoin = false): Promise<void> {
   // never closes the game: that is close game in the play menu
   if (running() || prep || starting || layerBusyNow()) return
+  // Leaving the invite field can queue a write in the same click as Play.
+  // A rejected edit must never fall back to the previous server.
+  const saving = applyChain
+  await saving
+  if (running() || prep || starting || layerBusyNow() || saving !== applyChain) return
+  if (!rejoin && (coopBad || coopUncommitted || (coopJoinPicked && !hasSavedInvite()))) {
+    setNotice(coopBadText || 'Finish saving the invite, choose No invite or switch off multiplayer before playing.', true)
+    el('coop-code')?.focus()
+    return
+  }
   starting = true
   updateChrome()
   // prepare shaders first (auto: only what is stale, answered in seconds when nothing is);
@@ -1053,7 +1079,10 @@ async function pollStatus(): Promise<void> {
   try {
     const st = await invoke<Status>('status')
     const changed = st.running !== snap.running || st.build !== snap.build
+      || (st.streamlineFiles != null && st.streamlineFiles !== snap.streamlineFiles)
+    if (st.streamlineFiles != null) snap.streamlineFiles = st.streamlineFiles
     preparing = !!st.preparing
+    resumeUpdates(st.running || preparing || starting)
     const ended = snap.running && !st.running
     snap.running = st.running
     snap.build = st.build
@@ -1143,6 +1172,8 @@ function pageTitleHtml(): string {
       return 'Support'
     case 'console':
       return 'Console'
+    case 'monitor':
+      return 'FPS <b>monitor</b>'
     case 'settings':
       return 'Settings'
   }
@@ -1170,6 +1201,8 @@ function pageMeta(): string {
       return 'Named sets of choices, and the exact lines your launch changes in the usual script.'
     case 'console':
       return consoleMeta()
+    case 'monitor':
+      return 'Live while the game runs. The latest log stays available after you quit.'
     case 'setup':
       return 'Windows settings that help the game. Nothing changes until you click a fix.'
     case 'support':
@@ -1395,38 +1428,46 @@ function pillRow(label: string, hint: string, items: QuickToggle[], plain: boole
  * play page
  * ============================================================================ */
 
+function frameSetup() {
+  return framePaths(sw('LARP_FRAME_GENERATOR'), sw('LARP_STREAMLINE_DIR'), snap?.streamlineFiles)
+}
+
+async function chooseFramePath(path: FramePath): Promise<void> {
+  const label = frameLabels[path]
+  if (running()) {
+    setNotice(`Close the game first, then switch frame generation to ${label}.`, true)
+    return
+  }
+  const { plans, blocked, current } = frameSetup()
+  const ops = plans[path]
+  if (!ops) {
+    setNotice(blocked[path], true)
+    return
+  }
+  if (current === path) {
+    setNotice(`${label} is already selected.`)
+    return
+  }
+  await setSwitches(ops, () => {
+    const latest = frameSetup()
+    if (latest.current === path) setNotice(`${label} selected for the next start.`)
+    else setNotice(latest.blocked[path] || 'Check your frame generation settings in All switches.', true)
+  })
+}
+
 function fgRowHtml(plain = false): string {
-  const hasGen = !!sw('LARP_FRAME_GENERATOR')
-  const hasDir = !!sw('LARP_STREAMLINE_DIR')
-  const slOk = hasGen && !!variant('LARP_STREAMLINE_DIR', isStreamline)
-  // Streamline only when the active line's value is streamline; other generators (dlss, fsr, mvfg)
-  // are chosen in All switches and are not shown as Streamline here
-  const genRaw = sw('LARP_FRAME_GENERATOR')?.eff
-  const genVal = hasGen && genRaw?.on ? unq(genRaw.val).toLowerCase() : ''
-  const current = genVal === 'streamline' ? 'streamline' : 'ngx'
-  const otherGen = genVal && genVal !== 'streamline' && genVal !== 'dlss' ? genVal.toUpperCase() : ''
-  const absent = !hasGen && !hasDir
+  const absent = !sw('LARP_FRAME_GENERATOR') && !sw('LARP_STREAMLINE_DIR')
   if (plain && absent) return ''
-  const hint = absent
-    ? 'Not in the usual launcher right now'
-    : plain
-      ? current === 'streamline'
-        ? 'The newer way to add in-between frames'
-        : 'The older way to add in-between frames'
-      : current === 'streamline'
-        ? 'Streamline DLSS-G with flip metering'
-        : otherGen
-          ? `Frame generator set to ${otherGen}: change it in All switches`
-          : "The layer's own NGX path"
+  const { current, hint, blocked } = frameSetup()
   const mod = !!sw('LARP_FRAME_GENERATOR')?.overridden || !!sw('LARP_STREAMLINE_DIR')?.overridden
-  const lock = running()
+  const button = (path: FramePath) => {
+    const reason = running() ? 'Close the game first' : blocked[path]
+    return `<button type="button" class="seg-btn" data-seg="fg" data-val="${path}" aria-pressed="${current === path}"${reason ? ` disabled title="${esc(reason)}"` : ''}>${frameLabels[path]}</button>`
+  }
   return quickRow(
     'Frame generation',
     hint,
-    `<div class="segmented" role="radiogroup" aria-label="Frame generation">
-      <button type="button" class="seg-btn" data-seg="fg" data-val="streamline" aria-pressed="${current === 'streamline'}"${!slOk || lock ? ' disabled' : ''}>${plain ? 'Newer' : 'Streamline'}</button>
-      <button type="button" class="seg-btn" data-seg="fg" data-val="ngx" aria-pressed="${current === 'ngx'}"${absent || lock ? ' disabled' : ''}>${plain ? 'Classic' : 'NGX'}</button>
-    </div>`,
+    `<div class="segmented" role="group" aria-label="Frame generation">${button('streamline')}${button('ngx')}</div>`,
     { mod, dim: absent, tip: plain ? '' : 'LARP_FRAME_GENERATOR + LARP_STREAMLINE_DIR' },
   )
 }
@@ -1449,7 +1490,7 @@ function valueRow(name: string, label: string, hint: string, pills: [string, str
 
 /** Common graphics options. Results depend on GPU, resolution and scene. */
 const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, string][]; unset: [string, string] }[] = [
-  { name: 'LARP_FRAME_GENERATION', label: 'Smoother motion', hint: 'Add generated frames, or choose in the F10 menu', pills: [['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
+  { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Choose how many frames to show per rendered frame, or use F10', pills: [['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
   { name: 'LARP_ANISOTROPY', label: 'Texture filtering', hint: 'Minimum anisotropy for surfaces viewed at an angle', pills: [['2', '2x'], ['4', '4x'], ['8', '8x'], ['16', '16x']], unset: ['original', 'Original'] },
   { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast trades some ray tracing detail for speed', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
   { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Skipping the wait may increase input latency', pills: [['0', 'Skip']], unset: ['on', 'On'] },
@@ -1668,6 +1709,21 @@ let coopJoinPicked = false
 let coopBad = false
 let coopBadText = ''
 let coopDraft = ''
+let coopRevision = 0
+let coopUncommitted = false
+function hasSavedInvite(): boolean {
+  const c = sw('LARP_COOP')
+  return !!c && coopMode(c.eff) === 'join' && unq(c.eff.val).trim() === coopDraft.trim()
+}
+
+async function saveCoop(ops: Op[]): Promise<boolean> {
+  const revision = ++coopRevision
+  coopUncommitted = true
+  await setSwitches(ops, () => {
+    if (revision === coopRevision) coopUncommitted = false
+  })
+  return revision === coopRevision && !coopUncommitted
+}
 /** play\coop-ready.txt as the last poll read it (the start script's ready check) */
 let coopReady: string | null = null
 /** the "cannot connect" help under the multiplayer card is open (a blocked status opens it too) */
@@ -1780,7 +1836,7 @@ function multiplayerCardHtml(): string {
   const rows = [
     quickRow(
       'Experimental multiplayer',
-      on ? 'The multiplayer add-on loads when the game starts' : 'Off: the game starts as always',
+      on ? 'Turn off for solo play' : 'Enable to host or join a friend',
       toggle('data-mp="on"', on, lock),
       { mod: mods.overridden, info: 'LARP_NATIVE_MODS' },
     ),
@@ -1789,8 +1845,8 @@ function multiplayerCardHtml(): string {
     rows.push(
       quickRow(
         'Play',
-        !coop ? 'Co-op is not in the usual launcher yet' : shown === 'alone' ? 'Just you, no co-op' : shown === 'host' ? 'Friends join your game' : 'Join a friend who hosts',
-        segmented('coop', shown, [['alone', 'Play alone'], ['host', 'Host'], ['join', 'Join']], lock || !coop),
+        !coop ? 'Co-op requires an updated play script' : shown === 'alone' ? 'sixm can still rejoin its last server' : shown === 'host' ? 'Share your code privately' : 'Join a friend who hosts',
+        segmented('coop', shown, [['alone', 'No invite'], ['host', 'Host'], ['join', 'Join']], lock || !coop),
         { mod: !!coop?.overridden, dim: !coop },
       ),
     )
@@ -1808,7 +1864,7 @@ function multiplayerCardHtml(): string {
       const share = coopSaveShareHtml()
       if (share) rows.push(quickRow('Share my story save', coopSaveShareHint(), `<div class="cw-coop-share">${share}</div>`))
     } else if (coop && shown === 'join') {
-      const val = saved === 'join' && !coopBad ? unq(coop.eff.val) : coopDraft
+      const val = saved === 'join' && !coopBad && !coopUncommitted ? unq(coop.eff.val) : coopDraft
       rows.push(
         quickRow(
           'Invite code',
@@ -1918,6 +1974,7 @@ async function refreshInvite(force = false): Promise<void> {
 async function setMultiplayer(on: boolean): Promise<void> {
   const ops: Op[] = [boolOp('LARP_NATIVE_MODS', { kind: 'bool', zeroOff: true }, on)]
   if (!on) {
+    coopDraft = ''
     coopJoinPicked = false
     coopBad = false
     coopBadText = ''
@@ -1929,7 +1986,7 @@ async function setMultiplayer(on: boolean): Promise<void> {
     // explicit off for both: either alone could fall through to a game Settings row
     if (sw('LARP_COOP')) ops.push({ name: 'LARP_COOP', on: true, val: '"off"' })
   }
-  await setSwitches(ops)
+  await saveCoop(ops)
 }
 
 async function setCoop(mode: string): Promise<void> {
@@ -1937,10 +1994,11 @@ async function setCoop(mode: string): Promise<void> {
   coopBad = false
   coopBadText = ''
   coopJoinPicked = mode === 'join'
+  const was = coopMode(sw('LARP_COOP')!.eff)
+  coopDraft = mode === 'join' && was === 'join' ? unq(sw('LARP_COOP')!.eff.val) : ''
   if (mode === 'host') {
-    await setSwitches([{ name: 'LARP_COOP', on: true, val: '"host"' }])
-    void refreshInvite(true)
-  } else if (mode === 'alone' || coopMode(sw('LARP_COOP')!.eff) === 'host') {
+    if (await saveCoop([{ name: 'LARP_COOP', on: true, val: '"host"' }])) void refreshInvite(true)
+  } else if (mode === 'alone' || was === 'host') {
     // join starts with an empty field: hosting stops until a code is in, and the
     // explicit off keeps a game Settings coop row from hosting instead
     coopInvite = null
@@ -1948,17 +2006,23 @@ async function setCoop(mode: string): Promise<void> {
     coopReady = null
     coopHelpOpen = false
     invitePolledAt = 0
-    await setSwitches([{ name: 'LARP_COOP', on: true, val: '"off"' }])
+    await saveCoop([{ name: 'LARP_COOP', on: true, val: '"off"' }])
   } else {
+    ++coopRevision
+    coopUncommitted = false
     redrawPreservingFocus()
   }
 }
 
 /** the join field, when it is left or enter is pressed: a usable code is saved, else it is marked */
-async function setCoopCode(text: string): Promise<void> {
-  if (!sw('LARP_COOP') || running()) return
+async function setCoopCode(text: string, fromField = false): Promise<boolean> {
+  if (!sw('LARP_COOP') || running() || starting) return false
+  // A malformed deep link or friend entry must not disturb a valid draft.
+  if (!fromField && !coopJoinCheck(text).ok) return false
   coopDraft = text
+  ++coopRevision
   if (!text.trim()) {
+    coopJoinPicked = true
     coopBad = false
     coopBadText = ''
     coopInvite = null
@@ -1966,21 +2030,29 @@ async function setCoopCode(text: string): Promise<void> {
     coopReady = null
     coopHelpOpen = false
     invitePolledAt = 0
-    if (sw('LARP_COOP')) await setSwitches([{ name: 'LARP_COOP', on: true, val: '"off"' }])
-    return
+    await saveCoop([{ name: 'LARP_COOP', on: true, val: '"off"' }])
+    return false
   }
   const check = coopJoinCheck(text)
   if (!check.ok) {
     coopBad = true
     coopBadText = check.hint
     redrawPreservingFocus()
-    return
+    return false
   }
   coopBad = false
   coopBadText = ''
   const code = text.trim()
   const op = textOp('LARP_COOP', { kind: 'text', unset: 'Off' }, code)
-  if (op) await setSwitches([op])
+  if (!op) return false
+  const ops = [op]
+  if (sw('LARP_NATIVE_MODS')) ops.push(boolOp('LARP_NATIVE_MODS', { kind: 'bool', zeroOff: true }, true))
+  const saved = await saveCoop(ops)
+  if (saved && hasSavedInvite()) {
+    coopJoinPicked = false
+    return true
+  }
+  return false
 }
 
 /** what differs from the tested daily setup, and the one click back */
@@ -2230,18 +2302,9 @@ function effVal(name: string): string {
 
 /** a prominent warning when the live log says frame generation is not producing frames */
 function fgWarnHtml(): string {
-  const ngxFix = (): string =>
-    `<button type="button" class="btn sm" data-action="fg-fix-ngx"${running() ? ' disabled title="Close the game first"' : ''}>NGX</button>`
-  let text = ''
-  if (fgIssue === 'oneframe') {
-    text = `Streamline is showing only the title's frames (one per present), so DLSS frame generation is not producing frames. If it persists, the log's DLSS-G status line says why. Use the NGX generator if it keeps happening. You are only seeing the title's base frames.`
-  } else if (fgIssue === 'budget') {
-    text = `Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so no frames are being generated. Lower texture detail, or use the NGX generator.`
-  } else if (fgIssue === 'off') {
-    text = `It stopped generating frames and switched off after showing one frame per present. Streamline is showing only the title's frames (one per present); if it persists, the log's DLSS-G status line says why. Use the NGX generator if it keeps happening.`
-  }
-  if (!text) return '<div id="cw-fg-warn" hidden></div>'
-  return `<div class="cw-coop-warn cw-fg-warn" id="cw-fg-warn" role="alert"><span class="dot warn" aria-hidden="true"></span><span><b>Frame generation is OFF.</b> ${esc(text)} ${ngxFix()}</span></div>`
+  if (!fgIssue) return '<div id="cw-fg-warn" hidden></div>'
+  const action = `<button type="button" class="btn sm" data-action="fg-fix-ngx"${running() ? ' disabled title="Close the game first"' : ''}>Use NGX</button>`
+  return `<div class="cw-coop-warn cw-fg-warn" id="cw-fg-warn" role="alert"><span class="dot warn" aria-hidden="true"></span><span><b>Check frame generation.</b> ${esc(frameWarning(fgIssue))} ${action}</span></div>`
 }
 
 function frameWarpOn(): boolean {
@@ -2254,11 +2317,7 @@ function frameWarpRowHtml(): string {
   if (!s) return ''
   const on = frameWarpOn()
   const dll = !!snap?.latewarpDll
-  const hint = dll
-    ? 'Experimental camera latency reduction. Works with Streamline frame generation.'
-    : on
-      ? 'Inactive. Add nvngx_latewarp.dll to play\\bin\\dlss or play\\bin\\streamline.'
-      : 'Experimental camera latency reduction. Requires nvngx_latewarp.dll.'
+  const hint = warpHint(frameSetup().current, effVal('LARP_FRAME_GENERATOR'), effVal('LARP_FRAME_WARP_WITH_FG'), dll, on)
   const lock = running()
   return quickRow(
     'Reflex 2 Frame Warp',
@@ -2472,6 +2531,7 @@ const PAGE_ALIASES: Record<string, string> = {
   profiles: 'profiles setups share code diff compare',
   support: 'support help paste settings code export zip logs report diagnostics',
   console: 'log console errors live log runs',
+  monitor: 'performance frame timing frametime graph chart displayed generated FPS lows GPU VRAM F9',
 }
 
 function commandIndexItems(): CommandItem[] {
@@ -2669,9 +2729,8 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       const check = document.querySelector<HTMLButtonElement>('[data-cw-update="check"]')
       if (check) check.click()
       else setNotice('Open Updates to check for a new launcher.')
-    } else if (item.action === 'fg-ngx') {
-      if (running()) setNotice('Close the game first, then switch frame generation to NGX.', true)
-      else await runAction('fg-fix-ngx', dummy)
+    } else if (item.action === 'fg-ngx' || item.action === 'fg-streamline') {
+      await chooseFramePath(item.action === 'fg-streamline' ? 'streamline' : 'ngx')
     } else if (item.action === 'switches-tag') {
       openSwitchTag(item.tag ?? '')
     }
@@ -2741,9 +2800,9 @@ function renderAdjustments(plain: boolean): string {
       case 'graphics': {
         const picture = plain ? QUICK.picture.filter(q => q.name !== 'LARP_RAY_TRACING') : QUICK.picture
         return [
-          speedRow(), seriesRow(), valueRowsHtml(true), frameWarpRowHtml(),
+          speedRow(), seriesRow(), fgRowHtml(plain), valueRowsHtml(true), frameWarpRowHtml(),
           pillRow('Picture', 'Right-click an option for details', picture, plain),
-          fgRowHtml(plain), valueRowsHtml(false), shaderRow(plain),
+          valueRowsHtml(false), shaderRow(plain),
           plain ? '' : extrasRow(),
         ].join('')
       }
@@ -2751,7 +2810,7 @@ function renderAdjustments(plain: boolean): string {
         return [
           inputRow(), promptsRow(),
           pillRow('Gameplay', 'Right-click an option for details', QUICK.qol, plain),
-          plain ? '' : pillRow('Controller', 'DualSense feedback and pointer behavior', QUICK.pad, false),
+          plain ? '' : pillRow('Controller', padLabel(sw('LARP_DS_BT_HAPTICS') ? latestPad : 'none'), QUICK.pad, false),
           plain ? '' : quickRow('Intro video', 'Off skips to the title screen', toggle('data-start="intro"', current.intro, running()), { mod: current.intro }),
         ].join('')
       case 'world':
@@ -3218,9 +3277,9 @@ const PROFILE_IDEAS = ['fps', 'pretty', 'debug']
 let pendingDelete = ''
 
 function profileDesc(p: { count: number; missing: number; seriesS: boolean; intro: boolean }): string {
-  const parts = [p.count ? `${plural(p.count, 'switch', 'switches')} changed` : 'The usual launcher as it is']
-  if (p.seriesS) parts.push('as a Series S')
-  if (p.intro) parts.push('with the intro')
+  const parts = [p.count ? `${plural(p.count, 'switch', 'switches')} changed` : 'Default switches']
+  if (p.seriesS) parts.push('Series S')
+  if (p.intro) parts.push('Show intro')
   if (p.missing) parts.push(`${p.missing} not in the script now, left out`)
   return parts.join(' · ')
 }
@@ -3820,6 +3879,18 @@ function jumpError(dir: 1 | -1): void {
 
 
 let logPolling = false
+function renderMonitor(): string {
+  const startingView = sw('LARP_PERF_OVERLAY')
+  const control = startingView ? featureControl(startingView, featureOf(startingView), 'monitor-start', running() || starting) : ''
+  const enabled = sw('LARP_FPS_MONITOR')
+  const setting = enabled && featureOf(enabled).control
+  const message = !startingView ? 'Press F9 to cycle through the views your layer supports.' :
+    enabled && setting?.kind === 'bool' && !boolOn(setting, enabled.eff)
+      ? 'FPS monitor is off in Switches. The compact and full views are still available.'
+      : 'Press F9 twice from Off for the monitor, or hold both sticks to cycle. Lows cover up to 60 seconds. Cycle through Off to reset them after loading.'
+  return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`)
+}
+
 async function pollLog(): Promise<void> {
   if (logPolling) return
   logPolling = true
@@ -3829,6 +3900,15 @@ async function pollLog(): Promise<void> {
     logOffset = chunk.exists ? chunk.offset : null
     logStamp = chunk.exists ? chunk.stamp : null
     const parsed = chunk.lines.map(parseLog)
+    const reading = readMonitor(chunk.lines, parsed, chunk.reset)
+    const pad = padReport(latestPad, parsed, chunk.reset || !chunk.exists)
+    if (pad !== latestPad) {
+      latestPad = pad
+      const hint = document.querySelector('[data-pill="LARP_DS_BT_HAPTICS"]')?.closest('.quick-item')?.querySelector('.quick-hint')
+      if (hint) hint.textContent = padLabel(pad)
+      const detail = el('pad-output')
+      if (detail) detail.textContent = padDetails(pad)
+    }
     if (chunk.reset) {
       logLines = []
       fgIssue = null
@@ -3843,28 +3923,25 @@ async function pollLog(): Promise<void> {
     }
     if (running() && fgIssue && !fgNotified) {
       fgNotified = true
-      const body =
-        fgIssue === 'oneframe'
-          ? 'Streamline is showing only one frame per present, so DLSS frame generation is not producing frames. If it persists, the log DLSS-G status line says why; use NGX if it keeps happening.'
-          : fgIssue === 'budget'
-            ? "Streamline refused DLSS-G (result 39: the card's memory is over Streamline's budget), so frame generation is not running. Lower texture detail, or use NGX."
-            : 'DLSS frame generation switched off. Check the Play page in Causeway.'
-      void invoke('notify', { title: 'Causeway: frame generation is OFF', body }).catch(() => undefined)
+      void invoke('notify', { title: 'Causeway · Check frame generation', body: frameWarning(fgIssue) }).catch(() => undefined)
       if (tab === 'play') redrawPreservingFocus()
     }
     logLines.push(...parsed)
     if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES)
     if (running()) {
-      // the live readout (an idea of vodka's hero): the newest "N fps" line of the meter
-      for (let i = parsed.length - 1; i >= 0; i--) {
-        const m = parsed[i].target.endsWith('host::meter') ? parseMeterFps(parsed[i].text) : null
-        if (!m) continue
-        liveFps = m
-        for (const host of document.querySelectorAll<HTMLElement>('[data-last-run]')) host.innerHTML = lastRunHtml()
+      // The newest local sample, falling back to the legacy meter on earlier layers.
+      const next = reading && isFresh(reading, Date.now()) ? reading : null
+      if (next !== liveFps || chunk.reset) {
+        liveFps = next
+        for (const host of document.querySelectorAll<HTMLElement>('[data-last-run]')) {
+          const current = host.querySelector<HTMLElement>('#live-fps')
+          if (current) current.textContent = next ? `${fpsText(next)} right now` : 'Waiting for frames'
+          else host.innerHTML = lastRunHtml()
+        }
         updateChrome()
-        break
       }
     }
+    if (tab === 'monitor') refreshMonitor(running())
     if ((chunk.reset || parsed.length) && logSource === 'live') {
       updateConsoleCounts()
       if (tab === 'console' && mode === 'advanced') appendConsole(chunk.reset ? logLines : parsed, chunk.reset)
@@ -4469,16 +4546,26 @@ function saveListHtml(): string {
 /* ---- save import from another install (saveimport.rs): pick a folder, see its slots, take one ---- */
 
 interface ImportSlot {
-  folder: string
+  selection: string
+  source: string
   slot: string
   mission: string
   percent: number
   autosave: boolean
   when: string
+  local?: { when: string; mission: string; percent: number; older: boolean; count: number } | null
 }
 let importDir = ''
 let importSlots: ImportSlot[] | null = null
 let importBusy = false
+
+function replacementNote(sl: ImportSlot): string {
+  const local = sl.local
+  if (!local) return 'No matching story save on this PC.'
+  const copies = local.count > 1 ? `Backs up and replaces ${local.count} copies. Newest here` : 'Backs up and replaces'
+  const warning = local.older ? '<strong class="cw-warn">Older than your local save.</strong> ' : ''
+  return `${warning}${copies} ${esc(local.mission)}, ${local.percent}% · ${esc(local.when)}`
+}
 
 function saveImportHtml(): string {
   const lock = running() ? ' disabled title="Close the game first"' : ''
@@ -4486,14 +4573,16 @@ function saveImportHtml(): string {
     'Import from another install',
     importDir
       ? `<code class="cw-ro">${esc(importDir)}</code> ${importBusy ? 'Working...' : importSlots && !importSlots.length ? 'No story saves found there.' : ''}`
-      : 'Pick the play folder of another Causeway or larp install, its data folder or a saves folder. You see its saves first. One slot goes in, after a backup of yours.',
+      : 'Pick another install’s play, data or saves folder. Compare your progress first. Causeway backs up your saves before importing one slot.',
     `<button type="button" class="btn sm" data-action="import-pick"${importBusy ? ' disabled' : ''}>${icons.folder}<span>Pick a folder</span></button>`,
   )
   const rows = (importSlots ?? []).map(sl =>
     settingRow(
       `${sl.autosave ? 'Autosave: ' : ''}${esc(sl.mission)}, ${sl.percent}%`,
-      `${esc(sl.slot)} · ${esc(sl.when)}. A slot of yours with the same number is replaced; it stays in the backup.`,
-      `<button type="button" class="btn sm" data-import="${esc(sl.folder)}"${lock}${importBusy ? ' disabled' : ''}>${icons.copy}<span>Import</span></button>`,
+      `${esc(sl.slot)} · ${esc(sl.when)}<br>${replacementNote(sl)}` +
+        (sl.source && importSlots?.some(other => other !== sl && other.slot === sl.slot)
+          ? `<br><code class="cw-ro">${esc(sl.source)}</code>` : ''),
+      `<button type="button" class="btn sm" data-import="${esc(sl.selection)}"${lock}${importBusy ? ' disabled' : ''}>${icons.copy}<span>${sl.local?.older ? 'Import older save' : 'Import'}</span></button>`,
     ),
   )
   return head + rows.join('')
@@ -4522,14 +4611,18 @@ async function importPick(): Promise<void> {
   drawSaveImport()
 }
 
-async function importSlot(folder: string): Promise<void> {
+async function importSlot(selection: string): Promise<void> {
   if (importBusy || !importDir) return
   importBusy = true
   drawSaveImport()
   try {
-    const r = await invoke<{ backup: string; mission: string; percent: number; replaced: boolean }>('save_import', { dir: importDir, folder })
+    const r = await invoke<{ backup: string; mission: string; percent: number; replaced: boolean }>('save_import', { dir: importDir, selection })
     setNotice(`Imported ${r.mission}, ${r.percent}%. Your saves from before are in the backup ${r.backup}.`)
+    importSlots = await invoke<ImportSlot[]>('save_import_scan', { dir: importDir }).catch(() => null)
+    if (!importSlots) importDir = ''
   } catch (error) {
+    importSlots = null
+    importDir = ''
     setNotice(`Not imported: ${friendly(error)}`, true)
   } finally {
     importBusy = false
@@ -5096,6 +5189,7 @@ async function copyFullDiagnostics(): Promise<void> {
 /* ---- causeway:// links: add a friend, or join a friend's co-op ---- */
 
 async function handleLink(url: string): Promise<void> {
+  if (tourIndex >= 0) closeTour(false)
   const link = parseLink(url)
   if (!link) {
     setNotice('That Causeway link is not one Causeway knows.', true)
@@ -5118,9 +5212,7 @@ async function handleLink(url: string): Promise<void> {
   selectTab('play')
   const ok = await askSheet('Join a friend', `Set co-op to join with the invite from this link? Nothing starts until you press play.`, 'Set join')
   if (!ok) return
-  if (!sw('LARP_NATIVE_MODS') || !boolOn({ kind: 'bool' }, sw('LARP_NATIVE_MODS')!.eff)) await setMultiplayer(true)
-  await setCoopCode(link.invite)
-  if (coopMode(sw('LARP_COOP')!.eff) === 'join') setNotice('Set to join your friend. Press play.')
+  if (await setCoopCode(link.invite)) setNotice('Set to join your friend. Press play.')
   else setNotice('Could not set co-op from the link.', true)
 }
 
@@ -5287,9 +5379,10 @@ function renderSettings(): string {
           ${settingRow('Couch mode', 'For a TV and a controller: bigger text, buttons and focus ring.', toggle('data-pref="couch"', store(COUCH_KEY) === '1', false))}
           ${settingRow('Reduce motion', 'No sliding, fading or moving stripes.', toggle('data-pref="motion"', store(MOTION_KEY) === '1', false))}
           ${settingRow(
-            'Intro',
-            'The short intro cards from the first start.',
-            `<button type="button" class="btn sm" data-action="tour-again"${running() ? ' disabled' : ''}>${icons.play}<span>Show the intro again</span></button>`,
+            'Welcome to Causeway 2',
+            'Replay the highlights or revisit the guided setup.',
+            `<button type="button" class="btn sm" data-action="tour-again"${running() ? ' disabled' : ''}>${icons.play}<span>Replay</span></button>
+             <button type="button" class="btn sm" data-action="tour-setup"${running() ? ' disabled' : ''}>Setup</button>`,
           )}
           ${settingRow(
             'Desktop shortcut',
@@ -5360,6 +5453,7 @@ function renderSettings(): string {
         <h3 class="adv-section-title">Controller check</h3>
         <div class="flat-rows">
           ${settingRow('Pressed now', '<span id="pad-check">Press any button on the controller.</span>', '')}
+          ${sw('LARP_DS_BT_HAPTICS') ? settingRow('DualSense · Game log', `<span id="pad-output">${esc(padDetails(latestPad))}</span>`, '') : ''}
         </div>
       </div>`,
     activity: () => `
@@ -5413,92 +5507,81 @@ function renderSettings(): string {
     </div>`
 }
 
-/* ============================================================================
- * the intro: six cards in the slide-over drawer, shown once (src/onboarding.ts). the flow follows
- * kira-launcher's first-start setup (realbritakee, gpl-3.0): the pc checks answer inside their card
- * and the last card ends on play. written anew.
- * ============================================================================ */
-
-/** opens the intro on the first start, and for users from before it existed: never while the game runs */
+// Each local launcher profile sees the V2 highlights once. A player with
+// setup already done skips the four setup steps. Deep links and shortcuts
+// take priority without consuming the welcome on a future normal launch.
 function maybeStartTour(): void {
-  if (tourDone || tourIndex >= 0 || !snap || needsInstall() || running() || starting || infoName || paletteOpen || menuOpen) return
+  if (tourDone || tourIndex >= 0 || !snap || needsInstall() || running() || starting || preparing || infoName || paletteOpen || menuOpen) return
+  if (startRun || startLink || commandOpen || sheetAnswer || document.querySelector('.cw-layer-dialog')) return
   openTour(null)
 }
 
-function openTour(from: HTMLElement | null): void {
-  if (running()) return
+function openTour(from: HTMLElement | null, mode: 'auto' | 'replay' | 'setup' = 'auto'): void {
+  if (running() || starting || preparing || tourIndex >= 0) return
   if (infoName) setInfoOpen('')
   if (paletteOpen) setPaletteOpen(false)
   if (menuOpen) setPlayMenu(false)
   if (news) closeNews(false)
   stopBinding()
-  // from settings ("show the intro again") focus goes back there; on the first start, to play
+  tourSteps = tourFor(mode === 'replay' || (mode === 'auto' && loadFlag(ONBOARD_KEY, false)))
   tourReturn = from
-  tourIndex = 0
+  tourIndex = mode === 'setup' ? HIGHLIGHTS.length : 0
   tourDir = 0
-  el('app-frame')?.classList.add('cw-touring')
-  el('tour-backdrop')?.classList.add('open')
+  deferLayerPrompts(true)
+  for (const e of document.querySelectorAll<HTMLElement>('#app-frame > .shell, #app-frame > .actionbar')) e.inert = true
   const drawer = el('tour-drawer')
-  if (drawer) {
-    drawer.classList.add('open')
-    drawer.setAttribute('aria-hidden', 'false')
-  }
+  const bay = el('tour-bay')
+  if (bay) bay.innerHTML = shoreline()
+  if (drawer) drawer.hidden = false
+  tourClock.start()
+  if (mode === 'setup') tourClock.manual()
   drawTour()
 }
 
-/** closes the intro (skip, esc, play, or a page button). `remember` false: the game started under it,
- * so it comes back once the game has closed */
 function closeTour(remember = true): void {
   if (tourIndex < 0) return
+  tourClock.stop()
   tourIndex = -1
   if (remember) {
     tourDone = true
     saveFlag(ONBOARD_KEY, true)
+    saveFlag(WELCOME_KEY, true)
   }
-  el('app-frame')?.classList.remove('cw-touring')
-  el('tour-backdrop')?.classList.remove('open')
   const drawer = el('tour-drawer')
-  if (drawer) {
-    drawer.classList.remove('open')
-    drawer.setAttribute('aria-hidden', 'true')
-  }
-  ringNav('')
-  const back = tourReturn?.isConnected ? tourReturn : document.querySelector<HTMLElement>('.cw-hero-play')
+  if (drawer) drawer.hidden = true
+  for (const id of ['tour-body', 'tour-foot', 'tour-bay']) el(id)?.replaceChildren()
+  for (const e of document.querySelectorAll<HTMLElement>('#app-frame > .shell, #app-frame > .actionbar')) e.inert = false
+  const back = tourReturn?.isConnected ? tourReturn : document.querySelector<HTMLElement>('.cw-hero-play, #launch')
   tourReturn = null
   back?.focus({ preventScroll: true })
+  deferLayerPrompts(false)
 }
 
-function tourGo(i: number): void {
-  if (tourIndex < 0 || i === tourIndex) return
-  tourDir = i > tourIndex ? 1 : -1
-  tourIndex = i
+function tourGo(i: number, automatic = false): void {
+  if (tourIndex < 0) return
+  if (!automatic) tourClock.manual()
+  const next = tourStep(0, i, tourSteps.length)
+  if (next === tourIndex) return
+  tourDir = next > tourIndex ? 1 : -1
+  tourIndex = next
   drawTour()
 }
 
 function tourNext(): void {
-  if (tourIndex >= TOUR_STEPS.length - 1) tourPlay()
-  else tourGo(tourStep(tourIndex, 1))
+  if (tourIndex >= tourSteps.length - 1) closeTour()
+  else tourGo(tourIndex + 1)
 }
 
-/** b on a controller: back a card, or skip on the first */
 function tourBack(): void {
   if (tourIndex <= 0) closeTour()
-  else tourGo(tourStep(tourIndex, -1))
+  else tourGo(tourIndex - 1)
 }
 
-/** the play button of the last card: the intro closes and the game starts */
+/** Only an explicit click on the setup card can start the game. */
 function tourPlay(): void {
+  if (tourSteps[tourIndex]?.id !== 'ready') return
   closeTour()
-  if (!running() && !starting) void launch()
-}
-
-/** rings the rail item of the card; a page easy mode hides rings the mode switch instead */
-function ringNav(tabId: string): void {
-  for (const n of document.querySelectorAll('.cw-tour-ring')) n.classList.remove('cw-tour-ring')
-  if (!tabId) return
-  const nav = el('tab-' + tabId)
-  if (nav && !nav.hidden) nav.classList.add('cw-tour-ring')
-  else document.querySelector('.rail .cw-mode')?.classList.add('cw-tour-ring')
+  if (!running() && !starting && !preparing) void launch()
 }
 
 function tourAction(id: TourAction): void {
@@ -5515,7 +5598,8 @@ function tourAction(id: TourAction): void {
 }
 
 function tourClick(what: string, step: number): void {
-  if (what === 'next') tourNext()
+  if (what === 'pause') tourClock.toggle()
+  else if (what === 'next') tourNext()
   else if (what === 'back') tourGo(tourStep(tourIndex, -1))
   else if (what === 'skip' || what === 'done') closeTour()
   else if (what === 'play') tourPlay()
@@ -5543,7 +5627,9 @@ function tourKey(event: KeyboardEvent): boolean {
     return true
   }
   if (event.key === 'Tab' && drawer) {
-    const list = [...drawer.querySelectorAll<HTMLElement>('button:not([disabled]):not([tabindex="-1"])')]
+    tourClock.manual()
+    const list = [...drawer.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')]
+      .filter(e => e.getClientRects().length > 0 && e.tabIndex >= 0)
     if (!list.length) return true
     const i = list.indexOf(document.activeElement as HTMLElement)
     const n = i < 0 ? 0 : (i + (event.shiftKey ? -1 : 1) + list.length) % list.length
@@ -5551,8 +5637,8 @@ function tourKey(event: KeyboardEvent): boolean {
     list[n].focus()
     return true
   }
-  // enter and space press the focused button as usual; other keys do nothing behind the card
-  return event.key !== 'Enter' && event.key !== ' '
+  // Default browser actions still activate the focused button or checkbox.
+  return true
 }
 
 /** the pc checks inside the pc card: one row each, green, yellow or red, with its word */
@@ -5593,52 +5679,45 @@ function tourReadyHtml(): string {
 }
 
 function drawTour(): void {
-  const s = TOUR_STEPS[tourIndex]
+  const s = tourSteps[tourIndex]
+  const drawer = el('tour-drawer')
   const body = el('tour-body')
   const foot = el('tour-foot')
-  if (!s || !body || !foot) return
-  const last = tourIndex === TOUR_STEPS.length - 1
+  if (!s || !body || !foot || !drawer) return
+  const last = tourIndex === tourSteps.length - 1
+  const dotFocus = document.activeElement?.classList.contains('welcome-dot')
   const count = el('tour-count')
-  if (count) count.textContent = `Intro · ${tourIndex + 1} of ${TOUR_STEPS.length}`
-  const slide = tourDir > 0 ? ' is-in-next' : tourDir < 0 ? ' is-in-back' : ''
+  if (count) count.textContent = `${s.live ? 'Setup' : 'What’s new'}   /   ${tourIndex + 1} of ${tourSteps.length}`
+  drawer.dataset.scene = s.id
+  drawer.classList.toggle('welcome-setup', !!s.live)
   const live = s.live === 'pc' ? `<div class="cw-tour-pc" id="tour-pc" aria-live="polite">${tourPcHtml()}</div>` : s.live === 'ready' ? tourReadyHtml() : s.live === 'addons' ? addonsTourHtml() : s.live === 'auto' ? autosetTourHtml() : ''
   const buttons = s.action
     ? `<div class="cw-tour-actions">
-        <button type="button" class="btn sm" data-tour="${s.action.id}">${s.action.id === 'check-pc' ? icons.refresh : icons.arrowRight}<span>${esc(s.action.label)}</span></button>
-        ${s.live === 'pc' ? `<button type="button" class="btn sm ghost" data-tour="open-setup">${icons.wrench}<span>Open PC setup</span></button>` : ''}
-      </div>`
+         <button type="button" class="btn sm" data-tour="${s.action.id}">${icons.refresh}<span>${esc(s.action.label)}</span></button>
+         <button type="button" class="btn sm ghost" data-tour="open-setup">${icons.wrench}<span>Open PC setup</span></button>
+       </div>`
     : ''
-  body.innerHTML = `
-    <div class="cw-tour-card${slide}" id="tour-card-${esc(s.id)}">
-      <div class="cw-tour-art" aria-hidden="true">${s.art.map(k => `<span class="cw-tour-icon">${icons[k]}</span>`).join('')}</div>
-      <h2 class="cw-tour-title" id="tour-title">${esc(s.title)}</h2>
-      ${s.body.map(t => `<p class="cw-tour-text">${esc(t)}</p>`).join('')}
-      ${live}
-      ${buttons}
-    </div>`
-  const dots = TOUR_STEPS.map(
-    (t, i) =>
-      `<button type="button" class="cw-tour-dot" data-tour="dot" data-step="${i}" aria-label="Card ${i + 1}: ${esc(t.title)}" aria-current="${i === tourIndex ? 'step' : 'false'}"></button>`,
+  body.innerHTML = `<div class="welcome-card${tourDir < 0 ? ' from-left' : ''}">
+    <div class="welcome-copy" aria-live="polite" aria-atomic="true">
+      <h2 id="tour-title">${esc(s.title)}</h2>
+      <p>${esc(s.body)}</p>
+    </div>
+    ${s.live ? `<div class="welcome-live" tabindex="0" role="region" aria-label="${esc(s.title)}">${live}${buttons}</div>` : welcomePreview(s.id)}
+  </div>`
+  const dots = tourSteps.map((t, i) =>
+    `<button type="button" class="welcome-dot" data-tour="dot" data-step="${i}" aria-label="${i + 1}. ${esc(t.title)}" aria-current="${i === tourIndex ? 'step' : 'false'}"${i < tourIndex ? ' data-past' : ''}><i></i></button>`,
   ).join('')
+  const next = last ? (tourReturn ? 'Done' : 'Go to Play') : s.id === 'updates' ? 'Set up my PC' : 'Next'
   foot.innerHTML = `
-    <div class="cw-tour-dots" role="group" aria-label="Intro cards">${dots}</div>
-    <button type="button" class="btn sm ghost" data-tour="back"${tourIndex === 0 ? ' disabled' : ''}>Back</button>
-    ${last
-      ? `<button type="button" class="btn sm primary" data-tour="play"${running() || starting ? ' disabled' : ''}>${icons.play}<span>Play</span></button>`
-      : `<button type="button" class="btn sm primary" data-tour="next"><span>Next</span>${icons.arrowRight}</button>`}`
-  ringNav(s.nav)
-  // the pc card asks for the checks once; they only read
+    <div class="welcome-progress" role="group" aria-label="Introduction pages">${dots}</div>
+    <button type="button" data-tour="back"${tourIndex === 0 ? ' disabled' : ''}>Back</button>
+    ${s.live === 'ready' ? `<button type="button" data-tour="play">${icons.play} Play now</button>` : ''}
+    <button type="button" class="welcome-primary" data-tour="${last ? 'done' : 'next'}">${next} ${icons.arrowRight}</button>`
+  body.scrollTop = 0
+  tourClock.page(tourIndex, () => tourGo(tourIndex + 1, true))
   if (s.live === 'pc') void loadPcChecks()
-  window.setTimeout(() => {
-    if (tourIndex < 0) return
-    // the primary button takes focus on every card, unless a dot was used: the dots keep it
-    const active = document.activeElement as HTMLElement | null
-    if (active?.closest('#tour-drawer') && active.classList.contains('cw-tour-dot')) {
-      foot.querySelector<HTMLElement>(`[data-step="${tourIndex}"]`)?.focus()
-    } else {
-      foot.querySelector<HTMLElement>(last ? '[data-tour="play"]' : '[data-tour="next"]')?.focus()
-    }
-  }, 30)
+  const target = dotFocus ? `[data-step="${tourIndex}"]` : '.welcome-primary'
+  foot.querySelector<HTMLElement>(target)?.focus({ preventScroll: true })
 }
 
 /* ============================================================================
@@ -5705,6 +5784,7 @@ function maybeShowNews(): void {
   // demand from the Play band or Updates page, and say it in one quiet line instead.
   saveSeen(now)
   storeSet(LAST_NEWS_KEY, JSON.stringify({ build: now.build, oldBuild: found.oldBuild, oldVersion: found.oldVersion, names: found.added, added: found.added.length }))
+  if (quietUpdates()) return
   const parts: string[] = []
   if (found.oldVersion) parts.push(`Causeway ${now.version}`)
   if (found.oldBuild) parts.push(`layer ${now.build}`)
@@ -6092,6 +6172,10 @@ function renderPane(): void {
       appendConsole(shownLines(), true)
       wireConsoleScroll()
       break
+    case 'monitor':
+      pane.innerHTML = renderMonitor()
+      wireMonitor(running, setNotice)
+      break
     case 'setup':
       pane.innerHTML = renderSetup()
       void loadCache()
@@ -6341,21 +6425,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'reset-all':
       await apply('reset_all', {})
       break
-    case 'fg-fix-ngx': {
-      // like every other switch writer: refuse while the game runs (its callers also
-      // check, but the handler must not depend on them)
-      if (running()) {
-        setNotice('Close the game first, then switch frame generation to NGX.', true)
-        break
-      }
-      const dir = variant('LARP_STREAMLINE_DIR', isNoStreamline) ?? "Join-Path $bin 'no-streamline'"
-      await setSwitches([
-        { name: 'LARP_FRAME_GENERATOR', on: false },
-        { name: 'LARP_STREAMLINE_DIR', on: true, val: dir },
-      ])
-      setNotice('Switched frame generation to the NGX path. It takes effect on the next start.')
+    case 'fg-fix-ngx':
+      await chooseFramePath('ngx')
       break
-    }
     case 'ini-reset': {
       const s = snap?.iniShadows
       await apply('reset_ini_rows', { stamp: s?.stamp ?? '' })
@@ -6519,7 +6591,10 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       await loadPcChecks(true)
       break
     case 'tour-again':
-      openTour(btn)
+      openTour(btn, 'replay')
+      break
+    case 'tour-setup':
+      openTour(btn, 'setup')
       break
     case 'shortcut-create':
     case 'shortcut-remove': {
@@ -7079,24 +7154,8 @@ async function onSegment(key: string, val: string): Promise<void> {
     if (!row) return
     if (row.pills.some(([v]) => v === val)) await setSwitches([{ name: row.name, on: true, val: `"${val}"` }])
     else if (row.unset[0] === val) await setSwitches([{ name: row.name, on: false }])
-  } else if (key === 'fg') {
-    if (val === 'streamline') {
-      const dir = variant('LARP_STREAMLINE_DIR', isStreamline)
-      if (!dir) return
-      await setSwitches([
-        { name: 'LARP_FRAME_GENERATOR', on: true, val: '"streamline"' },
-        { name: 'LARP_STREAMLINE_DIR', on: true, val: dir },
-      ])
-    } else {
-      await setSwitches([
-        { name: 'LARP_FRAME_GENERATOR', on: false },
-        {
-          name: 'LARP_STREAMLINE_DIR',
-          on: true,
-          val: variant('LARP_STREAMLINE_DIR', isNoStreamline) ?? "Join-Path $bin 'no-streamline'",
-        },
-      ])
-    }
+  } else if (key === 'fg' && (val === 'streamline' || val === 'ngx')) {
+    await chooseFramePath(val)
   }
 }
 
@@ -7226,13 +7285,14 @@ function wireEvents(): void {
           pendingSecond = `import:${d.import}`
           armed = { button, html: button.innerHTML }
           button.classList.add('is-armed')
-          button.innerHTML = `${icons.copy}<span>Back up mine and import? Click again</span>`
+          const older = importSlots?.find(sl => sl.selection === d.import)?.local?.older
+          button.innerHTML = `${icons.copy}<span>${older ? 'Back up and replace newer save?' : 'Back up mine and import?'} Click again</span>`
           armTimer = window.setTimeout(disarmAll, 3500)
           return
         }
-        const folder = d.import
+        const selection = d.import
         disarmAll()
-        await importSlot(folder)
+        await importSlot(selection)
       } else if (d.deleteBackup) {
         if (pendingDeleteBackup !== d.deleteBackup) {
           disarmAll()
@@ -7351,7 +7411,7 @@ function wireEvents(): void {
     } else if (d.mp === 'on') {
       if (!running()) void setMultiplayer(checked)
     } else if (t.id === 'coop-code') {
-      void setCoopCode(t.value)
+      void setCoopCode(t.value, true)
     } else if (d.easy === 'weather') {
       void setSwitches(['LARP_WEATHER_FIX', 'LARP_RAIN_FIX'].filter(n => sw(n)).map(name => ({ name, on: checked })))
     } else if (d.action === 'set-backup-keep') {
@@ -7433,6 +7493,8 @@ function wireEvents(): void {
       setupDraft = t.value
     } else if (t.id === 'coop-code') {
       coopDraft = t.value
+      ++coopRevision
+      coopUncommitted = !hasSavedInvite()
       if (t.value.trim() && !coopJoinCheck(t.value).ok) t.setAttribute('aria-invalid', 'true')
       else t.removeAttribute('aria-invalid')
     } else if (t.type === 'range' && t.dataset.featNum) {
@@ -7802,14 +7864,15 @@ function mountShell(): void {
       </div>
       <div class="drawer-body" id="info-drawer-body"></div>
     </aside>
-    <div class="drawer-backdrop cw-tour-backdrop" id="tour-backdrop"></div>
-    <aside class="palette-drawer cw-tour" id="tour-drawer" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-hidden="true">
-      <div class="drawer-head">
-        <span class="drawer-head-title cw-tour-count" id="tour-count">Intro</span>
-        <button type="button" class="btn sm ghost" data-tour="skip" title="Skip the intro (esc)">Skip</button>
-      </div>
-      <div class="drawer-body" id="tour-body"></div>
-      <div class="drawer-foot cw-tour-foot" id="tour-foot"></div>
+    <aside class="cw-welcome" id="tour-drawer" role="dialog" aria-modal="true" aria-labelledby="tour-title" hidden>
+      <div id="tour-bay" aria-hidden="true"></div>
+      <header class="welcome-head">
+        <div id="tour-count"></div>
+        <button type="button" data-tour="pause" hidden>Pause</button>
+        <button type="button" data-tour="skip" title="Skip introduction (Esc)">Skip</button>
+      </header>
+      <div id="tour-body"></div>
+      <footer class="welcome-foot" id="tour-foot"></footer>
     </aside>
     <aside class="palette-drawer" id="palette-drawer" role="dialog" aria-label="Palette studio" aria-hidden="true">
       <div class="drawer-head">
@@ -7928,11 +7991,7 @@ async function main(): Promise<void> {
     build: () => snap?.build ?? '',
     running,
     hosting: () => !!sw('LARP_COOP') && coopMode(sw('LARP_COOP')!.eff) === 'host',
-    join: async code => {
-      if (!sw('LARP_COOP') || running()) return false
-      await setCoopCode(code)
-      return coopMode(sw('LARP_COOP')!.eff) === 'join'
-    },
+    join: setCoopCode,
     launch: () => launch(),
     shown: () => tab === 'friends',
     redrawCoop: () => {
@@ -7948,10 +8007,20 @@ async function main(): Promise<void> {
   })
   initAutoset({
     switches: () => snap?.switches ?? [],
-    running: () => running() || starting,
+    running: () => running() || starting || busy,
     frameRate: () => snap?.frameRate ?? '',
-    setSwitches,
-    setFrameRate: fps => apply('set_frame_rate', { fps }),
+    reviewKey: () => snap?.reviewKey ?? '',
+    openReview: () => selectTab('setup'),
+    setSwitches: async (ops, expected) => {
+      let saved = false
+      await apply('set_switches', { ops: ops.map(o => ({ ...o, val: o.val ?? null })), expected }, () => { saved = true })
+      return saved
+    },
+    setFrameRate: async (fps, expected) => {
+      let saved = false
+      await apply('set_frame_rate', { fps, expected }, () => { saved = true })
+      return saved
+    },
   })
   // after an update: new recommended settings, when the pick changed (src/autoset.ts)
   if (snap && !snap.error) window.setTimeout(() => void checkReoffer(snap?.version ?? '', snap?.build ?? ''), 2500)

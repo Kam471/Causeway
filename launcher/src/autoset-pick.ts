@@ -35,22 +35,22 @@ export const AUTO_SWITCHES = [
   'LARP_KEPT_MIPS_MB',
 ] as const
 
-/** measured on the test rig (rtx 5070 ti, 16 gb), for the why under each change */
+/** Describe what changes. Performance depends on the scene and the rest of the profile. */
 export const WHY: Record<string, string> = {
-  LARP_RT_PRESET: 'Fast RT: +16% FPS on the test rig',
-  LARP_DLSS_PRESET: 'DLSS K: +15% FPS on the test rig',
-  LARP_FRAME_GENERATION: '4x frame generation: about 138 FPS shown on the test rig',
-  LARP_UPSCALER_SCALE: 'A lower render scale is faster and a bit softer',
+  LARP_RT_PRESET: 'Reduces the cost of ray tracing while it is enabled',
+  LARP_DLSS_PRESET: 'Sets the DLSS model when DLSS is active',
+  LARP_FRAME_GENERATION: 'Matches the multiplier to your GPU. Output FPS depends on the scene',
+  LARP_UPSCALER_SCALE: 'Lower values draw fewer pixels and can soften the picture',
   LARP_RESOLUTION: "Your screen's own mode",
-  LARP_ULTRAWIDE_HUD: 'HUD in the corners on a wide screen',
-  LARP_UPSCALER: 'DLSS on RTX cards, FSR on AMD and Intel',
-  LARP_RAY_TRACING: 'Off is the biggest GPU saving on weak cards',
-  LARP_KEPT_MIPS_MB: 'Smaller kept texture cache suits cards under 16 GB',
+  LARP_ULTRAWIDE_HUD: 'Matches the HUD layout to your screen shape',
+  LARP_UPSCALER: 'Leaves the upscaler choice to the game on this GPU',
+  LARP_RAY_TRACING: 'Reduces the graphics workload on a smaller GPU or CPU',
+  LARP_KEPT_MIPS_MB: 'Avoids reserving a large texture cache on this PC',
 }
 
 /** reflex stays as daily: skip would be faster but laggy */
-export const REFLEX_NOTE = 'Reflex wait stays on: Skip is +9% FPS but 92 ms lag'
-export const NOT_NVIDIA_NOTE = 'Tested on NVIDIA RTX. AMD/Intel use FSR; version/exposure untested'
+export const REFLEX_NOTE = 'Your Reflex setting stays as it is. Skipping the wait can add input lag.'
+export const NOT_NVIDIA_NOTE = 'Tested on NVIDIA RTX. AMD and Intel use FSR (version/exposure untested).'
 
 export function vramGb(d: Detected): number {
   return Math.round(d.gpu.vramMb / 1024)
@@ -92,6 +92,18 @@ export function renderScale(d: Detected): string {
 
 export function pickFrameCap(d: Detected): 30 | 60 {
   return lowEnd(d) ? 30 : 60
+}
+
+/** The cap is stored separately. Keep an existing cap unless its own
+ * checkbox was ticked, even if every run-copy change is selected. */
+export const CAP_KEY = 'frame_rate'
+
+export function reviewedChanges(ops: Op[], fps: number | null, selected: ReadonlySet<string>): {
+  ops: Op[]; fps: number | null; count: number
+} {
+  const kept = ops.filter(o => selected.has(o.name))
+  const rate = selected.has(CAP_KEY) ? fps : null
+  return { ops: kept, fps: rate, count: kept.length + Number(rate !== null) }
 }
 
 const set = (name: string, val: string): Op => ({ name, on: true, val: `"${val}"` })

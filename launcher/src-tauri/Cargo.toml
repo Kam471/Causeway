@@ -1,6 +1,6 @@
 [package]
 name = "causeway"
-version = "2.0.0"
+version = "2.1.0"
 description = "causeway, a launcher for the daily launch-200-fix.ps1 (a modified version of the vodka launcher)"
 license = "GPL-3.0-or-later"
 edition = "2024"
@@ -30,7 +30,7 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry"] }
 
 [profile.release]
 codegen-units = 1

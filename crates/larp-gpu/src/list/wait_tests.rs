@@ -191,6 +191,10 @@ fn check_gpu_producer(host: &Host, consumer: &GuestObject) {
     let compute_before = queue_state(host, COMPUTE).signalled;
     let gate = QueueGate::new(host, COMPUTE, TIMEOUT);
     submit(&producer, &producer_list);
+    // Execute can return with the call still on the submit worker. Wait
+    // only for the CPU handoff before inspecting the queue counters. The
+    // GPU gate stays closed so the fence and ordering checks still apply.
+    crate::submitahead::drain(crate::submitahead::Drain::Other);
 
     let compute = queue_state(host, COMPUTE);
     let graphics = queue_state(host, GRAPHICS);

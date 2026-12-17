@@ -19,6 +19,7 @@ export type CommandActionId =
   | 'toggle-density'
   | 'check-updates'
   | 'fg-ngx'
+  | 'fg-streamline'
   | 'switches-tag'
 
 export interface CommandItem {
@@ -34,6 +35,8 @@ export interface CommandItem {
   switchName?: string
   /** action command: which existing handler to run */
   action?: CommandActionId
+  /** Optional exact search term with the same rank as an exact title. */
+  alias?: string
   /** switches-tag action: 'new', 'changed', or a group label to filter the switches page by */
   tag?: string
 }
@@ -68,7 +71,7 @@ const settingsTerms: Record<SettingsSection, string> = {
   appearance: 'theme palette coast background colors size couch motion shortcut',
   addons: 'optional runtimes dlss streamline sdl3 vise game files downloads install',
   storage: 'save backups restore import folders disk cache files',
-  controls: 'controller test gamepad keyboard shortcuts keys',
+  controls: 'controller test gamepad keyboard shortcuts keys DualSense Bluetooth haptics report USB',
   activity: 'notifications sounds discord presence',
   about: 'rollback roll back older versions update installed build',
 }
@@ -91,7 +94,8 @@ export const QUICK_ACTIONS: Omit<CommandItem, 'kind'>[] = [
   { id: 'action:refresh-coop-recap', title: 'Refresh co-op recap', subtitle: 'Read the last co-op session files again', keywords: 'coop sixm recap refresh invite crash rejoin multiplayer', action: 'refresh-coop-recap' },
   { id: 'action:toggle-density', title: 'Toggle comfort / compact density', subtitle: 'Launcher spacing, remembered on this PC', keywords: 'density comfort compact spacing toggle ui size', action: 'toggle-density' },
   { id: 'action:check-updates', title: 'Check for updates', subtitle: 'Open Updates & news and run the launcher update check', keywords: 'check updates update new version launcher', action: 'check-updates' },
-  { id: 'action:fg-ngx', title: 'Switch frame generation to NGX', subtitle: 'For next start; the same fix as the result-39 warning', keywords: 'frame generation fg ngx streamline result 39 dlss next start', action: 'fg-ngx' },
+  { id: 'action:fg-streamline', title: 'Switch frame generation to Streamline', subtitle: 'Use NVIDIA flip metering on the next start', keywords: 'frame generation fg streamline dlss flip pacing next start', action: 'fg-streamline', alias: 'streamline' },
+  { id: 'action:fg-ngx', title: 'Switch frame generation to NGX', subtitle: 'Use direct DLSS on the next start', keywords: 'frame generation fg ngx result 39 dlss next start', action: 'fg-ngx', alias: 'ngx' },
   { id: 'action:switches-new', title: 'Open switches: new only', subtitle: 'Switches added to the script lately', keywords: 'switches new tag filter latest added', action: 'switches-tag', tag: 'new' },
   { id: 'action:switches-changed', title: 'Open switches: changed only', subtitle: 'Switches changed from usual', keywords: 'switches changed tag filter overridden usual', action: 'switches-tag', tag: 'changed' },
   { id: 'action:switches-picture', title: 'Open switches: Picture', subtitle: 'HDR, ray tracing, upscaling, camera', keywords: 'switches picture tag filter hdr ray tracing upscaler', action: 'switches-tag', tag: 'Picture' },
@@ -227,6 +231,7 @@ function rank(item: CommandItem, { words, key, normalized, phrase }: ReturnType<
   // A short switch name must outrank even a perfect title match (100 per
   // word plus at most 40). Hints can mention neighboring switches.
   if (item.switchName && normalized === f.short.lower) return words.length * 100 + 50
+  if (item.alias === phrase) return words.length * 100 + 40
   let score = 0
   for (const word of words) {
     const best = Math.max(

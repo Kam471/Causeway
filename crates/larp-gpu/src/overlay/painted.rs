@@ -1,9 +1,10 @@
-//! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
+//! The small performance panel and monitor. The frame thread records frame times ([`frame`]); a
 //! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
 //! overlay blends over the output. The drawing is the author's own, ported from his panels for
 //! VIctory and Darner (`painted/*`).
 
 mod canvas;
+mod dashboard;
 mod paint;
 mod small;
 
@@ -43,12 +44,13 @@ struct Recorder {
 
 static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
 
-/// One of the title's frames reached the host's present, while the small panel shows.
+/// One of the title's frames reached the host's present, while either painted panel shows.
 pub(super) fn frame(presents: u64) {
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     // The size is read again under the lock that hiding the panel takes: a present that read it
     // before F9 turned the panel off must not make a record (and a thread) anew.
-    if super::perf::size() != super::perf::Size::Small {
+    let size = super::perf::size();
+    if !size.painted() {
         return;
     }
     let r = held.get_or_insert_with(|| Recorder {
@@ -78,7 +80,7 @@ pub(super) fn frame(presents: u64) {
         return;
     }
     r.last_paint = now;
-    let snapshot = r.snapshot(now, presents);
+    let snapshot = r.snapshot(now, presents, size == super::perf::Size::Monitor);
     let _ = r.to_paint.send(snapshot);
 }
 
@@ -87,7 +89,7 @@ pub(super) fn sized(size: super::perf::Size) {
     // Under the record's lock, with the painting thread's showing the picture: what it paints for
     // the size left is not shown after this.
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-    if size != super::perf::Size::Small {
+    if !size.painted() {
         *held = None;
     }
     if size == super::perf::Size::Off {
@@ -96,31 +98,34 @@ pub(super) fn sized(size: super::perf::Size) {
 }
 
 impl Recorder {
-    fn snapshot(&mut self, now: f64, presents: u64) -> Snapshot {
+    fn snapshot(&mut self, now: f64, presents: u64, detailed: bool) -> Snapshot {
         // Rates over the last paint's while.
         let (presents0, at0, frames) = self.counts;
         let secs = ((now - at0) / 1000.0).max(0.001);
         let title = f64::from(frames) / secs;
-        let screen = (presents - presents0) as f64 / secs;
+        let screen = presents.saturating_sub(presents0) as f64 / secs;
         self.counts = (presents, now, 0);
         let lows = super::perf::frame_lows(self.minute.iter().map(|f| f.1));
-        let (times, _, amd, streamline) = super::perf::generation();
-        let (_, height) = output();
+        let (times, amd) = super::perf::generation();
+        let (width, height) = output();
         Snapshot {
             fps: title,
             frame_ms: if title > 0.0 { 1000.0 / title } else { 0.0 },
             low1_fps: lows.map_or(0.0, |[ms, _, _]| 1000.0 / f64::from(ms)),
             generation: (times, amd),
-            // (Through Streamline our presents are the title's: the generated ones are its own.)
-            screen_fps: if times > 1 && streamline {
-                title * f64::from(times)
-            } else if times > 1 {
-                screen
-            } else {
-                title
-            },
+            // Streamline adds its reported extra frames via presented_more. Multiplying
+            // the target by the render rate hides every 1x fallback (e.g. focus loss).
+            screen_fps: if detailed || times > 1 { screen } else { title },
             counted: lows.is_some(),
-
+            monitor: detailed.then(|| dashboard::Details {
+                width,
+                provider: super::perf::monitor::provider(),
+                seconds: self.minute.front().map_or(0, |&(at, ms)| {
+                    ((now - at + f64::from(ms)).min(MINUTE_MS) / 1000.0).ceil() as u32
+                }),
+                tenth: lows.filter(|_| self.minute.len() >= 1000).map(|[_, ms, _]| 1000.0 / ms),
+                times: self.minute.iter().skip(self.minute.len().saturating_sub(dashboard::POINTS)).map(|p| p.1).collect(),
+            }),
             height,
         }
     }
@@ -154,13 +159,20 @@ fn paint_loop(from: Receiver<Snapshot>) {
         if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             continue;
         }
-        let mut canvas = small::paint(&s, s.height);
-        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
+        let mut canvas = if let Some(details) = &s.monitor {
+            dashboard::paint(&s, details, dashboard::System::read())
+        } else {
+            small::paint(&s, s.height)
+        };
+        let opacity = super::panels::opacity();
+        let alpha = if s.monitor.is_some() { (opacity * 1.75).min(0.96) } else { 0.9 * opacity };
+        shade(&mut canvas.px, canvas.w, |_| alpha);
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
         // Under the record's lock, which a change of size takes: a picture made as the panel is
         // hidden is not shown after.
         let held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_some() && super::perf::size() == super::perf::Size::Small {
+        let size = super::perf::size();
+        if held.is_some() && size.painted() && (size == super::perf::Size::Monitor) == s.monitor.is_some() {
             super::show_painted_in_corner(shows(strip));
         }
     }
@@ -240,13 +252,32 @@ mod tests {
     /// The 1 % low is shown from 100 frames and includes the whole slow tail.
     #[test]
     fn low_needs_enough_frames() {
-        assert!(!recorder_with(0).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(1).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(99).snapshot(1000.0, 0).counted);
-        assert!(recorder_with(100).snapshot(1000.0, 0).counted);
+        assert!(!recorder_with(0).snapshot(1000.0, 0, false).counted);
+        assert!(!recorder_with(1).snapshot(1000.0, 0, false).counted);
+        assert!(!recorder_with(99).snapshot(1000.0, 0, false).counted);
+        assert!(recorder_with(100).snapshot(1000.0, 0, false).counted);
         let mut r = recorder_with(200);
         r.minute[0].1 = 90.0;
-        assert_eq!(r.snapshot(2000.0, 0).low1_fps, 20.0);
+        assert_eq!(r.snapshot(2000.0, 0, false).low1_fps, 20.0);
+    }
+
+    #[test]
+    fn monitor_bounds_the_plot_and_waits_for_a_thousand_frames_for_point_one() {
+        let first = recorder_with(999).snapshot(1000.0, 107, true);
+        assert_eq!(first.screen_fps, 107.0);
+        assert_eq!(first.monitor.unwrap().tenth, None);
+        let shown = recorder_with(1000).snapshot(1000.0, 118, true).monitor.unwrap();
+        assert_eq!(shown.tenth, Some(100.0));
+        assert_eq!(shown.times.len(), dashboard::POINTS);
+    }
+
+    #[test]
+    fn low_labels_include_the_first_frame_and_cap_the_window_at_a_minute() {
+        let window = |frames, now| recorder_with(frames).snapshot(now, 0, true).monitor.unwrap().seconds;
+        assert_eq!(window(0, 500.), 0);
+        assert_eq!(window(100, 990.), 1);
+        assert_eq!(window(101, 1000.), 2);
+        assert_eq!(window(1000, 59_999.), 60);
     }
 
     /// The panel over a grey picture, at several screens' sizes, written where
@@ -270,6 +301,7 @@ mod tests {
                 generation: (2, false),
                 screen_fps: 120.0,
                 counted: true,
+                monitor: None,
                 height: h,
             };
             let mut canvas = small::paint(&s, h);

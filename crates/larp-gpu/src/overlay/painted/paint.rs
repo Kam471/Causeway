@@ -10,11 +10,12 @@ pub(super) struct Snapshot {
     pub(super) low1_fps: f64,
     /// Frame generation: frames shown for each of the title's (0: off), and whether it is AMD's.
     pub(super) generation: (u32, bool),
-    /// The frames a second the screen shows (generated ones included).
+    /// Accepted Presents plus extra frames reported by the provider.
     pub(super) screen_fps: f64,
     /// Whether any frame counts yet (until then the figures show "--").
     pub(super) counted: bool,
     pub(super) height: u32,
+    pub(super) monitor: Option<super::dashboard::Details>,
 }
 
 // Palette (sRGB 0..255), the settings menu's.

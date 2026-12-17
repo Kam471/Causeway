@@ -1,0 +1,82 @@
+/* Rates and intervals share the same colours as F9. Keep a separate
+   contrast pair for light palettes. */
+#cw-monitor {
+  --render: color-mix(in srgb, var(--ok) 86%, var(--fg));
+  --output: var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+#cw-monitor .base { color: var(--render); }
+#cw-monitor .out { color: var(--output); }
+.monitor-top, .monitor-actions, .monitor-head, #monitor-state, #monitor-state b, #monitor-key, .monitor-intervals,
+.monitor-gauge > div:first-child, .monitor-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.monitor-top, .monitor-head, .monitor-gauge > div:first-child, .monitor-settings { justify-content: space-between; }
+#monitor-state { font-size: 13px; color: var(--fg-muted); }
+#monitor-state b { color: var(--fg); font-weight: 650; gap: 7px; }
+#monitor-state .ok { color: var(--ok); }
+#monitor-state .warn, #monitor-details strong { color: var(--warn); }
+#monitor-state i { width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+#cw-monitor [data-monitor="freeze"][aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.monitor-metrics { display: grid; grid-template-columns: 1.1fr 1.2fr repeat(3, 1fr); gap: 10px; }
+.monitor-stat { border-left: 1px solid var(--border); padding-left: clamp(12px, 2cqi, 30px); }
+.monitor-stat:first-child { border: 0; padding-left: 0; }
+.monitor-stat span { display: block; margin: 0 0 3px; font-size: 13px; color: var(--fg-muted); }
+.monitor-stat strong { font-size: clamp(26px, 4cqi, 40px); line-height: 1.1; letter-spacing: -.04em; font-weight: 620; }
+.monitor-stat small { font-size: 12px; color: var(--fg-muted); }
+.monitor-graph { padding: 16px 20px; border: 1px solid var(--border); background: var(--surface); border-radius: 14px; }
+#cw-monitor .segmented { max-width: 100%; width: fit-content; }
+#cw-monitor .seg-btn { padding-inline: 13px; }
+#monitor-key { gap: 18px; margin-block: 14px 5px; min-height: 16px; font-size: 12.5px; }
+#monitor-key span { display: inline-flex; gap: 6px; align-items: center; }
+#monitor-key span::before { content: ''; height: 2px; width: 14px; background: currentColor; }
+#monitor-plot { height: clamp(142px, 23vh, 285px); margin: 0 2px 0 38px; position: relative; cursor: crosshair; }
+#monitor-svg, #monitor-svg svg { width: 100%; height: 100%; display: block; color: var(--render); overflow: visible; }
+#monitor-svg circle { fill: currentColor; }
+.monitor-grid { stroke: var(--border); stroke-width: 1; }
+.monitor-grid path, .monitor-line, .monitor-clip { vector-effect: non-scaling-stroke; }
+.monitor-line { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8px; }
+.monitor-clip { stroke: var(--warn); stroke-width: 2px; }
+.monitor-scale, #monitor-axis { font-size: 12px; color: var(--fg-muted); }
+.monitor-scale span { position: absolute; right: calc(100% + 10px); transform: translateY(-50%); }
+#monitor-axis { margin: 6px 0 0 38px; display: flex; justify-content: space-between; }
+#monitor-inspect { pointer-events: none; position: absolute; inset-block: 0; border-left: 1px dashed var(--fg-muted); }
+#monitor-inspect span, .monitor-over { position: absolute; padding: 6px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; }
+#monitor-inspect span { left: 6px; top: 16%; color: var(--bg); background: var(--fg); }
+#monitor-inspect.near-end span { left: auto; right: 6px; }
+.monitor-over { right: 0; top: 0; color: var(--warn); background: var(--bg); }
+.monitor-blank { display: grid; place-items: center; height: 100%; margin: 0 0 0 -38px; text-align: center; font-size: 14px; color: var(--fg-muted); }
+#monitor-details:empty { display: none; }
+#monitor-details p, .monitor-settings p { margin: 0; color: var(--fg-muted); line-height: 1.5; font-size: 13px; }
+.monitor-intervals { gap: 8px 22px; font-size: 13px; color: var(--fg-muted); }
+.monitor-intervals b { color: var(--fg); font-weight: 650; }
+.monitor-load { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 32px; margin: 17px 0 12px; }
+.monitor-gauge { font-size: 13px; color: var(--fg-muted); }
+.monitor-gauge b { font-weight: 580; color: var(--fg); }
+.monitor-track { overflow: hidden; border-radius: 4px; height: 5px; margin-top: 7px; background: var(--border); }
+.monitor-track i { display: block; height: 100%; background: var(--render); }
+.monitor-gauge + .monitor-gauge i { background: var(--output); }
+.monitor-settings { padding: 15px 0; border-top: 1px solid var(--border); }
+.monitor-settings label { color: var(--fg); font-size: 14px; font-weight: 600; }
+.monitor-settings > div:first-child { flex: 1 1 310px; }
+#cw-monitor .monitor-settings .select-wrap { flex: 0 1 170px; width: 170px; }
+.monitor-stat small { margin-left: 3px; }
+@container (max-width: 735px) {
+  .monitor-stat { border: 0; padding: 0; }
+  .monitor-stat span { font-size: 12px; }
+  .monitor-stat small { display: block; margin-left: 0; }
+  .monitor-metrics { grid-template-columns: 1fr 1.35fr repeat(3, 1fr); }
+}
+@container (max-width: 585px) {
+  .monitor-metrics { grid-template-columns: repeat(6, 1fr); }
+  .monitor-stat { grid-column: span 2; }
+  .monitor-stat:nth-child(-n+2) { grid-column: span 3; }
+  .monitor-stat small { display: inline; }
+  .monitor-load { grid-template-columns: 1fr; }
+  .monitor-graph { padding: 12px; }
+  #monitor-inspect span { left: 0; right: auto; transform: translateX(-10%); white-space: normal; width: 110px; }
+  #monitor-inspect.near-end span { left: auto; right: 0; transform: translateX(10%); }
+}

@@ -70,6 +70,7 @@ pub(crate) fn asked(text: &str, perf_before: &mut Option<String>) -> Asked {
         match perf_now.as_deref() {
             Some("off") => Some(Size::Off),
             Some("small") => Some(Size::Small),
+            Some("monitor") => Some(Size::Monitor),
             Some("full") => Some(Size::Medium),
             _ => None,
         }
@@ -269,6 +270,7 @@ mod tests {
         assert_eq!(asked("perf_panel = off", &mut before).perf, None);
         assert_eq!(asked("perf_panel = small", &mut before).perf, Some(Size::Small));
         assert_eq!(asked("perf_panel = small", &mut before).perf, None);
+        assert_eq!(asked("perf_panel = monitor", &mut before).perf, Some(Size::Monitor));
         assert_eq!(asked("perf_panel = full\nsupport_zip = now", &mut before), Asked { perf: Some(Size::Medium), zip: true, copy: false });
         assert_eq!(asked("perf_panel = default", &mut before).perf, None);
     }

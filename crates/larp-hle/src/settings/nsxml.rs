@@ -209,7 +209,7 @@ fn extra_sections(x: &Extras) -> String {
                 key: "perf_panel",
                 label: "Performance panel",
                 about: "Changes within a second. Also F9 on a keyboard, or hold L3 + R3 on a pad for a second.",
-                choices: &[("off", "Off"), ("small", "Small"), ("full", "Full")],
+                choices: &[("off", "Off"), ("small", "Small"), ("monitor", "Monitor"), ("full", "Full")],
                 default_label: "As started",
             },
             Extra::Choice {

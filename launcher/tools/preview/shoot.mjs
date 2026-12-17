@@ -35,7 +35,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 const seed = (onboarded) => `
   try {
     localStorage.clear();
-    ${onboarded ? `localStorage.setItem('causeway.onboarded','1');
+    ${onboarded ? `localStorage.setItem('causeway.onboarded','1');localStorage.setItem('causeway.welcome.v2','1');
     localStorage.setItem('causeway.seen', JSON.stringify({version:'0.1.0',build:'ab-1230',names:[]}));
     localStorage.setItem('causeway.achievements', ${JSON.stringify(JSON.stringify({ version: 1, unlocked, links: {}, seen: [] }))});` : ''}
   } catch {}`

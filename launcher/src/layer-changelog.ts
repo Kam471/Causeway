@@ -25,6 +25,34 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 46,
+    addedSwitches: ['LARP_NGX_PACING', 'LARP_FG_REPORT', 'LARP_FPS_MONITOR', 'LARP_PERF_OVERLAY', 'LARP_WARM_PROFILES', 'LARP_RETIRE_GROUPS', 'LARP_PIPELINE_WORKERS', 'LARP_XMA_BLOCK_COPY', 'LARP_COOP_SESSION', 'LARP_DS_BT_HAPTICS', 'LARP_PAD_MIXER_GUARD'],
+    name: "Smoother direct NGX frame delivery",
+    summary: "Direct DLSS generation can now present on a separate queue. The launcher also gets more detail about Streamline sessions.",
+    groups: [
+      { title: "FPS monitor", items: [
+        "Press F9 twice from Off for rendered and reported output rates, a frame-time plot, lows, CPU, GPU and local video memory.",
+        "Choose a starting view in the launcher. Set FPS monitor to Off for the old cycle and no extra frame time log lines.",
+      ] },
+      { title: "Frame generation", items: [
+        "Choose NGX and a multiplier before starting. Supported configurations space frames from GPU completion, with a fallback to the original queue.",
+        "Streamline reports how often it returned one frame and whether the game had focus at each report. Session history shows the sample counts.",
+      ] },
+      { title: "Pipelines and sound", items: [
+        "Switching settings or builds can reuse up to four matching warm indexes. Shader cache keys stay the same.",
+        "The layer checks groups of GPU objects together when deciding which are safe to release.",
+        "Decoded XMA samples copy in blocks at normal volume. Custom gain keeps the previous mixer.",
+      ] },
+      { title: "Controllers", items: [
+        "DualSense haptics can play over Bluetooth when haptics and rumble are enabled. Wired USB audio takes priority. Turn off Bluetooth haptics for standard rumble.",
+        "Idle pads no longer need a copy of each audio block. A busy pad can skip one effect block so game audio keeps moving.",
+      ] },
+      { title: "Co-op", items: [
+        "The bundled play scripts restore your previous server and autojoin choices when a co-op session ends.",
+      ] },
+    ],
+  },
+  {
     version: 45,
     addedSwitches: ['LARP_ANISOTROPY'],
     name: "Optional texture filtering",

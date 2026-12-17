@@ -1,46 +1,54 @@
 # Installing Causeway
 
-You need your own copy of the title's Xbox Series build, version 1.0.2.1 (the folder that holds
-`game_scarlett_master.exe`). Nothing from the game comes with Causeway.
+You need Windows 10 or 11 x64, a Direct3D 12 graphics card and your own Xbox Series game build **1.0.2.1**. Check that your game folder contains `game_scarlett_master.exe`. Keep that folder separate from your Causeway files.
+
+| If you want… | Download from [Releases](https://github.com/Kam471/Causeway/releases/latest) |
+| --- | --- |
+| A Start menu shortcut and a per-user installation | `Causeway_<version>_x64-setup.exe` |
+| A folder you can move yourself | `Causeway-v<version>.zip` |
+| To check either download | `SHA256SUMS` or the corresponding `.sha256` file |
+
+The installer and portable ZIP both include Causeway's launcher, compatibility layer, scripts and compiled shader replacements. The GitHub **Source code** archives are for developers.
+
+## Verify your download
+
+The installer is unsigned. If Windows shows an unknown publisher warning, confirm that the file came from the release you intended to download. In the download folder, run PowerShell with the actual file name.
+
+```powershell
+Get-FileHash -LiteralPath '.\Causeway_2.1.0_x64-setup.exe' -Algorithm SHA256
+```
+
+Match all 64 characters against the **same filename** in that release's `SHA256SUMS`. A mismatch means you should discard the download. The checksum detects mismatched or damaged files. It does not establish a publisher's identity.
 
 ## The installer (recommended)
 
-1. Download `Causeway_<version>_x64-setup.exe` from the newest
-   [release](https://github.com/Kam471/Causeway/releases/latest).
-2. Run it. It installs the launcher for your Windows user under `%LOCALAPPDATA%\Causeway`
-   with no administrator prompt, and adds a Start menu shortcut. The installer includes the
-   play scripts and the layer: no separate zip is needed. On first use the launcher copies
-   them into your play folder, refreshing them when a newer build arrives and never
-   overwriting saves, settings or `launcher.json`. The installer is not code-signed, so
-   Windows SmartScreen may say the publisher is unknown: choose *More info*, then *Run
-   anyway*. You can check the file against the release's `SHA256SUMS` first. Existing
-   per-machine installs under `C:\Program Files\Causeway` hand off to a per-user copy on
-   their first automatic update.
-3. Open Causeway from the Start menu. The intro asks for:
-   - a **play folder**: a new empty folder is fine (the game files are copied in), or the
-     folder from an existing zip install. The game build, saves, logs and the shader cache
-     go here, so pick a drive with a few GB free;
-   - your **game folder**: the one that holds `game_scarlett_master.exe`.
-4. Press play. The first start builds shaders before the first frame. Later releases can reuse a compatible cache.
+1. Run setup. It installs under `%LOCALAPPDATA%\Causeway` for the current Windows user. Normal setup does not need administrator rights.
+2. Start Causeway. Choose a writable **play folder** with several GB free. Choose an empty folder for a new installation, or the top folder of an existing portable installation to keep that setup.
+3. Select your **game folder**. Causeway remembers its location. The game stays where it is.
+4. Follow the welcome tour. Existing players see the V2 highlights once. New players can check their PC, review individual recommendations and choose add-ons. **Skip** leaves those choices alone. **Settings → Appearance** lets you replay the highlights or run setup again.
+5. Press **Play**. Shader preparation can take several minutes on the first start. Open **Console** to see progress.
 
-The launcher checks this repository's releases on every launch and updates itself and the game
-layer automatically, verifying each download against `SHA256SUMS`. Launcher updates install
-without an administrator prompt and restart Causeway. A layer update installs only when no
-prepared pipelines need rebuilding; when they do, Causeway asks with a Yes / No pop-up before
-updating and rebuilding them. Turn off either automatic update under **Updates** to return to manual Download and Restart. Your play folder, saves and settings
-are kept across updates: the layer, scripts and compiled shader replacements are refreshed and
-the rest is yours.
+Opening **PC setup** and reading the checks changes nothing. Some optional Windows fixes ask for administrator permission when you choose to apply them.
+
+## Automatic updates
+
+With automatic launcher updates on, Causeway checks GitHub shortly after startup and about every six hours while idle. It downloads a release ZIP in the background and verifies it against a fresh `SHA256SUMS`. Play stays available. If you play or prepare shaders first, Causeway waits for an idle moment to check again.
+
+Quit normally using the close button or **Quit** in the tray. If the download is ready, Causeway checks the file again and installs the verified launcher and bundled files. Your next launch opens the new version. There is no setup window, administrator prompt or automatic restart. If the installation folder is read-only, your shortcut opens the updated per-user copy. Only the copy that checked for the update is updated.
+
+- If the game or shader preparation is still active when you quit, the update waits for another session. A completed download can be reused after its checksum is checked against the current release.
+- Open **Updates** to see progress, install immediately with **Update now**, or turn automatic updates off. Switching off automatic launcher updates, changing channels or choosing **Stay offline** cancels an automatic install queued for exit. **Restart immediately** is available in advanced options. Setup-only releases and switching back to an earlier version require manual action.
+- The **Automatic layer updates** switch controls the game layer separately. A standard play folder can receive the layer and scripts without changing your saves or settings. Causeway asks before replacing a build that needs prepared pipelines rebuilt. Custom launch scripts keep their own layer.
+
+If you are upgrading from an older version, that version’s update and restart behavior still applies for the first upgrade.
 
 ## The zip (no installer)
 
-Each release also has the game build as a zip (still offered), for people who would rather not install anything.
+1. Extract the release ZIP to a writable folder. Keep `launcher` and `play` together.
+2. Run `play\configure.cmd` once and paste the path to the folder containing `game_scarlett_master.exe`.
+3. Open `Causeway.cmd`. If the launcher asks for its play folder, pick the parent of `play`.
 
-1. Unzip anywhere with a few GB free.
-2. Run `play\configure.cmd` and paste the folder that holds `game_scarlett_master.exe`.
-3. Start `Causeway.cmd`. If you moved `causeway.exe` out of its folder, the launcher asks for the
-   Causeway folder on its first start.
-
-The zip launcher also updates itself when its folder is writable; if you keep it in a read-only folder, download the next release and unzip it over the old one.
+A writable portable folder updates in place. With a read-only copy, check which shortcut or executable you opened. A per-user update cannot change an executable on read-only media.
 
 ## Folder layout
 
@@ -51,7 +59,7 @@ The zip launcher also updates itself when its folder is writable; if you keep it
     configure.cmd              names your game folder (writes play\game-dir.txt)
     series-x.cmd, series-s.cmd start the game without the launcher
     options.ini                frame-rate cap and stream budget
-    bin\launch.ps1             the switches (the launcher shows them; edit by hand if you like)
+    bin\launch.ps1             the daily script and its switch defaults
     bin\larp.exe               the layer
     data\                      saves and settings
     logs\                      play.log and friends
@@ -61,30 +69,34 @@ The zip launcher also updates itself when its folder is writable; if you keep it
 
 ## Optional files
 
-These are not bundled; each comes from its maker under its own licence. The launcher's Add-ons page installs the pinned versions with one click and checks their SHA-256, so you do not have to visit SDK pages:
+Open **Settings → Game files and add-ons**. Causeway checks managed downloads against pinned hashes. Each component comes from its maker under its own license.
 
-- **Streamline + DLSS**: one Add-ons entry installs NVIDIA Streamline 2.14.16 and the matching `nvngx_dlss`, `nvngx_dlssd` and `nvngx_dlssg` DLLs into `play\bin\streamline`. The launcher points DLSS at that folder when `play\bin\dlss` has none. Without it, frame generation uses the layer's own NGX path.
-- **Reflex 2 Frame Warp runtime**: the optional `nvngx_latewarp.dll`, in the same Add-ons page.
-- **DualSense**: the Add-ons page installs `SDL3.dll` (zlib licence) into `play\bin`.
-- **FSR**: AMD FidelityFX runtime in `play\bin\fsr`; bring AMD's own files if the Add-ons page does not list it.
-- Manual installs still work: put the files in the same folders.
+| Add-on | What it provides |
+| --- | --- |
+| NVIDIA Streamline 2.14.16 | DLSS Super Resolution, Ray Reconstruction, frame generation and Reflex. The bundle lives in `play\bin\streamline`. |
+| NVIDIA Reflex 2 Frame Warp runtime | Optional `nvngx_latewarp.dll` for supported paths. |
+| SDL3 3.4.22 | DualSense support through `play\bin\SDL3.dll`. |
+| Microsoft Visual C++ runtime | The x64 runtime libraries for Windows. |
+| [VISE 0.7.1](https://github.com/letilav0/VISE/releases/tag/v0.7.1) and NativeSettings 0.2.1 | In-game menus. The managed VISE installation omits the controller proxy. |
+| [VI-Ultrawide 0.1.11](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11) | Display and safe zone controls. Disabling keeps the options file. Causeway leaves an unrelated `dxgi.dll` in place. |
+| VarIable Weather Everywhere 0.1.1 | Weather variations for solo play. Turn this off for co-op. |
+| [FasterMP p11.199](multiplayer.md) | The sixm client and a server for hosting. Read the co-op guide before inviting a friend. |
+
+Manual installations can use `play\bin\dlss` for DLSS or `play\bin\fsr` for AMD FidelityFX. Check [the switch reference](switches.md) before mixing providers.
 
 ## About the download
 
-A release built without the title data has the hooks and shader fixes that need it turned off;
-the release notes say which kind each one is. Builds you make yourself with `LARP_TITLE_DATA`
-have everything.
+Read the build line at the end of the release notes. In builds made without title data, the layer skips the hooks and shader fixes that depend on that data. The launcher and its controls are still available. See the [asset policy](asset-policy.md) for details.
 
 ## Problems
 
-Open the launcher's console page for the log, or `play\logs\play.log`. When asking for help, say
-your GPU, driver, Windows version and the release, and attach the log. Check it first for your
-Windows user name.
+| What happened | What to check |
+| --- | --- |
+| The game folder is missing | Select the folder containing the executable itself, one level below any enclosing archive folder. |
+| The first start takes a long time | Look for shader progress in **Console**. Allow time for a cold cache to fill. |
+| The launcher updated but the layer did not | Review **Automatic layer updates**, your selected play folder and any pending shader rebuild prompt. Custom scripts keep their original layer. |
+| A profile looks wrong | Try **Undo last change**. Check for choices made in the game's settings that override launcher defaults. |
+| A patch or add-on failed | Close the game and check free space. Retry the download from **Updates** or **Game files and add-ons**. Keep your backups. |
+| A launch failed | Read the crash explanation in Causeway or open `play\logs\play.log`. Preview your report in **Support** and remove personal information before sharing it. |
 
-| It says | Try |
-|---|---|
-| Windows protected your PC | *More info*, then *Run anyway* (the installer is not code-signed) |
-| The first start sits on a black screen | It is building shaders; the console page shows progress. Once per version |
-| Stutters in the first minutes | Shaders still warming; it settles. The PC setup page checks the NVIDIA shader heap |
-| Game folder not found | Point the launcher at the folder that holds `game_scarlett_master.exe` itself |
-| Crashes on start | The launcher's crash help names the exit code and the usual fix |
+Include the Causeway and layer versions, Windows version, graphics card, driver and the last action you took when [reporting a problem](https://github.com/Kam471/Causeway/issues/new/choose).

@@ -1,5 +1,5 @@
 export type Values = Record<string, string>
-export type Tab = 'play' | 'updates' | 'achievements' | 'friends' | 'switches' | 'profiles' | 'setup' | 'support' | 'settings' | 'console'
+export type Tab = 'play' | 'updates' | 'achievements' | 'friends' | 'switches' | 'profiles' | 'setup' | 'support' | 'settings' | 'console' | 'monitor'
 export type Mode = 'easy' | 'advanced'
 export type LogFilter = 'all' | 'info' | 'warn' | 'error'
 export type PresetId = 'coast' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
@@ -112,6 +112,8 @@ export interface Snapshot {
   iniShadows: IniShadows
   /** nvngx_latewarp.dll was found for Reflex 2 Frame Warp */
   latewarpDll: boolean
+  /** Frame generation files present in the standard Streamline folder. */
+  streamlineFiles?: boolean
   /** one line when the bundled game files were just installed or updated; absent on older backends */
   payloadNote?: string | null
   /** installed/updated/current/payload-older/deferred-game-running of the last payload check */
@@ -122,6 +124,7 @@ export interface Snapshot {
 
 export interface Status {
   running: boolean
+  streamlineFiles?: boolean | null
   build: string
   srcStamp: string
   /** prepare shaders runs (an older causeway.exe leaves it out) */

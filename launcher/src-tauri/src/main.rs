@@ -173,6 +173,36 @@ fn latewarp_dll_present(paths: &Paths) -> bool {
     find_latewarp_in(Path::new(r"C:\ProgramData\NVIDIA\NGX\models\latewarp"), DLL, 4)
 }
 
+// Only the standard folder is checked. The layer authenticates and
+// loads these libraries at launch. The launcher never loads them.
+fn streamline_files(bin: &Path) -> bool {
+    let dir = bin.join("streamline");
+    ["sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlssg.dll"]
+        .iter()
+        .all(|name| dir.join(name).is_file())
+}
+
+#[test]
+fn streamline_for_frame_generation_requires_the_plugins_and_model() {
+    let bin = std::env::temp_dir().join(format!("causeway-sl-{}-{}", std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()));
+    let dir = bin.join("streamline");
+    assert!(!streamline_files(&bin));
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = ["sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlssg.dll"];
+    for name in names {
+        assert!(!streamline_files(&bin));
+        std::fs::write(dir.join(name), []).unwrap();
+    }
+    assert!(streamline_files(&bin));
+    for name in names {
+        std::fs::remove_file(dir.join(name)).unwrap();
+        assert!(!streamline_files(&bin));
+    }
+    std::fs::remove_dir(dir).unwrap();
+    std::fs::remove_dir(bin).unwrap();
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
@@ -196,6 +226,7 @@ struct Snapshot {
     ini_shadows: rig::IniShadows,
     /// nvngx_latewarp.dll found for Reflex 2 Frame Warp (never bundled)
     latewarp_dll: bool,
+    streamline_files: bool,
     /// one line when the bundled game files were just installed or updated
     payload_note: Option<String>,
     /// installed/updated/current/payload-older/deferred-game-running, when known
@@ -232,13 +263,9 @@ fn snapshot(app: &App) -> Snapshot {
             // Optional switches may have no line in a customized daily script. Show
             // them anyway so the launcher can opt in without editing the user's launch script;
             // their choices are written into the generated run copy only.
+            let layer = update::layer_version_of(&build).unwrap_or(0);
             for opt in model::OPTIONAL_SWITCHES {
-                // Older custom layers cannot use a new texture floor. Keep a configured
-                // value visible across a rollback so it can still be removed or restored.
-                if opt.name == model::ANISOTROPY_SWITCH
-                    && update::layer_version_of(&build).unwrap_or(0) < 45
-                    && !state.overrides.contains_key(opt.name)
-                {
+                if !opt.visible(layer, state.overrides.contains_key(opt.name)) {
                     continue;
                 }
                 if !views.iter().any(|v| v.name == opt.name) {
@@ -281,6 +308,7 @@ fn snapshot(app: &App) -> Snapshot {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         ini_shadows,
         latewarp_dll: latewarp_dll_present(p),
+        streamline_files: streamline_files(&p.bin),
         payload_note: app.payload_note.lock().unwrap().clone(),
         payload_status: app.payload_status.lock().unwrap().clone(),
         layer_pending: app.payload_pending.lock().unwrap().clone(),
@@ -372,28 +400,29 @@ struct Op {
 }
 
 #[tauri::command(async)]
-fn set_switches(app: State<'_, App>, ops: Vec<Op>) -> Reply<Snapshot> {
-    // every value is checked before any is stored: a refused one leaves the choices as they were
-    let daily = reply(app.paths.read_daily())?;
-    if let Some(op) = ops.iter().find(|op| op.on && op.val.as_deref().is_some_and(|v| !model::safe_value(&daily, &op.name, v))) {
-        return Err(format!("That value can't go in the script: {}", op.name));
-    }
-    // an op without a value takes the stored one, which is checked in set: one refused, none saved
-    let mut refused = None;
-    let snap = reply(edit(&app, |d, s| {
-        let before = s.clone();
+fn set_switches(app: State<'_, App>, ops: Vec<Op>, expected: Option<String>) -> Reply<Snapshot> {
+    // Read and validate against the same script we edit. Until every op
+    // has succeeded, the only copy we change is this local state.
+    {
+        let _lock = app.io.lock().unwrap();
+        let daily = reply(app.paths.read_daily())?;
+        let mut state = reply(app.paths.load_state_for_edit(&daily))?;
+        if let Some(key) = expected {
+            if rig::game_running() {
+                return Err("Close the game before applying recommendations.".into());
+            }
+            state.check_review(&daily, &key)?;
+        }
         for op in ops {
-            if !s.set(d, &op.name, op.on, op.val) {
-                refused = Some(op.name);
-                *s = before;
-                return;
+            if (op.on && op.val.as_deref().is_some_and(|v| !model::safe_value(&daily, &op.name, v)))
+                || !state.set(&daily, &op.name, op.on, op.val)
+            {
+                return Err(format!("That value can't go in the script: {}", op.name));
             }
         }
-    }))?;
-    match refused {
-        Some(name) => Err(format!("That value can't go in the script: {name}")),
-        None => Ok(snap),
+        reply(app.paths.save_state(&state))?;
     }
+    Ok(snapshot(&app))
 }
 
 #[derive(Deserialize)]
@@ -599,10 +628,10 @@ fn save_import_scan(app: State<'_, App>, dir: String) -> Reply<Vec<saveimport::F
 
 /// one slot of another install into play\data, after a backup
 #[tauri::command(async)]
-fn save_import(app: State<'_, App>, dir: String, folder: String) -> Reply<saveshare::Installed> {
+fn save_import(app: State<'_, App>, dir: String, selection: String) -> Reply<saveshare::Installed> {
     // the same lock as launch and restore, so play\data has one writer at a time
     let _lock = app.io.lock().unwrap();
-    reply(saveimport::import(&app.paths, std::path::Path::new(&dir), &folder))
+    reply(saveimport::import(&app.paths, std::path::Path::new(&dir), &selection))
 }
 
 #[tauri::command(async)]
@@ -719,13 +748,13 @@ fn startup() -> Startup {
 }
 
 #[tauri::command(async)]
-fn set_frame_rate(app: State<'_, App>, fps: u32) -> Reply<Snapshot> {
+fn set_frame_rate(app: State<'_, App>, fps: u32, expected: Option<String>) -> Reply<Snapshot> {
     {
         let _lock = app.io.lock().unwrap();
         if rig::game_running() {
             return Err("Close the game first: it writes options.ini when it exits".to_owned());
         }
-        reply(app.paths.set_frame_rate(fps))?;
+        reply(app.paths.set_reviewed_frame_rate(fps, expected.as_deref()))?;
     }
     Ok(snapshot(&app))
 }
@@ -747,6 +776,7 @@ fn reset_ini_rows(app: State<'_, App>, stamp: String) -> Reply<Snapshot> {
 #[serde(rename_all = "camelCase")]
 struct Status {
     running: bool,
+    streamline_files: Option<bool>,
     build: String,
     src_stamp: String,
     /// prepare shaders runs (its larp-200-fix.exe is not the game)
@@ -760,12 +790,20 @@ fn game_up() -> bool {
 
 #[tauri::command(async)]
 fn status(app: State<'_, App>) -> Status {
-    Status { running: game_up(), build: app.build(), src_stamp: app.paths.src_stamp(), preparing: precompile::active() }
+    let running = game_up();
+    Status {
+        running,
+        streamline_files: (!running).then(|| streamline_files(&app.paths.bin)),
+        build: app.build(),
+        src_stamp: app.paths.src_stamp(),
+        preparing: precompile::active(),
+    }
 }
 
 /// safe start: series s, no frame generation, fast ray tracing, for this run only
 #[tauri::command(async)]
 fn launch_safe(app: State<'_, App>) -> Reply<()> {
+    update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
         payload::ensure_payload(&app.paths)?;
@@ -796,6 +834,7 @@ fn coop_recap(app: State<'_, App>, mods_dir: Option<String>, sixm_ui: Option<boo
 
 #[tauri::command(async)]
 fn launch_rejoin(app: State<'_, App>) -> Reply<()> {
+    update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
         payload::ensure_payload(&app.paths)?;
@@ -816,6 +855,7 @@ struct PrepLine {
 /// prepare shaders: blocks until the precompile ends; its lines come as "precompile-line" events
 #[tauri::command(async)]
 fn precompile_run(app: State<'_, App>, handle: tauri::AppHandle, if_needed: bool, used_only: bool, translate_only: bool, start: Option<String>) -> Reply<precompile::Done> {
+    update::yield_to_play();
     let start = start.filter(|m| m == "safe" || m == "tested");
     reply(precompile::run(&app.paths, if_needed, used_only, translate_only, start, move |line| {
         let _ = handle.emit("precompile-line", PrepLine { line: line.to_owned() });
@@ -918,6 +958,7 @@ fn set_show_console(on: bool) {
 
 #[tauri::command(async)]
 fn launch(app: State<'_, App>) -> Reply<()> {
+    update::yield_to_play();
     let _lock = app.io.lock().unwrap();
     reply((|| {
         // a missing layer is repaired from the bundled payload instead of failing the start
@@ -1187,17 +1228,34 @@ struct Progress {
     total: u64,
 }
 
-/// Downloads and verifies the setup; returns its path for update_install.
+/// Downloads and verifies the release. Automatic updates are ZIP only.
 #[tauri::command(async)]
-fn update_download(app: State<'_, App>, handle: tauri::AppHandle, tests: Option<bool>, version: Option<String>) -> Reply<String> {
-    if rig::game_running() {
+fn update_download(
+    app: State<'_, App>,
+    handle: tauri::AppHandle,
+    tests: Option<bool>,
+    version: Option<String>,
+    expected: Option<String>,
+) -> Reply<String> {
+    let cancelled = update::transfer(expected.is_some());
+    if rig::game_running() || precompile::active() {
         return Err("Close the game first: Causeway never updates while it runs".to_owned());
     }
     let info = update_target(&app, tests.unwrap_or(false), version)?;
-    let path = reply(update::download(&info, |done, total| {
+    if let Some(expected) = expected
+        && (info.latest.as_ref() != Some(&expected) || info.zip_name.is_empty() || info.zip_url.is_empty())
+    {
+        return Err("The release changed during the check. Check again in Updates.".to_owned());
+    }
+    let path = reply(update::download(&info, cancelled, |done, total| {
         let _ = handle.emit("update-progress", Progress { id: "causeway".into(), done, total });
     }))?;
     Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn update_on_close(path: Option<PathBuf>, version: Option<String>) -> Reply<()> {
+    reply(update::queue_on_close(path.as_deref(), version.as_deref()))
 }
 
 /// Applies the verified update archive (in place or staged per-user) and closes causeway; the
@@ -1205,6 +1263,7 @@ fn update_download(app: State<'_, App>, handle: tauri::AppHandle, tests: Option<
 /// in root.txt first, so the per-user copy finds it after a staged handoff.
 #[tauri::command(async)]
 fn update_install(app: State<'_, App>, handle: tauri::AppHandle, path: PathBuf) -> Reply<()> {
+    let _lock = app.io.lock().unwrap();
     if app.paths.found
         && let Some(file) = rig::root_file()
         && !file.is_file()
@@ -1212,6 +1271,7 @@ fn update_install(app: State<'_, App>, handle: tauri::AppHandle, path: PathBuf) 
         let _ = rig::write_root_file(&file, &app.paths.root);
     }
     reply(update::install(&path))?;
+    drop(_lock);
     handle.exit(0);
     Ok(())
 }
@@ -1503,6 +1563,7 @@ fn main() {
             layer_update,
             payload_repair,
             update_download,
+            update_on_close,
             update_install,
             addons_list,
             addon_install,
@@ -1537,9 +1598,16 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("causeway failed to start")
-        .run(|_, event| {
-            // closing causeway stops a precompile it started, and does nothing else
+        .run(|handle, event| {
+            // Normal exits include the window close button and tray Quit.
+            // Never wait for Play, Repair or a download to finish.
             if let tauri::RunEvent::Exit = event {
+                if let Some(app) = handle.try_state::<App>()
+                    && let Ok(_writer) = app.io.try_lock()
+                    && let Err(error) = update::finish_on_close(&app.paths)
+                {
+                    eprintln!("Automatic launcher update deferred: {error:#}");
+                }
                 let _ = precompile::cancel();
             }
         });

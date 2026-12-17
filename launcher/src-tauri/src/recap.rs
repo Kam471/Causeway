@@ -49,9 +49,19 @@ pub struct SessionRecap {
     pub severe_hitches: u32,
     pub fg_presented_each_last: Option<u32>,
     pub fg_presented_each_max: Option<u32>,
+    /// Positive Streamline state readings in completed report windows.
+    pub fg_samples: u64,
+    pub fg_single: u64,
+    /// Focus is sampled at report time only.
+    pub fg_focus_reports: u32,
+    pub fg_background_reports: u32,
     pub fg_result39_lines: u32,
     pub fg_result39_episodes: u32,
+    /// No later report of two or more pictures since a refused switch-on.
+    pub fg_result39_pending: bool,
     pub fg_paused_lines: u32,
+    /// The provider confirmed activation during this session.
+    pub frame_warp_enabled: bool,
     /// largest cumulative warped count from the frame warp telemetry lines
     pub frame_warp_warped: u32,
     pub warp_orbit: Option<f64>,
@@ -90,6 +100,9 @@ static HITCH_MS_RX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bdt_ms\s*=\s*(\d+(?:\.\d+)?)\b").unwrap());
 static EACH_RX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bpresented_each\s*=\s*(\d+)").unwrap());
+static FG_WINDOW_RX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\brecent_samples\s*=\s*(\d+)\s+recent_1x\s*=\s*(\d+)\b(?:\s+foreground_now\s*=\s*(true|false)\b)?").unwrap()
+});
 static WARPED_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwarped\s*=\s*(\d+)").unwrap());
 static ORBIT_RX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\borbit\s*=\s*([0-9]*\.?[0-9]+)").unwrap());
@@ -105,7 +118,6 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 struct Acc {
     r: SessionRecap,
     fps: Vec<f32>,
-    in_result39: bool,
 }
 
 impl Acc {
@@ -189,19 +201,42 @@ impl Acc {
                 self.fps.push(f);
             }
         }
+        let mut refused = msg.starts_with("DLSS frame generation:")
+            && msg.split_once("result 39").is_some_and(|(_, tail)| !tail.starts_with(|c: char| c.is_ascii_digit()));
         if msg.contains("presented_each") && let Some(n) = EACH_RX.captures(msg).and_then(|c| c[1].parse::<u32>().ok()) {
+            // While a switch-on is refused, Streamline can have no valid
+            // samples for the entire report window. Count the explicit
+            // refusal once per line, never as an ordinary 1x observation.
+            if n == 1 && msg.starts_with("DLSS frame generation: running")
+                && msg.split_ascii_whitespace().any(|field| field == "set_result=39")
+            {
+                refused = true;
+            }
             r.fg_presented_each_last = Some(n);
             r.fg_presented_each_max = Some(r.fg_presented_each_max.map_or(n, |old| old.max(n)));
+            if msg.contains("DLSS frame generation: running")
+                && let Some(counts) = FG_WINDOW_RX.captures(msg)
+                && let (Ok(total), Ok(single)) = (counts[1].parse::<u32>(), counts[2].parse::<u32>())
+                && total > 0 && single <= total
+            {
+                r.fg_samples += u64::from(total);
+                r.fg_single += u64::from(single);
+                if let Some(focus) = counts.get(3) {
+                    r.fg_focus_reports += 1;
+                    r.fg_background_reports += u32::from(focus.as_str() == "false");
+                }
+            }
             if n >= 2 {
                 // generating again: an earlier result-39 episode is over
-                self.in_result39 = false;
+                r.fg_result39_pending = false;
+                refused = false;
             }
         }
-        if msg.contains("result 39") {
+        if refused {
             r.fg_result39_lines += 1;
-            if !self.in_result39 {
+            if !r.fg_result39_pending {
                 r.fg_result39_episodes += 1;
-                self.in_result39 = true;
+                r.fg_result39_pending = true;
             }
         }
         if msg.contains("frame generation: paused") {
@@ -222,6 +257,9 @@ impl Acc {
             }
         }
         if target.contains("framewarp") || msg.contains("frame warp") {
+            if target.ends_with("::framewarp") && msg.starts_with("frame warp: NVIDIA Reflex 2 Frame Warp enabled") {
+                r.frame_warp_enabled = true;
+            }
             if let Some(n) = WARPED_RX
                 .captures(msg)
                 .and_then(|c| c[1].parse::<u32>().ok())
@@ -566,6 +604,63 @@ mod tests {
         "2026-01-02T10:06:00Z  WARN larp_gpu::dlssfg: frame warp: distortion field unavailable, leaving DLSS-G unwarped until resize\n",
         "2026-01-02T10:10:00Z  INFO larp_hle::modules::lifecycle: title: ending (suspended)\n",
     );
+
+    #[test]
+    fn generation_windows_ignore_legacy_lines_and_invalid_counts() {
+        let mut text = String::new();
+        for suffix in [
+            "",
+            "recent_samples=0 recent_1x=0 foreground_now=false",
+            "recent_samples=12 recent_1x=13 foreground_now=false",
+            "recent_samples=4294967296 recent_1x=0",
+            "recent_samples=11 recent_1x=4 foreground_now=false",
+            "recent_samples=200 recent_1x=0 foreground_now=true",
+            "recent_samples=14 recent_1x=1",
+        ] {
+            text.push_str(&format!("2026-01-02T10:03:00Z  INFO larp_gpu::dlssfg: DLSS frame generation: running status=0x0 presented_each=2 {suffix} most_generated=3\n"));
+        }
+        let r = parse_recap(&text, "play.log");
+        assert_eq!((r.fg_samples, r.fg_single), (225, 5));
+        assert_eq!((r.fg_focus_reports, r.fg_background_reports), (2, 1));
+    }
+
+    #[test]
+    fn tracks_refused_switch_on_through_empty_windows_and_ends_it_on_recovery() {
+        let log = [
+            "DLSS frame generation: running presented_each=4 set_result=0",
+            "DLSS frame generation: running presented_each=1 recent_samples=0 recent_1x=0 foreground_now=true set_result=39 state_result=39",
+            "DLSS frame generation: still off after 10 s of world frames (result 39)",
+            "DLSS frame generation: running presented_each=1 set_result=39 state_result=39",
+            "DLSS frame generation: running presented_each=4 set_result=39",
+            "DLSS frame generation: running presented_each=1 state_result=39",
+            "DLSS frame generation: running presented_each=1 set_result=390",
+            "DLSS frame generation: paused (result 390)",
+            "A different result 39",
+            "DLSS frame generation: running presented_each=1 set_result=39 (result 39)",
+        ].map(|line| format!("2026-01-02T10:00:00Z  INFO larp_gpu::dlssfg: {line}\n")).concat();
+        let r = parse_recap(&log, "play.log");
+        assert_eq!(r.fg_result39_lines, 4);
+        assert_eq!(r.fg_result39_episodes, 2);
+        assert!(r.fg_result39_pending);
+        assert_eq!(r.fg_presented_each_last, Some(1));
+        assert_eq!(r.fg_samples, 0);
+        assert_eq!(r.fg_single, 0);
+    }
+
+    #[test]
+    fn reports_confirmed_warp_and_clears_the_pending_flag_only_on_recovery() {
+        let mut text = String::from("2026-01-02T10:01:00Z  INFO larp_gpu::framewarp: frame warp: camera tuning orbit=0.0\n");
+        assert!(!parse_recap(&text, "play.log").frame_warp_enabled);
+        text.push_str("2026-01-02T10:01:01Z  INFO larp_gpu::framewarp: frame warp: NVIDIA Reflex 2 Frame Warp enabled (experimental)\n");
+        text.push_str("2026-01-02T10:01:02Z  INFO larp_gpu::dlssfg: DLSS frame generation: running presented_each=1 set_result=39\n");
+        text.push_str("2026-01-02T10:01:03Z  INFO larp_gpu::dlssfg: DLSS frame generation: running presented_each=1 set_result=0\n");
+        let r = parse_recap(&text, "play.log");
+        assert!(r.frame_warp_enabled && r.fg_result39_pending);
+        text.push_str("2026-01-02T10:01:04Z  INFO larp_gpu::dlssfg: DLSS frame generation: running presented_each=4 set_result=0\n");
+        let r = parse_recap(&text, "play.log");
+        assert!(!r.fg_result39_pending);
+        assert_eq!(r.fg_result39_episodes, 1);
+    }
 
     #[test]
     fn parses_a_synthetic_session() {

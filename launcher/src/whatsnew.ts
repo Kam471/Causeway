@@ -48,6 +48,26 @@ export function newsSince(prev: Seen | null, now: Seen): News | null {
 /** the headline changes per version, shown in the what's-new sheet for those versions */
 export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
   {
+    version: '2.1.0',
+    lines: [
+      'Take the Causeway 2 tour. Replay it or revisit PC setup from Settings → Appearance.',
+      'Automatic launcher updates install quietly when you quit. See Updates to install sooner or change the timing.',
+      'FPS monitor charts frame times and reported output. Freeze the chart to inspect a spike. With v46, press F9 twice from Off to see it in game.',
+      'PC setup now lets you select individual recommendations. It keeps your frame cap unless you check that row.',
+      'Choose Streamline or NGX under Play → Game settings → Graphics, or press Ctrl+K. Your frame multiplier stays the same.',
+      'Layer v46 adds experimental DualSense haptics over Bluetooth. USB audio takes priority. Check the latest output message in Settings → Controls.',
+      'The controller audio guard skips unused haptic samples and keeps a busy controller from holding up the audio mixer.',
+      'The graphics page explains when Frame Warp can run. Streamline needs its runtime files before you can select it.',
+      'Settings groups add-ons by purpose. You can download VI-Ultrawide there, then disable or enable it without losing your safe zone settings.',
+      'The optional VISE 0.7.1 update includes the pause map fix. Your plug-ins and settings stay in place.',
+      'Search Switches for Shader compile threads to limit CPU use during shader builds. Auto keeps your existing behavior.',
+      'Save imports distinguish copies of the same slot and recheck the selection before replacing anything.',
+      'Joining a friend checks the saved invite before launch. Temporary guest settings are restored after the session.',
+      'Layer v46 spaces direct NGX frames from GPU completion and remembers up to four warm pipeline indexes.',
+      'With layer v46, Session history shows how often Streamline reported a single frame between updates.',
+    ],
+  },
+  {
     version: '2.0.0',
     lines: [
       'Coast brings a new Play screen and six Settings sections. Game settings and session history open on demand. Your saved palette is preserved.',

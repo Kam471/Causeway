@@ -17,7 +17,7 @@
 # The launcher's switches win; when it leaves them unset, the "multiplayer" (on, off) and "coop"
 # (host, rejoin, off) lines of the game's settings.ini decide (its Settings screen writes them).
 # Any failure is a warning: the game still starts, without multiplayer.
-param([Parameter(Mandatory)][string]$Bin, [string]$Title)
+param([Parameter(Mandatory)][string]$Bin, [string]$Title, [switch]$EndJoin)
 
 $release = 'p11.199'
 $base = "https://github.com/traidy2222/FasterMP/releases/download/$release"
@@ -33,6 +33,57 @@ $serverZip = @{ Name = 'sixm-server-p11.zip'; Sha256 = '368F6AC4B23C0DE11A27D9B5
 $serverExeSha256 = 'D8D1B10A12AC691C2237288B32CD5E8474564D9D84FEF278B06E720DA23785DF'
 
 $play = Split-Path -Parent $Bin
+
+# An invite is for one game. Keep a small journal in sixm's profile so even a game or
+# launcher crash cannot leave the player's story and autojoin preferences changed forever.
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
+$sixmData = if ($localAppData) { Join-Path $localAppData 'larp\mods-data\sixm' }
+$journal = if ($sixmData) { Join-Path $sixmData 'causeway-join-v1.json' }
+$joinFiles = 'last-server.txt', 'last-server-mode.txt', 'start-mode.txt', 'no-autojoin.txt'
+function Get-ProfileFile([string]$name) {
+    $path = Join-Path $sixmData $name
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 32768) {
+        throw "Unexpected sixm profile file: $name"
+    }
+    $file
+}
+function Restore-SixmJoin {
+    $ErrorActionPreference = 'Stop'
+    if (-not $journal -or -not (Get-ProfileFile 'causeway-join-v1.json')) { return }
+    $saved = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($journal))
+    if ($saved.version -ne 1 -or -not $saved.target -or -not $saved.files) { throw 'Unknown sixm profile backup.' }
+    $owned = $true
+    if ($last = Get-ProfileFile 'last-server.txt') {
+        $current = [IO.File]::ReadAllText($last.FullName).Trim()
+        $owned = ($current -split '\s+')[0] -eq $saved.target
+    }
+    if ($reload = Get-ProfileFile 'rejoin.txt') {
+        if (([IO.File]::ReadAllText($reload.FullName).Trim() -split '\s+')[0] -eq $saved.target) {
+            Remove-Item -LiteralPath $reload.FullName
+        }
+    }
+    # Restore the target last, so a retry can still recognize our session.
+    foreach ($name in 'no-autojoin.txt', 'start-mode.txt', 'last-server-mode.txt', 'last-server.txt') {
+        $current = Get-ProfileFile $name
+        if ($name -eq 'no-autojoin.txt' -and $current) { continue }
+        if ($name -like 'last-server*' -and -not $owned) { continue }
+        if ($name -like '*mode.txt' -and $current -and [IO.File]::ReadAllText($current.FullName).Trim() -ne 'free') { continue }
+        if (-not $saved.files.PSObject.Properties[$name]) { throw "Incomplete sixm profile backup: $name" }
+        $prior = $saved.files.$name
+        if ($null -ne $prior) {
+            [IO.File]::WriteAllBytes((Join-Path $sixmData $name), [Convert]::FromBase64String($prior))
+        } elseif ($current) {
+            Remove-Item -LiteralPath $current.FullName
+        }
+    }
+    Remove-Item -LiteralPath $journal
+}
+if ($EndJoin) {
+    Restore-SixmJoin
+    return
+}
 
 # The game's status line for the launcher (play\coop-status.txt), and the layer's notices.
 # Defined here, before anything can fail, so every failure below can report a status too.
@@ -52,7 +103,7 @@ function Get-GameRow([string]$key) {
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $ini) { return '' }
     foreach ($line in Get-Content -LiteralPath $ini.FullName -ErrorAction SilentlyContinue) {
-        if ($line -match "^\s*$key\s*=\s*([^#;]*)") { return $Matches[1].Trim().ToLowerInvariant() }
+        if ($line -match "^\s*$key\s*=\s*([^#;]*)") { return $Matches[1].Trim().Trim('"', "'").Trim().ToLowerInvariant() }
     }
     ''
 }
@@ -74,8 +125,12 @@ if (-not $wanted -and -not $coop) { return }
 $env:LARP_COOP_STATUS_FILE = $statusFile
 
 $mods = if ($env:LARP_MODS) { $env:LARP_MODS } else { Join-Path $Bin 'mods' }
-# sixm keeps its settings here when the layer loads it (no mod API host of its own).
-$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
+# Do not load a stale client after a rejected join. The other opt-in
+# loader also reads this folder when LARP_MODS_ONLY is set.
+$env:LARP_NATIVE_MODS = '0'
+if ($coop -or (Test-Path -LiteralPath (Join-Path $mods 'sixm_host.dll'))) {
+    Remove-Item -Path 'env:LARP_MODS_ONLY' -ErrorAction SilentlyContinue
+}
 if (-not $localAppData) {
     Write-Warning 'multiplayer: no local app data folder found; multiplayer off this start.'
     Set-CoopStatus 'multiplayer: no local app data folder found; multiplayer off this start.'
@@ -84,7 +139,9 @@ if (-not $localAppData) {
 $sixmData = Join-Path $localAppData 'larp\mods-data\sixm'
 # The layer loads this folder; sixm's host looks for its client here too.
 $env:LARP_MODS = $mods
-$env:LARP_NATIVE_MODS = '1'
+# Enable native mods only after all requested setup succeeds.
+Remove-Item -Path 'env:LARP_COOP_MODE', 'env:LARP_COOP_SERVER_LOG', 'env:LARP_COOP_INVITE', 'env:LARP_COOP_READY' -ErrorAction SilentlyContinue
+if (-not $sixmUi) { Remove-Item -Path 'env:SIXM_CLIENT_DLL' -ErrorAction SilentlyContinue }
 # sixm's host checks which game build it runs on by this file.
 if ($Title -and -not $env:LARP_GAME_EXE) { $env:LARP_GAME_EXE = $Title }
 
@@ -96,7 +153,7 @@ function Get-SixmZip($zip, $work) {
     $file = Join-Path $work $zip.Name
     Write-Host "multiplayer: downloading $($zip.Name) ($release, first start only)"
     Invoke-WebRequest -ErrorAction Stop -UseBasicParsing -TimeoutSec 180 -Uri "$base/$($zip.Name)" -OutFile $file
-    $got = (Get-FileHash -Algorithm SHA256 $file).Hash
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
     if ($got -ne $zip.Sha256) { throw "$($zip.Name) is not the expected file (SHA-256 $got)" }
     $out = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($zip.Name))
     Expand-Archive -LiteralPath $file -DestinationPath $out -ErrorAction Stop
@@ -203,16 +260,103 @@ function Get-BuildTag {
     (Get-InviteCode $hex).Substring(5, 4)
 }
 
-# The server sixm joins once the game's world is up (its own "join the last server").
+# A reload hint (120 seconds) takes priority over an ordinary join. It belongs
+# to a previous game. Request free roam for this session only, then let sixm
+# wait for the player and world before joining, as it normally does.
 function Set-SixmJoin([string]$to) {
-    New-Item -ItemType Directory -Force $sixmData | Out-Null
-    Set-Content -LiteralPath (Join-Path $play 'coop-joined.txt') -Value $to -NoNewline -Encoding ASCII
-    Set-Content -LiteralPath (Join-Path $sixmData 'last-server.txt') -Value $to -NoNewline -Encoding ASCII
-    Remove-Item -LiteralPath (Join-Path $sixmData 'no-autojoin.txt') -ErrorAction SilentlyContinue
+    $ErrorActionPreference = 'Stop'
+    [IO.Directory]::CreateDirectory($sixmData) | Out-Null
+    if ($env:LARP_COOP_SESSION -eq '0') {
+        # Compatibility with the earlier helper. Let sixm handle startup
+        # mode and reload notes, and keep autojoin on after the game.
+        [IO.File]::WriteAllText((Join-Path $play 'coop-joined.txt'), $to)
+        [IO.File]::WriteAllText((Join-Path $sixmData 'last-server.txt'), $to)
+        [IO.File]::Delete((Join-Path $sixmData 'no-autojoin.txt'))
+        return
+    }
+    $previous = [ordered]@{}
+    foreach ($name in $joinFiles) {
+        $file = Get-ProfileFile $name
+        if ($file -and $file.Length -gt 4096) { throw "Unexpected sixm setting: $name" }
+        $previous[$name] = if ($file) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName)) }
+    }
+    $reload = Get-ProfileFile 'rejoin.txt'
+    $json = ConvertTo-Json -InputObject @{ version = 1; target = $to; files = $previous } -Compress
+    $temp = "$journal.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllText($temp, $json)
+        [IO.File]::Move($temp, $journal)
+    } finally { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue }
+    try {
+        [IO.File]::WriteAllText((Join-Path $sixmData 'last-server.txt'), $to)
+        [IO.File]::WriteAllText((Join-Path $sixmData 'last-server-mode.txt'), 'free')
+        [IO.File]::WriteAllText((Join-Path $sixmData 'start-mode.txt'), 'free')
+        [IO.File]::Delete((Join-Path $sixmData 'no-autojoin.txt'))
+        if ($reload) { [IO.File]::Delete($reload.FullName) }
+        Remove-Item -Path 'env:SIXM_LAUNCH_JOIN' -ErrorAction SilentlyContinue
+    } catch {
+        Restore-SixmJoin
+        throw
+    }
+}
+
+# Recover a session interrupted before launch.ps1 could run its finally block.
+# Never let a refused invite or a failed setup fall back to a previous server.
+try {
+    Restore-SixmJoin
+    # Only the previous helper used this file. Retire its own saved
+    # destination once, leaving any different browser selection alone.
+    $joined = Join-Path $play 'coop-joined.txt'
+    if (Test-Path -LiteralPath $joined -PathType Leaf) {
+        $last = Get-ProfileFile 'last-server.txt'
+        if ($last -and [IO.File]::ReadAllText($last.FullName).Trim() -eq [IO.File]::ReadAllText($joined).Trim()) {
+            Remove-Item -LiteralPath $last.FullName -ErrorAction Stop
+        }
+        Remove-Item -LiteralPath $joined -ErrorAction Stop
+    }
+} catch {
+    Set-CoopStatus "co-op: could not restore the previous sixm profile. Multiplayer is off this start."
+    Write-Warning "co-op: could not restore the previous sixm profile: $($_.Exception.Message)"
+    return
+}
+$friend = Join-Path $play 'coop-friend.txt'
+if ($coop -eq 'rejoin') {
+    $coop = if (Test-Path -LiteralPath $friend -PathType Leaf) { ([string](Get-Content -LiteralPath $friend -Raw)).Trim() } else { '' }
+    if (-not $coop -or $coop -eq 'host') {
+        $why = "co-op: no friend's invite code to rejoin yet. Paste one in the launcher once."
+        Write-Warning $why
+        Set-CoopStatus $why
+        return
+    }
+}
+if ($coop -and $coop -ne 'host') {
+    if ($coop -match '^sixm-') { $coop = $coop.ToLowerInvariant() }
+    $given = $coop
+    $direct = $coop -match '^(?:\[[0-9a-f:]+\]|[a-z0-9_.-]+):([0-9]{1,5})$' -and [int]$Matches[1] -ge 1 -and [int]$Matches[1] -le 65535
+    if ($coop.Length -gt 200 -or (-not $direct -and $coop -notmatch '^sixm-[0-9a-tv-z]{4}-[0-9a-tv-z]{4}-[0-9a-tv-z]{4}(?:-[0-9a-hjkmnp-tv-z]{4})?$')) {
+        $why = 'co-op: could not read this invite. Paste the full code or host and port again.'
+        Write-Warning $why
+        Set-CoopStatus $why
+        return
+    }
+    if ($coop -match '^(sixm-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})-([0-9a-z]{4})$') {
+        $code = $Matches[1]; $theirs = $Matches[2]
+        try { $ours = Get-BuildTag } catch { $ours = $null }
+        if (-not $ours -or $theirs -ne $ours) {
+            $why = if ($ours) { "co-op: your friend is on a different build (theirs $theirs, yours $ours)." } else { 'co-op: your build could not be checked.' }
+            $why += ' Both of you need the same Causeway release and game version. Update first, then join.'
+            Set-CoopStatus $why
+            Write-Warning $why
+            return
+        }
+        $coop = $code
+    } elseif (-not $direct) {
+        Write-Host 'co-op: an invite from sixm without a build tag. The builds are not checked.'
+    }
 }
 
 # 1. sixm in the mods folder: the pinned files, unless the player asked for sixm as it comes.
-$ready = (Test-Path (Join-Path $mods 'sixm_host.dll')) -and (Test-Path (Join-Path $mods 'sixm.dll'))
+$ready = (Test-Path -LiteralPath (Join-Path $mods 'sixm_host.dll')) -and (Test-Path -LiteralPath (Join-Path $mods 'sixm.dll'))
 if ($ready -and -not $sixmUi) {
     foreach ($f in $modFiles.Keys) {
         try { $h = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $mods $f)).Hash } catch { $h = $null }
@@ -260,27 +404,32 @@ if (-not $ready) {
 # sixm never stops to ask for one. Chat (T, LB + Right), players (RB + Down), ride along (H,
 # RB + Right) and talk (N) stay. A bindings file the player made in sixm is kept.
 # LARP_SIXM_UI=1 leaves all of sixm's own as it comes.
+function Get-CausewayBindings {
+    # sixm's 18 actions: key (Windows key code) and pad button bits, as its own defaults but
+    # the browser on Insert and the console on End, neither on the pad.
+    $rows = @(
+        @('menu', 0x2D, 0), @('console', 0x23, 0), @('ride', 0x48, 0xA00), @('spawn', 0x72, 0x500),
+        @('chat', 0x54, 0x600), @('command_chat', 0xBF, 0), @('roster', 0xC0, 0x880), @('talk', 0x4E, 0),
+        @('up', 0x26, 0x40), @('down', 0x28, 0x80), @('left', 0x25, 0x100), @('right', 0x27, 0x200),
+        @('accept', 0x0D, 0x4), @('back', 0x1B, 0x8), @('secondary', 0x52, 0x10), @('tertiary', 0x4D, 0x20),
+        @('page_up', 0x21, 0x400), @('page_down', 0x22, 0x800)
+    ) | ForEach-Object { '{"id":"' + $_[0] + '","key":' + $_[1] + ',"pad":' + $_[2] + '}' }
+    '{"layout":3,"causeway":true,"rows":[' + ($rows -join ',') + ']}'
+}
 function Set-CausewayProfile {
-    New-Item -ItemType Directory -Force $sixmData | Out-Null
+    $ErrorActionPreference = 'Stop'
+    [IO.Directory]::CreateDirectory($sixmData) | Out-Null
     foreach ($f in 'no-browser.txt', 'no-update.txt') {
-        Set-Content -LiteralPath (Join-Path $sixmData $f) -Value 'causeway' -Encoding ASCII
+        if (-not (Get-ProfileFile $f)) {
+            Set-Content -LiteralPath (Join-Path $sixmData $f) -Value 'causeway' -Encoding ASCII
+        }
     }
-    # The key file an earlier Causeway seeded (Home and F8) goes.
-    $keys = Join-Path $sixmData 'keys.txt'
-    if ((Test-Path -LiteralPath $keys) -and (Get-Content -LiteralPath $keys -Raw).Trim() -eq "menu=Home`r`nconsole=F8") { Remove-Item -LiteralPath $keys }
-    $bindings = Join-Path $sixmData 'bindings.json'
-    $ours = (Test-Path -LiteralPath $bindings) -and (Get-Content -LiteralPath $bindings -Raw) -match '"causeway"'
-    if ($ours -or -not (Test-Path -LiteralPath $bindings)) {
-        # sixm's 18 actions: key (Windows key code) and pad button bits, as its own defaults but
-        # the browser on Insert and the console on End, neither on the pad.
-        $rows = @(
-            @('menu', 0x2D, 0), @('console', 0x23, 0), @('ride', 0x48, 0xA00), @('spawn', 0x72, 0x500),
-            @('chat', 0x54, 0x600), @('command_chat', 0xBF, 0), @('roster', 0xC0, 0x880), @('talk', 0x4E, 0),
-            @('up', 0x26, 0x40), @('down', 0x28, 0x80), @('left', 0x25, 0x100), @('right', 0x27, 0x200),
-            @('accept', 0x0D, 0x4), @('back', 0x1B, 0x8), @('secondary', 0x52, 0x10), @('tertiary', 0x4D, 0x20),
-            @('page_up', 0x21, 0x400), @('page_down', 0x22, 0x800)
-        ) | ForEach-Object { '{"id":"' + $_[0] + '","key":' + $_[1] + ',"pad":' + $_[2] + '}' }
-        Set-Content -LiteralPath $bindings -Encoding ASCII -Value ('{"layout":3,"causeway":true,"rows":[' + ($rows -join ',') + ']}')
+    # Retire only the exact two-line file the earlier helper seeded.
+    $keys = Get-ProfileFile 'keys.txt'
+    if ($keys -and [IO.File]::ReadAllText($keys.FullName).Trim() -eq "menu=Home
+console=F8") { Remove-Item -LiteralPath $keys.FullName }
+    if (-not (Get-ProfileFile 'bindings.json')) {
+        Set-Content -LiteralPath (Join-Path $sixmData 'bindings.json') -Encoding ASCII -Value (Get-CausewayBindings)
     }
     # The name friends see: LARP_COOP_NAME, else the one sixm has, else Player-<4 digits>, once.
     $nameFile = Join-Path $sixmData 'name.txt'
@@ -289,7 +438,7 @@ function Set-CausewayProfile {
         Write-Warning "co-op: name '$name' not used: 3 to 16 letters, digits, spaces, _ or -, starting and ending with a letter or digit"
         $name = ''
     }
-    $had = if (Test-Path -LiteralPath $nameFile) { (Get-Content -LiteralPath $nameFile -Raw).Trim() } else { '' }
+    $had = if (Get-ProfileFile 'name.txt') { [IO.File]::ReadAllText($nameFile).Trim() } else { '' }
     if (-not $name -and ($had -eq '' -or $had -eq 'player' -or $had -eq 'unnamed')) { $name = 'Player-' + (Get-Random -Minimum 1000 -Maximum 10000) }
     if ($name -and $name -ne $had) { Set-Content -LiteralPath $nameFile -Value $name -NoNewline -Encoding ASCII }
     # sixm's console is off F8 now: first person stays there.
@@ -298,13 +447,17 @@ function Set-CausewayProfile {
 try {
     if ($sixmUi) {
         foreach ($f in 'no-browser.txt', 'no-update.txt', 'bindings.json') {
-            $path = Join-Path $sixmData $f
-            if ((Test-Path -LiteralPath $path) -and (Get-Content -LiteralPath $path -Raw) -match '^\s*causeway\s*$|"causeway"') { Remove-Item -LiteralPath $path }
+            $item = Get-ProfileFile $f
+            $default = if ($f -eq 'bindings.json') { Get-CausewayBindings } else { 'causeway' }
+            if ($item -and [IO.File]::ReadAllText($item.FullName).Trim() -ceq $default) {
+                Remove-Item -LiteralPath $item.FullName -ErrorAction Stop
+            }
         }
         # Its browser and console off the layer's F9 and F10, as before Causeway ran it: Home and F8.
-        if (-not (Test-Path (Join-Path $sixmData 'bindings.json')) -and -not (Test-Path (Join-Path $sixmData 'keys.txt'))) {
+        if (-not (Test-Path -LiteralPath (Join-Path $sixmData 'bindings.json')) -and -not (Test-Path -LiteralPath (Join-Path $sixmData 'keys.txt'))) {
             New-Item -ItemType Directory -Force $sixmData | Out-Null
-            Set-Content -LiteralPath (Join-Path $sixmData 'keys.txt') -Value "menu=Home`r`nconsole=F8" -Encoding ASCII
+            Set-Content -LiteralPath (Join-Path $sixmData 'keys.txt') -Value "menu=Home
+console=F8" -Encoding ASCII
         }
         Write-Host 'multiplayer: sixm as it comes (LARP_SIXM_UI=1): Home its server browser, F8 its console, first person F12'
     } else {
@@ -313,6 +466,8 @@ try {
     }
 } catch {
     Write-Warning "multiplayer: sixm settings not written: $($_.Exception.Message)"
+    Set-CoopStatus 'multiplayer: could not write the sixm profile. Multiplayer is off this start.'
+    return
 }
 
 # Set-CoopStatus and $statusFile are defined near the top of this script (after $play),
@@ -325,7 +480,7 @@ function Get-ReadyCheck([string]$serverExe) {
     $ready = [ordered]@{}
     try { $ready['build'] = "$(Get-BuildTag) (must match your friend's)" } catch { $ready['build'] = 'unknown' }
     $ready['sixm'] = if ($sixmUi) { 'managed by sixm' } else { "installed ($release)" }
-    $ready['DualSense'] = if (Test-Path (Join-Path $Bin 'SDL3.dll')) { 'SDL3.dll found' } else { 'no SDL3.dll: sixm cannot read a DualSense' }
+    $ready['DualSense'] = if (Test-Path -LiteralPath (Join-Path $Bin 'SDL3.dll')) { 'SDL3.dll found' } else { 'no SDL3.dll: sixm cannot read a DualSense' }
     if ($serverExe) {
         $allowed = $null
         try {
@@ -340,64 +495,20 @@ function Get-ReadyCheck([string]$serverExe) {
     foreach ($l in $lines) { Write-Host "co-op ready check: $($l -replace '=', ': ')" }
 }
 
-# 3. Co-op. What this script last had sixm join is noted, so a start that asks for no co-op (or
-# is stopped below) does not join it again; a server picked in sixm's own browser is left alone.
-$joined = Join-Path $play 'coop-joined.txt'
-$friend = Join-Path $play 'coop-friend.txt'
-if (Test-Path -LiteralPath $joined) {
-    try {
-        $last = Join-Path $sixmData 'last-server.txt'
-        if ((Test-Path -LiteralPath $last) -and (Get-Content -LiteralPath $last -Raw).Trim() -eq (Get-Content -LiteralPath $joined -Raw).Trim()) {
-            Remove-Item -LiteralPath $last -ErrorAction SilentlyContinue
-        }
-        Remove-Item -LiteralPath $joined -ErrorAction SilentlyContinue
-    } catch { }
-}
-if (-not $coop) { return }
-if ($coop -eq 'rejoin') {
-    $coop = if (Test-Path -LiteralPath $friend) { (Get-Content -LiteralPath $friend -Raw).Trim() } else { '' }
-    if (-not $coop) {
-        Write-Warning "co-op: no friend's invite code to rejoin yet. Paste one in the launcher once."
-        Set-CoopStatus "co-op: no friend's invite code to rejoin yet. Paste one in the launcher once."
-        return
-    }
-}
+# 3. Host or join only after the client and its profile are ready.
+if (-not $coop) { $env:LARP_NATIVE_MODS = '1'; return }
 if ($coop -ne 'host') {
-    $given = $coop
-    # A Causeway invite code ends in the host's build tag: a different build is stopped here, with
-    # the reason, rather than joining into a broken session.
-    if ($coop -match '^(sixm-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})-([0-9a-z]{4})$') {
-        $code = $Matches[1]; $theirs = $Matches[2]
-        try { $ours = Get-BuildTag } catch { $ours = $null }
-        if (-not $ours) {
-            $why = "co-op: your friend's invite carries a build tag ($theirs) but yours could not be checked (no larp.exe / larp-200-fix.exe found in $Bin), so it was not joined. Both of you need the same Causeway release and the same game version: update first, then join."
-            Set-CoopStatus $why
-            Write-Warning $why
-            return
-        }
-        if ($theirs -ne $ours) {
-            $why = "co-op: your friend is on a different build (theirs $theirs, yours $ours). Both of you need the same Causeway release and the same game version: update first, then join."
-            Set-CoopStatus $why
-            Write-Warning $why
-            return
-        }
-        $coop = $code
-    } elseif ($coop -match '^sixm-') {
-        Write-Host 'co-op: an invite code without a build tag (from sixm itself): the builds are not checked'
-    }
-    Set-CoopStatus "co-op: joining $coop once your game has loaded."
-    $env:LARP_COOP_MODE = 'join'
-    Get-ReadyCheck $null
-    try { Set-SixmJoin $coop }
-    catch {
+    try { Set-SixmJoin $coop } catch {
         Write-Warning "co-op: could not write the join target: $($_.Exception.Message). The game starts without co-op."
-        Set-CoopStatus "co-op: could not write the join target: $($_.Exception.Message)"
-        Remove-Item -Path 'env:LARP_COOP_MODE' -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Join-Path $sixmData 'last-server.txt'), (Join-Path $play 'coop-joined.txt') -ErrorAction SilentlyContinue
+        Set-CoopStatus 'co-op: could not write the join target. Check the sixm profile and try again.'
         return
     }
-    try { Set-Content -LiteralPath $friend -Value $given -NoNewline -Encoding ASCII } catch { }
-    Write-Host "co-op: joining $coop once the world is up"
+    $env:LARP_COOP_MODE = 'join'
+    $env:LARP_NATIVE_MODS = '1'
+    Set-CoopStatus 'co-op: joining your friend once your game has loaded.'
+    Get-ReadyCheck $null
+    try { Set-Content -LiteralPath $friend -Value $given -NoNewline -Encoding ASCII -ErrorAction Stop } catch { Write-Warning 'co-op: the invite could not be saved for rejoin.' }
+    Write-Host 'co-op: joining your friend once the world is up'
     return
 }
 $serverDir = Join-Path $play 'coop-server'
@@ -405,11 +516,11 @@ $exe = Join-Path $serverDir 'sixm-server.exe'
 $server = $null
 try {
     $havePinned = $false
-    if (Test-Path $exe) {
+    if (Test-Path -LiteralPath $exe) {
         try { $havePinned = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -eq $serverExeSha256 } catch { $havePinned = $false }
     }
     if (-not $havePinned) {
-        if (Test-Path $exe) { Write-Host "multiplayer: sixm-server is not the pinned one ($release); putting back $release" }
+        if (Test-Path -LiteralPath $exe) { Write-Host "multiplayer: sixm-server is not the pinned one ($release); putting back $release" }
         $work = New-WorkFolder
         try {
             $unpacked = Get-SixmZip $serverZip $work
@@ -419,7 +530,7 @@ try {
         }
     }
     $toml = Join-Path $serverDir 'server.toml'
-    if (-not (Test-Path $toml)) {
+    if (-not (Test-Path -LiteralPath $toml)) {
         Set-Content -LiteralPath $toml -Encoding ASCII -Value @(
             '# co-op with friends (Causeway): reached by invite code, not listed. See HOSTING.md.',
             'who = "friends"',
@@ -446,19 +557,23 @@ try {
         if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
         throw "the server did not start (see $log)"
     }
-    $null = $line -match 'sixm-server on \S*:(\d+) .*certificate sha256 ([0-9a-f]+)'
+    if ($line -notmatch '(?:^|\s)sixm-server on \S+:([0-9]{1,5}) \(UDP/QUIC\); certificate sha256 ([0-9a-f]{64})\s*$' -or
+        [int]$Matches[1] -lt 1 -or [int]$Matches[1] -gt 65535) {
+        throw 'unexpected server address or certificate'
+    }
     $port = $Matches[1]
     $invite = Get-InviteCode $Matches[2]
     try { $invite = "$invite-$(Get-BuildTag)" } catch { Write-Warning "co-op: invite code without a build tag: $($_.Exception.Message)" }
-    Set-Content -LiteralPath (Join-Path $play 'coop-invite.txt') -Value $invite -Encoding ASCII
-    try { Set-Clipboard -Value $invite } catch { }
     Set-SixmJoin "127.0.0.1:$port"
+    Set-Content -LiteralPath (Join-Path $play 'coop-invite.txt') -Value $invite -Encoding ASCII -ErrorAction Stop
     # The game reads the server's log for its notices and the ready line, and shows the code.
     $env:LARP_COOP_SERVER_LOG = $log
     $env:LARP_COOP_INVITE = $invite
     $env:LARP_COOP_MODE = 'host'
+    $env:LARP_NATIVE_MODS = '1'
     Set-CoopStatus "co-op: hosting, server up, your game is loading. Invite code: $invite"
     Get-ReadyCheck $exe
+    try { Set-Clipboard -Value $invite } catch { }
     Write-Host ''
     Write-Host "co-op: hosting. send your friend this invite code (it is on your clipboard):"
     Write-Host "    $invite"
@@ -467,7 +582,9 @@ try {
     $server
 } catch {
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
-    Remove-Item -LiteralPath (Join-Path $play 'coop-invite.txt'), (Join-Path $play 'coop-joined.txt'), (Join-Path $sixmData 'last-server.txt') -ErrorAction SilentlyContinue
+    $env:LARP_NATIVE_MODS = '0'
+    try { Restore-SixmJoin } catch { Write-Warning 'co-op: profile recovery will retry on next start.' }
+    Remove-Item -LiteralPath (Join-Path $play 'coop-invite.txt') -ErrorAction SilentlyContinue
     Remove-Item -Path 'env:LARP_COOP_MODE', 'env:LARP_COOP_SERVER_LOG', 'env:LARP_COOP_INVITE' -ErrorAction SilentlyContinue
     Write-Warning "co-op: not hosting: $($_.Exception.Message). The game starts without it."
     Set-CoopStatus "co-op: not hosting: $($_.Exception.Message)"

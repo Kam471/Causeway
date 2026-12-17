@@ -29,9 +29,15 @@ export interface SessionRecap {
   severeHitches?: number
   fgPresentedEachLast: number | null
   fgPresentedEachMax: number | null
+  fgSamples?: number
+  fgSingle?: number
+  fgFocusReports?: number
+  fgBackgroundReports?: number
   fgResult39Lines: number
   fgResult39Episodes: number
+  fgResult39Pending?: boolean
   fgPausedLines: number
+  frameWarpEnabled?: boolean
   frameWarpWarped: number
   warpOrbit: number | null
   warpStickPitch: number | null
@@ -64,6 +70,13 @@ export interface RecapFix {
 
 /** result-39 episodes at or after this earn the "kept refusing" hint */
 export const RESULT39_EPISODE_HINT = 2
+
+// A brief refusal can recover at the next check. Repeated refusal with no
+// subsequent generated frame also matters during a single, long episode.
+function memoryRefusal(r: SessionRecap): boolean {
+  return r.fgResult39Episodes >= RESULT39_EPISODE_HINT || r.fgResult39Lines >= 3
+    || (r.fgResult39Lines >= 2 && r.fgResult39Pending === true && r.fgPresentedEachLast === 1)
+}
 /** long frames (hitches) at or after this earn a hint; at HitchBadHint it turns bad */
 export const HITCH_HINT = 5
 export const HITCH_BAD_HINT = 20
@@ -100,6 +113,14 @@ export function formatDuration(secs: number): string {
   return m ? `${h} h ${m} min` : `${h} h`
 }
 
+/** Percentage of positive Streamline readings that were 1x. These readings
+ * do not measure display intervals or how long a frame was visible. */
+export function singleShare(r: SessionRecap): number | null {
+  const total = r.fgSamples ?? 0, single = r.fgSingle ?? -1
+  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(single) || total < 1 || single < 0 || single > total) return null
+  return single * 100 / total
+}
+
 /** friendly one-number chips for the card, only for what the log actually said */
 export function recapChips(r: SessionRecap): string[] {
   if (!r.exists) return []
@@ -110,7 +131,8 @@ export function recapChips(r: SessionRecap): string[] {
   if (r.hdr) chips.push(r.hdr === 'off' ? 'HDR off' : `HDR ${r.hdr}`)
   if (r.rayTracing) chips.push(`RT ${r.rayTracing}`)
   if (r.fpsMedian != null) chips.push(r.fpsLow != null ? `${Math.round(r.fpsMedian)} fps median · ${Math.round(r.fpsLow)} low (base)` : `${Math.round(r.fpsMedian)} fps median (base)`)
-  if (r.fpsMedian == null && r.fgPresentedEachLast != null) chips.push(`FG ${r.fgPresentedEachLast} a present`)
+  if (singleShare(r) !== null) chips.push(`Streamline 1× in ${r.fgSingle}/${r.fgSamples} samples`)
+  else if (r.fpsMedian == null && r.fgPresentedEachLast != null) chips.push(`FG ${r.fgPresentedEachLast} a present`)
   else if (r.fgPresentedEachLast != null) chips.push(`FG ${r.fgPresentedEachLast}/present`)
   if (r.frameWarpWarped > 0) chips.push(`Warp ${r.frameWarpWarped.toLocaleString('en')}`)
   if (r.rrFallbacks > 0) chips.push(`RR fallback ×${r.rrFallbacks}`)
@@ -138,10 +160,16 @@ export function recapHints(r: SessionRecap): RecapHint[] {
   } else if (r.outcome === 'interrupted') {
     hints.push({ tone: 'warn', text: 'That session stopped without the game closing itself (a crash, a kill, or the PC slept). If it happens again, try the safe start.' })
   }
-  if (r.fgResult39Episodes >= RESULT39_EPISODE_HINT || r.fgResult39Lines >= 3) {
+  if (memoryRefusal(r)) {
+    const context = r.fgResult39Pending
+      ? 'No later report confirmed that generation resumed.'
+      : r.fgResult39Pending === false ? 'A later report showed generation running again.' : ''
+    const help = r.frameWarpEnabled && r.fgResult39Pending
+      ? 'Try switching off Frame Warp for one run to reduce VRAM use while keeping Streamline.'
+      : 'Free up VRAM or lower the output resolution if it happens again.'
     hints.push({
       tone: 'warn',
-      text: `Frame generation kept refusing to start (result 39: the card's memory is over Streamline's budget) in ${r.fgResult39Episodes} episode${r.fgResult39Episodes === 1 ? '' : 's'}. Free up VRAM or lower the output resolution, then play again.`,
+      text: ['Streamline refused frame generation because it was over its video memory budget (result 39).', context, help].filter(Boolean).join(' '),
     })
   }
   if (r.rrFallbacks > 0) {
@@ -168,6 +196,18 @@ export function recapHints(r: SessionRecap): RecapHint[] {
     hints.push({ tone: frequent ? 'bad' : 'warn', text: r.hitches + ' long frames logged' + rate + '.' + worst
       + (frequent ? ' If you noticed stutter, try a lower cap on the same route.' : ' Compare another run on the same route.') })
   }
+  // A status check samples focus once. It cannot tell us whether that
+  // window's individual 1× readings came from a background game.
+  const share = singleShare(r)
+  if (share !== null && share >= 50 && (r.fgSamples ?? 0) >= 30 && !r.fgResult39Lines) {
+    const background = (r.fgFocusReports ?? 0) > 0 && (r.fgBackgroundReports ?? 0) > 0
+    hints.push({
+      tone: 'info',
+      text: background
+        ? 'Streamline often reported 1×. The game was in the background at some checks. Compare again with the game in focus before changing settings.'
+        : 'Streamline often reported 1×. Check the multiplier in F10 and compare during gameplay. Menus can lower the count.',
+    })
+  }
   if (r.outcome === 'clean' && hints.length === 0) {
     hints.push({ tone: 'ok', text: 'Clean session, nothing in the log asks for attention.' })
   }
@@ -185,7 +225,11 @@ export function recapFixes(r: SessionRecap): RecapFix[] {
   const add = (f: RecapFix) => {
     if (!fixes.some(x => x.kind === f.kind && x.search === f.search && x.tab === f.tab)) fixes.push(f)
   }
-  if (r.fgResult39Episodes >= RESULT39_EPISODE_HINT || r.fgResult39Lines >= 3) {
+  if (memoryRefusal(r)) {
+    if (r.frameWarpEnabled && r.fgResult39Pending) {
+      add({ id: 'result39-warp', label: 'Review Frame Warp', kind: 'open-switches', search: 'LARP_FRAME_WARP',
+        note: 'Keep Streamline selected. Set Frame Warp to Off for one run, then restore the previous value to compare.' })
+    }
     add({ id: 'result39-ngx', label: 'Switch to NGX frame generation for next start', kind: 'fg-ngx' })
   }
   if (r.rrFallbacks > 0) {
@@ -237,8 +281,8 @@ export function recapPrimaryIssue(r: SessionRecap): RecapPrimaryIssue | null {
   let fixes: RecapFix[] = []
   if (r.outcome === 'error' || r.outcome === 'interrupted') {
     fixes = []
-  } else if (r.fgResult39Episodes >= RESULT39_EPISODE_HINT || r.fgResult39Lines >= 3) {
-    fixes = all.filter(f => f.id === 'result39-ngx')
+  } else if (memoryRefusal(r)) {
+    fixes = all.filter(f => f.id === 'result39-ngx' || f.id === 'result39-warp')
   } else if (r.rrFallbacks > 0) {
     fixes = all.filter(f => f.id === 'rr-upscaler' || f.id === 'rr-rt-preset')
   } else if (r.frameWarpWarped > 0 && r.distortionField === 'unavailable') {
@@ -264,6 +308,10 @@ export function recapSummaryText(r: SessionRecap, secrets: string[] = []): strin
   if (parts.length) out.push(parts.join(' · '))
   if (r.fpsMedian != null) out.push(`Base fps: median ${Math.round(r.fpsMedian)}${r.fpsLow != null ? `, low ${Math.round(r.fpsLow)}` : ''} (before frame generation)`)
   if (r.fgPresentedEachLast != null) out.push(`Frame generation: ${r.fgPresentedEachLast} presented each (last; max ${r.fgPresentedEachMax ?? r.fgPresentedEachLast})`)
+  if (singleShare(r) !== null) {
+    out.push(`Streamline reported 1× in ${r.fgSingle} of ${r.fgSamples} samples.`)
+    if (r.fgFocusReports) out.push(`The game was in the background at ${r.fgBackgroundReports ?? 0} of ${r.fgFocusReports} status checks.`)
+  }
   if (r.fgResult39Lines > 0) out.push(`Result-39 stalls: ${r.fgResult39Episodes} episode(s), ${r.fgResult39Lines} log line(s), ${r.fgPausedLines} pause line(s)`)
   if (r.frameWarpWarped > 0) {
     out.push(`Frame Warp: ${r.frameWarpWarped.toLocaleString('en')} warped`)

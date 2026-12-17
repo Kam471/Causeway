@@ -17,6 +17,8 @@ export interface CrashAdvice {
 /** model.rs CAUSES, by the plain words it gives for each cause */
 export const CAUSE_GPU = 'the graphics driver reset (a gpu crash)'
 export const CAUSE_MEMORY = 'it ran out of memory'
+export const CAUSE_COMMIT = 'Windows reached its memory commit limit'
+export const CAUSE_VRAM = 'the graphics card ran out of video memory'
 export const CAUSE_PANIC = 'the game layer stopped on an internal error (a panic)'
 export const CAUSE_ACCESS = 'the game crashed (access violation)'
 export const CAUSE_TITLE_EXCEPTION = 'the game crashed inside the title (unhandled Windows exception)'
@@ -30,8 +32,10 @@ const LABELS: Record<CrashAction, string> = {
 
 const ADVICE: Record<string, { text: string; action: CrashAction }> = {
   [CAUSE_GPU]: { text: 'The graphics card was reset. Raise the shader heap and the GPU timeout in PC setup.', action: 'open-setup' },
-  [CAUSE_MEMORY]: { text: 'Close other apps, then play once with safe start: it uses less memory.', action: 'safe-start' },
-  [CAUSE_PANIC]: { text: 'Play once with safe start. If that works, an experiment caused it.', action: 'safe-start' },
+  [CAUSE_MEMORY]: { text: 'Close other apps, then try Safe start to reduce memory use.', action: 'safe-start' },
+  [CAUSE_COMMIT]: { text: 'Close memory-heavy apps and check Windows pagefile in PC setup. Windows may need more free space on the drive that holds it.', action: 'open-setup' },
+  [CAUSE_VRAM]: { text: 'Close other apps that use the GPU and try Safe start. If it happens again, lower texture quality or resolution.', action: 'safe-start' },
+  [CAUSE_PANIC]: { text: 'Try Safe start with optional features off. If the problem returns, include the error from the log in your report.', action: 'safe-start' },
   [CAUSE_ACCESS]: { text: 'Prepare the shaders again: a stale cache after an update is one cause of this.', action: 'prepare' },
   [CAUSE_TITLE_EXCEPTION]: { text: 'The game hit an unhandled error inside its own code. Play once with safe start, and share a support report if it repeats.', action: 'safe-start' },
 }

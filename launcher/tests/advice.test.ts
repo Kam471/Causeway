@@ -7,6 +7,8 @@ import {
   CAUSE_ACCESS,
   CAUSE_GPU,
   CAUSE_MEMORY,
+  CAUSE_COMMIT,
+  CAUSE_VRAM,
   CAUSE_PANIC,
   CAUSE_TITLE_EXCEPTION,
   crashAdvice,
@@ -21,7 +23,7 @@ import {
 } from '../src/advice.ts'
 
 test('every known crash cause has one sentence and a button', () => {
-  for (const cause of [CAUSE_GPU, CAUSE_MEMORY, CAUSE_PANIC, CAUSE_ACCESS, CAUSE_TITLE_EXCEPTION]) {
+  for (const cause of [CAUSE_GPU, CAUSE_MEMORY, CAUSE_COMMIT, CAUSE_VRAM, CAUSE_PANIC, CAUSE_ACCESS, CAUSE_TITLE_EXCEPTION]) {
     const a = crashAdvice(cause)
     assert.ok(a, cause)
     assert.ok(a.text.endsWith('.') && !a.text.includes('—'), a.text)
@@ -35,6 +37,16 @@ test('every known crash cause has one sentence and a button', () => {
   assert.equal(crashAdvice(CAUSE_TITLE_EXCEPTION)?.action, 'safe-start')
   assert.equal(crashAdvice('something new'), null)
   assert.equal(crashAdvice(''), null)
+})
+
+test('pagefile and video memory failures point at the right settings', () => {
+  const commit = crashAdvice(CAUSE_COMMIT, true)!
+  const vram = crashAdvice(CAUSE_VRAM, true)!
+  assert.equal(commit.action, 'open-setup')
+  assert.match(commit.text, /pagefile/)
+  assert.equal(vram.action, 'safe-start')
+  assert.match(vram.text, /resolution/)
+  assert.doesNotMatch(vram.text + crashAdvice(CAUSE_MEMORY)!.text, /pagefile/)
 })
 
 test('an access violation with a fault site names the offset and guesses no cause', () => {

@@ -6,7 +6,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-import { STATUS_TEXT, canInstall, canRemove, formatSize, missingNeeded, percent, plainError } from './addons-data'
+import { STATUS_TEXT, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError } from './addons-data'
 import type { Addon, GameReport } from './addons-data'
 import { setBannerNote } from './update'
 import './addons.css'
@@ -66,24 +66,23 @@ function addonRow(a: Addon): string {
   let control = ''
   if (prog) control = `${bar(percent(prog[0], prog[1]))}<span class="cw-ro">${formatSize(prog[0])}</span>`
   else if (canInstall(a)) {
-    const label = err ? 'Try again' : a.status === 'update' ? 'Update' : 'Download'
-    control = `<button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}"${busy ? ' disabled' : ''}>${label}</button>`
+    const label = err ? 'Try again' : a.status === 'disabled' ? 'Enable' : a.status === 'update' ? 'Update' : 'Download'
+    control = `<button type="button" class="btn sm" data-cw-addon="install" data-id="${esc(a.id)}" aria-label="${label} ${esc(a.name)}"${busy ? ' disabled' : ''}>${label}</button>`
   }
   if (!prog && canRemove(a)) {
-    control += `<button type="button" class="btn sm ghost" data-cw-addon="remove" data-id="${esc(a.id)}"${busy ? ' disabled' : ''}>Remove</button>`
+    const label = a.id === 'vi-ultrawide' ? 'Disable' : 'Remove'
+    control += `<button type="button" class="btn sm ghost" data-cw-addon="remove" data-id="${esc(a.id)}" aria-label="${label} ${esc(a.name)}"${busy ? ' disabled' : ''}>${label}</button>`
   }
-  const size = formatSize(a.size)
+  const size = canInstall(a) && a.status !== 'disabled' ? formatSize(a.size) : ''
   const note = err ? `<p class="cw-addon-err">${esc(err)}</p>` : ok ? `<p class="cw-addon-ok">${esc(ok)}</p>` : ''
   return `
-    <div class="setting-row cw-addon" data-status="${esc(a.status)}">
+    <div class="setting-row cw-addon cw-addon-item" data-status="${esc(a.status)}" data-needed="${a.needed}">
       <div class="setting-info">
-        <div class="setting-label-row"><span class="setting-label">${esc(a.name)}</span>
-          <span class="cw-addon-pill">${esc(STATUS_TEXT[a.status])}</span>
-          ${a.optional ? '<span class="cw-addon-pill is-quiet">Optional</span>' : a.needed ? '' : '<span class="cw-addon-pill is-quiet">Not needed now</span>'}
-        </div>
-        <p class="setting-desc">${esc(a.why)}${size ? ` · ${size}` : ''}</p>
+        <span class="setting-label">${esc(a.name)}</span>
+        <p class="setting-desc">${esc(addonHint(a))}${size ? ` · ${size}` : ''}</p>
         ${note}
       </div>
+      <span class="cw-addon-state">${esc(addonState(a))}</span>
       <div class="setting-control-cell">${control}</div>
     </div>`
 }
@@ -124,8 +123,13 @@ function gameRow(): string {
 }
 
 function sectionInner(): string {
-  const rows = listError ? `<p class="cw-addon-err">${esc(listError)}</p>` : list.map(a => addonRow(a) + (a.id === 'sixm' ? sixmRows() : '')).join('')
-  return `<div class="flat-rows">${gameRow()}${rows}</div>`
+  const rows = listError ? `<p class="cw-addon-err">${esc(listError)}</p><button type="button" class="btn sm" data-cw-addon="retry-list">Try again</button>`
+    : addonGroups(list).map(({ label, rows }) => `
+        <section class="cw-addon-group">
+          <h4>${esc(label)}</h4>
+          ${rows.map(a => addonRow(a) + (a.id === 'sixm' ? sixmRows() : '')).join('')}
+        </section>`).join('')
+  return `<div class="flat-rows">${gameRow()}</div>${rows}`
 }
 
 /** settings: the whole "game files and add-ons" section */
@@ -166,7 +170,18 @@ export function addonsTourHtml(): string {
 
 function redraw(): void {
   const s = document.getElementById('cw-addons')
-  if (s) s.innerHTML = sectionInner()
+  if (s) {
+    // Progress and the quick file check refresh this list in place. Keep a
+    // keyboard user on the same control without moving the scroll position.
+    const active = document.activeElement
+    const prev = active instanceof HTMLElement && s.contains(active) ? active.dataset : undefined
+    s.innerHTML = sectionInner()
+    if (prev?.cwAddon || prev?.cwSixm) {
+      const controls = s.querySelectorAll<HTMLElement>('[data-cw-addon], [data-cw-sixm]')
+      Array.from(controls).find(c => c.dataset.id === prev.id && c.dataset.cwAddon === prev.cwAddon &&
+        c.dataset.cwSixm === prev.cwSixm)?.focus({ preventScroll: true })
+    }
+  }
   const t = document.getElementById('cw-tour-addons')
   if (t) t.innerHTML = tourInner()
   const p = document.getElementById('cw-play-runtimes')
@@ -289,6 +304,19 @@ async function setSixm(which: string, on: boolean): Promise<void> {
   redraw()
 }
 
+async function changeAddon(btn: HTMLElement, id: string, installRequested: boolean): Promise<void> {
+  const section = btn.closest('#cw-addons')
+  const returnFocus = section && btn === document.activeElement
+  if (installRequested) await install([id])
+  else await removeOne(id)
+  // The action may have changed, e.g. Disable is now Enable. Never pull
+  // focus back if the user moved elsewhere while the installer was busy.
+  if (returnFocus && section.isConnected && document.activeElement === document.body) {
+    const buttons = section.querySelectorAll<HTMLButtonElement>('button[data-cw-addon]:enabled')
+    Array.from(buttons).find(b => b.dataset.id === id)?.focus({ preventScroll: true })
+  }
+}
+
 function onClick(event: MouseEvent): void {
   const box = (event.target as HTMLElement | null)?.closest<HTMLInputElement>('input[data-cw-sixm]')
   if (box) {
@@ -299,8 +327,7 @@ function onClick(event: MouseEvent): void {
   if (!btn) return
   event.preventDefault()
   const what = btn.dataset.cwAddon
-  if (what === 'install' && btn.dataset.id) void install([btn.dataset.id])
-  else if (what === 'remove' && btn.dataset.id) void removeOne(btn.dataset.id)
+  if ((what === 'install' || what === 'remove') && btn.dataset.id) void changeAddon(btn, btn.dataset.id, what === 'install')
   else if (what === 'install-missing') void install(missingNeeded(list).map(a => a.id))
   else if (what === 'verify') void fullCheck()
   else if (what === 'verify-stop') void invoke('game_check_cancel')

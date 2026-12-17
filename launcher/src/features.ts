@@ -238,6 +238,10 @@ export const META: Record<string, Meta> = {
   LARP_SL_RESIZE_RESET: ['Frame gen resize reset', 'frames', 'On by default. Resizes refresh Streamline sizes and clear stale frame-gen state', INV],
   LARP_SL_SETOPTIONS_STRICT: ['Defer resize until FG releases', 'frames', 'On by default. A refused switch-off defers the resize a present', INV],
   LARP_SL_REARM_RELEASE: ['Frame gen rearm release', 'frames', 'Off by default. A stuck generator releases its resources off and on', B],
+  LARP_NGX_PACING: ['Direct NGX pacing', 'frames', 'Space frames after GPU completion. Choose NGX and a multiplier before launch', INV],
+  LARP_FG_REPORT: ['Streamline sample counts', 'frames', 'Log single-frame samples and game focus at each Streamline report', INV],
+  LARP_FPS_MONITOR: ['FPS monitor', 'frames', 'Show the F9 monitor and record local frame times in the play log', INV],
+  LARP_PERF_OVERLAY: ['F9 starting view', 'frames', 'Cycle in game with F9 or hold both sticks. Monitor needs FPS monitor on', pick(unset('As saved'), is('Off', '0'), is('Compact', 'mini'), is('Monitor', 'monitor'), is('Details', 'medium'))],
   LARP_SL_MIDFRAME_WAIT_BOUND: ['Bound the frame-gen wait', 'frames', 'On by default. A never-signalling generated picture ends its wait', INV],
   LARP_MVFG_RETIRE: ['MVFG history retire', 'frames', 'On by default. Retires replaced MVFG history with its list (larpcity PR 6863)', INV],
   LARP_AUDIO_MMCSS: ['Audio priority', 'audio', 'On by default. Game audio gets pro audio priority', INV],
@@ -398,6 +402,11 @@ export const META: Record<string, Meta> = {
   LARP_DOT4_I8: ['Int8 dot shaders', 'frames', 'Translates two int8 dot instructions', INV],
   LARP_WARM_MANIFEST_ALIAS: ['Warm start keeps alias flip', 'performance', 'Flipping the alias share switch keeps the warm manifest', INV],
   LARP_WARM_MANIFEST_LCITY: ['Warm start keeps launcher changes', 'performance', 'Panel, overlay, display and host fast path changes keep the warm manifest', INV],
+  LARP_WARM_PROFILES: ['Keep recent pipeline indexes', 'performance', 'Remember up to four builds or settings combinations for faster reuse', INV],
+  LARP_RETIRE_GROUPS: ['Group GPU releases', 'performance', 'Check pending objects together when they depend on the same GPU submission', INV],
+  LARP_PIPELINE_WORKERS: ['Shader compile threads', 'performance', 'Lower to free CPU time. Preload thread overrides take priority.', pick(
+    unset('Auto'), ...[1, 2, 4, 6, 8, 12, 16, 24].map(n => is(String(n), String(n))),
+  )],
   LARP_WORLD_LOAD_HIGH_CAP: ['World load cap on big RAM PCs', 'performance', '2048 and 4096 keeps on PCs with 32 GiB or more RAM', INV],
   LARP_WORLD_PIPE_SERIAL: ['World-load pipeline places are safe', 'performance', 'A world-load shader build cannot lose its kept place to a race', INV],
   LARP_CONSOLE_ORDERLY: ['Ctrl+C saves first', 'game', 'Closing the console drains queued saves before the pads release', INV],
@@ -432,7 +441,7 @@ export const META: Record<string, Meta> = {
   LARP_CRASH_DUMP_OUT_OF_PROCESS: ['Crash dump outside the game', 'diagnostics', 'On by default. A second copy writes the dump; 0 = inside, as before', INV],
   LARP_COMMIT_LIMIT_SURVIVE: ['Survive a full commit limit', 'diagnostics', 'On by default; 0 = old behaviour at the commit limit', INV],
   LARP_HEAP: ['Memory allocator', 'performance', 'Default is mimalloc. System = the OS heap', { kind: 'text', unset: 'mimalloc' }],
-  LARP_FRAME_GENERATION: ['Smoother motion', 'frames', 'Frame generation: 2x, 3x or 4x the frames', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
+  LARP_FRAME_GENERATION: ['Frame multiplier', 'frames', 'Choose 2×, 3×, 4× or use the F10 menu', pick(is('2x', '2'), is('3x', '3'), is('4x', '4'), unset('In game'))],
   LARP_FRAME_GENERATOR: ['Frame generator', 'frames', 'Streamline/DLSS on RTX; FSR/MVFG any card; DLSS FG gives FSR on AMD', pick(is('Streamline', 'streamline'), is('DLSS (NGX)', 'dlss'), is('AMD FSR', 'fsr'), is('MVFG (any card)', 'mvfg'), unset('Auto'))],
   LARP_FRAME_WARP: ['Reflex 2 Frame Warp', 'frames', 'RTX only; your nvngx_latewarp.dll. Warps with Streamline FG (whole frames)', pick(is('On', 'on'), unset('Off'))],
   LARP_FRAME_WARP_WITH_FG: ['Frame Warp with frame generation', 'frames', 'On by default: warp runs with Streamline FG. 0 rolls back to FG off', pick(unset('On'), is('Off', '0'))],
@@ -455,6 +464,8 @@ export const META: Record<string, Meta> = {
   LARP_DS_TRIGGERS: ['DualSense triggers', 'input', "The game's adaptive trigger effects", B],
   LARP_DS_TRIGGER_STRENGTH: ['Trigger strength', 'input', '100 = as the game asks', num('%', { min: 10, max: 100, step: 5, slider: true, unset: '100' })],
   LARP_DS_HAPTICS: ['DualSense haptics', 'input', 'Audio haptics on the actuators', B],
+  LARP_DS_BT_HAPTICS: ['DualSense Bluetooth haptics', 'input', 'Wireless fallback. Enable DualSense haptics and rumble, then restart the game.', INV],
+  LARP_PAD_MIXER_GUARD: ['Controller audio guard', 'input', 'Skip idle pad audio and keep the game mixer from waiting for a controller', INV],
   LARP_PAD_HAPTICS_REARM: ['Pad haptics rearm', 'input', 'Reconnecting the pad restarts haptics capture; stale frames are dropped', INV],
   LARP_DS_HAPTICS_FLAGS: ['DualSense audio haptics flags', 'input', 'On by default. Rumble flags only while motors run, so haptics stay on', INV],
   LARP_DS_TOUCHPAD: ['DualSense touchpad', 'input', 'Map = pan and pinch on the map. Swipes = also the d-pad. Split = also menu', pick(unset('Click opens the map'), is('Off', '0'), is('Map', 'map'), is('Map and swipes', 'on'), is('Split', 'split'))],
@@ -487,6 +498,7 @@ export const META: Record<string, Meta> = {
   // audio
   LARP_AUDIO_BUFFER_MS: ['Audio buffer', 'audio', 'Sound decoded ahead. More rides heavy scenes without crackle', num('ms', { step: 10 })],
   LARP_AUDIO_LOCK: ['Keep audio memory loaded', 'audio', 'Against crackle in long sessions', B],
+  LARP_XMA_BLOCK_COPY: ['Copy audio in blocks', 'audio', 'Copy decoded sound in batches at normal volume. Keep custom gain unchanged', INV],
   LARP_AUDIO_GAIN: ['Game volume', 'audio', 'A multiplier. 1 = as the game mixes it', num('x', { step: 0.05, unset: '1' })],
   LARP_AUDIO_REVERB: ['Reverb', 'audio', "The game's reverb", INV],
   LARP_DSP_AVX2: ['Fast reverb math', 'audio', 'AVX2 reverb and FFT math where the CPU has it. On by default; 0 = scalar', INV],
@@ -507,6 +519,7 @@ export const META: Record<string, Meta> = {
   LARP_COOP: ['Co-op with a friend', 'game', 'Host, paste a friend\'s invite code, or rejoin. Other builds: update first', { kind: 'text', unset: 'Off' }],
   LARP_COOP_NAME: ['Your co-op name', 'game', 'What friends see. 3 to 16 letters or digits', { kind: 'text', unset: 'Your last name' }],
   LARP_SIXM_UI: ['Raw sixm', 'game', 'Off: Causeway runs multiplayer. On: sixm with its own windows and updates', B],
+  LARP_COOP_SESSION: ['Restore co-op preferences', 'game', 'Restore your sixm server, mode and autojoin choice after a co-op session', INV],
   LARP_NS_MULTIPLAYER: ['Multiplayer in game settings', 'game', 'Multiplayer rows on the game settings screen (Causeway tab, NativeSettings)', B],
   LARP_MODS: ['Mods folder', 'game', 'Where native mods are. Empty = mods beside larp.exe', PATH],
 
@@ -719,11 +732,12 @@ export function coopJoinCheck(text: string): CoopJoinCheck {
   if (!t) return { ok: false, hint: 'Paste the invite code your friend sent.' }
   const low = t.toLowerCase()
   if (low === 'host') return { ok: false, hint: 'Host is the Host button above. To join, paste a friend\'s invite code.' }
-  if (low === 'off' || low === '0') return { ok: false, hint: 'Off is the Play alone button above. To join, paste a friend\'s invite code.' }
+  if (low === 'off' || low === '0') return { ok: false, hint: 'Turn off multiplayer for solo play. To join, paste a friend\'s invite code.' }
   if (/[\s"'`$]/.test(t)) return { ok: false, hint: 'One word only: remove spaces and quotes, and paste the whole code your friend copied.' }
   if (t.length > 200) return { ok: false, hint: 'That is longer than any invite code. Copy it again from your friend.' }
   if (low === 'rejoin') return { ok: true, hint: '' }
-  if (/^sixm-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}(-[0-9a-z]{4})?$/i.test(t)) return { ok: true, hint: '' }
+  // sixm's reader accepts o/i/l as 0/1/1. The Causeway build tag is compared literally.
+  if (/^sixm-[0-9a-tv-z]{4}-[0-9a-tv-z]{4}-[0-9a-tv-z]{4}(-[0-9a-hjkmnp-tv-z]{4})?$/i.test(t)) return { ok: true, hint: '' }
   const port = /^(?:\[[0-9a-fA-F:]+\]|[\w.\-]+):(\d{1,5})$/.exec(t)
   if (port) {
     const n = Number(port[1])

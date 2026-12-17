@@ -1,0 +1,109 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { budgetNote, envelope, frameTrace, isFresh, MonitorBuffer, parseReading, summary } from '../src/monitor-data.ts'
+
+const values = 'v1 render=29.80 output=30.10 path=Streamline target=4 focus=0 gpu=95 vram=12346/15110 us=33000,34122,30211'
+const current = (at: number) => parseReading(at, 'larp_gpu::monitor', values)!
+const old = (at: number) => parseReading(at, 'larp_gpu::host::meter', '28.4 fps, 35.2 ms/frame (1.1 ms preparing)')!
+
+test('a budget warning reports the exact overage without assuming generation stopped', () => {
+  const row = { ...current(5000), vram: { used: 11333, budget: 11269 }, output: 120 }
+  assert.match(budgetNote(row), /64 MiB over.*Streamline may/)
+  assert.doesNotMatch(budgetNote({ ...row, target: 1 }), /Streamline/)
+  assert.doesNotMatch(budgetNote({ ...row, provider: 'NGX' }), /Streamline/)
+  assert.equal(budgetNote(current(5000)), '')
+  assert.equal(budgetNote(old(5000)), '')
+  assert.equal(budgetNote({ ...row, vram: { used: 1, budget: 1 } }), '')
+  assert.equal(budgetNote({ ...row, vram: { used: 1, budget: 0 } }), '')
+})
+
+test('an observed 1x stays 1x despite the 4x target', () => {
+  const r = current(30000)
+  assert.equal(r.fps, 29.8)
+  assert.equal(r.target, 4)
+  assert.equal(r.output, 30.1)
+  assert.equal(r.focus, false)
+  assert.equal(r.gpu, 95)
+  assert.deepEqual(r.times, [33, 34.122, 30.211])
+  assert.deepEqual(r.vram, {used: 12346, budget: 15110})
+  const noData = parseReading(1000, 'larp_gpu::monitor', 'v1 render=30 output=0 path=Off target=1 focus=-1 gpu=-1 vram=0/0 us=')!
+  assert.deepEqual([noData.focus, noData.gpu, noData.vram, noData.output], [null, null, null, 0])
+})
+
+test('malformed or implausible lines cannot supply markup, giant arrays or stale data', () => {
+  for (const text of [values + ',junk', values.replace('Streamline', '<svg>'), values.replace('gpu=95', 'gpu=125'),
+    values.replace('target=4', 'target=6'), values.replace('29.80','0'), values + ',1'.repeat(241), values + ',',
+    values + ',99999999999', values + '0'.repeat(5000)]) {
+    assert.equal(parseReading(1,'larp_gpu::monitor',text), null)
+  }
+  assert.equal(parseReading(NaN, 'larp_gpu::monitor', values), null)
+  assert.equal(parseReading(1,'another::monitor', values), null)
+  assert.equal(parseReading(1,'host::meter', values), null)
+  assert.ok(!isFresh(current(20000), 10000))
+  assert.ok(!isFresh(current(0), 4010))
+  assert.ok(isFresh(old(0), 6000))
+  assert.ok(!isFresh(old(0), 15000))
+})
+
+test('old meter readings are averages, never samples of a low or a display rate', () => {
+  const b = new MonitorBuffer()
+  for (let i = 0; i <= 120; i++) b.push(old(i * 1000))
+  const view = b.view(60)
+  assert.equal(view.length, 60)
+  const trace = frameTrace(view, 60)
+  assert.equal(trace.at(-1)?.value, 35.2)
+  assert.equal(b.latest?.output, null)
+  assert.equal(summary(view, trace).low1, null)
+  assert.equal(summary(view, trace).long, null)
+  assert.ok(b.push(current(120020)))
+  assert.equal(b.view(60).length, 1)
+  assert.ok(!b.push(old(120100)))
+  assert.ok(!b.push(current(10)))
+})
+
+test('freeze does not stop recording, and log replacement resets the view', () => {
+  const b = new MonitorBuffer()
+  b.freeze()
+  assert.equal(b.frozen, false)
+  for (let i = 1; i <= 20; i++) b.push(current(i * 1000))
+  b.freeze()
+  for (let i = 21; i <= 180; i++) b.push(current(i * 1000))
+  assert.equal(b.view(60).at(-1)?.at, 20000)
+  assert.equal(b.latest?.at, 180000)
+  b.freeze()
+  assert.equal(b.view(60).length, 60)
+  assert.equal(b.view(15).length, 15)
+  b.push(current(180000))
+  assert.equal(b.view(15).length, 15)
+  b.freeze()
+  b.clear()
+  assert.equal(b.frozen, false)
+  assert.equal(b.view(60).length, 0)
+  assert.equal(b.latest, undefined)
+})
+
+test('the lows use the slowest frames, with the same sample floors as F9', () => {
+  const points = Array.from({length:1000}, (_,i) => ({at:i, gap:false, value:i === 16 ? 110 : 10}))
+  const stats = (count: number) => summary([current(1)], points.slice(0,count))
+  assert.equal(stats(99).low1, null)
+  assert.equal(stats(100).low1, 1000 / 110)
+  assert.equal(stats(999).low01, null)
+  assert.equal(stats(1000).low1, 50)
+  assert.equal(stats(1000).low01, 1000 / 110)
+  assert.equal(stats(1000).p99, 10)
+  assert.equal(stats(1000).long, 1)
+  assert.equal(stats(1000).background, 1)
+  const reduced = envelope(points, 20)
+  assert.ok(reduced.length < 50)
+  assert.equal(Math.max(...reduced.map(p => p.value)), 110)
+  assert.equal(reduced.at(-1)?.at, 999)
+})
+
+test('a missing period breaks the trace, log timestamp jitter cannot reverse it', () => {
+  const trace = frameTrace([current(1000), current(1090), current(5000)], 15)
+  assert.equal(trace.length, 9)
+  assert.ok(trace.every((p,i) => !i || p.at >= trace[i-1].at))
+  assert.equal(trace.filter(p=>p.gap).length, 1)
+  assert.ok(envelope(trace,2).some(p=>p.gap))
+  assert.ok(frameTrace([current(2000),current(16988)],15).every(p=>p.at > 1988))
+})

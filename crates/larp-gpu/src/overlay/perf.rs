@@ -8,8 +8,8 @@
 //! (`crate::hostmem`), the host pipelines made and being made, and the draws, dispatches and
 //! indirect executions dropped and the shaders translated since the start. F9 (`larp_hle`'s
 //! gameinput) goes through its sizes: small (one line painted by [`super::painted`]: the rate, the
-//! frame time and the 1 % low), medium (this panel, as text) and off. Shown from the start with
-//! `LARP_PERF_OVERLAY` (`mini`, or `1` or `medium`). The settings menu, in the middle, shows
+//! frame time and the 1 % low), monitor (frame times and output), medium (diagnostics) and off.
+//! Shown from the start with `LARP_PERF_OVERLAY` (`mini`, `monitor`, or `1` or `medium`). The settings menu shows
 //! beside it.
 //!
 //! Hidden, a present reads one atomic here (and, at most every 50 ms, F9: [`poll_key`]). Shown, each of the title's frames at the host's present
@@ -19,25 +19,42 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// The panel's size: off, small or medium.
+pub(crate) mod monitor;
+
+/// F9 keeps the compact readout first. Turning off the monitor restores
+/// the original three choices, including the original names in settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Size {
     Off = 0,
     Small = 1,
-    Medium = 2,
+    Monitor = 2,
+    Medium = 3,
 }
 
 impl Size {
     pub fn of(n: u32) -> Size {
-        match n % 3 {
-            1 => Size::Small,
-            2 => Size::Medium,
-            _ => Size::Off,
-        }
+        let order = cycle(monitor::enabled());
+        order[n as usize % order.len()]
+    }
+
+    fn index(self, order: &[Self]) -> u32 {
+        order.iter().position(|&s| s == self).unwrap_or(1) as u32
+    }
+
+    pub(super) fn painted(self) -> bool {
+        matches!(self, Self::Small | Self::Monitor)
     }
 }
 
-/// Presses of F9 so far (the size is this modulo 3, [`Size::of`]), with the environment's start
+fn cycle(enabled: bool) -> &'static [Size] {
+    if enabled {
+        &[Size::Off, Size::Small, Size::Monitor, Size::Medium]
+    } else {
+        &[Size::Off, Size::Small, Size::Medium]
+    }
+}
+
+/// Presses of F9 so far (see [`Size::of`]), with the environment's start
 /// size; [`UNREAD`] until the environment was read.
 static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
 const UNREAD: u32 = u32::MAX;
@@ -51,9 +68,11 @@ fn toggles() -> u32 {
     let start = match std::env::var("LARP_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "" | "0" | "off" => Size::Off,
         "mini" | "small" => Size::Small,
+        "monitor" => Size::Monitor,
         _ => Size::Medium,
     };
-    let _ = TOGGLES.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);
+    let index = start.index(cycle(monitor::enabled()));
+    let _ = TOGGLES.compare_exchange(UNREAD, index, Ordering::AcqRel, Ordering::Acquire);
     TOGGLES.load(Ordering::Acquire)
 }
 
@@ -116,9 +135,12 @@ pub fn toggle() {
 
 /// Shows the panel at `size` from now on (the settings menu): as F9 would after enough presses.
 pub fn set_size(size: Size) {
-    let t = toggles();
+    toggles();
     let _sampler = sampler::lock();
-    let ahead = (size as u32 + 3 - t % 3) % 3;
+    let t = TOGGLES.load(Ordering::Acquire);
+    let order = cycle(monitor::enabled());
+    let count = order.len() as u32;
+    let ahead = (size.index(order) + count - t % count) % count;
     if ahead == 0 {
         return;
     }
@@ -126,30 +148,36 @@ pub fn set_size(size: Size) {
     if size == Size::Off {
         super::hide_corner();
     }
-    super::painted::sized(size);
+    super::painted::sized(Size::of(t + ahead));
 }
 
 /// Sessions of the panel so far: one more each time it shows after being off, so that its history
 /// starts anew then but not from size to size.
 fn session(t: u32) -> u32 {
-    // Each round of three presses is one session; the start size counts as the first round's.
-    t / 3
+    t / cycle(monitor::enabled()).len() as u32
 }
 
-/// Frame generation now: frames shown for each of the title's (0: off), its name, whether it is
-/// AMD's (one added to each), and whether Streamline presents the generated frames (our presents
-/// then count only the title's).
-pub(super) fn generation() -> (u32, &'static str, bool, bool) {
-    // (This fork's frame generation counts its generated frames in the
-    // presents `presented_more` adds, so its presents are the screen's.)
+#[test]
+fn monitor_adds_one_step_and_leaves_legacy_settings_selectable() {
+    for enabled in [true, false] {
+        let order = cycle(enabled);
+        assert_eq!(order[0], Size::Off);
+        assert_eq!(order[1], Size::Small);
+        assert_eq!(order.last(), Some(&Size::Medium));
+        assert_eq!(order.contains(&Size::Monitor), enabled);
+        for &size in order {
+            assert_eq!(order[size.index(order) as usize], size);
+        }
+    }
+    assert_eq!(Size::Monitor.index(cycle(false)), 1);
+}
+
+/// Target frames per rendered frame (0 with generation off) and whether AMD is active.
+/// Streamline reports its extra presents via `presented_more`, the same counter as NGX.
+pub(super) fn generation() -> (u32, bool) {
     match crate::dlssfg::running() {
-        Some(g) => (
-            crate::dlssfg::generated_each() + 1,
-            g.name(),
-            matches!(g, crate::dlssfg::Generator::Fsr),
-            false,
-        ),
-        None => (0, "", false, false),
+        Some(g) => (crate::dlssfg::generated_each() + 1, matches!(g, crate::dlssfg::Generator::Fsr)),
+        None => (0, false),
     }
 }
 
@@ -187,7 +215,7 @@ pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
 /// in percent of all the PC's logical processors, and the busiest thread of
 /// this process, in percent of one processor (near 100% that thread is what
 /// holds the frame rate back). `None` until two readings a second apart.
-fn cpu_percent() -> Option<(f32, f32, f32)> {
+pub(super) fn cpu_percent() -> Option<(f32, f32, f32)> {
     use std::sync::Mutex;
     use std::time::Instant;
 
@@ -417,8 +445,8 @@ mod sampler {
         if size == Size::Off {
             return;
         }
-        if size == Size::Small {
-            // (The small panel is painted: its record is `painted`'s.)
+        if size.painted() {
+            // Both painted panels share the same minute of frame times.
             super::super::painted::frame(PRESENTS.load(Ordering::Relaxed));
             return;
         }
@@ -607,17 +635,12 @@ mod sampler {
                 }
                 (n, sum) = (n + 1, sum + ms);
             }
-            let (each, _, _, streamline) = super::generation();
-            let shown = if streamline {
-                // (Streamline presents the generated frames itself: the title's rate times them.)
-                (each > 1 && n > 0).then(|| f64::from(n) * 1000.0 / f64::from(sum) * f64::from(each))
-            } else {
-                match (self.presents.front(), self.presents.back()) {
-                    (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
-                        Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
-                    }
-                    _ => None,
+            let (each, _) = super::generation();
+            let shown = match (self.presents.front(), self.presents.back()) {
+                (Some(&(t0, c0)), Some(&(t1, c1))) if each > 1 && t1 > t0 => {
+                    Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
                 }
+                _ => None,
             };
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
