@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 116] = [
+const RUNTIME_ONLY: [&str; 118] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -273,6 +273,10 @@ const RUNTIME_ONLY: [&str; 116] = [
     // (LARP_MIPS_COMPLETE_REPAIR, VODKA PR #4020): streaming bookkeeping
     // only; no pipeline description follows.
     "LARP_MIPS_COMPLETE_REPAIR",
+    // Level 0 of a CPU-readable read is detiled once into the CPU image and
+    // copied into the upload footprint (LARP_MIPS_CPU_DETILE_ONCE, funk-larp
+    // f6b054d): streaming bookkeeping only; no pipeline description follows.
+    "LARP_MIPS_CPU_DETILE_ONCE",
     // Watch write notifications move after the write completes
     // (LARP_WATCH_AFTER_WRITE, larpcity #207): ordering of our own memory
     // notifications only; no pipeline description follows.
@@ -320,6 +324,10 @@ const RUNTIME_ONLY: [&str; 116] = [
     // A 1450 file read splits above 64 KiB and backs off bounded
     // (LARP_DSTORAGE_SPLIT_RETRY, larpcity #255): HLE read path only.
     "LARP_DSTORAGE_SPLIT_RETRY",
+    // A plain file read into a mip buffer reads straight into it
+    // (LARP_DSTORAGE_DIRECT_MIP, LMB #219 / VODKA 7971c019 via funk-larp
+    // 269de6f): HLE read path only.
+    "LARP_DSTORAGE_DIRECT_MIP",
     // The driver's shader cache is warmed at loading end (LARP_DRIVER_CACHE_WARM,
     // clancy-larp 36fe69f): a background probe pipeline of its own; no title
     // pipeline description follows.
@@ -1029,6 +1037,7 @@ mod tests {
             "LARP_NGX_PACING", "LARP_FG_REPORT", "LARP_WARM_PROFILES", "LARP_XMA_BLOCK_COPY",
             "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
             "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_TEXHEAP_RETRY", "LARP_DESCRIPTOR_HEAP_RETRY", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",
+            "LARP_MIPS_CPU_DETILE_ONCE", "LARP_DSTORAGE_DIRECT_MIP",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();

@@ -1505,6 +1505,17 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         if !matches!(into, Some(Destination::Title | Destination::Buffer(_))) {
             return Err(fail(E_INVALIDARG, "copying"));
         }
+        // `LARP_DSTORAGE_DIRECT_MIP` (LMB #219 / VODKA 7971c019 via
+        // funk-larp 269de6f): a mip hold pins private, unguarded memory
+        // until landed(). Read plain file sources directly into the held
+        // mip buffer, skipping a full Vec allocation and copy. Title
+        // destinations keep the guarded read-beside-and-copy path below.
+        if direct_plain_copy(options, matches!(into, Some(Destination::Buffer(_))), direct_mip()) {
+            return stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| fill_direct_plain(request, size, out))
+            })
+            .map(|()| Served::Plain);
+        }
         // A file read into a title address is the kernel's write, and the
         // kernel does not fault into the GPU side's guard: a block guarded
         // again between `kernel_write_begins` and the read (the guard over all
@@ -1874,7 +1885,7 @@ fn range_fits(offset: u64, len: u32, file_len: u64) -> bool {
 /// checked against the file's length before its size is allocated, so a
 /// request past the end fails with END_OF_FILE without spending the size it
 /// asked for (up to 4 GiB). Source: larpcity 9344c6e9 (Yahiake).
-fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
+fn check_read_range(request: &Request) -> Result<(), HRESULT> {
     static ON: OnceLock<bool> = OnceLock::new();
     let size = request.source_size as usize;
     if size != 0 && *ON.get_or_init(|| larp_core::switch_on("LARP_DSTORAGE_READ_RANGE")) {
@@ -1885,6 +1896,12 @@ fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
             return Err(END_OF_FILE);
         }
     }
+    Ok(())
+}
+
+fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
+    let size = request.source_size as usize;
+    check_read_range(request)?;
     let mut bytes = vec![0; size];
     read_into(request, &mut bytes)?;
     Ok(bytes)
@@ -1894,6 +1911,52 @@ fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
 fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: read");
     stats::timed(Phase::Read, || read_from(request, out))
+}
+
+/// `LARP_DSTORAGE_DIRECT_MIP` (default on; `0`/`off`/`false`/`no` restores):
+/// a plain file read into a mip handle's private, unguarded buffer reads
+/// straight into that buffer instead of allocating and copying a temporary
+/// `Vec`. From LMB #219 / VODKA 7971c019 via funk-larp 269de6f
+/// (GPL-3.0-or-later).
+fn direct_mip_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn direct_mip() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = direct_mip_from(std::env::var("LARP_DSTORAGE_DIRECT_MIP").ok().as_deref());
+        tracing::info!(
+            "dstorage: {} (LARP_DSTORAGE_DIRECT_MIP=0 turns off direct plain file reads into mip buffers)",
+            if on {
+                "plain file reads into mip buffers read directly into the held buffer: on by default"
+            } else {
+                "direct plain file reads into mip buffers off"
+            }
+        );
+        on
+    })
+}
+
+/// Whether a plain-copy request may read straight into its destination: a
+/// file source, an unguarded mip buffer destination, and the switch on.
+/// Title destinations keep the read-beside-and-copy path for the guards.
+fn direct_plain_copy(options: u64, buffer_destination: bool, enabled: bool) -> bool {
+    enabled && options & MEMORY_SOURCE == 0 && buffer_destination
+}
+
+/// Fills `out` from a plain file source under the read-range guard, through
+/// [`read_into`] so the 1450 split/backoff applies. Returns `size` for
+/// `into_destination` (which zeroes any remaining pooled-buffer bytes).
+fn fill_direct_plain(request: &Request, size: usize, out: &mut [u8]) -> Result<usize, HRESULT> {
+    if !out.is_empty() {
+        check_read_range(request).map_err(|hr| fail(request, hr, "reading the plain source"))?;
+        read_into(request, out).map_err(|hr| fail(request, hr, "reading the plain source"))?;
+    }
+    Ok(size)
 }
 
 /// `ERROR_NO_SYSTEM_RESOURCES`: a short read under commit pressure can fail
@@ -2429,6 +2492,74 @@ mod queue_tests {
         for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("no"), Some("No")] {
             assert!(!split_retry_from(off), "{off:?} is off");
         }
+    }
+
+    #[test]
+    fn direct_mip_is_on_by_default_and_switchable() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(direct_mip_from(on), "{on:?} is on");
+        }
+        for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("no"), Some("No")] {
+            assert!(!direct_mip_from(off), "{off:?} is off");
+        }
+    }
+
+    #[test]
+    fn plain_copy_reads_directly_only_for_file_sources_into_a_buffer() {
+        assert!(direct_plain_copy(0, true, true));
+        assert!(!direct_plain_copy(MEMORY_SOURCE, true, true));
+        assert!(!direct_plain_copy(0, false, true), "title and guarded destinations keep the old path");
+        assert!(!direct_plain_copy(0, true, false), "switch off restores the old path");
+    }
+
+    #[test]
+    fn direct_plain_fill_writes_the_file_bytes_to_a_buffer_destination() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-direct-mip-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..64u8).map(|b| b.wrapping_mul(5).wrapping_add(3)).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let file = open_file_for_test(&path);
+        let req = Request {
+            options: 0, destination: std::ptr::null_mut(), _page_offset: 0, destination_size: 16,
+            source: file.cast(), offset: 8, source_size: 16, intermediate_size: 0, tag: 0,
+            name: std::ptr::null(),
+        };
+        let mut out = [0xAAu8; 16];
+        assert_eq!(fill_direct_plain(&req, 16, &mut out), Ok(16));
+        assert_eq!(out[..], bytes[8..24]);
+        // `LARP_DSTORAGE_READ_RANGE` still refuses a range past the file end
+        // before reading or writing any bytes.
+        let past = Request { offset: 60, ..req };
+        let mut untouched = [0xBBu8; 16];
+        assert_eq!(fill_direct_plain(&past, 16, &mut untouched), Err(END_OF_FILE));
+        assert_eq!(untouched, [0xBBu8; 16]);
+        let mut empty = [];
+        assert_eq!(fill_direct_plain(&past, 0, &mut empty), Ok(0));
+        assert_eq!(release::<File>(file), 0);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn title_plain_copy_path_reads_beside_and_writes_the_destination() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-title-plain-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..64u8).map(|b| b.wrapping_mul(7).wrapping_add(1)).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let file = open_file_for_test(&path);
+        let mut out = [0u8; 32];
+        let req = Request {
+            options: 0, destination: out.as_mut_ptr().cast(), _page_offset: 0, destination_size: 32,
+            source: file.cast(), offset: 16, source_size: 32, intermediate_size: 0, tag: 0,
+            name: std::ptr::null(),
+        };
+        assert!(matches!(execute(&req, Some(&Destination::Title)), Ok(Served::Plain)));
+        assert_eq!(out[..], bytes[16..48]);
+        // A title destination keeps the old range guard and leaves the
+        // destination untouched when the range is past the end.
+        let mut untouched = [0xCCu8; 32];
+        let past = Request { offset: 48, destination: untouched.as_mut_ptr().cast(), ..req };
+        assert!(matches!(execute(&past, Some(&Destination::Title)), Err(e) if e == END_OF_FILE));
+        assert_eq!(untouched, [0xCCu8; 32]);
+        assert_eq!(release::<File>(file), 0);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

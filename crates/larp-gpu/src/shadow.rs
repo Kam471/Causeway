@@ -296,10 +296,55 @@ static CARD_ACTIVE_SENT: AtomicUsize = AtomicUsize::new(0);
 /// without a lock, and those that took the locks.
 static CARD_DIRTY_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
+/// Pages of an asking with their last writes.
+type Noted = Vec<(usize, u64)>;
+
 thread_local! {
     /// Reusable buffer for `crate::watch::writes_into`, so range checks do
     /// not allocate a `Vec` each (`LARP_CARD_DIRTY_FAST`).
-    static WATCH_SCRATCH: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WATCH_SCRATCH: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// One of this thread's reusable lists, empty when taken. It is taken out of
+/// its place and not borrowed there: a use inside another use finds the
+/// place empty and works on a list of its own. It goes back emptied, on an
+/// unwind too, and without its memory if one large range grew it past
+/// `crate::host::KEEP_BYTES`. From funk-larp d1a1541 / VODKA b8671759
+/// (GPL-3.0-or-later).
+struct Scratch {
+    list: Noted,
+    home: &'static std::thread::LocalKey<std::cell::Cell<Noted>>,
+}
+
+impl Scratch {
+    fn take(home: &'static std::thread::LocalKey<std::cell::Cell<Noted>>) -> Self {
+        // (A thread that is ending has no place any more.)
+        let list = home.try_with(std::cell::Cell::take).unwrap_or_default();
+        debug_assert!(list.is_empty());
+        Self { list, home }
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Noted;
+    fn deref(&self) -> &Noted {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Scratch {
+    fn deref_mut(&mut self) -> &mut Noted {
+        &mut self.list
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        use crate::host::Reuse;
+        let mut list = std::mem::take(&mut self.list);
+        list.reuse();
+        let _ = self.home.try_with(|home| home.set(list));
+    }
 }
 
 /// [`crate::watch::writes`] of `[start, end)` handed to `then` as `(asking,
@@ -310,19 +355,9 @@ fn with_writes<R>(start: usize, end: usize, then: impl FnOnce(u64, &[(usize, u64
         let (now, written) = crate::watch::writes(start, end)?;
         return Some(then(now, &written));
     }
-    WATCH_SCRATCH.with(|cell| {
-        // Not re-entered (`then` does not ask again); if it were, take a fresh buffer.
-        match cell.try_borrow_mut() {
-            Ok(mut written) => {
-                let now = crate::watch::writes_into(start, end, &mut written)?;
-                Some(then(now, &written))
-            }
-            Err(_) => {
-                let (now, written) = crate::watch::writes(start, end)?;
-                Some(then(now, &written))
-            }
-        }
-    })
+    let mut written = Scratch::take(&WATCH_SCRATCH);
+    let now = crate::watch::writes_into(start, end, &mut written)?;
+    Some(then(now, &written))
 }
 
 /// Every ~10 s, one info line with the `card_dirty` counts, so a run with
@@ -6300,5 +6335,65 @@ mod retire_tests {
         assert!(!dropped.load(Ordering::SeqCst), "replaced shadow must not drop inline under BUFFERS.write()");
         drop(stale);
         assert!(dropped.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod watch_scratch_tests {
+    use super::{Scratch, WATCH_SCRATCH};
+
+    #[test]
+    fn a_scratch_list_comes_back_empty_with_its_memory() {
+        let mut list = Scratch::take(&WATCH_SCRATCH);
+        list.extend((0..100).map(|i| (i, 1)));
+        let (at, capacity) = (list.as_ptr(), list.capacity());
+        drop(list);
+        for _ in 0..3 {
+            let mut list = Scratch::take(&WATCH_SCRATCH);
+            assert!(list.is_empty());
+            assert_eq!((list.as_ptr(), list.capacity()), (at, capacity));
+            list.push((7, 7));
+        }
+    }
+
+    #[test]
+    fn a_scratch_list_used_inside_its_own_use_is_another_list() {
+        let mut outer = Scratch::take(&WATCH_SCRATCH);
+        outer.push((1, 10));
+        {
+            let mut inner = Scratch::take(&WATCH_SCRATCH);
+            assert!(inner.is_empty());
+            inner.push((2, 20));
+            assert_eq!(outer[..], [(1, 10)]);
+        }
+        outer.push((3, 30));
+        assert_eq!(outer[..], [(1, 10), (3, 30)]);
+        drop(outer);
+        assert!(Scratch::take(&WATCH_SCRATCH).is_empty());
+    }
+
+    #[test]
+    fn a_scratch_list_is_usable_after_an_unwind() {
+        let unwound = std::panic::catch_unwind(|| {
+            let mut list = Scratch::take(&WATCH_SCRATCH);
+            list.push((1, 1));
+            panic!("inside a use");
+        });
+        assert!(unwound.is_err());
+        assert!(Scratch::take(&WATCH_SCRATCH).is_empty());
+    }
+
+    #[test]
+    fn a_scratch_list_grown_by_one_large_range_gives_its_memory_back() {
+        let most = crate::host::KEEP_BYTES / std::mem::size_of::<(usize, u64)>();
+        let mut list = Scratch::take(&WATCH_SCRATCH);
+        list.reserve_exact(most);
+        assert_eq!(list.capacity(), most);
+        drop(list);
+        let mut list = Scratch::take(&WATCH_SCRATCH);
+        assert_eq!(list.capacity(), most);
+        list.reserve_exact(most + 1);
+        drop(list);
+        assert_eq!(Scratch::take(&WATCH_SCRATCH).capacity(), 0);
     }
 }
