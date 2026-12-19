@@ -3185,6 +3185,15 @@ fn streamline_frame(
             }
         }
         let extent = |w: u32, h: u32| crate::streamline::Extent { top: 0, left: 0, width: w, height: h };
+        // The picture's rectangle inside the back buffer: both the back-buffer
+        // tag and the HUD-less tag use it, so bars are left out of DLSS-G's
+        // HUD-less inputs too when the window has bars (Mandy 5308cefc5,
+        // GPL-3.0-or-later). With LARP_SL_PICTURE_EXTENT off it is the whole
+        // window, as before.
+        let picture = picture_in(
+            if picture_extent_on() { crate::planes::aspect_viewport(window) } else { None },
+            window,
+        );
         const _: () = assert!(INPUT_REST.0 == crate::framewarp::reproject::REST.0);
         let (tag_depth, tag_vectors) = match &reprojected {
             Some(output) => (&output.depth, &output.vectors),
@@ -3206,17 +3215,14 @@ fn streamline_frame(
             hudless.as_ref().map(|kept| crate::streamline::Tag {
                 texture: kept,
                 state: PICTURE_REST.0 as u32,
-                extent: extent(window[0], window[1]),
+                extent: picture,
             }),
             field.as_ref().filter(|_| field_recorded).map(|f| crate::streamline::Tag {
                 texture: &f.texture,
                 state: crate::framewarp::field::REST.0 as u32,
                 extent: extent(f.size[0], f.size[1]),
             }),
-            picture_in(
-                if picture_extent_on() { crate::planes::aspect_viewport(window) } else { None },
-                window,
-            ),
+            picture,
         );
     });
     p.retire(Box::new((hudless.clone(), inputs.copies.clone())));
@@ -3943,6 +3949,21 @@ mod picture_extent_tests {
         assert_eq!((e.top, e.left, e.width, e.height), (0, 0, 5120, 1440));
         let e = picture_in(Some(vp(0.0, 0.0, 5120.0, 1440.0)), [5120, 1440]);
         assert_eq!((e.top, e.left, e.width, e.height), (0, 0, 5120, 1440));
+    }
+
+    #[test]
+    fn a_barred_hudless_tag_gets_the_same_picture_rectangle_as_the_back_buffer() {
+        // Streamline HUD-less uses `picture` too: with bars it is a strict
+        // sub-rectangle (letterbox/pillarbox), without bars the whole window.
+        let barred = picture_in(Some(vp(0.0, 72.0, 2560.0, 1296.0)), [2560, 1440]);
+        assert_eq!((barred.top, barred.left, barred.width, barred.height), (72, 0, 2560, 1296));
+        let none = picture_in(None, [2560, 1440]);
+        assert_eq!((none.top, none.left, none.width, none.height), (0, 0, 2560, 1440));
+        // Source pin: the HUD-less tag uses the same rectangle variable as the
+        // back-buffer tag and no longer `extent(window[0], window[1])`.
+        let source = include_str!("dlssfg.rs");
+        assert!(source.contains("extent: picture,"));
+        assert!(!source.contains(concat!("extent: extent(window[0], window[", "1])")));
     }
 }
 
