@@ -189,3 +189,19 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 | [VIctory-MA](https://github.com/MahanYTT/VIctory-MA) b3816bd1 | MahanYTT | GPL-3.0-or-later | Preserving an enlarged NVIDIA shader-heap profile value behind `LARP_NVPROFILE_PRESERVE_HEAP`. |
 | [Mandy](https://git.leonida.now/leonida/mandy) 909503bd | OreoFR / Mandy contributors | GPL-3.0-or-later | Never updating a sanitized-position bottom level in place (`built_updatable` in `rt.rs`). |
 | [LarpRTX](https://github.com/cixxwastaken/larp-rtx) 138a1ae5 | cixxwastaken | GPL-3.0-or-later | 8 MiB pipeline worker stack default on native Windows (also noted by clancy-larp 1f64afc). |
+
+## Layer v51 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [clancy-larp](https://github.com/ka1qux/clancy-larp) 970adcc | ka1qux | GPL-3.0-or-later | Placing eligible render targets in dedicated heaps on RTX 50 behind `LARP_PLACED_RT`; also the borderless/menu/radar-carry analysis in the ultrawide scan. |
+| [VIvidia](https://github.com/RedLightDOWN/VIvidia) 3.0.0 (63a9d38) | RedLightDOWN | GPL-3.0-or-later | Alias-pool R11G11B10 isolation (with VIctory-MA) and RT instance-transform sanitisation behind `LARP_ALIAS_OWN` and `LARP_RT_INSTANCE_SANITIZE`. |
+| [VIctory-MA](https://github.com/MahanYTT/VIctory-MA) b3816bd1 | MahanYTT | GPL-3.0-or-later | Alias-pool headroom/peak rule behind `LARP_ALIAS_HEADROOM` and async NGX feature release behind `LARP_NGX_RELEASE_ASYNC`. |
+| [larpcity/larp #340](https://git.larpcity.xyz/larpcity/larp) (1438ed3b) | ExzoTikStyle and larpcity contributors | GPL-3.0-or-later | RT decoded-input page pool and unused instance UAV wait skip behind `LARP_RT_DECODE_POOL`. |
+| [funk-larp v1.8.0](https://github.com/funkyraptorzz/funk-larp) f6b054d / 269de6f / d1a1541 | finn | GPL-3.0-or-later | CPU mip-zero detile once (`LARP_MIPS_CPU_DETILE_ONCE`), direct plain mip reads via LMB #219/VODKA 7971c019 (`LARP_DSTORAGE_DIRECT_MIP`), and shadow watch scratch RAII (VODKA b8671759). |
+| [Tequila](https://github.com/recompdev/tequila) v0.3.0 (6126a39/b115e4f via funk-larp) | recompdev and contributors | GPL-3.0-or-later | Buffer-sequence isolation and input-assembler set dedup behind `LARP_BUFFER_SEQ_ISOLATE` and `LARP_IA_DEDUP`. |
+| Vertex Engine 3.1.2 source G3 | Vertex contributors | GPL-3.0-or-later | Resetting Ray Reconstruction history on a freshly made RR feature behind `LARP_RR_FEATURE_RESET`. |
+| [VODKA PR #4136](https://github.com/skuza-oss/vodka/pull/4136) (476ce6ff) | skuza-oss/vodka contributors | GPL-3.0-or-later | Opt-in 16x anisotropic static samplers behind `LARP_ANISOTROPY=16`. |
+| [VODKA PR #4407](https://github.com/skuza-oss/vodka/pull/4407) (c815227d) | CUWF and skuza-oss/vodka contributors | GPL-3.0-or-later | Rain intensity/base selection and atmosphere sync behind `LARP_RAIN_ATMOSPHERE_SYNC`. |
+| [Mandy](https://git.leonida.now/leonida/mandy) 5308cefc5 | OreoFR / Mandy contributors | GPL-3.0-or-later | HUD-less Streamline picture-rectangle tag with bars under existing `LARP_SL_PICTURE_EXTENT`. |
+| [larpcity/larp #6610](https://git.larpcity.xyz/larpcity/larp) pattern (86f734ef, 1e69ae68) | tasoby, invismann and larpcity contributors | GPL-3.0-or-later | Runtime-only warm-manifest exemption pattern for ultrawide and rain switches. |
