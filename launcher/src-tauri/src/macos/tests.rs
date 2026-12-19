@@ -1,0 +1,219 @@
+//! No Wine or title required. The only process launched is a temporary
+//! argument recorder. Neither synthetic PE header contains executable code.
+use super::*;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "causeway-mac-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn desktop(&self) -> Desktop {
+        Desktop {
+            dirs: MacDirs::new(&self.0),
+            session: Mutex::default(),
+        }
+    }
+
+    fn profile(&self) -> Profile {
+        let package = self.0.join("Windows install");
+        let game = self.0.join("Gäme & $(echo shell)");
+        let prefix = self.0.join("prefix");
+        let wine = self.0.join("wine64");
+        for dir in [
+            package.join("play/bin"),
+            game.clone(),
+            prefix.join("drive_c"),
+            prefix.join("dosdevices"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        symlink("/", prefix.join("dosdevices/z:")).unwrap();
+        fs::write(prefix.join("system.reg"), "").unwrap();
+        fs::write(game.join("MicrosoftGame.Config"), "").unwrap();
+        header(&game.join("game_scarlett_master.exe"), 0x8664);
+        header(&package.join("play/bin/larp.exe"), 0x8664);
+        fs::write(
+            &wine,
+            r#"#!/bin/sh
+printf '\033[32m%s\033[0m\n' "$@"
+printf 'cache=%s\n' "$LARP_CACHE_DIR" >&2
+i=0
+while [ ! -f "$WINEPREFIX/done" ] && [ "$i" -lt 100 ]; do
+    sleep 0.02
+    i=$((i+1))
+done
+exit 7
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&wine, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut profile = Profile::default();
+        for (field, value) in [
+            (Selection::Game, game),
+            (Selection::Package, package),
+            (Selection::Wine, wine),
+            (Selection::Prefix, prefix),
+        ] {
+            profile.choose(field, Some(value));
+        }
+        profile
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn header(path: &Path, machine: u16) {
+    let mut bytes = [0u8; 90];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60] = 64;
+    bytes[64..68].copy_from_slice(b"PE\0\0");
+    bytes[68..70].copy_from_slice(&machine.to_le_bytes());
+    bytes[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn mac_settings_are_separate_and_atomic() {
+    let home = Sandbox::new();
+    let desktop = home.desktop();
+    let dirs = &desktop.dirs;
+    assert_eq!(Profile::load(dirs).unwrap(), Profile::default());
+    assert!(!dirs.support.exists());
+    let original = home.profile();
+    original.save(dirs).unwrap();
+    assert_eq!(Profile::load(dirs).unwrap(), original);
+    for bad in [
+        Options {
+            frame_rate: Some(99),
+            ..Default::default()
+        },
+        Options {
+            language: Some("unsupported".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(desktop.edit(|p| p.options = bad).is_err());
+        assert_eq!(Profile::load(dirs).unwrap(), original);
+    }
+    assert!(!dirs.support.join("launcher.json").exists());
+    assert!(!dirs.data.exists());
+    let path = dirs.support.join("macos.json");
+    fs::write(&path, "{").unwrap();
+    assert!(desktop.edit(|p| p.choose(Selection::Game, None)).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "{");
+}
+
+#[test]
+fn guest_config_needs_no_game_and_play_keeps_paths_literal() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    profile.options = Options {
+        series_s: true,
+        frame_rate: Some(40),
+        language: Some("en".into()),
+        intro: false,
+    };
+    let command = profile.command(&dirs, Action::Play).unwrap();
+    let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+    assert!(args[0].ends_with(r"\Windows install\play\bin\larp.exe"));
+    assert!(args[2].ends_with(r"\Gäme & $(echo shell)\game_scarlett_master.exe"));
+    assert_eq!(args[1], "run");
+    assert_eq!(
+        args[3..],
+        ["--execute", "--console", "series-s", "--", "-skipToIIS"]
+    );
+    let env: std::collections::BTreeMap<_, _> = command
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
+        .collect();
+    assert_eq!(env["LARP_FRAME_RATE"], "40");
+    assert_eq!(env["LARP_LANGUAGE"], "en");
+    assert_eq!(env["LARP_NATIVE_MODS"], "0");
+    assert_eq!(env["LARP_SHADER_REPLACE"], "0");
+    assert!(env["LARP_DATA_DIR"].ends_with(r"\Library\Application Support\Causeway\data"));
+    assert!(env["LARP_CACHE_DIR"].ends_with(r"\Library\Caches\Causeway\cache"));
+    profile.choose(Selection::Game, None);
+    assert!(profile.command(&dirs, Action::Play).is_err());
+    let command = profile.command(&dirs, Action::Check).unwrap();
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[1], "config");
+    assert!(!dirs.support.exists());
+}
+
+#[test]
+fn wrong_machine_missing_markers_and_unmapped_paths_are_rejected() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let profile = home.profile();
+    fs::remove_file(home.0.join("Gäme & $(echo shell)/MicrosoftGame.Config")).unwrap();
+    assert!(profile.command(&dirs, Action::Play).is_err());
+    let exe = home.0.join("Windows install/play/bin/larp.exe");
+    header(&exe, 0xaa64);
+    assert!(profile.command(&dirs, Action::Check).is_err());
+    header(&exe, 0x8664);
+    assert!(profile.command(&dirs, Action::Check).is_ok());
+    let mapping = home.0.join("prefix/dosdevices/z:");
+    fs::remove_file(&mapping).unwrap();
+    symlink(&home.0, mapping).unwrap();
+    assert!(profile.command(&dirs, Action::Check).is_err());
+}
+
+#[test]
+fn ignores_neither_a_repo_marker_nor_a_symlink_to_one() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let profile = home.profile();
+    fs::write(home.0.join("Windows install/.larp-root"), "").unwrap();
+    assert!(profile.command(&dirs, Action::Check).is_err());
+    fs::create_dir_all(dirs.support.parent().unwrap()).unwrap();
+    symlink(home.0.join("Windows install"), &dirs.support).unwrap();
+    assert!(profile.save(&dirs).is_err());
+}
+
+#[test]
+fn fake_runner_records_stderr_duplicate_launch_and_exit() {
+    let home = Sandbox::new();
+    let profile = home.profile();
+    let dirs = home.desktop().dirs;
+    let mut session = Session::default();
+    session.start(&dirs, &profile, Action::Check).unwrap();
+    assert!(session.active().unwrap());
+    assert!(session.start(&dirs, &profile, Action::Check).is_err());
+    assert!(
+        Session::default()
+            .start(&dirs, &profile, Action::Check)
+            .is_err()
+    );
+    fs::write(home.0.join("prefix/done"), "").unwrap();
+    let start = Instant::now();
+    while session.active().unwrap() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = session.status().unwrap();
+    assert_eq!(status.action, Some(Action::Check));
+    assert!(status.exit.unwrap().contains("code 7"));
+    assert!(status.output.contains("\nconfig\ncache=Z:"));
+    assert!(!status.output.contains('\x1b'));
+    assert!(!status.output.contains("--execute"));
+}

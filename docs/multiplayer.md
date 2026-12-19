@@ -2,14 +2,19 @@
 
 Co-op is experimental and off by default. Causeway handles downloads, invites, launch and shutdown. [FasterMP p11.199](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) supplies the sixm client, server, synchronization and voice. Both players need the same game version, layer and sixm build. This release pins **sixm build 194**.
 
-Use free roam for the first test. Friends can share a world, vehicles, traffic, radio, time and weather. Each player keeps their own story progress. Keep a backup before switching modes.
+Try [a solo start](install.md#black-screen-on-first-start) on each PC first. Back up your saves, then try free roam together. Friends can share a world, vehicles, traffic, radio, time and weather. Each player keeps their own story progress.
+
+[Host or join](#host-or-join) · [Connection problems](#if-a-friend-cannot-get-in) · [Quick start in other languages](quick-start.md)
 
 ## Host or join
 
-1. On both PCs, open **Play → Game settings → Co-op** and enable **Experimental multiplayer**. Turn off solo weather mods. For a DualSense, install SDL3 under **Settings → Game files and add-ons**.
-2. **Host** selects **Host** and starts the game. Causeway downloads the pinned server if needed, starts it and copies an invite. Wait until the host is ready. Share the full code or use **Copy join link**.
-3. **Guest** selects **Join**, pastes the code, then presses **Play**. A join link asks before changing the selection. A correct invitation applies on the next launch.
-4. For another session, the host can host again and the guest can use `rejoin` in the invite field. After a co-op crash, Causeway offers to rejoin for 15 minutes.
+Close the game on both PCs. Turn off solo weather mods. If you use a DualSense, [install SDL3](install.md#optional-files) under **Settings → Add-ons**. Open **Play → Game settings → Co-op** and enable **Experimental multiplayer** on each PC. Both players need the sixm client. Only the host needs the server. Causeway downloads missing components at launch.
+
+1. **Host** selects **Host** and presses **Play**. Wait for **Invite code** to appear. Choose **Copy** and send the entire code privately, including the final four characters. Keep the host's game open.
+2. **Guest** selects **Join**, pastes the code into **Invite code** and presses **Play**. If the host used **Copy join link** instead, open the link with Causeway, select **Set join**, then press **Play**. If the link does not open, ask for the code.
+3. Let both games finish loading. Check that you can see each other in free roam. If either player is still waiting, open **Show help** under **Co-op** and [check the session status](#if-a-friend-cannot-get-in).
+
+For another session, the host starts first. The guest can enter `rejoin` under **Join** to reuse the last saved invite. If either build has changed, use the host's current code. After a co-op crash, Causeway also offers to rejoin for 15 minutes.
 
 **For solo play, turn off Experimental multiplayer.** This explicitly switches off both multiplayer and co-op. **No invite** leaves sixm loaded and sixm may rejoin a server from its own history.
 
@@ -23,7 +28,7 @@ The launcher applies the choices to a copy of the daily script. Explicit choices
 - **Invite check.** A Causeway code looks like `sixm-xxxx-xxxx-xxxx-tttt`. The last group compares the layer binary and the game executable's version and size. It catches common mismatches. It cannot guarantee compatibility or identify a person. A plain sixm invite or direct `host:port` has no Causeway build check.
 - **Client and server.** The helper checks the release ZIP, both client DLLs and the server executable against pinned SHA-256 values. It stages replacements, checks installed files and rolls back failed copies. It preserves `server.toml` and `admins.txt`. The managed client stays pinned. **Raw sixm** leaves the client's own version and updates to sixm.
 - **One-game profile.** A new managed invitation supersedes the previous game's temporary reload hint. Causeway saves the prior target, server mode, startup mode and autojoin marker in the local sixm profile. It requests free roam and lets sixm wait for the world to load. It restores the saved choices on exit and retries after an interrupted launch on the next multiplayer start. A different server you choose during the session stays selected.
-- **Failure.** A missing friend, invalid code, incompatible tagged build, failed install or server that cannot start leaves multiplayer disabled for that start. Read the reason in the launcher. A pending join or a running server alone does not confirm a connected player.
+- **Failure.** The launcher blocks Play if the invite is incomplete, invalid or still unsaved. If the helper later finds a missing saved invite, an incompatible build, a failed install or a server that cannot start, the game can start without multiplayer. Read the reason in the launcher.
 
 The server lives in `play\coop-server`. The mod folder defaults to `play\bin\mods`. The layer loads `sixm_host.dll`, which runs `sixm.dll`. Keep unrelated native DLLs out of this folder. Managed mode prevents an automatic browser or client update and preserves personal bindings. The [upstream hosting guide](https://github.com/traidy2222/FasterMP/blob/p11.199/apps/sixm-server/HOSTING.md) explains server visibility, reachability and router behavior.
 
@@ -47,13 +52,14 @@ A keyboard is needed for typing. SDL3 lets sixm see a DualSense. Saved bindings 
 | Message or symptom | What to try |
 | --- | --- |
 | Different build | Compare both the layer version and the game build. A local or custom build can differ from a public build with the same version. Update together and copy a fresh code. |
-| No friend saved | Paste the host's full invite first. A malformed saved value cannot start a host. |
+| No friend saved | `rejoin` needs a saved invite. Choose **Join** and paste the host's full code first. |
+| Play is blocked after an edit | Paste just the code, without spaces or quotes. Click outside the field and check for a save error. Open a join link separately. |
 | Client files are different | Close other games using sixm and retry. Check whether Raw sixm is enabled. |
-| Host is ready but the guest cannot connect | Confirm the host is still in the game. Check the hosting rule under **PC setup**. Consult the server's hosting guide before changing router or firewall settings. |
+| Host is ready but the guest cannot connect | Confirm the host is still in the game. On the host PC, check **PC setup → Co-op hosting through the Windows firewall**. Read the [hosting guide](https://github.com/traidy2222/FasterMP/blob/p11.199/apps/sixm-server/HOSTING.md) before changing router or firewall settings. |
 | Joining never becomes connected | Verify the game has finished loading. Compare the host's server log with the guest's status. A shared address or a restrictive network can prevent a connection. |
 | Crash after joining | Start solo, then check the co-op recap and try a clean session without extra plugins. |
 
-Open **Last co-op session** to review the mode, outcome, join/leave counts, client checks and readiness. **Copy co-op summary** copies aggregate information. Keep invites, personal addresses, names, settings and server logs private. A firewall entry cannot prove end-to-end connectivity.
+Open **Play → Game settings → Co-op → Last co-op session** and select **Refresh** to review the mode, outcome, join/leave counts and client checks. A ready server, a firewall entry or a pending join alone cannot confirm that a guest connected. Use **Copy co-op summary** to share aggregate information. Keep invites, addresses, names, settings and server logs private.
 
 ## Files the launcher reads
 
@@ -76,7 +82,7 @@ The launcher reads a cached summary of the installed DLL hashes for the recap. T
 | `LARP_NATIVE_MODS` | Off | `1` loads native multiplayer mods. |
 | `LARP_COOP` | Unset | `host`, `rejoin`, an invite or a direct address. `off` overrides the in-game co-op choice. |
 | `LARP_COOP_SESSION` | On | `0` keeps the older behavior with persistent autojoin and sixm's startup mode. |
-| `LARP_COOP_NAME` | Unset | A display name of 3 to 16 letters, digits, spaces, underscores or hyphens. Start and end with a letter or digit. |
+| `LARP_COOP_NAME` | Unset | A display name of 3 to 16 characters. Use ASCII letters, digits, spaces, underscores or hyphens. Start and end with a letter or digit. |
 | `LARP_SIXM_UI` | Off | `1` uses sixm's own browser, console and updates. |
 | `LARP_NS_MULTIPLAYER` | On | Show the multiplayer rows in NativeSettings. |
 | `LARP_NS_ACTIONS` / `LARP_NS_LIVE` | On | Show quick actions and apply live actions such as copying an invite. |

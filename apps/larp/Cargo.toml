@@ -10,9 +10,7 @@ publish.workspace = true
 [dependencies]
 larp-core.workspace = true
 larp-pe.workspace = true
-larp-loader.workspace = true
-larp-hle.workspace = true
-larp-shader = { workspace = true, features = ["host"] }
+larp-shader.workspace = true
 larp-game.workspace = true
 # The title data, out of git.
 larp-title.workspace = true
@@ -23,6 +21,14 @@ clap.workspace = true
 walkdir.workspace = true
 larp-tracy.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+larp-gpu.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+larp-loader.workspace = true
+larp-hle.workspace = true
+larp-shader = { workspace = true, features = ["host"] }
 # The rain fix's page-readability probe (VirtualQuery) before it reads a
 # title table that a save load may be rebuilding. LoadLibraryExW for the native mods folder.
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging"] }

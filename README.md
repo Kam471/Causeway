@@ -21,10 +21,10 @@
 
 1. Get the **x64 setup** from [the latest release](https://github.com/Kam471/Causeway/releases/latest). It includes the launcher, layer and play scripts. You only need one download.
 2. [Check the download](docs/install.md#verify-your-download), then run setup. It installs for your Windows user. The installer is unsigned, so Windows may show an unknown publisher warning.
-3. Open **Causeway** from Start. Pick a writable **play folder** for saves, settings, logs and caches. Then point **game folder** at the folder containing `game_scarlett_master.exe`. Leave the original game where it is.
-4. Review the settings suggested for your PC and press **Play**. Preparing shaders can take several minutes on the first launch. Later starts reuse compatible work.
+3. Open **Causeway** from Start. For **Causeway folder**, pick an empty, writable folder for saves, settings, logs and caches. For **Game folder**, select the folder that contains both `MicrosoftGame.Config` and `game_scarlett_master.exe`. Choose **Use these folders**. The game stays where it is.
+4. Review the settings suggested for your PC and press **Play**. Preparing shaders can take several minutes the first time. If the game window stays black, [check progress in **More → Console**](docs/install.md#black-screen-on-first-start) before restarting.
 
-Prefer to keep everything together? [Use the portable ZIP](docs/install.md#the-zip-no-installer).
+Prefer to keep everything together? [Use the portable ZIP](docs/install.md#the-zip-no-installer). [Quick start in other languages](docs/quick-start.md)
 
 ## Coming back to Causeway
 
@@ -38,7 +38,7 @@ Open the launcher normally to see the V2 highlights. Use the arrows, **Pause** o
 | See a hitch as it happens | Open **More → FPS monitor**, or click the live FPS value on Play. Freeze the graph to inspect a spike. |
 | Compare two runs | Open **Session history** on Play. Pick two sessions and compare base FPS, hitches and changed settings. |
 | Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |
-| Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. |
+| Install a runtime | Open **Settings → Add-ons**. Each managed download is checked against its pinned checksum. |
 | Share a setup | Preview a settings code in **Support**. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
 
 ### Updates that wait for you
@@ -96,7 +96,7 @@ Use **Settings → Appearance** to create a [Quick Play shortcut](launcher/READM
 
 ## Play with a friend
 
-Co-op is experimental and off by default. Both players should use the same game build, layer and FasterMP release. Open **Play → Game settings → Co-op**. One player selects **Host** and shares the full invite privately. The other selects **Join** and pastes it. Start the game on both PCs.
+Co-op is experimental and off by default. Use the same game build, layer and FasterMP release on both PCs. In **Play → Game settings → Co-op**, turn on **Experimental multiplayer**. The host selects **Host**, presses **Play** and shares the full invite privately. The guest selects **Join**, pastes the code and presses **Play**. For solo play, switch **Experimental multiplayer** off.
 
 Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) handles the server, voice and synchronization. Expect shared free roam. Mission progress stays local. A fresh invite takes priority over a previous session, and the helper restores your sixm preferences on exit. [Hosting, rejoining and troubleshooting](docs/multiplayer.md)
 
@@ -104,12 +104,12 @@ Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/r
 
 | Symptom | First check |
 | --- | --- |
-| Black screen on first start | Look at **Console** for shader progress. Keep free space on the play drive. |
+| Black screen on first start | [Check the live log in **More → Console**](docs/install.md#black-screen-on-first-start) and free space on the play drive. |
 | Settings seem to revert | Check the matching in-game setting. An explicit in-game choice can override the launcher's switch. |
 | A high FPS reading still feels uneven | Check the monitor for spikes, repeat the route with the game focused and compare with generation off. |
 | Streamline stays at 1× after closing the map | Return to gameplay with the window focused. If the session reports result 39, check the Windows VRAM budget in **FPS monitor**. Free video memory, try turning Frame Warp off for a run or lower the output resolution. |
 | Crashes at startup | Check the exit message and **PC setup**. Windows error 1455 points to the memory commit limit. Check the page file and free disk space. |
-| A file went missing | Use **Updates → Repair game files** for Causeway's files. For the game itself, check the selected folder. |
+| A file went missing | Use **Updates → Repair game files** for Causeway's files. To check your own copy of the game, use **Settings → Add-ons → Verify game files**. |
 
 [Open an issue](https://github.com/Kam471/Causeway/issues/new/choose) with the release, layer version, GPU, driver, Windows version and steps to reproduce. Preview the report in **Support**. Remove personal paths, invites and addresses from any extra logs. Never attach game files or saves.
 
@@ -127,7 +127,7 @@ The main test system runs Windows 11 with a Core i7-14700KF, 32 GB RAM and a 16 
 
 ## Build and contribute
 
-The [launcher](launcher/README.md) stores your choices in `launcher.json` and applies them to a temporary copy of `play\bin\launch.ps1`. The script starts `play\bin\larp.exe`, which renders through Direct3D 12. Causeway reads the session log and reports back on Play.
+The [launcher](launcher/README.md) stores your choices in `launcher\launcher.json` and applies them to a temporary copy of `play\bin\launch.ps1`. The script starts `play\bin\larp.exe`, which renders through Direct3D 12. Causeway reads the session log and reports back on Play.
 
 Public source excludes title-specific data. Without it, the layer skips the hooks and per-shader fixes that require it. Each release states which kind of build it contains. Read the [asset policy](docs/asset-policy.md) before contributing.
 

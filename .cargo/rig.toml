@@ -4,5 +4,5 @@
 # x86-64-v3 of `.cargo/config.toml`. A build with it runs only on CPUs with every
 # Raptor Lake feature. Cargo joins the two `rustflags` lists with this one last, and
 # rustc takes the last `target-cpu`.
-[build]
+[target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-cpu=raptorlake"]

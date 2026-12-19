@@ -9,7 +9,7 @@ Built on the [VODKA launcher](https://github.com/skuza-oss/vodka). See [launcher
 ```text
 <root>\
   launcher\causeway.exe
-  launcher.json
+  launcher\launcher.json
   play\
     bin\launch.ps1
     bin\larp.exe
@@ -17,7 +17,7 @@ Built on the [VODKA launcher](https://github.com/skuza-oss/vodka). See [launcher
     options.ini
     data\
     logs\play.log
-  backups\
+  backups\causeway-saves\
 ```
 
 The installer can place `causeway.exe` outside the play folder. At startup, Causeway checks the executable's parent, its own directory, the location in `%LOCALAPPDATA%\Causeway\root.txt` and the older default install location. A supported `play\bin` script identifies a play folder. `launch.ps1` takes priority over `launch-200-fix.ps1`. The latter can use a custom `larp-200-fix.exe`.

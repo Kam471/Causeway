@@ -1,0 +1,302 @@
+//! The Mac profile never opens launcher.json, executes PowerShell, or writes
+//! to the Windows package. Only native pickers can change executable paths.
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, ensure};
+use larp_core::{config::MacDirs, ensure_outside_repo, i18n};
+use serde::{Deserialize, Serialize};
+
+const TITLE: &str = "game_scarlett_master.exe";
+const LAYER: &str = "play/bin/larp.exe";
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Selection {
+    Game,
+    Package,
+    Wine,
+    Prefix,
+}
+
+impl Selection {
+    pub const ALL: [Self; 4] = [Self::Game, Self::Package, Self::Wine, Self::Prefix];
+
+    pub fn prompt(self) -> &'static str {
+        match self {
+            Self::Game => "Choose your game folder",
+            Self::Package => "Choose the Causeway folder containing play",
+            Self::Wine => "Choose the wine or wine64 executable you trust",
+            Self::Prefix => "Choose a dedicated Wine prefix containing drive_c",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Check,
+    Play,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Options {
+    pub series_s: bool,
+    pub intro: bool,
+    pub frame_rate: Option<u16>,
+    pub language: Option<String>,
+}
+
+impl Options {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!(self.frame_rate, None | Some(30 | 40 | 60)),
+            "Choose 30, 40, 60 or the in-game frame rate."
+        );
+        if let Some(tag) = &self.language {
+            ensure!(
+                i18n::languages().any(|(t, _)| t == tag),
+                "Choose a supported menu language."
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Profile {
+    game: Option<PathBuf>,
+    package: Option<PathBuf>,
+    wine: Option<PathBuf>,
+    prefix: Option<PathBuf>,
+    pub options: Options,
+}
+
+#[derive(Serialize)]
+pub struct Location {
+    selection: Selection,
+    path: Option<PathBuf>,
+    problem: Option<String>,
+}
+
+impl Profile {
+    pub fn load(dirs: &MacDirs) -> Result<Self> {
+        let path = dirs.support.join("macos.json");
+        ensure_outside_repo(&path)?;
+        let file = match File::open(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            other => other?,
+        };
+        let profile: Self = serde_json::from_reader(file.take(64 * 1024))
+            .context("Cannot read macos.json. Move it out of the settings folder and try again.")?;
+        profile.options.validate()?;
+        Ok(profile)
+    }
+
+    pub fn save(&self, dirs: &MacDirs) -> Result<()> {
+        self.options.validate()?;
+        ensure_outside_repo(&dirs.support)?;
+        fs::create_dir_all(&dirs.support)?;
+        let path = dirs.support.join("macos.json");
+        let temp = dirs
+            .support
+            .join(format!("macos-{}.tmp", std::process::id()));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)?;
+        let result = (|| -> Result<()> {
+            file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            file.sync_all()?;
+            fs::rename(&temp, path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result
+    }
+
+    fn slot(&self, selection: Selection) -> &Option<PathBuf> {
+        match selection {
+            Selection::Game => &self.game,
+            Selection::Package => &self.package,
+            Selection::Wine => &self.wine,
+            Selection::Prefix => &self.prefix,
+        }
+    }
+
+    pub fn choose(&mut self, selection: Selection, path: Option<PathBuf>) {
+        let slot = match selection {
+            Selection::Game => &mut self.game,
+            Selection::Package => &mut self.package,
+            Selection::Wine => &mut self.wine,
+            Selection::Prefix => &mut self.prefix,
+        };
+        *slot = path;
+    }
+
+    pub fn locations(&self) -> Vec<Location> {
+        Selection::ALL
+            .into_iter()
+            .map(|selection| Location {
+                selection,
+                path: self.slot(selection).clone(),
+                problem: self.validate(selection).err().map(|e| format!("{e:#}")),
+            })
+            .collect()
+    }
+
+    fn validate(&self, selection: Selection) -> Result<&Path> {
+        let path = self
+            .slot(selection)
+            .as_deref()
+            .context(selection.prompt())?;
+        ensure!(path.is_absolute(), "Choose an absolute path.");
+        ensure_outside_repo(path)?;
+        match selection {
+            Selection::Game => {
+                ensure!(
+                    path.join("MicrosoftGame.Config").is_file(),
+                    "Missing MicrosoftGame.Config. Choose the game folder."
+                );
+                check_pe(&path.join(TITLE))
+                    .context("Check game_scarlett_master.exe in the game folder")?;
+                wine_path(path)?;
+            }
+            Selection::Package => {
+                check_pe(&path.join(LAYER))
+                    .context("Choose the Windows package containing play/bin/larp.exe")?;
+                wine_path(path)?;
+            }
+            Selection::Wine => {
+                ensure!(
+                    matches!(
+                        path.file_name().and_then(|s| s.to_str()),
+                        Some("wine" | "wine64")
+                    ),
+                    "Choose the wine or wine64 executable inside a configured Wine installation."
+                );
+                ensure!(
+                    path.is_file() && path.metadata()?.permissions().mode() & 0o111 != 0,
+                    "The selected Wine file is missing or not executable."
+                );
+            }
+            Selection::Prefix => {
+                ensure!(
+                    path.join("drive_c").is_dir() && path.join("system.reg").is_file(),
+                    "Choose an initialized Wine prefix with drive_c and system.reg."
+                );
+                ensure!(
+                    path.join("dosdevices/z:")
+                        .canonicalize()
+                        .is_ok_and(|p| p == Path::new("/")),
+                    "This launcher needs a prefix where Z: maps to the Mac filesystem root."
+                );
+            }
+        }
+        Ok(path)
+    }
+
+    /// Prepare direct argv and environment values. Never run a shell or inherit
+    /// a Windows tuning profile, a mod list or a co-op invite from the parent.
+    pub fn command(&self, dirs: &MacDirs, action: Action) -> Result<Command> {
+        self.options.validate()?;
+        let package = self.validate(Selection::Package)?;
+        let wine = self.validate(Selection::Wine)?;
+        let prefix = self.validate(Selection::Prefix)?;
+        for dir in [&dirs.data, &dirs.cache, &dirs.logs] {
+            ensure_outside_repo(dir)?;
+        }
+        let mut command = Command::new(wine);
+        command
+            .current_dir(package.join("play"))
+            .arg(wine_path(&package.join(LAYER))?);
+        for (key, _) in std::env::vars_os() {
+            if key
+                .as_encoded_bytes()
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"LARP_"))
+            {
+                command.env_remove(key);
+            }
+        }
+        command
+            .env("WINEPREFIX", prefix)
+            .env("LARP_DATA_DIR", wine_path(&dirs.data)?)
+            .env("LARP_CACHE_DIR", wine_path(&dirs.cache)?);
+        if action == Action::Check {
+            command.arg("config");
+            return Ok(command);
+        }
+        let game = self.validate(Selection::Game)?;
+        let replacements = package.join("play/bin/shader-replace-200");
+        let shaders = if replacements.is_dir() {
+            ensure_outside_repo(&replacements)?;
+            wine_path(&replacements)?
+        } else {
+            "0".to_owned()
+        };
+        command
+            .env("LARP_SHADER_REPLACE", shaders)
+            .env("LARP_NATIVE_MODS", "0")
+            .env("LARP_GAME_DIR", wine_path(game)?)
+            .arg("run")
+            .arg(wine_path(&game.join(TITLE))?)
+            .arg("--execute");
+        if self.options.series_s {
+            command.args(["--console", "series-s"]);
+        }
+        if let Some(fps) = self.options.frame_rate {
+            command.env("LARP_FRAME_RATE", fps.to_string());
+        }
+        if let Some(tag) = &self.options.language {
+            command.env(i18n::LANGUAGE, tag);
+        }
+        command.arg("--");
+        if !self.options.intro {
+            command.arg("-skipToIIS");
+        }
+        Ok(command)
+    }
+}
+
+// Check only the DOS and NT header fields needed to reject a wrong executable.
+// Do not load a game image into memory or claim that this verifies its build.
+fn check_pe(path: &Path) -> Result<()> {
+    ensure_outside_repo(path)?;
+    ensure!(path.is_file(), "File not found.");
+    let mut file = File::open(path)?;
+    let mut dos = [0; 64];
+    file.read_exact(&mut dos)?;
+    ensure!(&dos[..2] == b"MZ", "Expected a Windows executable.");
+    let offset = u32::from_le_bytes(dos[60..].try_into()?);
+    file.seek(SeekFrom::Start(u64::from(offset)))?;
+    let mut nt = [0; 26];
+    file.read_exact(&mut nt)?;
+    ensure!(
+        &nt[..4] == b"PE\0\0"
+            && u16::from_le_bytes([nt[4], nt[5]]) == 0x8664
+            && u16::from_le_bytes([nt[24], nt[25]]) == 0x20b,
+        "Expected an x64 Windows executable."
+    );
+    Ok(())
+}
+
+fn wine_path(path: &Path) -> Result<String> {
+    let s = path.to_str().context("Wine paths must be valid UTF-8.")?;
+    ensure!(
+        s.starts_with('/')
+            && !s.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+            && !s.contains(char::is_control)
+            && !s.split('/').any(|c| c.ends_with(['.', ' '])),
+        "Choose a path that Windows can represent."
+    );
+    Ok(format!("Z:{}", s.replace('/', "\\")))
+}

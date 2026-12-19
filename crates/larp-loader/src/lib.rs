@@ -1,4 +1,5 @@
-//! Runs a title's original x86-64 code natively, inside our process.
+//! Runs a title's original x86-64 code natively, inside our process on Windows.
+//! Other hosts can prepare images in memory and inspect the resolver contract.
 //!
 //! Xbox Series X|S executables are x86-64 PE32+ images built for a Zen 2
 //! CPU, so the machine code needs no translation. What differs is the
@@ -26,7 +27,7 @@
 /// which from a hook the title calls ends the game. Defined before the
 /// modules, so every one of them says its lines through these. `LARP_CONSOLE_SAFE=0`
 /// gives back the standard panic. (Tests keep the standard ones.)
-#[cfg(not(test))]
+#[cfg(all(windows, not(test)))]
 #[allow(unused_macros)]
 macro_rules! println {
     () => {
@@ -36,7 +37,7 @@ macro_rules! println {
         ::larp_core::out::stdout(format_args!($($line)*))
     };
 }
-#[cfg(not(test))]
+#[cfg(all(windows, not(test)))]
 macro_rules! eprintln {
     () => {
         ::larp_core::out::stderr(format_args!(""))
@@ -45,51 +46,79 @@ macro_rules! eprintln {
         ::larp_core::out::stderr(format_args!($($line)*))
     };
 }
-#[cfg(not(test))]
+#[cfg(all(windows, not(test)))]
 macro_rules! eprint {
     ($($text:tt)*) => {
         ::larp_core::out::stderr_text(format_args!($($text)*))
     };
 }
 
+#[cfg(windows)]
 pub mod callhook;
+#[cfg(windows)]
 mod console_insn;
+#[cfg(windows)]
 mod crash;
+#[cfg(windows)]
 mod crash_dump;
+#[cfg(windows)]
 mod detour;
+#[cfg(windows)]
 mod hooks;
 pub mod prepare;
+#[cfg(windows)]
 pub mod ps5_rumble;
+#[cfg(windows)]
 mod after;
+#[cfg(windows)]
 mod relocate;
+#[cfg(windows)]
 mod replay;
 pub mod resolve;
+#[cfg(windows)]
 mod stacks;
+#[cfg(windows)]
 mod threads;
+#[cfg(windows)]
 mod thunks;
+#[cfg(windows)]
 mod tls;
-#[cfg(feature = "diagnostics")]
+#[cfg(all(windows, feature = "diagnostics"))]
 mod tls_watch;
+#[cfg(windows)]
 pub mod vehicle_notch;
+#[cfg(windows)]
 mod windows;
 
+#[cfg(windows)]
 pub use crash::{
     locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,
 };
+#[cfg(windows)]
 pub use crash_dump::crash_dump_helper;
+#[cfg(windows)]
 pub use after::call_after;
+#[cfg(windows)]
 pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, replace};
 pub use prepare::{PrepareError, PreparedImage, prepare, prepare_owned};
+#[cfg(windows)]
 pub use relocate::{MoveError, Moved, function_ends, move_data};
+#[cfg(windows)]
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
+#[cfg(windows)]
 pub use hooks::{watchdog_heartbeat, watchdog_quit_flag};
 pub use resolve::{ImportResolver, Provenance, Resolution};
+#[cfg(windows)]
 pub use stacks::{dump_stacks, dump_stacks_on_schedule};
+#[cfg(windows)]
 pub use threads::disable_thread_calls;
+#[cfg(windows)]
 pub use thunks::UnimplementedPolicy;
+#[cfg(windows)]
 pub use tls::title_tls_index;
-#[cfg(feature = "diagnostics")]
+#[cfg(all(windows, feature = "diagnostics"))]
 pub use tls_watch::{TlsWatchCounts, tls_watch_counts};
+#[cfg(windows)]
 pub use windows::{
     BindReport, LoadedImage, MissingImport, SlotError, WithTitleDlls, load, load_title_dll,
     load_title_dlls,

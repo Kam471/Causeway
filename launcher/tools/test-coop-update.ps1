@@ -8,7 +8,7 @@ $fn = $ast.Find({ param($node) $node -is [Management.Automation.Language.Functio
 if (-not $fn) { throw 'Missing Install-SixmBundle' }
 . ([scriptblock]::Create($fn.Extent.Text))
 
-$temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $case = Join-Path $temp ('causeway-test-' + [Guid]::NewGuid().ToString('N'))
 $src = Join-Path $case 'release [test]'
 $dest = Join-Path $case 'installed [test]'
@@ -28,12 +28,25 @@ try {
     [IO.File]::WriteAllText((Join-Path $src 'resources\example.txt'), 'new')
     $pin = (Get-FileHash -LiteralPath (Join-Path $src 'z.exe') -Algorithm SHA256).Hash
     $argsForTest = @{ Source = $src; Destination = $dest; Pins = @{ 'z.exe' = $pin; 'a.dll' = $pin }; Keep = @('server.toml', 'admins.txt') }
-    $lock = [IO.File]::Open((Join-Path $dest 'z.exe'), 'Open', 'Read', 'None')
+    if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+        $lock = [IO.File]::Open((Join-Path $dest 'z.exe'), 'Open', 'Read', 'None')
+    } else {
+        # Unix permits replacing an open file. Fail the last move after both
+        # replacements and the new resource have already been applied.
+        [IO.File]::WriteAllText((Join-Path $src 'zz-blocked'), 'new')
+        [IO.Directory]::CreateDirectory((Join-Path $dest 'zz-blocked')) | Out-Null
+    }
     try {
         $failed = $false
         try { Install-SixmBundle @argsForTest } catch { $failed = $true }
-        if (-not $failed) { throw 'A locked executable was reported as ready' }
-    } finally { $lock.Dispose() }
+        if (-not $failed) { throw 'An incomplete update was reported as ready' }
+    } finally {
+        if ($lock) { $lock.Dispose() }
+        else {
+            [IO.File]::Delete((Join-Path $src 'zz-blocked'))
+            [IO.Directory]::Delete((Join-Path $dest 'zz-blocked'))
+        }
+    }
     Assert-FileText 'a.dll' 'old'
     Assert-FileText 'z.exe' 'old'
     Assert-FileText 'admins.txt' 'old'
@@ -54,7 +67,7 @@ try {
     Assert-FileText 'server.toml' 'old'
     Assert-FileText 'admins.txt' 'old'
     Assert-NoStage
-    Write-Output 'Co-op update, retry, locked-file rollback, wrong pin and personal settings passed.'
+    Write-Output 'Co-op update, retry, rollback, wrong pin and personal settings passed.'
 } finally {
     if ([IO.Path]::GetDirectoryName($case) -eq $temp -and [IO.Path]::GetFileName($case) -match '^causeway-test-[0-9a-f]{32}$') {
         Remove-Item -LiteralPath $case -Recurse -Force
