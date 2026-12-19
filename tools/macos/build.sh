@@ -34,7 +34,13 @@ node -e 'const [major, minor] = process.versions.node.split(".").map(Number)
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET LARP_TITLE_DATA LARP_SHADERS_DIR LARP_SHADERS_610_DIR
 export MACOSX_DEPLOYMENT_TARGET=13.0
 rustup toolchain install --no-self-update
-rustc -vV | grep -qx 'host: aarch64-apple-darwin' || fail "Use the arm64 Apple rustup toolchain."
+# A package-manager rustc may precede rustup. Use the pinned binaries for
+# both workspaces, including Cargo launched by the Tauri CLI.
+compiler=$(rustup which rustc)
+export PATH="$(dirname "$compiler"):$PATH"
+host=$(rustc --print host-tuple)
+echo "Building with $(rustc --version) on $host"
+[[ $host == aarch64-apple-darwin ]] || fail "Use the arm64 Apple rustup toolchain."
 cargo xtask policy
 if [[ $tests == yes ]]; then
   cargo clippy --workspace --all-targets --locked
