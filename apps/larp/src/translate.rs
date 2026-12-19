@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
+#[cfg(windows)]
 use larp_shader::emit::host::{self, Host};
 use larp_shader::emit::{self, validator::Validator};
 use larp_shader::structure::{self, Atom, LaneExit};
@@ -16,6 +17,7 @@ use larp_shader::{
 use larp_shader::{io, resource};
 
 use crate::shader::{MAX_FILE, Source, sources};
+#[cfg(windows)]
 use larp_hle::modules::d3d12x::shader_replace;
 
 #[derive(Default)]
@@ -164,6 +166,7 @@ impl Tally {
 /// The optional checks after emission, one set per thread.
 struct Checks {
     validator: Option<Validator>,
+    #[cfg(windows)]
     host: Option<(Host, emit::HostShader)>,
 }
 
@@ -175,8 +178,15 @@ pub fn run(
     jobs: Option<usize>,
     conservative: bool,
 ) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        anyhow::ensure!(!validate && !pipelines, "DXIL validation and D3D12 pipelines require Windows");
+        anyhow::ensure!(std::env::var_os("LARP_EMIT_DUMP").is_none(), "LARP_EMIT_DUMP is available only in the Windows tools");
+        println!("Offline DXIL emission without Windows shader replacements");
+    }
     let paths = crate::default_paths(paths)?;
     // As the layer does, with our replacements (`shader_replace`).
+    #[cfg(windows)]
     shader_replace::open().map_err(anyhow::Error::msg)?;
     // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
@@ -197,6 +207,7 @@ pub fn run(
                 .map_or("dxil.dll".into(), |p| p.display().to_string())
         );
     }
+    #[cfg(windows)]
     if pipelines {
         Host::new().map_err(anyhow::Error::msg)?;
     }
@@ -233,6 +244,7 @@ pub fn run(
                             validator: validate
                                 .then(|| Validator::load(dll.as_deref()).ok())
                                 .flatten(),
+                            #[cfg(windows)]
                             host: pipelines
                                 .then(|| Host::new().ok().map(|h| (h, host::stub_ps())))
                                 .flatten(),
@@ -310,7 +322,9 @@ pub fn run(
          LDS accesses: {} meetings made, {} left out where no LDS write lies since they met (listed with --list)",
         t.lds_split, t.lds_meetings[0], t.lds_meetings[1]
     );
+    #[cfg(windows)]
     let [_, refused, untranslated] = shader_replace::counts();
+    #[cfg(windows)]
     println!(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
@@ -486,7 +500,9 @@ fn translate_program(
                 let label = || format!("{} {:?}", example(), p.stage);
                 *counter(t, p.stage, 0) += 1;
                 match emit::with_program(hash, || emit::emit(container, p, &program, &s, &i, &r)) {
-                    Ok(mut shader) => {
+                    Ok(shader) => {
+                        #[cfg(windows)]
+                        let mut shader = shader;
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
                         // Kills whose killed lanes go on with their quad.
@@ -513,8 +529,10 @@ fn translate_program(
                         }
                         // As the layer does, our own code in place of
                         // the translation's; the checks below are then of it.
+                        #[cfg(windows)]
                         let replaced = shader_replace::stage_name(shader.stage)
                             .and_then(|stage| shader_replace::apply(hash, stage, &mut shader));
+                        #[cfg(windows)]
                         if let Some(file) = replaced {
                             t.replaced += 1;
                             if t.list {
@@ -539,6 +557,7 @@ fn translate_program(
             t.fail(reason, || format!("{} {:?}", example(), p.stage));
         }
     }
+    #[cfg(windows)]
     if !emitted && let Some(stage) = shader_replace::stage_name(p.stage) {
         // As the layer does: a replacement with an interface of its own made from the layout.
         let replaced = shader_replace::without_translation(hash, stage, p).and_then(|mut shader| {
@@ -597,6 +616,7 @@ fn check(
             &shader.dxil,
         );
     }
+    #[cfg(windows)]
     if let Some((h, stub_ps)) = &checks.host {
         let made = match shader.stage {
             HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),

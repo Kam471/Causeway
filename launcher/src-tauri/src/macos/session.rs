@@ -1,0 +1,118 @@
+//! A child belongs to this launcher. Never look for a process by name or
+//! terminate unrelated Wine processes.
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+
+use anyhow::{Context, Result, ensure};
+use larp_core::{config::MacDirs, ensure_outside_repo};
+use serde::Serialize;
+
+use super::config::{Action, Profile};
+
+const LOG_LIMIT: u64 = 64 * 1024;
+
+#[derive(Default)]
+pub struct Session {
+    child: Option<(Child, File)>,
+    log: Option<PathBuf>,
+    action: Option<Action>,
+    exit: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    pub running: bool,
+    pub action: Option<Action>,
+    pub exit: Option<String>,
+    pub output: String,
+}
+
+impl Session {
+    pub fn active(&mut self) -> Result<bool> {
+        if let Some((child, _)) = &mut self.child {
+            if let Some(status) = child.try_wait()? {
+                self.exit = Some(match status.code() {
+                    Some(0) => "Finished successfully.".to_string(),
+                    Some(code) => format!("Exited with code {code}. Check the log below."),
+                    None => "Wine stopped before returning an exit code.".to_string(),
+                });
+                self.child = None;
+            }
+        }
+        Ok(self.child.is_some())
+    }
+
+    pub fn status(&mut self) -> Result<Status> {
+        Ok(Status {
+            running: self.active()?,
+            action: self.action,
+            exit: self.exit.clone(),
+            output: self
+                .log
+                .as_deref()
+                .map(tail)
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+
+    pub fn start(&mut self, dirs: &MacDirs, profile: &Profile, action: Action) -> Result<()> {
+        ensure!(!self.active()?, "Wine is already running in Causeway.");
+        let mut command = profile.command(dirs, action)?;
+        ensure_outside_repo(&dirs.support)?;
+        fs::create_dir_all(&dirs.support)?;
+        let lock = dirs.support.join("session.lock");
+        ensure_outside_repo(&lock)?;
+        let guard = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(lock)?;
+        guard
+            .try_lock()
+            .context("Another Causeway session is using this profile")?;
+        for dir in [&dirs.logs, &dirs.data, &dirs.cache] {
+            fs::create_dir_all(dir)?;
+        }
+        let kind = if action == Action::Check {
+            "check"
+        } else {
+            "play"
+        };
+        let path = dirs.logs.join(format!(
+            "{kind}-{}.log",
+            chrono::Local::now().format("%Y%m%d-%H%M%S-%f")
+        ));
+        let log = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()
+            .context("Cannot start the selected Wine executable")?;
+        self.child = Some((child, guard));
+        self.action = Some(action);
+        self.log = Some(path);
+        self.exit = None;
+        Ok(())
+    }
+}
+
+fn tail(path: &Path) -> Result<String> {
+    ensure_outside_repo(path)?;
+    let mut file = File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(LOG_LIMIT);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(LOG_LIMIT).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(crate::model::strip_ansi(&text).into_owned())
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "npm run build:macos",
+    "frontendDist": "../dist-macos"
+  },
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "Causeway",
+      "url": "macos.html",
+      "decorations": true,
+      "width": 1040,
+      "height": 700,
+      "minWidth": 820,
+      "minHeight": 560
+    }]
+  },
+  "plugins": { "deep-link": null },
+  "bundle": {
+    "targets": ["app"],
+    "resources": [],
+    "icon": ["gen/icons/icon.icns", "gen/icons/icon.png"],
+    "longDescription": "Causeway for macOS. Check Metal and configure an experimental Windows layer.",
+    "macOS": { "minimumSystemVersion": "13.0", "signingIdentity": "-" }
+  }
+}

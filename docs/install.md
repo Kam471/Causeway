@@ -1,6 +1,15 @@
 # Installing Causeway
 
-You need Windows 10 or 11 x64, a Direct3D 12 graphics card and your own Xbox Series game build **1.0.2.1**. Check that your game folder contains `game_scarlett_master.exe`. Keep that folder separate from your Causeway files.
+You need Windows 10 or 11 x64, an x86-64-v3 CPU (including AVX2 and FMA), a Direct3D 12 graphics card and your own Xbox Series game build **1.0.2.1**.
+
+[Installer](#the-installer-recommended) · [Portable ZIP](#the-zip-no-installer) · [Black screen on first start](#black-screen-on-first-start) · [Quick start in other languages](quick-start.md)
+
+Keep the two folders separate.
+
+| Folder in the launcher | What to select |
+| --- | --- |
+| **Causeway folder** | An empty, writable folder with several GB free. For an existing installation, select the parent folder of `play`. |
+| **Game folder** | The folder containing both `MicrosoftGame.Config` (checked by the launcher) and `game_scarlett_master.exe` (needed by the launch script). Leave the game there. |
 
 | If you want… | Download from [Releases](https://github.com/Kam471/Causeway/releases/latest) |
 | --- | --- |
@@ -23,12 +32,26 @@ Match all 64 characters against the **same filename** in that release's `SHA256S
 ## The installer (recommended)
 
 1. Run setup. It installs under `%LOCALAPPDATA%\Causeway` for the current Windows user. Normal setup does not need administrator rights.
-2. Start Causeway. Choose a writable **play folder** with several GB free. Choose an empty folder for a new installation, or the top folder of an existing portable installation to keep that setup.
-3. Select your **game folder**. Causeway remembers its location. The game stays where it is.
+2. Open **Causeway** from Start. If it finds an existing installation, skip to step 4.
+3. On **Where is Causeway?**, pick the **Causeway folder** first, then the **Game folder**. Select **Use these folders**. Causeway saves the game path in `play\game-dir.txt` and restarts.
 4. Follow the welcome tour. Existing players see the V2 highlights once. New players can check their PC, review individual recommendations and choose add-ons. **Skip** leaves those choices alone. **Settings → Appearance** lets you replay the highlights or run setup again.
-5. Press **Play**. Shader preparation can take several minutes on the first start. Open **Console** to see progress.
+5. Press **Play**. Shader preparation can take several minutes on the first start. [If the game window stays black, check the live log](#black-screen-on-first-start).
 
 Opening **PC setup** and reading the checks changes nothing. Some optional Windows fixes ask for administrator permission when you choose to apply them.
+
+## The zip (no installer)
+
+1. Extract the entire release ZIP to a writable location. Open the extracted folder containing `Causeway.cmd`, `launcher` and `play`. Keep them together.
+2. Run `play\configure.cmd` once. Paste the path to the **Game folder** and press Enter. This writes `play\game-dir.txt`. Run it again if you move the game.
+3. Open `Causeway.cmd`. If asked for the **Causeway folder**, choose the folder containing `Causeway.cmd`. Review the settings and press **Play**.
+
+A writable portable folder updates in place. With a read-only copy, check which shortcut or executable you opened. A per-user update cannot change an executable on read-only media.
+
+## Black screen on first start
+
+- **Before the game opens**, watch **Preparing shaders** in the launcher. Its log is `play\logs\precompile.log`. Later starts reuse compatible shaders.
+- **If the game window is black**, bring Causeway back from the taskbar or choose **show** from its tray icon by the clock. Under **More**, open **Console**. Select **Live · follows the game**, clear the search box and choose **All**. Turn on **Follow** to see new lines. If shader or pipeline counts are advancing, let them finish.
+- **If progress stops or the game exits**, check free space on the drive containing `play` and look for the first error in **Console**. After exit, **Logs** opens the folder containing `play.log`. Check it before launching again. See [Problems](#problems) for what to include in a report.
 
 ## Automatic updates
 
@@ -42,34 +65,27 @@ Quit normally using the close button or **Quit** in the tray. If the download is
 
 If you are upgrading from an older version, that version’s update and restart behavior still applies for the first upgrade.
 
-## The zip (no installer)
-
-1. Extract the release ZIP to a writable folder. Keep `launcher` and `play` together.
-2. Run `play\configure.cmd` once and paste the path to the folder containing `game_scarlett_master.exe`.
-3. Open `Causeway.cmd`. If the launcher asks for its play folder, pick the parent of `play`.
-
-A writable portable folder updates in place. With a read-only copy, check which shortcut or executable you opened. A per-user update cannot change an executable on read-only media.
-
 ## Folder layout
 
-```
-<play folder>\
-  launcher.json                your launcher settings
+```text
+<Causeway folder>\
+  launcher\launcher.json       your launcher settings
   play\
-    configure.cmd              names your game folder (writes play\game-dir.txt)
+    configure.cmd              sets the game folder for the portable ZIP
+    game-dir.txt               path to your game folder
     series-x.cmd, series-s.cmd start the game without the launcher
     options.ini                frame-rate cap and stream budget
     bin\launch.ps1             the daily script and its switch defaults
     bin\larp.exe               the layer
     data\                      saves and settings
-    logs\                      play.log and friends
-    cache\                     the shader cache
-  backups\                     save backups taken before each start
+    logs\                      play.log and precompile.log
+    cache\                     shader and pipeline caches
+  backups\causeway-saves\      save backups made by the launcher
 ```
 
 ## Optional files
 
-Open **Settings → Game files and add-ons**. Causeway checks managed downloads against pinned hashes. Each component comes from its maker under its own license.
+Open **Settings → Add-ons** and look for **Game files and add-ons**. Causeway checks managed downloads against pinned hashes. Each component comes from its maker under its own license.
 
 | Add-on | What it provides |
 | --- | --- |
@@ -80,7 +96,7 @@ Open **Settings → Game files and add-ons**. Causeway checks managed downloads 
 | [VISE 0.7.1](https://github.com/letilav0/VISE/releases/tag/v0.7.1) and NativeSettings 0.2.1 | In-game menus. The managed VISE installation omits the controller proxy. |
 | [VI-Ultrawide 0.1.11](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11) | Display and safe zone controls. Disabling keeps the options file. Causeway leaves an unrelated `dxgi.dll` in place. |
 | VarIable Weather Everywhere 0.1.1 | Weather variations for solo play. Turn this off for co-op. |
-| [FasterMP p11.199](multiplayer.md) | The sixm client and a server for hosting. Read the co-op guide before inviting a friend. |
+| [FasterMP p11.199](multiplayer.md#host-or-join) | The sixm client for both players and a server for the host. Read the co-op guide before inviting a friend. |
 
 Manual installations can use `play\bin\dlss` for DLSS or `play\bin\fsr` for AMD FidelityFX. Check [the switch reference](switches.md) before mixing providers.
 
@@ -92,11 +108,12 @@ Read the build line at the end of the release notes. In builds made without titl
 
 | What happened | What to check |
 | --- | --- |
-| The game folder is missing | Select the folder containing the executable itself, one level below any enclosing archive folder. |
-| The first start takes a long time | Look for shader progress in **Console**. Allow time for a cold cache to fill. |
+| The launcher rejects the game folder | Check that `MicrosoftGame.Config` and `game_scarlett_master.exe` are together in the folder you picked. Use **Settings → Add-ons → Verify game files** to check the game once setup is complete. |
+| Black screen or a slow first start | [Check shader progress and the live log](#black-screen-on-first-start). |
+| A friend cannot join | [Check the invite, builds and host status](multiplayer.md#if-a-friend-cannot-get-in). |
 | The launcher updated but the layer did not | Review **Automatic layer updates**, your selected play folder and any pending shader rebuild prompt. Custom scripts keep their original layer. |
 | A profile looks wrong | Try **Undo last change**. Check for choices made in the game's settings that override launcher defaults. |
-| A patch or add-on failed | Close the game and check free space. Retry the download from **Updates** or **Game files and add-ons**. Keep your backups. |
-| A launch failed | Read the crash explanation in Causeway or open `play\logs\play.log`. Preview your report in **Support** and remove personal information before sharing it. |
+| A patch or add-on failed | Close the game and check free space. Retry the download from **Updates** or **Settings → Add-ons**. Keep your backups. |
+| A launch failed | Read the crash explanation in Causeway or open `play\logs\play.log`. Preview your report in **Support**. Remove personal paths, names, addresses and invites before sharing logs. Never attach game files or saves. |
 
 Include the Causeway and layer versions, Windows version, graphics card, driver and the last action you took when [reporting a problem](https://github.com/Kam471/Causeway/issues/new/choose).

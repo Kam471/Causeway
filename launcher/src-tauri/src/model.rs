@@ -13,6 +13,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+/// Automatic save backups kept when launcher.json names no count. Manual and before-* copies
+/// are never counted or removed by automatic pruning.
+pub const DEFAULT_KEEP_AUTO: usize = 10;
+
 pub static LINE_RX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"^(\s*)(#\s*)?\$env:(LARP_[A-Z0-9_]+)\s*=\s*("[^"]*"|Join-Path\s+\$\w+\s+'[^']*')(.*)$"#,
@@ -642,7 +646,7 @@ impl State {
         match self.backup_keep {
             Some(0) => usize::MAX,
             Some(n) => n.min(1000) as usize,
-            None => crate::rig::DEFAULT_KEEP_AUTO,
+            None => DEFAULT_KEEP_AUTO,
         }
     }
 
@@ -1437,7 +1441,7 @@ $env:LARP_C = \"1\"
         assert_eq!(again.default_of("LARP_SHADER_REPLACE").unwrap(), Value { on: true, val: val.clone() });
         assert_eq!(
             resolve_dir(&val, std::path::Path::new(r"C:\p"), std::path::Path::new(r"C:\p\bin")).unwrap(),
-            std::path::PathBuf::from(r"C:\p\shader-packs\grp-mesh")
+            std::path::Path::new(r"C:\p").join(r"shader-packs\grp-mesh")
         );
         // picking the daily one again is no choice at all
         set(&mut st, &d, "LARP_SHADER_REPLACE", true, Some("Join-Path $bin 'shader-replace-200'"));
@@ -1533,8 +1537,11 @@ $env:LARP_C = \"1\"
     fn folder_switch_values_resolve() {
         use std::path::{Path, PathBuf};
         let (here, bin) = (Path::new(r"C:\rig\play"), Path::new(r"C:\rig\play\bin"));
-        assert_eq!(resolve_dir("Join-Path $here 'cache-1'", here, bin), Some(PathBuf::from(r"C:\rig\play\cache-1")));
-        assert_eq!(resolve_dir("Join-Path $bin 'dlss'", here, bin), Some(PathBuf::from(r"C:\rig\play\bin\dlss")));
+        assert_eq!(resolve_dir("Join-Path $here 'cache-1'", here, bin), Some(here.join("cache-1")));
+        assert_eq!(resolve_dir("Join-Path $bin 'dlss'", here, bin), Some(bin.join("dlss")));
+        #[cfg(unix)]
+        assert_eq!(resolve_dir(r#""/caches/one""#, here, bin), Some(PathBuf::from("/caches/one")));
+        #[cfg(windows)]
         assert_eq!(resolve_dir(r#""D:\caches\one""#, here, bin), Some(PathBuf::from(r"D:\caches\one")));
         assert_eq!(resolve_dir("Join-Path $other 'x'", here, bin), None);
         assert_eq!(resolve_dir(r#""relative\x""#, here, bin), None);

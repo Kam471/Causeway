@@ -1518,10 +1518,6 @@ pub fn backup_saves(paths: &Paths, tag: &str) -> Result<String> {
     Ok(name)
 }
 
-/// Automatic save backups kept when launcher.json names no count. Manual and before-* copies
-/// are never counted or removed by automatic pruning.
-pub const DEFAULT_KEEP_AUTO: usize = 10;
-
 /// The tag a backup folder name starts with: before-friend-save, before-restore, before-import,
 /// manual or auto (longest prefix first); anything else is "other".
 pub fn backup_tag(name: &str) -> &str {

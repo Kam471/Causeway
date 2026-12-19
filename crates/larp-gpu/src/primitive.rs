@@ -164,6 +164,16 @@ mod tests {
     use super::{f32_to_half, half_to_f32};
 
     #[test]
+    fn rectangle_becomes_two_triangles_with_the_missing_corner() {
+        let vertices = [[-1.0f32, 1.0], [-1.0, -1.0], [1.0, -1.0]];
+        let src: Vec<u8> = vertices.into_iter().flatten().flat_map(f32::to_le_bytes).collect();
+        let mut out = [0u8; 48];
+        super::expand_rects(&src, &mut out, 8, &[(0, 16)]);
+        let xy: Vec<f32> = out.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        assert_eq!(xy, [-1., 1., -1., -1., 1., -1., -1., 1., 1., -1., 1., 1.]);
+    }
+
+    #[test]
     fn halves_round_to_nearest_even() {
         // Exactly between two halves: to the even one.
         assert_eq!(f32_to_half(1.0 + 2f32.powi(-11)), 0x3c00);

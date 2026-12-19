@@ -47,6 +47,39 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(target_os = "macos")]
+fn default_dir(name: &str) -> Result<PathBuf> {
+    let home = env_path("HOME").filter(|p| p.is_absolute())
+        .context("cannot determine a home directory, set LARP_CACHE_DIR and LARP_DATA_DIR")?;
+    let dirs = MacDirs::new(&home);
+    Ok(if name == "cache" { dirs.cache } else { dirs.data })
+}
+
+/// Shared defaults for the native CLI and the Mac launcher. The launcher
+/// keeps its settings outside both the game's data and the disposable cache.
+#[cfg(any(target_os = "macos", test))]
+pub struct MacDirs {
+    pub support: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    pub logs: PathBuf,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacDirs {
+    pub fn new(home: &Path) -> Self {
+        let library = home.join("Library");
+        let support = library.join("Application Support/Causeway");
+        Self {
+            data: support.join("data"),
+            support,
+            cache: library.join("Caches/Causeway/cache"),
+            logs: library.join("Logs/Causeway"),
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 /// `%LOCALAPPDATA%/larp/<name>` (elsewhere the XDG or home cache).
 fn default_dir(name: &str) -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -90,6 +123,14 @@ pub fn env_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_persistent_files_are_outside_the_disposable_cache() {
+        let home = Path::new("Home with spaces");
+        let dirs = MacDirs::new(home);
+        assert_eq!(dirs.data, home.join("Library/Application Support/Causeway/data"));
+        assert_eq!(dirs.cache, home.join("Library/Caches/Causeway/cache"));
+    }
 
     #[test]
     fn quotes_and_spaces_come_off_a_folder_value() {

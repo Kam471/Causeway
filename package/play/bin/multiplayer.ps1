@@ -170,8 +170,9 @@ function Install-SixmBundle {
         [string[]]$Keep = @()
     )
     $ErrorActionPreference = 'Stop'
-    $src = [IO.Path]::GetFullPath($Source).TrimEnd('\') + '\'
-    $dest = [IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\'
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $src = [IO.Path]::GetFullPath($Source).TrimEnd($separator) + $separator
+    $dest = [IO.Path]::GetFullPath($Destination).TrimEnd($separator) + $separator
     foreach ($name in $Pins.Keys) {
         if ((Get-FileHash -LiteralPath (Join-Path $src $name) -Algorithm SHA256).Hash -ne $Pins[$name]) {
             throw "The downloaded $name does not match the expected release."

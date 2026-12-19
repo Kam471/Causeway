@@ -29,25 +29,42 @@ macro_rules! eprintln {
     };
 }
 
+#[cfg(windows)]
 mod advisor;
+#[cfg(windows)]
 mod agility;
+#[cfg(windows)]
 mod census;
+#[cfg(windows)]
 mod copyback;
+#[cfg(windows)]
 mod cpu_guard;
+#[cfg(windows)]
 mod display_mode;
+#[cfg(windows)]
 mod heap_events;
+#[cfg(windows)]
 mod host_dlls;
+#[cfg(windows)]
 mod hooks;
 mod inspect;
+#[cfg(windows)]
 mod mips;
+#[cfg(windows)]
 mod mods;
+#[cfg(windows)]
 mod pieces;
+#[cfg(windows)]
 mod precompile;
+#[cfg(windows)]
 mod run;
 mod shader;
+#[cfg(windows)]
 mod subrender;
 mod translate;
+#[cfg(windows)]
 mod weather;
+#[cfg(windows)]
 mod ziplogs;
 
 // `LARP_HEAP=system` goes back to the OS heap (larp-core `allocator`). Source funk-larp e22591a.
@@ -58,13 +75,16 @@ static HEAP: larp_core::allocator::LarpAlloc = larp_core::allocator::LarpAlloc;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
+#[cfg(windows)]
+use clap::ValueEnum;
 
 #[derive(Parser)]
 #[command(
     name = "larp",
     version,
-    about = "Run an Xbox Series title natively on Windows"
+    about = if cfg!(windows) { "Run an Xbox Series title natively on Windows" }
+            else { "Causeway offline tools. Title execution requires the Windows layer." }
 )]
 struct Cli {
     #[command(subcommand)]
@@ -73,6 +93,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[cfg(windows)]
     /// Bundle play.log, the other logs and the settings files into a .zip (Windows user name removed) for a bug report.
     #[command(name = "ziplogs", alias = "zip-logs")]
     ZipLogs,
@@ -86,6 +107,7 @@ enum Command {
         #[arg(long)]
         exports: bool,
     },
+    #[cfg(windows)]
     /// Aggregate the imports of every PE image under the given paths and
     /// show which ones our runtime covers. Defaults to the game directory
     /// (`LARP_GAME_DIR`).
@@ -122,10 +144,10 @@ enum Command {
         paths: Vec<PathBuf>,
         /// Check emitted DXIL with dxil.dll's validator (`LARP_DXIL`,
         /// else the newest Windows SDK's).
-        #[arg(long)]
+        #[arg(long, hide = !cfg!(windows))]
         validate: bool,
         /// Also create a host D3D12 pipeline for each emitted shader.
-        #[arg(long)]
+        #[arg(long, hide = !cfg!(windows))]
         pipelines: bool,
         /// Print one line per program and outcome.
         #[arg(long)]
@@ -139,6 +161,7 @@ enum Command {
         #[arg(long)]
         conservative: bool,
     },
+    #[cfg(windows)]
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -173,10 +196,25 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
+    #[cfg(target_os = "macos")]
+    /// Check Metal compute and texture readback using a synthetic tiled image.
+    MetalCheck {
+        /// Transfers to discard after the first one.
+        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(0..=10_000))]
+        warmup: u32,
+        /// Timed, verified transfers.
+        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+        samples: u32,
+        /// Write ordered timings to stdout and the summary to stderr.
+        #[arg(long)]
+        csv: bool,
+    },
+    #[cfg(windows)]
     /// Put NVIDIA's shader heap setting into this program's driver profile
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
     Nvprofile,
+    #[cfg(windows)]
     /// Make the game's pipelines before play, outside the game: translate
     /// the shaders in the given files (the game's shaders.rpf, its exe and
     /// DLLs) and create every pipeline earlier runs listed, on every
@@ -201,6 +239,7 @@ enum Command {
         #[arg(long)]
         progress: bool,
     },
+    #[cfg(windows)]
     /// Hidden: started by a crashing larp to write its memory dump from
     /// outside it (`larp_loader::crash_dump_helper`, which reads the words).
     #[command(hide = true)]
@@ -210,12 +249,14 @@ enum Command {
     },
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy, ValueEnum)]
 enum Unimplemented {
     Trap,
     Zero,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy, ValueEnum)]
 enum Console {
     SeriesX,
@@ -227,12 +268,16 @@ fn main() -> Result<()> {
     // Direct3D 12 choice, no profiler wait. The crashed process waits for
     // its exit code. Parsed first, before anything else here runs.
     let cli = Cli::parse();
+    #[cfg(windows)]
     if let Command::CrashDump { words } = &cli.command {
         std::process::exit(larp_loader::crash_dump_helper(words));
     }
     // Fail fast before any x86-64-v3 code can run (from larp-more-better v0.4.1).
-    cpu_guard::check_host_cpu_or_exit();
-    agility::choose();
+    #[cfg(windows)]
+    {
+        cpu_guard::check_host_cpu_or_exit();
+        agility::choose();
+    }
     larp_core::logging::init();
     if let Some(ms) = larp_core::allocator::tune_purge() {
         tracing::info!(purge_delay_ms = ms, "allocator: mimalloc gives freed pages back after this delay (LARP_MIMALLOC_PURGE=0 keeps its own 10 ms)");
@@ -251,6 +296,7 @@ fn main() -> Result<()> {
             imports,
             exports,
         } => inspect::run(&file, imports, exports),
+        #[cfg(windows)]
         Command::Census {
             paths,
             strict,
@@ -273,10 +319,14 @@ fn main() -> Result<()> {
             // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
             if let Some(n) = view_limit_from_env(std::env::var("LARP_VIEW_LIMIT").ok().as_deref()) {
+                #[cfg(windows)]
                 larp_hle::translate_as_host(n);
+                #[cfg(not(windows))]
+                anyhow::bail!("LARP_VIEW_LIMIT={n} requires the Windows descriptor heap");
             }
             translate::run(paths, validate, pipelines, list, jobs, conservative)
         }
+        #[cfg(windows)]
         Command::Run {
             exe,
             unimplemented,
@@ -295,11 +345,30 @@ fn main() -> Result<()> {
             advisor::check();
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
+        #[cfg(windows)]
         Command::ZipLogs => ziplogs::run(),
         Command::Config => show_config(),
+        #[cfg(target_os = "macos")]
+        Command::MetalCheck { warmup, samples, csv } => {
+            let report = larp_gpu::metal::check(warmup as usize, samples as usize)?;
+            if csv {
+                eprintln!("{report}");
+                println!("phase,transfer,pattern,wall_ns");
+                for (i, duration) in report.timings.transfers.iter().enumerate() {
+                    let phase = if i == 0 { "first" } else if i <= warmup as usize { "warmup" } else { "sample" };
+                    println!("{phase},{},{},{}", i + 1, i % 2, duration.as_nanos());
+                }
+            } else {
+                println!("{report}");
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        #[cfg(windows)]
         Command::Precompile { paths, used_only, if_needed, jobs, progress, translate_only } => precompile::run(paths, used_only, if_needed, jobs, progress, translate_only),
         // Ended above, before the log is set up.
+        #[cfg(windows)]
         Command::CrashDump { .. } => Ok(()),
     }
 }
@@ -356,7 +425,26 @@ mod view_limit_tests {
         }
     }
 }
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
+mod macos_cli_tests {
+    use super::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn offers_metal_without_advertising_windows_execution() {
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-check"]).unwrap().command, Command::MetalCheck { .. }));
+        for (flag, count) in [("--samples", "0"), ("--samples", "100001"), ("--warmup", "10001")] {
+            assert!(Cli::try_parse_from(["larp", "metal-check", flag, count]).is_err());
+        }
+        for name in ["run", "precompile", "nvprofile", "crash-dump"] {
+            assert!(Cli::try_parse_from(["larp", name, "example.exe"]).is_err());
+        }
+        let help = <Cli as clap::CommandFactory>::command().render_help().to_string();
+        assert!(help.contains("metal-check") && !help.contains("nvprofile"), "{help}");
+    }
+}
+
+#[cfg(all(test, windows))]
 mod crash_dump_cli_tests {
     use super::{Cli, Command};
     use clap::Parser;
