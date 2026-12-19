@@ -9,7 +9,22 @@ test program only. There is no verified Mac game build or Mac FPS figure.
 ## Build on a Mac
 
 Use the Xcode Command Line Tools, rustup with the [pinned toolchain](../rust-toolchain.toml),
-and Node 22.18 or newer for the launcher. Start at the repository root. Leave the private title
+and Node 22.18 or newer for the launcher. From a native arm64 terminal, at the repository root:
+
+```sh
+bash tools/macos/build.sh --test --hardware
+open launcher/src-tauri/target/release/bundle/macos/Causeway.app
+```
+
+For a shorter build, omit both flags. The script builds the CLI and app, verifies the arm64
+slice and the ad hoc signature, then checks the launcher with an empty profile. `--test`
+adds Clippy, Rust, Node and Chromium tests (install Chrome or set `PW_CHROME`).
+`--hardware` runs the opt-in Metal tests and the packaged app's GPU check. Leave it off
+on headless builders. A successful build alone says nothing about Metal or Wine support.
+
+### Individual commands
+
+Start at the repository root. Leave the private title
 data and replacement shader variables unset. These checks need no game files, Wine, Rosetta,
 Windows SDK, shader converter or downloaded test assets. On a Mac, even an all-features
 build omits the D3D12 host validator, which requires Windows.
