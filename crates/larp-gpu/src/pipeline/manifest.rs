@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 127] = [
+const RUNTIME_ONLY: [&str; 129] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -367,6 +367,11 @@ const RUNTIME_ONLY: [&str; 127] = [
     "LARP_SL_PICTURE_EXTENT",
     "LARP_FW_UI_PLANE",
     "LARP_LEGACY_UI",
+    // Weather/rain fix patches title memory only; they do not change a
+    // pipeline description, so toggling them keeps the warm manifest.
+    "LARP_RAIN_FIX",
+    "LARP_WEATHER_FIX",
+    "LARP_RAIN_ATMOSPHERE_SYNC",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
@@ -1072,6 +1077,7 @@ mod tests {
             "LARP_MIPS_CPU_DETILE_ONCE", "LARP_DSTORAGE_DIRECT_MIP",
             "LARP_RR_FEATURE_RESET", "LARP_RT_INSTANCE_SANITIZE", "LARP_NGX_RELEASE_ASYNC",
             "LARP_ULTRAWIDE_HUD", "LARP_MENU_SIDES", "LARP_SL_PICTURE_EXTENT", "LARP_FW_UI_PLANE", "LARP_LEGACY_UI",
+            "LARP_RAIN_FIX", "LARP_WEATHER_FIX", "LARP_RAIN_ATMOSPHERE_SYNC",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
