@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 129] = [
+const RUNTIME_ONLY: [&str; 131] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -89,6 +89,11 @@ const RUNTIME_ONLY: [&str; 129] = [
     "LARP_UPLOAD_ARENA_SHARED",
     "LARP_UPLOAD_ARENA_AHEAD",
     "LARP_ALIAS_FLOAT_SPLIT",
+    // Alias-pool own-format isolation and its VRAM headroom gate
+    // (LARP_ALIAS_OWN, LARP_ALIAS_HEADROOM): host-copy heap placement only;
+    // no pipeline description follows from them.
+    "LARP_ALIAS_OWN",
+    "LARP_ALIAS_HEADROOM",
     "LARP_HITCH_MS",
     "LARP_MIPS_READ_POOL",
     "LARP_TEXTURE_ALLOC_INFO_CACHE",
@@ -1070,7 +1075,7 @@ mod tests {
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
             "LARP_FENCE_NO_INIT", "LARP_TEX_BLOCK_STREAMING", "LARP_TEX_BLOCK_MB", "LARP_UPLOAD_ARENA_SHARED",
-            "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL",
+            "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_ALIAS_OWN", "LARP_ALIAS_HEADROOM", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL",
             "LARP_NGX_PACING", "LARP_FG_REPORT", "LARP_WARM_PROFILES", "LARP_XMA_BLOCK_COPY",
             "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
             "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_TEXHEAP_RETRY", "LARP_DESCRIPTOR_HEAP_RETRY", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",

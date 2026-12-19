@@ -98,6 +98,11 @@ struct Layout {
     /// (`crate::regions::pool_placements`).
     placement: u64,
     heaps: Vec<ID3D12Heap>,
+    /// Total bytes across `heaps`.
+    held: u64,
+    /// Whether this layout isolated any of its policy's own formats
+    /// (e.g. R11G11B10_FLOAT).
+    isolated: bool,
     places: HashMap<usize, Place>,
 }
 
@@ -106,9 +111,22 @@ struct State {
     /// By address.
     members: BTreeMap<usize, Member>,
     layouts: Vec<Layout>,
+    /// Largest `held` of an isolated layout published earlier in this run,
+    /// so mid-game resets back to the same or smaller size keep isolation
+    /// while superseded heaps drain.
+    peak_isolated: u64,
     /// Reservations (with their placement) no heap could be made for: not
     /// tried again.
     refused: Vec<(usize, usize, u64)>,
+}
+
+impl State {
+    fn publish(&mut self, layout: Layout) {
+        if layout.isolated {
+            self.peak_isolated = self.peak_isolated.max(layout.held);
+        }
+        self.layouts.push(layout);
+    }
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for State {}
@@ -243,8 +261,14 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
         }
-        match lay_out(&s.members, range, placement) {
-            Ok(layout) => s.layouts.push(layout),
+        let live_alias: u64 = s.layouts.iter().map(|l| l.held).sum();
+        let alias_card = {
+            let account = crate::hostmem::now();
+            account.pools[crate::hostmem::Pool::AliasPool as usize][crate::hostmem::Place::Card as usize]
+        };
+        let headroom = headroom_from(alias_card, live_alias, crate::mips::kept_bytes(), s.peak_isolated);
+        match lay_out(&s.members, range, placement, headroom) {
+            Ok(layout) => s.publish(layout),
             Err(Why::Busy) => {
                 COUNT[BUSY].fetch_add(1, Relaxed);
                 return None;
@@ -268,9 +292,203 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
     Some((layout.heaps[place.heap].clone(), place.offset))
 }
 
+#[derive(Debug)]
 enum Why {
     Busy,
     NoHeap,
+}
+
+/// The alias pool's own-format isolation policy (`LARP_ALIAS_OWN`).
+///
+/// Unset means the automatic default: R11G11B10_FLOAT (26) members never
+/// share host pages with any other member, and a layout that fails its
+/// headroom check or heap creation falls back to the shared layout. An
+/// explicit value (including empty/off/none) is strict: no automatic
+/// fallback. Adapted from VIvidia 3.0.0 63a9d38 and VIctory-MA b3816bd1
+/// (GPL-3.0-or-later).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AliasPolicy {
+    /// DXGI_FORMAT numbers whose members get unshared host memory.
+    own: Vec<i32>,
+    /// True only for the default (unset) policy; allows automatic fallback
+    /// to the shared layout on NoHeap or headroom refusal.
+    automatic: bool,
+}
+
+/// What the automatic isolation headroom gate may credit against the card's
+/// use while checking whether an isolated layout fits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Headroom {
+    /// Retired alias-pool heap bytes still counted in the card's `used`
+    /// while superseded heaps drain and reset views clear: card alias-pool
+    /// bytes (`hostmem::now`) minus live layouts' `held`.
+    draining_alias: u64,
+    /// Reclaimable cached mip textures (`crate::mips::kept_bytes`).
+    kept_mips: u64,
+    /// Largest isolated layout's `held` bytes published earlier in this run.
+    prev_isolated: u64,
+}
+
+fn headroom_from(alias_card: u64, live_alias: u64, kept_mips: u64, prev_isolated: u64) -> Headroom {
+    Headroom {
+        draining_alias: alias_card.saturating_sub(live_alias),
+        kept_mips,
+        prev_isolated,
+    }
+}
+
+impl AliasPolicy {
+    fn new(own: Option<&str>) -> Self {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R11G11B10_FLOAT;
+        match own {
+            None => Self { own: vec![DXGI_FORMAT_R11G11B10_FLOAT.0], automatic: true },
+            Some(value) => Self { own: parse_alias_own(value), automatic: false },
+        }
+    }
+
+    fn current() -> &'static Self {
+        static POLICY: std::sync::LazyLock<AliasPolicy> = std::sync::LazyLock::new(|| {
+            let policy = AliasPolicy::new(std::env::var("LARP_ALIAS_OWN").ok().as_deref());
+            tracing::info!(
+                formats = ?policy.own,
+                automatic = policy.automatic,
+                "alias pool: own-format isolation (LARP_ALIAS_OWN; unset = auto format 26, empty/off/none = off, \
+                 explicit list = strict)"
+            );
+            policy
+        });
+        &POLICY
+    }
+
+    fn owns(&self, format: i32) -> bool {
+        self.own.contains(&format)
+    }
+
+    /// Whether an isolated layout of `bytes` heap bytes may be made under
+    /// `headroom` and the card's `memory` figures. Only the automatic policy
+    /// is gated; an explicit strict list is honoured unconditionally.
+    ///
+    /// Cold layout (no prior isolated peak): `bytes` must fit
+    /// `target - (used - draining_alias - kept_mips) - reserve`.
+    /// Mid-game reset with a prior isolated peak: a layout up to
+    /// `prev_isolated + max(prev_isolated / 16, 32 MiB)` is allowed;
+    /// a larger one must fit only its growth `bytes - prev_isolated` in
+    /// `target - (used - draining_alias - kept_mips)` (no reserve).
+    /// Missing card figures refuse isolation (shared fallback), except the
+    /// bounded peak rule above, which keeps a prior run size.
+    fn fits(&self, memory: Option<crate::cardmem::Figures>, bytes: u64, headroom: Headroom) -> bool {
+        if !self.automatic {
+            return true;
+        }
+        if headroom.prev_isolated != 0 {
+            let slack = (headroom.prev_isolated / 16).max(32 << 20);
+            if bytes <= headroom.prev_isolated.saturating_add(slack) {
+                return true;
+            }
+            let growth = bytes.saturating_sub(headroom.prev_isolated);
+            return memory.is_some_and(|f| {
+                let effective_used = f.used.saturating_sub(headroom.draining_alias).saturating_sub(headroom.kept_mips);
+                growth <= f.target().saturating_sub(effective_used)
+            });
+        }
+        memory.is_some_and(|f| {
+            let effective_used = f.used.saturating_sub(headroom.draining_alias).saturating_sub(headroom.kept_mips);
+            bytes <= f.target().saturating_sub(effective_used).saturating_sub(f.reserve())
+        })
+    }
+}
+
+/// `LARP_ALIAS_OWN`'s explicit value: trimmed empty, `off` or `none` disables
+/// isolation; otherwise a comma- or whitespace-separated list of decimal
+/// DXGI_FORMAT numbers (an invalid token is warned of and ignored).
+fn parse_alias_own(value: &str) -> Vec<i32> {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    let mut formats = Vec::new();
+    for token in value.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()) {
+        match token.parse::<i32>() {
+            Ok(format) => formats.push(format),
+            Err(_) => tracing::warn!(token, "alias pool: LARP_ALIAS_OWN token is not a DXGI_FORMAT number; ignored"),
+        }
+    }
+    formats
+}
+
+/// `LARP_ALIAS_HEADROOM` (default on; `0`/`off`/`false`/`no` disables): the
+/// automatic isolation layout's VRAM headroom gate and mid-game peak rule.
+/// Off keeps only the heap-creation failure fallback to the shared layout.
+fn parse_alias_headroom(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
+        None => true,
+    }
+}
+
+fn alias_headroom() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_alias_headroom(std::env::var("LARP_ALIAS_HEADROOM").ok().as_deref());
+        tracing::info!(
+            on,
+            "alias pool: automatic isolation VRAM headroom gate (LARP_ALIAS_HEADROOM; 0/off/false/no disables)"
+        );
+        on
+    })
+}
+
+fn note_isolation_refused(bytes: u64, memory: Option<crate::cardmem::Figures>, headroom: Headroom) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| match memory {
+        Some(f) => tracing::warn!(
+            bytes,
+            used = f.used,
+            budget = f.budget,
+            target = f.target(),
+            reserve = f.reserve(),
+            draining_alias = headroom.draining_alias,
+            kept_mips = headroom.kept_mips,
+            prev_isolated = headroom.prev_isolated,
+            "alias pool: automatic isolation refused (cannot confirm VRAM headroom); using shared layout (said once)"
+        ),
+        None => tracing::warn!(
+            bytes,
+            draining_alias = headroom.draining_alias,
+            kept_mips = headroom.kept_mips,
+            prev_isolated = headroom.prev_isolated,
+            "alias pool: automatic isolation refused (card memory figures unavailable); using shared layout (said once)"
+        ),
+    });
+}
+
+/// Pure sharing matrix for members with `formats` and console physical pages
+/// `pages_of` each: two members share only where both touch the same physical
+/// page and neither format is in `policy.own`. Own-format members share with
+/// no format, including another own-format member; other pairs keep the
+/// title's page sharing unchanged.
+fn share_matrix(formats: &[i32], pages_of: &[Vec<[usize; 2]>], policy: &AliasPolicy) -> Vec<Vec<bool>> {
+    let n = formats.len();
+    debug_assert_eq!(pages_of.len(), n);
+    let mut shares = vec![vec![false; n]; n];
+    let own: Vec<bool> = formats.iter().map(|&f| policy.owns(f)).collect();
+    let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+    for (i, pages) in pages_of.iter().enumerate() {
+        if own[i] {
+            continue;
+        }
+        for &page in pages {
+            by_page.entry(page).or_default().push(i);
+        }
+    }
+    for there in by_page.values() {
+        for &i in there {
+            for &j in there {
+                shares[i][j] = i != j && !own[j];
+            }
+        }
+    }
+    shares
 }
 
 /// Which heap a resource of `desc` goes in on a host whose heaps hold one
@@ -287,7 +505,53 @@ fn kind(desc: &D3D12_RESOURCE_DESC) -> usize {
 
 /// The layout of reservation `range`, the pool's `placement`th, for
 /// `members` (module comment).
-fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: u64) -> Result<Layout, Why> {
+fn lay_out(
+    members: &BTreeMap<usize, Member>,
+    range: (usize, usize),
+    placement: u64,
+    headroom: Headroom,
+) -> Result<Layout, Why> {
+    let policy = AliasPolicy::current();
+    lay_out_with(members, range, headroom, policy, |policy, headroom| {
+        try_layout(members, range, placement, policy, headroom)
+    })
+}
+
+/// Lay out under `policy`; an automatic policy whose layout fails with
+/// `NoHeap` (heap creation or the headroom gate) retries once with the shared
+/// layout. An explicit strict list returns the failure without retrying.
+fn lay_out_with(
+    members: &BTreeMap<usize, Member>,
+    range: (usize, usize),
+    headroom: Headroom,
+    policy: &AliasPolicy,
+    mut attempt: impl FnMut(&AliasPolicy, Headroom) -> Result<Layout, Why>,
+) -> Result<Layout, Why> {
+    match attempt(policy, headroom) {
+        Err(Why::NoHeap)
+            if policy.automatic && members.range(range.0..range.1).any(|(_, m)| policy.owns(m.desc.Format.0)) =>
+        {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    formats = ?policy.own,
+                    "alias pool: automatic own-format isolation failed; retrying with the shared layout (said once)"
+                );
+            });
+            let fallback = AliasPolicy { own: Vec::new(), automatic: false };
+            attempt(&fallback, headroom)
+        }
+        result => result,
+    }
+}
+
+fn try_layout(
+    members: &BTreeMap<usize, Member>,
+    range: (usize, usize),
+    placement: u64,
+    policy: &AliasPolicy,
+    headroom: Headroom,
+) -> Result<Layout, Why> {
     let host = crate::host::host().ok_or(Why::NoHeap)?;
     let pages = crate::regions::pool_pages(range.0, range.1).ok_or(Why::Busy)?;
     // (The pages come in address order.)
@@ -308,15 +572,16 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     }
     let one_heap = crate::hostcaps::of(&host.device).heap_tier >= D3D12_RESOURCE_HEAP_TIER_2.0;
     let mut ones: Vec<One> = Vec::new();
-    let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+    let mut pages_of: Vec<Vec<[usize; 2]>> = Vec::new();
     for (&address, m) in members.range(range.0..range.1) {
         // One the title gave no pages has no memory of the pool's.
-        let mut any = false;
+        let mut its: Vec<[usize; 2]> = Vec::new();
         for page in under(address, m.end) {
-            by_page.entry(page).or_default().push(ones.len());
-            any = true;
+            if !its.contains(&page) {
+                its.push(page);
+            }
         }
-        if !any {
+        if its.is_empty() {
             continue;
         }
         let (size, alignment) = if m.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
@@ -325,7 +590,6 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             // SAFETY: a plain query on a live device.
             let info = unsafe { host.device.GetResourceAllocationInfo(0, &[m.desc]) };
             if info.SizeInBytes == u64::MAX || info.Alignment == 0 {
-                by_page.values_mut().for_each(|v| v.retain(|&i| i != ones.len()));
                 continue;
             }
             // What it takes made castable, where the host says: no less
@@ -342,6 +606,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             .take_while(|p| p.0 < m.end)
             .map(|p| (p.1, address.max(p.0) - p.0, m.end.min(p.0 + PAGE) - p.0))
             .collect();
+        pages_of.push(its);
         ones.push(One {
             address,
             desc: m.desc,
@@ -352,14 +617,8 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             spans,
         });
     }
-    let mut shares: Vec<Vec<bool>> = vec![vec![false; ones.len()]; ones.len()];
-    for there in by_page.values() {
-        for &i in there {
-            for &j in there {
-                shares[i][j] = i != j;
-            }
-        }
-    }
+    let formats: Vec<i32> = ones.iter().map(|o| o.desc.Format.0).collect();
+    let mut shares = share_matrix(&formats, &pages_of, policy);
     // `LARP_ALIAS_OVERLAP_LIMIT` (vodka v0.5.3, #215): two members that share a console page
     // usually overlap on only part of their bytes, and the title reads retained bytes from the
     // part that does not overlap, even across an UNDEFINED barrier. Host overlap of any size
@@ -463,13 +722,28 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     } else {
         [D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS]
     };
+    let heap_sizes: Vec<(u64, u64)> = placed
+        .iter()
+        .map(|there| {
+            let top = there.iter().map(|p| p.1).max().unwrap_or(0).max(PAGE as u64).next_multiple_of(PAGE as u64);
+            let alignment = there.iter().map(|p| ones[p.2].alignment).max().unwrap_or(PAGE as u64);
+            (top.next_multiple_of(alignment), alignment)
+        })
+        .collect();
+    let protected_bytes: u64 = ones.iter().filter(|o| policy.owns(o.desc.Format.0)).map(|o| o.size).sum();
+    if protected_bytes != 0 && policy.automatic && alias_headroom() {
+        let bytes: u64 = heap_sizes.iter().map(|&(bytes, _)| bytes).sum();
+        let memory = crate::cardmem::figures();
+        if !policy.fits(memory, bytes, headroom) {
+            note_isolation_refused(bytes, memory, headroom);
+            return Err(Why::NoHeap);
+        }
+    }
     let mut heaps: Vec<ID3D12Heap> = Vec::new();
     let mut held = 0u64;
-    for (n, there) in placed.iter().enumerate() {
-        let top = there.iter().map(|p| p.1).max().unwrap_or(0).max(PAGE as u64).next_multiple_of(PAGE as u64);
-        let alignment = there.iter().map(|p| ones[p.2].alignment).max().unwrap_or(PAGE as u64);
+    for (n, &(size, alignment)) in heap_sizes.iter().enumerate() {
         let desc = D3D12_HEAP_DESC {
-            SizeInBytes: top.next_multiple_of(alignment),
+            SizeInBytes: size,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Alignment: alignment,
             Flags: flags[n],
@@ -481,7 +755,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             tracing::warn!(
                 error = ?made.err(),
                 bytes = desc.SizeInBytes,
-                "alias pool: no heap for its host copies: each gets memory of its own"
+                "alias pool: could not create a host-copy heap"
             );
             return Err(Why::NoHeap);
         };
@@ -502,7 +776,8 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     LAST[2].store(held, Relaxed);
     tracing::debug!(
         "alias pool: {:#x}+{:#x} laid out on the host: {} members of {} with pages under them, {} MB with memory of its \
-         own each, {} MB in {} heap(s), members overlapping only where the title has them share a page",
+         own each, {} MB in {} heap(s), isolated {} MB of own formats, members overlapping only where the title has \
+         them share a page and no own-format member overlaps anything",
         range.0,
         range.1 - range.0,
         ones.len(),
@@ -510,13 +785,14 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         own >> 20,
         held >> 20,
         heaps.len(),
+        protected_bytes >> 20,
     );
     let places = ones
         .iter()
         .enumerate()
         .map(|(i, o)| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc }))
         .collect();
-    Ok(Layout { range, placement, heaps, places })
+    Ok(Layout { range, placement, heaps, held, isolated: protected_bytes != 0, places })
 }
 
 /// The size and alignment of a texture of `desc` made castable to `casts`,
@@ -671,5 +947,248 @@ mod overlap_tests {
         assert_eq!(allowed_overlap(0, 4 << 20, 4 << 20, 2 << 20, 2 << 20), 0);
         // Full overlap caps at the smaller member's host size.
         assert_eq!(allowed_overlap(2 << 20, 4 << 20, 4 << 20, 2 << 20, 2 << 20), 2 << 20);
+    }
+}
+
+#[cfg(test)]
+mod alias_policy_tests {
+    use super::{
+        AliasPolicy, Headroom, Layout, Member, PAGE, State, Why, buffer_desc, headroom_from, lay_out_with,
+        parse_alias_headroom, share_matrix,
+    };
+    use std::collections::{BTreeMap, HashMap};
+
+    fn pages_shared() -> Vec<Vec<[usize; 2]>> {
+        vec![
+            vec![[0, 1], [0, 2]],          // 0: own (26)
+            vec![[0, 1], [0, 2]],          // 1: own (26)
+            vec![[0, 1], [0, 2], [0, 3]],  // 2: shares pages with 0, 1 and partially with 3
+            vec![[0, 2], [0, 3], [1, 1]],  // 3: shares 0,2 with 0/1/2 and 0,3 with 2, 1,1 with 4
+            vec![[1, 1], [1, 2]],          // 4: shares 1,1 with 3 only
+        ]
+    }
+
+    #[test]
+    fn own_policy_defaults_to_r11g11b10_and_parses_explicit_values_strictly() {
+        let auto = AliasPolicy::new(None);
+        assert_eq!(auto.own, [26]);
+        assert!(auto.automatic);
+        for off in ["", "   ", "off", " OFF ", "none", "None"] {
+            let policy = AliasPolicy::new(Some(off));
+            assert!(policy.own.is_empty(), "{off:?}");
+            assert!(!policy.automatic, "{off:?}");
+        }
+        let explicit = AliasPolicy::new(Some("10, 28 26"));
+        assert_eq!(explicit.own, [10, 28, 26]);
+        assert!(!explicit.automatic);
+        let partly_invalid = AliasPolicy::new(Some("10, nope, 28"));
+        assert_eq!(partly_invalid.own, [10, 28]);
+        assert!(!partly_invalid.automatic);
+
+        for off in [Some("0"), Some("off"), Some(" OFF "), Some("false"), Some("no"), Some("No")] {
+            assert!(!parse_alias_headroom(off), "{off:?}");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes")] {
+            assert!(parse_alias_headroom(on), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn sharing_matrix_isolates_own_formats_and_keeps_other_sharing() {
+        let pages = pages_shared();
+        let formats = [26, 26, 10, 28, 10];
+        let auto = AliasPolicy::new(None);
+        let shares = share_matrix(&formats, &pages, &auto);
+
+        // R11G11B10 shares with no format, including another R11G11B10.
+        for i in 0..formats.len() {
+            assert!(!shares[0][i], "0 -> {i}");
+            assert!(!shares[1][i], "1 -> {i}");
+            assert!(!shares[i][0], "{i} -> 0");
+            assert!(!shares[i][1], "{i} -> 1");
+        }
+        // Other pairs still share exactly where the title shares physical pages.
+        assert!(shares[2][3] && shares[3][2]);
+        assert!(shares[3][4] && shares[4][3]);
+        assert!(!shares[2][4] && !shares[4][2]);
+        for i in 0..formats.len() {
+            assert!(!shares[i][i]);
+        }
+
+        // Isolation off restores the old matrix exactly (own never shares with itself).
+        let off = AliasPolicy::new(Some(""));
+        let old = share_matrix(&formats, &pages, &off);
+        assert!(old[0][1] && old[1][0]);
+        assert!(old[0][2] && old[2][0]);
+        assert!(old[1][3] && old[3][1]);
+        assert!(old[2][3] && old[3][2]);
+        assert!(old[3][4] && old[4][3]);
+        assert!(!old[2][4] && !old[4][2]);
+        for i in 0..formats.len() {
+            assert!(!old[i][i]);
+        }
+
+        // An explicit list isolates only the listed format.
+        let only_28 = AliasPolicy::new(Some("28"));
+        let limited = share_matrix(&formats, &pages, &only_28);
+        assert!(!limited[3].iter().any(|&v| v));
+        assert!(limited.iter().all(|row| !row[3]));
+        assert!(limited[0][1] && limited[0][2] && limited[2][0]);
+    }
+
+    fn figures(budget_mib: u64, used_mib: u64) -> crate::cardmem::Figures {
+        let budget = budget_mib << 20;
+        crate::cardmem::Figures { system: budget, budget, used: used_mib << 20 }
+    }
+
+    #[test]
+    fn headroom_fit_and_refuse_table() {
+        const MIB: u64 = 1 << 20;
+        let auto = AliasPolicy::new(None);
+        let cold = Headroom::default();
+
+        // Cold boot on an 8 GiB budget: target 7680 MiB, reserve 512 MiB.
+        let memory = figures(8192, 5120);
+        let room = memory.target() - memory.used - memory.reserve();
+        assert_eq!(room, 2048 * MIB);
+        assert!(auto.fits(Some(memory), room, cold));
+        assert!(!auto.fits(Some(memory), room + 1, cold));
+        assert!(!auto.fits(Some(figures(8192, 8192)), 1, cold));
+        assert!(!auto.fits(None, 1, cold));
+
+        // Explicit strict policy bypasses the headroom gate.
+        let strict = AliasPolicy::new(Some("26"));
+        assert!(strict.fits(None, u64::MAX, cold));
+        assert!(strict.fits(Some(figures(8192, 8192)), u64::MAX, cold));
+
+        // Cold retry with draining alias heaps and kept mips credited.
+        let cold_reset = Headroom { draining_alias: 609 * MIB, kept_mips: 250 * MIB, prev_isolated: 0 };
+        // effective used = 7500 - 609 - 250 = 6641 MiB; room = 7680 - 6641 - 512 = 527 MiB.
+        assert!(auto.fits(Some(figures(8192, 7500)), 524 * MIB, cold_reset));
+        assert!(!auto.fits(Some(figures(8192, 7504)), 524 * MIB, cold_reset));
+        // Without the credits the same figures are already past target - reserve.
+        assert!(!auto.fits(Some(figures(8192, 7500)), 524 * MIB, cold));
+        // Missing figures refuse the cold/growth gate.
+        assert!(!auto.fits(None, 524 * MIB, cold_reset));
+
+        // Mid-game reset within slack keeps isolation despite draining heaps and kept mips.
+        let after_boot = Headroom { draining_alias: 790 * MIB, kept_mips: 260 * MIB, prev_isolated: 790 * MIB };
+        let reset_spike = figures(8192, 8100);
+        // effective used = 8100 - 790 - 260 = 7050 MiB; cold room = 7680 - 7050 - 512 = 118 MiB.
+        let cold_same = Headroom { draining_alias: 790 * MIB, kept_mips: 260 * MIB, prev_isolated: 0 };
+        assert!(!auto.fits(Some(reset_spike), 790 * MIB, cold_same));
+        assert!(auto.fits(Some(reset_spike), 790 * MIB, after_boot));
+        assert!(auto.fits(Some(reset_spike), 793 * MIB, after_boot));
+        assert!(auto.fits(Some(reset_spike), 833 * MIB, after_boot));
+        // Bound of the peak slack: prev/16 = 49.375 MiB > 32 MiB.
+        let slack = (790 * MIB / 16).max(32 * MIB);
+        let over = figures(8192, 9000);
+        assert!(auto.fits(Some(over), 790 * MIB + slack, after_boot));
+        assert!(!auto.fits(Some(over), 790 * MIB + slack + 1, after_boot));
+        assert!(auto.fits(None, 790 * MIB + slack, after_boot));
+        assert!(!auto.fits(None, 790 * MIB + slack + 1, after_boot));
+
+        // A jump far past prev_isolated checks only incremental growth headroom
+        // (target - effective_used, without the cold reserve).
+        let large_jump = Headroom { draining_alias: 504 * MIB, kept_mips: 0, prev_isolated: 504 * MIB };
+        let bytes = 793 * MIB;
+        // used 7844: effective 7340; target - effective = 340 MiB >= 289 MiB.
+        let roomy = figures(8192, 7844);
+        assert_eq!(roomy.target() - (roomy.used - 504 * MIB), 340 * MIB);
+        assert!(auto.fits(Some(roomy), bytes, large_jump));
+        // used 8064: effective 7560; target - effective = 120 MiB < 289 MiB.
+        let saturated = figures(8192, 8064);
+        assert_eq!(saturated.target() - (saturated.used - 504 * MIB), 120 * MIB);
+        assert!(!auto.fits(Some(saturated), bytes, large_jump));
+        // Exact incremental boundary: effective used = target - growth.
+        assert!(auto.fits(Some(figures(8192, 7895)), bytes, large_jump));
+        assert!(!auto.fits(Some(figures(8192, 7896)), bytes, large_jump));
+        // Kept mips credit the growth branch too.
+        let with_kept = Headroom { kept_mips: 200 * MIB, ..large_jump };
+        assert!(auto.fits(Some(saturated), bytes, with_kept));
+        assert!(!auto.fits(None, bytes, large_jump));
+    }
+
+    fn member_map(format: i32) -> BTreeMap<usize, Member> {
+        let mut desc = buffer_desc(2 * PAGE as u64);
+        desc.Format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(format);
+        let member = Member { object: 1, end: 2 * PAGE, desc, casts: Box::default() };
+        BTreeMap::from([(0, member)])
+    }
+
+    fn fake_layout(held: u64, isolated: bool) -> Layout {
+        Layout { range: (0, PAGE), placement: 1, heaps: Vec::new(), held, isolated, places: HashMap::new() }
+    }
+
+    #[test]
+    fn automatic_layout_falls_back_on_heap_failure_but_strict_and_busy_do_not() {
+        let range = (0, 4 * PAGE);
+        let auto = AliasPolicy::new(None);
+
+        let mut seen = Vec::new();
+        let result = lay_out_with(&member_map(26), range, Headroom::default(), &auto, |policy, _| {
+            seen.push((policy.own.clone(), policy.automatic));
+            if policy.automatic {
+                Err(Why::NoHeap)
+            } else {
+                Ok(fake_layout(123, !policy.own.is_empty()))
+            }
+        });
+        let layout = result.expect("automatic fallback to shared layout");
+        assert_eq!(seen, [(vec![26], true), (Vec::new(), false)]);
+        assert_eq!((layout.held, layout.isolated), (123, false));
+
+        // Busy is not a heap/headroom failure and never retries.
+        let mut calls = 0;
+        let result = lay_out_with(&member_map(26), range, Headroom::default(), &auto, |_, _| {
+            calls += 1;
+            Err(Why::Busy)
+        });
+        assert!(matches!(result, Err(Why::Busy)));
+        assert_eq!(calls, 1);
+
+        // Explicit strict list never retries automatically.
+        let strict = AliasPolicy::new(Some("26"));
+        let mut calls = 0;
+        let result = lay_out_with(&member_map(26), range, Headroom::default(), &strict, |policy, _| {
+            calls += 1;
+            assert_eq!((policy.own.clone(), policy.automatic), (vec![26], false));
+            Err(Why::NoHeap)
+        });
+        assert!(matches!(result, Err(Why::NoHeap)));
+        assert_eq!(calls, 1);
+
+        // No own-format member in the range: no pointless retry.
+        let mut calls = 0;
+        let result = lay_out_with(&member_map(10), range, Headroom::default(), &auto, |_, _| {
+            calls += 1;
+            Err(Why::NoHeap)
+        });
+        assert!(matches!(result, Err(Why::NoHeap)));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn headroom_and_state_account_draining_heaps_and_isolated_peaks() {
+        let h = headroom_from(900, 500, 120, 600);
+        assert_eq!(h, Headroom { draining_alias: 400, kept_mips: 120, prev_isolated: 600 });
+        assert_eq!(headroom_from(300, 500, 0, 0).draining_alias, 0, "saturates when accounting lags");
+
+        let mut state = State::default();
+        state.publish(fake_layout(400, true));
+        assert_eq!((state.peak_isolated, state.layouts.len()), (400, 1));
+        state.publish(fake_layout(900, false));
+        assert_eq!(state.peak_isolated, 400, "shared fallback does not raise the peak");
+        state.publish(fake_layout(300, true));
+        assert_eq!(state.peak_isolated, 400, "smaller isolated layout keeps the peak");
+        state.publish(fake_layout(700, true));
+        assert_eq!(state.peak_isolated, 700);
+
+        // Retired/superseded heaps stay counted by hostmem until resources drop them;
+        // subtracting only still-live layouts yields the draining alias bytes.
+        let live: u64 = state.layouts.iter().map(|l| l.held).sum();
+        assert_eq!(live, 400 + 900 + 300 + 700);
+        let h = headroom_from(live + 450, live, 80, state.peak_isolated);
+        assert_eq!(h, Headroom { draining_alias: 450, kept_mips: 80, prev_isolated: 700 });
     }
 }
