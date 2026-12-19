@@ -157,3 +157,10 @@ These are not part of this repository. Each keeps its own licence.
 | [J-BOX v1.6.0](https://gitlab.com/j-group9013850/J-BOX) | J-BOX contributors | GPL-3.0-or-later | Title-window pick for the swap chain (from VODKA #3996, skuza-oss/vodka, GPL-3.0-or-later) behind `LARP_TITLE_WINDOW`, and atomic-counted mip handle tables (`apps/larp/src/mips.rs`, adapted from larp #307). |
 
 Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards and format caches touch the translator or large paths; kept the shader cache unchanged), bandaid 0.0.4 (discard-read-keep does not apply: this tree has no discard-zero path), Larp-Lite findings (research notes; no ready layer patch taken), LarpSandwich v0.1.6-beta (fork feature bundle), Golden Hour v0.6.3.1 (launcher-level features; its real-time step fix needs a title hook table not present here).
+
+## Layer v48 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [VODKA v0.8.0](https://github.com/skuza-oss/vodka) (PRs #4264, #1233 closed as covered) | skuza-oss and contributors | GPL-3.0-or-later | Highlight-preserving linear-HDR RCAS shader math (65504 range, log2 work space, local neighborhood ceiling) behind `LARP_SHARPEN_HDR_HIGHLIGHTS`, adapted to this tree's sharpening pass. |
+| [VODKA PR #4232](https://github.com/skuza-oss/vodka/pull/4232) via [J-BOX v1.6.0](https://gitlab.com/j-group9013850/J-BOX) | v8816 and J-BOX contributors | GPL-3.0-or-later | Shared pager slots held out of reuse during pending storage writes (`LARP_PAGER_SLOT_REST`), adapted to Causeway's pager. |

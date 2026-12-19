@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 92] = [
+const RUNTIME_ONLY: [&str; 94] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -256,6 +256,15 @@ const RUNTIME_ONLY: [&str; 92] = [
     // process (LARP_TITLE_WINDOW, VODKA #3996 via J-BOX v1.6.0): window choice
     // only; no pipeline description follows.
     "LARP_TITLE_WINDOW",
+    // Linear HDR DLSS output gets the highlight-preserving RCAS pass instead
+    // of no sharpening while LARP_SHARPEN_HDR_SAFE is on
+    // (LARP_SHARPEN_HDR_HIGHLIGHTS, VODKA v0.8.0): a present-time pass only;
+    // no pipeline description follows.
+    "LARP_SHARPEN_HDR_HIGHLIGHTS",
+    // Released shared pager slots with a pending storage write stay out of
+    // reuse until it settles (LARP_PAGER_SLOT_REST, VODKA PR #4232 via J-BOX
+    // v1.6.0): allocator bookkeeping only; no pipeline description follows.
+    "LARP_PAGER_SLOT_REST",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
