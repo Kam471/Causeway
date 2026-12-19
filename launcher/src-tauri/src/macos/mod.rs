@@ -1,6 +1,7 @@
 //! Mac desktop entry point and the native operations available to macos.html.
 mod config;
 mod drives;
+mod hardware;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -28,6 +29,7 @@ struct Desktop {
 struct Overview {
     version: &'static str,
     architecture: &'static str,
+    hardware: &'static hardware::Hardware,
     languages: Vec<(&'static str, &'static str)>,
     locations: Vec<Location>,
     options: Options,
@@ -43,6 +45,7 @@ impl Desktop {
         Ok(Overview {
             version: env!("CARGO_PKG_VERSION"),
             architecture: std::env::consts::ARCH,
+            hardware: hardware::hardware(),
             languages: i18n::languages().collect(),
             locations: profile.locations(&self.dirs),
             options: profile.options,

@@ -2506,7 +2506,7 @@ pub(crate) fn is_resource(this: This) -> bool {
 
 /// The host's description of the texture the title describes with `desc`:
 /// what [`host_texture`] makes it with.
-fn host_desc(desc: &ResourceDesc) -> ResourceDesc {
+fn host_desc(desc: &ResourceDesc) -> Option<ResourceDesc> {
     const PC_FLAGS: u32 = 0xf; // render target, depth, UAV, no shader access
     let mut d = *desc;
     d.layout = 0;
@@ -2522,6 +2522,11 @@ fn host_desc(desc: &ResourceDesc) -> ResourceDesc {
         d.flags &= !UNORDERED;
     }
     d.format = pc_format(d.format);
+    if d.format == 89 && !crate::d3dmetal::backend().texture(d.format) {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| tracing::warn!("D3DMetal: XR bias textures have no supported host format, skipping the host copy"));
+        return None;
+    }
     const TARGET: u32 = 1;
     if d.flags & (TARGET | UNORDERED) != 0 {
         d.format = target_format(d.format);
@@ -2537,7 +2542,7 @@ fn host_desc(desc: &ResourceDesc) -> ResourceDesc {
     if d.flags & UNORDERED != 0 && SRGB.iter().any(|&(srgb, _)| srgb == d.format) {
         d.format = family(d.format);
     }
-    d
+    Some(d)
 }
 
 /// A host texture like the title's: same description, in GPU memory,
@@ -2566,7 +2571,7 @@ fn host_texture(
         return None;
     }
     let host = crate::host::host()?;
-    let d = host_desc(desc);
+    let d = host_desc(desc)?;
     const TARGET: u32 = 1;
     const DEPTH: u32 = 2;
     const UNORDERED: u32 = 4;
@@ -3152,8 +3157,9 @@ pub(crate) extern "system" fn create_at_address(
                 crate::poolheap::buffer_desc(size),
                 Box::default(),
             );
-        } else if let Some(title) = footprint(&desc) {
-            let d = host_desc(&desc);
+        } else if let Some(title) = footprint(&desc)
+            && let Some(d) = host_desc(&desc)
+        {
             // SAFETY: the description has the host layout (as in
             // `host_texture`).
             let plain = unsafe { std::ptr::from_ref(&d).cast::<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC>().read() };
@@ -3416,7 +3422,7 @@ pub(crate) fn placed_host_desc(desc: &[u32; 14]) -> Option<windows::Win32::Graph
     if d.dimension == BUFFER {
         return None;
     }
-    let d = host_desc(&d);
+    let d = host_desc(&d)?;
     // SAFETY: the description has the host layout (checked size, same
     // fields).
     Some(unsafe { std::ptr::from_ref(&d).cast::<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC>().read() })

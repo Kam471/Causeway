@@ -64,6 +64,9 @@ pub(crate) fn casts_for(format: u32, flags: u32, samples: u32, title: &[u32]) ->
             casts.push(f);
         }
     }
+    if !casts.is_empty() {
+        crate::d3dmetal::backend().filter_casts(&mut casts);
+    }
     casts
 }
 

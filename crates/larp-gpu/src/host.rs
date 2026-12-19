@@ -6908,8 +6908,9 @@ impl Host {
                     )
                     .is_ok()
             };
-            let supported = ok && options.DepthBoundsTestSupported.as_bool();
-            tracing::info!(supported, "host device: depth bounds test");
+            let reported = ok && options.DepthBoundsTestSupported.as_bool();
+            let supported = crate::d3dmetal::backend().depth_bounds(reported);
+            tracing::info!(reported, supported, "host device: depth bounds test");
             supported
         })
     }
@@ -12846,6 +12847,11 @@ impl HostList {
     /// atomics, at least two in a row for every clamp; in mapped memory on
     /// a card of its own each of them crosses the bus.
     fn make_card_budget(&self) -> Option<ID3D12Resource> {
+        // D3DMetal can accept WriteBufferImmediate without writing. In
+        // that case budget() zeros and uses its CPU-mapped words directly.
+        if !crate::d3dmetal::backend().immediate_writes() {
+            return None;
+        }
         if !crate::perf_flags::draw_fast() {
             self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
         }

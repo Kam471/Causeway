@@ -49,6 +49,7 @@ fi
 cargo build --release --locked -p larp
 target/release/larp --help >/dev/null
 target/release/larp config
+target/release/larp metal-info
 (
   cd launcher
   npm ci --no-audit --no-fund
@@ -70,6 +71,7 @@ codesign --verify --deep --strict "$app"
 temp_home=$(mktemp -d)
 trap 'rmdir "$temp_home" 2>/dev/null || true' EXIT
 HOME="$temp_home" "$exe" --dry-run
+"$exe" --metal-info
 if [[ $hardware == yes ]]; then
   cargo test --locked -p larp-metal gpu_matches_reference -- --ignored --nocapture
   cargo test --locked -p larp-gpu gpu_draw_checks_both_triangles -- --ignored --nocapture

@@ -81,7 +81,7 @@ impl Session {
         guard
             .try_lock()
             .context("Another Causeway session is using this profile")?;
-        for dir in [&dirs.logs, &dirs.data, &dirs.cache] {
+        for dir in [&dirs.logs, &dirs.data, &profile.cache_dir(dirs)] {
             fs::create_dir_all(dir)?;
         }
         let kind = match action {

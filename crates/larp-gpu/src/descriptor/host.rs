@@ -3841,6 +3841,9 @@ fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordere
         format.0 = linear as i32;
     }
     let view = format.as_ref().map_or(0, |f| f.0 as u32);
+    if view == 89 && !crate::d3dmetal::backend().texture(view) {
+        return false;
+    }
     if view == 0 {
         return !typeless && stores(own, unordered);
     }

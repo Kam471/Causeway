@@ -349,6 +349,10 @@ pub fn check(present: bool) -> Result<()> {
         "D3D12: feature level {level} device created (Wine: {}).",
         host::on_wine()
     );
+    println!(
+        "D3D12: compatibility profile {:?}.",
+        crate::d3dmetal::backend()
+    );
     let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
         HighestShaderModel: D3D_SHADER_MODEL_6_6,
     };

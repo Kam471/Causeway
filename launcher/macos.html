@@ -18,6 +18,7 @@
     </div>
     <nav aria-label="Pages">
       <button data-page="play" aria-current="page"><i data-icon="play"></i>Play</button>
+      <button data-page="mac"><i data-icon="chip"></i>Mac setup</button>
       <button data-page="settings"><i data-icon="settings"></i>Settings<kbd>⌘,</kbd></button>
       <button data-page="console"><i data-icon="console"></i>Console<kbd>⌘L</kbd></button>
     </nav>
@@ -61,6 +62,44 @@
         </select>
         <button id="check" aria-describedby="readiness" disabled>Test layer</button>
       </div>
+    </section>
+
+    <section id="mac" aria-labelledby="mac-title" hidden>
+      <h1 id="mac-title" tabindex="-1">Mac setup</h1>
+      <h2>Hardware</h2>
+      <div class="group"><div class="row"><p id="hardware" role="status">Reading this Mac…</p></div></div>
+      <p class="hint">Metal features describe this Mac. Use the D3D12 frame test to check what Wine exposes.</p>
+      <h2>Compatibility</h2>
+      <div class="group" id="mac-options">
+        <div class="row">
+          <div class="detail"><label for="backend">Wine profile</label>
+            <p id="backend-note">Uses your existing graphics libraries.</p></div>
+          <select id="backend" aria-describedby="backend-note">
+            <option value="configured">As configured</option><option value="metal">D3DMetal + Rosetta</option>
+          </select>
+        </div>
+        <div class="row">
+          <div class="detail"><label for="limits">Limit memory and shader workers</label><p id="limits-note"></p></div>
+          <input type="checkbox" role="switch" id="limits" aria-describedby="limits-note">
+        </div>
+        <div class="row">
+          <label for="resolution">Display resolution</label>
+          <select id="resolution"><option value="">Display default</option>
+            <option value="1280x720">1280 × 720</option><option value="1600x900">1600 × 900</option>
+            <option value="1920x1080">1920 × 1080</option><option value="2560x1440">2560 × 1440</option>
+          </select>
+        </div>
+        <div class="row">
+          <label for="rays">Ray tracing</label>
+          <select id="rays"><option value="">In-game setting</option><option value="off">Off</option>
+            <option value="reduced">Reduced</option><option value="full">Full</option></select>
+        </div>
+      </div>
+      <div class="below">
+        <p id="preset-note">Try Series S at 720p and 30 FPS with ray tracing off. Keeps your Wine profile.</p>
+        <button id="baseline" aria-describedby="preset-note" disabled>Apply test settings</button>
+      </div>
+      <p id="mac-saved" class="hint" role="status"></p>
     </section>
 
     <section id="settings" aria-labelledby="settings-title" hidden>

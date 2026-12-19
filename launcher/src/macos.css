@@ -96,6 +96,9 @@ p { color: var(--muted); line-height: 1.45; font-size: 12px; overflow-wrap: anyw
 .below { margin: 12px 3px 0; gap: 8px; }
 .below p { flex: 1; padding-right: 6px; }
 .hint { margin: 9px 2px; }
+#hardware { white-space: pre-line; color: var(--ink); }
+#mac-options select { min-width: 174px; }
+#mac-saved:empty { display: none; }
 #notice { gap: 6px; padding: 6px 8px 6px 14px; border: 1px solid currentColor; border-radius: 10px; margin-bottom: 14px; overflow-wrap: anywhere; }
 #message { flex: 1; }
 #notice button { color: inherit; }

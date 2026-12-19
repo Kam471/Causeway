@@ -37,6 +37,7 @@ cargo test --workspace --all-features --locked
 cargo build --release --locked -p larp
 target/release/larp --help
 target/release/larp config
+target/release/larp metal-info
 target/release/larp metal-check
 target/release/larp metal-draw
 ```
@@ -87,6 +88,13 @@ target is macOS 13. Testing was on arm64 macOS 27.2. Older versions and Intel Ma
   Windows runtime switches, launcher defaults and the packaged launch script unchanged.
 
 ## Use the launcher
+
+**Mac setup** reports the OS, CPU, memory, the highest Apple GPU family recognized by
+this build, and Metal capabilities. No serial number or hostname is collected. The same
+report is available from `larp metal-info` or the app's `--metal-info` flag. A missing
+default GPU leaves the offline tools available. The native Metal ray tracing API can be
+present without hardware acceleration. Check DirectX ray tracing and mesh shaders inside
+Wine separately. There is no chip-name allowlist.
 
 **Check Metal** runs both tests on the Mac itself. Open **Results** for the device,
 transfer timings and draw result. **Settings** (⌘,) controls the next launch and opens folders in Finder.
@@ -178,6 +186,51 @@ absolute paths. The prefix must also map the system temporary folder. From
 `launcher/src-tauri`, run `cargo test --locked wine_guest_receives_the_mapped_mac_profile -- --ignored`.
 This uses a disposable Mac profile, verifies that `config` prints the exact mapped cache
 and data paths, then runs the CPU test. It leaves the selected prefix in place.
+
+### D3DMetal compatibility
+
+**As configured** preserves the existing Wine setup. Select **D3DMetal + Rosetta** only
+if your Wine installation already uses D3DMetal. This requests AVX exposure with
+`ROSETTA_ADVERTISE_AVX=1`, sets `LARP_D3DMETAL=1` and places this profile's caches in
+`cache/d3dmetal/`. Data and saves stay in their existing location. The launcher leaves
+Wine's library selection and `WINEDLLOVERRIDES` alone. It cannot add missing CPU features,
+install Rosetta or enable D3DMetal in a bottle. Switch back to **As configured** to undo
+the overrides. For a direct Windows guest command under Wine, set the two variables in
+the environment of that process.
+
+The opt-in path implements three workarounds based on
+[WinMac's D3DMetal findings](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/docs/macos.md).
+
+- Filter XR bias and two packed YUV formats from cast lists, keeping other aliases. Skip
+  host textures and views in XR bias format to avoid Metal validation failure. This
+  can leave content missing if that format is needed.
+- Use the existing unsupported-depth-bounds path. The draw passes at all depths for
+  this test. Ordinary depth and stencil testing still apply.
+- Keep indirect counters in the existing mapped buffer so CPU zeroing works even when
+  `WriteBufferImmediate` has no effect.
+
+These changes require a guest built with the switch. A line in **Console** shows the
+selected compatibility profile during **D3D12 frame**. The profile identifies the
+requested workarounds. It cannot identify the installed driver. Verify visuals on a real
+Mac before relying on these changes. No shader translation key changed.
+
+### Start with a smaller workload
+
+**Apply test settings** chooses Series S, a 1280 × 720 display, 30 FPS and ray tracing off.
+It preserves your Wine profile, intro, language and memory choice. Restore **Display
+default** and **In-game setting** on Mac setup, then set the console and frame rate in
+Settings. Turning ray tracing off can change lighting and cannot supply missing mesh
+shader support. These settings are test inputs, with no measured speedup.
+
+**Limit memory and shader workers** is a separate experiment for unified memory.
+Before launch the app shows the GPU budget, streaming budget and worker count. It uses
+the lower of 40% of RAM and Metal's recommended working set, rounded down to 256 MiB,
+for `--card-budget`. The `--stream-budget` is half that, rounded down to 256 MiB and
+capped at 4096 MiB. The layer uses either budget only to lower its own. The worker count
+is half the logical CPUs, rounded down and clamped to 1–8. These controls do not bound
+the entire process. Watch memory pressure in Activity Monitor. Switch them off to use
+the existing layer defaults. Macs with very little memory may run the probes and still
+be unable to fit the game.
 
 ## Measure a synthetic transfer
 

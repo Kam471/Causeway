@@ -209,6 +209,9 @@ enum Command {
         present: bool,
     },
     #[cfg(target_os = "macos")]
+    /// Report Mac memory and native Metal capabilities without running a workload.
+    MetalInfo,
+    #[cfg(target_os = "macos")]
     /// Verify a synthetic rectangle across two offscreen Metal render passes.
     MetalDraw,
     #[cfg(target_os = "macos")]
@@ -366,6 +369,11 @@ fn main() -> Result<()> {
         Command::GuestCheck { graphics, present } => guest::run(graphics || present, present),
         Command::Config => show_config(),
         #[cfg(target_os = "macos")]
+        Command::MetalInfo => {
+            println!("{}", larp_gpu::metal::system_info());
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
         Command::MetalDraw => {
             let device = larp_gpu::metal::check_draw()?;
             println!("Synthetic rectangle on {device}. Both render passes matched the CPU reference.");
@@ -453,6 +461,7 @@ mod macos_cli_tests {
     fn offers_metal_without_advertising_windows_execution() {
         assert!(matches!(Cli::try_parse_from(["larp", "metal-check"]).unwrap().command, Command::MetalCheck { .. }));
         assert!(matches!(Cli::try_parse_from(["larp", "metal-draw"]).unwrap().command, Command::MetalDraw));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-info"]).unwrap().command, Command::MetalInfo));
         assert!(Cli::try_parse_from(["larp", "metal-draw", "--csv"]).is_err());
         for (flag, count) in [("--samples", "0"), ("--samples", "100001"), ("--warmup", "10001")] {
             assert!(Cli::try_parse_from(["larp", "metal-check", flag, count]).is_err());

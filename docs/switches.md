@@ -27,6 +27,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_ULTRAWIDE_HUD` | ultrawide hud | hud in the corners of a 32:9 screen. turn off if it looks stretched | off |
 | `LARP_BORDERLESS_EXACT` | borderless covers the monitor | the borderless window always covers the whole monitor | on: 1 |
 | `LARP_NO_TEARING` | no tearing | vsync-style presents | off |
+| `LARP_D3DMETAL` | D3DMetal compatibility | Only `1` under Wine enables the [Mac profile](macos.md#d3dmetal-compatibility). Filters unsupported cast formats, refuses XR bias textures, disables depth bounds and uses mapped draw counters. Off for native Windows and unconfigured Wine to preserve other drivers. Based on the D3DMetal notes from WinMac 9f4adbb9. | off |
 
 ## picture
 

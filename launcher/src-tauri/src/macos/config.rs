@@ -11,6 +11,7 @@ use larp_core::{config::MacDirs, ensure_outside_repo, i18n};
 use serde::{Deserialize, Serialize};
 
 use super::drives::Drives;
+use super::hardware::{Limits, hardware};
 
 const TITLE: &str = "game_scarlett_master.exe";
 const LAYER: &str = "play/bin/larp.exe";
@@ -54,6 +55,11 @@ pub struct Options {
     pub intro: bool,
     pub frame_rate: Option<u16>,
     pub language: Option<String>,
+    #[serde(rename = "d3dMetal")]
+    pub d3d_metal: bool,
+    pub shared_limits: bool,
+    pub resolution: Option<String>,
+    pub ray_tracing: Option<String>,
 }
 
 impl Options {
@@ -68,6 +74,20 @@ impl Options {
                 "Choose a supported menu language."
             );
         }
+        ensure!(
+            matches!(
+                self.resolution.as_deref(),
+                None | Some("1280x720" | "1600x900" | "1920x1080" | "2560x1440")
+            ),
+            "Choose a listed resolution or the display default."
+        );
+        ensure!(
+            matches!(
+                self.ray_tracing.as_deref(),
+                None | Some("off" | "reduced" | "full")
+            ),
+            "Choose a listed ray tracing setting."
+        );
         Ok(())
     }
 }
@@ -90,6 +110,14 @@ pub struct Location {
 }
 
 impl Profile {
+    pub fn cache_dir(&self, dirs: &MacDirs) -> PathBuf {
+        if self.options.d3d_metal {
+            dirs.cache.join("d3dmetal")
+        } else {
+            dirs.cache.clone()
+        }
+    }
+
     pub fn load(dirs: &MacDirs) -> Result<Self> {
         let path = dirs.support.join("macos.json");
         ensure_outside_repo(&path)?;
@@ -170,7 +198,7 @@ impl Profile {
                     .path(&dirs.data)
                     .context("Cannot map the Mac data folder")?;
                 drives
-                    .path(&dirs.cache)
+                    .path(&self.cache_dir(dirs))
                     .context("Cannot map the Mac cache folder")?;
                 return Ok(());
             }
@@ -248,12 +276,22 @@ impl Profile {
     /// Prepare direct argv and environment values. Never run a shell or inherit
     /// a Windows tuning profile, a mod list or a co-op invite from the parent.
     pub fn command(&self, dirs: &MacDirs, action: Action) -> Result<Command> {
+        self.command_with_limits(dirs, action, hardware().limits)
+    }
+
+    pub(super) fn command_with_limits(
+        &self,
+        dirs: &MacDirs,
+        action: Action,
+        limits: Option<Limits>,
+    ) -> Result<Command> {
         self.options.validate()?;
         let package = self.validate(Selection::Package)?;
         let wine = self.validate(Selection::Wine)?;
         let prefix = self.validate(Selection::Prefix)?;
         let drives = Drives::read(prefix)?;
-        for dir in [&dirs.data, &dirs.cache, &dirs.logs] {
+        let cache = self.cache_dir(dirs);
+        for dir in [&dirs.data, &dirs.cache, &cache, &dirs.logs] {
             ensure_outside_repo(dir)?;
         }
         let mut command = Command::new(wine);
@@ -282,9 +320,16 @@ impl Profile {
             .env(
                 "LARP_CACHE_DIR",
                 drives
-                    .path(&dirs.cache)
+                    .path(&cache)
                     .context("Cannot map the Mac cache folder")?,
             );
+        if self.options.d3d_metal {
+            // The chosen runtime owns DLL selection. Never copy libraries
+            // into a prefix or replace its WINEDLLOVERRIDES here.
+            command
+                .env("ROSETTA_ADVERTISE_AVX", "1")
+                .env("LARP_D3DMETAL", "1");
+        }
         if action != Action::Play {
             command.env("LARP_NO_MESSAGEBOX", "1");
             match action {
@@ -324,6 +369,23 @@ impl Profile {
         }
         if let Some(fps) = self.options.frame_rate {
             command.env("LARP_FRAME_RATE", fps.to_string());
+        }
+        if let Some(resolution) = &self.options.resolution {
+            command.env("LARP_RESOLUTION", resolution);
+        }
+        if let Some(ray_tracing) = &self.options.ray_tracing {
+            command.env("LARP_RAY_TRACING", ray_tracing);
+        }
+        if self.options.shared_limits {
+            let limits = limits.context(
+                "Cannot read unified memory limits. Turn off shared memory limits in Mac setup.",
+            )?;
+            command
+                .arg("--card-budget")
+                .arg(limits.card_mib.to_string())
+                .arg("--stream-budget")
+                .arg(limits.stream_mib.to_string())
+                .env("LARP_PIPELINE_WORKERS", limits.workers.to_string());
         }
         if let Some(tag) = &self.options.language {
             command.env(i18n::LANGUAGE, tag);

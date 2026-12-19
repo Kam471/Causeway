@@ -23,8 +23,13 @@ try {
   await page.addInitScript(() => {
     const overview = {
       version: 'test', architecture: 'aarch64',
+      hardware: {
+        report: 'macOS test · Synthetic CPU · 10 logical CPUs · 16384 MiB RAM\nTest GPU · Apple GPU family 8\nUnified memory yes · Recommended working set 10000 MiB · Max buffer 8000 MiB\nBC textures available · Metal ray tracing API available · Samples 1×, 2×, 4×',
+        limits: { cardMib: 6400, streamMib: 3072, workers: 5 },
+      },
       languages: [['en', 'English'], ['fr', 'Français']],
-      options: { seriesS: false, intro: false, language: null, frameRate: null },
+      options: { seriesS: false, intro: false, language: null, frameRate: null,
+        d3dMetal: false, sharedLimits: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback
@@ -118,7 +123,8 @@ try {
   await page.selectOption('#console-model', 's')
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
-    { seriesS: true, language: 'fr', intro: true, frameRate: 40 })
+    { seriesS: true, language: 'fr', intro: true, frameRate: 40,
+      d3dMetal: false, sharedLimits: false, resolution: null, rayTracing: null })
   await mock({ fail: 'mac_options' })
   await page.selectOption('#rate', '30')
   await page.waitForSelector('#notice')
@@ -128,6 +134,23 @@ try {
   await mock({ fail: null })
   for (const folder of ['data', 'cache', 'logs', 'settings']) await click(`#settings [data-folder="${folder}"]`)
   assert.deepEqual((await calls('mac_finder')).map(c => c.args.folder), ['data', 'cache', 'logs', 'settings'])
+
+  await click('[data-page=mac]')
+  assert.match(await text('#hardware'), /16384 MiB/)
+  assert.match(await text('#limits-note'), /6400 MiB/)
+  await fits()
+  await page.selectOption('#backend', 'metal')
+  await click('#limits')
+  await page.selectOption('#resolution', '1920x1080')
+  await page.selectOption('#rays', 'reduced')
+  assert.match(await text('#backend-note'), /AVX/)
+  await click('#baseline')
+  assert.deepEqual((await calls('mac_options')).at(-1).args.options,
+    { seriesS: true, language: 'fr', intro: true, frameRate: 30,
+      d3dMetal: true, sharedLimits: true, resolution: '1280x720', rayTracing: 'off' })
+  await menu('settings')
+  assert.equal(await page.inputValue('#rate'), '30')
+  assert.equal(await page.inputValue('#console-model'), 's')
 
   await mock({ cancel: true })
   await menu('game')

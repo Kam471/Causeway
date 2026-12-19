@@ -25,9 +25,12 @@ include!("win32.rs");
 // check texture transfers, but does not yet record D3D12.X command lists.
 pub mod console;
 
+#[cfg(any(windows, test))]
+mod d3dmetal;
+
 #[cfg(target_os = "macos")]
 pub mod metal {
-    pub use larp_metal::{Report, Timings, check};
+    pub use larp_metal::{Report, SystemInfo, Timings, check, system_info};
 
     /// Exercise the same rectangle expansion the Windows fallback uses.
     pub fn check_draw() -> anyhow::Result<String> {

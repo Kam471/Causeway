@@ -4,13 +4,17 @@ import { coastArt } from './coast'
 import { icons } from './icons'
 import './macos.css'
 
-type Page = 'play' | 'settings' | 'console'
+type Page = 'play' | 'mac' | 'settings' | 'console'
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
-type Options = { seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null }
+type Options = {
+  seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
+  d3dMetal: boolean; sharedLimits: boolean; resolution: string | null; rayTracing: string | null
+}
 type Overview = {
   version: string
   architecture: string
+  hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   languages: [string, string][]
   locations: Location[]
   options: Options
@@ -24,7 +28,7 @@ const jobs: Record<Action, string> = {
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const button = (id: string) => $<HTMLButtonElement>(id)
 const select = (id: string) => $<HTMLSelectElement>(id)
-const pages: Page[] = ['play', 'settings', 'console']
+const pages: Page[] = ['play', 'mac', 'settings', 'console']
 const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
   game: ['Game folder', 'Contains MicrosoftGame.Config and the game executable.', 'folder'],
   package: ['Causeway folder', 'The Windows package containing play/bin/larp.exe.', 'stack'],
@@ -98,6 +102,18 @@ function pathRow({ selection, path, problem }: Location): HTMLElement {
 function render(snapshot: Overview) {
   overview = snapshot
   $('version').textContent = snapshot.version + ' · ' + snapshot.architecture
+  $('hardware').textContent = snapshot.hardware.report
+  const { limits } = snapshot.hardware
+  $('limits-note').textContent = limits
+    ? `GPU ${limits.cardMib} MiB · Streaming ${limits.streamMib} MiB · ${limits.workers} workers`
+    : 'Unified memory limits unavailable. Use the layer defaults.'
+  select('backend').value = snapshot.options.d3dMetal ? 'metal' : 'configured'
+  $('backend-note').textContent = snapshot.options.d3dMetal
+    ? 'Requires configured D3DMetal. Requests AVX and uses a separate cache.'
+    : 'Uses your existing Wine configuration.'
+  $<HTMLInputElement>('limits').checked = snapshot.options.sharedLimits
+  select('resolution').value = snapshot.options.resolution ?? ''
+  select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
   const field = focused?.dataset.select || focused?.dataset.forget
   $('paths').replaceChildren(...snapshot.locations.map(pathRow))
@@ -125,9 +141,11 @@ function controls() {
   button('metal').textContent = pending === 'metal' ? 'Checking…' : 'Check Metal'
   button('refresh').disabled = !!pending
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
-  for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('#options select, #options input')) {
-    item.disabled = !overview || !!pending
+  button('baseline').disabled = !overview || busy
+  for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('#options :is(select,input), #mac-options :is(select,input)')) {
+    item.disabled = !overview || busy
   }
+  if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
   const kind = select('test-kind').value
   $('readiness').textContent = session.running ? 'Wine is running. Open Console to follow the log.'
     : !canCheck ? 'Choose the package, Wine and prefix to test without a game.'
@@ -147,7 +165,7 @@ async function task(name: string, operation: () => Promise<void>) {
   } catch (error) {
     if (overview && name === 'options') {
       render(overview)
-      $('saved').textContent = 'Changes could not be saved. The previous settings are still selected.'
+      $('saved').textContent = $('mac-saved').textContent = 'Changes could not be saved. The previous settings are still selected.'
     }
     notice(error)
   } finally {
@@ -235,16 +253,23 @@ function runMetal() {
   })
 }
 
-function saveOptions() {
+function saveOptions(baseline = false) {
   const options: Options = {
     seriesS: select('console-model').value === 's',
     frameRate: Number(select('rate').value) || null,
     language: select('language').value || null,
     intro: $<HTMLInputElement>('intro').checked,
+    d3dMetal: select('backend').value === 'metal',
+    sharedLimits: $<HTMLInputElement>('limits').checked,
+    resolution: select('resolution').value || null,
+    rayTracing: select('rays').value || null,
   }
+  if (baseline) Object.assign(options, { seriesS: true, resolution: '1280x720', frameRate: 30, rayTracing: 'off' })
   void task('options', async () => {
     render(await invoke<Overview>('mac_options', { options }))
-    $('saved').textContent = 'Saved on this Mac. Changes apply next time you play.'
+    $('saved').textContent = $('mac-saved').textContent = baseline
+      ? 'Saved Series S, 720p, 30 FPS and ray tracing off. Change the console and frame rate in Settings.'
+      : 'Saved on this Mac for the next launch.'
   })
 }
 
@@ -259,6 +284,7 @@ document.addEventListener('click', event => {
     case 'refresh': case 'retry': void refresh(); break
     case 'dismiss': $('notice').hidden = true; break
     case 'launch': start('play'); break
+    case 'baseline': saveOptions(true); break
     case 'check': {
       const kind = select('test-kind').value
       if (kind === 'check' || kind === 'runtime' || kind === 'graphics') start(kind)
@@ -273,7 +299,8 @@ document.addEventListener('click', event => {
     case 'wine-output': source = 'wine'; renderConsole(); break
   }
 })
-$('options').addEventListener('change', saveOptions)
+$('options').addEventListener('change', () => saveOptions())
+$('mac-options').addEventListener('change', () => saveOptions())
 $('test-kind').addEventListener('change', controls)
 $('follow').addEventListener('change', () => {
   if ($<HTMLInputElement>('follow').checked) $('output').scrollTop = $('output').scrollHeight

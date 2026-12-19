@@ -206,6 +206,7 @@ fn guest_config_needs_no_game_and_play_keeps_paths_literal() {
         frame_rate: Some(40),
         language: Some("en".into()),
         intro: false,
+        ..Default::default()
     };
     let command = profile.command(&dirs, Action::Play).unwrap();
     let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
@@ -233,6 +234,93 @@ fn guest_config_needs_no_game_and_play_keeps_paths_literal() {
     assert_eq!(args.len(), 2);
     assert_eq!(args[1], "config");
     assert!(!dirs.support.exists());
+}
+
+#[test]
+fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    let limits = Some(hardware::Limits {
+        card_mib: 6400,
+        stream_mib: 3072,
+        workers: 5,
+    });
+    let old: Options = serde_json::from_str(r#"{"seriesS":true,"frameRate":30}"#).unwrap();
+    assert!(!old.d3d_metal && !old.shared_limits);
+    assert_eq!(profile.cache_dir(&dirs), dirs.cache);
+    let command = profile
+        .command_with_limits(&dirs, Action::Play, limits)
+        .unwrap();
+    assert!(!command.get_envs().any(|(k, v)| (k == "LARP_D3DMETAL"
+        || k == "ROSETTA_ADVERTISE_AVX"
+        || k == "LARP_PIPELINE_WORKERS")
+        && v.is_some()));
+    for bad in [
+        Options {
+            resolution: Some("0x0".into()),
+            ..Default::default()
+        },
+        Options {
+            ray_tracing: Some("arbitrary".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(bad.validate().is_err());
+    }
+    profile.options = Options {
+        d3d_metal: true,
+        shared_limits: true,
+        ray_tracing: Some("off".into()),
+        resolution: Some("1280x720".into()),
+        ..old
+    };
+    profile.save(&dirs).unwrap();
+    assert_eq!(profile, Profile::load(&dirs).unwrap());
+    assert_eq!(profile.cache_dir(&dirs), dirs.cache.join("d3dmetal"));
+    assert!(
+        profile
+            .command_with_limits(&dirs, Action::Play, None)
+            .is_err()
+    );
+    for action in [Action::Play, Action::Check, Action::Graphics] {
+        let command = profile
+            .command_with_limits(
+                &dirs,
+                action,
+                if action == Action::Play { limits } else { None },
+            )
+            .unwrap();
+        let env: std::collections::BTreeMap<_, _> = command
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
+            .collect();
+        assert_eq!(env["LARP_D3DMETAL"], "1");
+        assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
+        assert!(!env.contains_key("WINEDLLOVERRIDES"));
+        assert!(env["LARP_CACHE_DIR"].ends_with(r"\cache\d3dmetal"));
+        if action == Action::Play {
+            assert_eq!(env["LARP_RAY_TRACING"], "off");
+            assert_eq!(env["LARP_PIPELINE_WORKERS"], "5");
+            assert_eq!(env["LARP_RESOLUTION"], "1280x720");
+            let args: Vec<_> = command.get_args().skip(6).collect();
+            assert_eq!(
+                args,
+                [
+                    "--card-budget",
+                    "6400",
+                    "--stream-budget",
+                    "3072",
+                    "--",
+                    "-skipToIIS"
+                ]
+            );
+        } else {
+            assert!(!env.contains_key("LARP_RAY_TRACING"));
+            assert!(!env.contains_key("LARP_PIPELINE_WORKERS"));
+            assert!(!command.get_args().any(|a| a == "--stream-budget"));
+        }
+    }
 }
 
 #[test]

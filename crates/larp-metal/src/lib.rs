@@ -15,6 +15,10 @@ mod draw;
 pub use draw::draw_rect;
 #[cfg(target_os = "macos")]
 mod target;
+#[cfg(any(target_os = "macos", test))]
+mod info;
+#[cfg(target_os = "macos")]
+pub use info::{SystemInfo, system_info};
 
 #[cfg(any(test, target_os = "macos"))]
 mod fixture {

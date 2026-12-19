@@ -181,6 +181,10 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 pub fn run() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|a| a == "--metal-info") {
+        println!("{}", super::hardware::hardware().report);
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--metal-check") {
         println!("{}", check_metal()?.summary);
         return Ok(());
