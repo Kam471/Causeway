@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 118] = [
+const RUNTIME_ONLY: [&str; 119] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -160,6 +160,9 @@ const RUNTIME_ONLY: [&str; 118] = [
     // Ray tracing update revalidation (LARP_RT_UPDATE_REVALIDATE, larpcity PR #6887):
     // build-record bookkeeping only; no pipeline description follows from it.
     "LARP_RT_UPDATE_REVALIDATE",
+    // Reusing decoded RT input pages (LARP_RT_DECODE_POOL, larpcity #340): transient
+    // buffer pooling only; no pipeline description follows from it.
+    "LARP_RT_DECODE_POOL",
     // DXGI non-local memory pressure (LARP_CARD_NONLOCAL_PRESSURE, larpcity PR #6911):
     // placement and log bookkeeping only; no pipeline description follows from it.
     "LARP_CARD_NONLOCAL_PRESSURE",

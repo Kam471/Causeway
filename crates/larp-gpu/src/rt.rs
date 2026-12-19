@@ -158,6 +158,7 @@ const NONE: u32 = u32::MAX;
 /// the empty top level and the counters' buffer.
 struct Ready {
     device: ID3D12Device5,
+    decoded: Mutex<Vec<Arc<DecodePage<ID3D12Resource>>>>,
     decode: Pass,
     positions: Pass,
     /// The empty top level (built and run before anything could bind it),
@@ -334,6 +335,7 @@ fn make_ready() -> Option<Ready> {
     let counts_gpu = unsafe { counts.GetGPUVirtualAddress() };
     Some(Ready {
         device,
+        decoded: Mutex::new(Vec::new()),
         decode,
         positions,
         empty,
@@ -3901,6 +3903,159 @@ fn rt_batch() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_RT_BATCH").map_or(true, |v| v.trim() != "0"))
 }
 
+/// `LARP_RT_DECODE_POOL` (default on; `0`, `off`, `false` or `no` restores the old
+/// fresh decoded-input buffer per call): reuse transient decoded index/position
+/// pages across calls. From larpcity #340 (ExzoTikStyle, GPL-3.0-or-later), adapted
+/// to this tree's card-memory pressure signal (`crate::cardmem::pressed`).
+fn decode_pool_flag(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn decode_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = decode_pool_flag(std::env::var("LARP_RT_DECODE_POOL").ok().as_deref());
+        tracing::info!(
+            on,
+            "ray tracing: decoded input page pool (LARP_RT_DECODE_POOL; 0/off/false/no restores a fresh buffer per call)"
+        );
+        on
+    })
+}
+
+// One page per run: the UAV -> SRV transition covers the entire resource.
+// Buffers decay to COMMON after execution and promote on the next UAV write.
+// Bound retained memory to 64 MiB. Larger or excess runs remain list-owned.
+const DECODE_PAGE_LIMIT: u64 = 8 << 20;
+const DECODE_SLOTS: usize = 8;
+
+struct DecodePage<R> {
+    bytes: u64,
+    resource: R,
+}
+
+/// Page cap under this tree's card-memory pressure signal. Upstream's commit
+/// pressure halves the pool when tight and keeps none when critical; here
+/// `cardmem::pressed()` (near budget or spilling on a discrete adapter) selects
+/// half, and the last look's figures select none when over the local budget
+/// (a zero budget is no figure).
+fn decode_slots_for(pressed: bool, (used, budget): (u64, u64)) -> usize {
+    if !pressed {
+        DECODE_SLOTS
+    } else if budget != 0 && used >= budget {
+        0
+    } else {
+        DECODE_SLOTS / 2
+    }
+}
+
+fn decode_slots() -> usize {
+    decode_slots_for(crate::cardmem::pressed(), crate::cardmem::pressure_figures())
+}
+
+fn decode_page<R>(
+    pool: &Mutex<Vec<Arc<DecodePage<R>>>>,
+    bytes: u64,
+    limit: usize,
+    mut make: impl FnMut(u64) -> Option<R>,
+) -> Option<Arc<DecodePage<R>>> {
+    let bytes = bytes.checked_next_multiple_of(256)?;
+    let mut pages = pool.lock().unwrap_or_else(|e| e.into_inner());
+    // Reset drops the list's lease under its deferred mutex. Keep a pool
+    // reference to every busy page so reset cannot run its COM destructor.
+    let excess = pages.len().saturating_sub(limit);
+    let trimmed: Vec<_> = pages.extract_if(.., |p| Arc::strong_count(p) == 1)
+        .take(excess)
+        .collect();
+    // The pool is the only source of new leases. A recorded list holds its
+    // Arc until reset after completion or discard, including on early exits.
+    let hit = pages.iter().take(limit)
+        .filter(|p| p.bytes >= bytes && Arc::strong_count(p) == 1)
+        .min_by_key(|p| p.bytes)
+        .cloned();
+    drop(pages);
+    drop(trimmed);
+    if hit.is_some() {
+        return hit;
+    }
+    // The card budget can run out even when system commit is normal.
+    let resource = make(bytes).or_else(|| {
+        let mut pages = pool.lock().unwrap_or_else(|e| e.into_inner());
+        let evicted: Vec<_> = pages.extract_if(.., |p| Arc::strong_count(p) == 1).collect();
+        drop(pages);
+        if evicted.is_empty() {
+            return None;
+        }
+        drop(evicted);
+        make(bytes)
+    })?;
+    let page = Arc::new(DecodePage { bytes, resource });
+    if limit != 0 && bytes <= DECODE_PAGE_LIMIT {
+        let mut pages = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pages.len() < limit {
+            pages.push(page.clone());
+        } else if let Some(slot) = pages.iter_mut().find(|p| p.bytes < bytes && Arc::strong_count(p) == 1) {
+            let old = std::mem::replace(slot, page.clone());
+            drop(pages);
+            drop(old);
+        }
+    }
+    Some(page)
+}
+
+fn finish_decodes(
+    l: &HostList,
+    decoded: Option<&ID3D12Resource>,
+    written: &[ID3D12Resource],
+    instances: Option<(&ID3D12Resource, &ID3D12Resource)>,
+) {
+    if decoded.is_none() && written.is_empty() {
+        return;
+    }
+    // Disjoint index and position slices share one transition. Only instance
+    // dispatches write the pool and counts. The build pre-barrier still orders
+    // earlier shader writes before position copies and builds.
+    let mut barriers = Vec::with_capacity(written.len() + usize::from(decoded.is_some()) + 2);
+    if let Some((pool, counts)) = instances {
+        barriers.push(uav_barrier_for(pool));
+        barriers.push(uav_barrier_for(counts));
+    }
+    barriers.extend(decoded.into_iter().chain(written).map(|w| {
+        transition(w, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+    }));
+    // SAFETY: an open list, live buffers in unordered access.
+    unsafe { l.list.ResourceBarrier(&barriers) };
+    for w in written {
+        l.keep(w);
+    }
+}
+
+/// The barriered modes for recorded ray-tracing calls. This tree records the
+/// legacy path; `Deferred` keeps the shared instance-wait rule ready for the
+/// deferred RT barrier port, which is not in this tree yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RtBarrierMode {
+    Legacy,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Deferred,
+}
+
+impl RtBarrierMode {
+    #[inline]
+    fn for_list(_list: &HostList) -> Self {
+        Self::Legacy
+    }
+
+    fn needs_instance_wait(self, has_tables: bool) -> bool {
+        match self {
+            Self::Legacy | Self::Deferred => has_tables,
+        }
+    }
+}
+
 /// [`record`] on the host list `l`; whether a pass of ours ran.
 fn record_jobs(ready: &Ready, l: &HostList, jobs: &mut [Job], rehydrate: bool) -> bool {
     let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
@@ -3927,13 +4082,26 @@ fn record_jobs(ready: &Ready, l: &HostList, jobs: &mut [Job], rehydrate: bool) -
             indices + j.positions.iter().map(|p| (u64::from(p.2) * 12).next_multiple_of(256)).sum::<u64>()
         })
         .sum();
+    let pool_decodes = decode_pool();
+    let out = if decoded > 0 {
+        if pool_decodes {
+            decode_page(&ready.decoded, decoded, decode_slots(), |size| {
+                buffer(size, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
+            })
+        } else {
+            buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
+                .map(|resource| Arc::new(DecodePage { bytes: decoded, resource }))
+        }
+    } else {
+        None
+    };
     let mut passes = false;
     let mut written: Vec<ID3D12Resource> = Vec::new();
     if decoded > 0
-        && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
+        && let Some(out) = out.as_ref()
     {
         // SAFETY: a live buffer.
-        let base = unsafe { out.GetGPUVirtualAddress() };
+        let base = unsafe { out.resource.GetGPUVirtualAddress() };
         let mut at = 0u64;
         if jobs.iter().any(|j| !j.decodes.is_empty()) {
             ready.decode.bind(l);
@@ -3982,7 +4150,9 @@ fn record_jobs(ready: &Ready, l: &HostList, jobs: &mut [Job], rehydrate: bool) -
             }
         }
         passes = true;
-        written.push(out);
+        if !pool_decodes {
+            written.push(out.resource.clone());
+        }
     } else if decoded > 0 {
         // No buffer: the structures with packed indices or quantised positions get none.
         for job in jobs.iter_mut() {
@@ -4091,7 +4261,22 @@ fn record_jobs(ready: &Ready, l: &HostList, jobs: &mut [Job], rehydrate: bool) -
         tables.push((k, out.clone(), holds.clone(), ranges.clone()));
         written.push(out);
     }
-    if !written.is_empty() {
+    if pool_decodes {
+        let mode = RtBarrierMode::for_list(l);
+        finish_decodes(
+            l,
+            out.as_ref().map(|p| &p.resource),
+            &written,
+            mode.needs_instance_wait(!tables.is_empty()).then_some((&ready.copies._pool, &ready.counts)),
+        );
+        if let Some(page) = out {
+            match Arc::try_unwrap(page) {
+                // Uncached overflow follows the normal transient resource path.
+                Ok(page) => l.keep(&page.resource),
+                Err(lease) => l.hold(Box::new(lease)),
+            }
+        }
+    } else if !written.is_empty() {
         let mut barriers = Vec::with_capacity(written.len() + 2);
         barriers.push(uav_barrier_for(&ready.counts));
         barriers.push(uav_barrier_for(&ready.copies._pool));
@@ -6662,6 +6847,122 @@ mod live_parts_tests {
             let blob = code.expect("compiled DXBC blob");
             // SAFETY: valid COM blob returned by D3DCompile.
             assert!(unsafe { blob.GetBufferSize() } > 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod decode_pool_tests {
+    #[test]
+    fn decode_pages_are_aligned_and_exclusive_until_list_release() {
+        let pool = super::Mutex::new(Vec::new());
+        let first = super::decode_page(&pool, 257, super::DECODE_SLOTS, |_| Some(1)).unwrap();
+        assert_eq!(first.bytes, 512);
+        // What `HostList::hold(Box::new(lease))` keeps until reset: the pool's Arc.
+        let held = first.clone();
+        drop(first);
+        let second = super::decode_page(&pool, 256, super::DECODE_SLOTS, |_| Some(2)).unwrap();
+        assert_eq!(second.resource, 2);
+        drop(held);
+        let reused = super::decode_page(&pool, 512, super::DECODE_SLOTS, |_| None).unwrap();
+        assert_eq!(reused.resource, 1);
+        assert!(super::decode_page(&pool, u64::MAX, super::DECODE_SLOTS, |_| Some(3)).is_none());
+    }
+
+    #[test]
+    fn decode_page_releases_idle_pages_before_retrying_allocation() {
+        use std::sync::Arc;
+        let pool = super::Mutex::new(Vec::new());
+        let busy = super::decode_page(&pool, 256, super::DECODE_SLOTS, |_| Some(1)).unwrap();
+        let idle = [2, 3].map(|id| super::decode_page(&pool, 256, super::DECODE_SLOTS, |_| Some(id)).unwrap());
+        let released = idle.each_ref().map(Arc::downgrade);
+        drop(idle);
+        let mut calls = 0;
+        let page = super::decode_page(&pool, 512, super::DECODE_SLOTS, |bytes| {
+            calls += 1;
+            assert_eq!(bytes, 512);
+            if calls == 1 {
+                assert!(released.iter().all(|p| p.upgrade().is_some()));
+                return None;
+            }
+            assert!(released.iter().all(|p| p.upgrade().is_none()));
+            let pages = pool.try_lock().unwrap();
+            assert_eq!(pages.len(), 1);
+            assert!(Arc::ptr_eq(&pages[0], &busy));
+            Some(4)
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(page.unwrap().resource, 4);
+    }
+
+    #[test]
+    fn decode_page_does_not_retry_with_only_busy_pages() {
+        let pool = super::Mutex::new(Vec::new());
+        let busy = super::decode_page(&pool, 256, super::DECODE_SLOTS, |_| Some(1)).unwrap();
+        let mut calls = 0;
+        let page = super::decode_page(&pool, 256, super::DECODE_SLOTS, |_| {
+            calls += 1;
+            None
+        });
+        assert!(page.is_none());
+        assert_eq!(calls, 1);
+        let pages = pool.lock().unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(std::sync::Arc::ptr_eq(&pages[0], &busy));
+    }
+
+    #[test]
+    fn decode_instance_wait_requires_tables_in_both_modes() {
+        use super::RtBarrierMode::{Deferred, Legacy};
+        for mode in [Legacy, Deferred] {
+            assert!(!mode.needs_instance_wait(false), "{mode:?} without tables");
+            assert!(mode.needs_instance_wait(true), "{mode:?} with tables");
+        }
+    }
+
+    #[test]
+    fn decode_pages_grow_within_budget_and_trim_without_invalidating_leases() {
+        let pool = super::Mutex::new(Vec::new());
+        let mut leases: Vec<_> = (0..super::DECODE_SLOTS)
+            .map(|i| super::decode_page(&pool, 256, super::DECODE_SLOTS, |_| Some(i)).unwrap())
+            .collect();
+        leases.pop();
+        let grown = super::decode_page(&pool, 1024, super::DECODE_SLOTS, |_| Some(99)).unwrap();
+        assert_eq!(grown.bytes, 1024);
+        drop(grown);
+        let grown = super::decode_page(&pool, 768, super::DECODE_SLOTS, |_| None).unwrap();
+        assert_eq!(pool.lock().unwrap().len(), super::DECODE_SLOTS);
+        drop(leases);
+        let tight = super::DECODE_SLOTS / 2;
+        assert!(super::decode_page(&pool, 256, tight, |_| None).is_some());
+        assert_eq!(pool.lock().unwrap().len(), tight);
+        let one_off = super::decode_page(&pool, 256, 0, |_| Some(100)).unwrap();
+        assert_eq!((grown.resource, one_off.resource), (99, 100));
+        assert_eq!(pool.lock().unwrap().len(), 1);
+        drop(grown);
+        assert!(super::decode_page(&pool, 256, 0, |_| None).is_none());
+        assert!(pool.lock().unwrap().is_empty());
+        drop(super::decode_page(&pool, super::DECODE_PAGE_LIMIT + 1, super::DECODE_SLOTS, |_| Some(101)));
+        assert!(pool.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn decode_page_cap_halves_under_card_pressure_and_drops_over_budget() {
+        use super::{DECODE_SLOTS, decode_slots_for};
+        assert_eq!(decode_slots_for(false, (0, 0)), DECODE_SLOTS);
+        assert_eq!(decode_slots_for(false, (9 << 30, 10 << 30)), DECODE_SLOTS);
+        assert_eq!(decode_slots_for(true, (9 << 30, 10 << 30)), DECODE_SLOTS / 2);
+        assert_eq!(decode_slots_for(true, (10 << 30, 10 << 30)), 0);
+        assert_eq!(decode_slots_for(true, (0, 0)), DECODE_SLOTS / 2, "zero budget is no figure");
+    }
+
+    #[test]
+    fn decode_pool_switch_is_on_unless_zero_off_false_no() {
+        for v in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some(" 1 ")] {
+            assert!(super::decode_pool_flag(v), "{v:?}");
+        }
+        for v in ["0", "off", "OFF", " Off ", "false", "False", "no", " NO ", " 0", "no "] {
+            assert!(!super::decode_pool_flag(Some(v)), "{v:?}");
         }
     }
 }
