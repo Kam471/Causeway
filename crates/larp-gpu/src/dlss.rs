@@ -977,20 +977,93 @@ struct Feature {
     camera: Mutex<[[[f32; 4]; 4]; 2]>,
 }
 
+/// Releases one NGX feature and its parameter map under the module's lock.
+fn release_ngx_feature(handle: usize, params: usize) {
+    let Some(ngx) = NGX.get() else { return };
+    let _held = lock();
+    // SAFETY: a handle and a map from the core, used by nothing that is
+    // still to run (every list that evaluated it held a share).
+    unsafe {
+        let result = (ngx.release)(handle as *mut c_void);
+        if !succeeded(result) {
+            tracing::warn!(result = format_args!("{result:#x}"), "DLSS: a feature could not be released");
+        }
+        (ngx.destroy)(params as *mut Params);
+    }
+    RELEASED.fetch_add(1, Relaxed);
+}
+
+/// `LARP_NGX_RELEASE_ASYNC` (default on; `0`/`off`/`false`/`no` restores the
+/// synchronous Drop and immediate drop of a replaced feature): NGX feature
+/// release/destroy run on a dedicated normal-priority worker and a replaced
+/// feature is retired past in-flight lists, so the recording thread does not
+/// stall on NGX's lock. From VIctory-MA b3816bd1 (GPL-3.0-or-later), adapted.
+fn ngx_release_async_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn ngx_release_async_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = ngx_release_async_from(std::env::var("LARP_NGX_RELEASE_ASYNC").ok().as_deref());
+        crate::said_switch(
+            "LARP_NGX_RELEASE_ASYNC",
+            on,
+            "DLSS: NGX feature release/destroy runs on a dedicated worker and replaced features retire past in-flight lists",
+        )
+    })
+}
+
+/// The NGX feature release worker's queue, made once on first use. A worker
+/// of normal priority (the larp-reaper note: below-normal starved under city
+/// load). `None` if the thread could not start: releases run synchronously.
+fn release_queue() -> Option<&'static std::sync::mpsc::Sender<(usize, usize)>> {
+    static QUEUE: OnceLock<Option<std::sync::mpsc::Sender<(usize, usize)>>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<(usize, usize)>();
+            match std::thread::Builder::new().name("larp-ngx-release".into()).spawn(move || {
+                for (handle, params) in rx {
+                    release_ngx_feature(handle, params);
+                }
+            }) {
+                Ok(_) => Some(tx),
+                Err(e) => {
+                    tracing::warn!(error = %e, "DLSS: the NGX release worker did not start; releasing synchronously");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// Hands `(handle, params)` to `queue` when `async_on` and the send succeeds;
+/// otherwise runs `sync` with them. Pure routing, so the fallback is tested.
+fn dispatch_release(
+    handle: usize,
+    params: usize,
+    async_on: bool,
+    queue: impl FnOnce() -> Option<&'static std::sync::mpsc::Sender<(usize, usize)>>,
+    sync: impl FnOnce(usize, usize),
+) {
+    if async_on && queue().is_some_and(|tx| tx.send((handle, params)).is_ok()) {
+        return;
+    }
+    sync(handle, params);
+}
+
 impl Drop for Feature {
     fn drop(&mut self) {
-        let Some(ngx) = NGX.get() else { return };
-        let _held = lock();
-        // SAFETY: a handle and a map from the core, used by nothing that is
-        // still to run (every list that evaluated it held a share).
-        unsafe {
-            let result = (ngx.release)(self.handle as *mut c_void);
-            if !succeeded(result) {
-                tracing::warn!(result = format_args!("{result:#x}"), "DLSS: a feature could not be released");
-            }
-            (ngx.destroy)(self.params as *mut Params);
-        }
-        RELEASED.fetch_add(1, Relaxed);
+        dispatch_release(
+            self.handle,
+            self.params,
+            ngx_release_async_on(),
+            release_queue,
+            release_ngx_feature,
+        );
     }
 }
 
@@ -1689,9 +1762,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
         let rr_inputs = rr_inputs.and_then(Result::ok);
         let rr = rr_inputs.is_some();
-        // A held miss leaves the picture untouched and asks the next real RR
-        // evaluation to start its history anew.
-        let eval_reset = reset || (rr && ctx.hold_reset.swap(false, Relaxed));
         // The feature for these sizes, made on this list if it is not yet.
         // NGX's creation records into the list (`make_feature`), failed or
         // not: the list's state is NGX's from then on.
@@ -1725,8 +1795,16 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 (feature, old)
             }
         };
-        // The context's share of a feature replaced goes outside the lock.
-        drop(old);
+        // The context's share of a feature replaced goes outside the lock:
+        // retired past in-flight lists with the async teardown, else dropped
+        // at once as before.
+        if ngx_release_async_on() {
+            if let Some(old) = old {
+                crate::host::retire(old);
+            }
+        } else {
+            drop(old);
+        }
         let Some(feature) = feature else {
             if rr {
                 // Super Resolution from the next frame on, not no picture.
@@ -1739,6 +1817,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             return;
         };
+        // A held miss leaves the picture untouched, and a freshly made RR
+        // feature starts with no history of its own (`LARP_RR_FEATURE_RESET`,
+        // Vertex 3.1.2 G3): both ask this evaluation to reset RR history.
+        let held_reset = rr && ctx.hold_reset.swap(false, Relaxed);
+        let eval_reset = eval_reset_for(reset, rr, held_reset, made_here, rr_feature_reset_on());
         // The guides, decoded on this list right before the evaluation.
         let guides = match &rr_inputs {
             Some((guides, camera)) => match rr_guides(list, guides, camera, input_resource(list, title_color), render) {
@@ -1926,6 +2009,37 @@ fn rr_hold_frames_from(value: Option<&str>) -> u64 {
 fn rr_hold_frames() -> u64 {
     static FRAMES: OnceLock<u64> = OnceLock::new();
     *FRAMES.get_or_init(|| rr_hold_frames_from(std::env::var("LARP_RR_HOLD_FRAMES").ok().as_deref()))
+}
+
+/// `LARP_RR_FEATURE_RESET` (default on; `0`/`off`/`false`/`no` restores the
+/// old behaviour): a freshly created Ray Reconstruction feature resets its
+/// history on its first evaluation, so a camera or surface left over from a
+/// replaced feature cannot ghost into the new one. From Vertex 3.1.2
+/// `source` G3 (GPL-3.0-or-later), adapted. Separate from the hold flag.
+fn rr_feature_reset_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn rr_feature_reset_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = rr_feature_reset_from(std::env::var("LARP_RR_FEATURE_RESET").ok().as_deref());
+        crate::said_switch(
+            "LARP_RR_FEATURE_RESET",
+            on,
+            "DLSS Ray Reconstruction: a freshly made RR feature resets its history on its first evaluation",
+        )
+    })
+}
+
+/// Whether this evaluation asks NGX for a history reset: the title's reset
+/// or pause reset, a previous held miss, or a newly made RR feature when
+/// `feature_reset` is on.
+fn eval_reset_for(reset: bool, rr: bool, held_reset: bool, made_here: bool, feature_reset: bool) -> bool {
+    reset || (rr && (held_reset || (feature_reset && made_here)))
 }
 
 /// Dispatches held on a skipped picture since the start.
@@ -2224,6 +2338,48 @@ mod tests {
         assert_eq!(rr_hold_frames_from(Some("0")), 0);
         assert_eq!(rr_hold_frames_from(Some("999")), 60);
         assert_eq!(rr_hold_frames_from(Some("junk")), 8);
+    }
+
+    #[test]
+    fn ngx_release_async_defaults_on_and_falls_back_when_nothing_takes_it() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("yes"), Some("junk")] {
+            assert!(ngx_release_async_from(on), "{on:?}");
+        }
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!ngx_release_async_from(Some(off)), "{off:?}");
+        }
+        use std::cell::RefCell;
+        // Async with a live receiver: queued, sync not called.
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, usize)>();
+        let tx = Box::leak(Box::new(tx));
+        let synced = RefCell::new(Vec::new());
+        dispatch_release(11, 22, true, || Some(tx), |h, p| synced.borrow_mut().push((h, p)));
+        assert!(synced.borrow().is_empty());
+        assert_eq!(rx.try_recv(), Ok((11, 22)));
+        // No queue or a dead receiver: synchronous fallback.
+        dispatch_release(3, 4, true, || None, |h, p| synced.borrow_mut().push((h, p)));
+        drop(rx);
+        dispatch_release(5, 6, true, || Some(&*tx), |h, p| synced.borrow_mut().push((h, p)));
+        dispatch_release(7, 8, false, || Some(&*tx), |h, p| synced.borrow_mut().push((h, p)));
+        assert_eq!(*synced.borrow(), [(3, 4), (5, 6), (7, 8)]);
+    }
+
+    #[test]
+    fn rr_feature_reset_is_on_by_default_and_switchable() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("yes"), Some("junk")] {
+            assert!(rr_feature_reset_from(on), "{on:?}");
+        }
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!rr_feature_reset_from(Some(off)), "{off:?}");
+        }
+        // A newly made RR feature resets; SR features and off keep old behaviour.
+        assert!(eval_reset_for(false, true, false, true, true));
+        assert!(!eval_reset_for(false, true, false, true, false));
+        assert!(!eval_reset_for(false, false, false, true, true));
+        assert!(eval_reset_for(false, true, true, false, false));
+        assert!(eval_reset_for(true, false, false, false, false));
+        // A held reset is consumed for RR, not for SR.
+        assert!(eval_reset_for(false, true, true, true, true));
     }
 
     #[test]

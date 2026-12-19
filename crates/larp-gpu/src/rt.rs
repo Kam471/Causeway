@@ -366,7 +366,8 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
         None => pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?,
     };
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
-    let instances = pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?;
+    let instances_source = if instance_sanitize() { INSTANCES_SANITIZED } else { INSTANCES };
+    let instances = pass(device, "instances with their copies", instances_source, &INSTANCES_ROOT)?;
     const WHAT: &str = "ray tracing positions' pool";
     let sparse = Sparse::new(size, POOL_CHUNK, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions);
     let pool = match &sparse {
@@ -5515,6 +5516,93 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 ";
 
+/// `LARP_RT_INSTANCE_SANITIZE` (default on; `0`/`off`/`false`/`no` restores
+/// the old shader text): [`INSTANCES_SANITIZED`] replaces an instance's
+/// non-finite or zero-row 3x4 transform with identity and clears its BLAS
+/// reference instead of passing it to a top-level build. From VIvidia 3.0.0
+/// (`63a9d38`, GPL-3.0-or-later).
+fn instance_sanitize_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn instance_sanitize() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = instance_sanitize_from(std::env::var("LARP_RT_INSTANCE_SANITIZE").ok().as_deref());
+        tracing::info!(
+            on,
+            "ray tracing: identity for invalid instance transforms (LARP_RT_INSTANCE_SANITIZE; 0/off/false/no restores the old pass)"
+        );
+        on
+    })
+}
+
+const INSTANCES_SANITIZED: &str = r"
+cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
+ByteAddressBuffer src : register(t0);
+ByteAddressBuffer table : register(t1);
+RWByteAddressBuffer outb : register(u0);
+RWByteAddressBuffer misses : register(u1);
+ByteAddressBuffer copies : register(t2);
+RWByteAddressBuffer arrayb : register(u2);
+bool before(uint2 a, uint2 b) { return a.y < b.y || (a.y == b.y && a.x < b.x); }
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    if (i >= count) return;
+    uint at = bias + 64u * i;
+    uint4 d0 = src.Load4(at);
+    uint4 d1 = src.Load4(at + 16u);
+    uint4 d2 = src.Load4(at + 32u);
+    uint4 d3 = src.Load4(at + 48u);
+    // Of the flags byte only the four D3D12 instance flags: the title's can hold 0xC0.
+    d3.y &= 0x0FFFFFFFu;
+    uint2 blas = d3.zw;
+    uint copy = 4294967295u;
+    float4 f0 = asfloat(d0);
+    float4 f1 = asfloat(d1);
+    float4 f2 = asfloat(d2);
+    bool valid_xform = all(isfinite(f0)) && all(isfinite(f1)) && all(isfinite(f2))
+        && any(f0.xyz != 0.0f) && any(f1.xyz != 0.0f) && any(f2.xyz != 0.0f);
+    if (!valid_xform) {
+        d0 = uint4(0x3f800000u, 0u, 0u, 0u);
+        d1 = uint4(0u, 0x3f800000u, 0u, 0u);
+        d2 = uint4(0u, 0u, 0x3f800000u, 0u);
+        d3.x &= 0x00FFFFFFu;
+        d3.zw = uint2(0u, 0u);
+    } else if (blas.x != 0u || blas.y != 0u) {
+        uint lo = 0u;
+        uint hi = entries;
+        while (lo < hi) {
+            uint mid = (lo + hi) / 2u;
+            if (before(table.Load2(16u * mid), blas)) lo = mid + 1u; else hi = mid;
+        }
+        bool found = false;
+        if (lo < entries) {
+            uint2 k = table.Load2(16u * lo);
+            found = k.x == blas.x && k.y == blas.y;
+        }
+        if (found) {
+            d3.zw = table.Load2(16u * lo + 8u);
+            copy = copies.Load(4u * lo);
+        } else {
+            d3.x &= 0x00FFFFFFu;
+            d3.zw = uint2(0u, 0u);
+            uint was;
+            misses.InterlockedAdd(0, 1u, was);
+        }
+    }
+    outb.Store4(64u * i, d0);
+    outb.Store4(64u * i + 16u, d1);
+    outb.Store4(64u * i + 32u, d2);
+    outb.Store4(64u * i + 48u, d3);
+    arrayb.Store(4u * i, copy);
+}
+";
+
 fn paired_triangles() -> String {
     format!("#define BATCH_COPIES 1\n{TRIANGLES}")
 }
@@ -6742,6 +6830,23 @@ mod sane_input_tests {
         assert!(!super::built_updatable(0x1, true));
         assert!(!super::built_updatable(0x4, false));
         assert!(!super::built_updatable(0, false));
+    }
+
+    #[test]
+    fn instance_sanitize_is_on_by_default_and_both_passes_compile() {
+        use windows::core::s;
+        for on in [None, Some(""), Some("1"), Some("on"), Some("yes"), Some("junk")] {
+            assert!(super::instance_sanitize_from(on), "{on:?}");
+        }
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!super::instance_sanitize_from(Some(off)), "{off:?}");
+        }
+        assert!(!super::INSTANCES.contains("valid_xform"));
+        assert!(super::INSTANCES_SANITIZED.contains("valid_xform"));
+        assert!(super::INSTANCES_SANITIZED.contains("0x3f800000u"));
+        for source in [super::INSTANCES, super::INSTANCES_SANITIZED] {
+            crate::host::compile(source, s!("main"), s!("cs_5_1")).expect("instances pass compiles");
+        }
     }
 }
 
