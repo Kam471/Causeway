@@ -15,7 +15,11 @@ type Overview = {
   locations: Location[]
   options: Options
 }
-type Status = { action: 'check' | 'play' | null; running: boolean; exit: string | null; output: string }
+type Action = 'check' | 'runtime' | 'graphics' | 'play'
+type Status = { id: number; action: Action | null; running: boolean; exit: string | null; output: string }
+const jobs: Record<Action, string> = {
+  check: 'Layer test', runtime: 'CPU and threads', graphics: 'D3D12 frame', play: 'Game',
+}
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const button = (id: string) => $<HTMLButtonElement>(id)
@@ -25,16 +29,17 @@ const descriptions: Record<Selection, [string, string, keyof typeof icons]> = {
   game: ['Game folder', 'Contains MicrosoftGame.Config and the game executable.', 'folder'],
   package: ['Causeway folder', 'The Windows package containing play/bin/larp.exe.', 'stack'],
   wine: ['Wine executable', 'Select wine or wine64 from a trusted installation.', 'wrench'],
-  prefix: ['Wine prefix', 'Use a dedicated prefix with drive_c and a Z: drive.', 'monitor'],
+  prefix: ['Wine prefix', 'Use a dedicated prefix with drives for the selected folders and Mac Library.', 'monitor'],
 }
 
 let overview: Overview | undefined
-let session: Status = { action: null, running: false, exit: null, output: '' }
+let session: Status = { id: 0, action: null, running: false, exit: null, output: '' }
 let page: Page = 'play'
 let source: 'wine' | 'metal' = 'wine'
 let metal: string | undefined
 let pending = ''
 let poll: number | undefined
+let request = 0
 
 $<HTMLImageElement>('coast').src = coastArt
 for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
@@ -112,6 +117,8 @@ function controls() {
   const canCheck = !!overview && !problems.some(row => row.selection !== 'game')
   button('metal').classList.toggle('suggested', !metal && !canCheck)
   button('check').disabled = busy || !canCheck
+  select('test-kind').disabled = busy || !canCheck
+  button('stop-test').disabled = !!pending
   button('launch').disabled = busy || !canCheck || problems.length > 0
   button('launch').querySelector('span')!.textContent = session.running && session.action === 'play' ? 'Running' : 'Play'
   button('metal').disabled = busy
@@ -121,10 +128,13 @@ function controls() {
   for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('#options select, #options input')) {
     item.disabled = !overview || !!pending
   }
+  const kind = select('test-kind').value
   $('readiness').textContent = session.running ? 'Wine is running. Open Console to follow the log.'
-    : !canCheck ? 'Use a configured Wine environment. You can test the layer without a game.'
-      : problems.length ? 'Test the layer now or choose a game folder to enable Play.'
-        : 'Paths checked. Playing through Wine is experimental. Co-op is unavailable.'
+    : !canCheck ? 'Choose the package, Wine and prefix to test without a game.'
+      : kind === 'graphics' ? 'Opens a temporary window. Requires a guest with guest-check.'
+        : kind === 'runtime' ? 'Tests x64 features, threads and exceptions. Requires guest-check.'
+          : problems.length ? 'Test the layer now or choose a game folder to enable Play.'
+            : 'Paths checked. Play through Wine is experimental.'
 }
 
 async function task(name: string, operation: () => Promise<void>) {
@@ -162,7 +172,8 @@ function renderConsole() {
   button('wine-output').setAttribute('aria-pressed', String(!isMetal))
   const follow = $<HTMLInputElement>('follow')
   follow.parentElement!.hidden = isMetal
-  const job = session.action === 'play' ? 'Game' : 'Layer test'
+  const job = session.action ? jobs[session.action] : ''
+  button('stop-test').hidden = isMetal || !session.running || session.action === 'play'
   $('session').textContent = isMetal ? 'Synthetic Metal checks'
     : session.running ? job + ' running' : session.exit ? job + ' · ' + session.exit : 'No Wine session yet'
   const output = $('output')
@@ -177,6 +188,7 @@ function renderConsole() {
 }
 
 function applyStatus(next: Status) {
+  request++ // discard any earlier in-flight status read
   session = next
   controls()
   renderConsole()
@@ -184,10 +196,19 @@ function applyStatus(next: Status) {
   if (next.running) poll = window.setTimeout(() => updateSession().catch(notice), 800)
 }
 async function updateSession() {
-  applyStatus(await invoke<Status>('mac_status'))
+  const current = ++request
+  window.clearTimeout(poll)
+  try {
+    const next = await invoke<Status>('mac_status')
+    if (current === request) applyStatus(next)
+  } catch (error) {
+    if (current !== request) return
+    if (session.running) poll = window.setTimeout(() => updateSession().catch(notice), 1500)
+    throw error
+  }
 }
 
-function start(action: 'check' | 'play') {
+function start(action: Action) {
   void task(action, async () => {
     applyStatus(await invoke<Status>('mac_start', { action }))
     source = 'wine'
@@ -238,7 +259,14 @@ document.addEventListener('click', event => {
     case 'refresh': case 'retry': void refresh(); break
     case 'dismiss': $('notice').hidden = true; break
     case 'launch': start('play'); break
-    case 'check': start('check'); break
+    case 'check': {
+      const kind = select('test-kind').value
+      if (kind === 'check' || kind === 'runtime' || kind === 'graphics') start(kind)
+      break
+    }
+    case 'stop-test':
+      void task('stop', async () => applyStatus(await invoke<Status>('mac_stop_test', { id: session.id })))
+      break
     case 'metal': runMetal(); break
     case 'results': source = 'metal'; showPage('console'); break
     case 'metal-output': source = 'metal'; renderConsole(); break
@@ -246,6 +274,7 @@ document.addEventListener('click', event => {
   }
 })
 $('options').addEventListener('change', saveOptions)
+$('test-kind').addEventListener('change', controls)
 $('follow').addEventListener('change', () => {
   if ($<HTMLInputElement>('follow').checked) $('output').scrollTop = $('output').scrollHeight
 })

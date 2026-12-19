@@ -16,6 +16,7 @@ const LOG_LIMIT: u64 = 64 * 1024;
 
 #[derive(Default)]
 pub struct Session {
+    id: u32,
     child: Option<(Child, File)>,
     log: Option<PathBuf>,
     action: Option<Action>,
@@ -24,6 +25,7 @@ pub struct Session {
 
 #[derive(Serialize)]
 pub struct Status {
+    pub id: u32,
     pub running: bool,
     pub action: Option<Action>,
     pub exit: Option<String>,
@@ -47,6 +49,7 @@ impl Session {
 
     pub fn status(&mut self) -> Result<Status> {
         Ok(Status {
+            id: self.id,
             running: self.active()?,
             action: self.action,
             exit: self.exit.clone(),
@@ -81,10 +84,11 @@ impl Session {
         for dir in [&dirs.logs, &dirs.data, &dirs.cache] {
             fs::create_dir_all(dir)?;
         }
-        let kind = if action == Action::Check {
-            "check"
-        } else {
-            "play"
+        let kind = match action {
+            Action::Check => "check",
+            Action::Runtime => "runtime",
+            Action::Graphics => "graphics",
+            Action::Play => "play",
         };
         let path = dirs.logs.join(format!(
             "{kind}-{}.log",
@@ -102,15 +106,43 @@ impl Session {
             .spawn()
             .context("Cannot start the selected Wine executable")?;
         self.child = Some((child, guard));
+        self.id = self.id.wrapping_add(1);
         self.action = Some(action);
         self.log = Some(path);
         self.exit = None;
         Ok(())
     }
+
+    /// A delayed click must never terminate a later check or a game. Only
+    /// address the exact child we spawned. Never stop a bottle or wineserver.
+    pub fn stop_test(&mut self, id: u32) -> Result<Status> {
+        ensure!(id == self.id, "This test is no longer current.");
+        ensure!(
+            matches!(
+                self.action,
+                Some(Action::Check | Action::Runtime | Action::Graphics)
+            ),
+            "Only a layer test can be stopped."
+        );
+        if self.active()? {
+            let (child, _) = self.child.as_mut().unwrap();
+            child.kill().context("Could not stop the test process")?;
+            child
+                .wait()
+                .context("Could not wait for the test process")?;
+            self.child = None;
+            self.exit = Some("Test stopped.".into());
+        }
+        self.status()
+    }
 }
 
 fn tail(path: &Path) -> Result<String> {
     ensure_outside_repo(path)?;
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "The log is no longer a regular file."
+    );
     let mut file = File::open(path)?;
     let start = file.metadata()?.len().saturating_sub(LOG_LIMIT);
     file.seek(SeekFrom::Start(start))?;

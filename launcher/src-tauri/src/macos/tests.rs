@@ -1,5 +1,6 @@
-//! No Wine or title required. The only process launched is a temporary
-//! argument recorder. Neither synthetic PE header contains executable code.
+//! Default tests launch only a temporary argument recorder. Neither PE
+//! fixture contains code. The ignored integration test requires a real
+//! Wine installation, a dedicated prefix and a locally built test guest.
 use super::config::{Action, Selection};
 use super::*;
 use std::fs;
@@ -89,6 +90,62 @@ fn header(path: &Path, machine: u16) {
     bytes[68..70].copy_from_slice(&machine.to_le_bytes());
     bytes[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
     fs::write(path, bytes).unwrap();
+}
+
+#[test]
+#[ignore = "requires CAUSEWAY_TEST_PACKAGE, CAUSEWAY_TEST_WINE and CAUSEWAY_TEST_PREFIX"]
+fn wine_guest_receives_the_mapped_mac_profile() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = Profile::default();
+    for (selection, key) in [
+        (Selection::Package, "CAUSEWAY_TEST_PACKAGE"),
+        (Selection::Wine, "CAUSEWAY_TEST_WINE"),
+        (Selection::Prefix, "CAUSEWAY_TEST_PREFIX"),
+    ] {
+        profile.choose(selection, Some(std::env::var_os(key).expect(key).into()));
+    }
+    let mut session = Session::default();
+    for action in [Action::Check, Action::Runtime] {
+        let command = profile.command(&dirs, action).unwrap();
+        session.start(&dirs, &profile, action).unwrap();
+        let start = Instant::now();
+        let status = loop {
+            let status = session.status().unwrap();
+            if !status.running {
+                break status;
+            }
+            if start.elapsed() >= Duration::from_secs(120) {
+                session.stop_test(status.id).unwrap();
+                panic!("Guest check timed out");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(
+            status.exit.as_deref(),
+            Some("Finished successfully."),
+            "{}",
+            status.output
+        );
+        if action == Action::Check {
+            for (key, label) in [
+                ("LARP_CACHE_DIR", "cache_dir"),
+                ("LARP_DATA_DIR", "data_dir"),
+            ] {
+                let (_, path) = command.get_envs().find(|(k, _)| *k == key).unwrap();
+                let expected = path.unwrap().to_str().unwrap();
+                assert!(
+                    status
+                        .output
+                        .lines()
+                        .any(|line| line.starts_with(label) && line.ends_with(expected)),
+                    "Wrong {label}"
+                );
+            }
+        } else {
+            assert!(status.output.contains("Guest checks passed."));
+        }
+    }
 }
 
 #[test]
@@ -192,7 +249,74 @@ fn wrong_machine_missing_markers_and_unmapped_paths_are_rejected() {
     assert!(profile.command(&dirs, Action::Check).is_ok());
     let mapping = home.0.join("prefix/dosdevices/z:");
     fs::remove_file(&mapping).unwrap();
-    symlink(&home.0, mapping).unwrap();
+    symlink(home.0.join("prefix/drive_c"), mapping).unwrap();
+    assert!(profile.command(&dirs, Action::Check).is_err());
+}
+
+#[test]
+fn private_drives_cover_only_their_own_directories_and_future_data() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    let devices = home.0.join("prefix/dosdevices");
+    fs::remove_file(devices.join("z:")).unwrap();
+    symlink(home.0.join("Windows install"), devices.join("p:")).unwrap();
+    assert!(profile.command(&dirs, Action::Check).is_err());
+    let library = home.0.join("Library");
+    fs::create_dir(&library).unwrap();
+    symlink(&library, devices.join("d:")).unwrap();
+    let command = profile.command(&dirs, Action::Check).unwrap();
+    assert_eq!(command.get_args().next().unwrap(), r"P:\play\bin\larp.exe");
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == "LARP_CACHE_DIR"
+                && value == Some(std::ffi::OsStr::new(r"D:\Caches\Causeway\cache")))
+    );
+    assert!(!dirs.cache.exists());
+    assert!(profile.command(&dirs, Action::Play).is_err());
+    let game = home.0.join("Gäme & $(echo shell)");
+    symlink(&game, devices.join("g:")).unwrap();
+    let alias = home.0.join("alias");
+    symlink(&game, &alias).unwrap();
+    profile.choose(Selection::Game, Some(alias));
+    let command = profile.command(&dirs, Action::Play).unwrap();
+    assert_eq!(
+        command.get_args().nth(2).unwrap(),
+        r"G:\game_scarlett_master.exe"
+    );
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == "LARP_GAME_DIR"
+                && value == Some(std::ffi::OsStr::new("G:\\")))
+    );
+}
+
+#[test]
+fn prefers_specific_mappings_and_rechecks_links_before_launch() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let profile = home.profile();
+    let devices = home.0.join("prefix/dosdevices");
+    let package = home.0.join("Windows install");
+    symlink(&home.0, devices.join("e:")).unwrap();
+    symlink(&package, devices.join("s:")).unwrap();
+    symlink(&package, devices.join("p:")).unwrap();
+    let command = profile.command(&dirs, Action::Play).unwrap();
+    assert_eq!(command.get_args().next().unwrap(), r"P:\play\bin\larp.exe");
+    fs::remove_file(devices.join("p:")).unwrap();
+    assert_eq!(
+        profile
+            .command(&dirs, Action::Check)
+            .unwrap()
+            .get_args()
+            .next()
+            .unwrap(),
+        r"S:\play\bin\larp.exe"
+    );
+    fs::create_dir_all(dirs.cache.parent().unwrap()).unwrap();
+    symlink(home.0.join("missing"), &dirs.cache).unwrap();
     assert!(profile.command(&dirs, Action::Check).is_err());
 }
 
@@ -234,6 +358,49 @@ fn fake_runner_records_stderr_duplicate_launch_and_exit() {
     assert!(status.output.contains("\nconfig\ncache=Z:"));
     assert!(!status.output.contains('\x1b'));
     assert!(!status.output.contains("--execute"));
+}
+
+#[test]
+fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    let mut session = Session::default();
+    for (action, flags) in [
+        (Action::Runtime, vec!["guest-check"]),
+        (Action::Graphics, vec!["guest-check", "--present"]),
+    ] {
+        let command = profile.command(&dirs, action).unwrap();
+        assert_eq!(command.get_args().skip(1).collect::<Vec<_>>(), flags);
+        assert!(
+            !command
+                .get_envs()
+                .any(|(k, v)| k == "LARP_GAME_DIR" && v.is_some())
+        );
+    }
+    session.start(&dirs, &profile, Action::Play).unwrap();
+    let play = session.status().unwrap().id;
+    assert!(session.stop_test(play).is_err());
+    assert!(session.active().unwrap());
+    fs::write(home.0.join("prefix/done"), "").unwrap();
+    let start = Instant::now();
+    while session.active().unwrap() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fs::remove_file(home.0.join("prefix/done")).unwrap();
+    profile.choose(Selection::Game, None);
+    session.start(&dirs, &profile, Action::Graphics).unwrap();
+    let id = session.status().unwrap().id;
+    assert!(session.stop_test(play).is_err());
+    assert!(session.active().unwrap());
+    let stopped = session.stop_test(id).unwrap();
+    assert!(!stopped.running);
+    assert_eq!(stopped.exit.as_deref(), Some("Test stopped."));
+    session.start(&dirs, &profile, Action::Runtime).unwrap();
+    assert!(session.stop_test(id).is_err());
+    let next = session.status().unwrap().id;
+    assert!(!session.stop_test(next).unwrap().running);
 }
 
 #[test]

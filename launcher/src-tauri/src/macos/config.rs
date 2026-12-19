@@ -10,6 +10,8 @@ use anyhow::{Context, Result, ensure};
 use larp_core::{config::MacDirs, ensure_outside_repo, i18n};
 use serde::{Deserialize, Serialize};
 
+use super::drives::Drives;
+
 const TITLE: &str = "game_scarlett_master.exe";
 const LAYER: &str = "play/bin/larp.exe";
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
@@ -40,6 +42,8 @@ impl Selection {
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Check,
+    Runtime,
+    Graphics,
     Play,
 }
 
@@ -157,13 +161,39 @@ impl Profile {
         *slot = path;
     }
 
-    pub fn locations(&self) -> Vec<Location> {
+    pub fn locations(&self, dirs: &MacDirs) -> Vec<Location> {
+        let drives = self.validate(Selection::Prefix).and_then(Drives::read);
+        let check = |selection| -> Result<()> {
+            if selection == Selection::Prefix {
+                let drives = drives.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                drives
+                    .path(&dirs.data)
+                    .context("Cannot map the Mac data folder")?;
+                drives
+                    .path(&dirs.cache)
+                    .context("Cannot map the Mac cache folder")?;
+                return Ok(());
+            }
+            let path = self.validate(selection)?;
+            if let Ok(drives) = &drives {
+                match selection {
+                    Selection::Game => {
+                        drives.path(&path.join(TITLE))?;
+                    }
+                    Selection::Package => {
+                        drives.path(&path.join(LAYER))?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        };
         Selection::ALL
             .into_iter()
             .map(|selection| Location {
                 selection,
                 path: self.slot(selection).clone(),
-                problem: self.validate(selection).err().map(|e| format!("{e:#}")),
+                problem: check(selection).err().map(|e| format!("{e:#}")),
             })
             .collect()
     }
@@ -177,18 +207,17 @@ impl Profile {
         ensure_outside_repo(path)?;
         match selection {
             Selection::Game => {
+                ensure_outside_repo(&path.join("MicrosoftGame.Config"))?;
                 ensure!(
                     path.join("MicrosoftGame.Config").is_file(),
                     "Missing MicrosoftGame.Config. Choose the game folder."
                 );
                 check_pe(&path.join(TITLE))
                     .context("Check game_scarlett_master.exe in the game folder")?;
-                wine_path(path)?;
             }
             Selection::Package => {
                 check_pe(&path.join(LAYER))
                     .context("Choose the Windows package containing play/bin/larp.exe")?;
-                wine_path(path)?;
             }
             Selection::Wine => {
                 ensure!(
@@ -204,15 +233,12 @@ impl Profile {
                 );
             }
             Selection::Prefix => {
+                for child in ["system.reg", "drive_c", "dosdevices"] {
+                    ensure_outside_repo(&path.join(child))?;
+                }
                 ensure!(
                     path.join("drive_c").is_dir() && path.join("system.reg").is_file(),
                     "Choose an initialized Wine prefix with drive_c and system.reg."
-                );
-                ensure!(
-                    path.join("dosdevices/z:")
-                        .canonicalize()
-                        .is_ok_and(|p| p == Path::new("/")),
-                    "This launcher needs a prefix where Z: maps to the Mac filesystem root."
                 );
             }
         }
@@ -226,13 +252,16 @@ impl Profile {
         let package = self.validate(Selection::Package)?;
         let wine = self.validate(Selection::Wine)?;
         let prefix = self.validate(Selection::Prefix)?;
+        let drives = Drives::read(prefix)?;
         for dir in [&dirs.data, &dirs.cache, &dirs.logs] {
             ensure_outside_repo(dir)?;
         }
         let mut command = Command::new(wine);
-        command
-            .current_dir(package.join("play"))
-            .arg(wine_path(&package.join(LAYER))?);
+        command.current_dir(package.join("play")).arg(
+            drives
+                .path(&package.join(LAYER))
+                .context("Cannot map the layer executable")?,
+        );
         for (key, _) in std::env::vars_os() {
             if key
                 .as_encoded_bytes()
@@ -244,26 +273,51 @@ impl Profile {
         }
         command
             .env("WINEPREFIX", prefix)
-            .env("LARP_DATA_DIR", wine_path(&dirs.data)?)
-            .env("LARP_CACHE_DIR", wine_path(&dirs.cache)?);
-        if action == Action::Check {
-            command.arg("config");
+            .env(
+                "LARP_DATA_DIR",
+                drives
+                    .path(&dirs.data)
+                    .context("Cannot map the Mac data folder")?,
+            )
+            .env(
+                "LARP_CACHE_DIR",
+                drives
+                    .path(&dirs.cache)
+                    .context("Cannot map the Mac cache folder")?,
+            );
+        if action != Action::Play {
+            command.env("LARP_NO_MESSAGEBOX", "1");
+            match action {
+                Action::Check => command.arg("config"),
+                Action::Runtime => command.arg("guest-check"),
+                Action::Graphics => command.args(["guest-check", "--present"]),
+                Action::Play => unreachable!(),
+            };
             return Ok(command);
         }
         let game = self.validate(Selection::Game)?;
         let replacements = package.join("play/bin/shader-replace-200");
         let shaders = if replacements.is_dir() {
             ensure_outside_repo(&replacements)?;
-            wine_path(&replacements)?
+            drives
+                .path(&replacements)
+                .context("Cannot map shader replacements")?
         } else {
             "0".to_owned()
         };
         command
             .env("LARP_SHADER_REPLACE", shaders)
             .env("LARP_NATIVE_MODS", "0")
-            .env("LARP_GAME_DIR", wine_path(game)?)
+            .env(
+                "LARP_GAME_DIR",
+                drives.path(game).context("Cannot map the game folder")?,
+            )
             .arg("run")
-            .arg(wine_path(&game.join(TITLE))?)
+            .arg(
+                drives
+                    .path(&game.join(TITLE))
+                    .context("Cannot map the game executable")?,
+            )
             .arg("--execute");
         if self.options.series_s {
             command.args(["--console", "series-s"]);
@@ -302,16 +356,4 @@ fn check_pe(path: &Path) -> Result<()> {
         "Expected an x64 Windows executable."
     );
     Ok(())
-}
-
-fn wine_path(path: &Path) -> Result<String> {
-    let s = path.to_str().context("Wine paths must be valid UTF-8.")?;
-    ensure!(
-        s.starts_with('/')
-            && !s.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
-            && !s.contains(char::is_control)
-            && !s.split('/').any(|c| c.ends_with(['.', ' '])),
-        "Choose a path that Windows can represent."
-    );
-    Ok(format!("Z:{}", s.replace('/', "\\")))
 }

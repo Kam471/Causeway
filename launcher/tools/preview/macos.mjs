@@ -28,7 +28,7 @@ try {
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback
-    let session = { action: null, running: false, exit: null, output: '' }
+    let session = { id: 0, action: null, running: false, exit: null, output: '' }
     window.mock = {
       calls: [], fail: null, cancel: false, invalid: false,
       menu: payload => callback({ event: 'mac-action', payload }),
@@ -46,7 +46,11 @@ try {
           case 'mac_metal': return { device: 'Test device', summary: 'Synthetic transfers\np95 test result' }
           case 'mac_finder': return
           case 'mac_start':
-            session = { running: true, action: args.action, exit: null, output: 'loading <b>literal</b>' }
+            session = { id: session.id + 1, running: true, action: args.action, exit: null, output: 'loading <b>literal</b>' }
+            return structuredClone(session)
+          case 'mac_stop_test':
+            if (args.id !== session.id || session.action === 'play') throw new Error('Wrong session')
+            session = { ...session, running: false, exit: 'Test stopped.' }
             return structuredClone(session)
           case 'mac_options': overview.options = args.options; break
           case 'mac_choose':
@@ -84,6 +88,7 @@ try {
   assert.equal(await page.locator('[data-select]').count(), 4)
   assert.equal(await active('#launch'), false)
   assert.equal(await active('#check'), false)
+  assert.equal(await active('#test-kind'), false)
   assert.equal((await calls('mac_start')).length, 0)
   assert.equal(await page.locator('[data-tauri-drag-region]').count(), 0)
   assert.ok(await page.locator('#coast').evaluate(el => el.complete && el.naturalWidth > 0))
@@ -149,13 +154,34 @@ try {
   await page.waitForFunction(() => document.querySelector('#output').textContent === 'last line')
   assert.match(await text('#session'), /code 7/)
 
+  await click('[data-page=play]')
+  await page.selectOption('#test-kind', 'runtime')
+  assert.match(await text('#readiness'), /exceptions/)
+  await click('#check')
+  await click('#stop-test')
+  assert.match(await text('#session'), /Test stopped/)
+  assert.equal((await calls('mac_stop_test'))[0].args.id, 2)
+  await click('[data-page=play]')
+  await page.selectOption('#test-kind', 'graphics')
+  assert.match(await text('#readiness'), /temporary window/)
+  await fits()
+  await click('#check')
+  await mock({ fail: 'mac_status' })
+  await page.waitForSelector('#notice')
+  await mock({ fail: null })
+  await page.evaluate(() => window.mock.finish())
+  await page.waitForFunction(() => document.querySelector('#session').textContent.includes('code 7'))
+  await click('#dismiss')
+  assert.equal(await page.locator('#stop-test').isVisible(), false)
+
   await menu('game')
   await page.waitForSelector('#launch:enabled')
   await click('[data-forget=game]')
   assert.equal(await active('#launch'), false)
   await click('[data-select=game]')
   await click('#launch')
-  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'play'])
+  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'graphics', 'play'])
+  assert.equal(await page.locator('#stop-test').isVisible(), false)
   await menu('busy')
   assert.match(await text('#notice'), /Quit the game/)
   await page.evaluate(() => window.mock.finish())

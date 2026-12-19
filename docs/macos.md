@@ -151,13 +151,16 @@ or patch either one. A file header check cannot establish authenticity or game c
 1. Under **Causeway folder**, select the extracted Windows package containing `play/bin/larp.exe`.
 2. Select an executable named `wine` or `wine64`. In a Mac file picker, ⌘⇧G lets you enter a
    directory inside an application bundle.
-3. Choose an existing **Wine prefix** with `drive_c`, `system.reg` and `dosdevices/z:` pointing
-   to `/`. Use a dedicated test prefix. The Z drive makes Mac paths accessible to the guest.
-   **Recheck** (⌘R) validates the paths again.
-4. **Test layer** invokes the selected Wine binary with `larp.exe config`. It creates the Mac
-   data, cache and log directories and can update the prefix. It needs no game. A successful
-   exit checks process startup and path handoff only. For a read-only check, use `--dry-run`
-   on the Mac launcher instead.
+3. Choose an initialized, dedicated **Wine prefix** containing `drive_c`, `system.reg` and
+   `dosdevices`. Its drive mappings must cover the package, data, cache and any game folder.
+   The launcher uses the most specific existing mapping. It works with a standard Z drive
+   or separate drives for just those folders. It never creates drive mappings. **Recheck**
+   (⌘R) validates them again.
+4. Choose **Startup & paths**, **CPU & threads** or **D3D12 frame**, then **Test layer**.
+   Startup runs `config`. The other two require the [test guest](#build-a-test-guest).
+   These checks need no game. They create the Mac data, cache and log directories and Wine
+   can update the prefix. **Stop test** in Console stops only the test child launched by
+   Causeway. For a read-only path check use `--dry-run` on the Mac launcher.
 5. **Play** also requires your own **Game folder** (⌘O) with `MicrosoftGame.Config` and the
    x64 executable named in the [Windows install guide](install.md). It requests execution
    through Wine. This path still needs CPU, graphics, input, audio and save verification.
@@ -168,6 +171,13 @@ Absent replacements select the translator fallback. Windows script presets, auto
 precompilation, backups, co-op, native mods, add-ons and updates are unavailable in this preview.
 Keep an independent copy of any saves before testing. The **×** beside a choice forgets its
 path only.
+
+To check the launcher backend with real Wine on macOS or Linux, set
+`CAUSEWAY_TEST_PACKAGE`, `CAUSEWAY_TEST_WINE` and `CAUSEWAY_TEST_PREFIX` to the three
+absolute paths. The prefix must also map the system temporary folder. From
+`launcher/src-tauri`, run `cargo test --locked wine_guest_receives_the_mapped_mac_profile -- --ignored`.
+This uses a disposable Mac profile, verifies that `config` prints the exact mapped cache
+and data paths, then runs the CPU test. It leaves the selected prefix in place.
 
 ## Measure a synthetic transfer
 
@@ -253,9 +263,9 @@ of x86-64 game code on Arm are separate projects.
 | Boundary | Current code and blocker | Next acceptance test |
 | --- | --- | --- |
 | Build and CLI | [Cargo flags](../.cargo/config.toml) target MSVC. [The build script](../apps/larp/build.rs) exports Agility symbols, delay-loads Windows DLLs and runs DXC for Windows only. Native `inspect`, `lib-exports`, `shader-info` and `translate` work offline. | Exercise a synthetic PE and shader corpus on both hosts. Compare decoded structures and DXIL emission. Pipeline validation, replacements and view-heap overrides still need Windows. |
-| Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable. The [loader](../crates/larp-loader/src/windows.rs) relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. Apple Silicon cannot directly execute that code. | Test a small purpose-built x64 Windows program under the chosen Wine and CPU translation combination. Check the layer's CPU guard, AVX2, BMI2, FMA, thread-local state, callbacks and exceptions before attempting a title. |
+| Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable. The [loader](../crates/larp-loader/src/windows.rs) relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. | Repeat the x64 guest checks on Rosetta. Linux Wine passed the feature, TLS and exception probes. They do not exercise a mapped game image. |
 | Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file and memory APIs, controller input, HID and WASAPI. Raw mouse packet accounting and co-op log parsing have portable tests. | Probe path, file, clock, allocation and thread semantics. Test keyboard focus, Fn keys, hotkeys, controller reconnects and audio with synthetic events. |
-| Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. Streamline, NGX, Reflex and Aftermath are vendor-specific. | Run a synthetic D3D12 clear, draw, fence and present through D3DMetal. Extend the native two-pass check to resource aliasing, binding, synchronization and drawable resize. Compare pixels before optimizing. |
+| Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. The software driver under Wine 10 on Linux passed the synthetic draw, fence, readback and Present at feature level 11.0. It lacks the required 12.0 device, SM 6.6 and enhanced barriers. | Run the same check through D3DMetal and record the capabilities separately on each Mac. Verify real presentation and resizing on a display. |
 | Shaders | [Translator](../crates/larp-shader/src/emit/mod.rs) emits DXIL. A native Metal pipeline still needs resource layouts, root arguments, wave operations, format mapping and a cache separate from D3D12. | Test original, synthetic DXIL with Apple's [Metal shader converter](https://developer.apple.com/metal/shader-converter/). Compare outputs against CPU references. Key future archives by backend, device, compiler and binding layout. Preserve the Windows shader cache key. |
 | Distribution | [Windows release](../.github/workflows/release.yml) packages NSIS, PowerShell scripts, PE files and Windows runtimes. The [Mac overlay](../launcher/src-tauri/tauri.macos.conf.json) makes a local app. | Validate fresh-profile launch, save backup and recovery, path migration and signed updates. Review redistribution terms, sign and notarize before offering a Mac download. |
 

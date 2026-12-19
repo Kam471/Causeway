@@ -110,6 +110,16 @@ async fn mac_status(desktop: State<'_, Desktop>) -> Rpc<Status> {
     desktop.session.lock().unwrap().status().map_err(message)
 }
 
+#[tauri::command]
+async fn mac_stop_test(desktop: State<'_, Desktop>, id: u32) -> Rpc<Status> {
+    desktop
+        .session
+        .lock()
+        .unwrap()
+        .stop_test(id)
+        .map_err(message)
+}
+
 #[derive(Serialize)]
 struct MetalResult {
     device: String,
@@ -222,6 +232,7 @@ pub fn run() -> Result<()> {
             mac_finder,
             mac_start,
             mac_status,
+            mac_stop_test,
             mac_metal
         ])
         .build(tauri::generate_context!())?

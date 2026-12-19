@@ -1,5 +1,6 @@
 //! Mac desktop entry point and the native operations available to macos.html.
 mod config;
+mod drives;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -43,7 +44,7 @@ impl Desktop {
             version: env!("CARGO_PKG_VERSION"),
             architecture: std::env::consts::ARCH,
             languages: i18n::languages().collect(),
-            locations: profile.locations(),
+            locations: profile.locations(&self.dirs),
             options: profile.options,
         })
     }

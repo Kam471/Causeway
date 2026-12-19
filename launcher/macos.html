@@ -54,6 +54,11 @@
       </div>
       <div class="below">
         <p id="readiness" role="status"></p>
+        <select id="test-kind" aria-label="Layer test" aria-describedby="readiness" disabled>
+          <option value="check">Startup &amp; paths</option>
+          <option value="runtime">CPU &amp; threads</option>
+          <option value="graphics">D3D12 frame</option>
+        </select>
         <button id="check" aria-describedby="readiness" disabled>Test layer</button>
       </div>
     </section>
@@ -97,6 +102,7 @@
           <button id="wine-output" aria-pressed="true">Wine</button>
           <button id="metal-output" aria-pressed="false">Metal</button>
         </div>
+        <button id="stop-test" hidden>Stop test</button>
         <label><input id="follow" type="checkbox" checked>Follow</label>
       </div>
       <p id="session" role="status"></p>
