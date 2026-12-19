@@ -71,8 +71,6 @@ const RUNTIME_ONLY: [&str; 127] = [
     "LARP_WARM_PROFILES",
     // Direct presentation scheduling never changes a pipeline or shader.
     "LARP_NGX_PACING",
-    // The floor applies when creating a dynamic sampler, never to shaders or static samplers.
-    "LARP_ANISOTROPY",
     // MiniXS 8b03945 (Hunt 1 fixes): runtime only.
     "LARP_RT_SHOWN_SAFE",
     // MiniXS 8b03945: runtime only.
@@ -830,6 +828,9 @@ struct Parts {
     /// What the static samplers' places in a name are this run
     /// (`super::samplers::identity`): the list's, none, or this run's own.
     samplers: &'static [u8],
+    /// The run's anisotropy (`super::samplers::anisotropy`): a raised sampler
+    /// is another root signature, so another name. 0 is the title's own.
+    anisotropy: u32,
     /// The loaded D3D12 runtime's modules: path, size and time.
     modules: [Vec<u8>; 2],
     /// The `LARP_` and `VKD3D_` variables that may change a description.
@@ -853,6 +854,11 @@ impl Parts {
         driver.extend_from_slice(&self.driver.unwrap_or(0).to_le_bytes());
         part(&driver);
         part(self.samplers);
+        // Only a raised level is part of it, so the title's own keeps the
+        // identity of runs before the option.
+        if self.anisotropy != 0 {
+            part(&self.anisotropy.to_le_bytes());
+        }
         for module in &self.modules {
             part(module);
         }
@@ -887,6 +893,7 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
         driver: host.and_then(|h| h.nvidia_driver_version()),
         // After the host is made: its device primes the samplers.
         samplers: super::samplers::identity(),
+        anisotropy: super::samplers::anisotropy(),
         modules: [module("d3d12.dll"), module("D3D12Core.dll")],
         env: blob_env(std::env::vars_os()),
     };
@@ -983,6 +990,7 @@ mod tests {
             replacements: [3; 32],
             driver: Some(61664),
             samplers: b"title places",
+            anisotropy: 0,
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
             env: vec![(b"LARP_X".to_vec(), b"1".to_vec())],
         }
@@ -1019,7 +1027,7 @@ mod tests {
     #[test]
     fn every_part_changes_the_identity() {
         type Flip = fn(&mut Parts);
-        let flips: [(&str, Flip); 14] = [
+        let flips: [(&str, Flip); 15] = [
             ("dir", |p| p.dir.push(b'2')),
             ("exe", |p| p.exe[31] ^= 1),
             ("translation settings", |p| p.translation[0] ^= 1),
@@ -1030,6 +1038,7 @@ mod tests {
             // The static samplers' places: a refused list, or no order kept.
             ("samplers refused", |p| p.samplers = b"this run's places"),
             ("samplers unordered", |p| p.samplers = b"unordered"),
+            ("anisotropy raised", |p| p.anisotropy = 16),
             ("d3d12", |p| p.modules[0].push(b'!')),
             ("d3d12core", |p| p.modules[1] = b"D3D12Core.dll: C:/w/D3D12Core.dll".to_vec()),
             ("env value", |p| p.env[0].1 = b"2".to_vec()),
@@ -1056,7 +1065,7 @@ mod tests {
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
             "LARP_FENCE_NO_INIT", "LARP_TEX_BLOCK_STREAMING", "LARP_TEX_BLOCK_MB", "LARP_UPLOAD_ARENA_SHARED",
-            "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL", "LARP_ANISOTROPY",
+            "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL",
             "LARP_NGX_PACING", "LARP_FG_REPORT", "LARP_WARM_PROFILES", "LARP_XMA_BLOCK_COPY",
             "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
             "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_TEXHEAP_RETRY", "LARP_DESCRIPTOR_HEAP_RETRY", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",
@@ -1147,6 +1156,22 @@ mod tests {
         // A patch of the title's camera code: an A/B of it keeps the manifest.
         assert!(!affects_blobs(OsStr::new("LARP_FAST_TURN_MV")));
         assert!(affects_blobs(OsStr::new("LARP_CAPTURE_WORLD")));
+        // Raising the title's static samplers changes the root signatures and blobs.
+        assert!(affects_blobs(OsStr::new("LARP_ANISOTROPY")));
+        assert!(!RUNTIME_ONLY.contains(&"LARP_ANISOTROPY"));
+    }
+
+    #[test]
+    fn raised_anisotropy_changes_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        let mut raised = base.clone();
+        raised.anisotropy = 16;
+        assert!(decode(&bytes, &raised.identity()).is_none());
+        let mut env = base.clone();
+        env.env.extend(blob_env([(OsString::from("LARP_ANISOTROPY"), OsString::from("16"))].into_iter()));
+        assert_ne!(env.identity(), base.identity());
+        assert_eq!(base.identity(), parts().identity());
     }
 
     /// The launcher/menu start options and host fast paths (larpcity
