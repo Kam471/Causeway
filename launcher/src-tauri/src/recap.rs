@@ -19,6 +19,11 @@ use crate::rig::Paths;
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRecap {
+    /// Only present for sessions with valid foreground monitor samples under load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perf: Option<crate::session_perf::SessionPerf>,
+    /// The file exceeded the bounded history reader. Do not call it an interrupted run.
+    pub partial: bool,
     /// file name only (never a path): play.log or a rotated play-*.log
     pub source_name: String,
     pub exists: bool,
@@ -118,6 +123,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 struct Acc {
     r: SessionRecap,
     fps: Vec<f32>,
+    perf: crate::session_perf::PerfAccumulator,
 }
 
 impl Acc {
@@ -188,6 +194,10 @@ impl Acc {
                 }
             }
             _ => {}
+        }
+        if target == "larp_gpu::monitor" {
+            self.perf.push(m.stamp, msg);
+            return;
         }
         if msg.starts_with("title: ending") {
             r.clean_end = true;
@@ -291,6 +301,7 @@ impl Acc {
 
     fn finish(mut self, source_name: &str) -> SessionRecap {
         let r = &mut self.r;
+        r.perf = self.perf.finish();
         r.source_name = source_name.to_owned();
         r.outcome = if r.clean_end {
             "clean"
@@ -484,7 +495,13 @@ fn parse_log_file_capped(path: &std::path::Path, source_name: &str, max_bytes: u
         r.distortion_field = "not_seen".to_owned();
         return r;
     };
-    parse_log_reader(BufReader::new(file), source_name, max_bytes)
+    let partial = file.metadata().is_ok_and(|m| m.len() > max_bytes);
+    let mut r = parse_log_reader(BufReader::new(file), source_name, max_bytes);
+    r.partial = partial;
+    if partial && !r.clean_end {
+        r.outcome = "unknown".to_owned();
+    }
+    r
 }
 
 /// The recap of the newest session log under play/logs, read-only and shared. A missing,
@@ -932,7 +949,8 @@ mod tests {
         let r = parse_log_file_capped(&p, "play.log", 512);
         assert_eq!(r.started, "2026-01-02T10:00:00");
         assert_eq!(r.errors, 0);
-        assert_eq!(r.outcome, "interrupted");
+        assert!(r.partial);
+        assert_eq!(r.outcome, "unknown", "the end of a capped log is unread");
         assert!(r.lines <= 2, "lines{}", r.lines);
         drop_temp(&p);
 

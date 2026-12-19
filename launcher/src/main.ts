@@ -95,6 +95,8 @@ import { formatWhen, recapChips, recapFixes, recapHints, recapPrimaryIssue, reca
 import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist, coopSixmInstallItem } from './coop-recap.ts'
 import type { CoopRecap } from './coop-recap.ts'
 import type { RecapFix, SessionRecap } from './recap.ts'
+import { currentHealth, healthCsv, runHealth, scrubHealth, spanText } from './run-health.ts'
+import './run-health.css'
 import { HISTORY_COLLAPSED_KEY, historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyRow, sparkline, visibleHistory } from './history.ts'
 import type { SessionHistory } from './history.ts'
 import { applyDensity, nextDensity, rememberDensity, storedDensity } from './density.ts'
@@ -1716,13 +1718,19 @@ function hasSavedInvite(): boolean {
   return !!c && coopMode(c.eff) === 'join' && unq(c.eff.val).trim() === coopDraft.trim()
 }
 
-async function saveCoop(ops: Op[]): Promise<boolean> {
+async function saveCoop(ops: Op[], commitMode?: () => void): Promise<boolean> {
   const revision = ++coopRevision
-  coopUncommitted = true
+  // A mode pick is a request, whereas typing changes the visible draft.
+  // Play waits for applyChain. Leave the confirmed mode intact on refusal.
+  if (!commitMode) coopUncommitted = true
+  let committed = false
   await setSwitches(ops, () => {
-    if (revision === coopRevision) coopUncommitted = false
+    if (revision !== coopRevision) return
+    commitMode?.()
+    coopUncommitted = false
+    committed = true
   })
-  return revision === coopRevision && !coopUncommitted
+  return committed && revision === coopRevision
 }
 /** play\coop-ready.txt as the last poll read it (the start script's ready check) */
 let coopReady: string | null = null
@@ -1970,45 +1978,42 @@ async function refreshInvite(force = false): Promise<void> {
   drawMultiplayer()
 }
 
-/** multiplayer off also ends co-op: LARP_COOP alone turns sixm on again */
-async function setMultiplayer(on: boolean): Promise<void> {
-  const ops: Op[] = [boolOp('LARP_NATIVE_MODS', { kind: 'bool', zeroOff: true }, on)]
-  if (!on) {
-    coopDraft = ''
-    coopJoinPicked = false
-    coopBad = false
-    coopBadText = ''
+function confirmCoopMode(mode: string): void {
+  coopBad = false
+  coopBadText = ''
+  coopJoinPicked = mode === 'join'
+  const current = sw('LARP_COOP')
+  coopDraft = coopJoinPicked && current && coopMode(current.eff) === 'join' ? unq(current.eff.val) : ''
+  if (mode !== 'host') {
     coopInvite = null
     coopStatus = null
     coopReady = null
     coopHelpOpen = false
     invitePolledAt = 0
-    // explicit off for both: either alone could fall through to a game Settings row
-    if (sw('LARP_COOP')) ops.push({ name: 'LARP_COOP', on: true, val: '"off"' })
   }
-  await saveCoop(ops)
+}
+
+/** multiplayer off also ends co-op: LARP_COOP alone turns sixm on again */
+async function setMultiplayer(on: boolean): Promise<void> {
+  const ops: Op[] = [boolOp('LARP_NATIVE_MODS', { kind: 'bool', zeroOff: true }, on)]
+  // Explicit off for both to avoid falling through to a game Settings row.
+  if (!on && sw('LARP_COOP')) ops.push({ name: 'LARP_COOP', on: true, val: '"off"' })
+  await saveCoop(ops, () => { if (!on) confirmCoopMode('alone') })
 }
 
 async function setCoop(mode: string): Promise<void> {
   if (!sw('LARP_COOP') || running()) return
-  coopBad = false
-  coopBadText = ''
-  coopJoinPicked = mode === 'join'
   const was = coopMode(sw('LARP_COOP')!.eff)
-  coopDraft = mode === 'join' && was === 'join' ? unq(sw('LARP_COOP')!.eff.val) : ''
+  const commit = () => confirmCoopMode(mode)
   if (mode === 'host') {
-    if (await saveCoop([{ name: 'LARP_COOP', on: true, val: '"host"' }])) void refreshInvite(true)
+    if (await saveCoop([{ name: 'LARP_COOP', on: true, val: '"host"' }], commit)) void refreshInvite(true)
   } else if (mode === 'alone' || was === 'host') {
     // join starts with an empty field: hosting stops until a code is in, and the
     // explicit off keeps a game Settings coop row from hosting instead
-    coopInvite = null
-    coopStatus = null
-    coopReady = null
-    coopHelpOpen = false
-    invitePolledAt = 0
-    await saveCoop([{ name: 'LARP_COOP', on: true, val: '"off"' }])
+    await saveCoop([{ name: 'LARP_COOP', on: true, val: '"off"' }], commit)
   } else {
     ++coopRevision
+    commit()
     coopUncommitted = false
     redrawPreservingFocus()
   }
@@ -2400,6 +2405,10 @@ function changeComparison(side: keyof Pair | 'swap', value = ''): void {
   focus?.focus({ preventScroll: true })
 }
 
+function lookupHealth(index: number) {
+  return index === -1 ? recap?.perf : history?.sessions[index]?.perf
+}
+
 function historyCardHtml(): string {
   const tools =
     `<span class="cw-recap-tools">` +
@@ -2432,12 +2441,13 @@ function historyCardHtml(): string {
       `<span class="cw-history-outcome is-${row.outcomeTone}">${esc(row.outcomeLabel)}</span>`,
       `<span>${esc(row.fpsText)}</span>`,
       `<span>${esc(row.fgText)}</span>`,
+      r.perf && r.perf.singleMs >= 5000 ? `<span class="rh-warning">${spanText(r.perf.singleMs)} at 1×</span>` : '',
       row.result39 > 0 ? `<span>R39 ×${row.result39}</span>` : '',
       row.rrFallbacks > 0 ? `<span>RR fallback ×${row.rrFallbacks}</span>` : '',
       row.hitches > 0 ? `<span>${row.hitches} hitch${row.hitches === 1 ? '' : 'es'}</span>` : '',
     ].join('')
     const detail = open
-      ? `<div class="cw-history-detail">${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
+      ? `<div class="cw-history-detail">${runHealth(r.perf, i)}${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
       : ''
     return `<div class="cw-history-rowwrap"><button type="button" class="cw-history-row" data-action="history-toggle" data-history-key="${esc(key)}" aria-expanded="${open}" title="${open ? 'Hide detail' : 'Show detail'}">${bits}</button>${detail}</div>`
   }).join('')
@@ -2485,7 +2495,8 @@ function recapCardHtml(): string {
   }
   if (store(RECAP_DISMISS_KEY) === recapKeyOf(recap!)) return ''
   const verdict =
-    r.outcome === 'clean' ? ['Closed cleanly', 'is-ok']
+    r.partial ? ['Partial log', 'is-warn']
+    : r.outcome === 'clean' ? ['Closed cleanly', 'is-ok']
     : r.outcome === 'error' ? ['Ended with an error', 'is-bad']
     : r.outcome === 'in-progress' ? ['This session so far', 'is-warn']
     : r.outcome === 'interrupted' ? ['Did not close cleanly', 'is-warn']
@@ -2513,6 +2524,7 @@ function recapCardHtml(): string {
       <span class="cw-recap-tools">${recapDetailsToggleHtml()}<button type="button" class="btn sm ghost icon-only cw-recap-dismiss" data-action="recap-dismiss" aria-label="Dismiss this session's recap, until a newer session ends" title="Dismiss until a newer session ends">${icons.close}</button></span>
     </div>
     ${stats ? `<p class="cw-recap-stats">${esc(stats)}</p>` : ''}
+    ${runHealth(r.perf, -1)}
     ${primaryHtml}
     ${panel}
   </section>`
@@ -6367,6 +6379,18 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         }
       }
       break
+    case 'health-export': {
+      const host = btn.closest<HTMLElement>('[data-summary]')
+      const s = host && currentHealth(host, lookupHealth)
+      if (!s) break
+      const url = URL.createObjectURL(new Blob([healthCsv(s)], { type: 'text/csv;charset=utf-8' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'causeway-timeline.csv'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      break
+    }
     case 'recap-export':
       if (recap) {
         const url = URL.createObjectURL(new Blob([recapSummaryText(recapShown() ?? recap, reportSecrets())], { type: 'text/plain' }))
@@ -6538,18 +6562,23 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       redrawPreservingFocus()
       break
     case 'apply-setup': {
-      if (!snap || running() || !setupPreview?.ok) break
+      if (!snap || running() || busy || !setupPreview?.ok) break
       // read again against the switches as they are now, then apply only what it still changes
-      const again = readSetup(setupDraft, snap.switches)
-      setupDraft = ''
-      setupPreview = null
-      if (!again.ok) {
-        setNotice(again.error, true)
+      const submitted = setupDraft
+      const again = readSetup(submitted, snap.switches)
+      if (!again.ok || !again.changes.length) {
+        setupPreview = again
+        setNotice(again.ok ? 'These settings already match.' : again.error, !again.ok)
         redrawPreservingFocus()
         break
       }
-      await setSwitches(again.changes.map(c => c.op))
-      setNotice(`Applied ${plural(again.changes.length, 'change')}.`)
+      await setSwitches(again.changes.map(c => c.op), () => {
+        if (setupDraft === submitted) {
+          setupDraft = ''
+          setupPreview = null
+        }
+        setNotice(`Applied ${plural(again.changes.length, 'change')}.`)
+      })
       break
     }
     case 'copy-diff': {
@@ -7461,6 +7490,10 @@ function wireEvents(): void {
 
   app.addEventListener('input', event => {
     const t = event.target as HTMLInputElement
+    if (t.hasAttribute('data-health-range')) {
+      scrubHealth(t, lookupHealth)
+      return
+    }
     if (t.id === 'command-input') {
       commandQuery = t.value
       commandSel = 0
@@ -7491,6 +7524,11 @@ function wireEvents(): void {
       resetSettingsReview()
     } else if (t.id === 'setup-code') {
       setupDraft = t.value
+      // Never let a different, unreviewed code inherit the Apply button.
+      if (setupPreview) {
+        setupPreview = null
+        redrawPreservingFocus()
+      }
     } else if (t.id === 'coop-code') {
       coopDraft = t.value
       ++coopRevision
@@ -7774,11 +7812,7 @@ function mountShell(): void {
         <aside class="rail" aria-label="Navigation">
           <div class="wordmark" data-tauri-drag-region aria-label="Causeway">
             <span class="wordmark-name" data-tauri-drag-region>Causeway</span>
-            <svg class="coast-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-              <circle cx="18" cy="18" r="16" fill="currentColor"/>
-              <path d="M1 19h34M1 24h34M3 29h29" stroke="var(--bg)" stroke-width="2.4"/>
-              <path d="M0 23Q17 8 36 20" stroke="var(--bg)" stroke-width="3"/>
-            </svg>
+            <img class="coast-mark" src="/causeway.svg" alt="" width="32" height="32" draggable="false" data-tauri-drag-region>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Pages">
             ${TABS.filter(t => EASY_TABS.includes(t.id)).map(navItemHtml).join('')}

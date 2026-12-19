@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+  <title>Causeway</title>
+  <defs>
+    <linearGradient id="dusk" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#ffdd8a"/>
+      <stop offset=".56" stop-color="#ff916f"/>
+      <stop offset="1" stop-color="#ff5279"/>
+    </linearGradient>
+    <clipPath id="sun"><circle cx="64" cy="64" r="57"/></clipPath>
+  </defs>
+  <circle cx="64" cy="64" r="62" fill="#11162f"/>
+  <g clip-path="url(#sun)">
+    <circle cx="64" cy="64" r="57" fill="url(#dusk)"/>
+    <path fill="#11162f" d="M0 72Q55 29 128 60V76H0Z"/>
+    <path fill="url(#dusk)" d="M22 76Q42 42 107 63Q52 52 37 76Z"/>
+    <path fill="#11162f" d="M0 86H128V95H0ZM0 105H128V112H0Z"/>
+  </g>
+</svg>

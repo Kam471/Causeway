@@ -17,6 +17,7 @@ mod payload;
 mod pcsetup;
 mod precompile;
 mod recap;
+mod session_perf;
 mod rig;
 mod saveimport;
 mod saveshare;
@@ -938,7 +939,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "show", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
-    let mut tray = TrayIconBuilder::with_id(TRAY).tooltip("causeway").menu(&menu).on_menu_event(|app, event| match event.id.as_ref() {
+    let mut tray = TrayIconBuilder::with_id(TRAY).tooltip("Causeway").menu(&menu).on_menu_event(|app, event| match event.id.as_ref() {
         "show" => show_main(app),
         "quit" => app.exit(0),
         _ => {}

@@ -7,14 +7,14 @@ type Metric = { label: string; a: Value; b: Value; digits: number }
 const valid = (v: Value) => v != null && Number.isFinite(v) && v >= 0 ? v : null
 
 export function sessionId(r: SessionRecap): string {
-  return JSON.stringify([r.sourceName, r.started, r.ended])
+  return JSON.stringify([r.sourceName.trim().toLowerCase(), r.started, r.ended])
 }
 
 /** A log can rotate as a new session starts. Preserve the picks by identity, never by row number. */
 export function comparisonRuns(sessions: SessionRecap[], live: boolean) {
   const seen = new Set<string>()
   return sessions.filter(r => {
-    if (!r.exists || !r.started || (live && r.sourceName === 'play.log')) return false
+    if (!r.exists || r.partial || !r.started || (live && r.sourceName.trim().toLowerCase() === 'play.log')) return false
     const key = sessionId(r)
     if (seen.has(key)) return false
     seen.add(key)
@@ -43,6 +43,15 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
     metrics.push({ label: 'Longest hitch (ms)', a: valid(a.longestHitchMs ?? null), b: valid(b.longestHitchMs ?? null), digits: 0 })
   }
   const oneA = singleShare(a), oneB = singleShare(b)
+  if (a.perf || b.perf) {
+    const share = (r: SessionRecap) => r.perf?.generatingTargetMs ? 100 * r.perf.singleMs / r.perf.generatingTargetMs : null
+    metrics.push(
+      { label: 'Base FPS under load', a: valid(a.perf?.baseFps ?? null), b: valid(b.perf?.baseFps ?? null), digits: 1 },
+      { label: 'Loaded p95 (ms)', a: valid(a.perf?.p95Ms ?? null), b: valid(b.perf?.p95Ms ?? null), digits: 1 },
+      { label: 'Loaded p99 (ms)', a: valid(a.perf?.p99Ms ?? null), b: valid(b.perf?.p99Ms ?? null), digits: 1 },
+      { label: 'Loaded time at 1× (%)', a: valid(share(a)), b: valid(share(b)), digits: 1 },
+    )
+  }
   if (oneA !== null || oneB !== null) {
     metrics.push({ label: 'Streamline 1× samples (%)', a: oneA, b: oneB, digits: 2 })
   }
@@ -56,6 +65,10 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   ]
   const changed = fields.filter(([, x, y]) => x && y && x !== y)
   const notes: string[] = []
+  if (a.perf || b.perf) {
+    notes.push('Loaded figures use focused samples at 85% GPU or higher after one minute. 1× share counts only time with generation requested.')
+    if (Math.min(a.perf?.busyMs ?? 0, b.perf?.busyMs ?? 0) < 60000) notes.push('Limited high-load coverage. Repeat the same route before drawing conclusions.')
+  }
   if (a.fgBackgroundReports || b.fgBackgroundReports) notes.push('The game was in the background at some Streamline checks.')
   if (!a.cleanEnd || !b.cleanEnd) notes.push('One or both runs ended unexpectedly.')
   if (Math.min(a.seconds, b.seconds) < 60) notes.push('At least one run is shorter than a minute.')

@@ -2,9 +2,12 @@
 // (src-tauri/src/recap.rs). No DOM and no Tauri here, so node --test can check it.
 
 import { redact } from './wins.ts'
+import { healthLine, type SessionPerf } from './run-health.ts'
 
 /** the backend's last-session recap, field for field (serde camelCase) */
 export interface SessionRecap {
+  perf?: SessionPerf
+  partial?: boolean
   sourceName: string
   exists: boolean
   started: string
@@ -155,6 +158,7 @@ export function recapStatsLine(r: SessionRecap): string {
 export function recapHints(r: SessionRecap): RecapHint[] {
   if (!r.exists) return [{ tone: 'info', text: 'No readable session log yet. Play once and this card fills in from that session.' }]
   const hints: RecapHint[] = []
+  if (r.partial) hints.push({ tone: 'info', text: 'Large log. This summary covers the first 64 MiB and may miss the end of the run.' })
   if (r.outcome === 'error') {
     hints.push({ tone: 'bad', text: 'That session ended with an error' + (r.firstError ? `: ${r.firstError}` : '') + '. The console and the full log keep the detail.' })
   } else if (r.outcome === 'interrupted') {
@@ -226,6 +230,10 @@ export function recapFixes(r: SessionRecap): RecapFix[] {
     if (!fixes.some(x => x.kind === f.kind && x.search === f.search && x.tab === f.tab)) fixes.push(f)
   }
   if (memoryRefusal(r)) {
+    if (r.perf?.singleOverMs && r.perf.singleOverMs >= 5000) {
+      add({ id: 'result39-pressure', label: 'Review VRAM relief', kind: 'open-switches', search: 'LARP_PRESSURE_RELIEF',
+        note: 'Check optional texture and ray tracing memory before changing frame generation.' })
+    }
     if (r.frameWarpEnabled && r.fgResult39Pending) {
       add({ id: 'result39-warp', label: 'Review Frame Warp', kind: 'open-switches', search: 'LARP_FRAME_WARP',
         note: 'Keep Streamline selected. Set Frame Warp to Off for one run, then restore the previous value to compare.' })
@@ -282,7 +290,7 @@ export function recapPrimaryIssue(r: SessionRecap): RecapPrimaryIssue | null {
   if (r.outcome === 'error' || r.outcome === 'interrupted') {
     fixes = []
   } else if (memoryRefusal(r)) {
-    fixes = all.filter(f => f.id === 'result39-ngx' || f.id === 'result39-warp')
+    fixes = all.filter(f => f.id === 'result39-pressure' || f.id === 'result39-warp' || (f.id === 'result39-ngx' && !r.perf?.singleOverMs))
   } else if (r.rrFallbacks > 0) {
     fixes = all.filter(f => f.id === 'rr-upscaler' || f.id === 'rr-rt-preset')
   } else if (r.frameWarpWarped > 0 && r.distortionField === 'unavailable') {
@@ -299,6 +307,7 @@ export function recapPrimaryIssue(r: SessionRecap): RecapPrimaryIssue | null {
 export function recapSummaryText(r: SessionRecap, secrets: string[] = []): string {
   if (!r.exists) return 'Last session: no readable session log yet.'
   const out: string[] = ['Last session recap']
+  if (r.perf) out.push(healthLine(r.perf) + ' (in focus, GPU at least 85%, after the first minute)')
   out.push(`When: ${formatWhen(r.started) || 'unknown'} · ${formatDuration(r.seconds)} · ${r.outcome === 'clean' ? 'closed cleanly' : r.outcome}`)
   const parts: string[] = []
   if (r.resolution) parts.push(`resolution ${r.resolution}`)

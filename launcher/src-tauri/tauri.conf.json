@@ -37,7 +37,7 @@
     "icon": ["icons/icon.ico"],
     "publisher": "Causeway",
     "shortDescription": "Causeway",
-    "longDescription": "causeway, a launcher for the daily launch script, a modified version of the vodka launcher",
+    "longDescription": "Launch Causeway, manage game profiles and review frame times and performance.",
     "license": "GPL-3.0-or-later",
     "licenseFile": "../LICENSE",
     "windows": {

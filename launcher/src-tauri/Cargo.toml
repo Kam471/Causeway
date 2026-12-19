@@ -1,7 +1,7 @@
 [package]
 name = "causeway"
 version = "2.1.0"
-description = "causeway, a launcher for the daily launch-200-fix.ps1 (a modified version of the vodka launcher)"
+description = "Causeway launcher for Windows"
 license = "GPL-3.0-or-later"
 edition = "2024"
 

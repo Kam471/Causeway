@@ -213,3 +213,36 @@ test('traces share a scale and need at least two valid readings on both sides', 
     assert.ok(!render({ ...b, fpsTrace }).includes('<svg'))
   }
 })
+
+import { bandText, healthCsv, healthLine, notableBand, runHealth, spanText, type SessionPerf } from '../src/run-health.ts'
+
+const load: SessionPerf = {
+  busyMs: 92000, generatingTargetMs: 80000, singleMs: 20000, longestSingleMs: 12000,
+  overMs: 22000, singleOverMs: 19000, lowestMarginMib: -140, baseFps: 27.2, reportedFps: 94.3,
+  p95Ms: 44.6, p99Ms: 51.9, frames: 2501, startOffset: 60, binWidth: 80,
+  bands: [{ busyMs: 62000, singleMs: 1000, overMs: 2000 }, { busyMs: 30000, singleMs: 19000, overMs: 20000 }],
+}
+test('load timeline uses measured time, marks missing windows and exports numbers alone', () => {
+  assert.equal(spanText(0), '0s')
+  assert.equal(spanText(3601000), '1h 1s')
+  assert.equal(notableBand(load), 1)
+  assert.match(bandText(load, 1), /02:20–03:40.*19s at 1×/)
+  assert.match(bandText({ ...load, bands: [{ busyMs: 0, singleMs: 0, overMs: 0 }] }, 0), /No high-load samples/)
+  assert.match(healthLine(load), /27\.2 base FPS.*44\.6 ms/)
+  assert.match(healthCsv(load), /60,140,62000,1000,2000\r\n140,220,30000,19000,20000\r\n$/)
+  assert.match(healthCsv({ ...load, lowestMarginMib: null, generatingTargetMs: 0 }), /60,140,62000,,\r\n/)
+  assert.equal(runHealth(undefined, 0), '')
+  assert.match(runHealth(load, 0), /19s overlapped VRAM pressure/)
+  assert.doesNotMatch(runHealth({ ...load, singleMs: 0, generatingTargetMs: 0 }, 0), /1× with generation/)
+})
+
+test('comparisons exclude round-tripped duplicates, live Windows names and capped sessions', () => {
+  const a = base({ sourceName: 'one.log', perf: load })
+  const b = base({ sourceName: 'two.log', perf: { ...load, singleMs: 0 } })
+  assert.deepEqual(comparisonRuns([a, { ...a, sourceName: 'One.LOG' }, base({ sourceName: 'PLAY.LOG' }), { ...b, partial: true }], true), [a])
+  assert.equal(historyRow({ ...b, partial: true }).outcomeLabel, 'Partial log')
+  const c = comparison(a,b)
+  assert.equal(c.metrics.find(m => m.label.includes('time at 1×'))?.a, 25)
+  assert.equal(c.metrics.find(m => m.label.includes('time at 1×'))?.b, 0)
+  assert.equal(c.metrics.find(m => m.label.includes('p95'))?.a, 44.6)
+})
