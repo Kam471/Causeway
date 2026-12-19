@@ -701,9 +701,20 @@ impl Drop for Live {
     }
 }
 
-/// Changes of the host copies buffer views find by address: a count, and
-/// the last [`LOG`] of them, including which changed the gaps between taken buffers.
+/// Changes of the host copies buffer views find by address, and of the
+/// placed textures there ([`placed_texture_changed`]): a count, and the last
+/// [`LOG`] of them, including which changed the gaps between taken buffers.
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// Changes of the host copies buffer views find by address alone
+/// ([`changed`], [`taken_changed`], not [`placed_texture_changed`]): what
+/// `crate::shadow`'s `find` answers can change only with these
+/// ([`buffer_seq`]). On a line of its own, off the one every vertex, index
+/// and root buffer lookup reads ([`SEQ`]'s neighbours stay hot with texture
+/// traffic).
+///
+/// Ported from recompdev/tequila v0.3.0 (GPL-3.0; B7, originally
+/// larp-more-better v0.6.1).
+static BUFFER_SEQ: Apart<AtomicU64> = Apart(AtomicU64::new(0));
 static CHANGES: Mutex<VecDeque<Change>> = Mutex::new(VecDeque::new());
 
 struct Change {
@@ -727,20 +738,36 @@ pub(crate) struct Changes {
 /// the copies' table locked: it takes no lock a making holds while it
 /// finds a copy.
 pub(crate) fn changed(start: u64, end: u64) {
-    record_change(start, end, false);
+    record_change(start, end, false, true);
 }
 
 /// As [`changed`], when the write-combined heap took or released a buffer.
 pub(crate) fn taken_changed(start: u64, end: u64) {
-    record_change(start, end, true);
+    record_change(start, end, true, true);
 }
 
-fn record_change(start: u64, end: u64, taken: bool) {
+/// What `crate::resource`'s `object_at` (or the texture registry,
+/// `crate::texevents`) says for `address` may be another answer from now
+/// on: the staged views of a placed texture there answer no more and are
+/// made again at their next use. Not a change of any buffer's host copy,
+/// so [`buffer_seq`] stays; the shared history and every range check still
+/// see it ([`seq`], [`changes_in`]). Ported from recompdev/tequila v0.3.0
+/// (GPL-3.0; B7).
+pub(crate) fn placed_texture_changed(address: u64) {
+    record_change(address, address.saturating_add(1), false, false);
+}
+
+fn record_change(start: u64, end: u64, taken: bool, buffer: bool) {
     if end <= start {
         return;
     }
     {
         let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        // Publish the buffer change first: a bind that reads the new SEQ
+        // must never keep a buffer answer from before this change.
+        if buffer {
+            BUFFER_SEQ.fetch_add(1, SeqCst);
+        }
         // Under the lock: the log's counts are in order. (After the change
         // itself: a making that began after this count saw the change.)
         let seq = SEQ.fetch_add(1, SeqCst) + 1;
@@ -842,11 +869,32 @@ pub(crate) fn moved() -> u64 {
     MOVED.load(Acquire)
 }
 
-/// The count of changes told ([`changed`]): an answer of `crate::shadow`'s
-/// `find` taken while it was this count is what `find` gives while it still
-/// is.
+/// The count of changes told ([`changed`], [`taken_changed`],
+/// [`placed_texture_changed`]): an answer of `crate::shadow`'s `find` taken
+/// while it was this count is what `find` gives while it still is.
 pub(crate) fn seq() -> u64 {
     SEQ.load(SeqCst)
+}
+
+/// Whether `LARP_BUFFER_SEQ_ISOLATE` (`raw`, unset: `None`) keeps texture
+/// changes out of [`buffer_seq`]: on unless `0`, `off` or `false` (any
+/// case).
+fn buffer_seq_isolated(raw: Option<&str>) -> bool {
+    !raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+/// For pure caches of `crate::shadow`'s `find` answers only (a buffer's host
+/// copy by address), never as a cursor into the history ([`changes_in`]):
+/// the count of buffer changes ([`BUFFER_SEQ`]), which placed texture
+/// changes do not move; with `LARP_BUFFER_SEQ_ISOLATE=0`, [`seq`] as
+/// before. Ported from recompdev/tequila v0.3.0 (GPL-3.0).
+pub(crate) fn buffer_seq() -> u64 {
+    static ISOLATE: OnceLock<bool> = OnceLock::new();
+    if *ISOLATE.get_or_init(|| buffer_seq_isolated(std::env::var("LARP_BUFFER_SEQ_ISOLATE").ok().as_deref())) {
+        BUFFER_SEQ.load(SeqCst)
+    } else {
+        seq()
+    }
 }
 
 /// The changes told with counts in `(after, upto]` as (start, end); `None`
@@ -3098,5 +3146,59 @@ mod slot_reclaim_tests {
             assert!(set.upgrade().is_none());
             free.push(used);
         }
+    }
+}
+
+/// Ported from recompdev/tequila v0.3.0 (GPL-3.0): `w5a_tests` (B7).
+#[cfg(test)]
+mod buffer_seq_tests {
+    use super::*;
+
+    /// [`SEQ`] and [`BUFFER_SEQ`] together: both move only under the log's
+    /// lock, so concurrent tests' changes cannot tear the pair.
+    fn counts() -> (u64, u64) {
+        let _log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        (SEQ.load(SeqCst), BUFFER_SEQ.load(SeqCst))
+    }
+
+    /// Placed texture changes are in the shared history and met by range
+    /// checks, but leave the buffer count alone; a buffer change, even of
+    /// one byte, moves both.
+    #[test]
+    fn placed_texture_changes_stay_out_of_the_buffer_count() {
+        let addr = 0xF100_0000_0100_u64;
+        let (seq_before, buffer_before) = counts();
+        for _ in 0..10 {
+            placed_texture_changed(addr);
+        }
+        let (seq_after, buffer_after) = counts();
+        // Others' buffer changes move both counts alike; others' texture
+        // changes only the first.
+        assert!((seq_after - seq_before) - (buffer_after - buffer_before) >= 10);
+        if let Some(all) = changes_in(seq_before, seq_after) {
+            assert_eq!(all.ranges.iter().filter(|&&c| c == (addr, addr + 1)).count(), 10);
+        }
+        assert!(met_since(seq_before, (addr, addr + 1)));
+        changed(addr, addr + 1);
+        let (seq_last, buffer_last) = counts();
+        assert!(seq_last > seq_after && buffer_last > buffer_after);
+        assert!(met_since(seq_after, (addr, addr + 1)));
+        taken_changed(addr, addr + 1);
+        let (seq_taken, buffer_taken) = counts();
+        assert!(seq_taken > seq_last && buffer_taken > buffer_last);
+    }
+
+    #[test]
+    fn buffer_seq_isolation_is_on_unless_turned_off() {
+        assert!(buffer_seq_isolated(None));
+        for on in ["1", "on", "true", "", "yes"] {
+            assert!(buffer_seq_isolated(Some(on)), "{on}");
+        }
+        for off in ["0", " off ", "OFF", "False"] {
+            assert!(!buffer_seq_isolated(Some(off)), "{off}");
+        }
+        // Isolated or not, the buffer count never runs ahead of the shared one.
+        let _log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(buffer_seq() <= seq());
     }
 }

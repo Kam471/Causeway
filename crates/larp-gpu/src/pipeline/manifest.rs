@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 113] = [
+const RUNTIME_ONLY: [&str; 115] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -327,6 +327,14 @@ const RUNTIME_ONLY: [&str; 113] = [
     // An already-enlarged NVIDIA shader-heap profile value is preserved
     // (LARP_NVPROFILE_PRESERVE_HEAP, VIctory-MA b3816bd1): driver profile only.
     "LARP_NVPROFILE_PRESERVE_HEAP",
+    // Draw memos key on buffer changes alone (LARP_BUFFER_SEQ_ISOLATE,
+    // Tequila 0.3.0): CPU cache bookkeeping only; no pipeline description
+    // follows from it.
+    "LARP_BUFFER_SEQ_ISOLATE",
+    // Redundant input assembler buffer sets are skipped (LARP_IA_DEDUP,
+    // Tequila 0.3.0): recording bookkeeping only; no pipeline description
+    // follows from it.
+    "LARP_IA_DEDUP",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
