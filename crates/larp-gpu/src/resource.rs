@@ -2732,6 +2732,9 @@ fn host_texture(
         SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
     };
     let pooled = std::cell::Cell::new(false);
+    // One placed in a heap of its own instead of committed (`crate::placedrt`,
+    // `LARP_PLACED_RT`): that heap.
+    let own_heap: std::cell::Cell<Option<ID3D12Heap>> = std::cell::Cell::new(None);
     let in_pool = if at != 0 { crate::poolheap::texture(at, &plain) } else { None };
     // A read-only texture (no target, depth or unordered flag) is created
     // not resident and handed to the paging queue, the host queues waiting
@@ -2779,6 +2782,22 @@ fn host_texture(
                         );
                     });
                 }
+            }
+        }
+        // A render target in a heap of its own (never one in the alias pool,
+        // never one the paging queue takes: those are read-only); refused,
+        // committed as before.
+        if !pooled.get()
+            && in_pool.is_none()
+            && heap_flags.get() == D3D12_HEAP_FLAG_NONE
+            && crate::placedrt::enabled()
+            && crate::placedrt::eligible(&plain)
+        {
+            let _zone = larp_tracy::zone!("host texture: placed in a heap of its own");
+            let clear = clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast());
+            if let Some(p) = crate::placedrt::make(host, device, &plain, &desc1, state, clear, casts) {
+                own_heap.set(Some(p.heap));
+                return Ok(Some(p.texture));
             }
         }
         let _zone = larp_tracy::zone!("host texture: CreateCommittedResource3");
@@ -2835,9 +2854,18 @@ fn host_texture(
         Ok(Some(t)) => {
             // (One placed in the alias pool's heap is counted with the heap.)
             if !pooled.get() {
-                crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t);
+                // (One placed in a heap of its own: the heap is its memory,
+                // freed with it, and takes its residency priority.)
+                let own_heap = own_heap.take();
+                match &own_heap {
+                    Some(h) => crate::hostmem::heap(crate::hostmem::Pool::Textures, h),
+                    None => crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t),
+                }
                 if let Some(priority) = crate::residprio::for_texture_flags(d.flags) {
-                    crate::residprio::set_resource(&host.device, &t, priority);
+                    match &own_heap {
+                        Some(h) => crate::residprio::set_heap(&host.device, h, priority),
+                        None => crate::residprio::set_resource(&host.device, &t, priority),
+                    }
                 }
             }
             name(&t, !casts.is_empty());

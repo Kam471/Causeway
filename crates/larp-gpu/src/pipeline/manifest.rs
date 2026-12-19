@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 115] = [
+const RUNTIME_ONLY: [&str; 116] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -335,6 +335,9 @@ const RUNTIME_ONLY: [&str; 115] = [
     // Tequila 0.3.0): recording bookkeeping only; no pipeline description
     // follows from it.
     "LARP_IA_DEDUP",
+    // Where some render targets' memory comes from (crate::placedrt): a
+    // texture is made with the same description either way.
+    "LARP_PLACED_RT",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
