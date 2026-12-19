@@ -1,8 +1,8 @@
 # Causeway on macOS
 
 **Developer preview.** The Rust launcher, offline tools and Metal graphics checks run on Apple Silicon.
-Playing still requires the Windows layer. The experimental Wine handoff has been exercised with a
-test program only. There is no verified Mac game build or Mac FPS figure.
+Playing still requires the Windows layer. The real x64 guest can check its CPU, runtime and
+graphics path without a game. There is no verified Mac game build or Mac FPS figure.
 
 [Build](#build-on-a-mac) · [Launcher](#use-the-launcher) · [Metal checks](#measure-a-synthetic-transfer) · [Port plan](#what-still-needs-porting) · [References](#reference-projects)
 
@@ -104,6 +104,44 @@ The offline CLI respects `LARP_GAME_DIR`, `LARP_DATA_DIR` and `LARP_CACHE_DIR`. 
 uses its own Mac folders and removes inherited `LARP_*` values from the Wine command.
 It leaves Windows `launcher.json`, `game-dir.txt`, `options.ini` and PowerShell scripts alone.
 Keep game files, prefixes and outputs outside the checkout. See the [asset policy](asset-policy.md).
+
+### Build a test guest
+
+On Apple Silicon or Linux, install rustup and [Zig 0.15.2](https://ziglang.org/download/).
+Put `zig` on PATH or set `ZIG` to its absolute path. Pick a **new** folder outside the
+checkout. The script adds Rust's `x86_64-pc-windows-gnullvm` target. No Windows SDK is needed.
+
+```sh
+bash tools/macos/build-guest.sh "$HOME/Causeway guest"
+```
+
+For a quicker build while developing use `--debug` before the folder. Both builds use
+the layer's x86-64-v3 target. They include the public stubs and notices. They omit private
+data, shader replacements, Windows runtimes, Wine and commercial translation software.
+Keep this test folder separate from a working Windows install.
+
+With a configured Wine environment and a dedicated prefix, run each step separately.
+The executable must come from this branch. Older Windows releases can still run `config`.
+
+```sh
+cd "$HOME/Causeway guest/play"
+"$WINE" bin/larp.exe guest-check
+"$WINE" bin/larp.exe guest-check --graphics
+"$WINE" bin/larp.exe guest-check --present
+```
+
+Set `WINE` to the executable and export `WINEPREFIX` before running those commands. Use
+`bin\larp.exe guest-check` directly on Windows. The first check tests the CPU features
+reported to the translated process, thread-local storage and a handled Windows exception.
+The second compiles synthetic shaders, clears and draws a scissored triangle, waits for a
+fence and compares every pixel with the CPU reference, allowing for row padding. The last
+step also submits a frame to a temporary DXGI window. An accepted Present does not prove
+that the compositor displayed it.
+
+Read the capability line even if the pixels match. The layer needs feature level 12.0,
+Shader Model 6.6 and enhanced barriers. A diagnostic fallback can still draw on an 11.0
+device, then exits with an error. It never lowers the requirements for Play. Ray tracing
+and mesh shader support are reported separately. No check loads a title or measures FPS.
 
 ### Optional Wine handoff
 

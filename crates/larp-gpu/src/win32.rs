@@ -28,6 +28,7 @@ mod bgidle;
 mod submitzones;
 pub mod framewaits;
 pub mod monitor;
+pub mod guest;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;

@@ -2236,7 +2236,7 @@ fn device_traits(device: &ID3D12Device) -> Option<(bool, bool)> {
 /// Intel or AMD GPU beside a discrete card); then the first discrete card
 /// with shader model 6.6 in the system's high-performance order, if any. A
 /// PC whose default is a capable discrete card is unchanged.
-fn host_device() -> windows::core::Result<ID3D12Device> {
+pub(crate) fn host_device() -> windows::core::Result<ID3D12Device> {
     let make = |adapter: Option<&IDXGIAdapter1>| -> windows::core::Result<ID3D12Device> {
         let mut device: Option<ID3D12Device> = None;
         // SAFETY: plain device creation.
@@ -2400,7 +2400,18 @@ mod system_shader_cache_tests {
 /// barriers (`crate::barriers`), and a title texture's host texture is
 /// made in the layout the title names, which `ID3D12Device10` takes. The
 /// error names the missing one; a device without it is no host device.
-fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
+pub(crate) fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
+    // Wine 10 can abort on combase!RoOriginateErrorW, which Error::new
+    // calls for a nonempty message. Keep the HRESULT and log the reason
+    // separately there. A failed feature check must remain an error.
+    let unsupported = |code, message: &'static str| {
+        if on_wine() {
+            tracing::error!("{message}");
+            windows::core::Error::from_hresult(code)
+        } else {
+            windows::core::Error::new(code, message)
+        }
+    };
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
     // SAFETY: writes `options` of the given size.
     let ok = unsafe {
@@ -2409,7 +2420,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
             .is_ok()
     };
     if !ok || !options.EnhancedBarriersSupported.as_bool() {
-        return Err(windows::core::Error::new(
+        return Err(unsupported(
             DXGI_ERROR_UNSUPPORTED,
             "the host device has no D3D12 enhanced barriers (D3D12_OPTIONS12.EnhancedBarriersSupported), which \
              the layer requires: update the graphics driver (GeForce GTX 10 cards report them on NVIDIA's 555 \
@@ -2417,7 +2428,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         ));
     }
     device.cast::<ID3D12Device10>().map_err(|e| {
-        windows::core::Error::new(
+        unsupported(
             e.code(),
             "the host device is no ID3D12Device10 (D3D12 enhanced barriers: a texture made in a layout), which the \
              layer requires",
@@ -2427,7 +2438,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         .cast::<ID3D12GraphicsCommandList7>()
         .map(drop)
         .map_err(|e| {
-            windows::core::Error::new(
+            unsupported(
                 e.code(),
                 "the host device's command lists are no ID3D12GraphicsCommandList7 (D3D12 enhanced barriers), \
                  which the layer requires",

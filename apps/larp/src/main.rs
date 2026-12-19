@@ -40,6 +40,8 @@ mod copyback;
 #[cfg(windows)]
 mod cpu_guard;
 #[cfg(windows)]
+mod guest;
+#[cfg(windows)]
 mod display_mode;
 #[cfg(windows)]
 mod heap_events;
@@ -196,6 +198,16 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
+    #[cfg(windows)]
+    /// Test x64 CPU, thread and exception handling without opening a title.
+    GuestCheck {
+        /// Draw and read back a synthetic D3D12 frame and check device support.
+        #[arg(long)]
+        graphics: bool,
+        /// Also present that frame in a temporary window. Implies --graphics.
+        #[arg(long)]
+        present: bool,
+    },
     #[cfg(target_os = "macos")]
     /// Verify a synthetic rectangle across two offscreen Metal render passes.
     MetalDraw,
@@ -350,6 +362,8 @@ fn main() -> Result<()> {
         }
         #[cfg(windows)]
         Command::ZipLogs => ziplogs::run(),
+        #[cfg(windows)]
+        Command::GuestCheck { graphics, present } => guest::run(graphics || present, present),
         Command::Config => show_config(),
         #[cfg(target_os = "macos")]
         Command::MetalDraw => {
