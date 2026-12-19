@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 88] = [
+const RUNTIME_ONLY: [&str; 92] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -241,6 +241,21 @@ const RUNTIME_ONLY: [&str; 88] = [
     // release (LARP_DS_HAPTICS_FLAGS, larpcity #3116 / funk-larp 50bc6834):
     // input report bookkeeping only; no pipeline description follows.
     "LARP_DS_HAPTICS_FLAGS",
+    // Faint quad-mask fades are hidden with empty scissors while their mask
+    // variant is made (LARP_QUAD_FAINT_HIDE, Tequila 0.4.2): draw scissors
+    // only; no pipeline description follows.
+    "LARP_QUAD_FAINT_HIDE",
+    // Kept mip textures do not credit texheap holes as free VRAM below 16 GiB
+    // cards (LARP_KEPT_HOLE_CREDIT, larp-more-better v0.7.0 / Tequila 0.4.0):
+    // memory bookkeeping only; no pipeline description follows.
+    "LARP_KEPT_HOLE_CREDIT",
+    // A mip slot's drop waits after a raise of it (LARP_DROP_HOLD_MS, ryuki-v1
+    // v1.3.2): mip streaming request timing only; no pipeline description follows.
+    "LARP_DROP_HOLD_MS",
+    // The swap chain prefers the title's own window over other windows of the
+    // process (LARP_TITLE_WINDOW, VODKA #3996 via J-BOX v1.6.0): window choice
+    // only; no pipeline description follows.
+    "LARP_TITLE_WINDOW",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

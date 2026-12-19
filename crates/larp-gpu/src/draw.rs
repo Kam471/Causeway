@@ -494,6 +494,11 @@ pub(crate) struct State {
     /// The pixels of the quad the draw being bound enables, for its pixel
     /// stage's dword (`larp_shader::emit::USER_QUAD_MASK`).
     quad_bits: u32,
+    /// The host list's scissors are empty for the draw being recorded: its
+    /// quad mask enables at most one pixel and its mask variant is not made
+    /// yet ([`State::quad_pipeline_hiding`]). The title's scissors are set
+    /// back at the next draw, scissor change or replay.
+    quad_hidden: bool,
     /// Diagnostics: a quad sample mask not all enabled was set and no draw has
     /// used it yet.
     #[cfg(feature = "diagnostics")]
@@ -3172,6 +3177,7 @@ impl State {
             quad_mask,
             quad_classed,
             quad_bits,
+            quad_hidden,
             #[cfg(feature = "diagnostics")]
             quad_unused,
             #[cfg(feature = "diagnostics")]
@@ -3235,6 +3241,7 @@ impl State {
         *quad_mask = None;
         *quad_classed = None;
         *quad_bits = 0;
+        *quad_hidden = false;
         #[cfg(feature = "diagnostics")]
         {
             *quad_unused = false;
@@ -3399,8 +3406,10 @@ impl State {
     }
 
     /// A draw with the bound pipeline whose quad sample mask enables no pixel
-    /// and whose first stage stores nothing: it is not recorded (no pixel of
-    /// it exists, and its vertices leave nothing behind).
+    /// and whose first stage stores nothing, or ([`quad_faint_skip`]) enables
+    /// at most one pixel while its mask variant is not made yet and stores
+    /// nothing: it is not recorded (no pixel of it exists, and its vertices
+    /// leave nothing behind).
     fn masked_out(&mut self) -> bool {
         if self.quad_mask.is_none() {
             return false;
@@ -3408,14 +3417,26 @@ impl State {
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             return false;
         };
-        let out = matches!(self.quad_class(p), Quad::Pixels(0, _))
-            && !p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
+        let out = match self.quad_class(p) {
+            Quad::Pixels(pixels, _) if pixels.count_ones() <= 1 => {
+                let stores = p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
+                let made = Self::quad_variant_made(self.pipeline as This, p);
+                faint_quad_skip(pixels, stores, made, quad_faint_hide())
+            }
+            _ => false,
+        };
         #[cfg(feature = "diagnostics")]
         if out {
             quad_count(QuadN::Skipped, 1);
             self.quad_used();
         }
         out
+    }
+
+    /// Whether the quad mask variant for `p` is already made (same geometry
+    /// stage and mesh kind as the draw was checked for).
+    fn quad_variant_made(this: This, p: &HostPipeline) -> bool {
+        crate::pipeline::quad_pipeline(this).is_some_and(|v| v.rects == p.rects && v.mesh == p.mesh)
     }
 
     /// The host pipeline a draw with `p`, the bound pipeline's, runs with:
@@ -3451,6 +3472,28 @@ impl State {
                 quad_count(QuadN::Whole, 1);
                 p
             }
+        }
+    }
+
+    /// [`Self::quad_pipeline`], and whether the draw must draw no pixel:
+    /// its quad mask enables at most one pixel and it falls back to the base
+    /// pipeline (so its fade variant is not made yet; its vertex stage still
+    /// runs and stores, with empty scissors). From Tequila 0.4.2 (e39ba54 /
+    /// e3a51c1), GPL-3.0-or-later.
+    fn quad_pipeline_hiding<'p>(&mut self, p: &'p HostPipeline) -> (&'p HostPipeline, bool) {
+        let faint = quad_faint_hide() && matches!(self.quad_class(p), Quad::Pixels(bits, _) if bits.count_ones() <= 1);
+        let made = faint && Self::quad_variant_made(self.pipeline as This, p);
+        let chosen = self.quad_pipeline(p);
+        (chosen, faint_quad_hidden(faint, made) && std::ptr::eq(chosen, p))
+    }
+
+    /// Puts the title's scissors back on `list` after a draw hidden with
+    /// empty scissors ([`State::quad_hidden`]).
+    fn restore_quad_scissors(&mut self, list: &HostList) {
+        if std::mem::take(&mut self.quad_hidden) {
+            let rects = std::mem::take(&mut self.scissors);
+            self.fixed.scissors(list, &rects);
+            self.scissors = rects;
         }
     }
 
@@ -3680,6 +3723,7 @@ impl State {
     }
 
     pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
+        self.quad_hidden = false;
         self.scissors.clear();
         self.scissors.extend_from_slice(rects);
         self.fixed.scissors(list, rects);
@@ -3754,6 +3798,7 @@ impl State {
     fn set_again(&mut self, list: &HostList) {
         // The host list has none of what was sent before.
         self.fixed.forget();
+        self.quad_hidden = false;
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
@@ -3964,12 +4009,23 @@ impl State {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
         }
-        let p = self.quad_pipeline(p);
+        self.restore_quad_scissors(list);
+        let (p, hide) = self.quad_pipeline_hiding(p);
         if !self.bind(list, p, false) {
             return false;
         }
         if !self.input_buffers(list, p.slots, indexed) {
             return false;
+        }
+        if hide {
+            // The title's mask leaves at most one pixel of each quad and the
+            // variant that applies it is still being made: the draw runs its
+            // vertex stage (what it stores still lands) and draws no pixel,
+            // instead of drawing its whole surface.
+            let empty = [RECT { left: 0, top: 0, right: 0, bottom: 0 }; 16];
+            let n = self.scissors.len().clamp(1, 16);
+            self.fixed.scissors(list, &empty[..n]);
+            self.quad_hidden = true;
         }
         self.targets_used(list);
         #[cfg(feature = "diagnostics")]
@@ -8920,9 +8976,54 @@ mod desc_rebind_jump_tests {
     }
 }
 
+/// `LARP_QUAD_FAINT_HIDE` (on unless `0` or `off`, trimmed, any case):
+/// a draw whose quad sample mask enables at most one pixel and whose mask
+/// variant is not made yet draws no pixel: its vertex stage still runs and
+/// stores when the first stage stores, with empty scissors, and it is left
+/// out when the first stage stores nothing. From Tequila 0.4.2 (e39ba54 /
+/// e3a51c1; fixes NPC fade flicker under DLSS), GPL-3.0-or-later.
+fn quad_faint_hide() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::portswitch::env_on("LARP_QUAD_FAINT_HIDE"))
+}
+
+/// Whether a draw whose quad mask enables `pixels` and whose first stage
+/// `stores` is left out entirely: no pixel enabled, or (faint hiding on,
+/// at most one pixel enabled and the mask variant not made) with nothing
+/// stored.
+fn faint_quad_skip(pixels: u32, stores: bool, variant_made: bool, hide: bool) -> bool {
+    !stores && (pixels == 0 || (hide && pixels.count_ones() <= 1 && !variant_made))
+}
+
+/// Whether a draw is hidden with empty scissors: faint hiding on, at most
+/// one pixel enabled, and its mask variant not made.
+fn faint_quad_hidden(faint: bool, variant_made: bool) -> bool {
+    faint && !variant_made
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faint_quad_fades_hide_only_until_their_variant_is_made() {
+        // Storeless draws: no pixel enabled is always left out; one pixel
+        // is left out only while the variant is missing and hiding is on.
+        assert!(faint_quad_skip(0, false, true, false));
+        assert!(faint_quad_skip(0, false, false, false));
+        assert!(faint_quad_skip(0, false, true, true));
+        assert!(!faint_quad_skip(1, false, true, true));
+        assert!(faint_quad_skip(1, false, false, true));
+        assert!(!faint_quad_skip(1, false, false, false));
+        assert!(!faint_quad_skip(3, false, false, true));
+        // Storing draws are recorded: their vertex stage still runs.
+        assert!(!faint_quad_skip(0, true, false, true));
+        assert!(!faint_quad_skip(1, true, false, true));
+        // Hiding with empty scissors: only faint, missing, hiding on.
+        assert!(faint_quad_hidden(true, false));
+        assert!(!faint_quad_hidden(true, true));
+        assert!(!faint_quad_hidden(false, false));
+    }
 
     #[test]
     fn root_reads_require_live_backing() {

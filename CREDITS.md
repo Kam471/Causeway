@@ -146,3 +146,14 @@ These are not part of this repository. Each keeps its own licence.
 | VODKA PR #2976 | skuza-oss/vodka | GPL-3.0-or-later | Shrink pending GPU pipeline records: the host pipeline is boxed only when a successful result is published, so skipped pending records stay pointer-sized (`LARP_PENDING_PIPELINE_BOX`), adapted behind the switch. |
 
 | VODKA PR #2967 | fantastic-candy (skuza-oss/vodka) | GPL-3.0-or-later | Release cached DirectStorage blocks when a file closes: queued decoded blocks of the closed open are freed at once, other opens and the persistent store untouched (`LARP_DSTORAGE_CLOSE_RELEASE`), adapted to this tree's decoded-result writer queue (no in-memory inflate cache here). |
+
+## Layer v47 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [Tequila v0.4.2 / v0.4.3](https://github.com/recompdev/tequila) | recompdev and contributors | GPL-3.0 | Faint quad-mask fades hidden while their variant is made (`LARP_QUAD_FAINT_HIDE`, commits e39ba54 and e3a51c1) and no texheap-hole credit for kept mips below 15 GiB (`LARP_KEPT_HOLE_CREDIT`, commit f4227ff), adapted to this tree's draw state and mip store. |
+| [larp-more-better v0.7.0-experimental](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.7.0-experimental) | larp-more-better contributors | GPL-3.0-or-later | Source of the sub-15-GiB texheap-hole credit rule (via Tequila f4227ff), adapted here. |
+| [ryuki-v1 v1.3.2](https://github.com/YukiRyuu/ryuki-v1) | ryuki and contributors | GPL-3.0 | Mip drop hold after a raise (`LARP_DROP_HOLD_MS`), adapted to this tree's mip hooks with an automatic 2000 ms default on cards with 15 GiB or more dedicated video memory. |
+| [J-BOX v1.6.0](https://gitlab.com/j-group9013850/J-BOX) | J-BOX contributors | GPL-3.0-or-later | Title-window pick for the swap chain (from VODKA #3996, skuza-oss/vodka, GPL-3.0-or-later) behind `LARP_TITLE_WINDOW`, and atomic-counted mip handle tables (`apps/larp/src/mips.rs`, adapted from larp #307). |
+
+Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards and format caches touch the translator or large paths; kept the shader cache unchanged), bandaid 0.0.4 (discard-read-keep does not apply: this tree has no discard-zero path), Larp-Lite findings (research notes; no ready layer patch taken), LarpSandwich v0.1.6-beta (fork feature bundle), Golden Hour v0.6.3.1 (launcher-level features; its real-time step fix needs a title hook table not present here).

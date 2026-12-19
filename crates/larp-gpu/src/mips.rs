@@ -2033,7 +2033,8 @@ impl Store {
         let Some([heaps, taken]) = crate::texheap::bytes() else { return };
         // count what this trim dropped above (drop_oldest pushed it onto going) so it is not dropped twice
         let going: u64 = self.going.iter().map(|g| g.2).sum();
-        let mut free = heaps.saturating_sub(taken) + going;
+        let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
+        let mut free = kept_free_bytes(heaps, taken, going, dedicated, kept_hole_credit());
         while let Some(why) = drop_reason(self.limit, self.kept_bytes, Some(Room { free, asked })) {
             let Some(bytes) = self.drop_oldest(frame, why) else { break };
             free += bytes;
@@ -2088,6 +2089,38 @@ fn over_drop() -> bool {
 /// [`OVER_STEP`]; zero when the use is at or under the target.
 fn over_step(used: u64, target: u64) -> u64 {
     used.saturating_sub(target).min(OVER_STEP)
+}
+
+/// Cards with at least this much dedicated video memory (16 GB parts,
+/// which report a little under 16 GiB) credit the holes in the host
+/// textures' heaps as free when over budget, as before; smaller ones do
+/// not. Adapted from larp-more-better v0.7.0 via Tequila 0.4.0 (f4227ff),
+/// GPL-3.0-or-later.
+const HOLES_CREDIT_VRAM: u64 = 15 << 30;
+
+/// `LARP_KEPT_HOLE_CREDIT` (on unless `0` or `off`, trimmed, any case):
+/// whether holes between live textures in the host texture heaps count as
+/// free space for the kept-mip target check ([`Store::trim`]).
+fn kept_hole_credit() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::portswitch::env_on("LARP_KEPT_HOLE_CREDIT"));
+    *ON
+}
+
+/// Whether the holes in the host textures' heaps count as free space when
+/// over budget: on a card whose dedicated memory is known to be under
+/// [`HOLES_CREDIT_VRAM`] they do not, because a hole inside a heap that is
+/// still in use lowers no usage the budget sees. With no card size known the
+/// holes are credited, as before; the switch off credits them on every card.
+fn credits_holes(dedicated: u64, enabled: bool) -> bool {
+    !enabled || dedicated == 0 || dedicated >= HOLES_CREDIT_VRAM
+}
+
+/// The heaps' room for [`Store::trim`]'s target check: holes between live
+/// textures where [`credits_holes`], plus bytes already on their way out
+/// (`going`).
+fn kept_free_bytes(heaps: u64, taken: u64, going: u64, dedicated: u64, enabled: bool) -> u64 {
+    let holes = if credits_holes(dedicated, enabled) { heaps.saturating_sub(taken) } else { 0 };
+    holes.saturating_add(going)
 }
 
 /// The heaps' room at a look at the card ([`Store::trim`]): their free
@@ -2164,6 +2197,43 @@ fn parse_precreate(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
     })
+}
+
+#[cfg(test)]
+mod kept_hole_tests {
+    use super::{credits_holes, kept_free_bytes, HOLES_CREDIT_VRAM};
+
+    #[test]
+    fn holes_credit_stops_below_fifteen_gib() {
+        let gib = 1u64 << 30;
+        assert_eq!(HOLES_CREDIT_VRAM, 15 << 30);
+        assert!(credits_holes(0, true));
+        assert!(credits_holes(16 * gib - (8 << 20), true));
+        assert!(credits_holes(15 * gib, true));
+        assert!(!credits_holes(12 * gib - (8 << 20), true));
+        assert!(!credits_holes(8 * gib, true));
+        // Switch off: holes credited on every card, as before.
+        for d in [0, 8 * gib, 12 * gib, 16 * gib] {
+            assert!(credits_holes(d, false), "{d}");
+        }
+    }
+
+    #[test]
+    fn small_cards_drop_kept_textures_for_real_free_bytes_not_heap_gaps() {
+        let mb = 1u64 << 20;
+        // 12 GiB card: 64 MB of heap holes do not count, 32 MB going out do.
+        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 12 << 30, true), 32 * mb);
+        // 16 GiB card, unknown size or switch off: holes count as before.
+        assert_eq!(
+            kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 16 << 30, true),
+            96 * mb
+        );
+        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 0, true), 96 * mb);
+        assert_eq!(kept_free_bytes(512 * mb, 448 * mb, 32 * mb, 8 << 30, false), 96 * mb);
+        // No underflow when taken exceeds heaps or going is huge.
+        assert_eq!(kept_free_bytes(0, 100, u64::MAX, 8 << 30, true), u64::MAX);
+        assert_eq!(kept_free_bytes(0, 100, u64::MAX, 16 << 30, true), u64::MAX);
+    }
 }
 
 #[cfg(test)]

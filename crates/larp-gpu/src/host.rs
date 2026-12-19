@@ -32,6 +32,7 @@ mod small_fast;
 mod removal;
 mod removal_diag;
 mod retirement;
+mod title_window;
 
 pub(crate) use removal::{relay_worker, ActiveGuard, log_removal_context, pending_retirement_stamp, removal_context, retirement_stamp_from, safe_stamp, submissions, submitting_now};
 
@@ -15130,7 +15131,7 @@ impl Host {
         height: u32,
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
-        let hwnd = match title_window() {
+        let hwnd = match title_window::title_window() {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
@@ -15392,29 +15393,6 @@ mod altenter_tests {
         assert!(!wants_fullscreen_check(0, 0, WM_SIZE));
         assert!(!wants_fullscreen_check(7, 0, WM_ACTIVATE));
     }
-}
-
-/// A visible top-level window of this process: the one the title made, if
-/// it made one.
-fn title_window() -> Option<HWND> {
-    extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
-        let mut process = 0;
-        // SAFETY: a window handle from the enumeration; `found` is ours.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut process));
-            if process == windows::Win32::System::Threading::GetCurrentProcessId()
-                && IsWindowVisible(hwnd).as_bool()
-            {
-                *(found.0 as *mut Option<HWND>) = Some(hwnd);
-                return false.into();
-            }
-        }
-        true.into()
-    }
-    let mut found: Option<HWND> = None;
-    // SAFETY: the callback only writes `found`, which outlives the call.
-    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
-    found
 }
 
 /// The window the swap chain shows the picture in; 0 before there is one.

@@ -34,6 +34,21 @@ static VENDOR: AtomicU32 = AtomicU32::new(0);
 /// The line [`at_device`] wrote.
 static LINE: OnceLock<String> = OnceLock::new();
 
+/// The largest dedicated video memory among the DXGI adapters, in bytes; 0
+/// when no adapter answers (for choices made before the host device exists,
+/// as `LARP_DROP_HOLD_MS`'s automatic default).
+pub fn dedicated_memory_bytes() -> u64 {
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return 0 };
+    let mut most = 0u64;
+    for i in 0.. {
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else { break };
+        if let Ok(desc) = unsafe { adapter.GetDesc1() } {
+            most = most.max(desc.DedicatedVideoMemory as u64);
+        }
+    }
+    most
+}
+
 /// The maker's name for vendor id `id`.
 pub fn name(id: u32) -> &'static str {
     match id {
