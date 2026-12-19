@@ -1,5 +1,6 @@
 //! No Wine or title required. The only process launched is a temporary
 //! argument recorder. Neither synthetic PE header contains executable code.
+use super::config::{Action, Selection};
 use super::*;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};

@@ -95,3 +95,10 @@ open "$app"
 `--dry-run` reports missing or invalid paths without launching Wine. `--metal-check` runs a synthetic transfer and an offscreen draw on a real Metal device. See [Causeway on macOS](../docs/macos.md) for file locations, prerequisites and the remaining porting work.
 
 The [Tauri overlay](src-tauri/tauri.macos.conf.json) selects `macos.html`, `src/macos.ts` and `src/macos.css`. The Mac bundle uses `dist-macos`. The Windows build still uses `index.html` and `dist`. Rust selects [the Mac backend](src-tauri/src/macos/mod.rs) or [the Windows backend](src-tauri/src/windows.rs) at compile time.
+
+### Checking the Mac launcher on Linux
+
+Run `cargo test --locked` in `launcher/src-tauri`. Linux runs the shared model and the Mac profile,
+Wine command, locking and log tests with temporary files and a local argument recorder. It needs
+neither GTK nor a Wine installation. The native menus, file panels, app bundle and Metal hardware
+still need a Mac. The Mac page build and browser tests above work on Linux too.

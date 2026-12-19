@@ -1,4 +1,9 @@
 fn main() {
+    // Linux hosts run the portable Mac profile and process tests without
+    // a webview. Still generate native assets when cross-checking an app.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        return;
+    }
     println!("cargo:rerun-if-changed=icons/icon.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         mac_icons();

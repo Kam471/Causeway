@@ -57,7 +57,7 @@ fn default_dir(name: &str) -> Result<PathBuf> {
 
 /// Shared defaults for the native CLI and the Mac launcher. The launcher
 /// keeps its settings outside both the game's data and the disposable cache.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, test))]
 pub struct MacDirs {
     pub support: PathBuf,
     pub data: PathBuf,
@@ -65,7 +65,7 @@ pub struct MacDirs {
     pub logs: PathBuf,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, test))]
 impl MacDirs {
     pub fn new(home: &Path) -> Self {
         let library = home.join("Library");
