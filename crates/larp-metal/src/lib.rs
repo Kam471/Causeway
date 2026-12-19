@@ -9,6 +9,12 @@ pub use measure::Timings;
 mod device;
 #[cfg(target_os = "macos")]
 pub use device::{Report, check};
+#[cfg(target_os = "macos")]
+mod draw;
+#[cfg(target_os = "macos")]
+pub use draw::draw_rect;
+#[cfg(target_os = "macos")]
+mod target;
 
 #[cfg(any(test, target_os = "macos"))]
 mod fixture {
@@ -24,7 +30,13 @@ mod fixture {
     pub struct Fixture {
         pub tiled: Vec<u8>,
         pub offsets: Vec<u32>,
-        expected: Vec<u8>,
+        pub expected: Vec<u8>,
+    }
+
+    pub fn image(mask: impl Copy + Fn(u8) -> u8) -> Vec<u8> {
+        (0..HEIGHT as u8)
+            .flat_map(|y| (0..WIDTH as u8).flat_map(move |x| [x ^ mask(x), y, x ^ y, 255]))
+            .collect()
     }
 
     impl Fixture {
@@ -41,9 +53,8 @@ mod fixture {
                 swizzle: Swizzle::SW_64KB_S,
             })
             .map_err(|e| anyhow!("texture layout: {e:?}"))?;
-            let expected: Vec<u8> = (0..HEIGHT as u8)
-                .flat_map(|y| (0..WIDTH as u8).flat_map(move |x| [x ^ mask, y, x ^ y, 255]))
-                .collect();
+            let expected = image(|_| mask);
+            ensure!(layout.size >= 4, "invalid texture size");
             let mut tiled = vec![0; layout.size as usize];
             layout
                 .tile(&mut tiled, 0, 0, &expected, ROW, expected.len())
@@ -69,20 +80,21 @@ mod fixture {
                 expected,
             })
         }
+    }
 
-        pub fn verify(&self, readback: &[u8]) -> Result<()> {
-            ensure!(
-                readback.len() == PITCH * HEIGHT,
-                "incomplete texture readback"
-            );
-            for (y, row) in readback.chunks_exact(PITCH).enumerate() {
-                let expected = &self.expected[y * ROW..][..ROW];
-                if let Some(i) = row[..ROW].iter().zip(expected).position(|(a, b)| a != b) {
-                    anyhow::bail!("texture mismatch at ({}, {y}), channel {}", i / 4, i % 4);
-                }
+    pub fn verify(expected: &[u8], readback: &[u8]) -> Result<()> {
+        ensure!(expected.len() == ROW * HEIGHT, "invalid reference image");
+        ensure!(
+            readback.len() == PITCH * HEIGHT,
+            "incomplete texture readback"
+        );
+        for (y, row) in readback.chunks_exact(PITCH).enumerate() {
+            let expected = &expected[y * ROW..][..ROW];
+            if let Some(i) = row[..ROW].iter().zip(expected).position(|(a, b)| a != b) {
+                anyhow::bail!("texture mismatch at ({}, {y}), channel {}", i / 4, i % 4);
             }
-            Ok(())
         }
+        Ok(())
     }
 }
 
@@ -105,15 +117,15 @@ mod tests {
             let start = i / WIDTH * PITCH + i % WIDTH * 4;
             buffer[start..start + 4].copy_from_slice(&data.tiled[texel as usize * 4..][..4]);
         }
-        data.verify(&buffer).unwrap();
+        verify(&data.expected, &buffer).unwrap();
         assert!(
-            Fixture::new(255).unwrap().verify(&buffer).is_err(),
+            verify(&Fixture::new(255).unwrap().expected, &buffer).is_err(),
             "stale readback"
         );
-        assert!(data.verify(&buffer[..buffer.len() - 1]).is_err());
+        assert!(verify(&data.expected, &buffer[..buffer.len() - 1]).is_err());
         buffer[PITCH + 2] ^= 1;
         assert!(
-            data.verify(&buffer)
+            verify(&data.expected, &buffer)
                 .unwrap_err()
                 .to_string()
                 .contains("(0, 1), channel 2")

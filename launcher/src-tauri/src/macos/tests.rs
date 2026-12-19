@@ -122,6 +122,23 @@ fn mac_settings_are_separate_and_atomic() {
 }
 
 #[test]
+fn an_oversize_profile_cannot_be_truncated_or_overwritten() {
+    let home = Sandbox::new();
+    let desktop = home.desktop();
+    let dirs = &desktop.dirs;
+    fs::create_dir_all(&dirs.support).unwrap();
+    let path = dirs.support.join("macos.json");
+    let mut data = b"{}".to_vec();
+    data.resize(64 * 1024, b' ');
+    fs::write(&path, &data).unwrap();
+    assert_eq!(Profile::load(dirs).unwrap(), Profile::default());
+    data.push(b'!');
+    fs::write(&path, &data).unwrap();
+    assert!(desktop.edit(|p| p.options.intro = true).is_err());
+    assert_eq!(fs::read(&path).unwrap(), data);
+}
+
+#[test]
 fn guest_config_needs_no_game_and_play_keeps_paths_literal() {
     let home = Sandbox::new();
     let dirs = home.desktop().dirs;
@@ -216,4 +233,36 @@ fn fake_runner_records_stderr_duplicate_launch_and_exit() {
     assert!(status.output.contains("\nconfig\ncache=Z:"));
     assert!(!status.output.contains('\x1b'));
     assert!(!status.output.contains("--execute"));
+}
+
+#[test]
+fn truncating_or_removing_a_log_does_not_lose_the_child() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut session = Session::default();
+    session
+        .start(&dirs, &home.profile(), Action::Check)
+        .unwrap();
+    let path = fs::read_dir(&dirs.logs)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // Replace the pathname while the child still holds the original file.
+    fs::remove_file(&path).unwrap();
+    let missing = session.status().unwrap();
+    assert!(missing.running && missing.output.contains("Cannot read"));
+    fs::write(&path, format!("discard{}", "x".repeat(64 * 1024))).unwrap();
+    assert_eq!(session.status().unwrap().output, "x".repeat(64 * 1024));
+    fs::write(&path, "new log").unwrap();
+    assert_eq!(session.status().unwrap().output, "new log");
+    fs::remove_file(&path).unwrap();
+    fs::write(home.0.join("prefix/done"), "").unwrap();
+    let start = Instant::now();
+    while session.status().unwrap().running {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(session.status().unwrap().exit.unwrap().contains("code 7"));
 }

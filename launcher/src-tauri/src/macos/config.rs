@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 const TITLE: &str = "game_scarlett_master.exe";
 const LAYER: &str = "play/bin/larp.exe";
+const MAX_PROFILE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -88,11 +89,20 @@ impl Profile {
     pub fn load(dirs: &MacDirs) -> Result<Self> {
         let path = dirs.support.join("macos.json");
         ensure_outside_repo(&path)?;
-        let file = match File::open(path) {
+        let file = match File::open(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             other => other?,
         };
-        let profile: Self = serde_json::from_reader(file.take(64 * 1024))
+        // A valid JSON prefix followed by more data must not become a
+        // truncated profile that the next edit silently overwrites.
+        let mut bytes = Vec::new();
+        file.take(MAX_PROFILE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= MAX_PROFILE_BYTES,
+            "macos.json exceeds 64 KiB."
+        );
+        let profile: Self = serde_json::from_slice(&bytes)
             .context("Cannot read macos.json. Move it out of the settings folder and try again.")?;
         profile.options.validate()?;
         Ok(profile)
@@ -100,6 +110,11 @@ impl Profile {
 
     pub fn save(&self, dirs: &MacDirs) -> Result<()> {
         self.options.validate()?;
+        let bytes = serde_json::to_vec_pretty(self)?;
+        ensure!(
+            bytes.len() <= MAX_PROFILE_BYTES,
+            "macos.json would exceed 64 KiB."
+        );
         ensure_outside_repo(&dirs.support)?;
         fs::create_dir_all(&dirs.support)?;
         let path = dirs.support.join("macos.json");
@@ -112,7 +127,7 @@ impl Profile {
             .mode(0o600)
             .open(&temp)?;
         let result = (|| -> Result<()> {
-            file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            file.write_all(&bytes)?;
             file.sync_all()?;
             fs::rename(&temp, path)?;
             Ok(())

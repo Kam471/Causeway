@@ -22,7 +22,7 @@ tauri-plugin-dialog = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 larp-core = { path = "../../crates/larp-core" }
-larp-metal = { path = "../../crates/larp-metal" }
+larp-gpu = { path = "../../crates/larp-gpu" }
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }

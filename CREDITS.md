@@ -49,6 +49,8 @@ each one sits behind its own switch. The launcher's own list, file by file, is i
 
 | Project | By | Licence | What it gave |
 |---|---|---|---|
+| [WinMac](https://github.com/sahib453/WinMac) | sahib453 and contributors | GPL-3.0-or-later | Separating an x64 Windows guest from the native Metal host. The Mac plan evaluates that approach alongside D3DMetal. |
+| [Candice](https://codeberg.org/nnmrts/candice) | nnmrts and contributors | GPL-3.0-or-later | Repeatable inputs, rendering checks and load recording. Causeway's synthetic transfer uses original data and needs no title. |
 | [Kelvaroq](https://github.com/fablinoo/kelvaroq/tree/233b89f471d19053ba3a5dbb10b76ae06cf6e372) | fablinoo and contributors | GPL-3.0-or-later | Separate render and output rates, frame-time history, resource readings and a review of individual recommendations. The F9 card, sampler and launcher view use Causeway's own drawing and log code. |
 | [Delusion v2.0.0-rc.1](https://github.com/DelusionalWizard/Delusion/releases/tag/v2.0.0-rc.1) | DelusionalWizard and contributors | GPL-3.0-or-later | Per-setting recommendations and the choice of a frame-generation provider. |
 | [Tequila v0.3.0](https://github.com/recompdev/tequila/tree/18c679dfa04460005d7e7146696c73d48ffe5d75) | recompdev and contributors | GPL-3.0 | Diagnose Windows commit exhaustion separately from video memory and other allocation errors. |
@@ -97,6 +99,7 @@ you turn on the switch that needs them, and each keeps its own licence.
 
 These are not part of this repository. Each keeps its own licence.
 
+- [objc2](https://github.com/madsmtm/objc2), including the Foundation and Metal bindings (Zlib, Apache-2.0 or MIT), gives the Rust check access to the Mac frameworks.
 - NVIDIA [Streamline](https://github.com/NVIDIA-RTX/Streamline), DLSS and Reflex: loaded at run time from a folder you supply.
 - AMD FidelityFX, SDL3 (zlib), the Microsoft D3D12 Agility SDK and the Visual C++ runtime: beside the layer in a package, under their own terms ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).
 - D3D12 Memory Allocator and NVIDIA Image Scaling: in the source, with their licence files.

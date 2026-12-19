@@ -6,14 +6,16 @@
 //! every command arrives here as a call, to be run on host D3D12. The
 //! title's GPU addresses are CPU addresses (console memory is unified).
 //!
-//! [`device`] is the device object titles create, [`dxgi`] its adapter side,
-//! [`resource`] heaps and resources, [`fence`] fences, [`queue`] command
-//! queues, [`list`] command allocators and lists, [`descriptor`]
-//! descriptor heaps, [`root`] root signatures, [`query`] query heaps,
-//! [`signature`] command signatures, [`pipeline`] pipeline states,
-//! [`frame`] frame pacing, [`object`] what all console graphics objects
-//! share, [`console`] which console model the title sees. Planned:
-//! `present` (swap chain).
+#![cfg_attr(windows, doc = r#"
+[`device`] is the device object titles create, [`dxgi`] its adapter side,
+[`resource`] heaps and resources, [`fence`] fences, [`queue`] command
+queues, [`list`] command allocators and lists, [`descriptor`]
+descriptor heaps, [`root`] root signatures, [`query`] query heaps,
+[`signature`] command signatures, [`pipeline`] pipeline states,
+[`frame`] frame pacing, [`object`] what all console graphics objects
+share, [`console`] which console model the title sees. Planned:
+`present` (swap chain)."#)]
+#![cfg_attr(not(windows), doc = "Other hosts expose [`console`] budgets. On macOS, `metal` runs synthetic graphics checks.")]
 
 // Keep the host modules at their original crate paths on Windows.
 #[cfg(windows)]
@@ -24,7 +26,25 @@ include!("win32.rs");
 pub mod console;
 
 #[cfg(target_os = "macos")]
-pub use larp_metal as metal;
+pub mod metal {
+    pub use larp_metal::{Report, Timings, check};
 
-#[cfg(any(windows, test))]
+    /// Exercise the same rectangle expansion the Windows fallback uses.
+    pub fn check_draw() -> anyhow::Result<String> {
+        larp_metal::draw_rect(&super::primitive::reference_rect())
+    }
+
+    #[test]
+    #[ignore = "requires a Metal device and the runtime shader compiler"]
+    fn gpu_draw_checks_both_triangles() {
+        let device = check_draw().unwrap();
+        println!("Two passes matched the CPU reference on {device}.");
+        let mut missing = super::primitive::reference_rect();
+        missing[24..].fill(0);
+        let error = larp_metal::draw_rect(&missing).unwrap_err();
+        assert!(error.to_string().contains("texture mismatch"), "{error}");
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
 mod primitive;

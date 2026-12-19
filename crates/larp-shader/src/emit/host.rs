@@ -1,4 +1,10 @@
 //! Host D3D12 checks for emitted shaders: pipeline creation.
+// larp-fast-key-begin
+// Cargo enables the host feature on every target with --all-features.
+// Only Windows has D3D12. This gate leaves Windows translation unchanged,
+// so exclude just the gate from the existing shader source cache key.
+#![cfg(windows)]
+// larp-fast-key-end
 
 use std::ffi::CString;
 

@@ -71,6 +71,8 @@ h1 { font-size: 28px; line-height: 1.12; letter-spacing: -.85px; }
 .primary { background: var(--primary); border: 1px solid #ffbd95; color: #271309; min-height: 40px; min-width: 110px; font-size: 15px; font-weight: 650; border-radius: 10px; }
 .primary:disabled { background: #282127e8; color: #efe8e2; border-color: #ffffff55; opacity: 1; }
 .primary:not(:disabled):hover { background: #ffb287; }
+.suggested { background: var(--accent); color: var(--group); border-color: var(--accent); }
+.suggested:not(:disabled):hover { background: var(--accent); filter: brightness(1.08); }
 .primary:focus-visible { outline-color: white; }
 h2 { font-size: 14px; font-weight: 650; margin: 22px 2px 9px; letter-spacing: -.15px; }
 .heading { justify-content: space-between; }
@@ -107,7 +109,7 @@ select { min-width: 142px; }
 .folders button:focus-visible { outline-offset: -3px; }
 .folders button:first-child { border-radius: 11px 11px 0 0; }
 .folders button:last-child { border-radius: 0 0 11px 11px; }
-.folders i:last-child { margin-left: auto; color: var(--muted); }
+.folders i:last-child { margin-left: auto; transform: rotate(-90deg); color: var(--muted); }
 #console { display: flex; flex-direction: column; min-height: 310px; height: 100%; }
 .console-tools { margin: 24px 0 12px; }
 .segments { display: flex; gap: 2px; background: var(--hover); padding: 2px; border-radius: 8px; }

@@ -17,7 +17,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSS
 objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer",
     "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline",
-    "MTLDevice", "MTLLibrary", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes",
+    "MTLDevice", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder",
+    "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes",
 ] }
 
 [lints]

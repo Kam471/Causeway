@@ -4,12 +4,13 @@ use std::time::{Duration, Instant};
 
 use crate::measure::{Timings, measure};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 use objc2::rc::autoreleasepool;
 use objc2_foundation::NSString;
 use objc2_metal::*;
 
-use crate::fixture::{Fixture, HEIGHT, PITCH, WIDTH};
+use crate::fixture::{Fixture, HEIGHT, WIDTH};
+use crate::target::Target;
 
 // Required for MTLCreateSystemDefaultDevice in a command-line process.
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -79,24 +80,7 @@ fn run(warmup: usize, samples: usize) -> Result<Report> {
         )
     }
     .context("Metal offsets")?;
-    let output = device
-        .newBufferWithLength_options(PITCH * HEIGHT, shared)
-        .context("Metal readback buffer")?;
-    // SAFETY: Fixed, valid dimensions and format. Only mip zero is used.
-    let desc = unsafe {
-        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-            MTLPixelFormat::RGBA8Uint,
-            WIDTH,
-            HEIGHT,
-            false,
-        )
-    };
-    desc.setUsage(MTLTextureUsage::ShaderWrite);
-    desc.setStorageMode(MTLStorageMode::Private);
-    let texture = device
-        .newTextureWithDescriptor(&desc)
-        .context("Metal texture")?;
-
+    let mut target = Target::new(&device, MTLTextureUsage::ShaderWrite)?;
     let queue = device.newCommandQueue().context("Metal queue")?;
     let setup = start.elapsed();
     let timings = measure(warmup, samples, |pattern| {
@@ -113,7 +97,7 @@ fn run(warmup: usize, samples: usize) -> Result<Report> {
             unsafe {
                 compute.setBuffer_offset_atIndex(Some(pixels), 0, 0);
                 compute.setBuffer_offset_atIndex(Some(&offsets), 0, 1);
-                compute.setTexture_atIndex(Some(&texture), 0);
+                compute.setTexture_atIndex(Some(&target.texture), 0);
             }
             compute.dispatchThreadgroups_threadsPerThreadgroup(
                 MTLSize {
@@ -128,29 +112,7 @@ fn run(warmup: usize, samples: usize) -> Result<Report> {
                 },
             );
             compute.endEncoding();
-            let blit = command.blitCommandEncoder().context("Metal blit encoder")?;
-            // SAFETY: Full 2D texture, aligned pitch >= width * 4, buffer of exactly
-            // pitch * height bytes. Both encoders use tracked resources on one queue.
-            unsafe {
-                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
-            &texture, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 },
-            MTLSize { width: WIDTH, height: HEIGHT, depth: 1 }, &output, 0, PITCH, 0,
-        );
-            }
-            blit.endEncoding();
-            command.commit();
-            command.waitUntilCompleted();
-            ensure!(
-                command.status() == MTLCommandBufferStatus::Completed,
-                "Metal command failed: {:?}",
-                command.error()
-            );
-            // SAFETY: The shared allocation is still alive and no longer in use by
-            // the GPU. Metal zero-initializes new buffers, including row padding.
-            let readback = unsafe {
-                std::slice::from_raw_parts(output.contents().cast::<u8>().as_ptr(), PITCH * HEIGHT)
-            };
-            data[pattern].verify(readback)
+            target.finish(&command, &data[pattern].expected)
         })
     })?;
     Ok(Report {

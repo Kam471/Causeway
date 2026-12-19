@@ -2,7 +2,7 @@
 
 Co-op is experimental and off by default. Causeway handles downloads, invites, launch and shutdown. [FasterMP p11.199](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) supplies the sixm client, server, synchronization and voice. Both players need the same game version, layer and sixm build. This release pins **sixm build 194**.
 
-Try [a solo start](install.md#black-screen-on-first-start) on each PC first. Back up your saves, then try free roam together. Friends can share a world, vehicles, traffic, radio, time and weather. Each player keeps their own story progress.
+Start solo on each PC first. If the window stays black, [check shader progress in Console](install.md#black-screen-on-first-start). Back up your saves before trying free roam together. Friends can share a world, vehicles, traffic, radio, time and weather. Each player keeps their own story progress.
 
 [Host or join](#host-or-join) · [Connection problems](#if-a-friend-cannot-get-in) · [Quick start in other languages](quick-start.md)
 
@@ -92,7 +92,7 @@ The launcher reads a cached summary of the installed DLL hashes for the recap. T
 
 ## What was checked
 
-The V2 checks run the actual PowerShell helper in a disposable profile. They exercise first install, checksum refusal, locked-file rollback, hosting, guest joins, malformed invites, mismatched builds, an interrupted session and restoration of personal settings. The UI tests cover an invalid, empty, rejected or delayed invite edit immediately before Play.
+The V2 checks run the actual PowerShell helper in a disposable profile. They exercise first install, checksum refusal, rollback, hosting, guest joins, malformed invites, mismatched builds, an interrupted session and restoration of personal settings. The Windows rollback test locks a file. On macOS, where an open file can be replaced, the test blocks the last move with a directory. The UI tests cover an invalid, empty, rejected or delayed invite edit immediately before Play.
 
 The helper tests substitute the server process, clipboard and firewall calls. They never open a port or submit a real invite. Two-PC connectivity, mission behavior, voice, pad capture and live synchronization remain unverified on this layer.
 

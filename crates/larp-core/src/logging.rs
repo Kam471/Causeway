@@ -120,10 +120,16 @@ mod tests {
         filter(larp.map(str::to_owned), rust.map(str::to_owned)).to_string()
     }
 
+    // EnvFilter formats target directives before the global level, even
+    // when the diagnostics default lists the global level first.
+    fn default_filter() -> String {
+        super::EnvFilter::try_new(DEFAULT).unwrap().to_string()
+    }
+
     #[test]
     fn an_empty_value_is_as_unset() {
-        assert_eq!(read(Some(""), None), DEFAULT);
-        assert_eq!(read(Some("  "), None), DEFAULT);
+        assert_eq!(read(Some(""), None), default_filter());
+        assert_eq!(read(Some("  "), None), default_filter());
         assert_eq!(read(Some(""), Some("warn")), "warn");
         let off = filter(Some(String::new()), None).max_level_hint();
         assert_ne!(
@@ -147,14 +153,14 @@ mod tests {
     fn larp_log_wins_over_rust_log() {
         assert_eq!(read(Some("warn"), Some("trace")), "warn");
         assert_eq!(read(None, Some("trace")), "trace");
-        assert_eq!(read(None, None), DEFAULT);
+        assert_eq!(read(None, None), default_filter());
     }
 
     #[test]
     fn an_unparseable_value_warns_and_falls_back_to_default() {
         let mut buf = Vec::new();
         let f = filter_to(Some("larp_gpu=trac".to_owned()), None, &mut buf);
-        assert_eq!(f.to_string(), DEFAULT);
+        assert_eq!(f.to_string(), default_filter());
         let warning = String::from_utf8(buf).expect("UTF-8 warning");
         assert!(warning.contains("\"larp_gpu=trac\""));
         assert!(warning.contains("default filter"));

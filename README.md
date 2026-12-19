@@ -127,7 +127,9 @@ The main test system runs Windows 11 with a Core i7-14700KF, 32 GB RAM and a 16 
 
 ## Build and contribute
 
-The [launcher](launcher/README.md) stores your choices in `launcher\launcher.json` and applies them to a temporary copy of `play\bin\launch.ps1`. The script starts `play\bin\larp.exe`, which renders through Direct3D 12. Causeway reads the session log and reports back on Play.
+On a Mac, try the [macOS developer preview](docs/macos.md). You can build the Rust launcher, run offline tools and verify Metal transfers without the game. Gameplay on macOS is still unverified.
+
+The [Windows launcher](launcher/README.md) stores your choices in `launcher\launcher.json` and applies them to a temporary copy of `play\bin\launch.ps1`. The script starts `play\bin\larp.exe`, which renders through Direct3D 12. Causeway reads the session log and reports back on Play.
 
 Public source excludes title-specific data. Without it, the layer skips the hooks and per-shader fixes that require it. Each release states which kind of build it contains. Read the [asset policy](docs/asset-policy.md) before contributing.
 

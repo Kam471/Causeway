@@ -47,6 +47,8 @@ Opening **PC setup** and reading the checks changes nothing. Some optional Windo
 
 A writable portable folder updates in place. With a read-only copy, check which shortcut or executable you opened. A per-user update cannot change an executable on read-only media.
 
+If you're reading `README.md` in a ZIP without the linked guides, open the link in `SOURCE.txt` and select `docs`. That takes you to the guides for your release.
+
 ## Black screen on first start
 
 - **Before the game opens**, watch **Preparing shaders** in the launcher. Its log is `play\logs\precompile.log`. Later starts reuse compatible shaders.

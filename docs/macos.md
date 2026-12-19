@@ -1,0 +1,248 @@
+# Causeway on macOS
+
+**Developer preview.** The Rust launcher, offline tools and Metal graphics checks run on Apple Silicon.
+Playing still requires the Windows layer. The experimental Wine handoff has been exercised with a
+test program only. There is no verified Mac game build or Mac FPS figure.
+
+[Build](#build-on-a-mac) · [Launcher](#use-the-launcher) · [Metal checks](#measure-a-synthetic-transfer) · [Port plan](#what-still-needs-porting) · [References](#reference-projects)
+
+## Build on a Mac
+
+Use the Xcode Command Line Tools, rustup with the [pinned toolchain](../rust-toolchain.toml),
+and Node 22.18 or newer for the launcher. Start at the repository root. Leave the private title
+data and replacement shader variables unset. These checks need no game files, Wine, Rosetta,
+Windows SDK, shader converter or downloaded test assets. On a Mac, even an all-features
+build omits the D3D12 host validator, which requires Windows.
+
+```sh
+cargo xtask policy
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked
+cargo test --workspace --all-features --locked
+cargo build --release --locked -p larp
+target/release/larp --help
+target/release/larp config
+target/release/larp metal-check
+target/release/larp metal-draw
+```
+
+The hardware checks need a Metal device. Their Rust tests are opt-in so headless builders
+can run the rest of the suite. Run these two tests on macOS.
+
+```sh
+cargo test -p larp-metal --locked gpu_matches_reference -- --ignored --nocapture
+cargo test -p larp-gpu --locked gpu_draw_checks_both_triangles -- --ignored --nocapture
+```
+
+For the desktop app, build the Mac page **before** running the backend tests. The launcher
+has its own Cargo workspace and lockfile.
+
+```sh
+cd launcher
+npm ci
+npm run build:macos
+npm test
+npm run test:ui:macos
+(cd src-tauri && cargo test --locked)
+npm run tauri build -- --bundles app
+app=src-tauri/target/release/bundle/macos/Causeway.app
+codesign --verify --deep --strict "$app"
+"$app/Contents/MacOS/causeway" --dry-run
+open "$app"
+```
+
+The UI test needs Chrome or a Chromium executable named by `PW_CHROME`. It uses a local test
+page with simulated responses. The app is signed ad hoc for local development. The deployment
+target is macOS 13. Testing was on arm64 macOS 27.2. Older versions and Intel Macs need testing.
+
+### Verification on Apple Silicon
+
+- Both the default and all-features Rust workspace tests passed. The release CLI and the
+  signed app each passed both hardware checks. Run `"$app/Contents/MacOS/causeway" --metal-check`
+  to check the app binary without opening a window.
+- The packaged app opened the native picker, Settings and Console. For isolated UI tests,
+  set `HOME` to a temporary directory and leave `CFFIXED_USER_HOME` unset. Overriding both
+  made AppKit return a null file panel and the dialog library panicked.
+- The Windows and Mac UI previews passed. Windows layer and launcher checks on this Mac
+  used the MSVC target with placeholder build tools. They check Rust types only. Use
+  Windows CI for linking and runtime tests. The two shader cache key routines produced
+  identical source bytes before and after the D3D12 gate with both LF and CRLF files.
+- Co-op flow, retry and rollback tests used local fixtures. No live session, real Wine
+  launch or game was tested. The new Mac commands are explicit diagnostics. They leave
+  Windows runtime switches, launcher defaults and the packaged launch script unchanged.
+
+## Use the launcher
+
+**Check Metal** runs both tests on the Mac itself. Open **Results** for the device,
+transfer timings and draw result. **Settings** (⌘,) controls the next launch and opens folders in Finder.
+**Console** (⌘L) switches between Metal results and the latest Wine session. The Wine view
+follows up to 64 KiB of combined output. Older log files stay on disk.
+
+| Contents | Mac location |
+| --- | --- |
+| Selected folders and launch choices | `~/Library/Application Support/Causeway/macos.json` |
+| Game data and settings | `~/Library/Application Support/Causeway/data/` |
+| Rebuildable shader and pipeline cache | `~/Library/Caches/Causeway/cache/` |
+| Layer checks and play logs | `~/Library/Logs/Causeway/` |
+
+The offline CLI respects `LARP_GAME_DIR`, `LARP_DATA_DIR` and `LARP_CACHE_DIR`. The launcher
+uses its own Mac folders and removes inherited `LARP_*` values from the Wine command.
+It leaves Windows `launcher.json`, `game-dir.txt`, `options.ini` and PowerShell scripts alone.
+Keep game files, prefixes and outputs outside the checkout. See the [asset policy](asset-policy.md).
+
+### Optional Wine handoff
+
+Use only a Windows package and a Wine installation you trust. The launcher does not install
+or patch either one. A file header check cannot establish authenticity or game compatibility.
+
+1. Under **Causeway folder**, select the extracted Windows package containing `play/bin/larp.exe`.
+2. Select an executable named `wine` or `wine64`. In a Mac file picker, ⌘⇧G lets you enter a
+   directory inside an application bundle.
+3. Choose an existing **Wine prefix** with `drive_c`, `system.reg` and `dosdevices/z:` pointing
+   to `/`. Use a dedicated test prefix. The Z drive makes Mac paths accessible to the guest.
+   **Recheck** (⌘R) validates the paths again.
+4. **Test layer** invokes the selected Wine binary with `larp.exe config`. It creates the Mac
+   data, cache and log directories and can update the prefix. It needs no game. A successful
+   exit checks process startup and path handoff only. For a read-only check, use `--dry-run`
+   on the Mac launcher instead.
+5. **Play** also requires your own **Game folder** (⌘O) with `MicrosoftGame.Config` and the
+   x64 executable named in the [Windows install guide](install.md). It requests execution
+   through Wine. This path still needs CPU, graphics, input, audio and save verification.
+
+The Mac launcher passes the console model, intro choice, optional frame cap and in-game
+menu language directly. It uses the package's `shader-replace-200` directory if present.
+Absent replacements select the translator fallback. Windows script presets, automatic
+precompilation, backups, co-op, native mods, add-ons and updates are unavailable in this preview.
+Keep an independent copy of any saves before testing. The **×** beside a choice forgets its
+path only.
+
+## Measure a synthetic transfer
+
+The two checks answer different questions.
+
+- `metal-draw` checks rendering. Causeway's [rectangle expansion](../crates/larp-gpu/src/primitive.rs)
+  converts three corners into two triangles. The [Metal draw](../crates/larp-metal/src/draw.rs)
+  shades the left 65 columns of an offscreen texture, stores them, then loads the texture and
+  draws the remaining 66 columns with a different color pattern. Readback checks both halves.
+  The hardware test also verifies that removing the second triangle produces an error.
+  This check has no timing output, swap chain or game shaders.
+- `metal-check` measures a complete transfer and verifies its result. Only this command
+  writes timing CSVs. The launcher runs the draw after the last timed transfer.
+
+The [Rust test](../crates/larp-metal/src/device.rs) builds a compute pipeline from a small,
+original Metal shader. Causeway's [texture layout](../crates/larp-formats/src/texture.rs)
+tiles a 131 × 73 RGBA8 image and supplies checked texel indices. Two patterns alternate to
+expose stale reads. Each dispatch covers partial groups at the edges, writes a private texture
+and copies it into a shared buffer with padded rows. Rust checks every channel of all 9,563
+pixels after completion. A failed command or a wrong pixel stops the run, reports the transfer
+and elapsed time, and returns an error.
+
+`--csv` sends one ordered trace to stdout and a summary to stderr. Run the release binary
+after the build finishes. Keep each run in a separate file outside the checkout.
+
+```sh
+out=$(mktemp -d)
+for n in 1 2 3 4; do
+  target/release/larp metal-check --warmup 32 --samples 100000 --csv \
+    >"$out/$n.csv" 2>"$out/$n.txt" || break
+done
+cat "$out/1.txt"
+cargo xtask metal-csv "$out/2.csv" --samples 100000 --baseline "$out/1.csv"
+```
+
+- **Setup** includes device selection, runtime compilation, pipeline creation, fixtures and
+  allocations. The first transfer is reported separately. Neither implies a cold driver cache.
+- **Warm samples** reuse the pipeline, queue and allocations. Wall time includes encoding,
+  submission, waiting for the blit and CPU validation. The summary uses nearest rank for
+  p50, p95 and p99 and retains the maximum. These intervals do not measure game frames,
+  GPU-only time or display cadence.
+- **Comparison** requires the same hardware, OS, power mode, build profile, inputs and
+  counts. Save these details and machine load beside the CSV. For a change, alternate A,
+  B, A, B after warmup, with no builds during a measurement. Investigate failures, outliers
+  and drift over time before attributing a difference to the GPU.
+
+### Validate a capture
+
+The CSV header is `phase,transfer,pattern,wall_ns`. The first transfer precedes the requested
+warmups. `cargo xtask metal-csv` checks both files for positive nanoseconds, sequential IDs,
+alternating patterns, phase order and matching counts. Supply the expected `--samples` for
+a non-default capture. File contents alone cannot confirm identical test conditions.
+
+Validation is local and uses Rust only. Invalid input exits with code 2 and diagnostics on
+stderr. Keep any separate analysis tools outside the build and check their units, excluded
+rows and percentile definitions before comparing results.
+
+### Local reference run
+
+Four consecutive release runs on an Apple M2 Pro with 16 GiB, macOS 27.2, on battery power.
+Each used the command above with 32 warmups and 100,000 timed transfers. All pixels
+matched, including during warmup. Values are milliseconds, rounded to three decimals.
+
+| Run | Setup | First | p50 | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 38.540 | 0.956 | 0.164 | 0.214 | 0.490 | 3.038 |
+| 2 | 49.550 | 1.753 | 0.166 | 0.329 | 1.101 | 5.497 |
+| 3 | 41.343 | 1.045 | 0.155 | 0.236 | 0.577 | 28.091 |
+| 4 | 42.545 | 1.204 | 0.154 | 0.196 | 0.297 | 38.303 |
+
+The four runs took about 71 seconds altogether. The one-minute load average ranged from
+3.03 to 4.89 at run boundaries. In run 4 the first and last 10,000 samples had medians
+of 0.154 ms and 0.157 ms. The 38.303 ms outlier has no associated GPU trace. These are
+repeats of one configuration. They establish neither the cause of the outlier nor a
+performance gain, and do not characterize long-term thermal behavior.
+
+## What still needs porting
+
+The first useful compatibility target is the existing x64 Windows layer under a configured
+Wine environment. Keep the Windows backend as a reference. Native Metal and native execution
+of x86-64 game code on Arm are separate projects.
+
+| Boundary | Current code and blocker | Next acceptance test |
+| --- | --- | --- |
+| Build and CLI | [Cargo flags](../.cargo/config.toml) target MSVC. [The build script](../apps/larp/build.rs) exports Agility symbols, delay-loads Windows DLLs and runs DXC for Windows only. Native `inspect`, `lib-exports`, `shader-info` and `translate` work offline. | Exercise a synthetic PE and shader corpus on both hosts. Compare decoded structures and DXIL emission. Pipeline validation, replacements and view-heap overrides still need Windows. |
+| Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable. The [loader](../crates/larp-loader/src/windows.rs) relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. Apple Silicon cannot directly execute that code. | Test a small purpose-built x64 Windows program under the chosen Wine and CPU translation combination. Check the layer's CPU guard, AVX2, BMI2, FMA, thread-local state, callbacks and exceptions before attempting a title. |
+| Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file and memory APIs, controller input, HID and WASAPI. Raw mouse packet accounting and co-op log parsing have portable tests. | Probe path, file, clock, allocation and thread semantics. Test keyboard focus, Fn keys, hotkeys, controller reconnects and audio with synthetic events. |
+| Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. Streamline, NGX, Reflex and Aftermath are vendor-specific. | Run a synthetic D3D12 clear, draw, fence and present through D3DMetal. Extend the native two-pass check to resource aliasing, binding, synchronization and drawable resize. Compare pixels before optimizing. |
+| Shaders | [Translator](../crates/larp-shader/src/emit/mod.rs) emits DXIL. A native Metal pipeline still needs resource layouts, root arguments, wave operations, format mapping and a cache separate from D3D12. | Test original, synthetic DXIL with Apple's [Metal shader converter](https://developer.apple.com/metal/shader-converter/). Compare outputs against CPU references. Key future archives by backend, device, compiler and binding layout. Preserve the Windows shader cache key. |
+| Distribution | [Windows release](../.github/workflows/release.yml) packages NSIS, PowerShell scripts, PE files and Windows runtimes. The [Mac overlay](../launcher/src-tauri/tauri.macos.conf.json) makes a local app. | Validate fresh-profile launch, save backup and recovery, path migration and signed updates. Review redistribution terms, sign and notarize before offering a Mac download. |
+
+After these probes, check a private, authorized test save on a fixed route. Keep cold shader
+preparation separate from steady play. Record rendered frame times, displayed frames after
+generation, time to failure, load, power and thermal state. Check flicker separately per chip
+family and reproduce any Kerosene shortcut failures with the window focused. Channel reports
+are test ideas. No chip-specific fix is enabled on their strength. Profile render-pass boundaries
+and bandwidth before trying Metal 4 batching on a tile-based GPU.
+
+## Reference projects
+
+These are design references. No code or binaries were imported from them. Forks of the same
+project are grouped because they share history.
+
+- [WinMac](https://github.com/sahib453/WinMac) keeps a Windows guest under CrossOver Wine
+  and Rosetta. Its [architecture](https://github.com/sahib453/WinMac/blob/main/docs/metal/ARCHITECTURE.md)
+  separates guest commands from the native Metal host. Its [Mac reference](https://github.com/sahib453/WinMac/blob/main/docs/macos.md)
+  and [tuning notes](https://github.com/sahib453/WinMac/blob/main/docs/tuning.md) suggest
+  checks for bindings, warmup, input and memory pressure. The [workspace](https://github.com/sahib453/WinMac/blob/main/Cargo.toml)
+  declares GPL-3.0-or-later and includes the [GPL text](https://github.com/sahib453/WinMac/blob/main/LICENSE).
+  Check each file's provenance, notices and third-party terms before any future reuse.
+- [VODKA for macOS](https://github.com/mathiash98/vodka-macos) and
+  [larp-macos](https://github.com/zzoko/larp-macos) describe Wine and D3DMetal paths.
+  Use [Apple's porting tools](https://developer.apple.com/games/game-porting-toolkit/) as
+  an evaluation route. Neither a Wine executable nor a successful Metal check establishes
+  D3D12 compatibility.
+- [macbox-gdk](https://github.com/0xjohnnydev/macbox-gdk) and the
+  [srt54558](https://github.com/srt54558/macbox-gdk),
+  [pncsi-dev](https://github.com/pncsi-dev/macbox-gdk) and
+  [Mel-Jecker](https://github.com/Mel-Jecker/macbox-gdk) forks illustrate a native graphics
+  bridge alongside a Windows guest. Start with versioned requests and explicit resource
+  ownership before sharing memory.
+- [Candice](https://codeberg.org/nnmrts/candice) separates durable data from caches. Its
+  [suite](https://codeberg.org/nnmrts/candice/src/branch/main/docs/suite.md) needs a title
+  executable. Fixed inputs, correctness checks and load recording transfer to the synthetic
+  test. Related forks include [0xhugo](https://codeberg.org/0xhugo/candice),
+  [maaalrey](https://codeberg.org/maaalrey/candice), [blazen](https://codeberg.org/blazen/candice)
+  and [fuho](https://codeberg.org/fuho/candice).
+- [Palmera](https://github.com/maxritter/palmera) illustrates native graphics with a translated
+  CPU path. [Capri](https://codeberg.org/mathiash98/Capri) explores a separate
+  [CPU boundary](https://codeberg.org/mathiash98/Capri/src/branch/main/wt/native/docs/adr/0004-cpu-boundary.md)
+  for an Arm host. Compare the maintenance cost of each route before choosing a native loader.

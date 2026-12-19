@@ -1,6 +1,7 @@
 //! Repository maintenance. Run with `cargo xtask <command>`.
 
 mod cpu;
+mod metal_csv;
 mod perf;
 mod policy;
 mod posfetch;
@@ -34,6 +35,8 @@ enum Cmd {
     /// `positions`): FROM is `<LARP_SHADERS_DIR>/replace`, TO
     /// `<LARP_SHADERS_610_DIR>/replace` (`LARP_RT_POSITION_FETCH`).
     Posfetch610 { from: PathBuf, to: PathBuf },
+    /// Validate a synthetic Metal timing CSV and optionally check a baseline.
+    MetalCsv(metal_csv::Options),
     /// Summarise a harness run folder: warm-part fps and frame ms, CPU
     /// breakdown, top GPU pipelines, RT, memory, switches, warnings.
     /// RUN is a folder or a tag fragment looked up under the harness runs
@@ -110,6 +113,13 @@ fn main() -> Result<()> {
     let root = workspace_root();
     match Cli::parse().command {
         Cmd::Policy { staged } => policy::run(&root, staged),
+        Cmd::MetalCsv(options) => {
+            if let Err(error) = metal_csv::run(options) {
+                eprintln!("metal-csv: {error:#}");
+                std::process::exit(2);
+            }
+            Ok(())
+        }
         Cmd::PerfReport {
             run,
             from_secs,

@@ -40,6 +40,10 @@ struct Overview {
 }
 
 impl Desktop {
+    fn busy(&self) -> bool {
+        self.session.lock().unwrap().active().unwrap_or(true)
+    }
+
     fn overview(&self) -> Result<Overview> {
         let profile = Profile::load(&self.dirs)?;
         Ok(Overview {
@@ -148,19 +152,51 @@ async fn mac_status(desktop: State<'_, Desktop>) -> Rpc<Status> {
     desktop.session.lock().unwrap().status().map_err(message)
 }
 
+#[derive(Serialize)]
+struct MetalResult {
+    device: String,
+    summary: String,
+}
+
+fn check_metal() -> Result<MetalResult> {
+    // Keep pipeline setup and the separate, untimed draw out of the
+    // transfer samples. Neither check opens a drawable or starts Wine.
+    let report = larp_gpu::metal::check(8, 120)?;
+    let device = larp_gpu::metal::check_draw().context("Offscreen Metal draw failed")?;
+    Ok(MetalResult {
+        summary: format!(
+            "{report}\n\nOffscreen draw on {device}. Both passes matched the CPU reference."
+        ),
+        device: report.device,
+    })
+}
+
 #[tauri::command]
-async fn mac_metal() -> Rpc<String> {
-    tauri::async_runtime::spawn_blocking(|| larp_metal::check(8, 120).map(|r| r.to_string()))
+async fn mac_metal() -> Rpc<MetalResult> {
+    tauri::async_runtime::spawn_blocking(check_metal)
         .await
         .map_err(|e| e.to_string())?
         .map_err(message)
 }
 
-// Extend the system menu so standard About, Services, Edit, Window and Quit
-// commands still have their normal roles and shortcuts.
+// Keep the standard About, Services, Edit and Window commands.
 fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let items = menu.items()?;
+    if let Some(application) = items.first().and_then(|item| item.as_submenu()) {
+        // Tauri's default application menu ends with AppKit's terminate:
+        // action. It skips Tauri's exit-request callback. Route Command-Q
+        // through app.exit() so both ways to close can protect a running child.
+        if let Some(quit) = application
+            .items()?
+            .last()
+            .and_then(|item| item.as_predefined_menuitem())
+        {
+            let guarded = MenuItem::with_id(app, "quit", quit.text()?, true, Some("Cmd+Q"))?;
+            application.remove(quit)?;
+            application.append(&guarded)?;
+        }
+    }
     for (index, id, label, key, position) in [
         (0, "settings", "Settings…", "Cmd+Comma", 2),
         (1, "game", "Choose Game Folder…", "Cmd+O", 0),
@@ -178,7 +214,7 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub fn run() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     if args.iter().any(|a| a == "--metal-check") {
-        println!("{}", larp_metal::check(8, 120)?);
+        println!("{}", check_metal()?.summary);
         return Ok(());
     }
     let home = std::env::home_dir()
@@ -192,10 +228,10 @@ pub fn run() -> Result<()> {
         let overview = desktop.overview()?;
         println!("Causeway {} ({})", overview.version, overview.architecture);
         let profile = Profile::load(&desktop.dirs)?;
-        for action in [Action::Check, Action::Play] {
+        for (action, name) in [(Action::Check, "Test layer"), (Action::Play, "Play")] {
             match profile.command(&desktop.dirs, action) {
-                Ok(_) => println!("{action:?} paths checked"),
-                Err(e) => println!("{action:?} unavailable. {e:#}"),
+                Ok(_) => println!("{name} paths are valid."),
+                Err(e) => println!("{name} unavailable. {e:#}"),
             }
         }
         return Ok(());
@@ -205,12 +241,16 @@ pub fn run() -> Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .menu(menu)
         .on_menu_event(|app, event| {
-            let _ = app.emit("mac-action", event.id().as_ref());
+            if event.id().as_ref() == "quit" {
+                app.exit(0);
+            } else {
+                let _ = app.emit("mac-action", event.id().as_ref());
+            }
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<Desktop>();
-                if state.session.lock().unwrap().active().unwrap_or(true) {
+                if state.busy() {
                     api.prevent_close();
                     let _ = window.emit("mac-action", "busy");
                 }
@@ -226,6 +266,16 @@ pub fn run() -> Result<()> {
             mac_status,
             mac_metal
         ])
-        .run(tauri::generate_context!())?;
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            // Command-Q can skip WindowEvent::CloseRequested. Do not drop
+            // the session lock while the child is still using the profile.
+            if let tauri::RunEvent::ExitRequested { api, .. } = event
+                && app.state::<Desktop>().busy()
+            {
+                api.prevent_exit();
+                let _ = app.emit("mac-action", "busy");
+            }
+        });
     Ok(())
 }

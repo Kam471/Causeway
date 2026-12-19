@@ -197,6 +197,9 @@ enum Command {
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
     #[cfg(target_os = "macos")]
+    /// Verify a synthetic rectangle across two offscreen Metal render passes.
+    MetalDraw,
+    #[cfg(target_os = "macos")]
     /// Check Metal compute and texture readback using a synthetic tiled image.
     MetalCheck {
         /// Transfers to discard after the first one.
@@ -349,15 +352,17 @@ fn main() -> Result<()> {
         Command::ZipLogs => ziplogs::run(),
         Command::Config => show_config(),
         #[cfg(target_os = "macos")]
+        Command::MetalDraw => {
+            let device = larp_gpu::metal::check_draw()?;
+            println!("Synthetic rectangle on {device}. Both render passes matched the CPU reference.");
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
         Command::MetalCheck { warmup, samples, csv } => {
             let report = larp_gpu::metal::check(warmup as usize, samples as usize)?;
             if csv {
                 eprintln!("{report}");
-                println!("phase,transfer,pattern,wall_ns");
-                for (i, duration) in report.timings.transfers.iter().enumerate() {
-                    let phase = if i == 0 { "first" } else if i <= warmup as usize { "warmup" } else { "sample" };
-                    println!("{phase},{},{},{}", i + 1, i % 2, duration.as_nanos());
-                }
+                report.timings.write_csv(std::io::BufWriter::new(std::io::stdout().lock()))?;
             } else {
                 println!("{report}");
             }
@@ -433,6 +438,8 @@ mod macos_cli_tests {
     #[test]
     fn offers_metal_without_advertising_windows_execution() {
         assert!(matches!(Cli::try_parse_from(["larp", "metal-check"]).unwrap().command, Command::MetalCheck { .. }));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-draw"]).unwrap().command, Command::MetalDraw));
+        assert!(Cli::try_parse_from(["larp", "metal-draw", "--csv"]).is_err());
         for (flag, count) in [("--samples", "0"), ("--samples", "100001"), ("--warmup", "10001")] {
             assert!(Cli::try_parse_from(["larp", "metal-check", flag, count]).is_err());
         }

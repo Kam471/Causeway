@@ -1,6 +1,8 @@
 # Causeway launcher
 
-The launcher is a Tauri 2 Windows application. A TypeScript interface presents the settings that the local PowerShell launch script supports. The Rust backend keeps profile state, provisions the layer, prepares a run script and starts it. This keeps manual script changes separate from launcher choices.
+Causeway uses Tauri 2, TypeScript and Rust. On Windows the interface presents the settings that the local PowerShell launch script supports. The Rust backend keeps profile state, provisions the layer, prepares a run script and starts it. This keeps manual script changes separate from launcher choices.
+
+The instructions below cover Windows. For the separate Mac interface, see the [macOS developer preview](#macos-developer-preview).
 
 Built on the [VODKA launcher](https://github.com/skuza-oss/vodka). See [launcher credits](CREDITS.md) and the [GPL-3.0-or-later license](LICENSE).
 
@@ -71,3 +73,25 @@ Choose **Settings → Appearance → Desktop shortcut → Create shortcut**. Cau
 | `causeway.exe --dry-run` | Prints the run-script differences without starting the game. |
 
 Use the regular launcher to view the V2 welcome. A successful Quick Play launch leaves it for the next interactive start.
+
+## macOS developer preview
+
+The Mac build uses a native title bar, the system appearance and application menus. Press **⌘,** for Settings, **⌘O** to pick the game folder, **⌘R** to recheck paths or **⌘L** for Console. **Check Metal** works without Wine or a game folder. **Test layer** and **Play** are experimental Wine commands.
+
+Run these commands from `launcher` on a Mac with Node 22.18 or newer, Rust and the Xcode Command Line Tools. The UI tests use Chrome or `PW_CHROME` and simulated responses.
+
+```sh
+npm ci
+npm run build:macos
+npm run test:ui:macos
+(cd src-tauri && cargo test --locked)
+npm run tauri build -- --bundles app
+app=src-tauri/target/release/bundle/macos/Causeway.app
+"$app/Contents/MacOS/causeway" --dry-run
+"$app/Contents/MacOS/causeway" --metal-check
+open "$app"
+```
+
+`--dry-run` reports missing or invalid paths without launching Wine. `--metal-check` runs a synthetic transfer and an offscreen draw on a real Metal device. See [Causeway on macOS](../docs/macos.md) for file locations, prerequisites and the remaining porting work.
+
+The [Tauri overlay](src-tauri/tauri.macos.conf.json) selects `macos.html`, `src/macos.ts` and `src/macos.css`. The Mac bundle uses `dist-macos`. The Windows build still uses `index.html` and `dist`. Rust selects [the Mac backend](src-tauri/src/macos/mod.rs) or [the Windows backend](src-tauri/src/windows.rs) at compile time.

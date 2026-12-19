@@ -1,0 +1,79 @@
+//! Both diagnostics use one private RGBA8Uint texture and a shared readback
+//! with padding. A new command may reuse them only after the last one finished.
+use anyhow::{Context, Result, ensure};
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_metal::*;
+
+use crate::fixture::{HEIGHT, PITCH, WIDTH, verify};
+
+pub(super) struct Target {
+    pub texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    output: Retained<ProtocolObject<dyn MTLBuffer>>,
+}
+
+impl Target {
+    pub fn new(device: &ProtocolObject<dyn MTLDevice>, usage: MTLTextureUsage) -> Result<Self> {
+        let output = device
+            .newBufferWithLength_options(PITCH * HEIGHT, MTLResourceOptions::StorageModeShared)
+            .context("Metal readback buffer")?;
+        // SAFETY: No command references this shared allocation yet. Initialize
+        // even the padding outside the blit's active pixels before reading it.
+        unsafe {
+            output
+                .contents()
+                .cast::<u8>()
+                .as_ptr()
+                .write_bytes(0, PITCH * HEIGHT)
+        };
+        // SAFETY: Fixed, valid dimensions and format. Only mip zero is used.
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::RGBA8Uint,
+                WIDTH,
+                HEIGHT,
+                false,
+            )
+        };
+        desc.setUsage(usage);
+        desc.setStorageMode(MTLStorageMode::Private);
+        let texture = device
+            .newTextureWithDescriptor(&desc)
+            .context("Metal texture")?;
+        Ok(Self { texture, output })
+    }
+
+    pub fn finish(
+        &mut self,
+        command: &ProtocolObject<dyn MTLCommandBuffer>,
+        expected: &[u8],
+    ) -> Result<()> {
+        let blit = command.blitCommandEncoder().context("Metal blit encoder")?;
+        let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+        let size = MTLSize {
+            width: WIDTH,
+            height: HEIGHT,
+            depth: 1,
+        };
+        // SAFETY: Full 2D texture, aligned pitch >= width * 4, buffer of exactly
+        // pitch * height bytes. Encoders use tracked resources on one queue.
+        unsafe {
+            blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+                &self.texture, 0, 0, origin, size, &self.output, 0, PITCH, 0,
+            );
+        }
+        blit.endEncoding();
+        command.commit();
+        command.waitUntilCompleted();
+        ensure!(
+            command.status() == MTLCommandBufferStatus::Completed,
+            "Metal command failed: {:?}",
+            command.error()
+        );
+        // SAFETY: The initialized shared allocation is alive and no longer in
+        // use by the GPU. The slice never escapes to a subsequent transfer.
+        let readback = unsafe {
+            std::slice::from_raw_parts(self.output.contents().cast::<u8>().as_ptr(), PITCH * HEIGHT)
+        };
+        verify(expected, readback)
+    }
+}

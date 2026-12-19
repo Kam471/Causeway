@@ -1,0 +1,169 @@
+// Check the built Mac page in isolation. No OS dialogs, external requests,
+// Windows bridge, Metal device, installed game or Wine process are involved.
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { preview } from 'vite'
+
+const { chromium } = createRequire(import.meta.url)('playwright-core')
+const server = await preview({ mode: 'macos', preview: { host: '127.0.0.1', port: 0, open: false } })
+let browser
+try {
+  const url = server.resolvedUrls.local[0]
+  browser = await chromium.launch({ headless: true, ...(process.env.PW_CHROME
+    ? { executablePath: process.env.PW_CHROME } : { channel: 'chrome' }) })
+  const page = await browser.newPage({ viewport: { width: 1040, height: 700 }, colorScheme: 'light' })
+  page.setDefaultTimeout(5000)
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  await page.route('**/*', route => {
+    if (route.request().url().startsWith(url)) return route.continue()
+    errors.push('external request')
+    return route.abort()
+  })
+  await page.addInitScript(() => {
+    const overview = {
+      version: 'test', architecture: 'aarch64',
+      languages: [['en', 'English'], ['fr', 'Français']],
+      options: { seriesS: false, intro: false, language: null, frameRate: null },
+      locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
+    }
+    let callback
+    let session = { action: null, running: false, exit: null, output: '' }
+    window.mock = {
+      calls: [], fail: null, cancel: false, invalid: false,
+      menu: payload => callback({ event: 'mac-action', payload }),
+      finish: () => { session = { ...session, running: false, exit: 'Exited with code 7.', output: 'last line' } },
+    }
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: fn => { callback = fn; return 1 },
+      invoke: async (name, args = {}) => {
+        window.mock.calls.push({ name, args })
+        if (window.mock.fail === name) throw new Error('Synthetic failure <img src=x>')
+        switch (name) {
+          case 'plugin:event|listen': return 1
+          case 'mac_overview': break
+          case 'mac_status': return structuredClone(session)
+          case 'mac_metal': return { device: 'Test device', summary: 'Synthetic transfers\np95 test result' }
+          case 'mac_finder': return
+          case 'mac_start':
+            session = { running: true, action: args.action, exit: null, output: 'loading <b>literal</b>' }
+            return structuredClone(session)
+          case 'mac_options': overview.options = args.options; break
+          case 'mac_choose':
+          case 'mac_forget': {
+            if (window.mock.cancel) break
+            const loc = overview.locations.find(row => row.selection === args.selection)
+            const forget = name === 'mac_forget'
+            loc.path = forget ? null : '/Volume with spaces/' + 'deep/'.repeat(40) + args.selection
+            loc.problem = forget ? 'Missing' : window.mock.invalid ? 'Wrong file <b>literal</b>' : null
+            break
+          }
+          default: throw new Error('Unexpected command ' + name)
+        }
+        return structuredClone(overview)
+      },
+    }
+  })
+
+  const click = selector => page.locator(selector).click()
+  const active = selector => page.locator(selector).isEnabled()
+  const text = selector => page.locator(selector).textContent()
+  const menu = payload => page.evaluate(value => window.mock.menu(value), payload)
+  const mock = patch => page.evaluate(patch => Object.assign(window.mock, patch), patch)
+  const calls = command => page.evaluate(cmd => window.mock.calls.filter(call => call.name === cmd), command)
+  async function fits() {
+    const overflow = await page.evaluate(() => ['body', 'main', 'aside', 'section:not([hidden])'].filter(selector => {
+      const el = document.querySelector(selector)
+      return el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1
+    }))
+    assert.deepEqual(overflow, [])
+  }
+
+  await page.goto(url + 'macos.html')
+  await page.waitForSelector('[data-select=game]')
+  assert.equal(await page.locator('[data-select]').count(), 4)
+  assert.equal(await active('#launch'), false)
+  assert.equal(await active('#check'), false)
+  assert.equal((await calls('mac_start')).length, 0)
+  assert.equal(await page.locator('[data-tauri-drag-region]').count(), 0)
+  assert.ok(await page.locator('#coast').evaluate(el => el.complete && el.naturalWidth > 0))
+  await fits()
+  await page.setViewportSize({ width: 820, height: 560 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await fits()
+
+  await mock({ fail: 'mac_metal' })
+  await click('#metal')
+  await click('#results')
+  assert.match(await text('#output'), /Synthetic failure/)
+  assert.equal(await page.locator('#output img').count(), 0)
+  await click('[data-page=play]')
+  await mock({ fail: null })
+  await click('#metal')
+  await click('#results')
+  assert.match(await text('#output'), /p95 test result/)
+  assert.match(await text('#console-hint'), /do not measure game FPS/)
+  assert.equal((await calls('mac_start')).length, 0)
+  await fits()
+
+  await menu('settings')
+  await fits()
+  await page.selectOption('#rate', '40')
+  await page.selectOption('#language', 'fr')
+  await page.selectOption('#console-model', 's')
+  await click('#intro')
+  assert.deepEqual((await calls('mac_options')).at(-1).args.options,
+    { seriesS: true, language: 'fr', intro: true, frameRate: 40 })
+  await mock({ fail: 'mac_options' })
+  await page.selectOption('#rate', '30')
+  await page.waitForSelector('#notice')
+  assert.equal(await page.inputValue('#rate'), '40')
+  assert.equal(await page.locator('#notice img').count(), 0)
+  await click('#dismiss')
+  await mock({ fail: null })
+  for (const folder of ['data', 'cache', 'logs', 'settings']) await click(`#settings [data-folder="${folder}"]`)
+  assert.deepEqual((await calls('mac_finder')).map(c => c.args.folder), ['data', 'cache', 'logs', 'settings'])
+
+  await mock({ cancel: true })
+  await menu('game')
+  await page.waitForSelector('[data-select=game]:enabled')
+  assert.equal(await page.locator('[data-forget]').count(), 0)
+  await mock({ cancel: false, invalid: true })
+  await click('[data-select=wine]')
+  assert.match(await text('#paths .problem'), /Wrong file/)
+  assert.equal(await page.locator('#paths b').count(), 0)
+  await mock({ invalid: false })
+  for (const field of ['package', 'wine', 'prefix']) await click(`[data-select=${field}]`)
+  assert.equal(await active('#launch'), false)
+  assert.equal(await active('#check'), true)
+  await fits()
+  await click('#check')
+  assert.equal((await calls('mac_start'))[0].args.action, 'check')
+  assert.equal(await text('#output'), 'loading <b>literal</b>')
+  assert.equal(await page.locator('#output b').count(), 0)
+  await click('[data-page=play]')
+  assert.equal(await active('#check'), false)
+  assert.equal(await active('#metal'), false)
+  await page.evaluate(() => window.mock.finish())
+  await menu('console')
+  await page.waitForFunction(() => document.querySelector('#output').textContent === 'last line')
+  assert.match(await text('#session'), /code 7/)
+
+  await menu('game')
+  await page.waitForSelector('#launch:enabled')
+  await click('[data-forget=game]')
+  assert.equal(await active('#launch'), false)
+  await click('[data-select=game]')
+  await click('#launch')
+  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'play'])
+  await menu('busy')
+  assert.match(await text('#notice'), /Quit the game/)
+  await page.evaluate(() => window.mock.finish())
+  await click('#retry')
+  await page.waitForSelector('#notice', { state: 'hidden' })
+  assert.deepEqual(errors, [])
+  console.log('Mac preview passed. Checked layout, native menu events, Metal, settings, paths, launch and session logs.')
+} finally {
+  await browser?.close()
+  await server.close()
+}

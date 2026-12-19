@@ -33,7 +33,6 @@ let session: Status = { action: null, running: false, exit: null, output: '' }
 let page: Page = 'play'
 let source: 'wine' | 'metal' = 'wine'
 let metal: string | undefined
-let metalFailed = false
 let pending = ''
 let poll: number | undefined
 
@@ -68,6 +67,7 @@ function pathRow({ selection, path, problem }: Location): HTMLElement {
   row.innerHTML = `<i class="${problem ? '' : 'valid'}">${problem ? icons[icon] : icons.check}</i>
     <div class="detail"><strong>${name}</strong><p></p></div>
     <button data-select="${selection}" aria-label="${path ? 'Change' : 'Choose'} ${name}">${path ? 'Change…' : 'Choose…'}</button>`
+  if (selection === 'game') row.querySelector('button')!.title = 'Choose game folder (⌘O)'
   const caption = row.querySelector('p')!
   caption.textContent = path || hint
   if (path) {
@@ -110,6 +110,7 @@ function controls() {
   const busy = !!pending || session.running
   const problems = overview?.locations.filter(row => row.problem) ?? []
   const canCheck = !!overview && !problems.some(row => row.selection !== 'game')
+  button('metal').classList.toggle('suggested', !metal && !canCheck)
   button('check').disabled = busy || !canCheck
   button('launch').disabled = busy || !canCheck || problems.length > 0
   button('launch').querySelector('span')!.textContent = session.running && session.action === 'play' ? 'Running' : 'Play'
@@ -134,7 +135,10 @@ async function task(name: string, operation: () => Promise<void>) {
   try {
     await operation()
   } catch (error) {
-    if (overview && name === 'options') render(overview)
+    if (overview && name === 'options') {
+      render(overview)
+      $('saved').textContent = 'Changes could not be saved. The previous settings are still selected.'
+    }
     notice(error)
   } finally {
     pending = ''
@@ -159,7 +163,7 @@ function renderConsole() {
   const follow = $<HTMLInputElement>('follow')
   follow.parentElement!.hidden = isMetal
   const job = session.action === 'play' ? 'Game' : 'Layer test'
-  $('session').textContent = isMetal ? 'Synthetic texture transfer'
+  $('session').textContent = isMetal ? 'Synthetic Metal checks'
     : session.running ? job + ' running' : session.exit ? job + ' · ' + session.exit : 'No Wine session yet'
   const output = $('output')
   const text = isMetal ? metal || 'Choose Check Metal on Play to run a synthetic test.'
@@ -193,18 +197,18 @@ function start(action: 'check' | 'play') {
 
 function runMetal() {
   void task('metal', async () => {
-    $('metal-status').textContent = 'Compiling a test shader and checking each transfer…'
+    $('metal-status').textContent = 'Checking transfers and offscreen drawing…'
     $('results').hidden = true
+    $('metal-status').classList.remove('problem')
     try {
-      metal = await invoke<string>('mac_metal')
-      metalFailed = false
-      $('metal-status').textContent = 'All synthetic transfers matched on ' + metal.split(' (')[0] + '.'
+      const result = await invoke<{ device: string; summary: string }>('mac_metal')
+      metal = result.summary
+      $('metal-status').textContent = 'Transfers and drawing passed on ' + result.device + '.'
     } catch (error) {
-      metalFailed = true
+      $('metal-status').classList.add('problem')
       metal = String(error)
       $('metal-status').textContent = 'The Metal check failed. Open Results for details.'
     }
-    $('metal-status').classList.toggle('problem', metalFailed)
     $('results').hidden = false
     renderConsole()
   })

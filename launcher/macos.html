@@ -34,13 +34,13 @@
       <header class="hero">
         <img id="coast" alt="" draggable="false">
         <div><div class="eyebrow">GTA VI</div><h1 id="play-title" tabindex="-1">Play</h1></div>
-        <button class="primary" id="launch" disabled><i data-icon="play"></i><span>Play</span></button>
+        <button class="primary" id="launch" aria-describedby="readiness" disabled><i data-icon="play"></i><span>Play</span></button>
       </header>
       <h2>This Mac</h2>
       <div class="group">
         <div class="row">
           <i data-icon="chip"></i>
-          <div class="detail"><strong>Metal</strong><p id="metal-status" role="status">Test texture transfers with a synthetic image. No game needed.</p></div>
+          <div class="detail"><strong>Metal</strong><p id="metal-status" role="status">Check texture transfers and drawing with a test image. No game needed.</p></div>
           <button id="results" class="plain" hidden>Results</button>
           <button id="metal">Check Metal</button>
         </div>
@@ -54,7 +54,7 @@
       </div>
       <div class="below">
         <p id="readiness" role="status"></p>
-        <button id="check" disabled>Test layer</button>
+        <button id="check" aria-describedby="readiness" disabled>Test layer</button>
       </div>
     </section>
 

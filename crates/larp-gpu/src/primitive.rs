@@ -159,16 +159,24 @@ fn f32_to_half(v: f32) -> u16 {
     sign | (half + q + up) as u16
 }
 
+/// Full-screen clip-space rectangle in R32G32_FLOAT, three corners in
+/// console order. The Metal check draws the six expanded vertices.
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn reference_rect() -> [u8; 48] {
+    let vertices = [[-1.0f32, 1.0], [-1.0, -1.0], [1.0, -1.0]];
+    let src: Vec<u8> = vertices.into_iter().flatten().flat_map(f32::to_le_bytes).collect();
+    let mut out = [0u8; 48];
+    expand_rects(&src, &mut out, 8, &[(0, 16)]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{f32_to_half, half_to_f32};
 
     #[test]
     fn rectangle_becomes_two_triangles_with_the_missing_corner() {
-        let vertices = [[-1.0f32, 1.0], [-1.0, -1.0], [1.0, -1.0]];
-        let src: Vec<u8> = vertices.into_iter().flatten().flat_map(f32::to_le_bytes).collect();
-        let mut out = [0u8; 48];
-        super::expand_rects(&src, &mut out, 8, &[(0, 16)]);
+        let out = super::reference_rect();
         let xy: Vec<f32> = out.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
         assert_eq!(xy, [-1., 1., -1., -1., 1., -1., -1., 1., 1., -1., 1., 1.]);
     }

@@ -32,15 +32,15 @@ pub struct Status {
 
 impl Session {
     pub fn active(&mut self) -> Result<bool> {
-        if let Some((child, _)) = &mut self.child {
-            if let Some(status) = child.try_wait()? {
-                self.exit = Some(match status.code() {
-                    Some(0) => "Finished successfully.".to_string(),
-                    Some(code) => format!("Exited with code {code}. Check the log below."),
-                    None => "Wine stopped before returning an exit code.".to_string(),
-                });
-                self.child = None;
-            }
+        if let Some((child, _)) = &mut self.child
+            && let Some(status) = child.try_wait()?
+        {
+            self.exit = Some(match status.code() {
+                Some(0) => "Finished successfully.".to_string(),
+                Some(code) => format!("Exited with code {code}. Check the log below."),
+                None => "Wine stopped before returning an exit code.".to_string(),
+            });
+            self.child = None;
         }
         Ok(self.child.is_some())
     }
@@ -50,11 +50,14 @@ impl Session {
             running: self.active()?,
             action: self.action,
             exit: self.exit.clone(),
+            // Deleting a log in Finder must not lose the child's status or
+            // stop polling. A later poll can recover if the file returns.
             output: self
                 .log
                 .as_deref()
-                .map(tail)
-                .transpose()?
+                .map(|path| {
+                    tail(path).unwrap_or_else(|e| format!("Cannot read the session log. {e:#}"))
+                })
                 .unwrap_or_default(),
         })
     }
