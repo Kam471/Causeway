@@ -396,8 +396,25 @@ fn near_budget_with(f: &Figures, guard: bool) -> bool {
 static NEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NEAR_USED: AtomicU64 = AtomicU64::new(0);
 static NEAR_BUDGET: AtomicU64 = AtomicU64::new(0);
+static RELIEVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The planning allowance may exceed DXGI's local budget. Optional cached
+/// data can be relinquished at that boundary without changing the planner,
+/// forcing a drop, or touching resources owned by a live command list.
+fn should_relieve(enabled: bool, figures: Option<Figures>) -> bool {
+    enabled && figures.is_some_and(|f| f.system != 0 && f.used >= f.system)
+}
+
+/// Last sampled local pressure. The mip request path must never ask DXGI
+/// (or acquire the card-memory lock) itself.
+pub fn relieve() -> bool {
+    RELIEVE.load(Relaxed)
+}
 
 fn note_pressure(snapshot: Option<Snapshot>) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    let enabled = crate::perf_flags::env_bool(&ENABLED, "LARP_PRESSURE_RELIEF", "release optional caches at the Windows VRAM budget");
+    RELIEVE.store(should_relieve(enabled, snapshot.map(|s| s.local)), Relaxed);
     match snapshot {
         Some(s) => {
             NEAR.store(s.is_pressed(), Relaxed);
@@ -748,6 +765,18 @@ fn since_line(c: &[u64; COUNTS], split: bool) -> String {
 mod kept_drop_tests {
     use super::*;
     use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn optional_retention_obeys_the_raw_windows_limit_even_with_budget_fit() {
+        let f = Figures { used: 13441 << 20, system: 13264 << 20, budget: 13824 << 20 };
+        assert!(f.used < f.budget);
+        assert!(should_relieve(true, Some(f)));
+        assert!(should_relieve(true, Some(Figures { used: f.system, ..f })));
+        assert!(!should_relieve(true, Some(Figures { used: f.system - 1, ..f })));
+        assert!(!should_relieve(true, Some(Figures { system: 0, ..f })));
+        assert!(!should_relieve(true, None));
+        assert!(!should_relieve(false, Some(f)));
+    }
 
     /// A kept texture dropped for the card's target and those dropped for
     /// the kept side's own ceiling land in counts of their own, of sizes

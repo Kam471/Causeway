@@ -3452,9 +3452,12 @@ fn streamline_frame(
         }
         static LAST: Mutex<report::Window> = Mutex::new(report::Window::new());
         let details = report::enabled();
-        let reading = (details && state_result == 0).then_some(presented);
+        // dlssg_state has already rejected empty states. A filled state
+        // under result 39 still carries the actual count, including 4x.
+        let reading = report::reading(details, status, presented);
         let summary = held(&LAST).observe(Instant::now(), reading);
         if let Some(summary) = summary {
+            let (last_request, refused_offs, retried_after_off) = crate::streamline::option_stats();
             tracing::info!(
                 status = format_args!("{status:#x}"),
                 presented_each = presented,
@@ -3467,6 +3470,9 @@ fn streamline_frame(
                 min_width_or_height,
                 set_result,
                 state_result,
+                last_request,
+                refused_offs,
+                retried_after_off,
                 buffers = crate::host::buffers(),
                 recovery = recovery_snapshot().text(),
                 "DLSS frame generation: running"

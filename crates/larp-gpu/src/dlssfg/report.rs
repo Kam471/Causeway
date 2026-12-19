@@ -5,6 +5,20 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+/// Called only for a filled state. Ignore invalid status and zero counts.
+pub(super) fn reading(enabled: bool, status: u32, presented: u32) -> Option<u32> {
+    (enabled && status == 0 && presented > 0).then_some(presented)
+}
+
+#[test]
+fn filled_states_use_the_presented_count_even_under_memory_pressure() {
+    assert_eq!(reading(true, 0, 4), Some(4));
+    assert_eq!(reading(true, 0, 1), Some(1));
+    assert_eq!(reading(true, 1, 4), None);
+    assert_eq!(reading(true, 0, 0), None);
+    assert_eq!(reading(false, 0, 1), None);
+}
+
 pub(super) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "LARP_FG_REPORT", "Streamline sample counts")

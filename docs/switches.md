@@ -622,3 +622,13 @@ Runtime-only manifest entries are now 131 (from 113). All new v51 switches are r
 | `LARP_RAIN_ATMOSPHERE_SYNC` | unset/`1` = on; `0`/`off`/`false`/`no` = off | VODKA PR #4407 (GPL-3.0-or-later): rainy shower types choose base intensity from ModPrecipitation and copy base ModAtmosphere while `LARP_RAIN_FIX` is on. Tests: `weather::rain_tests` (9 weather tests). |
 | `LARP_ANISOTROPY` | unset/`0`/`off`/other = off; `16` or `16x` = 16x | VODKA PR #4136 (GPL-3.0-or-later): raises 7 title static samplers via 5 appended 16x forms (replaced shaders untouched). Not runtime-only: enabling changes host pipeline descriptions and manifest identity (one pipeline re-warm; translator cache keys unchanged). Tests: `pipeline::samplers` raised forms/places, manifest identity flip. |
 | existing `LARP_ULTRAWIDE_HUD`, `LARP_MENU_SIDES`, `LARP_SL_PICTURE_EXTENT`, `LARP_FW_UI_PLANE`, `LARP_LEGACY_UI`, `LARP_RAIN_FIX`, `LARP_WEATHER_FIX` | unchanged values | Now listed runtime-only in the warm manifest so toggling layout/weather switches keeps warm pipeline entries (larpcity #6610 pattern). `LARP_SL_PICTURE_EXTENT` on also applies the picture rectangle to the HUD-less Streamline tag when bars exist (Mandy 5308cefc5). |
+
+## Layer v52
+
+These switches are read at launch. They do not change the shader cache key.
+
+| Switch | Default | Effect |
+|---|---|---|
+| `LARP_SL_FRESH_OPTIONS` | On | If Streamline refused the last options call, a matching cached request can no longer hide the next retry. This includes an off request during pause or focus loss followed by a resume. Memory backoff still applies. Set to 0 to reuse the last successful match unconditionally. |
+| `LARP_PRESSURE_RELIEF` | On | At or above the local Windows VRAM budget, allow requested mip drops immediately and stop retaining idle decoded RT input pages. In-flight pages stay leased. Below budget, or without a reading, normal retention applies. Set to 0 for the original budget-fit and mip-hold rules. |
+| `LARP_DESCRIPTOR_FAST` | On | Keep small batches of descriptor snapshots inline and look up the placed texture and its view together. Larger batches fall back to heap storage. Set to 0 to restore separate lookups and heap vectors. Inspired by VODKA PR #4539. |

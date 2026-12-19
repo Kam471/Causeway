@@ -3954,7 +3954,11 @@ fn decode_slots_for(pressed: bool, (used, budget): (u64, u64)) -> usize {
 }
 
 fn decode_slots() -> usize {
-    decode_slots_for(crate::cardmem::pressed(), crate::cardmem::pressure_figures())
+    if crate::cardmem::relieve() {
+        0
+    } else {
+        decode_slots_for(crate::cardmem::pressed(), crate::cardmem::pressure_figures())
+    }
 }
 
 fn decode_page<R>(

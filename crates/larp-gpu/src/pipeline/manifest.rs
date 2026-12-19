@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 131] = [
+const RUNTIME_ONLY: [&str; 134] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -327,6 +327,9 @@ const RUNTIME_ONLY: [&str; 131] = [
     // A silent one-frame-a-present DLSS-G stall is retried after 90 presents
     // (LARP_SL_STALL_RESTART, larpcity #124): frame-generation recovery only.
     "LARP_SL_STALL_RESTART",
+    "LARP_SL_FRESH_OPTIONS",
+    "LARP_PRESSURE_RELIEF",
+    "LARP_DESCRIPTOR_FAST",
     // A 1450 file read splits above 64 KiB and backs off bounded
     // (LARP_DSTORAGE_SPLIT_RETRY, larpcity #255): HLE read path only.
     "LARP_DSTORAGE_SPLIT_RETRY",

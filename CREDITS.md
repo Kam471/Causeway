@@ -205,3 +205,8 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 | [VODKA PR #4407](https://github.com/skuza-oss/vodka/pull/4407) (c815227d) | CUWF and skuza-oss/vodka contributors | GPL-3.0-or-later | Rain intensity/base selection and atmosphere sync behind `LARP_RAIN_ATMOSPHERE_SYNC`. |
 | [Mandy](https://git.leonida.now/leonida/mandy) 5308cefc5 | OreoFR / Mandy contributors | GPL-3.0-or-later | HUD-less Streamline picture-rectangle tag with bars under existing `LARP_SL_PICTURE_EXTENT`. |
 | [larpcity/larp #6610](https://git.larpcity.xyz/larpcity/larp) pattern (86f734ef, 1e69ae68) | tasoby, invismann and larpcity contributors | GPL-3.0-or-later | Runtime-only warm-manifest exemption pattern for ultrawide and rain switches. |
+
+## Causeway 2.2 and layer v52
+
+- [VODKA #4539](https://github.com/skuza-oss/vodka/pull/4539) inspired the small descriptor batches and shared texture lookup. Causeway implements both in its own descriptor path.
+- [Leonida Test Lab](https://github.com/SuperPlasmaPanda/Leonida-Test-Lab/releases/tag/v2.0.9) and [VODKA #4509](https://github.com/skuza-oss/vodka/pull/4509) inspired the focus on comparable runs and active intervals. The launcher uses the Causeway monitor and a local streaming summary.

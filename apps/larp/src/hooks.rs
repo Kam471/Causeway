@@ -3034,9 +3034,10 @@ static DROP_HOLD_SLOTS: AtomicUsize = AtomicUsize::new(0);
 /// Per mip slot index: when a raise last passed (ms since the start, + 1; 0 never).
 #[cfg(not(feature = "diagnostics"))]
 static RAISED: [std::sync::atomic::AtomicU64; 65536] = [const { std::sync::atomic::AtomicU64::new(0) }; 65536];
-/// Since the last line: calls, raises, drops, same, drops held, forced drops passed.
+/// Since the last line: calls, raises, drops, same, drops held, forced drops passed,
+/// and requested drops no longer held due to local video memory pressure.
 #[cfg(not(feature = "diagnostics"))]
-static HOLD_C: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+static HOLD_C: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
 
 #[cfg(not(feature = "diagnostics"))]
 fn hold_now_ms() -> u64 {
@@ -3071,11 +3072,15 @@ extern "system" fn hold_eligible(class: u64, slot: u64, job: u64, target: u64, f
             HOLD_C[2].fetch_add(1, Relaxed);
             let raised = RAISED[index].load(Relaxed);
             if drop_held(raised, now, hold_ms, forced) {
-                HOLD_C[4].fetch_add(1, Relaxed);
-                hold_line(now);
-                return 0;
-            }
-            if raised != 0 && now < raised.saturating_add(hold_ms) {
+                if !larp_hle::cardmem::relieve() {
+                    HOLD_C[4].fetch_add(1, Relaxed);
+                    hold_line(now);
+                    return 0;
+                }
+                // The title still decides eligibility. Do not synthesize
+                // a drop or change the original force/target arguments.
+                HOLD_C[6].fetch_add(1, Relaxed);
+            } else if raised != 0 && now < raised.saturating_add(hold_ms) {
                 HOLD_C[5].fetch_add(1, Relaxed);
             }
         }
@@ -3104,14 +3109,15 @@ fn hold_line(now: u64) {
     }
     let c: Vec<u64> = HOLD_C.iter().map(|c| c.swap(0, Relaxed)).collect();
     tracing::info!(
-        "mip drop hold (LARP_DROP_HOLD_MS={}) over the last 10 s: eligibility asks {}, raises {}, drops {}, other {}; drops held {}, forced drops passed in the hold {}",
+        "mip drop hold (LARP_DROP_HOLD_MS={}) over the last 10 s: eligibility asks {}, raises {}, drops {}, other {}; drops held {}, forced drops passed in the hold {}, pressure bypasses {}",
         DROP_HOLD_MS.load(Relaxed),
         c[0],
         c[1],
         c[2],
         c[3],
         c[4],
-        c[5]
+        c[5],
+        c[6]
     );
 }
 

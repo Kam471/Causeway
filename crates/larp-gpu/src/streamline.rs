@@ -1125,6 +1125,31 @@ pub(crate) fn set_frame(window: [u32; 2], format: u32, back_buffers: u32, render
 /// The DLSS-G options last given: 0 for none yet, else 1 + mode * 8 +
 /// frames generated.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
+// The result of the last SDK request is independent of the last accepted
+// key. After a refused off, the key can still say on even though the SDK
+// is presenting one frame. Keep retries on the existing bounded path.
+static LAST_REQUEST: AtomicU32 = AtomicU32::new(0);
+static REFUSED_OFFS: AtomicU64 = AtomicU64::new(0);
+static RETRIED_AFTER_OFF: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn option_stats() -> (&'static str, u64, u64) {
+    let direction = match LAST_REQUEST.load(Relaxed) {
+        1 => "off",
+        2 => "on",
+        _ => "none",
+    };
+    (direction, REFUSED_OFFS.load(Relaxed), RETRIED_AFTER_OFF.load(Relaxed))
+}
+
+fn fresh_options() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::said_switch("LARP_SL_FRESH_OPTIONS", env_switch("LARP_SL_FRESH_OPTIONS"),
+        "Streamline: confirm DLSS-G options again after a refused request"))
+}
+
+fn already_given(given: u32, requested: u32, last_result: i32, fresh: bool) -> bool {
+    given == requested && (!fresh || last_result == 0)
+}
 
 /// The highest `num_frames_to_generate` Streamline accepted after refusing a
 /// higher one (0: none refused). Kept so a card or driver capped below the
@@ -1479,7 +1504,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     let stepping = step_down_enabled();
     let capped = if stepping { capped_count(on, count, STEPPED_DOWN_MAX.load(Relaxed)) } else { count };
     let key = 1 + u32::from(on) * 8 + capped;
-    if GIVEN.load(Relaxed) == key {
+    if already_given(GIVEN.load(Relaxed), key, SET_RESULT.load(Relaxed), fresh_options()) {
         return true;
     }
     try_set_options(on, count, RETAIN_RESOURCES_WHEN_OFF) == 0
@@ -1534,10 +1559,17 @@ fn try_set_options(on: bool, count: u32, flags: u32) -> i32 {
             enable_user_interface_recomposition: 0,
             dynamic_target_frame_rate: 0.0,
         };
+        if on && LAST_REQUEST.load(Relaxed) == 1 && SET_RESULT.load(Relaxed) != 0 {
+            RETRIED_AFTER_OFF.fetch_add(1, Relaxed);
+        }
+        LAST_REQUEST.store(if on { 2 } else { 1 }, Relaxed);
         SET_OPTIONS_CALLS.fetch_add(1, Relaxed);
         // SAFETY: options of the SDK's layout, alive for the call.
         let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
         SET_RESULT.store(result, Relaxed);
+        if !on && result != 0 {
+            REFUSED_OFFS.fetch_add(1, Relaxed);
+        }
         if result == 0 {
             if stepping && on && count < requested {
                 STEPPED_DOWN_MAX.store(count, Relaxed);
@@ -1643,6 +1675,24 @@ mod port_tests {
         assert_eq!(est_vram_mb(1 << 20), 1);
         assert_eq!(est_vram_mb((13 << 20) + 999), 13);
         assert_eq!(est_vram_mb(u64::MAX), u64::MAX >> 20);
+    }
+
+    #[test]
+    fn refused_off_cannot_hide_a_fresh_on_or_a_refused_on_a_fresh_off() {
+        let on = 1 + 8 + 3;
+        let off = 1 + 3;
+        for (old, attempted) in [(on, off), (off, on)] {
+            assert!(!already_given(old, attempted, 0, true));
+            for error in [crate::fgresume::OUT_OF_VRAM, -1] {
+                assert!(!already_given(old, old, error, true));
+                assert!(already_given(old, old, error, false));
+                assert!(!already_given(old, attempted, error, true));
+            }
+            // Only a clean SetOptions permits reuse. A later GetState
+            // warning cannot invalidate a successful request.
+            assert!(already_given(old, old, 0, true));
+            assert!(!already_given(0, old, 0, true));
+        }
     }
 
     #[test]

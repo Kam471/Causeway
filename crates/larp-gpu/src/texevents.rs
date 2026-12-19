@@ -128,6 +128,33 @@ pub(crate) fn takes(view: &View) -> bool {
         && (crate::mips::is_handle(address(d)) || crate::resource::object_at(address(d)).is_none()))
 }
 
+/// The creation path also records why we declined the view. One result
+/// keeps that count consistent with the decision across concurrent writes.
+pub(crate) fn classify_placed(view: &View) -> bool {
+    let View::Placed(false, resource, desc) = view else { return false };
+    if resource[0] == BUFFER {
+        return false;
+    }
+    let addr = address(desc);
+    if crate::mips::is_handle(addr) {
+        return true;
+    }
+    match crate::resource::object_at(addr) {
+        None => return true,
+        Some(crate::resource::ObjectAt::Created) => add(LEFT_CREATED, 1),
+        Some(crate::resource::ObjectAt::HostWritten) => add(LEFT_HOST_WRITTEN, 1),
+    }
+    false
+}
+
+#[test]
+fn buffer_and_unordered_views_do_not_enter_the_texture_registry() {
+    let mut desc = [0; 14];
+    desc[0] = BUFFER;
+    assert!(!classify_placed(&View::Placed(false, desc, [0; 16])));
+    assert!(!classify_placed(&View::Placed(true, [0; 14], [0; 16])));
+}
+
 /// How the levels of a texture of one description, from one first level,
 /// go from title memory to the host.
 pub(crate) struct Shape {
