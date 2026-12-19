@@ -195,13 +195,24 @@ float4 texel(Corner c) : SV_Target {
     float4 col = texel_place(c);
     // flags & 2: SDR UI plane over HDR10 PQ back buffer
     if ((flags & 2u) != 0u) {
+#if LARP_HDR_UI_PREMULT
+        // The UI stores premultiplied RGB. Convert the straight colour,
+        // then weight it in PQ for the ONE / INV_SRC_ALPHA blend.
+        float3 straight = saturate(col.rgb / max(col.a, 1e-6));
+        float3 lin709 = pow(straight, 2.2);
+#else
         float3 lin709 = pow(saturate(col.rgb), 2.2);
+#endif
         float3 lin2020 = float3(
             0.6274039 * lin709.r + 0.3292830 * lin709.g + 0.0433131 * lin709.b,
             0.0690973 * lin709.r + 0.9195404 * lin709.g + 0.0113623 * lin709.b,
             0.0163914 * lin709.r + 0.0880133 * lin709.g + 0.8955953 * lin709.b
         );
+#if LARP_HDR_UI_PREMULT
+        col.rgb = linear_to_pq(lin2020 * paper_white_nits) * col.a;
+#else
         col.rgb = linear_to_pq(lin2020 * paper_white_nits);
+#endif
         return col;
     }
     if (exposure_mul != 1.0) {
@@ -214,6 +225,32 @@ float4 texel(Corner c) : SV_Target {
     }
     return col;}
 "#;
+
+/// `LARP_HDR_UI_PREMULT` (default on, `0` or `off` restores): the SDR UI
+/// plane over an HDR10 PQ back buffer keeps its premultiplied coverage by
+/// converting the straight colour and weighting the PQ result by the plane
+/// alpha for the existing ONE / INV_SRC_ALPHA blend. Source: larpcity #240
+/// (GPL-3.0-or-later), adapted.
+fn hdr_ui_premult_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let text = std::env::var("LARP_HDR_UI_PREMULT").ok();
+        crate::said_switch(
+            "LARP_HDR_UI_PREMULT",
+            parse_hdr_ui_premult(text.as_deref()),
+            "HDR10 UI plane premultiplied alpha (straight colour, PQ weighted by coverage)",
+        )
+    })
+}
+
+fn parse_hdr_ui_premult(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// The plane shader with the HDR UI premultiplied-coverage branch selected.
+fn source(hdr_ui_premult: bool) -> String {
+    format!("#define LARP_HDR_UI_PREMULT {}\n{SOURCE}", u8::from(hdr_ui_premult))
+}
 
 /// Live exposure offset in EV (`LARP_EXPOSURE`, -2.0 to +2.0, 0.0 = off), stored as f32 bits.
 static EXPOSURE_EV: AtomicU32 = AtomicU32::new(0);
@@ -417,8 +454,9 @@ impl Pass {
 
     fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
+        let source = source(hdr_ui_premult_on());
+        let vs = crate::host::compile(&source, s!("corner"), s!("vs_5_1"))?;
+        let ps = crate::host::compile(&source, s!("texel"), s!("ps_5_1"))?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
@@ -548,7 +586,58 @@ pub(crate) fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::place;
+    use super::{place, parse_hdr_ui_premult, source};
+
+    #[test]
+    fn hdr_ui_premult_is_on_by_default_and_switchable() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("anything")] {
+            assert!(parse_hdr_ui_premult(on), "{on:?}: on by default");
+        }
+        for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("No")] {
+            assert!(!parse_hdr_ui_premult(off), "{off:?}: restores the old HDR UI branch");
+        }
+    }
+
+    #[test]
+    fn plane_shaders_compile_with_both_hdr_ui_branches() {
+        use windows::core::s;
+        for premult in [false, true] {
+            let text = source(premult);
+            crate::host::compile(&text, s!("corner"), s!("vs_5_1")).expect("plane vertex shader");
+            crate::host::compile(&text, s!("texel"), s!("ps_5_1")).expect("plane pixel shader");
+        }
+    }
+
+    #[test]
+    fn hdr_ui_weights_pq_by_coverage() {
+        // Neutral colours survive the gamut conversion unchanged. ST 2084
+        // encodes 150 nits as 0.549302 and 150 * 0.5^2.2 nits as 0.400554.
+        let channel = |sample: f64, alpha: f64| {
+            let straight = (sample / alpha.max(1e-6)).clamp(0.0, 1.0);
+            let p = (150.0 * straight.powf(2.2) / 10000.0).powf(0.1593017578125);
+            alpha * ((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p)).powf(78.84375)
+        };
+        for a in [0.0, 0.2, 0.5, 1.0] {
+            assert!((channel(a, a) - a * 0.549302).abs() < 1e-6, "white at {a}");
+            assert!((channel(0.5 * a, a) - a * 0.400554).abs() < 1e-6, "grey at {a}");
+        }
+        assert_eq!(channel(1.0, 0.0), 0.0);
+        assert!(channel(1e-8, 1e-8) < 1e-8);
+        assert_eq!(channel(0.3, 0.2), channel(0.2, 0.2));
+
+        // Pin both sides of the nonlinear transform in the actual shader.
+        let new = source(true);
+        assert!(new.contains("#define LARP_HDR_UI_PREMULT 1"));
+        assert!(new.contains("float3 straight = saturate(col.rgb / max(col.a, 1e-6));"));
+        assert!(new.contains("float3 lin709 = pow(straight, 2.2);"));
+        assert!(new.contains("col.rgb = linear_to_pq(lin2020 * paper_white_nits) * col.a;"));
+        let old = source(false);
+        assert!(old.contains("#define LARP_HDR_UI_PREMULT 0"));
+        assert!(old.contains("float3 lin709 = pow(saturate(col.rgb), 2.2);"));
+        assert!(old.contains("col.rgb = linear_to_pq(lin2020 * paper_white_nits);"));
+        assert!(old.starts_with("#define LARP_HDR_UI_PREMULT 0\n"));
+        assert!(old.contains("#else\n        float3 lin709 = pow(saturate(col.rgb), 2.2);"));
+    }
 
     #[test]
     fn a_16_9_interface_is_centred_in_21_9() {

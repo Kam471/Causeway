@@ -148,27 +148,36 @@ pub fn hdr_safe() -> bool {
     })
 }
 
-/// `LARP_SHARPEN_HDR_HIGHLIGHTS`: on unless `0`, `off` or `false` (trimmed,
-/// any case). With `LARP_SHARPEN_HDR_SAFE` on, runs the highlight-preserving
-/// RCAS pass in linear HDR instead of skipping sharpening: the full finite
-/// FP16 range is kept up to 65504, so bright highlights and bloom survive
-/// (VODKA v0.8.0, RCAS HDR math, GPL-3.0-or-later). Off restores the v47
-/// behaviour of skipping linear-HDR sharpening while the guard is on.
+/// `LARP_SHARPEN_HDR_HIGHLIGHTS`: opt-in, on only for `1`, `on`, `true`
+/// or `yes` (trimmed, any case); unset, empty and every other word are off.
+/// Off keeps linear-HDR DLSS output unsharpened while `LARP_SHARPEN_HDR_SAFE`
+/// is on, as in v47: enabling the highlight-preserving RCAS pass in linear
+/// HDR brought the white bloom/streak halo back around bright windows in v48
+/// (VODKA v0.8.0, RCAS HDR math, GPL-3.0-or-later). `1` opts in for tests.
 fn parse_hdr_highlights(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
 }
 
-/// Whether the highlight-preserving linear-HDR sharpening pass is used while
-/// the HDR guard is on (`LARP_SHARPEN_HDR_HIGHLIGHTS`, read once and said).
+/// Whether the highlight-preserving linear-HDR sharpening pass is opted into
+/// while the HDR guard is on (`LARP_SHARPEN_HDR_HIGHLIGHTS`, read once and said).
 pub fn hdr_highlights() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let text = std::env::var("LARP_SHARPEN_HDR_HIGHLIGHTS").ok();
-        crate::said_switch(
-            "LARP_SHARPEN_HDR_HIGHLIGHTS",
-            parse_hdr_highlights(text.as_deref()),
-            "highlight-preserving RCAS in linear HDR (65504 range, log2 work space, local radiance ceiling)",
-        )
+        let on = parse_hdr_highlights(text.as_deref());
+        if on {
+            tracing::info!(
+                "highlight-preserving RCAS in linear HDR: opted in (LARP_SHARPEN_HDR_HIGHLIGHTS=1; off by default since v49, it brought the bloom halo back in v48)"
+            );
+        } else {
+            tracing::info!(
+                "highlight-preserving RCAS in linear HDR: off by default (LARP_SHARPEN_HDR_HIGHLIGHTS=1 opts in; linear HDR stays unsharpened while LARP_SHARPEN_HDR_SAFE is on, as in v47)"
+            );
+        }
+        on
     })
 }
 
@@ -803,7 +812,7 @@ impl Pass {
 
     /// Our texture for an output of `desc`: the one there is if it has the
     /// output's size and format, else a new one in the common layout.
-    fn copy(&self, device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, hdr: bool) -> Option<ID3D12Resource> {
+    fn copy(&self, device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, hdr: bool, label: &str) -> Option<ID3D12Resource> {
         let mut copy = self.copy.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = copy.as_ref() {
             // SAFETY: a live resource.
@@ -857,7 +866,7 @@ impl Pass {
             mode = if hdr { "linear HDR" } else { "SDR" },
             strength = strength(),
             "sharpening: {} on DLSS's picture; a copy of the output made for its size and format",
-            self::mode().name()
+            label
         );
         *copy = Some(made.clone());
         Some(made)
@@ -904,7 +913,8 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     let Some(pipeline) = pipeline else { return };
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
-    let Some(copy) = pass.copy(&host.device, &desc, hdr) else { return };
+    let label = if highlights { "RCAS highlights" } else { mode.name() };
+    let Some(copy) = pass.copy(&host.device, &desc, hdr, label) else { return };
     let (width, height) = (desc.Width as u32, desc.Height);
     let (nis, cas) = (config(strength, width, height, hdr), cas_config(strength, width, height));
     let rcas = HdrRcasParams { width, height, strength, pad: 0, rest: [0; (CONSTANTS - 4) as usize] };
@@ -1035,12 +1045,13 @@ mod tests {
     }
 
     #[test]
-    fn hdr_highlights_is_on_by_default_and_switchable() {
-        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes")] {
-            assert!(parse_hdr_highlights(on), "{on:?}: on by default");
+    fn hdr_highlights_is_opt_in_and_switchable() {
+        // v49: off by default restores v47's skip-HDR-sharpening (no bloom halo).
+        for off in [None, Some(""), Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("no"), Some("anything")] {
+            assert!(!parse_hdr_highlights(off), "{off:?}: off by default");
         }
-        for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("False")] {
-            assert!(!parse_hdr_highlights(off), "{off:?}: turns the highlight pass off");
+        for on in [Some("1"), Some(" on "), Some("TRUE"), Some("Yes")] {
+            assert!(parse_hdr_highlights(on), "{on:?}: explicit opt-in");
         }
     }
 

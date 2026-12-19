@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 /// The unit tracked and copied: 64 KiB, the console's page (the kernel's
 /// 4 KiB pages fold into it). Finer units made the checks of the world's
@@ -1370,10 +1370,17 @@ pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> 
     crate::finals::written(at, len, true);
     // Buffer objects of `crate::bufobj`'s class there leave it.
     crate::bufobj::layer_writes(at, len);
-    // Textures of the title's events (`crate::texevents`) there: what the
-    // card wrote through a view of the memory is in title memory only now,
-    // so they are counted and uploaded again, as for [`writing`].
-    crate::texevents::ours(at, len);
+    // LARP_WATCH_AFTER_WRITE: tell the consumers only once the bytes are in
+    // and the guards' lock is dropped. Told before (the old path), an upload
+    // drain that acted while `write` ran took half-written memory and nothing
+    // told it again; a panic left a spurious upload queued.
+    let after = watch_after_write_on();
+    if !after {
+        // Textures of the title's events (`crate::texevents`) there: what the
+        // card wrote through a view of the memory is in title memory only now,
+        // so they are counted and uploaded again, as for [`writing`].
+        crate::texevents::ours(at, len);
+    }
     let end = at.saturating_add(len);
     let mut g = guards();
     open(&mut g, at, end);
@@ -1381,9 +1388,34 @@ pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> 
     unobserve(at, end);
     let r = write();
     drop(g);
+    if after {
+        // With no lock held: counted and uploaded again at the next drain
+        // (`crate::texevents::ours`), and forwarded to the fed heap.
+        crate::texevents::ours(at, len);
+    }
     // In the heap fed in the card's memory: the bytes go up to it too.
     crate::heapfeed::layer_wrote(at, len);
     r
+}
+
+/// `LARP_WATCH_AFTER_WRITE` (default on, `0` or `off` restores the old order):
+/// [`our_write`] tells texevents and the fed heap after the write completed
+/// and the guards' lock was dropped. Adapted from larpcity #207
+/// (cuddlyblanket/larp-frontier e0f549d4, GPL-3.0-or-later).
+fn watch_after_write_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let text = std::env::var("LARP_WATCH_AFTER_WRITE").ok();
+        crate::said_switch(
+            "LARP_WATCH_AFTER_WRITE",
+            parse_watch_after_write(text.as_deref()),
+            "watch: our_write notifies texevents and heapfeed after the write with the guards released",
+        )
+    })
+}
+
+fn parse_watch_after_write(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 /// Before the runtime writes title memory `[at, at + len)` (a file read into
@@ -2219,6 +2251,17 @@ pub(crate) mod calls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_after_write_is_on_by_default_and_switchable() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("anything")] {
+            assert!(parse_watch_after_write(on), "{on:?}: on by default");
+        }
+        for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("No")] {
+            assert!(!parse_watch_after_write(off), "{off:?}: restores the old notification order");
+        }
+        assert_eq!(our_write(0, 0, || 7u32), 7);
+    }
 
     fn empty_guards() -> Guards {
         Guards {

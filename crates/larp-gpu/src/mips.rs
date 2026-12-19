@@ -1200,6 +1200,93 @@ fn cover(landed: &mut BTreeMap<usize, usize>, from: usize, to: usize) -> (usize,
     (end - start - before, twice)
 }
 
+/// `LARP_MIPS_COMPLETE_REPAIR` (default on, `0` or `off` restores): a
+/// complete, unshifted 2D read may repair an incomplete initial upload or a
+/// failed growth by supplying the missing levels and slices, published only
+/// once every piece of the extended range has landed. From VODKA PR #4020
+/// (GPL-3.0-or-later; adapted via funk-larp), adapted to this tree.
+fn complete_repair_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_MIPS_COMPLETE_REPAIR",
+            crate::switch_on("LARP_MIPS_COMPLETE_REPAIR"),
+            "mips: a complete 2D read repairs missing levels and slices at the expected base",
+        )
+    })
+}
+
+/// Whether a complete read of `len` bytes at `offset` extends this change to
+/// the full mip chain: `Some((first, layout_mips))` when it does.
+#[allow(clippy::too_many_arguments)]
+fn repair_read_extends(
+    first: u32,
+    new: (u32, u32),
+    found: bool,
+    kind: Kind,
+    shifted: bool,
+    shown_whole: bool,
+    shown_base: Option<u32>,
+    front_other: bool,
+    offset: u64,
+    len: usize,
+    layout_size: u64,
+    layout_mips: u32,
+    tex2d: bool,
+) -> Option<(u32, u32)> {
+    (offset == 0
+        && len as u64 >= layout_size
+        && kind == Kind::InPlace
+        && !shifted
+        && !found
+        && new.0 < new.1
+        && new.1 < layout_mips
+        && tex2d
+        && (!shown_whole || shown_base.is_none_or(|base| base > new.1) || front_other))
+        .then_some((first, layout_mips))
+}
+
+/// The levels a complete read may bring for `c`, or `c.new` when the repair
+/// switch is off or the read does not qualify.
+fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: usize, repair: bool) -> (u32, u32) {
+    if !repair {
+        return c.new;
+    }
+    let layout = shape.layout();
+    let front_other = r.changes.front().is_some_and(|front| front.id != c.id);
+    repair_read_extends(
+        c.first,
+        c.new,
+        c.found,
+        r.range.kind,
+        r.range.shifted,
+        r.shown_whole,
+        r.shown.as_ref().map(|(base, ..)| *base),
+        front_other,
+        offset,
+        len,
+        layout.size,
+        layout.desc.mips,
+        layout.desc.dimension == larp_formats::texture::Dimension::Tex2d,
+    )
+    .unwrap_or(c.new)
+}
+
+/// Whether extending `current` to `new` has every (level, slice) piece in
+/// `done`; only then is the change's new range advanced.
+fn repair_pieces_complete(current: (u32, u32), new: (u32, u32), slices: u32, done: &BTreeSet<(u32, u32)>) -> bool {
+    new.1 > current.1 && (new.0..new.1).all(|level| (0..slices).all(|slice| done.contains(&(level, slice))))
+}
+
+/// Records the pieces a landed buffer detiled; with `repair` on, advances the
+/// change's new range only when every piece of the extended range has landed.
+fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: Vec<(u32, u32)>, repair: bool) {
+    c.done.extend(pieces);
+    if repair && repair_pieces_complete(c.new, new, slices, &c.done) {
+        c.new = new;
+    }
+}
+
 /// A storage request into `into` ended, `ok` or failed (`larp_hle`
 /// dstorage, on the worker, before the status entry after it is written).
 /// If that lies in a transient buffer, the bytes it names are landed; the
@@ -1218,6 +1305,7 @@ pub fn landed(into: Destination, ok: bool) {
         Check(Box<Check>, Image),
     }
     type Image = Option<(Option<larp_formats::texture::Layout>, u32)>;
+    let repair = complete_repair_on();
     let complete = with_mips(|m| {
         // The hold keeps the memory, so no other buffer starts at its
         // address: the entry there, if any, is the hold's buffer. None: every
@@ -1274,13 +1362,18 @@ pub fn landed(into: Destination, ok: bool) {
         let id = b.change?;
         let cpu = r.range.cpu_read;
         let origin = (r.range.kind, r.range.shifted);
-        let c = r.changes.iter_mut().find(|c| c.id == id)?;
-        if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
+        let index = r.changes.iter().position(|c| c.id == id)?;
+        if let (Some(shape), Some(hosted), false) = {
+            let c = &r.changes[index];
+            (c.shape.clone(), c.hosted.clone(), b.failed)
+        } {
+            let c = &r.changes[index];
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            let new = read_levels(r, c, &shape, b.offset, b.memory.len, repair);
+            return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin }));
         }
         // (Nothing to detile: the change goes on without it.)
-        c.open -= 1;
+        r.changes[index].open -= 1;
         advance(&mut m.store, handle, r);
         None
     });
@@ -1356,7 +1449,7 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        record_pieces(c, new, shape.layout().slices, d.done, repair);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
@@ -3657,5 +3750,54 @@ mod make_ahead_tests {
         drop(strong);
         assert_eq!(weak.strong_count(), 0);
         assert!(!make_ahead_of(&weak, |_| false, |_| panic!("a texture let go is never made")));
+    }
+}
+
+#[cfg(test)]
+mod complete_repair_tests {
+    use super::{Kind, repair_pieces_complete, repair_read_extends};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn complete_2d_read_extends_only_the_missing_tail_at_the_expected_base() {
+        let ok = |overrides: &dyn Fn(&mut (u32, (u32, u32), bool, Kind, bool, bool, Option<u32>, bool, u64, usize, u64, u32, bool))| {
+            let mut c = (1, (1, 3), false, Kind::InPlace, false, false, None, false, 0, 1024, 1024, 6, true);
+            overrides(&mut c);
+            repair_read_extends(c.0, c.1, c.2, c.3, c.4, c.5, c.6, c.7, c.8, c.9, c.10, c.11, c.12)
+        };
+        assert_eq!(ok(&|_| {}), Some((1, 6)));
+        assert_eq!(ok(&|c| c.8 = 1), None, "offset must be zero");
+        assert_eq!(ok(&|c| c.9 = 1023), None, "partial reads do not repair");
+        assert_eq!(ok(&|c| c.3 = Kind::Whole), None, "whole ranges lay out differently");
+        assert_eq!(ok(&|c| c.4 = true), None, "shifted ranges do not qualify");
+        assert_eq!(ok(&|c| c.2 = true), None, "store hits need no repair");
+        assert_eq!(ok(&|c| c.1 = (1, 1)), None, "empty new range");
+        assert_eq!(ok(&|c| c.11 = 3), None, "already at the last mip");
+        assert_eq!(ok(&|c| c.12 = false), None, "2D only");
+        // A shown texture coarser than the tail does not block the repair,
+        // and neither does an older in-flight change.
+        assert_eq!(ok(&|c| c.6 = Some(5)), Some((1, 6)));
+        assert_eq!(ok(&|c| c.7 = true), Some((1, 6)));
+        // A wholly shown texture at or finer than the missing levels keeps
+        // its old delta unless an older change is in front.
+        assert_eq!(ok(&|c| { c.5 = true; c.6 = Some(3); }), None);
+        assert_eq!(ok(&|c| { c.5 = true; c.6 = Some(1); }), None);
+        assert_eq!(ok(&|c| { c.5 = true; c.6 = Some(2); c.7 = true; }), Some((1, 6)));
+    }
+
+    #[test]
+    fn extended_range_advances_only_once_every_piece_has_landed() {
+        let mut done = BTreeSet::new();
+        assert!(!repair_pieces_complete((1, 3), (1, 6), 2, &done));
+        for level in 1..6 {
+            for slice in 0..2 {
+                done.insert((level, slice));
+            }
+        }
+        done.remove(&(5, 1));
+        assert!(!repair_pieces_complete((1, 3), (1, 6), 2, &done));
+        done.insert((5, 1));
+        assert!(repair_pieces_complete((1, 3), (1, 6), 2, &done));
+        assert!(!repair_pieces_complete((1, 6), (1, 6), 2, &done), "no extension");
     }
 }

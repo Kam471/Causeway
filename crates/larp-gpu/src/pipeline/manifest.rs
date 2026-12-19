@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 94] = [
+const RUNTIME_ONLY: [&str; 101] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -265,6 +265,31 @@ const RUNTIME_ONLY: [&str; 94] = [
     // reuse until it settles (LARP_PAGER_SLOT_REST, VODKA PR #4232 via J-BOX
     // v1.6.0): allocator bookkeeping only; no pipeline description follows.
     "LARP_PAGER_SLOT_REST",
+    // SDR UI plane over an HDR10 PQ back buffer weights its PQ output by the
+    // plane's alpha (LARP_HDR_UI_PREMULT, larpcity #240): the layer's own
+    // runtime-compiled plane shader changes; no pipeline description follows.
+    "LARP_HDR_UI_PREMULT",
+    // A complete 2D read may extend a change to the full mip chain
+    // (LARP_MIPS_COMPLETE_REPAIR, VODKA PR #4020): streaming bookkeeping
+    // only; no pipeline description follows.
+    "LARP_MIPS_COMPLETE_REPAIR",
+    // Watch write notifications move after the write completes
+    // (LARP_WATCH_AFTER_WRITE, larpcity #207): ordering of our own memory
+    // notifications only; no pipeline description follows.
+    "LARP_WATCH_AFTER_WRITE",
+    // Piece creation overlap scans follow diagnostics unless overridden
+    // (LARP_PIECES_OVERLAP_REPORT, larpcity #320): diagnostics bookkeeping
+    // only; no pipeline description follows.
+    "LARP_PIECES_OVERLAP_REPORT",
+    // Planning budget fit to card headroom, and its cap in MiB
+    // (LARP_BUDGET_FIT, LARP_BUDGET_FIT_CAP_MB, VODKA PR #4269): memory
+    // planning only; no pipeline description follows.
+    "LARP_BUDGET_FIT",
+    "LARP_BUDGET_FIT_CAP_MB",
+    // Normalized texture layouts cached in bounded shards
+    // (LARP_LAYOUT_CACHE, VODKA a389ba2b / PengVIn): layout sizing cache
+    // only; no pipeline description follows.
+    "LARP_LAYOUT_CACHE",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:

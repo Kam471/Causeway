@@ -164,3 +164,14 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 |---|---|---|---|
 | [VODKA v0.8.0](https://github.com/skuza-oss/vodka) (PRs #4264, #1233 closed as covered) | skuza-oss and contributors | GPL-3.0-or-later | Highlight-preserving linear-HDR RCAS shader math (65504 range, log2 work space, local neighborhood ceiling) behind `LARP_SHARPEN_HDR_HIGHLIGHTS`, adapted to this tree's sharpening pass. |
 | [VODKA PR #4232](https://github.com/skuza-oss/vodka/pull/4232) via [J-BOX v1.6.0](https://gitlab.com/j-group9013850/J-BOX) | v8816 and J-BOX contributors | GPL-3.0-or-later | Shared pager slots held out of reuse during pending storage writes (`LARP_PAGER_SLOT_REST`), adapted to Causeway's pager. |
+
+## Layer v49 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [larpcity/larp #240](https://git.larpcity.xyz/larpcity/larp) | larpcity contributors | GPL-3.0-or-later | HDR10 UI plane premultiplied-coverage pixel shader branch behind `LARP_HDR_UI_PREMULT`. |
+| [larpcity/larp #207](https://git.larpcity.xyz/larpcity/larp) via [cuddlyblanket/larp-frontier](https://github.com/cuddlyblanket/larp-frontier) e0f549d4 | larpcity and larp-frontier contributors | GPL-3.0-or-later | `watch::our_write` notifications moved after the write with guards released behind `LARP_WATCH_AFTER_WRITE`. |
+| [larpcity/larp #320](https://git.larpcity.xyz/larpcity/larp) | larpcity contributors | GPL-3.0-or-later | Piece-creation overlap report gated off when diagnostics are off behind `LARP_PIECES_OVERLAP_REPORT`. |
+| [VODKA PR #4020](https://github.com/skuza-oss/vodka/pull/4020) via funk-larp f6b054d | skuza-oss/vodka and funk-larp contributors | GPL-3.0-or-later | Complete 2D read extends and publishes missing mip levels/slices behind `LARP_MIPS_COMPLETE_REPAIR`, adapted to this tree's mips records. |
+| [VODKA PR #4269](https://github.com/skuza-oss/vodka/pull/4269) | skuza-oss/vodka contributors | GPL-3.0-or-later | Planning-budget fit to card headroom behind `LARP_BUDGET_FIT` / `LARP_BUDGET_FIT_CAP_MB`, adapted to this tree's `cardmem`. |
+| [VODKA a389ba2b](https://github.com/skuza-oss/vodka) / [PengVIn](https://git.gtahub.st/joshdude/PengVIn) 9293224 | skuza-oss/vodka, joshdude and PengVIn contributors | GPL-3.0-or-later | Bounded sharded normalized texture layout cache behind `LARP_LAYOUT_CACHE`, adapted to this tree's `resource.rs`. |
