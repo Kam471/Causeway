@@ -133,7 +133,7 @@ pub(crate) fn watching() -> bool {
 
 /// The last G-buffer bound: the title resources in the guide slots, whether
 /// the albedo target was bound sRGB, its size and the frame.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Seen {
     slots: [usize; 3],
     albedo_srgb: bool,
@@ -183,23 +183,152 @@ fn next_seen(old: Option<Seen>, new: Seen, enabled: bool, now: u64, fresh: u64) 
     }
 }
 
-static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+/// How many frames a just-replaced larger G-buffer may still guide a
+/// dispatch when the newest bind is smaller than the scene
+/// (`LARP_RR_KEEP_USABLE_GBUFFER`): a short window only, so a real change
+/// of the scene size falls back as before.
+const USABLE_GBUFFER_FRAMES: u64 = 4;
+/// How many distinct recent G-buffer binds the fallback history keeps.
+const SEEN_HISTORY: usize = 8;
 
-/// The last size-change line logged ((old size, new size, kept)): while the
-/// opt-in keeps a larger seen, every repeated smaller bind would otherwise
-/// log the same change again.
-static SIZE_CHANGE_LOGGED: Mutex<Option<([u32; 2], [u32; 2], bool)>> = Mutex::new(None);
+/// Whether `LARP_RR_KEEP_USABLE_GBUFFER` is on (the default): unset, empty
+/// and anything except `0`, `off`, `false` or `no` (trimmed, any case) is on;
+/// off restores the old single-seen behaviour exactly.
+pub(crate) fn keep_usable_gbuffer_from(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        None | Some("") => true,
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
+    }
+}
 
-/// Whether this size change still needs its log line, marking it logged:
-/// while the opt-in keeps a larger seen, repeated smaller binds of the
-/// same size are the same change again and log only once (a different
-/// old/new pair, or the same pair once it is no longer kept, logs again).
-fn size_change_to_log(key: ([u32; 2], [u32; 2], bool)) -> bool {
-    let mut logged = SIZE_CHANGE_LOGGED.lock().unwrap_or_else(|e| e.into_inner());
-    if *logged == Some(key) {
-        false
+fn keep_usable_gbuffer() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = keep_usable_gbuffer_from(std::env::var("LARP_RR_KEEP_USABLE_GBUFFER").ok().as_deref());
+        crate::said_switch(
+            "LARP_RR_KEEP_USABLE_GBUFFER",
+            on,
+            "DLSS Ray Reconstruction: a transient smaller G-buffer bind keeps the last usable guides for up to 4 frames",
+        )
+    })
+}
+
+/// The newest fresh G-buffer at least `render` in size: the latest bind when
+/// it is usable, else (with `keep_usable` on) the most recent history entry
+/// with the same formats, at most `window` frames old. Empty when none is
+/// usable: the caller reports `usable(latest)`'s error as before.
+fn usable_picks(
+    history: &[Seen],
+    latest: Seen,
+    now: u64,
+    render: [u32; 2],
+    window: u64,
+    fresh: u64,
+    keep_usable: bool,
+) -> Vec<Seen> {
+    if usable_within(latest.frame, now, latest.size, render, fresh).is_ok() {
+        return vec![latest];
+    }
+    if !keep_usable {
+        return Vec::new();
+    }
+    history
+        .iter()
+        .rev()
+        .filter(|e| {
+            e.formats == latest.formats
+                && now.saturating_sub(e.frame) <= window
+                && usable_within(e.frame, now, e.size, render, fresh).is_ok()
+        })
+        .copied()
+        .collect()
+}
+
+/// One recorded bind: refreshes the newest history entry when it is the same
+/// G-buffer (size, slots, layout), else pushes it; bounded to [`SEEN_HISTORY`].
+fn record_history(history: &mut Vec<Seen>, seen: Seen) {
+    let same = |a: &Seen, b: &Seen| {
+        a.slots == b.slots && a.size == b.size && a.formats == b.formats && a.albedo_srgb == b.albedo_srgb
+    };
+    if let Some(last) = history.last_mut().filter(|last| same(last, &seen)) {
+        last.frame = seen.frame;
+        return;
+    }
+    if history.len() >= SEEN_HISTORY {
+        history.remove(0);
+    }
+    history.push(seen);
+}
+
+/// What the bind history holds: the last seen G-buffer and the recent binds.
+struct SeenState {
+    latest: Option<Seen>,
+    history: Vec<Seen>,
+}
+
+static SEEN: Mutex<SeenState> = Mutex::new(SeenState { latest: None, history: Vec::new() });
+
+/// What the size-change logger remembers: under `LARP_RR_GBUFFER_LOG_MS=0`
+/// only the last key (old behaviour: a repeated kept-larger bind logs once);
+/// with a cooldown, the last time each (old, new, kept) key was logged.
+#[derive(Default)]
+struct SizeChangeLog {
+    keys: Vec<(([u32; 2], [u32; 2], bool), u64)>,
+}
+
+static SIZE_CHANGE_LOGGED: Mutex<SizeChangeLog> = Mutex::new(SizeChangeLog { keys: Vec::new() });
+
+/// `LARP_RR_GBUFFER_LOG_MS` (default 5000; 0 restores one line per flip):
+/// how long each (old size, new size, kept) change is quiet after logging.
+fn parse_gbuffer_log_ms(value: Option<&str>) -> u64 {
+    match value.map(str::trim) {
+        None | Some("") => 5000,
+        Some(v) => v.parse::<u64>().map_or(5000, |ms| ms.min(600_000)),
+    }
+}
+
+fn gbuffer_log_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| parse_gbuffer_log_ms(std::env::var("LARP_RR_GBUFFER_LOG_MS").ok().as_deref()))
+}
+
+fn log_clock_ms() -> u64 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// Whether this size change still needs its log line, marking it logged.
+/// With `cooldown_ms == 0` this is the old behaviour exactly: only the same
+/// key logged immediately before is suppressed. With a cooldown, each key
+/// is logged at most once per cooldown, so a 720<->736 burst does not write
+/// hundreds of alternating lines a second.
+fn size_change_to_log(
+    log: &mut SizeChangeLog,
+    key: ([u32; 2], [u32; 2], bool),
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> bool {
+    if cooldown_ms == 0 {
+        let repeated = log.keys.len() == 1 && log.keys[0].0 == key;
+        if repeated {
+            false
+        } else {
+            log.keys.clear();
+            log.keys.push((key, now_ms));
+            true
+        }
+    } else if let Some((_, at)) = log.keys.iter_mut().find(|(k, _)| *k == key) {
+        if now_ms.saturating_sub(*at) < cooldown_ms {
+            false
+        } else {
+            *at = now_ms;
+            true
+        }
     } else {
-        *logged = Some(key);
+        if log.keys.len() >= 32 {
+            log.keys.remove(0);
+        }
+        log.keys.push((key, now_ms));
         true
     }
 }
@@ -223,15 +352,23 @@ pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
         frame: crate::frame::current(),
         formats: *formats,
     };
-    let mut slot = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let prior = *slot;
+    let mut state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let prior = state.latest;
+    record_history(&mut state.history, seen);
     match prior {
         None => {
             tracing::info!(size = ?seen.size, ?formats, "DLSS Ray Reconstruction: the title's G-buffer found (its guides come from it)");
         }
         Some(old) if old.size != seen.size => {
             let keep = should_keep_seen(Some(&old), &seen, keep_larger_gbuffer(), seen.frame, fresh_frames());
-            if size_change_to_log((old.size, seen.size, keep)) {
+            let key = (old.size, seen.size, keep);
+            let log = size_change_to_log(
+                &mut SIZE_CHANGE_LOGGED.lock().unwrap_or_else(|e| e.into_inner()),
+                key,
+                log_clock_ms(),
+                gbuffer_log_ms(),
+            );
+            if log {
                 tracing::info!(
                     old_size = ?old.size,
                     new_size = ?seen.size,
@@ -245,7 +382,7 @@ pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
         }
         Some(_) => {}
     }
-    *slot = Some(next_seen(prior, seen, keep_larger_gbuffer(), seen.frame, fresh_frames()));
+    state.latest = Some(next_seen(prior, seen, keep_larger_gbuffer(), seen.frame, fresh_frames()));
 }
 
 /// The last seen G-buffer's size and frame, for fallback diagnostics (no
@@ -253,6 +390,7 @@ pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
 pub(crate) fn last_seen() -> Option<([u32; 2], u64)> {
     SEEN.lock()
         .unwrap_or_else(|e| e.into_inner())
+        .latest
         .map(|s| (s.size, s.frame))
 }
 
@@ -264,11 +402,8 @@ pub(crate) struct Guides {
     pub albedo_srgb: bool,
 }
 
-/// The guides for a `render`-sized scene; why not if there are none.
-pub(crate) fn guides(render: [u32; 2]) -> Result<Guides, &'static str> {
-    let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let seen = seen.as_ref().ok_or("no G-buffer bound yet")?;
-    usable(seen.frame, crate::frame::current(), seen.size, render)?;
+/// Guides from one seen bind, if its target resources are still live.
+fn guides_from(seen: &Seen) -> Result<Guides, &'static str> {
     let targets = seen.slots.map(|s| s as This);
     // The title may have let a target go since (a slot is a resource noted
     // up to [`FRESH_FRAMES`] ago).
@@ -279,6 +414,35 @@ pub(crate) fn guides(render: [u32; 2]) -> Result<Guides, &'static str> {
         targets,
         albedo_srgb: seen.albedo_srgb,
     })
+}
+
+/// The guides for a `render`-sized scene; why not if there are none.
+pub(crate) fn guides(render: [u32; 2]) -> Result<Guides, &'static str> {
+    let now = crate::frame::current();
+    let state = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let latest = state.latest.ok_or("no G-buffer bound yet")?;
+    let picks = usable_picks(
+        &state.history,
+        latest,
+        now,
+        render,
+        USABLE_GBUFFER_FRAMES,
+        fresh_frames(),
+        keep_usable_gbuffer(),
+    );
+    if picks.is_empty() {
+        return Err(usable(latest.frame, now, latest.size, render).err().unwrap_or("the G-buffer is smaller than the scene"));
+    }
+    let mut first_err = None;
+    for pick in &picks {
+        match guides_from(pick) {
+            Ok(g) => return Ok(g),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_err.unwrap_or("a G-buffer target of a guide is gone"))
 }
 
 #[cfg(test)]
@@ -377,5 +541,101 @@ mod tests {
         assert_eq!(fresh_frames_from(Some("OFF")), FRESH_FRAMES);
         assert_eq!(fresh_frames_from(Some("9999")), 600);
         assert_eq!(fresh_frames_from(Some("junk")), 30);
+    }
+
+    #[test]
+    fn keep_usable_defaults_on_and_turns_off_only_explicitly() {
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!keep_usable_gbuffer_from(Some(off)), "{off:?} stays off");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(keep_usable_gbuffer_from(on), "{on:?} is on");
+        }
+    }
+
+    #[test]
+    fn a_transient_smaller_bind_picks_the_last_usable_history_entry() {
+        let formats = [29, 28, 28, 28, 34, 28, 0, 0, 45];
+        let scene = seen_at([2560, 720], 100, [11, 12, 13], formats);
+        let scene_aux = seen_at([2560, 736], 104, [31, 32, 33], formats);
+        let probe = seen_at([1024, 1024], 105, [41, 42, 43], formats);
+        let history = [scene, scene_aux, probe];
+        // Latest usable: only the latest bind is picked (old behaviour).
+        let picks = usable_picks(&history, scene, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0].size, [2560, 720]);
+        // A 1024x1024 blip: the newest history bind at least the scene's
+        // size (the 736 aux, bound in frame 104) is picked, not the probe.
+        let picks = usable_picks(&history, probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0].size, [2560, 736]);
+        assert_eq!(picks[0].slots, [31, 32, 33]);
+        // With the switch off: no fallback at all.
+        assert!(usable_picks(&history, probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, false).is_empty());
+        // A real lower resolution: the old larger bind is used only inside
+        // the short window; past it, fall back to Super Resolution as before.
+        let scene_recent = seen_at([2560, 720], 101, [11, 12, 13], formats);
+        assert!(!usable_picks(&[scene_recent], probe, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        assert!(!usable_picks(&[scene_recent], probe, 101 + USABLE_GBUFFER_FRAMES, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        assert!(usable_picks(&[scene_recent], probe, 101 + USABLE_GBUFFER_FRAMES + 1, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        // Different layout: not used as a substitute.
+        let mut other_formats = formats;
+        other_formats[0] = RGBA8_UNORM;
+        let other = seen_at([2560, 720], 104, [11, 12, 13], other_formats);
+        let probe_srgb = seen_at([1024, 1024], 105, [41, 42, 43], formats);
+        assert!(usable_picks(&[other], probe_srgb, 105, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+        // Stale latest beyond fresh frames stays unusable.
+        assert!(usable_picks(&[], scene, 100 + 31, [2560, 720], USABLE_GBUFFER_FRAMES, 30, true).is_empty());
+    }
+
+    #[test]
+    fn history_keeps_distinct_binds_bounded_and_refreshes_repeats() {
+        let formats = [29, 28, 28, 28, 34, 28, 0, 0, 45];
+        let mut history = Vec::new();
+        let a = seen_at([2560, 720], 1, [1, 2, 3], formats);
+        record_history(&mut history, a);
+        record_history(&mut history, seen_at([2560, 720], 2, [1, 2, 3], formats));
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].frame, 2);
+        for f in 3..20 {
+            record_history(&mut history, seen_at([2560, 736], f, [4, 5, 6], formats));
+            record_history(&mut history, seen_at([2560, 720], f, [1, 2, 3], formats));
+        }
+        assert!(history.len() <= SEEN_HISTORY);
+        assert_eq!(history.last().unwrap().frame, 19);
+    }
+
+    #[test]
+    fn gbuffer_size_change_logging_is_throttled_by_key() {
+        let a = ([2560, 720], [2560, 736], false);
+        let b = ([2560, 736], [2560, 720], false);
+        let mut log = SizeChangeLog::default();
+        // Default 5 s cooldown: first of each pair logs, repeats inside the
+        // window do not, and each logs again after 5000 ms.
+        assert!(size_change_to_log(&mut log, a, 0, 5000));
+        assert!(size_change_to_log(&mut log, b, 0, 5000)); // b is a new key: logs
+        assert!(!size_change_to_log(&mut log, a, 1, 5000));
+        assert!(!size_change_to_log(&mut log, b, 1000, 5000));
+        assert!(!size_change_to_log(&mut log, a, 4999, 5000));
+        assert!(size_change_to_log(&mut log, a, 5000, 5000));
+        assert!(size_change_to_log(&mut log, b, 5000, 5000));
+        // Cooldown 0: old behaviour exactly: immediate repeats suppressed,
+        // alternating pairs log every time.
+        let mut log = SizeChangeLog::default();
+        assert!(size_change_to_log(&mut log, a, 0, 0));
+        assert!(!size_change_to_log(&mut log, a, 1, 0));
+        assert!(size_change_to_log(&mut log, b, 2, 0));
+        assert!(size_change_to_log(&mut log, a, 3, 0));
+        assert!(!size_change_to_log(&mut log, a, 4, 0));
+    }
+
+    #[test]
+    fn gbuffer_log_ms_defaults_to_5000_and_zero_disables_throttle() {
+        assert_eq!(parse_gbuffer_log_ms(None), 5000);
+        assert_eq!(parse_gbuffer_log_ms(Some("")), 5000);
+        assert_eq!(parse_gbuffer_log_ms(Some(" 0 ")), 0);
+        assert_eq!(parse_gbuffer_log_ms(Some("2500")), 2500);
+        assert_eq!(parse_gbuffer_log_ms(Some("junk")), 5000);
+        assert_eq!(parse_gbuffer_log_ms(Some("9999999")), 600_000);
     }
 }

@@ -117,6 +117,40 @@ float4 at_plane(float2 uv) {
     if (any(f < 0.0) || any(f > 1.0)) return 0.0;
     return clean(plane.SampleLevel(stretch, f, 0));
 }
+#if LARP_UI_AREA_FILTER
+// A plane read at plane-local `f` (the main full-screen sample): sampled as
+// before while it is no larger than the target; when larger, each pixel is
+// the area average of the plane's texels under its footprint, weighted by
+// coverage (at most 8x8 texels), so small text and thin lines do not alias
+// when a larger interface is drawn down into the output. Adapted from VODKA
+// PR #4290 (John, GPL-3.0-or-later).
+float4 area_plane(float2 f) {
+    uint w, h;
+    plane.GetDimensions(w, h);
+    float2 size = float2(w, h);
+    float2 step = float2(abs(ddx(f.x)), abs(ddy(f.y))) * size;
+    [branch] if (step.x <= 1.01 && step.y <= 1.01) {
+        return plane.SampleLevel(stretch, f, 0.0);
+    }
+    float2 lo = f * size - 0.5 * step;
+    float2 hi = lo + step;
+    int2 first = int2(floor(lo));
+    int2 last = min(int2(ceil(hi)) - 1, first + 7);
+    int2 most = int2(int(w), int(h)) - 1;
+    float4 sum = 0.0;
+    float total = 0.0;
+    [loop] for (int y = first.y; y <= last.y; ++y) {
+        float wy = max(min(hi.y, float(y) + 1.0) - max(lo.y, float(y)), 0.0);
+        [loop] for (int x = first.x; x <= last.x; ++x) {
+            float wx = max(min(hi.x, float(x) + 1.0) - max(lo.x, float(x)), 0.0);
+            float k = wx * wy;
+            sum += k * plane.Load(int3(clamp(int2(x, y), int2(0, 0), most), 0));
+            total += k;
+        }
+    }
+    return sum / max(total, 1e-6);
+}
+#endif
 float3 at_scene(float2 uv) { return clean(scene.SampleLevel(stretch, uv, 0)).rgb; }
 
 // From Darner (crates/darner-gpu/src/compose.rs, GPL-3.0-or-later): the
@@ -176,7 +210,15 @@ float edge_distance(float2 uv) {
 }
 
 float4 texel_place(Corner c) {
+#if LARP_UI_AREA_FILTER
+    // Sampled unconditionally first so screen derivatives are taken at the
+    // top level, before any branch; clamped to zero outside the place.
+    float2 f = (c.uv - place.xy) / (place.zw - place.xy);
+    float4 o = clean(area_plane(f));
+    if (any(f < 0.0) || any(f > 1.0)) o = 0.0;
+#else
     float4 o = at_plane(c.uv);
+#endif
     static const float FADE = 0.0075;
     [branch]
     if (sides != 0 && (inset_x() || inset_y())) {
@@ -247,9 +289,35 @@ fn parse_hdr_ui_premult(value: Option<&str>) -> bool {
     !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
-/// The plane shader with the HDR UI premultiplied-coverage branch selected.
-fn source(hdr_ui_premult: bool) -> String {
-    format!("#define LARP_HDR_UI_PREMULT {}\n{SOURCE}", u8::from(hdr_ui_premult))
+/// `LARP_UI_AREA_FILTER` (default on; `0`/`off`/`false`/`no` restores the
+/// plain bilinear sample): a UI plane larger than the target averages the
+/// texels under each pixel, weighted by coverage, so downsampled interface
+/// text and thin lines do not alias. Source: VODKA PR #4290 (John,
+/// GPL-3.0-or-later), adapted to this plane shader.
+fn parse_ui_area_filter(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn ui_area_filter_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_ui_area_filter(std::env::var("LARP_UI_AREA_FILTER").ok().as_deref());
+        crate::said_switch(
+            "LARP_UI_AREA_FILTER",
+            on,
+            "UI planes larger than the output are area-filtered (coverage-weighted texel average)",
+        )
+    })
+}
+
+/// The plane shader with the HDR UI premultiplied-coverage and UI area
+/// filter branches selected.
+fn source(hdr_ui_premult: bool, ui_area_filter: bool) -> String {
+    format!(
+        "#define LARP_HDR_UI_PREMULT {}\n#define LARP_UI_AREA_FILTER {}\n{SOURCE}",
+        u8::from(hdr_ui_premult),
+        u8::from(ui_area_filter)
+    )
 }
 
 /// Live exposure offset in EV (`LARP_EXPOSURE`, -2.0 to +2.0, 0.0 = off), stored as f32 bits.
@@ -454,7 +522,7 @@ impl Pass {
 
     fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let source = source(hdr_ui_premult_on());
+        let source = source(hdr_ui_premult_on(), ui_area_filter_on());
         let vs = crate::host::compile(&source, s!("corner"), s!("vs_5_1"))?;
         let ps = crate::host::compile(&source, s!("texel"), s!("ps_5_1"))?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
@@ -586,7 +654,7 @@ pub(crate) fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::{place, parse_hdr_ui_premult, source};
+    use super::{parse_ui_area_filter, place, parse_hdr_ui_premult, source};
 
     #[test]
     fn hdr_ui_premult_is_on_by_default_and_switchable() {
@@ -599,12 +667,58 @@ mod tests {
     }
 
     #[test]
+    fn ui_area_filter_is_on_by_default_and_switchable() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("anything")] {
+            assert!(parse_ui_area_filter(on), "{on:?}: on by default");
+        }
+        for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("no"), Some("No")] {
+            assert!(!parse_ui_area_filter(off), "{off:?}: restores plain bilinear");
+        }
+    }
+
+    #[test]
     fn plane_shaders_compile_with_both_hdr_ui_branches() {
         use windows::core::s;
         for premult in [false, true] {
-            let text = source(premult);
-            crate::host::compile(&text, s!("corner"), s!("vs_5_1")).expect("plane vertex shader");
-            crate::host::compile(&text, s!("texel"), s!("ps_5_1")).expect("plane pixel shader");
+            for filter in [false, true] {
+                let text = source(premult, filter);
+                crate::host::compile(&text, s!("corner"), s!("vs_5_1")).expect("plane vertex shader");
+                crate::host::compile(&text, s!("texel"), s!("ps_5_1")).expect("plane pixel shader");
+            }
+        }
+    }
+
+    #[test]
+    fn area_filter_weights_cover_the_footprint_once() {
+        // Same coverage arithmetic as area_plane: for footprints from 1.5x to
+        // 8x at fractional offsets, the texel weights sum to one and average a
+        // constant (premultiplied colour and alpha) back to that constant.
+        for scale in [1.5f64, 1.75, 2.0, 3.0, 5.25, 8.0] {
+            for phase in [0.0f64, 0.2, 0.5, 0.9] {
+                let lo = phase + 3.0 - 0.5 * scale;
+                let hi = lo + scale;
+                let first = lo.floor() as i64;
+                let last = ((hi.ceil() as i64) - 1).min(first + 7);
+                // The 8-texel cap can clip a fractional edge at 8x; whatever
+                // weight is included, averaging normalises by the total.
+                let mut axis = 0.0;
+                for x in first..=last {
+                    axis += (hi.min(x as f64 + 1.0) - lo.max(x as f64)).max(0.0);
+                }
+                let (mut sum, mut total) = (0.0, 0.0);
+                for y in first..=last {
+                    let wy = (hi.min(y as f64 + 1.0) - lo.max(y as f64)).max(0.0);
+                    for x in first..=last {
+                        let wx = (hi.min(x as f64 + 1.0) - lo.max(x as f64)).max(0.0);
+                        let k = wx * wy;
+                        sum += k * 0.375; // constant premultiplied value
+                        total += k;
+                    }
+                }
+                assert!((total - axis * axis).abs() < 1e-9, "scale {scale} phase {phase}: total {total}");
+                assert!(total <= scale * scale + 1e-9, "scale {scale} phase {phase}");
+                assert!((sum / total.max(1e-6) - 0.375).abs() < 1e-9, "scale {scale} phase {phase}");
+            }
         }
     }
 
@@ -626,16 +740,20 @@ mod tests {
         assert_eq!(channel(0.3, 0.2), channel(0.2, 0.2));
 
         // Pin both sides of the nonlinear transform in the actual shader.
-        let new = source(true);
+        let new = source(true, true);
         assert!(new.contains("#define LARP_HDR_UI_PREMULT 1"));
+        assert!(new.contains("#define LARP_UI_AREA_FILTER 1"));
         assert!(new.contains("float3 straight = saturate(col.rgb / max(col.a, 1e-6));"));
         assert!(new.contains("float3 lin709 = pow(straight, 2.2);"));
         assert!(new.contains("col.rgb = linear_to_pq(lin2020 * paper_white_nits) * col.a;"));
-        let old = source(false);
+        assert!(new.contains("float4 o = clean(area_plane(f));"));
+        let old = source(false, false);
         assert!(old.contains("#define LARP_HDR_UI_PREMULT 0"));
+        assert!(old.contains("#define LARP_UI_AREA_FILTER 0"));
         assert!(old.contains("float3 lin709 = pow(saturate(col.rgb), 2.2);"));
         assert!(old.contains("col.rgb = linear_to_pq(lin2020 * paper_white_nits);"));
         assert!(old.starts_with("#define LARP_HDR_UI_PREMULT 0\n"));
+        assert!(old.contains("float4 o = at_plane(c.uv);"));
         assert!(old.contains("#else\n        float3 lin709 = pow(saturate(col.rgb), 2.2);"));
     }
 

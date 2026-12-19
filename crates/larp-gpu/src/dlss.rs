@@ -1009,6 +1009,15 @@ struct Context {
     /// Made for DLSS Ray Reconstruction: Super Resolution stands in for
     /// frames without guides or camera.
     rr: bool,
+    /// Dispatches this context has seen, and the last one Ray
+    /// Reconstruction evaluated with the output it wrote
+    /// (`LARP_RR_HOLD_FRAMES`).
+    dispatches: AtomicU64,
+    last_rr: AtomicU64,
+    last_rr_out: AtomicUsize,
+    /// A held miss asks the next ray reconstruction evaluation to reset its
+    /// history, as after any skipped dispatch.
+    hold_reset: AtomicBool,
 }
 
 /// Since the start: features made and released, the detour's answers that
@@ -1191,6 +1200,10 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         refused: Mutex::new(None),
         fsr,
         rr: upscaler == DLSS_RR,
+        dispatches: AtomicU64::new(0),
+        last_rr: AtomicU64::new(0),
+        last_rr_out: AtomicUsize::new(0),
+        hold_reset: AtomicBool::new(false),
     };
     // The G-buffer is watched, and the guide decode pass made, only for ray
     // reconstruction.
@@ -1533,6 +1546,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     }
     // SAFETY: made by `create_context`, alive until the title destroys it.
     let ctx = unsafe { &*ctx.cast::<Context>() };
+    let dispatch_no = ctx.dispatches.fetch_add(1, Relaxed) + 1;
     let title_list = read::<usize>(desc, 0x10) as This;
     // `FfxApiResource`: the resource first, 0x30 bytes each.
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
@@ -1629,8 +1643,39 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let wanted_render = feature_render(ctx.max_render, render, upscale, dlss_input_guards());
         // Ray reconstruction where its guides and the title's camera are
         // there, else Super Resolution. A change of kind is a feature made
-        // anew: its history starts over (the camera came or went).
+        // anew: its history starts over (the camera came or went). A short
+        // miss while the RR feature still answers holds the last RR picture
+        // instead of making Super Resolution (`LARP_RR_HOLD_FRAMES`).
         let rr_inputs = ctx.rr.then(|| rr_inputs(render, planes, fov, depth_inverted));
+        if ctx.rr && rr_inputs.as_ref().is_some_and(|r| r.is_err()) {
+            let feature_is_rr = ctx
+                .feature
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|f| f.rr);
+            let last_rr = ctx.last_rr.load(Relaxed);
+            if hold_rr_miss(
+                rr_hold_frames(),
+                last_rr,
+                dispatch_no,
+                ctx.last_rr_out.load(Relaxed) == out as usize,
+                crate::rrdecode::ready(),
+                !feature_is_rr,
+            ) {
+                ctx.hold_reset.store(true, Relaxed);
+                let held = RR_HELD.fetch_add(1, Relaxed) + 1;
+                if held <= 5 || held.is_multiple_of(100) {
+                    tracing::info!(
+                        held,
+                        since_rr = dispatch_no.saturating_sub(last_rr),
+                        "DLSS: Ray Reconstruction missed this frame; the last picture held instead of making DLSS Super Resolution"
+                    );
+                }
+                code = FFX_OK;
+                return;
+            }
+        }
         if let Some(inputs) = &rr_inputs {
             let why = inputs.as_ref().err().copied();
             let seen = if why.is_some() {
@@ -1644,6 +1689,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
         let rr_inputs = rr_inputs.and_then(Result::ok);
         let rr = rr_inputs.is_some();
+        // A held miss leaves the picture untouched and asks the next real RR
+        // evaluation to start its history anew.
+        let eval_reset = reset || (rr && ctx.hold_reset.swap(false, Relaxed));
         // The feature for these sizes, made on this list if it is not yet.
         // NGX's creation records into the list (`make_feature`), failed or
         // not: the list's state is NGX's from then on.
@@ -1740,7 +1788,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_f32(c"Jitter.Offset.Y", safe_jitter[1]);
             map.set_f32(c"MV.Scale.X", safe_scale[0]);
             map.set_f32(c"MV.Scale.Y", safe_scale[1]);
-            map.set_i32(c"Reset", i32::from(reset));
+            map.set_i32(c"Reset", i32::from(eval_reset));
             map.set_f32(c"Sharpness", 0.0);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
@@ -1758,7 +1806,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         if succeeded(result) {
             EVALUATED.fetch_add(1, Relaxed);
             RECONSTRUCTED.fetch_add(u64::from(rr), Relaxed);
-            RESETS.fetch_add(u64::from(reset), Relaxed);
+            RESETS.fetch_add(u64::from(eval_reset), Relaxed);
+            if rr {
+                ctx.last_rr.store(dispatch_no, Relaxed);
+                ctx.last_rr_out.store(out as usize, Relaxed);
+            }
             code = FFX_OK;
             crate::sharpen::record(list, state, out, ctx.flags & FFX_HDR != 0);
             // The frame's depth, motion vectors and camera, for the frame
@@ -1773,7 +1825,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     upscale,
                     vectors_scale: scale,
                     jitter,
-                    reset,
+                    reset: eval_reset,
                     planes,
                     fov,
                     depth_inverted,
@@ -1856,6 +1908,47 @@ fn rr_broke(why: &'static str) {
     if !RR_BROKEN.swap(true, Relaxed) {
         tracing::warn!("DLSS Ray Reconstruction failed ({why}); DLSS Super Resolution does the upscaling from now on");
     }
+}
+
+/// `LARP_RR_HOLD_FRAMES`: while the RR feature still answers (Super
+/// Resolution is not resident in this context's single slot), a Ray
+/// Reconstruction miss within this many of the context's dispatches after
+/// the last RR one holds the last picture instead of creating SR for it
+/// (default 8, at most 60, 0 turns it off). Adapted from VODKA PR #4202
+/// (ryacos, GPL-3.0-or-later).
+fn rr_hold_frames_from(value: Option<&str>) -> u64 {
+    match value.map(str::trim) {
+        None | Some("") => 8,
+        Some(v) => v.parse::<u64>().map_or(8, |n| n.min(60)),
+    }
+}
+
+fn rr_hold_frames() -> u64 {
+    static FRAMES: OnceLock<u64> = OnceLock::new();
+    *FRAMES.get_or_init(|| rr_hold_frames_from(std::env::var("LARP_RR_HOLD_FRAMES").ok().as_deref()))
+}
+
+/// Dispatches held on a skipped picture since the start.
+static RR_HELD: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a dispatch without RR guides is skipped and the last RR picture
+/// kept: only into the output RR last wrote, only while RR can still run,
+/// only while Super Resolution is not resident, and only within `hold`
+/// dispatches of the last RR evaluation. Adapted from VODKA PR #4202.
+fn hold_rr_miss(
+    hold: u64,
+    last_rr: u64,
+    dispatch: u64,
+    same_output: bool,
+    rr_ready: bool,
+    sr_resident: bool,
+) -> bool {
+    hold > 0
+        && last_rr != 0
+        && same_output
+        && rr_ready
+        && !sr_resident
+        && dispatch.saturating_sub(last_rr) <= hold
 }
 
 /// The G-buffer's guide targets and the title's camera (world to view, view
@@ -2120,6 +2213,35 @@ mod tests {
         assert!(dlss_input_guards_from(Some("yes")));
         for off in ["0", "off", "OFF", " false ", "False"] {
             assert!(!dlss_input_guards_from(Some(off)), "{off}");
+        }
+    }
+
+    #[test]
+    fn rr_hold_frames_reads_default_clamps_and_zero_off() {
+        assert_eq!(rr_hold_frames_from(None), 8);
+        assert_eq!(rr_hold_frames_from(Some("")), 8);
+        assert_eq!(rr_hold_frames_from(Some(" 12 ")), 12);
+        assert_eq!(rr_hold_frames_from(Some("0")), 0);
+        assert_eq!(rr_hold_frames_from(Some("999")), 60);
+        assert_eq!(rr_hold_frames_from(Some("junk")), 8);
+    }
+
+    #[test]
+    fn rr_miss_hold_only_takes_short_misses_while_sr_is_not_resident() {
+        // (hold, last RR dispatch, this dispatch, same output, RR ready, SR resident), held
+        let cases = [
+            ((8, 100, 101, true, true, false), true),
+            ((8, 100, 108, true, true, false), true),
+            ((8, 100, 109, true, true, false), false), // longer miss: SR as before
+            ((8, 100, 101, false, true, false), false), // another output
+            ((8, 100, 101, true, true, true), false),  // SR resident: used
+            ((0, 100, 101, true, true, false), false), // switched off
+            ((8, 0, 1, true, true, false), false),     // no RR frame yet
+            ((8, 100, 101, true, false, false), false), // RR cannot run
+        ];
+        for ((hold, last, at, same, ready, resident), held) in cases {
+            let got = hold_rr_miss(hold, last, at, same, ready, resident);
+            assert_eq!(got, held, "{hold} {last} {at} {same} {ready} {resident}");
         }
     }
 }

@@ -175,3 +175,17 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 | [VODKA PR #4020](https://github.com/skuza-oss/vodka/pull/4020) via funk-larp f6b054d | skuza-oss/vodka and funk-larp contributors | GPL-3.0-or-later | Complete 2D read extends and publishes missing mip levels/slices behind `LARP_MIPS_COMPLETE_REPAIR`, adapted to this tree's mips records. |
 | [VODKA PR #4269](https://github.com/skuza-oss/vodka/pull/4269) | skuza-oss/vodka contributors | GPL-3.0-or-later | Planning-budget fit to card headroom behind `LARP_BUDGET_FIT` / `LARP_BUDGET_FIT_CAP_MB`, adapted to this tree's `cardmem`. |
 | [VODKA a389ba2b](https://github.com/skuza-oss/vodka) / [PengVIn](https://git.gtahub.st/joshdude/PengVIn) 9293224 | skuza-oss/vodka, joshdude and PengVIn contributors | GPL-3.0-or-later | Bounded sharded normalized texture layout cache behind `LARP_LAYOUT_CACHE`, adapted to this tree's `resource.rs`. |
+
+## Layer v50 test build (19 December 2026)
+
+| Project | Author | License | What came from it |
+|---|---|---|---|
+| [VODKA PR #3905](https://github.com/skuza-oss/vodka/pull/3905) | xicvz and skuza-oss/vodka contributors | GPL-3.0-or-later | Streamline frame-token cache behind `LARP_SL_TOKEN_CACHE`. |
+| [VODKA PR #4202](https://github.com/skuza-oss/vodka/pull/4202) | ryacos and skuza-oss/vodka contributors | GPL-3.0-or-later | Holding the last Ray Reconstruction picture on a short guide miss behind `LARP_RR_HOLD_FRAMES`, adapted to this tree's single feature slot. |
+| [VODKA PR #4290](https://github.com/skuza-oss/vodka/pull/4290) | John and skuza-oss/vodka contributors | GPL-3.0-or-later | Area-filter sampling for UI planes larger than the output behind `LARP_UI_AREA_FILTER`. |
+| [larpcity/larp #124](https://git.larpcity.xyz/larpcity/larp) (542dfac3) | Dr.Jumbled, aptenstudio and larpcity contributors | GPL-3.0-or-later | Faster silent DLSS-G stall restart policy behind `LARP_SL_STALL_RESTART`. |
+| [larpcity/larp #255](https://git.larpcity.xyz/larpcity/larp) (40614d5e) | ExzoTikStyle and larpcity contributors | GPL-3.0-or-later | 1450 DirectStorage read split and bounded backoff behind `LARP_DSTORAGE_SPLIT_RETRY`. |
+| [clancy-larp](https://github.com/ka1qux/clancy-larp) 36fe69f | ka1qux | GPL-3.0-or-later | NVIDIA DXCache warm at loading end behind `LARP_DRIVER_CACHE_WARM`; 8 MiB worker-stack default idea (also LarpRTX 138a1ae5). |
+| [VIctory-MA](https://github.com/MahanYTT/VIctory-MA) b3816bd1 | MahanYTT | GPL-3.0-or-later | Preserving an enlarged NVIDIA shader-heap profile value behind `LARP_NVPROFILE_PRESERVE_HEAP`. |
+| [Mandy](https://git.leonida.now/leonida/mandy) 909503bd | OreoFR / Mandy contributors | GPL-3.0-or-later | Never updating a sanitized-position bottom level in place (`built_updatable` in `rt.rs`). |
+| [LarpRTX](https://github.com/cixxwastaken/larp-rtx) 138a1ae5 | cixxwastaken | GPL-3.0-or-later | 8 MiB pipeline worker stack default on native Windows (also noted by clancy-larp 1f64afc). |

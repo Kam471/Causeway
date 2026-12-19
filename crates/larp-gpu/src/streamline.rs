@@ -657,6 +657,7 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     };
     let api = set_up();
     if api.is_err() {
+        clear_frame_token_cache();
         // SAFETY: Streamline's own shutdown, after its init; nothing of ours holds anything of it.
         unsafe { shutdown() };
     }
@@ -742,12 +743,90 @@ pub(crate) fn upgrade_factory(factory: &IDXGIFactory2) -> Option<IDXGIFactory2> 
     Some(upgraded)
 }
 
+/// How many frame tokens remembered (`LARP_SL_TOKEN_CACHE`).
+const TOKEN_CACHE_CAP: usize = 8;
+
+/// Frame index to Streamline frame token: `slGetNewFrameToken` keeps a
+/// six-slot ring and only reuses the slot of the same index while it is
+/// the current one, so update and submit threads interleaving two frame
+/// indices advance the ring and can overwrite the active frame's token.
+/// Remembering `(index, token)` avoids those extra ring advances. Ported
+/// from VODKA PR #3905 (xicvz, GPL-3.0-or-later).
+struct TokenCache {
+    slots: [(u32, usize); TOKEN_CACHE_CAP],
+    next: usize,
+}
+
+impl TokenCache {
+    const fn new() -> Self {
+        Self { slots: [(0, 0); TOKEN_CACHE_CAP], next: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.slots = [(0, 0); TOKEN_CACHE_CAP];
+        self.next = 0;
+    }
+
+    fn get_or_fetch(&mut self, index: u32, fetch: impl FnOnce(u32) -> Option<Token>) -> Option<Token> {
+        if let Some((_, ptr)) = self.slots.iter().copied().find(|&(cached, p)| p != 0 && cached == index) {
+            return Some(ptr as Token);
+        }
+        let token = fetch(index)?;
+        let ptr = token as usize;
+        if ptr == 0 {
+            return None;
+        }
+        if let Some(slot) = self.slots.iter_mut().find(|(cached, _)| *cached == index) {
+            slot.1 = ptr;
+        } else {
+            self.slots[self.next] = (index, ptr);
+            self.next = (self.next + 1) % TOKEN_CACHE_CAP;
+        }
+        Some(token)
+    }
+}
+
+static TOKEN_CACHE: std::sync::Mutex<TokenCache> = std::sync::Mutex::new(TokenCache::new());
+
+/// Forget every remembered frame token (Streamline setup failure, a
+/// swap-chain resize about to be made again, shutdown): a re-asked index
+/// fetches a fresh token.
+pub(crate) fn clear_frame_token_cache() {
+    TOKEN_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
+/// `LARP_SL_TOKEN_CACHE` (default on; `0`/`off`/`false` restores the direct
+/// `slGetNewFrameToken` call every time): frame tokens remembered by frame
+/// index so interleaved update/submit lookups do not advance Streamline's
+/// token ring under an active frame.
+fn token_cache_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = env_switch("LARP_SL_TOKEN_CACHE");
+        crate::said_switch(
+            "LARP_SL_TOKEN_CACHE",
+            on,
+            "Streamline: frame tokens remembered by frame index (no ring advance on interleaved lookups)",
+        )
+    })
+}
+
 fn token(api: &Api, frame: u64) -> Option<Token> {
-    let index = frame as u32;
-    let mut token: Token = std::ptr::null();
-    // SAFETY: the out pointer and the frame's number.
-    let result = unsafe { (api.new_frame_token)(&mut token, &index) };
-    (result == 0 && !token.is_null()).then_some(token)
+    if !token_cache_enabled() {
+        let index = frame as u32;
+        let mut token: Token = std::ptr::null();
+        // SAFETY: the out pointer and the frame's number.
+        let result = unsafe { (api.new_frame_token)(&mut token, &index) };
+        return (result == 0 && !token.is_null()).then_some(token);
+    }
+    let index = (frame as u32).max(1);
+    let mut cache = TOKEN_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.get_or_fetch(index, |idx| {
+        let mut token: Token = std::ptr::null();
+        // SAFETY: the out pointer and the frame's number.
+        let result = unsafe { (api.new_frame_token)(&mut token, &idx) };
+        (result == 0 && !token.is_null()).then_some(token)
+    })
 }
 
 fn viewport() -> Viewport {
@@ -1583,6 +1662,80 @@ mod port_tests {
         assert!(!backoff_suppresses(true, Some((key, at)), key + 1, at));
         assert!(!backoff_suppresses(true, None, key, at));
         assert!(!backoff_suppresses(false, Some((key, at)), key, at));
+    }
+
+    #[test]
+    fn token_cache_reuses_interleaved_frames_without_extra_fetches() {
+        let mut cache = TokenCache::new();
+        let mut fetched = Vec::new();
+        let mut next = 0x1000usize;
+        let (update, submit) = {
+            let mut fetch = |idx: u32| {
+                fetched.push(idx);
+                next += 0x10;
+                Some(next as Token)
+            };
+            let update = cache.get_or_fetch(7, &mut fetch).unwrap();
+            let submit = cache.get_or_fetch(6, &mut fetch).unwrap();
+            assert_ne!(update, submit);
+            for _ in 0..20 {
+                assert_eq!(cache.get_or_fetch(7, &mut fetch).unwrap(), update);
+                assert_eq!(cache.get_or_fetch(6, &mut fetch).unwrap(), submit);
+            }
+            (update, submit)
+        };
+        assert_ne!(update, submit);
+        assert_eq!(fetched, vec![7, 6]);
+    }
+
+    #[test]
+    fn token_cache_evicts_round_robin_and_clear_drops_everything() {
+        let mut cache = TokenCache::new();
+        let calls = std::cell::Cell::new(0usize);
+        let mut fetch = |_idx: u32| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            Some((0x2000 + n * 0x10) as Token)
+        };
+        for idx in 1..=TOKEN_CACHE_CAP as u32 {
+            assert!(cache.get_or_fetch(idx, &mut fetch).is_some());
+        }
+        assert_eq!(calls.get(), TOKEN_CACHE_CAP);
+        // A ninth index takes the oldest slot; the oldest is fetched again.
+        assert!(cache.get_or_fetch(9, &mut fetch).is_some());
+        assert_eq!(calls.get(), TOKEN_CACHE_CAP + 1);
+        assert!(cache.get_or_fetch(1, &mut fetch).is_some());
+        assert_eq!(calls.get(), TOKEN_CACHE_CAP + 2);
+        // Index 2 was evicted by index 1's refetch; index 3 is still cached.
+        let before = calls.get();
+        assert!(cache.get_or_fetch(3, &mut fetch).is_some());
+        assert_eq!(calls.get(), before);
+        assert!(cache.get_or_fetch(2, &mut fetch).is_some());
+        assert_eq!(calls.get(), before + 1);
+        cache.clear();
+        let before = calls.get();
+        assert!(cache.get_or_fetch(1, &mut fetch).is_some());
+        assert_eq!(calls.get(), before + 1);
+        assert!(cache.get_or_fetch(1, &mut fetch).is_some());
+        assert_eq!(calls.get(), before + 1);
+    }
+
+    #[test]
+    fn token_cache_does_not_remember_a_failed_or_null_token() {
+        let mut cache = TokenCache::new();
+        let calls = std::cell::Cell::new(0usize);
+        let mut fail = |_idx: u32| {
+            calls.set(calls.get() + 1);
+            None
+        };
+        assert!(cache.get_or_fetch(3, &mut fail).is_none());
+        assert!(cache.get_or_fetch(3, |_| Some(std::ptr::null_mut())).is_none());
+        assert_eq!(calls.get(), 1);
+        let ok = cache.get_or_fetch(3, |_| Some(0x3000 as Token));
+        assert!(ok.is_some());
+        assert_eq!(calls.get(), 1);
+        // The null answer was not cached either: a later good fetch fills it.
+        assert_eq!(cache.get_or_fetch(3, |_| None), Some(0x3000 as Token));
     }
 
     #[test]

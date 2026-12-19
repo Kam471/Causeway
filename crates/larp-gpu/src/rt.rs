@@ -4356,7 +4356,11 @@ fn record_jobs(ready: &Ready, l: &HostList, jobs: &mut [Job], rehydrate: bool) -
                     refit_lease: job.leased,
                     span,
                     top: job.top,
-                    updatable: flags & 0x1 != 0,
+                    // A structure built from sanitized positions is never updated in place: the
+                    // card decides its inactive triangles (NaN positions), and an in-place update
+                    // must keep the active set of the build it starts from. From Mandy 909503bd
+                    // (GPL-3.0-or-later), adapted to `sane_inputs`/`job.positions`.
+                    updatable: built_updatable(flags, sane_inputs() && !job.positions.is_empty()),
                     build_flags: flags & !0x20,
                     geom_sig,
                     holds,
@@ -5193,6 +5197,13 @@ fn decode_bounds() -> bool {
 fn sane_inputs() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LARP_RT_SANE_INPUTS").is_none_or(|v| v != "0"))
+}
+
+/// Whether a bottom level built with `flags` may later be updated in place:
+/// asked for (`ALLOW_UPDATE`, bit 0) and not built from sanitized positions,
+/// whose active triangles the card decides.
+fn built_updatable(flags: u32, checked_positions: bool) -> bool {
+    flags & 0x1 != 0 && !checked_positions
 }
 
 /// [`DECODE`]'s rule on the CPU (the pass's tests): a triangle with a corner at or past
@@ -6538,6 +6549,14 @@ mod sane_input_tests {
         assert_eq!(sane_position([0, 0, b(f32::NEG_INFINITY)]), nan);
         assert_eq!(sane_position([0, b(f32::NAN), 0]), nan);
         assert_eq!(f32::from_bits(0x5015_02F9), 1e10);
+    }
+
+    #[test]
+    fn checked_positions_are_never_updated_in_place() {
+        assert!(super::built_updatable(0x1, false));
+        assert!(!super::built_updatable(0x1, true));
+        assert!(!super::built_updatable(0x4, false));
+        assert!(!super::built_updatable(0, false));
     }
 }
 

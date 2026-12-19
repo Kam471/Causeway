@@ -1944,6 +1944,129 @@ where
     }
 }
 
+/// Smallest chunk the 1450 read split shrinks to, and the bounded backoff at
+/// or below it (260 ms of sleeps, 500 ms cumulative retry deadline).
+const MIN_READ_CHUNK: usize = 64 << 10;
+const SPLIT_RETRY_BACKOFFS: [std::time::Duration; 3] = [
+    std::time::Duration::from_millis(10),
+    std::time::Duration::from_millis(50),
+    std::time::Duration::from_millis(200),
+];
+const SPLIT_RETRY_DEADLINE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// `LARP_DSTORAGE_SPLIT_RETRY` (default on; `0`/`off`/`false`/`no` restores
+/// the old single-pass/one-release path): a file read that fails with
+/// `ERROR_NO_SYSTEM_RESOURCES` (1450) first sheds queued decoded store
+/// entries when [`pressure_retry`] is on, then reads above [`MIN_READ_CHUNK`]
+/// halve their chunk limit and resume at the first unread byte, while chunks
+/// at or below it retry with bounded backoff under a 500 ms deadline. From
+/// larpcity/larp #255 (40614d5e, GPL-3.0-or-later), adapted to this tree's
+/// one-shot store release.
+fn split_retry_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn split_retry() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = split_retry_from(std::env::var("LARP_DSTORAGE_SPLIT_RETRY").ok().as_deref());
+        tracing::info!(
+            "dstorage: {} (LARP_DSTORAGE_SPLIT_RETRY=0 turns off the 1450 read split and bounded backoff)",
+            if on {
+                "a 1450 read above 64 KiB halves its chunk and at or below it retries with bounded backoff: on by default"
+            } else {
+                "1450 read split/backoff off"
+            }
+        );
+        on
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_whole_with<F, R, W, N>(
+    out: &mut [u8],
+    offset: u64,
+    mut read: F,
+    mut release: Option<R>,
+    mut wait: W,
+    mut now: N,
+) -> Result<(), (usize, HRESULT)>
+where
+    F: FnMut(&mut [u8], u64) -> std::io::Result<usize>,
+    R: FnOnce(),
+    W: FnMut(std::time::Duration),
+    N: FnMut() -> std::time::Instant,
+{
+    let mut done = 0usize;
+    let mut chunk_cap = out.len();
+    let mut backoffs = SPLIT_RETRY_BACKOFFS.into_iter();
+    let mut retry_spent = std::time::Duration::ZERO;
+    let mut in_retry = false;
+    let mut splits = 0u32;
+    let mut retries = 0u32;
+    while done < out.len() {
+        let Some(at) = u64::try_from(done).ok().and_then(|n| offset.checked_add(n)) else {
+            return Err((done, END_OF_FILE));
+        };
+        let want = (out.len() - done).min(chunk_cap);
+        let attempt_start = in_retry.then(&mut now);
+        match read(&mut out[done..done + want], at) {
+            Ok(0) => return Err((done, END_OF_FILE)),
+            Ok(n) => {
+                if n > want {
+                    return Err((done, E_FAIL));
+                }
+                done += n;
+                in_retry = false;
+            }
+            Err(error) => {
+                if error.raw_os_error() != Some(NO_SYSTEM_RESOURCES) {
+                    return Err((done, from_win32(&error)));
+                }
+                if let Some(start) = attempt_start {
+                    retry_spent = retry_spent.saturating_add(now().saturating_duration_since(start));
+                }
+                if retry_spent >= SPLIT_RETRY_DEADLINE {
+                    return Err((done, from_win32(&error)));
+                }
+                if let Some(rel) = release.take() {
+                    rel();
+                }
+                in_retry = true;
+                if want > MIN_READ_CHUNK {
+                    chunk_cap = (want / 2).max(MIN_READ_CHUNK);
+                    splits += 1;
+                    continue;
+                }
+                let Some(delay) = backoffs.next() else {
+                    return Err((done, from_win32(&error)));
+                };
+                let remaining = SPLIT_RETRY_DEADLINE.saturating_sub(retry_spent);
+                let sleep_for = delay.min(remaining);
+                let sleep_start = now();
+                wait(sleep_for);
+                let waited = now().saturating_duration_since(sleep_start).max(sleep_for);
+                retry_spent = retry_spent.saturating_add(waited);
+                retries += 1;
+            }
+        }
+    }
+    if splits > 0 || retries > 0 {
+        tracing::debug!(
+            offset,
+            size_bytes = out.len(),
+            chunk_bytes = chunk_cap,
+            splits,
+            retries,
+            "dstorage: recovered file read after ERROR_NO_SYSTEM_RESOURCES"
+        );
+    }
+    Ok(())
+}
+
 fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `out.len()` bytes until completion.
@@ -1955,7 +2078,16 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let reader = state.reader();
     let file = reader.as_ref().unwrap_or(&state.file);
-    let read = if pressure_retry() {
+    let read = if split_retry() {
+        read_whole_with(
+            out,
+            request.offset,
+            |buf, at| file.seek_read(buf, at),
+            pressure_retry().then_some(store::release_queued),
+            std::thread::sleep,
+            std::time::Instant::now,
+        )
+    } else if pressure_retry() {
         read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), Some(store::release_queued))
     } else {
         read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), None::<fn()>)
@@ -2153,6 +2285,150 @@ mod queue_tests {
         assert!(range_fits(1, 4, 5));
         assert!(!range_fits(2, u32::MAX, 5));
         assert!(!range_fits(u64::MAX, 1, u64::MAX));
+    }
+
+    const RETRY_1450: i32 = 1450;
+    const RETRY_HR: HRESULT = 0x8007_05aa_u32 as i32;
+
+    fn pattern(at: u64) -> u8 {
+        (at.wrapping_mul(31) ^ (at >> 8)) as u8
+    }
+
+    #[test]
+    fn a_1450_read_splits_large_chunks_and_preserves_every_byte() {
+        use std::cell::{Cell, RefCell};
+        let mut out = vec![0u8; 512 << 10];
+        let calls = RefCell::new(Vec::new());
+        let waits = RefCell::new(Vec::new());
+        let clock = Cell::new(std::time::Instant::now());
+        let result = read_whole_with(
+            &mut out,
+            0x10_0000,
+            |buf, at| {
+                calls.borrow_mut().push((at, buf.len()));
+                if buf.len() > (128 << 10) {
+                    return Err(std::io::Error::from_raw_os_error(RETRY_1450));
+                }
+                for (i, b) in buf.iter_mut().enumerate() {
+                    *b = pattern(at + i as u64);
+                }
+                Ok(buf.len())
+            },
+            None::<fn()>,
+            |d| {
+                waits.borrow_mut().push(d);
+                clock.set(clock.get() + d);
+            },
+            || clock.get(),
+        );
+        assert_eq!(result, Ok(()));
+        assert!(waits.borrow().is_empty());
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                (0x10_0000, 512 << 10),
+                (0x10_0000, 256 << 10),
+                (0x10_0000, 128 << 10),
+                (0x12_0000, 128 << 10),
+                (0x14_0000, 128 << 10),
+                (0x16_0000, 128 << 10),
+            ]
+        );
+        assert!(out.iter().enumerate().all(|(i, &b)| b == pattern(0x10_0000 + i as u64)));
+    }
+
+    #[test]
+    fn a_small_1450_read_backs_off_bounded_and_releases_once() {
+        use std::cell::{Cell, RefCell};
+        let mut out = [0u8; 4];
+        let waits = RefCell::new(Vec::new());
+        let releases = Cell::new(0);
+        let clock = Cell::new(std::time::Instant::now());
+        let steps = RefCell::new(VecDeque::from([
+            FakeStep::Fill(&[1, 2]),
+            FakeStep::Fail(RETRY_1450),
+            FakeStep::Fail(RETRY_1450),
+            FakeStep::Fill(&[3, 4]),
+        ]));
+        let result = read_whole_with(
+            &mut out,
+            100,
+            |buf, _at| match steps.borrow_mut().pop_front().unwrap() {
+                FakeStep::Fill(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                FakeStep::Fail(code) => Err(std::io::Error::from_raw_os_error(code)),
+                FakeStep::Eof => Ok(0),
+            },
+            Some(|| releases.set(releases.get() + 1)),
+            |d| {
+                waits.borrow_mut().push(d);
+                clock.set(clock.get() + d);
+            },
+            || clock.get(),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(out, [1, 2, 3, 4]);
+        assert_eq!(releases.get(), 1);
+        assert_eq!(
+            *waits.borrow(),
+            vec![std::time::Duration::from_millis(10), std::time::Duration::from_millis(50)]
+        );
+    }
+
+    #[test]
+    fn a_persistent_1450_read_exhausts_backoff_and_fails_closed() {
+        use std::cell::Cell;
+        let mut out = [0u8; 128];
+        let clock = Cell::new(std::time::Instant::now());
+        let mut sleeps = 0usize;
+        let result = read_whole_with(
+            &mut out,
+            0,
+            |_, _| Err(std::io::Error::from_raw_os_error(RETRY_1450)),
+            None::<fn()>,
+            |d| {
+                sleeps += 1;
+                clock.set(clock.get() + d);
+            },
+            || clock.get(),
+        );
+        assert_eq!(result, Err((0, RETRY_HR)));
+        // 128 bytes is above one 64 KiB chunk? No: below, so three sleeps.
+        assert_eq!(sleeps, 3);
+        // Non-1450 and EOF still fail immediately with no retry.
+        let mut sleeps = 0usize;
+        let result = read_whole_with(
+            &mut out,
+            0,
+            |_, _| Err(std::io::Error::from_raw_os_error(5)),
+            None::<fn()>,
+            |_| sleeps += 1,
+            std::time::Instant::now,
+        );
+        assert_eq!(result, Err((0, 0x8007_0005_u32 as i32)));
+        assert_eq!(sleeps, 0);
+        let result = read_whole_with(
+            &mut out,
+            0,
+            |_, _| Ok(0),
+            None::<fn()>,
+            |_| sleeps += 1,
+            std::time::Instant::now,
+        );
+        assert_eq!(result, Err((0, END_OF_FILE)));
+        assert_eq!(sleeps, 0);
+    }
+
+    #[test]
+    fn split_retry_is_on_by_default_and_switchable() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(split_retry_from(on), "{on:?} is on");
+        }
+        for off in [Some("0"), Some(" off "), Some("OFF"), Some("false"), Some("no"), Some("No")] {
+            assert!(!split_retry_from(off), "{off:?} is off");
+        }
     }
 
     #[test]

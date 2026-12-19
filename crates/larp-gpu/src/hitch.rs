@@ -45,6 +45,37 @@ fn is_hitch(dt_us: u32, threshold: u64) -> bool {
     threshold > 0 && u64::from(dt_us) >= threshold
 }
 
+/// A slot under this many microseconds is treated as no layer wait for
+/// [`is_unattributed`] (rounded log values of 0.0-0.1 ms are noise).
+const UNATTRIBUTED_UNDER_US: u64 = 5_000;
+
+/// Whether every slot is under [`UNATTRIBUTED_UNDER_US`]: a frame over the
+/// threshold no layer slot accounts for (title, driver or streaming stall).
+fn is_unattributed(slots: &[u64; SLOTS]) -> bool {
+    slots.iter().all(|&us| us < UNATTRIBUTED_UNDER_US)
+}
+
+/// `LARP_HITCH_UNATTRIBUTED` (default on; `0`/`off`/`false`/`no` restores
+/// the old line without the `unattributed` field).
+fn unattributed_from(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        None | Some("") => true,
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
+    }
+}
+
+fn unattributed_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = unattributed_from(std::env::var("LARP_HITCH_UNATTRIBUTED").ok().as_deref());
+        crate::said_switch(
+            "LARP_HITCH_UNATTRIBUTED",
+            on,
+            "long-frame diagnostics: a hitch whose every slot is under 5 ms is marked unattributed",
+        )
+    })
+}
+
 /// A frame was presented `dt_us` after the one before: says the slots if
 /// that was a hitch, and starts them again.
 pub(crate) fn frame(dt_us: u32) {
@@ -57,24 +88,41 @@ pub(crate) fn frame(dt_us: u32) {
     let draws = drawn.saturating_sub(DRAWN_BEFORE.swap(drawn, Ordering::Relaxed));
     if is_hitch(dt_us, threshold) && !crate::pipeline::holding_input() {
         let ms = |slot: usize| format!("{:.1}", slots[slot] as f64 / 1e3);
-        tracing::warn!(
-            dt_ms = format_args!("{:.1}", f64::from(dt_us) / 1e3),
-            present_ms = ms(PRESENT),
-            dlssfg_ms = ms(DLSSFG),
-            prep_ms = ms(PREP),
-            gpu_wait_ms = ms(GPU_WAIT),
-            frame_wait_ms = ms(FRAME_WAIT),
-            pso_wait_ms = ms(PSO_WAIT),
-            draws,
-            making = crate::pipeline::making(),
-            "hitch: frame interval over the threshold (LARP_HITCH_MS; the times overlap across threads)"
-        );
+        if unattributed_on() {
+            let unattributed = is_unattributed(&slots);
+            tracing::warn!(
+                dt_ms = format_args!("{:.1}", f64::from(dt_us) / 1e3),
+                present_ms = ms(PRESENT),
+                dlssfg_ms = ms(DLSSFG),
+                prep_ms = ms(PREP),
+                gpu_wait_ms = ms(GPU_WAIT),
+                frame_wait_ms = ms(FRAME_WAIT),
+                pso_wait_ms = ms(PSO_WAIT),
+                draws,
+                making = crate::pipeline::making(),
+                unattributed,
+                "hitch: frame interval over the threshold (LARP_HITCH_MS; the times overlap across threads)"
+            );
+        } else {
+            tracing::warn!(
+                dt_ms = format_args!("{:.1}", f64::from(dt_us) / 1e3),
+                present_ms = ms(PRESENT),
+                dlssfg_ms = ms(DLSSFG),
+                prep_ms = ms(PREP),
+                gpu_wait_ms = ms(GPU_WAIT),
+                frame_wait_ms = ms(FRAME_WAIT),
+                pso_wait_ms = ms(PSO_WAIT),
+                draws,
+                making = crate::pipeline::making(),
+                "hitch: frame interval over the threshold (LARP_HITCH_MS; the times overlap across threads)"
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_hitch, threshold_from};
+    use super::{SLOTS, is_unattributed, is_hitch, threshold_from, unattributed_from};
 
     #[test]
     fn the_threshold_defaults_to_65_ms_and_zero_is_off() {
@@ -89,5 +137,29 @@ mod tests {
         assert!(!is_hitch(64_999, 65_000));
         assert!(is_hitch(65_000, 65_000));
         assert!(!is_hitch(u32::MAX, 0));
+    }
+
+    #[test]
+    fn a_hitch_with_every_slot_under_five_ms_is_unattributed() {
+        let mut slots = [0u64; SLOTS];
+        assert!(is_unattributed(&slots));
+        slots[super::PREP] = 4_999;
+        slots[super::GPU_WAIT] = 1_000;
+        assert!(is_unattributed(&slots));
+        slots[super::GPU_WAIT] = 5_000;
+        assert!(!is_unattributed(&slots));
+        let mut slots = [0u64; SLOTS];
+        slots[super::PRESENT] = 124_700;
+        assert!(!is_unattributed(&slots));
+    }
+
+    #[test]
+    fn the_unattributed_switch_defaults_on_and_turns_off_only_explicitly() {
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!unattributed_from(Some(off)), "{off:?} stays off");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(unattributed_from(on), "{on:?} is on");
+        }
     }
 }

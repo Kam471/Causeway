@@ -2561,6 +2561,30 @@ fn fg_off_hold() -> bool {
     })
 }
 
+/// `LARP_SL_STALL_RESTART` (default on; `0`/`off`/`false`/`no` restores the
+/// slow 600-present wait with one fast try): a silent Streamline stall
+/// (status 0, one frame shown a present, game in front, DLSS-G on) is
+/// retried after 90 presents (~3 s at 30 fps) up to three times, as
+/// larpcity #124 (542dfac3, GPL-3.0-or-later; from larpcity PR #6097) does.
+fn stall_restart_from(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn stall_restart_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = stall_restart_from(std::env::var("LARP_SL_STALL_RESTART").ok().as_deref());
+        crate::said_switch(
+            "LARP_SL_STALL_RESTART",
+            on,
+            "frame generation: a silent one-frame-a-present stall is retried after 90 presents (~3 s at 30 fps), three times before slowing down",
+        )
+    })
+}
+
 /// What a switch-off arms: the hold length when on, nothing when off (the
 /// old immediate re-enable).
 fn fg_off_hold_arm(enabled: bool) -> u32 {
@@ -2586,6 +2610,32 @@ static SL_WATCH: Mutex<crate::fgresume::Watch> = Mutex::new(crate::fgresume::Wat
 /// `LARP_FG_RESUME`, since the last map or pause).
 static SL_STUCK: AtomicU32 = AtomicU32::new(0);
 static SL_TRIES: AtomicU32 = AtomicU32::new(0);
+/// Presents in a row showing one frame a present that make the stuck
+/// watchdog toggle DLSS-G off and on: the old slow wait and the fast one
+/// (`LARP_SL_STALL_RESTART`, ~3 s at 30 fps), and their fast-try budgets.
+const SL_STUCK_AFTER: u32 = 600;
+const SL_STUCK_TRIES: u32 = 1;
+const SL_STUCK_AFTER_FAST: u32 = 90;
+const SL_STUCK_TRIES_FAST: u32 = 3;
+
+/// The stuck watchdog's (presents until a restart, fast restarts before the
+/// ten-times slower retry).
+fn stall_recovery(fast: bool) -> (u32, u32) {
+    if fast {
+        (SL_STUCK_AFTER_FAST, SL_STUCK_TRIES_FAST)
+    } else {
+        (SL_STUCK_AFTER, SL_STUCK_TRIES)
+    }
+}
+
+/// Presents in a row of one-frame-a-present before the watchdog's next
+/// restart: the fast wait for the first fast tries, then the old slow
+/// ten-times wait (6000 presents, ~200 s at 30 fps) so a card that stays at
+/// one frame a present is not toggled more often than before.
+fn stall_wait(tries: u32, fast: bool) -> u32 {
+    let (after, tries_fast) = stall_recovery(fast);
+    if tries < tries_fast { after } else { SL_STUCK_AFTER * 10 }
+}
 /// When the last tagged present was given to Streamline, and accepted
 /// (`LARP_SL_RESUME_RESET`): a tagged gap over 100 ms since it breaks
 /// continuity, so the constants reset as they do after a title reset.
@@ -3299,23 +3349,28 @@ fn streamline_frame(
             },
             true,
         );
-        // GIMZZY: each switch off and on of the generator stalls the game for seconds (4.3 s seen), and
-        // one that shows a single frame a present (a card capped at 2x, the unlocker not taking) stays
-        // so: wait much longer (about 10 s) and try once only, not three times over and over.
-        // With `LARP_FG_RESUME` the tries come again after every map or pause, and after the
-        // first, once every ten times the wait (DILIH larp-dilih 1.3's retries, on this rig's longer wait).
-        const SL_STUCK_AFTER: u32 = 600;
-        const SL_STUCK_TRIES: u32 = 1;
+        // GIMZZY: each switch off and on of the generator stalls the game for
+        // seconds (4.3 s seen), so the old wait was long (600 presents, ~20 s
+        // at 30 fps) with one try; larpcity #124 retries a silent stall after
+        // 90 presents (~3 s), up to three times (LARP_SL_STALL_RESTART, on).
+        // With `LARP_FG_RESUME` the tries come again after every map or pause,
+        // and after the fast tries, once every ten times the wait.
+        let fast_stall = stall_restart_on();
+        let (_, stuck_tries) = stall_recovery(fast_stall);
+        let stall_counts = !fast_stall || (status == 0 && crate::dlssfg::report::foreground() != Some(false));
         let tries = SL_TRIES.load(Relaxed);
         if presented >= 2 {
             SL_STUCK.store(0, Relaxed);
             SL_TRIES.store(0, Relaxed);
+        // A hidden window or a non-zero DLSS-G status is not a silent stall.
+        } else if !stall_counts {
+            SL_STUCK.store(0, Relaxed);
         // While a rearm cycle is pending (LARP_SL_REARM_RELEASE) no new
         // watchdog cycle is armed and no retry budget is consumed; the
         // pending off/on under way is the recovery.
-        } else if !crate::streamline::rearm_pending() && (tries < SL_STUCK_TRIES || resume) {
+        } else if !crate::streamline::rearm_pending() && (tries < stuck_tries || resume) {
             let stuck = SL_STUCK.fetch_add(1, Relaxed) + 1;
-            if stuck >= if tries < SL_STUCK_TRIES { SL_STUCK_AFTER } else { SL_STUCK_AFTER * 10 } {
+            if stuck >= stall_wait(tries, fast_stall) {
                 SL_STUCK.store(0, Relaxed);
                 let tries = SL_TRIES.fetch_add(1, Relaxed) + 1;
                 let counts = held(&SL_WATCH).counts();
@@ -3423,6 +3478,7 @@ fn streamline_frame(
 /// change to the next present, whose size/window check retries it
 /// (larpcity/larp PR #6869). Switch off: the old proceed-anyway.
 pub(crate) fn before_resize() -> bool {
+    crate::streamline::clear_frame_token_cache();
     let fg_active = crate::streamline::active() && SL_EACH.load(Relaxed) != 0;
     if fg_active {
         // Off for the resize (DLSS-G presents on a thread of its own while
@@ -3920,6 +3976,24 @@ mod stuck_why_tests {
         assert!(should_toggle(5, 1, true));
         // Backoff off (LARP_SL_39_BACKOFF=0): today's always-toggle.
         assert!(should_toggle(OUT_OF_VRAM, 1, false));
+    }
+
+    #[test]
+    fn the_fast_stall_watchdog_retries_at_90_presents_three_times() {
+        assert_eq!(stall_recovery(true), (90, 3));
+        assert_eq!(stall_recovery(false), (600, 1));
+        assert_eq!(stall_wait(0, true), 90);
+        assert_eq!(stall_wait(1, true), 90);
+        assert_eq!(stall_wait(2, true), 90);
+        assert_eq!(stall_wait(3, true), 6000, "after the fast tries, the old slow retry");
+        assert_eq!(stall_wait(0, false), 600);
+        assert_eq!(stall_wait(1, false), 6000);
+        for off in ["0", "off", " OFF ", "false", "no", "No"] {
+            assert!(!stall_restart_from(Some(off)), "{off:?} stays off");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some("junk")] {
+            assert!(stall_restart_from(on), "{on:?} is on");
+        }
     }
 
     #[test]

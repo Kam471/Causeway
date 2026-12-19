@@ -330,6 +330,11 @@ struct Slabs {
     /// class's heap going through must not clear this class's refusal
     /// (a miss of this class would then be judged late, not refused).
     card_refused: [AtomicBool; CLASSES],
+    /// A card turn is running on the worker now, and since when (ns of
+    /// `now_ns`): another class's miss is answered while the worker is
+    /// making heaps for this turn, bounded by the escape.
+    card_turn_busy: AtomicBool,
+    card_turn_since: AtomicU64,
     /// The worker has attempted the card 64 KiB class's starting heaps.
     /// Before that a miss is the start's stocking, not a late worker
     /// (the PC classes' `ready` guard, for the card kinds).
@@ -368,6 +373,8 @@ fn slabs() -> Option<&'static Slabs> {
             card_low_since: [const { AtomicU64::new(0) }; CLASSES],
             card_making: [const { AtomicBool::new(false) }; CLASSES],
             card_refused: [const { AtomicBool::new(false) }; CLASSES],
+            card_turn_busy: AtomicBool::new(false),
+            card_turn_since: AtomicU64::new(0),
             card_ready: AtomicBool::new(false),
         };
         let spawned = std::thread::Builder::new().name("larp-copy-slabs".into()).spawn(worker);
@@ -579,6 +586,9 @@ const CARD_HEAPS_A_TURN: usize = 4;
 /// A low stock the worker has not answered in this long, then run dry on a
 /// copy: the worker failed (must be zero); sooner, a burst outran it.
 const CARD_LATE_NS: u64 = 250_000_000;
+/// A worker busy in one card turn longer than this counts as wedged rather
+/// than answering, so a stuck worker still shows as a late stock.
+const CARD_WORKER_BUSY_ESCAPE_NS: u64 = 2_000_000_000;
 
 /// Why a card copy was committed instead of served from a slab: the
 /// reason counted at a stock miss in take_card. Pure, so the
@@ -605,6 +615,9 @@ struct CardMissInputs {
     /// How long the stock has been low, if it was marked low.
     low_age_ns: Option<u64>,
     making: bool,
+    /// The worker is in a card turn answering some class, within the
+    /// bounded escape.
+    worker_busy: bool,
     /// The worker has attempted the starting card heaps.
     initial_done: bool,
 }
@@ -618,6 +631,7 @@ fn card_miss_kind(v: CardMissInputs) -> CardMissKind {
         CardMissKind::Rare
     } else if v.initial_done
         && !v.making
+        && !v.worker_busy
         && v.low_age_ns.is_some_and(|age| age > CARD_LATE_NS)
     {
         CardMissKind::LateStock
@@ -635,8 +649,40 @@ fn now_ns() -> u64 {
     T0.get_or_init(Instant::now).elapsed().as_nanos() as u64 + 1
 }
 
+/// `LARP_COPY_SLABS_LATE_FIX` (default on; `0`/`off` restores the old
+/// LateStock judgement): a rare class's low clock is armed only once the
+/// class is eligible for a heap, cleared before the worker stops saying
+/// it is making, and a worker busy in a card turn (bounded) counts as
+/// answering. Fixes the false LateStock ERROR every world load reported.
+fn card_late_fix() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::said_switch(
+            "LARP_COPY_SLABS_LATE_FIX",
+            crate::switch_on("LARP_COPY_SLABS_LATE_FIX"),
+            "copy slabs: rare card classes arm low stock only when eligible, low clears before making ends, and a card turn answers (bounded)",
+        )
+    })
+}
+
+/// Whether class `i` with `asks` asks so far is eligible for its own card
+/// heap (class 0 always; others once asked [`CARD_RARE_ASKS`] times).
+fn card_low_eligible(i: usize, asks: u64) -> bool {
+    i == 0 || asks >= CARD_RARE_ASKS
+}
+
+/// Whether a worker in a card turn is still answering: busy in one turn no
+/// longer than [`CARD_WORKER_BUSY_ESCAPE_NS`].
+fn worker_answering(busy: bool, age_ns: u64) -> bool {
+    busy && age_ns <= CARD_WORKER_BUSY_ESCAPE_NS
+}
+
 /// The stock of class `i` is low: the worker is asked (the moment kept).
 fn card_low(s: &Slabs, i: usize) {
+    if card_late_fix() && !card_low_eligible(i, s.card_asks[i].load(Relaxed)) {
+        nudge(s);
+        return;
+    }
     let _ = s.card_low_since[i].compare_exchange(0, now_ns(), Relaxed, Relaxed);
     nudge(s);
 }
@@ -659,6 +705,11 @@ fn card_bound() -> u64 {
 /// holders let go are retired once more; a class a copy asked for whose
 /// stock is under half a heap gets another.
 fn card_turn(s: &Slabs) {
+    let fix = card_late_fix();
+    if fix {
+        s.card_turn_since.store(now_ns(), Relaxed);
+        s.card_turn_busy.store(true, Relaxed);
+    }
     for i in 0..CLASSES {
         let free_again: Vec<Piece> = {
             let mut c = s.card_classes[i].lock().unwrap_or_else(|e| e.into_inner());
@@ -679,6 +730,10 @@ fn card_turn(s: &Slabs) {
             continue;
         }
         if i != 0 && s.card_asks[i].load(Relaxed) < CARD_RARE_ASKS {
+            if fix {
+                // A rare class skipped before its stocking is not low.
+                s.card_low_since[i].store(0, Relaxed);
+            }
             continue;
         }
         let mut made_any = false;
@@ -689,7 +744,9 @@ fn card_turn(s: &Slabs) {
             }
             s.card_making[i].store(true, Relaxed);
             let made = make_card_heap(s, i);
-            s.card_making[i].store(false, Relaxed);
+            if !fix {
+                s.card_making[i].store(false, Relaxed);
+            }
             if !made {
                 break;
             }
@@ -707,8 +764,17 @@ fn card_turn(s: &Slabs) {
             || s.card_refused[i].load(Relaxed)
             || s.card_bytes.load(Relaxed) + per > card_bound()
         {
+            // With the fix on, the low moment clears before `making` is
+            // dropped (it stays true across the make loop), so a miss never
+            // reads the old low timestamp with making already false.
             s.card_low_since[i].store(0, Relaxed);
         }
+        if fix {
+            s.card_making[i].store(false, Relaxed);
+        }
+    }
+    if fix {
+        s.card_turn_busy.store(false, Relaxed);
     }
 }
 
@@ -836,13 +902,21 @@ pub(crate) fn take_card(size: u64) -> Option<Slab> {
             add(C::CardCommittedAhead, 1);
         }
         let per = class_bytes(i) * card_pieces_per_heap(i);
+        let fix = card_late_fix();
         let low_since = s.card_low_since[i].load(Relaxed);
+        let asks = s.card_asks[i].load(Relaxed);
+        let worker_busy = fix
+            && worker_answering(
+                s.card_turn_busy.load(Relaxed),
+                now_ns().saturating_sub(s.card_turn_since.load(Relaxed)),
+            );
         let judged = card_miss_kind(CardMissInputs {
             over_bound: s.card_bytes.load(Relaxed) + per > card_bound(),
             refused: s.card_refused[i].load(Relaxed),
-            rare: i != 0 && s.card_asks[i].load(Relaxed) < CARD_RARE_ASKS,
+            rare: i != 0 && asks < CARD_RARE_ASKS,
             low_age_ns: (low_since != 0).then(|| now_ns().saturating_sub(low_since)),
             making: s.card_making[i].load(Relaxed),
+            worker_busy,
             initial_done: s.card_ready.load(Relaxed),
         });
         // The worker may have answered between loading the low moment
@@ -861,11 +935,19 @@ pub(crate) fn take_card(size: u64) -> Option<Slab> {
             CardMissKind::Rare => add(C::CardRare, 1),
             CardMissKind::LateStock => {
                 add(C::CardMissStock, 1);
-                said_once(
-                    C::CardMissStock,
+                let age_ms = if low_since != 0 { now_ns().saturating_sub(low_since) / 1_000_000 } else { 0 };
+                let message = format!(
                     "a card copy committed: its class's stock ran dry and the slab worker, not making a heap of it, had \
-                     not answered the low stock in 250 ms (under bound and target)",
+                     not answered the low stock in 250 ms (under bound and target; class {} KiB, {} asks, low for {} ms, \
+                     making {}, worker busy {}, stock {})",
+                    class_bytes(i) >> 10,
+                    asks,
+                    age_ms,
+                    s.card_making[i].load(Relaxed),
+                    s.card_turn_busy.load(Relaxed),
+                    s.card_classes[i].lock().unwrap_or_else(|e| e.into_inner()).free.len(),
                 );
+                said_once(C::CardMissStock, &message);
             }
             CardMissKind::Burst => add(C::CardBurst, 1),
         }
@@ -1633,6 +1715,7 @@ mod tests {
             rare: false,
             low_age_ns: Some(CARD_LATE_NS + 1),
             making: false,
+            worker_busy: false,
             initial_done: true,
         }
     }
@@ -1686,5 +1769,47 @@ mod tests {
         v.over_bound = true;
         v.refused = true;
         assert_eq!(card_miss_kind(v), CardMissKind::OverBound);
+    }
+
+    #[test]
+    fn a_rare_class_crossing_its_threshold_is_not_late() {
+        // Only class 0 or a class asked CARD_RARE_ASKS times may arm its low
+        // clock: a rare class's stale stamp never reaches the 16th ask.
+        assert!(card_low_eligible(0, 0));
+        assert!(card_low_eligible(0, 1));
+        assert!(!card_low_eligible(1, 0));
+        assert!(!card_low_eligible(1, CARD_RARE_ASKS - 1));
+        assert!(card_low_eligible(1, CARD_RARE_ASKS));
+        assert!(card_low_eligible(3, CARD_RARE_ASKS + 50));
+        let mut v = inputs();
+        v.low_age_ns = None;
+        assert_eq!(card_miss_kind(v), CardMissKind::Burst);
+    }
+
+    #[test]
+    fn a_worker_making_another_class_heap_is_not_late() {
+        let mut v = inputs();
+        v.worker_busy = true;
+        assert_eq!(card_miss_kind(v), CardMissKind::Burst);
+    }
+
+    #[test]
+    fn a_wedged_worker_past_the_escape_is_still_late() {
+        assert!(worker_answering(true, 0));
+        assert!(worker_answering(true, CARD_WORKER_BUSY_ESCAPE_NS));
+        assert!(!worker_answering(true, CARD_WORKER_BUSY_ESCAPE_NS + 1));
+        assert!(!worker_answering(false, 0));
+        let mut v = inputs();
+        v.worker_busy = worker_answering(true, CARD_WORKER_BUSY_ESCAPE_NS + 1);
+        assert_eq!(card_miss_kind(v), CardMissKind::LateStock);
+    }
+
+    #[test]
+    fn a_low_moment_cleared_by_the_worker_is_burst() {
+        let mut v = inputs();
+        v.low_age_ns = None;
+        v.making = false;
+        v.worker_busy = false;
+        assert_eq!(card_miss_kind(v), CardMissKind::Burst);
     }
 }

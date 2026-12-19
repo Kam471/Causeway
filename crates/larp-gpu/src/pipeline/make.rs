@@ -2443,6 +2443,7 @@ pub fn wait_until_all_made() {
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     PHASES_DONE.store(true, Ordering::Relaxed);
+    crate::drivercache::warm_after_phases();
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
@@ -3053,16 +3054,21 @@ fn wait_for_commit_headroom(worker: usize) {
 /// The host driver compiles on these threads: under Wine, vkd3d-proton's
 /// DXIL to SPIR-V translation recurses deep enough to pass 2 MiB on some of
 /// the title's programs (taken from the Darner fork, `0a7cc751e`).
-/// `LARP_WORKER_STACK_MB=<n>` sets it (`0`: the default); unset, 64 MiB
-/// under Wine, the default elsewhere. Reserved, not committed: it costs
+/// `LARP_WORKER_STACK_MB=<n>` sets it (`0`: the default); unset is 8 MiB on
+/// native Windows (LarpRTX/Clancy: translator recursion overflows 2 MiB on
+/// large programs) and 64 MiB under Wine. Reserved, not committed: it costs
 /// address space, not memory.
-fn worker_stack() -> Option<usize> {
-    let mb = std::env::var("LARP_WORKER_STACK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
-    match mb {
+fn worker_stack_from(value: Option<&str>, wine: bool) -> Option<usize> {
+    match value.and_then(|v| v.trim().parse::<usize>().ok()) {
         Some(0) => None,
         Some(mb) => Some(mb.min(1024) << 20),
-        None => crate::host::on_wine().then_some(64 << 20),
+        None if wine => Some(64 << 20),
+        None => Some(8 << 20),
     }
+}
+
+fn worker_stack() -> Option<usize> {
+    worker_stack_from(std::env::var("LARP_WORKER_STACK_MB").ok().as_deref(), crate::host::on_wine())
 }
 
 /// `LARP_MESH_WARM=1` (off by default; from bandaid 1.0.4, dasidk/bandaid, GPL-3.0): see
@@ -4151,6 +4157,21 @@ mod commit_guard_resume_tests {
         assert!(!commit_sample_wanted(false, false, false));
         assert!(commit_sample_wanted(true, false, false));
         assert!(commit_sample_wanted(false, true, false));
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::worker_stack_from;
+
+    #[test]
+    fn worker_stack_defaults_to_8_mib_native_and_64_mib_wine() {
+        assert_eq!(worker_stack_from(None, false), Some(8 << 20));
+        assert_eq!(worker_stack_from(None, true), Some(64 << 20));
+        assert_eq!(worker_stack_from(Some("0"), false), None);
+        assert_eq!(worker_stack_from(Some(" 16 "), false), Some(16 << 20));
+        assert_eq!(worker_stack_from(Some("5000"), false), Some(1024 << 20));
+        assert_eq!(worker_stack_from(Some("junk"), false), Some(8 << 20));
     }
 }
 

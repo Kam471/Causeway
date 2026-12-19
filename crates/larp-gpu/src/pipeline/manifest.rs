@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 101] = [
+const RUNTIME_ONLY: [&str; 113] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -290,6 +290,43 @@ const RUNTIME_ONLY: [&str; 101] = [
     // (LARP_LAYOUT_CACHE, VODKA a389ba2b / PengVIn): layout sizing cache
     // only; no pipeline description follows.
     "LARP_LAYOUT_CACHE",
+    // Card-copy slab low-stock classification fixed (LARP_COPY_SLABS_LATE_FIX,
+    // Causeway): telemetry only; no pipeline description follows.
+    "LARP_COPY_SLABS_LATE_FIX",
+    // A transient smaller G-buffer bind falls back to a short history of
+    // usable guides, and its log is rate-limited (LARP_RR_KEEP_USABLE_GBUFFER,
+    // LARP_RR_GBUFFER_LOG_MS, Causeway): guide selection/logging only.
+    "LARP_RR_KEEP_USABLE_GBUFFER",
+    "LARP_RR_GBUFFER_LOG_MS",
+    // INFO card-memory account every 30 s and on passing the budget
+    // (LARP_CARDMEM_REPORT, Causeway): logging only.
+    "LARP_CARDMEM_REPORT",
+    // A hitch whose every slot is under 5 ms is marked unattributed
+    // (LARP_HITCH_UNATTRIBUTED, Causeway): logging only.
+    "LARP_HITCH_UNATTRIBUTED",
+    // Streamline frame tokens cached by frame index (LARP_SL_TOKEN_CACHE,
+    // VODKA PR #3905): Streamline call bookkeeping only.
+    "LARP_SL_TOKEN_CACHE",
+    // A short Ray Reconstruction guide miss holds the last RR picture
+    // (LARP_RR_HOLD_FRAMES, VODKA PR #4202): dispatch skipping only.
+    "LARP_RR_HOLD_FRAMES",
+    // UI planes larger than the output are area-filtered (LARP_UI_AREA_FILTER,
+    // VODKA PR #4290): the layer's own runtime-compiled plane shader changes;
+    // no pipeline description follows.
+    "LARP_UI_AREA_FILTER",
+    // A silent one-frame-a-present DLSS-G stall is retried after 90 presents
+    // (LARP_SL_STALL_RESTART, larpcity #124): frame-generation recovery only.
+    "LARP_SL_STALL_RESTART",
+    // A 1450 file read splits above 64 KiB and backs off bounded
+    // (LARP_DSTORAGE_SPLIT_RETRY, larpcity #255): HLE read path only.
+    "LARP_DSTORAGE_SPLIT_RETRY",
+    // The driver's shader cache is warmed at loading end (LARP_DRIVER_CACHE_WARM,
+    // clancy-larp 36fe69f): a background probe pipeline of its own; no title
+    // pipeline description follows.
+    "LARP_DRIVER_CACHE_WARM",
+    // An already-enlarged NVIDIA shader-heap profile value is preserved
+    // (LARP_NVPROFILE_PRESERVE_HEAP, VIctory-MA b3816bd1): driver profile only.
+    "LARP_NVPROFILE_PRESERVE_HEAP",
 ];
 /// Nor do the launchers' input mapping and button prompts, the mouse and driving knobs with
 /// them (read only by the input module and the window, none reaches a pipeline's description:
