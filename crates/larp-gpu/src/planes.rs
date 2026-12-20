@@ -69,11 +69,21 @@ fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
 /// The `planes` viewport for the window shown now, unless `LARP_STRETCH=1`
 /// asks for the picture to fill the window whatever its shape.
 pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
-    static STRETCH: OnceLock<bool> = OnceLock::new();
-    if *STRETCH.get_or_init(|| std::env::var("LARP_STRETCH").is_ok_and(|v| v.trim() == "1")) {
+    if stretch() {
         return None;
     }
-    let win = crate::host::shown_client_size()?;
+    aspect_viewport_for(buf, crate::host::shown_client_size()?)
+}
+
+fn stretch() -> bool {
+    static STRETCH: OnceLock<bool> = OnceLock::new();
+    *STRETCH.get_or_init(|| std::env::var("LARP_STRETCH").is_ok_and(|v| v.trim() == "1"))
+}
+
+pub(crate) fn aspect_viewport_in(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
+    if stretch() {
+        return None;
+    }
     aspect_viewport_for(buf, win)
 }
 

@@ -7,6 +7,11 @@ edition = "2024"
 
 [workspace]
 
+[features]
+default = ["system-dlls"]
+# Launcher only. The game has a separate process and loader policy.
+system-dlls = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -30,7 +35,7 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry"] }
 
 [profile.release]
 codegen-units = 1

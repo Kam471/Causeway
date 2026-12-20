@@ -48,6 +48,66 @@ const cpuOff = (what: string, who: string): Impact => ({
 })
 
 export const IMPACT: Record<string, Impact> = {
+  LARP_SL_FRESH_OPTIONS: {
+    fps: 'not measured', risk: 'safe', why: 'Avoids treating a failed change as a success.', speed: 'meh', ...SAME,
+    simple: 'Try again if Streamline got stuck at one frame after a pause.',
+    detail: 'When another window takes focus, Streamline may refuse a pause. On return Causeway resends the requested state instead of assuming the old choice is still active. This helps one known failure path. It cannot create missing VRAM.',
+  },
+  LARP_PRESSURE_RELIEF: {
+    fps: 'not measured', risk: 'safe', why: 'Only acts at or above the Windows budget.', speed: 'meh', ...SAME,
+    simple: 'Give back unused graphics memory sooner when the Windows budget runs out.',
+    detail: 'At the current budget limit, allow texture drops and release unused ray tracing pages. If this makes surfaces reload too often in a busy area, turn it off to restore the usual hold time.',
+  },
+  LARP_DESCRIPTOR_FAST: {
+    fps: 'not measured', risk: 'safe', why: 'Cuts allocation work in the common case.', speed: 'meh', ...SAME,
+    simple: 'Reuse texture lookups and keep small batches of graphics work together.',
+    detail: 'Small descriptor copies fit in an inline buffer. Larger batches use the existing allocation path. Turn this off to compare the older path if a texture looks wrong.',
+  },
+  LARP_BUFFER_GUARD: {
+    fps: 'not measured', risk: 'safe', why: 'Keeps the copy budget accurate.', speed: 'meh', ...SAME,
+    simple: 'Avoid queuing repeated or stale buffer copies.',
+    detail: 'Preparation can run ahead of the draw. Causeway skips stale requests and counts each pending buffer once. A draw that actually needs the data can still request it.',
+  },
+  LARP_WARM: {
+    fps: 'not measured', risk: 'watch', why: 'Auto adapts to the history available.', speed: 'meh', ...SAME,
+    simple: 'Prepare pipelines from previous runs, or choose how much to prepare.',
+    detail: 'Auto uses requests and draws from recent play when there is enough history. It prepares the full list on a new setup. Try All if a new area stutters. Used only ignores extra draw history. Skip postpones creation until use.',
+  },
+  LARP_OVERLAY_FIT: {
+    fps: 'not measured', risk: 'safe', why: 'Useful on remote displays and after moving windows.', speed: 'meh', ...SAME,
+    simple: 'Keep the meter readable and clicks aligned when your display changes.',
+    detail: 'Paint F9 and F10 to match the shape of the window, even if the saved resolution is wider. The game render size stays the same. Off restores the previous overlay size.',
+  },
+  LARP_MENU_COAST: {
+    fps: 'not measured', risk: 'safe', why: 'Makes the active value easier to spot.', speed: 'meh', ...SAME,
+    simple: 'Use a darker F10 menu with larger text and a marker on the current value.',
+    detail: 'Press F10 and choose Controls to set mouse and aim speed. Switch this off to get the earlier plum panel. Font size and transparency stay as you set them.',
+  },
+  LARP_F9_GUIDE: {
+    fps: 'not measured', risk: 'safe', why: 'Makes frame pacing visible during play.', speed: 'meh', ...SAME,
+    simple: 'See long frames, memory pressure and why generation fell back to 1×.',
+    detail: 'Cycle the monitor with F9. Shift + F9 hides it and restores your last view. The p95 number shows the frame time that 95% of recent samples met or beat. Smaller is smoother.',
+  },
+  LARP_OVERLAY_DIRECT: {
+    fps: 'not measured', risk: 'safe', why: 'Avoids extra copies on large displays.', speed: 'meh', ...SAME,
+    simple: 'Reduce temporary memory use when the menu or frame meter changes.',
+    detail: 'The layer sends the painted pixels to the overlay without making an extra color copy. If Windows needs the opaque fallback, the layer still makes the copy then.',
+  },
+  LARP_BUILTIN_BINDINGS: {
+    fps: 'not measured', risk: 'safe', why: 'Only applies in keyboard mode.', speed: 'meh', ...SAME,
+    simple: 'Use the built-in layout when you pick Mouse + keys.',
+    detail: 'Settings for driving, flying and dragging the sticks work with this layout. Your own bindings file takes priority. Turn the layout off to use the standard controls file.',
+  },
+  LARP_LIVE_MOUSE: {
+    fps: 'not measured', risk: 'safe', why: 'Keeps both multipliers at 100% until you change them.', speed: 'meh', ...SAME,
+    simple: 'Change how quickly the camera moves or aims without restarting.',
+    detail: 'In F10, choose Controls and adjust the two speeds separately. The aim multiplier applies on foot. Both read 100% at your original speeds and leave controller sticks alone.',
+  },
+  LARP_PROXY_REPORT: {
+    fps: 'not measured', risk: 'safe', why: 'An informational check for mod troubleshooting.', speed: 'meh', ...SAME,
+    simple: 'See which common game libraries stay in place during solo play.',
+    detail: 'PC setup lists matching filenames without opening the libraries. A matching name alone cannot tell you which mod installed it or whether it is active. Hiding the list leaves the files alone.',
+  },
   LARP_MENU: {
     fps: 'no change', risk: 'safe', why: 'On by default in the build.',
     speed: 'meh', picture: 'good', pictureText: 'same',

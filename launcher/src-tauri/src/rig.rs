@@ -519,7 +519,8 @@ pub struct IniShadows {
 pub const KNOWN_PICTURE: &[&str] = &[
     "resolution", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
     "frame_generator", "frame_warp", "fullscreen", "mfg_unlocker", "keyboard_prompts", "ds_lightbar",
-    "ds_haptics", "haptics_gain", "ds_trigger_rumble", "pad_rumble", "vehicle_camera", "ray_tracing",
+    "ds_haptics", "haptics_gain", "ds_trigger_rumble", "pad_rumble", "mouse_speed", "mouse_aim_speed",
+    "vehicle_camera", "ray_tracing",
     "graphics", "reflex", "texture_detail", "first_person", "first_person_fov", "exposure",
     "ultrawide_hud", "exit_game", "pad_hides_cursor", "scaling_mode", "taa", "motion_blur",
     "motion_blur_limit", "motion_blur_scale", "gamma", "sync_interval",

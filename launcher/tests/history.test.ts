@@ -1,6 +1,7 @@
 // Recent-sessions history helpers: pure rows/sparkline/copy over synthetic recaps (no real log data).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { changeMark, isLiveLog, markId, markLabel, readMarks, restoreHidden, sessionView } from '../src/session-tools.ts'
 import { historyCanCopy, historyCollapsedFrom, historyCardState, historyCopyText, historyDetailLines, historyOutcome, historyRow, sparkline, visibleHistory, HISTORY_ROWS_SHOWN } from '../src/history.ts'
 import type { SessionRecap } from '../src/recap.ts'
 
@@ -32,6 +33,36 @@ test('a row says when, how long, outcome, base fps, FG, result-39, RR fallbacks 
   assert.equal(row.hitches, 4)
   assert.equal(historyRow(base({ outcome: 'error', fpsMedian: null, fgPresentedEachLast: null })).outcomeTone, 'bad')
   assert.equal(historyRow(base({ fpsMedian: null })).fpsText, 'no base fps logged')
+})
+
+test('local run labels survive rotation, hide and restore without changing the copied report', () => {
+  const r = base()
+  const archived = { ...r, sourceName: 'archived.log' }
+  const next = base({ started: '2026-01-02T10:00:01' })
+  const marks = changeMark([], r, { label: '  30  × 4  ' })
+  assert.equal(sessionView([archived], marks, false).label(archived), '30 × 4')
+  assert.equal(sessionView([next], marks, false).label(next), '')
+  assert.equal(historyCopyText([r]).includes('30 × 4'), false)
+  const saved = readMarks(JSON.stringify(changeMark(marks, archived, { hidden: true })))
+  const { visible, hidden } = sessionView([archived, next], saved, false)
+  assert.deepEqual(visible, [next])
+  assert.equal(hidden, 1)
+  assert.deepEqual(restoreHidden(saved), marks)
+  assert.equal(isLiveLog(r, true), true)
+  assert.deepEqual(sessionView([r], saved, true).visible, [r])
+  assert.equal(sessionView([r], saved, true).label(r), '')
+  assert.deepEqual(changeMark(marks, r, { label: '' }), [])
+  assert.deepEqual(restoreHidden(changeMark([], next, { hidden: true })), [])
+})
+
+test('local run labels are bounded and invalid preferences do not hide sessions', () => {
+  for (const raw of [null, '', '{}', '[null]', 'invalid', '[{"id":5,"hidden":true}]']) assert.deepEqual(readMarks(raw), [])
+  assert.equal(markId(base({ ended: '' })), '')
+  assert.equal(markLabel('a\u202eb\n  c'), 'a b c')
+  assert.equal(Array.from(markLabel('😺'.repeat(100))).length, 48)
+  assert.deepEqual(changeMark([], base({ started: '' }), { hidden: true }), [])
+  const saved = Array.from({ length: 110 }, (_, i) => ({ id: String(i), hidden: true }))
+  assert.equal(readMarks(JSON.stringify(saved)).length, 96)
 })
 
 test('visibleHistory caps rows at the newest few', () => {

@@ -1467,6 +1467,16 @@ fn dry_run() -> i32 {
 }
 
 fn main() {
+    // Keep game-side proxies out of late system loads too. This setting
+    // belongs to this process and does not change child DLL searches.
+    #[cfg(all(windows, feature = "system-dlls"))]
+    {
+        use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+        // SAFETY: the call takes only a documented flag. No paths or handles.
+        if let Err(e) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+            eprintln!("Could not isolate launcher library loading: {e}");
+        }
+    }
     // a launcher staged under %LOCALAPPDATA%\Causeway\app by an earlier no-UAC update takes over
     update::handoff_if_newer();
     update::cleanup_old_exes();

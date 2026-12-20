@@ -175,6 +175,7 @@ import './welcome.css'
 import { coastArt } from './coast'
 import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
 import { comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
+import { SESSION_MARKS, MARK_LENGTH, readMarks, changeMark, restoreHidden, sessionView, markId, isLiveLog, type SessionMark } from './session-tools'
 import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './favorites'
 import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
 import { monitorHtml, readMonitor, refreshMonitor, wireMonitor } from './monitor'
@@ -356,6 +357,9 @@ let sessionsLoading = false
 let historyCollapsed = historyCollapsedFrom(store(HISTORY_COLLAPSED_KEY))
 /** which history rows are expanded: in-memory only, keyed like the recap dismiss key */
 const historyOpen = new Set<string>()
+let sessionMarks = readMarks(store(SESSION_MARKS))
+const sessionDrafts = new Map<string, string>()
+let historyFull = false
 /** comfort/compact spacing, remembered on this PC only */
 let density: Density = storedDensity()
 /** the Ctrl+K command palette overlay (src/command.ts): open state, query, selection, focus return */
@@ -2340,14 +2344,6 @@ function drawFacts(): void {
   if (safe && !safe.contains(document.activeElement)) safe.innerHTML = safeOfferHtml()
 }
 
-/** a boolean switch's effective state (handles inverted switches) */
-function featureOn(name: string): boolean {
-  const s = sw(name)
-  if (!s || !s.eff.on) return false
-  const ctl = featureOf(s).control
-  return ctl.kind === 'bool' ? boolOn(ctl, s.eff) : s.eff.on
-}
-
 function effVal(name: string): string {
   const s = sw(name)
   return s && s.eff.on ? unq(s.eff.val).trim().toLowerCase() : ''
@@ -2436,12 +2432,38 @@ function historyKeyOf(r: SessionRecap): string {
 
 let pickedRuns: Pair | undefined
 
+function keptHistory() {
+  return sessionView(history?.sessions ?? [], sessionMarks, running())
+}
+
+function saveMarks(marks: SessionMark[], message: string): void {
+  const value = marks.length ? JSON.stringify(marks) : null
+  storeSet(SESSION_MARKS, value)
+  sessionMarks = marks
+  redrawPreservingFocus()
+  if (store(SESSION_MARKS) !== value) setNotice('This change will last until you close Causeway. Local storage is unavailable.', true)
+  else setNotice(message)
+}
+
+function editSessionHtml(r: SessionRecap, label: string) {
+  const id = markId(r)
+  if (!id || isLiveLog(r, running())) return ''
+  return `<div class="cw-session-edit" data-session-id="${esc(id)}">
+    <label>Local label <input class="input" type="text" data-session-label autocomplete="off" placeholder="e.g. City · 30 × 4"
+      maxlength="${MARK_LENGTH}" value="${esc(sessionDrafts.get(id) ?? label)}"></label>
+    <button type="button" class="btn sm" data-action="session-label">Save label</button>
+    <button type="button" class="btn sm ghost" data-action="session-hide">Hide run</button>
+    <span>Labels stay on this PC. Hiding a run keeps its log and removes it from trends, comparisons and copied history.</span>
+  </div>`
+}
+
 function renderRunComparison(): string {
-  return comparisonHtml(history?.sessions ?? [], running(), pickedRuns, esc)
+  const view = keptHistory()
+  return comparisonHtml(view.visible, running(), pickedRuns, esc, view.label)
 }
 
 function changeComparison(side: keyof Pair | 'swap', value = ''): void {
-  const runs = comparisonRuns(history?.sessions ?? [], running())
+  const runs = comparisonRuns(keptHistory().visible, running())
   const pair = resolvePair(runs, pickedRuns)
   const host = el('run-comparison')
   if (!pair || !host) return
@@ -2458,10 +2480,12 @@ function lookupHealth(index: number) {
 }
 
 function historyCardHtml(): string {
+  const kept = keptHistory()
   const tools =
     `<span class="cw-recap-tools">` +
+    (kept.hidden ? `<button type="button" class="btn sm ghost" data-action="history-restore">Restore hidden (${kept.hidden})</button>` : '') +
     `<button type="button" class="btn sm ghost" data-action="history-refresh" title="Read the recent session logs again"${sessionsLoading ? ' disabled' : ''}>${sessionsLoading ? 'Reading...' : 'Refresh'}</button>` +
-    `<button type="button" class="btn sm ghost" data-action="history-copy" title="Copy a plain summary of recent sessions (paths and codes scrubbed)"${historyCanCopy(history) ? '' : ' disabled'}>Copy history</button>` +
+    `<button type="button" class="btn sm ghost" data-action="history-copy" title="Copy recent sessions without hidden runs or private labels"${kept.visible.length ? '' : ' disabled'}>Copy history</button>` +
     `<button type="button" class="btn sm ghost" data-action="history-collapse" aria-expanded="${!historyCollapsed}" title="Remembered on this PC">${historyCollapsed ? 'Expand' : 'Collapse'}</button></span>`
   if (!history) {
     const note = historyCardState(history, historyFailed) === 'failed'
@@ -2469,22 +2493,27 @@ function historyCardHtml(): string {
       : 'Reading the recent session logs...'
     return `<section class="cw-history" aria-label="Recent sessions"><span class="cw-recap-title">Recent sessions</span><span class="cw-recap-note">${note}</span>${tools}</section>`
   }
-  const sessions = visibleHistory(history.sessions)
+  const sessions = historyFull ? kept.visible : visibleHistory(kept.visible)
+  const more = kept.visible.length > visibleHistory(kept.visible).length
+    ? `<button type="button" class="btn sm ghost" data-action="history-full" aria-expanded="${historyFull}">${historyFull ? 'Show fewer' : 'Show all ' + kept.visible.length}</button>` : ''
   // the sparkline plots the same window the rows show (the newest HISTORY_ROWS_SHOWN),
   // not every session the backend returned
   const spark = sparkline(sessions)
   // while the game runs, the newest log (play.log, still being written) is the session
   // in progress, not an interrupted one — same override as the recap card
-  const liveFirst = running() && history.sessions[0]?.sourceName === 'play.log'
+  const liveFirst = running() && kept.visible[0]?.sourceName === 'play.log'
   const sparkHtml = spark
     ? `<div class="cw-history-sparkwrap"><svg class="cw-history-spark" viewBox="0 0 ${spark.width} ${spark.height}" role="img" aria-label="Base fps trend, ${Math.round(spark.min)} to ${Math.round(spark.max)}" preserveAspectRatio="none"><polyline points="${esc(spark.points)}" /></svg><span class="cw-history-sparknote">base fps trend</span></div>`
     : ''
   const rows = sessions.map((r, i) => {
+    const label = kept.label(r)
+    const source = history!.sessions.indexOf(r)
     const row = historyRow(r, liveFirst && i === 0)
     const key = historyKeyOf(r)
     const open = historyOpen.has(key)
     const bits = [
       `<span class="cw-history-when">${esc(row.when)}</span>`,
+      label ? `<strong class="cw-session-name">${esc(label)}</strong>` : '',
       `<span>${esc(row.duration)}</span>`,
       `<span class="cw-history-outcome is-${row.outcomeTone}">${esc(row.outcomeLabel)}</span>`,
       `<span>${esc(row.fpsText)}</span>`,
@@ -2495,7 +2524,7 @@ function historyCardHtml(): string {
       row.hitches > 0 ? `<span>${row.hitches} hitch${row.hitches === 1 ? '' : 'es'}</span>` : '',
     ].join('')
     const detail = open
-      ? `<div class="cw-history-detail">${runHealth(r.perf, i)}${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
+      ? `<div class="cw-history-detail">${editSessionHtml(r, label)}${runHealth(r.perf, source)}${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
       : ''
     return `<div class="cw-history-rowwrap"><button type="button" class="cw-history-row" data-action="history-toggle" data-history-key="${esc(key)}" aria-expanded="${open}" title="${open ? 'Hide detail' : 'Show detail'}">${bits}</button>${detail}</div>`
   }).join('')
@@ -2505,7 +2534,8 @@ function historyCardHtml(): string {
   const body = historyCollapsed
     ? ''
     : sessions.length
-      ? `<div class="coast-comparison"><h3>Compare sessions</h3><div id="run-comparison">${renderRunComparison()}</div></div>${sparkHtml}<div class="cw-history-rows">${rows}</div>${note}`
+      ? `<div class="coast-comparison"><h3>Compare sessions</h3><div id="run-comparison">${renderRunComparison()}</div></div>${sparkHtml}<div class="cw-history-rows">${rows}</div>${more}${note}`
+      : kept.hidden ? '<p class="cw-recap-note">All recent runs are hidden. Restore them above to see them again.</p>'
       : `<p class="cw-recap-note">No readable session logs yet. Play once and recent sessions show up here.</p>`
   return `<section class="cw-history" aria-label="Recent sessions">
     <div class="cw-recap-head"><span class="cw-recap-title">Recent sessions</span>${sessions.length && !historyCollapsed ? `<span class="cw-recap-note">newest first</span>` : ''}${tools}</div>
@@ -4177,7 +4207,8 @@ function pcChecksHtml(): string {
   if (pcLoading && !pcChecks) return `<p class="setting-desc cw-pc-wait">Checking this PC...</p>`
   if (!pcChecks) return `<p class="setting-desc cw-pc-wait">Not checked yet.</p>`
   const passed = pcChecks.filter(c => c.tone === 'ok' && !c.fix && !pcFixed.has(c.id))
-  const visible = pcChecks.filter(c => !passed.includes(c))
+  const listLibraries = !sw('LARP_PROXY_REPORT') || controlOn('LARP_PROXY_REPORT')
+  const visible = pcChecks.filter(c => !passed.includes(c) && (c.id !== 'proxy-libraries' || listLibraries))
   const row = (c: PcCheck) => {
       // every check says where it stands; a note with nothing to do says "note"
       const chips = c.fix
@@ -6390,6 +6421,26 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
     case 'history-refresh':
       await loadHistory(true)
       break
+    case 'history-full':
+      historyFull = !historyFull
+      redrawPreservingFocus()
+      break
+    case 'history-restore':
+      saveMarks(restoreHidden(sessionMarks), 'Hidden runs restored.')
+      break
+    case 'session-label':
+    case 'session-hide': {
+      const row = btn.closest<HTMLElement>('[data-session-id]')
+      const id = row?.dataset.sessionId
+      const session = id && history?.sessions.find(r => !isLiveLog(r, running()) && markId(r) === id)
+      if (!session) break
+      const label = row?.querySelector<HTMLInputElement>('[data-session-label]')?.value ?? ''
+      const hiding = btn.dataset.action === 'session-hide'
+      if (!hiding) sessionDrafts.delete(id)
+      const marks = changeMark(sessionMarks, session, hiding ? { hidden: true } : { label })
+      saveMarks(marks, hiding ? 'Run hidden. Use Restore hidden to bring it back.' : label.trim() ? 'Label saved on this PC.' : 'Label removed.')
+      break
+    }
     case 'history-collapse':
       historyCollapsed = !historyCollapsed
       saveFlag(HISTORY_COLLAPSED_KEY, historyCollapsed)
@@ -6403,11 +6454,12 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       break
     }
     case 'history-copy':
-      if (!historyCanCopy(history)) {
+      if (!historyCanCopy(history) || !keptHistory().visible.length) {
         setNotice(historyFailed ? 'The session logs could not be read. Refresh, then copy.' : 'No recent sessions to copy yet.', true)
       } else {
         try {
-          await navigator.clipboard.writeText(historyCopyText(history!.sessions, reportSecrets(), running() && history!.sessions[0]?.sourceName === 'play.log'))
+          const runs = keptHistory().visible
+          await navigator.clipboard.writeText(historyCopyText(runs, reportSecrets(), running() && runs[0]?.sourceName === 'play.log'))
           setNotice('Recent-session history copied. Paths and codes are scrubbed.')
         } catch {
           setNotice('Copying was refused by the webview.', true)
@@ -7540,6 +7592,11 @@ function wireEvents(): void {
 
   app.addEventListener('keydown', event => {
     const t = event.target as HTMLInputElement
+    if (event.key === 'Enter' && !event.isComposing && t.hasAttribute('data-session-label')) {
+      event.preventDefault()
+      t.closest('[data-session-id]')?.querySelector<HTMLButtonElement>('[data-action="session-label"]')?.click()
+      return
+    }
     if (event.key === 'Enter' && t.type === 'text' && (t.dataset?.value || t.dataset?.featNum || t.dataset?.featText)) t.blur()
     if (event.key === 'Enter' && t.id === 'profile-name') {
       const save = document.querySelector<HTMLButtonElement>('[data-action="save-profile"]')
@@ -7549,6 +7606,11 @@ function wireEvents(): void {
 
   app.addEventListener('input', event => {
     const t = event.target as HTMLInputElement
+    if (t.hasAttribute('data-session-label')) {
+      const id = t.closest<HTMLElement>('[data-session-id]')?.dataset.sessionId
+      if (id) sessionDrafts.set(id, t.value)
+      return
+    }
     if (t.hasAttribute('data-health-range')) {
       scrubHealth(t, lookupHealth)
       return

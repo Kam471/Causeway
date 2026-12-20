@@ -115,7 +115,8 @@ function runDetail(r: SessionRecap): string {
   return parts.join(' · ')
 }
 
-export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: Pair | undefined, esc: (v: unknown) => string): string {
+export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: Pair | undefined, esc: (v: unknown) => string,
+  localName: (r: SessionRecap) => string = () => ''): string {
   const runs = comparisonRuns(sessions, live)
   const pair = resolvePair(runs, picked)
   if (!pair) return '<p class="cw-ro">Run comparison needs two logs with FPS samples. The active run is excluded.</p>'
@@ -123,7 +124,7 @@ export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: 
   const { metrics, changed, notes } = comparison(a, b)
   const picker = (side: keyof Pair, title: string, selected: SessionRecap, other: SessionRecap) =>
     `<label><span>${title}</span><select class="input" id="compare-${side}" data-compare="${side}">
-      ${runs.map((r, i) => `<option value="${esc(sessionId(r))}"${selected === r ? ' selected' : ''}${other === r ? ' disabled' : ''}>${i + 1}. ${esc(label(r))}</option>`).join('')}
+      ${runs.map((r, i) => `<option value="${esc(sessionId(r))}"${selected === r ? ' selected' : ''}${other === r ? ' disabled' : ''}>${i + 1}. ${esc([localName(r), label(r)].filter(Boolean).join(' · '))}</option>`).join('')}
     </select><small>${runDetail(selected)}</small></label>`
   const meter = (v: Value, max: number, digits: number) =>
     `<td><span>${number(v, digits)}</span><div aria-hidden="true"><i style="width:${max && v !== null ? 100 * v / max : 0}%"></i></div></td>`

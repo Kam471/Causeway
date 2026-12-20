@@ -209,6 +209,8 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ## Causeway 2.2 and layer v52
 
 - [VODKA #4539](https://github.com/skuza-oss/vodka/pull/4539) inspired the small descriptor batches and shared texture lookup. Causeway implements both in its own descriptor path.
+- [VODKA 0.8.1](https://github.com/skuza-oss/vodka/releases/tag/v0.8.1) and [VCRR](https://github.com/sh4rron/vcrr) inspired isolating launcher system DLL loads from game mods.
+- PengVIn's open patch `024df15d` prompted a reversible way to remove runs from comparisons. Causeway keeps the log and stores private labels and hidden selections locally.
 - [Leonida Test Lab](https://github.com/SuperPlasmaPanda/Leonida-Test-Lab/releases/tag/v2.0.9) and [VODKA #4509](https://github.com/skuza-oss/vodka/pull/4509) inspired the focus on comparable runs and active intervals. The launcher uses the Causeway monitor and a local streaming summary.
 - [Golden Hour 0.6.4](https://git.gtahub.st/SenorFinn/golden-hour/releases/tag/v0.6.4) inspired individual mod controls. The implementation follows the [VISE launcher contract](https://github.com/letilav0/VISE/blob/main/docs/launcher-integration.md), including disabled items and package capability detection.
 - [Larp More Better](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.7.0-hotfix2) and [Legend 0.4.0](https://github.com/fixafail/Legend/releases/tag/v0.4.0) inspired the compact F9 controls and pacing readout. The repeat-start policy builds on GIMZZY's pipeline lists and the work on warm starts in [DILIH](https://github.com/RicerBoy/DropItLikeItsHot).

@@ -394,6 +394,8 @@ export const META: Record<string, Meta> = {
   LARP_MENU: ['F10 settings', 'game', 'Open the quick settings overlay with F10, even without VISE.', INV],
   LARP_MENU_COAST: ['High-contrast F10', 'game', 'Larger labels and a marker on the active value. Off restores the plum menu.', INV],
   LARP_OVERLAY_DIRECT: ['Lighter overlay updates', 'performance', 'Skip redundant pixel copies and scaling work when redrawing F9 or F10.', INV],
+  LARP_OVERLAY_FIT: ['Fit F9 and F10 to the window', 'display', 'Keep text and mouse clicks aligned when a display changes shape.', INV],
+  LARP_PROXY_REPORT: ['Game libraries in PC setup', 'game', 'List common mod library names that remain in place during solo play.', INV],
   LARP_SETTINGS_REREAD: ['Keep game screen changes', 'game', 'Settings changed in the game screen are not overwritten', INV],
   LARP_VISE: ['Plugin host (VISE)', 'game', 'Loads VISE from bin\\vise when its files are there', INV],
   LARP_VISE_WAIT_ATTACH: ['Wait for VISE to attach', 'game', 'Holds the title start until VISE has finished attaching (15 s max)', INV],
