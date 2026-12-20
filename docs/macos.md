@@ -487,6 +487,32 @@ The private `preflight-*.log` in the launcher’s log folder can contain paths a
 details of your installation. Keep it local. The command-line test suite never
 requests this check and the comparison reports exclude its output.
 
+### Prepare shaders
+
+On **Play → Windows layer**, choose **Prepare shaders…**. Select all four paths first,
+including a trusted game installation. Run **File access** and **D3D12 frame** in
+the same bottle or prefix. Even the translation pass needs a working D3D12 device.
+Check the folder in the dialog and select a mode.
+
+| Mode | When to use it |
+| --- | --- |
+| **Shaders only** | Before first play. Translate the shader containers found in the installation. This leaves the pipeline list and its completion record alone. |
+| **Used pipelines and compute** | After playing. Prepare the recorded compute pipelines and the graphics pipelines used by draws. |
+| **All recorded pipelines** | When you also want pipelines the game created but never drew with. Allow more time and disk space. |
+
+This manual step never starts the game. It uses the same guest, shader replacements,
+translation options and cache as Play. D3DMetal has its own cache. With shared memory
+limits enabled, preparation caps workers at the lower of the profile limit and one
+per 1.5 GiB of the card budget, with at least one worker. Otherwise the guest chooses.
+
+**Console** shows the current phase, counts and a time estimate when available.
+**Stop preparation** stops the current child. Start again to reuse completed cache
+entries. Both pipeline modes skip unchanged work. An empty list is expected before
+the first play. Counts describe cache work, not successful rendering. Review a partial
+translation locally. The private `prepare-*.log` can include installation details,
+paths and shader identifiers. Keep it out of reports. Neither **Checks** nor the
+command-line verifier runs this step.
+
 ### Use a CrossOver bottle
 
 1. In CrossOver, create a dedicated 64-bit test bottle, configure the graphics

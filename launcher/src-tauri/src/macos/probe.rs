@@ -33,10 +33,7 @@ pub(super) fn parse(args: &[OsString]) -> Result<Action> {
 }
 
 pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<()> {
-    ensure!(
-        !matches!(action, Action::Preflight | Action::Play),
-        "Choose a guest test."
-    );
+    ensure!(!action.needs_game(), "Choose a guest test.");
     let mut session = Session::default();
     let profile = Profile::load(dirs)?;
     let trial = measure(&mut session, dirs, &profile, action, timeout, || false)?;
@@ -75,10 +72,7 @@ pub(super) fn measure(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Trial> {
-    ensure!(
-        !matches!(action, Action::Preflight | Action::Play),
-        "Choose a guest test."
-    );
+    ensure!(!action.needs_game(), "Choose a guest test.");
     session.start(dirs, profile, action)?;
     let started = Instant::now();
     let end = loop {
@@ -147,7 +141,11 @@ impl Expectation {
                 .context("Missing Wine drive mapping")
         };
         Ok(Some(match action {
-            Action::Play | Action::Preflight => return Ok(None),
+            Action::Play
+            | Action::Preflight
+            | Action::Translate
+            | Action::PrepareUsed
+            | Action::PrepareAll => return Ok(None),
             Action::Check => Self::Paths {
                 cache: folder("LARP_CACHE_DIR")?,
                 data: folder("LARP_DATA_DIR")?,

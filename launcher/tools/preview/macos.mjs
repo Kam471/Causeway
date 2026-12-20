@@ -110,6 +110,9 @@ try {
           }
           case 'mac_start':
             session = { id: session.id + 1, running: true, action: args.action, exit: null, output: 'loading <b>literal</b>' }
+            if (args.action === 'translate') session.progress = { phase: 'Translating shaders', done: 1, total: 3, seconds: 12 }
+            if (args.action === 'prepareUsed') session.progress = { phase: 'Reading pipeline list', done: 0, total: 0, seconds: null }
+            if (args.action === 'prepareAll') session.progress = { phase: 'Building pipelines', done: 2, total: 8, seconds: 79 }
             return structuredClone(session)
           case 'mac_stop_test':
             if (args.id !== session.id || session.action === 'play') throw new Error('Wrong session')
@@ -712,6 +715,7 @@ try {
   await click('[data-forget=game]')
   assert.equal(await active('#launch'), false)
   assert.equal(await page.locator('#check-imports').count(), 0)
+  assert.equal(await active('#prepare-open'), false)
   await click('[data-select=game]')
   await fits()
   await click('#check-imports')
@@ -729,8 +733,42 @@ try {
   assert.deepEqual(preflight.confirmed.map(path => path.split('/').at(-1)), ['game', 'package', 'wine', 'prefix'])
   await click('#stop-test')
   await click('[data-page=play]')
+  await click('#prepare-open')
+  await page.waitForSelector('#prepare-dialog[open]')
+  await menu('settings')
+  assert.equal(await page.inputValue('#prepare-mode'), 'translate')
+  assert.match(await text('#prepare-path'), /Volume with spaces/)
+  assert.equal(await page.locator('#prepare-path img').count(), 0)
+  const beforePrep = (await calls('mac_start')).length
+  await click('#prepare-cancel')
+  assert.equal((await calls('mac_start')).length, beforePrep)
+  for (const [action, phase, done] of [
+    ['translate', /Translating shaders · 1 of 3 · About 12 s/, '1'],
+    ['prepareUsed', /Reading pipeline list/, null],
+    ['prepareAll', /Building pipelines · 2 of 8 · About 2 min/, '2'],
+  ]) {
+    await click('#prepare-open')
+    await page.selectOption('#prepare-mode', action)
+    assert.ok((await text('#prepare-detail')).length > 35)
+    await fits()
+    await click('#prepare-start')
+    await page.waitForSelector('#prepare-progress')
+    const request = (await calls('mac_start')).at(-1).args
+    assert.deepEqual(request, { action, confirmed: preflight.confirmed })
+    assert.match(await text('#session'), phase)
+    assert.equal(await page.locator('#prepare-progress').getAttribute('value'), done)
+    assert.equal(await text('#stop-test'), 'Stop preparation')
+    assert.equal(await active('#launch'), false)
+    await fits()
+    await click('#metal-output')
+    assert.equal(await page.locator('#prepare-progress').isVisible(), false)
+    await click('#wine-output')
+    await click('#stop-test')
+    await page.waitForSelector('#prepare-progress', { state: 'hidden' })
+    await click('[data-page=play]')
+  }
   await click('#launch')
-  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'loader', 'files', 'memory', 'devices', 'gamepads', 'audio', 'spatial', 'graphics', 'preflight', 'play'])
+  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'loader', 'files', 'memory', 'devices', 'gamepads', 'audio', 'spatial', 'graphics', 'preflight', 'translate', 'prepareUsed', 'prepareAll', 'play'])
   assert.equal(await page.locator('#stop-test').isVisible(), false)
   await menu('busy')
   assert.match(await text('#notice'), /Quit the game/)

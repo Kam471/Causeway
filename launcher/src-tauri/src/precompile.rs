@@ -31,8 +31,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// the game: the precompile copy ends just before it.
 pub const MARKER: &str = "$logs = Join-Path $here 'logs'";
 
-/// The game's own files whose shaders are translated, in the game folder; only those there are passed.
-const GAME_FILES: &[&str] = &["shaders.rpf", "game_scarlett_master.exe", "XboxBvhBuilder.dll", "amd_fidelityfx_upscaler_xbox.dll"];
+use crate::model::PRECOMPILE_FILES as GAME_FILES;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);

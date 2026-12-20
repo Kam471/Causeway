@@ -1,3 +1,4 @@
+import { setupPreparation, type Preparation, type Progress } from './macos-prepare'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { coastArt } from './coast'
@@ -37,11 +38,12 @@ type Overview = {
   locations: Location[]
   options: Options
 }
-type Action = 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'preflight' | 'play'
-type Status = { id: number; action: Action | null; running: boolean; exit: string | null; output: string }
+type Action = Preparation | 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'gamepads' | 'audio' | 'spatial' | 'graphics' | 'preflight' | 'play'
+type Status = { progress?: Progress | null; id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
   check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', gamepads: 'Apple controllers', audio: 'Silent playback', spatial: 'Spatial audio',
   graphics: 'D3D12 frame', preflight: 'Import check', play: 'Game',
+  translate: 'Shader translation', prepareUsed: 'Used pipelines', prepareAll: 'Recorded pipelines',
 }
 const testNotes = new Map([
   ['runtime', 'Checks x64 arithmetic, the clock, threads and exceptions.'],
@@ -63,6 +65,7 @@ const checks = setupChecks(task, controls, notice, updateSession)
 const saves = setupSaves(task)
 const display = setupDisplay(select('resolution'), $('resolution-note'))
 const padViewer = setupGamepads()
+const preparation = setupPreparation(start)
 const preflightDialog = $<HTMLDialogElement>('preflight-dialog')
 const prefixDialog = $<HTMLDialogElement>('prefix-dialog')
 const rosettaDialog = $<HTMLDialogElement>('rosetta-dialog')
@@ -268,6 +271,7 @@ function controls() {
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
   const imports = document.getElementById('check-imports') as HTMLButtonElement | null
   if (imports) imports.disabled = button('launch').disabled
+  preparation.controls(button('launch').disabled)
   button('preflight-start').disabled = button('launch').disabled
   button('baseline').disabled = !overview || busy
   for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#rosetta-options,#metal-options,#mac-options) :is(select,input)')) {
@@ -327,8 +331,9 @@ function renderConsole() {
   follow.parentElement!.hidden = isMetal
   const job = session.action ? jobs[session.action] : ''
   button('stop-test').hidden = isMetal || !session.running || session.action === 'play'
+  const progress = preparation.status(session.action, !isMetal && session.running, session.progress)
   $('session').textContent = isMetal ? 'Synthetic Metal checks'
-    : session.running ? job + ' running' : session.exit ? job + ' · ' + session.exit : 'No Wine session yet'
+    : progress || (session.running ? job + ' running' : session.exit ? job + ' · ' + session.exit : 'No Wine session yet')
   const output = $('output')
   const text = isMetal ? metal || 'Choose Check Metal on Play to run a synthetic test.'
     : session.output || (session.running ? 'Waiting for output…' : 'Choose Test layer or Play to see the session log here.')
@@ -337,7 +342,9 @@ function renderConsole() {
     if (isMetal || follow.checked) output.scrollTop = isMetal ? 0 : output.scrollHeight
   }
   $('console-hint').textContent = isMetal ? 'Times include submission, readback and the CPU comparison. They do not measure game FPS.'
-    : 'Showing the last 64 KiB. Review logs for personal paths before sharing.'
+    : session.action === 'preflight' || session.action === 'translate' || session.action === 'prepareUsed' || session.action === 'prepareAll'
+      ? 'Showing the last 64 KiB. This log contains local paths and installation details. Keep it private.'
+      : 'Showing the last 64 KiB. Review logs for personal paths before sharing.'
 }
 
 function applyStatus(next: Status) {
@@ -363,7 +370,7 @@ async function updateSession() {
   }
 }
 
-function isTest(kind: string): kind is Exclude<Action, 'play' | 'preflight'> {
+function isTest(kind: string): kind is Exclude<Action, 'play' | 'preflight' | Preparation> {
   return kind === 'check' || testNotes.has(kind)
 }
 
@@ -563,6 +570,9 @@ document.addEventListener('click', event => {
       break
     case 'dismiss': $('notice').hidden = true; break
     case 'launch': start('play'); break
+    case 'prepare-open': if (overview) preparation.show(overview.locations); break
+    case 'prepare-cancel': preparation.dialog.close(); break
+    case 'prepare-start': preparation.run(); break
     case 'check-imports': confirmImports(); break
     case 'preflight-start': checkImports(); break
     case 'preflight-cancel': preflightDialog.close(); break
@@ -602,7 +612,7 @@ $('follow').addEventListener('change', () => {
 // Command key combinations in the webview would open two pickers.
 window.addEventListener('focus', () => { if (page === 'mac') display.moved() })
 void listen<string>('mac-action', ({ payload }) => {
-  if (saves.confirming() || padViewer.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
+  if (saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'screen' && page === 'mac') display.moved()
   if (payload === 'refresh') {

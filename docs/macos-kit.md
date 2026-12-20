@@ -105,8 +105,9 @@ The Wine checks can update the test prefix and open a temporary window. They nev
 a game. Failure on a driver requirement can follow a successful drawing test. Record the
 first failing stage and repeat it once. Do not use a personal save folder for testing.
 
-You can leave **Game folder** empty for every kit test. **Check imports…** is a separate
-manual check for a trusted installation. Keep its log private.
+You can leave **Game folder** empty for every kit test. **Check imports…** and
+**Prepare shaders…** are separate manual steps for a trusted installation. Run
+**D3D12 frame** first and start with **Shaders only**. Keep both logs private.
 
 For a run from the app, choose **Checks → Wine** after configuring the package,
 runtime and prefix on **Play**. Select **Image loader** with this kit. Choose

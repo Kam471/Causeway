@@ -159,7 +159,11 @@ live output.
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
 
 If you also have a trusted game installation, the separate [**Check imports…**](macos.md#check-game-imports)
-button lets you test mapping it without playing. Keep that log private and out of the test reports.
+button lets you test mapping it without playing. After the D3D12 check, try
+[**Prepare shaders…**](macos.md#prepare-shaders) with **Shaders only** in the same profile.
+Once Play has recorded pipelines, run **Used pipelines and compute** twice. The second run
+should report an up-to-date cache if the inputs and settings stayed the same. On a long run,
+try **Stop preparation** and restart it. Keep all game-specific logs out of the test reports.
 
 ## 3. Compare the results
 

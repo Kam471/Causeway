@@ -7,6 +7,9 @@
 //! or the same assignment inside a one-line `if (…) { $env:LARP_X = ... }  # note` guard.
 //! A name can have several lines (variants).
 
+/// The game's own files whose shaders are translated, in the game folder; only those there are passed.
+pub(crate) const PRECOMPILE_FILES: &[&str] = &["shaders.rpf", "game_scarlett_master.exe", "XboxBvhBuilder.dll", "amd_fidelityfx_upscaler_xbox.dll"];
+
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 

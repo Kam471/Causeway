@@ -42,7 +42,7 @@ impl Selection {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum Action {
     Check,
     Runtime,
@@ -55,6 +55,9 @@ pub enum Action {
     Spatial,
     Graphics,
     Preflight,
+    Translate,
+    PrepareUsed,
+    PrepareAll,
     Play,
 }
 
@@ -511,7 +514,7 @@ impl Profile {
         if action != Action::Play {
             command.env("LARP_NO_MESSAGEBOX", "1");
         }
-        if !matches!(action, Action::Play | Action::Preflight) {
+        if !action.needs_game() {
             match action {
                 Action::Check => command.arg("config"),
                 Action::Runtime => command.arg("guest-check"),
@@ -523,7 +526,11 @@ impl Profile {
                 Action::Audio => command.args(["guest-check", "--audio"]),
                 Action::Spatial => command.args(["guest-check", "--spatial"]),
                 Action::Graphics => command.args(["guest-check", "--present"]),
-                Action::Play | Action::Preflight => unreachable!(),
+                Action::Play
+                | Action::Preflight
+                | Action::Translate
+                | Action::PrepareUsed
+                | Action::PrepareAll => unreachable!(),
             };
             return Ok(command);
         }
@@ -547,13 +554,21 @@ impl Profile {
             .env(
                 "LARP_GAME_DIR",
                 drives.path(game).context("Cannot map the game folder")?,
-            )
-            .arg("run")
-            .arg(
-                drives
-                    .path(&game.join(TITLE))
-                    .context("Cannot map the game executable")?,
             );
+        if action.preparation() {
+            let limits = if self.options.shared_limits {
+                Some(limits.context("Cannot read unified memory limits. Check Mac setup.")?)
+            } else {
+                None
+            };
+            super::preparation::arguments(&mut command, action, &drives, game, limits)?;
+            return Ok(command);
+        }
+        command.arg("run").arg(
+            drives
+                .path(&game.join(TITLE))
+                .context("Cannot map the game executable")?,
+        );
         if action == Action::Preflight {
             // The CLI stops after binding unless --execute is present.
             // Keep this path separate from all execution and title options.

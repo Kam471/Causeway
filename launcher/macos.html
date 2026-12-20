@@ -50,6 +50,7 @@
       </div>
       <div class="heading">
         <h2>Windows layer</h2>
+        <button class="plain" id="prepare-open" aria-haspopup="dialog" title="Choose all four paths to prepare shaders" disabled>Prepare shaders…</button>
         <button class="plain" id="refresh" title="Check paths again (⌘R)"><i data-icon="refresh"></i>Recheck</button>
       </div>
       <dialog id="prefix-dialog" aria-labelledby="prefix-title" aria-describedby="prefix-note prefix-wine">
@@ -60,6 +61,22 @@
         <div class="below">
           <button id="prefix-cancel" autofocus>Cancel</button>
           <button id="prefix-create" class="suggested">Create prefix</button>
+        </div>
+      </dialog>
+      <dialog id="prepare-dialog" aria-labelledby="prepare-title" aria-describedby="prepare-note prepare-path">
+        <h2 id="prepare-title">Prepare shaders</h2>
+        <p id="prepare-note">Wine will read the selected files and write to the same cache as Play. This needs a working D3D12 device. The game stays closed.</p>
+        <p id="prepare-path"></p>
+        <label for="prepare-mode">What to prepare</label>
+        <select id="prepare-mode" aria-describedby="prepare-detail">
+          <option value="translate">Shaders only</option>
+          <option value="prepareUsed">Used pipelines and compute</option>
+          <option value="prepareAll">All recorded pipelines</option>
+        </select>
+        <p id="prepare-detail" aria-live="polite"></p>
+        <div class="below">
+          <button id="prepare-cancel" autofocus>Cancel</button>
+          <button id="prepare-start" class="suggested" disabled>Start</button>
         </div>
       </dialog>
       <dialog id="preflight-dialog" aria-labelledby="preflight-title" aria-describedby="preflight-note preflight-path">
@@ -541,6 +558,7 @@
         <label><input id="follow" type="checkbox" checked>Follow</label>
       </div>
       <p id="session" role="status"></p>
+      <progress id="prepare-progress" aria-labelledby="session" hidden></progress>
       <pre id="output" tabindex="0" aria-label="Console output"></pre>
       <p class="hint" id="console-hint"></p>
     </section>

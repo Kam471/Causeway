@@ -116,7 +116,11 @@ impl Stage {
                 Action::Audio => "Wine audio",
                 Action::Spatial => "Wine spatial",
                 Action::Graphics => "Wine graphics",
-                Action::Preflight | Action::Play => unreachable!("game action in checks"),
+                Action::Translate
+                | Action::PrepareUsed
+                | Action::PrepareAll
+                | Action::Preflight
+                | Action::Play => unreachable!("game action in checks"),
             },
         }
     }

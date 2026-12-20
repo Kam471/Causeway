@@ -188,12 +188,10 @@ async fn mac_start(
             .try_lock()
             .map_err(|_| "Wait for the current operation to finish.".to_owned())?;
         let profile = Profile::load(&desktop.dirs).map_err(message)?;
-        if action == Action::Preflight
+        if (action == Action::Preflight || action.preparation())
             && !super::preflight::still_selected(&profile, confirmed.as_deref())
         {
-            return Err(
-                "A selection changed. Recheck the paths before checking game files.".into(),
-            );
+            return Err("A selection changed. Recheck the paths before reading game files.".into());
         }
         session
             .start(&desktop.dirs, &profile, action)

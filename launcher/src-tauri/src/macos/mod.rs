@@ -11,6 +11,7 @@ mod gamepads;
 mod hardware;
 mod prefix;
 mod preflight;
+mod preparation;
 mod pressure;
 mod probe;
 mod rosetta;

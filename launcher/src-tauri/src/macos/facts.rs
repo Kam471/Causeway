@@ -448,7 +448,12 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 }
             }
         }
-        Action::Check | Action::Preflight | Action::Play => {}
+        Action::Check
+        | Action::Preflight
+        | Action::Play
+        | Action::Translate
+        | Action::PrepareUsed
+        | Action::PrepareAll => {}
     }
     Value::Object(facts)
 }

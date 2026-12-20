@@ -59,10 +59,7 @@ fn every_combination_is_title_free_and_requires_explicit_wine() {
         let plan = opt.plan().unwrap();
         let mut names = std::collections::HashSet::new();
         for &stage in &plan {
-            assert!(!matches!(
-                stage,
-                Stage::Guest(Action::Play | Action::Preflight)
-            ));
+            assert!(!matches!(stage,Stage::Guest(action) if action.needs_game()));
             assert!(names.insert(stage.key()));
             assert!(!stage.label().is_empty());
             if matches!(stage, Stage::Guest(_)) {
@@ -292,7 +289,13 @@ fn timed_out_helper_and_forbidden_actions_leave_no_live_process() {
     });
     let profile = Profile::load(&desktop.dirs).unwrap();
     let mut s = desktop.session.lock().unwrap();
-    for action in [Action::Play, Action::Preflight] {
+    for action in [
+        Action::Play,
+        Action::Preflight,
+        Action::Translate,
+        Action::PrepareUsed,
+        Action::PrepareAll,
+    ] {
         assert!(
             probe::measure(
                 &mut s,

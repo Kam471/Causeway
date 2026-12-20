@@ -79,6 +79,7 @@ pub struct Status {
     pub action: Option<Action>,
     pub exit: Option<String>,
     pub output: String,
+    pub(super) progress: Option<super::preparation::Progress>,
 }
 
 impl Session {
@@ -95,6 +96,9 @@ impl Session {
                         if self.action == Some(Action::Preflight) {
                             return super::preflight::summary(&read_log(path, true)?);
                         }
+                        if let Some(action) = self.action.filter(|action| action.preparation()) {
+                            return super::preparation::summary(action, &tail(path)?);
+                        }
                         if let Some(expected) = &self.expected {
                             expected.verify(&tail(path)?)?;
                         }
@@ -103,8 +107,23 @@ impl Session {
                     self.passed = verified.is_ok();
                     match verified {
                         Ok(summary) => summary,
+                        Err(e) if self.action.is_some_and(Action::preparation) => {
+                            format!("Could not verify shader preparation. {e}")
+                        }
                         Err(e) => format!("Could not verify the guest test. {e}"),
                     }
+                }
+                Some(_)
+                    if self.action.is_some_and(Action::preparation)
+                        && self
+                            .log
+                            .as_deref()
+                            .and_then(|path| tail(path).ok())
+                            .is_some_and(|text| {
+                                text.contains("no host device or no cache folder")
+                            }) =>
+                {
+                    "Check D3D12 frame and cache permissions before preparing shaders.".into()
                 }
                 Some(code) => format!("Exited with code {code}. Check the log below."),
                 None => "Wine stopped before returning an exit code.".to_string(),
@@ -119,27 +138,34 @@ impl Session {
 
     /// A batch can reveal its own helper log, never an earlier game log.
     pub(super) fn test_log(&self) -> Option<&Path> {
-        match self.action {
-            None | Some(Action::Play | Action::Preflight) => None,
-            _ => self.log.as_deref(),
-        }
+        self.action
+            .filter(|action| !action.needs_game())
+            .and(self.log.as_deref())
     }
 
     pub fn status(&mut self) -> Result<Status> {
+        let running = self.active()?;
+        // Deleting a log in Finder must not lose the child's status or
+        // stop polling. A later poll can recover if the file returns.
+        let output = self
+            .log
+            .as_deref()
+            .map(|path| {
+                tail(path).unwrap_or_else(|e| format!("Cannot read the session log. {e:#}"))
+            })
+            .unwrap_or_default();
+        let progress = if running && self.action.is_some_and(Action::preparation) {
+            super::preparation::progress(&output)
+        } else {
+            None
+        };
         Ok(Status {
             id: self.id,
-            running: self.active()?,
+            running,
             action: self.action,
             exit: self.exit.clone(),
-            // Deleting a log in Finder must not lose the child's status or
-            // stop polling. A later poll can recover if the file returns.
-            output: self
-                .log
-                .as_deref()
-                .map(|path| {
-                    tail(path).unwrap_or_else(|e| format!("Cannot read the session log. {e:#}"))
-                })
-                .unwrap_or_default(),
+            output,
+            progress,
         })
     }
 
@@ -151,8 +177,14 @@ impl Session {
         let dirs = scratch.as_ref().map_or(dirs, |scope| &scope.dirs);
         let mut command = profile.command(dirs, action)?;
         let guard = profile_lock(dirs)?;
-        for dir in [&dirs.logs, &dirs.data, &profile.cache_dir(dirs)] {
+        for dir in [&dirs.logs, &dirs.data] {
             fs::create_dir_all(dir)?;
+        }
+        let cache = profile.cache_dir(dirs);
+        if action.preparation() {
+            super::preparation::create_cache(&dirs.cache, &cache)?;
+        } else {
+            fs::create_dir_all(&cache)?;
         }
         command.env_remove(larp_core::apple_feedback::SCOPE);
         let expected = if action == Action::Gamepads {
@@ -181,6 +213,7 @@ impl Session {
             Action::Spatial => "spatial",
             Action::Graphics => "graphics",
             Action::Preflight => "preflight",
+            Action::Translate | Action::PrepareUsed | Action::PrepareAll => "prepare",
             Action::Play => "play",
         };
         let path = dirs.logs.join(format!(
@@ -264,6 +297,9 @@ impl Session {
                         | Action::Spatial
                         | Action::Graphics
                         | Action::Preflight
+                        | Action::Translate
+                        | Action::PrepareUsed
+                        | Action::PrepareAll
                 )
             ),
             "Only a layer test can be stopped."
@@ -278,7 +314,11 @@ impl Session {
             self.gamepads = None;
             self.expected = None;
             self.child = None;
-            self.exit = Some("Test stopped.".into());
+            self.exit = Some(if self.action.is_some_and(Action::preparation) {
+                "Preparation stopped. You can resume it later.".into()
+            } else {
+                "Test stopped.".into()
+            });
         }
         self.status()
     }
