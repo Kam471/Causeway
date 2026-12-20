@@ -485,6 +485,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.apple_rumble
             && !old.stereo_mix
             && !old.legacy_avx
+            && !old.legacy_translator
     );
     assert_eq!(profile.cache_dir(&dirs), dirs.cache);
     let command = profile
@@ -502,6 +503,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_WINE_PCM_FOLLOW"
         || k == "LARP_WINE_PCM_BUFFER"
         || k == "LARP_ROSETTA_AVX"
+        || k == "LARP_CROSSARCH_DETECT"
         || k == "LARP_ROSETTA_STORES"
         || k == "LARP_WINE_TLS_UNLOAD"
         || k == "LARP_CRASH_RECORD"
@@ -591,6 +593,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         apple_rumble: true,
         stereo_mix: true,
         legacy_avx: true,
+        legacy_translator: true,
         shared_limits: true,
         ray_tracing: Some("off".into()),
         resolution: Some("1280x720".into()),
@@ -687,6 +690,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             matches!(action, Action::Play | Action::Spatial).then_some("1")
         );
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");
+        assert_eq!(env["LARP_CROSSARCH_DETECT"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
         assert!(!env.contains_key("WINEDLLOVERRIDES"));
         assert!(env["LARP_CACHE_DIR"].ends_with(r"\cache\d3dmetal"));

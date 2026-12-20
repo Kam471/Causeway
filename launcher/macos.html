@@ -473,6 +473,10 @@
           <div class="detail"><label for="rosetta-avx">Verify Rosetta AVX</label><p id="avx-note">Test advertised instructions in a separate guest process if Rosetta omits OSXSAVE.</p></div>
           <input type="checkbox" role="switch" id="rosetta-avx" aria-describedby="avx-note">
         </div>
+        <div class="row">
+          <div class="detail"><label for="rosetta-translator">Identify the translator</label><p id="rosetta-translator-note">Skip Rosetta-specific fixes when Wine has loaded CrossArch.</p></div>
+          <input type="checkbox" role="switch" id="rosetta-translator" aria-describedby="rosetta-translator-note">
+        </div>
       </div>
       <div id="metal-options" hidden>
         <div class="group">

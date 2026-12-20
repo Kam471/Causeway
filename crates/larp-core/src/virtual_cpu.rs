@@ -1,3 +1,8 @@
+#[cfg(any(windows, test))]
+mod process;
+#[cfg(windows)]
+pub use process::{Process, process};
+
 /// Rosetta advertises this CPU brand on Apple Silicon. Read the three
 /// extended CPUID leaves locally. Never persist the CPU brand string.
 #[cfg(target_arch = "x86_64")]

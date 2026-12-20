@@ -258,6 +258,15 @@ integer bit operations and byte order against exact values. Exit 2 means the req
 features could not be verified. Exit 1 indicates another failure such as an arithmetic
 mismatch. The guest repeats these checks inside Wine.
 
+The **Runtime** check records Wine’s numeric version and host, a translator
+hint and whether Causeway chose the Rosetta path. A loaded CrossArch module
+takes precedence over a VirtualApple CPU brand. In that case Causeway uses
+ordinary x86 feature checks and skips Rosetta-only write-back, split-store and
+sparse tile paths. Darwin still gets the shared Wine memory fixes. Turn off
+**Settings → Rosetta → Identify the translator** to compare the earlier CPU
+brand behavior. The hint does not certify that a particular Wine build works.
+The separate Intel helper only checks Rosetta itself.
+
 Our virtual M1 runner on macOS 15.8.3 advertised AVX2, FMA and F16C without OSXSAVE.
 A separate x64 process ran these instructions correctly across eight threads. Causeway
 now uses this extra check on Rosetta when all required instructions are advertised

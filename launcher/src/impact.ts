@@ -501,6 +501,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Test the actual instructions when the Mac reports incomplete CPU state.',
     detail: 'With Wine on the Rosetta virtual CPU, try the advertised vector operations in a separate process. A failed calculation, crash, missing feature or timeout keeps the CPU check closed. Turn off for the standard x86 state check.',
   },
+  LARP_CROSSARCH_DETECT: {
+    fps: 'not measured', risk: 'watch', why: 'Wine can use a different translator even on an Apple CPU.',
+    speed: 'meh', ...SAME,
+    simple: 'Reserve Rosetta-specific fixes for a matching Wine process.',
+    detail: 'Check the host reported by Wine and the loaded CrossArch client before using Rosetta vector checks, split stores, cache write-backs or geometry tiles. Older Wine builds can omit the host name. Turn off for the earlier CPU brand check.',
+  },
   LARP_ROSETTA_STORES: {
     fps: 'not measured', risk: 'watch', why: 'Rosetta can stall when resuming a masked write across protected pages.',
     speed: 'meh', ...SAME,

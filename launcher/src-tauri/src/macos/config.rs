@@ -128,6 +128,7 @@ pub struct Options {
     pub backup_before_play: bool,
     pub stereo_mix: bool,
     pub legacy_avx: bool,
+    pub legacy_translator: bool,
     pub shared_limits: bool,
     pub resolution: Option<String>,
     pub borderless: Option<bool>,
@@ -540,6 +541,9 @@ impl Profile {
         }
         if self.options.legacy_avx {
             command.env("LARP_ROSETTA_AVX", "0");
+        }
+        if self.options.legacy_translator {
+            command.env("LARP_CROSSARCH_DETECT", "0");
         }
         if self.options.legacy_stores {
             command.env("LARP_ROSETTA_STORES", "0");

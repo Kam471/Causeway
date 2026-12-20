@@ -36,6 +36,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
     match action {
         Action::Runtime => {
             observe(
+                r"Guest runtime: Wine ([1-9][0-9]?\.[0-9]{1,2}(?:\.[0-9]{1,2})?|unknown) on (Darwin|Linux|other|unknown), translation hint (VirtualApple|CrossArch|unknown), Rosetta path (true|false)\.",
+                &["wineVersion", "wineHost", "translationHint", "rosettaPath"],
+            );
+            observe(
                 r"Threads: independent thread-local values matched\. Clock advanced across threads \(reported frequency ([1-9][0-9]{0,10}) Hz\)\.",
                 &["clockHz"],
             );
@@ -754,6 +758,29 @@ mod tests {
                 json!({})
             );
         }
+    }
+
+    #[test]
+    fn only_fixed_runtime_hints_survive_capture() {
+        let line =
+            "Guest runtime: Wine 11.0.1 on Darwin, translation hint CrossArch, Rosetta path false.";
+        assert_eq!(
+            extract(Action::Runtime, line),
+            json!({
+                "wineVersion": "11.0.1", "wineHost": "Darwin", "translationHint": "CrossArch", "rosettaPath": false
+            })
+        );
+        let missing = "Guest runtime: Wine unknown on unknown, translation hint VirtualApple, Rosetta path true.";
+        assert_eq!(extract(Action::Runtime, missing)["rosettaPath"], true);
+        for bad in [
+            line.replace("11.0.1", "11.0-private"),
+            line.replace("Darwin", "Private"),
+            line.replace("CrossArch", "Private"),
+            format!("{line}\r\n{missing}"),
+        ] {
+            assert_eq!(extract(Action::Runtime, &bad), json!({}));
+        }
+        assert_eq!(extract(Action::Graphics, line), json!({}));
     }
 
     #[test]

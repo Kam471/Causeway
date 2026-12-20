@@ -2,12 +2,8 @@ use super::cache_line::Operation;
 use super::{lower, scan, slot, wide};
 use crate::PreparedImage;
 use anyhow::{Context, Result, ensure};
-use larp_core::virtual_cpu::virtual_apple;
-use std::ffi::{CStr, c_char};
 use std::ptr;
-use std::sync::OnceLock;
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
     PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, VirtualFree, VirtualProtect, VirtualQuery,
@@ -15,36 +11,12 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 fn apple_wine() -> bool {
-    static APPLE: OnceLock<bool> = OnceLock::new();
-    *APPLE.get_or_init(|| {
-        // SAFETY: ntdll is loaded for the lifetime of the process. Both
-        // exported functions are Wine's, and host strings are static.
-        unsafe {
-            let dll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-            if dll.is_null() || !crate::on_wine() {
-                return false;
-            }
-            if let Some(host) = GetProcAddress(dll, c"wine_get_host_version".as_ptr().cast()) {
-                type Host = unsafe extern "C" fn(*mut *const c_char, *mut *const c_char);
-                let host: Host = std::mem::transmute(host);
-                let mut name = ptr::null();
-                let mut version = ptr::null();
-                host(&mut name, &mut version);
-                if !name.is_null() && CStr::from_ptr(name).to_bytes() == b"Darwin" {
-                    return true;
-                }
-            }
-        }
-        // Some builds omit the host export. On Apple Silicon the
-        // translated x64 CPU also identifies the runtime.
-        virtual_apple()
-    })
+    larp_core::virtual_cpu::process().apple_wine()
 }
 
-/// Require both Wine and Rosetta's virtual CPU for translated AVX checks.
-/// Wine on an Intel Mac still uses ordinary x86 state detection.
+/// Wine on Intel and CrossArch use ordinary x86 state detection.
 pub fn rosetta_wine() -> bool {
-    apple_wine() && virtual_apple()
+    larp_core::virtual_cpu::process().rosetta_wine()
 }
 
 struct Block(*mut u8);

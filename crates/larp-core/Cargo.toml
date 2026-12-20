@@ -14,8 +14,8 @@ thiserror.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# The system's commit figures (`commit::system_commit_mib`).
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_ProcessStatus"] }
+# System commit figures and read-only Wine environment detection.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_LibraryLoader"] }
 
 [features]
 # Lets `LARP_LOG` enable debug and trace output.

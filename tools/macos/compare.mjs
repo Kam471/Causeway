@@ -14,6 +14,10 @@ const reported = ['paths', 'runtime', 'loader', 'files', 'memory', 'devices', 'g
 
 const fields = {
   runtime: {
+    wineVersion: ['Wine version', matches(/^(?:[1-9][0-9]?\.[0-9]{1,2}(?:\.[0-9]{1,2})?|unknown)$/)],
+    wineHost: ['Wine host', oneOf('Darwin', 'Linux', 'other', 'unknown')],
+    translationHint: ['Translator hint', oneOf('VirtualApple', 'CrossArch', 'unknown')],
+    rosettaPath: ['Rosetta path selected', bool],
     cpuV3: ['x86-64-v3 arithmetic', bool],
     vectorCheck: ['Isolated Rosetta check', bool],
     exception: ['Exception resumed', bool],

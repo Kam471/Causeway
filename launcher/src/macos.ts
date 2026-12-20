@@ -25,7 +25,7 @@ type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; library: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; legacyGradients: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyScroll: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyIndex: boolean; library: boolean; legacySplitUnknown: boolean; tiles: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; legacyGradients: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyScroll: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; cushion: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; legacyMonitor: boolean; stereoMix: boolean; legacyAvx: boolean; legacyTranslator: boolean
   resolution: string | null; borderless: boolean | null; rayTracing: string | null
   presentMax: 720 | 1080 | 1440 | null
   upscaler: 'layer' | 'game' | 'fsrUltraPerformance' | 'fsrPerformance' | 'fsrBalanced' | 'fsrQuality' | 'fsrUltraQuality' | 'fsrNative'
@@ -270,6 +270,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('follow-output').checked = !snapshot.options.legacyOutput
   $<HTMLInputElement>('pcm-cushion').checked = snapshot.options.cushion
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
+  $<HTMLInputElement>('rosetta-translator').checked = !snapshot.options.legacyTranslator
   display.render(snapshot.resolutions, snapshot.options.resolution)
   select('window-mode').value = snapshot.options.borderless == null ? '' : snapshot.options.borderless ? 'borderless' : 'window'
   select('present-max').value = String(snapshot.options.presentMax ?? '')
@@ -620,6 +621,7 @@ function saveOptions(baseline = false) {
     legacyOutput: !$<HTMLInputElement>('follow-output').checked,
     cushion: $<HTMLInputElement>('pcm-cushion').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
+    legacyTranslator: !$<HTMLInputElement>('rosetta-translator').checked,
     resolution: select('resolution').value || null,
     borderless: select('window-mode').value ? select('window-mode').value === 'borderless' : null,
     rayTracing: select('rays').value || null,

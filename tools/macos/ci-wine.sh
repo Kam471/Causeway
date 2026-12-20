@@ -241,6 +241,8 @@ for (const file of files) {
     report.compositedPixels === 20992 && report.steps['UI composition'] === 'pass' &&
     report.sampleValues === 416 && report.gradientValues === 384 && report.steps['Sample offsets'] === 'pass' &&
     Object.keys(report.steps).length === 18 && Object.values(report.steps).every(x => x === 'pass') &&
+    report.guest.runtime.wineVersion === '11.0' && report.guest.runtime.wineHost === 'Darwin' &&
+    report.guest.runtime.translationHint === 'VirtualApple' && report.guest.runtime.rosettaPath === true &&
     report.guest.memory.pressureChecks === 8 && report.guest.devices.shortcutCases === 30 &&
     report.guest.devices.wheelCases === 240 && report.guest.files.hostVerified === true &&
     report.guest.gamepads.hostVerified === true && report.guest.loader.reportPairs === 256 &&
@@ -251,6 +253,7 @@ for (const file of files) {
 NODE
   node "$kit/Tools/compare.mjs" "${reports[0]}" "${reports[1]}" >comparison.md
   grep -q '^# Causeway Mac comparison' comparison.md
+  grep -q 'Wine host | Darwin | Darwin |' comparison.md
   echo 'Packaged launcher checks and summary comparison passed.'
 fi
 # Exercise the manual import check with the synthetic loader program

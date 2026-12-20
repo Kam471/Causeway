@@ -162,6 +162,8 @@ pub fn check_host_cpu_or_exit() {
         let missing = missing_features(required, host);
         if !missing.is_empty() {
             let msg = format_incompatible_message(required, &missing);
+            #[cfg(windows)]
+            eprintln!("{}", larp_core::virtual_cpu::process());
             eprintln!("larp: {msg}");
             #[cfg(windows)]
             show_windows_error_box(&msg);

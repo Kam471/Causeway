@@ -45,7 +45,7 @@ pub(crate) fn check(device: &ID3D12Device) -> Result<i32> {
     let tier = raw_tier(device);
     ensure!(
         tiles::allowed(
-            larp_core::virtual_cpu::virtual_apple(),
+            larp_core::virtual_cpu::process().rosetta_wine(),
             tier,
             std::env::var_os("LARP_RT_WHOLE").is_some(),
             std::env::var_os("LARP_WINE_NO_SPARSE").is_some(),

@@ -530,6 +530,14 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
   assert.deepEqual(filterFacts('graphics', { indirectMode: ['parallel'], framePixels: 0, shaderModel: '6.6\nbad' }), {})
 })
 
+test('runtime facts never copy build suffixes, host names or custom CPU strings', () => {
+  const facts = { wineVersion: '11.0.1', wineHost: 'Darwin', translationHint: 'VirtualApple', rosettaPath: true }
+  assert.deepEqual(filterFacts('runtime', facts), facts)
+  for (const wineVersion of ['11.0+build', '-1.2', '0.1', '15.0\\n', '11.0.1.2', '100.1', 11]) {
+    assert.deepEqual(filterFacts('runtime', { wineVersion, wineHost: 'private', translationHint: 'private', rosettaPath: 1 }), {})
+  }
+})
+
 test('compare sequential transfers and distinguish zero from unavailable without echoing free text', t => {
   const home = sandbox(t)
   const { report: a } = fixture(home, true)
@@ -539,7 +547,9 @@ test('compare sequential transfers and distinguish zero from unavailable without
   a.guest = { devices: { controllers: 0, xinput: true }, graphics: { profile: 'D3DMetal', mesh: false,
     meshFallback: true, meshReplayPixels: 33153, meshWeights: true, meshWeightPixels: 33153,
     geometryWeights: true, indexedWeightPixels: 33024, meshArgumentWords: 288, indirectMeshPixels: 33153 } }
+  a.guest.runtime = { wineVersion: '11.0', wineHost: 'Darwin', translationHint: 'VirtualApple', rosettaPath: true }
   const b = structuredClone(a)
+  b.guest.runtime = { wineVersion: home, wineHost: home, translationHint: 'CrossArch', rosettaPath: false }
   b.hardware.chip = 'M5 Pro'
   b.guest.devices = { xinput: false }
   b.guest.graphics = { mesh: true, profile: 'Default', shaderModel: home }
@@ -555,6 +565,9 @@ test('compare sequential transfers and distinguish zero from unavailable without
   b.hardware.memoryMiB = [7]
   const output = compare(a, b)
   assert.ok(output.includes('Chip | M2 Pro | M5 Pro |'))
+  assert.ok(output.includes('Wine version | 11.0 | — |'))
+  assert.ok(output.includes('Translator hint | VirtualApple | CrossArch |'))
+  assert.ok(output.includes('Rosetta path selected | yes | no |'))
   assert.ok(output.includes('Connected XInput slots | 0 | — |'))
   assert.ok(output.includes('XInput available | yes | no |'))
   assert.ok(output.includes('Mesh shaders | no | yes |'))

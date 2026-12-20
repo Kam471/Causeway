@@ -130,6 +130,7 @@ fn exceptions() -> Result<()> {
 }
 
 pub(super) fn run(checks: Checks) -> Result<()> {
+    println!("{}", larp_core::virtual_cpu::process());
     isa::check().map_err(anyhow::Error::msg)?;
     println!("CPU: x86-64-v3 arithmetic matched.");
     let frequency = threads().context("Thread, clock and TLS check")?;
