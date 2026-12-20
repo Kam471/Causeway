@@ -51,8 +51,8 @@ export const IMPACT: Record<string, Impact> = {
   LARP_MENU: {
     fps: 'no change', risk: 'safe', why: 'On by default in the build.',
     speed: 'meh', picture: 'good', pictureText: 'same',
-    simple: 'The old LARP menu on F10. Turn it off once the game settings tab works.',
-    detail: 'The old in-game menu on F10. Off when the game settings tab works. From kit 7b (larp-duelsense, rdtg NativeSettings with VISE), on the rig build. On by default; a "0" line turns it off. Type-checked, not yet tried on the PC.',
+    simple: 'Press F10 to open quick settings with or without NativeSettings.',
+    detail: 'Use the keyboard or controller to change settings while playing. Turn this off to leave F10 free for another overlay. The optional Causeway tab in the pause menu stays available.',
   },
   LARP_SETTINGS_REREAD: {
     fps: 'no change', risk: 'safe', why: 'On by default in the build.',
@@ -1167,8 +1167,8 @@ export const IMPACT: Record<string, Impact> = {
   LARP_VIEWPASS_AHEAD: {
     fps: 'not measured', risk: 'risky', why: 'Off: may show stale geometry.',
     speed: 'meh', picture: 'meh', pictureText: 'may show old geometry',
-    simple: 'An experiment that moves some GPU prep to its own thread. It can show old geometry.',
-    detail: 'Runs the heap view pass at present time on its own thread. Experimental and not measured. It may show stale geometry, so it is off.',
+    simple: 'Prepares buffer views early. Keep off if characters freeze in a T-pose.',
+    detail: 'Starts the next frame’s view pass at present time. Late animation updates can be missed. This is the experiment Tequila disabled in 0.4.3 under a different switch name. Causeway already leaves it off.',
   },
   LARP_FEED_UNLOCKED_COPY: {
     fps: 'not measured', risk: 'watch', why: 'Off: experimental.',
@@ -1750,8 +1750,8 @@ export const PLAIN: Record<string, Partial<Impact>> = {
   LARP_MESH_EXACT: { simple: 'Mesh shaders tell the card their real sizes instead of the maximum.' },
   LARP_WEATHER_FIX: { simple: 'Makes weather and seasons change again.' },
   LARP_RAIN_FIX: { simple: 'Makes rainy weather actually rain, without a hitch.' },
-  LARP_BUFFER_AHEAD: { simple: 'Part of the extras pack from a fork author: prepares buffers ahead of time.' },
-  LARP_HEAP_AHEAD: { simple: 'Part of the extras pack from a fork author: prepares memory heaps ahead of time.' },
+  LARP_BUFFER_AHEAD: { simple: 'Prepare buffer copies early to reduce work during a draw.' },
+  LARP_HEAP_AHEAD: { simple: 'Reserve space for upcoming buffers. Preparing buffer views is a separate setting.' },
   LARP_COPY_SLABS: { simple: 'Part of the extras pack: how memory copies are grouped. Verify is the proven value.' },
   LARP_ONE_MAKER: { simple: 'Part of the extras pack: one thread makes resources. Goes with copy slabs.' },
   LARP_VIEW_SHAPES: { simple: 'Part of the extras pack: reuses resource view shapes.' },

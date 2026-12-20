@@ -209,6 +209,14 @@ try {
     window.padEdits = []
     api.invoke = async (cmd, args) => {
       if (cmd !== 'set_switches' && cmd !== 'reset_switch') return invoke(cmd, args)
+      if (args.ops?.[0]?.name === 'LARP_KEYBOARD') {
+        for (const op of args.ops) {
+          const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
+          row.eff = { on: op.on, val: op.val ?? row.def.val }
+          row.overridden = row.eff.on !== row.def.on
+        }
+        return structuredClone(await invoke('load'))
+      }
       if (args.ops?.[0]?.name === 'LARP_DS_BT_HAPTICS') {
         window.padEdits.push(args.ops)
         const op = args.ops[0]
@@ -236,6 +244,17 @@ try {
   })
   await full.click('[data-action="home-more"]')
   await full.click('#game-input')
+  await full.click('#game-keys summary')
+  await full.click('[data-seg="input"][data-val="kbm"]')
+  await full.waitForSelector('[data-seg="input"][data-val="kbm"][aria-pressed="true"]')
+  assert.ok(await full.locator('#game-keys').evaluate(el => el.open && el.innerText.includes('Mouse 4')))
+  assert.ok(await full.locator('#canvas').evaluate(e => e.scrollWidth <= e.clientWidth + 1))
+  await full.click('[data-seg="input"][data-val="pad"]')
+  await full.waitForSelector('[data-seg="input"][data-val="pad"][aria-pressed="true"]')
+  assert.ok(!(await full.innerText('#game-keys')).includes('Mouse 4'))
+  await full.click('[data-seg="input"][data-val="auto"]')
+  await full.waitForSelector('[data-seg="input"][data-val="auto"][aria-pressed="true"]')
+  await full.click('#game-keys summary')
   const padToggle = '[data-pill="LARP_DS_BT_HAPTICS"]'
   assert.equal(await full.getAttribute(padToggle, 'aria-pressed'), 'true')
   await full.click(padToggle)

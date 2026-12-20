@@ -46,6 +46,7 @@ import {
   unq,
 } from './features'
 import type { Choice, Feature, Op, ShaderOpt } from './features'
+import { inputChanges, inputMode, guideRows } from './input-guide'
 import { frameLabels, framePaths, warpHint, type FramePath } from './frame-generation.ts'
 import { icons } from './icons'
 import { ONBOARD_KEY, WELCOME_KEY, HIGHLIGHTS, tourFor, tourStep } from './onboarding'
@@ -230,7 +231,7 @@ const QUICK: Record<string, QuickToggle[]> = {
     { name: 'LARP_KEEP_AWAKE', label: 'Keep PC awake', hint: 'The PC and screen never sleep while the game runs' },
     { name: 'LARP_KEYBOARD_DRIVING', label: 'Keyboard driving', hint: 'WASD drives, space handbrake' },
     { name: 'LARP_FLIGHT_KEYS', label: 'Keyboard flying', hint: 'Keyboard controls in the pilot seat' },
-    { name: 'LARP_MENU', label: 'F10 overlay', hint: 'The old in-game menu. Off = use the Causeway tab in the game settings' },
+    { name: 'LARP_MENU', label: 'F10 settings', hint: 'Open quick settings with F10, including live mouse speed' },
     { name: 'LARP_FLIGHT_MOUSE', label: 'Mouse flying', hint: 'The mouse pitches and rolls planes and helis' },
     { name: 'LARP_LMB_MELEE', label: 'Click to punch', hint: 'Left click melees when unarmed' },
     { name: 'LARP_MOUSE_SWIPE', label: 'Fast swipes', hint: 'Quick mouse flicks are no longer dropped' },
@@ -1616,13 +1617,57 @@ function speedRow(): string {
   )
 }
 
+function controlOn(name: string): boolean {
+  const row = sw(name)
+  const c = row && featureOf(row).control
+  return !!row && c?.kind === 'bool' && boolOn(c, row.eff)
+}
+
+function keyGuide() {
+  const read = (name: string) => {
+    const row = sw(name)
+    return row?.eff.on ? unq(row.eff.val).trim() : ''
+  }
+  const keyboard = controlOn('LARP_KEYBOARD')
+  const mode = inputMode(keyboard, read('LARP_CONTROLS'))
+  const builtin = mode === 'kbm' && keyboard && controlOn('LARP_BUILTIN_BINDINGS')
+  return {
+    mode, builtin, menu: controlOn('LARP_MENU'), live: controlOn('LARP_LIVE_MOUSE'),
+    quickHide: controlOn('LARP_F9_GUIDE'), walk: read('LARP_WALK_KEY'),
+    driving: controlOn('LARP_KEYBOARD_DRIVING'), flying: controlOn('LARP_FLIGHT_KEYS'), drag: controlOn('LARP_STICK_DRAG'),
+  }
+}
+
+function gameKeys(): string {
+  const g = keyGuide()
+  const open = document.querySelector<HTMLDetailsElement>('#game-keys')?.open
+  const help = g.mode === 'pad' ? 'Mouse capture is off. Launcher and overlay shortcuts still work.' :
+    g.builtin ? 'Default PC layout. A custom bindings file takes priority.' :
+    'Standard layout. Your controls.ini can override these defaults.'
+  return `<details class="cw-game-keys" id="game-keys"${open ? ' open' : ''}>
+    <summary>In-game keys</summary>
+    <p class="setting-desc">${help}</p>
+    <div class="cw-keys">${guideRows(g).map(([key, action]) =>
+      `<div class="cw-key"><kbd>${esc(key)}</kbd><span>${esc(action)}</span></div>`).join('')}</div>
+  </details>`
+}
+
 function inputRow(): string {
   const kb = sw('LARP_KEYBOARD')
+  const policy = sw('LARP_CONTROLS')
+  const g = keyGuide()
+  const choices: [string, string][] = policy
+    ? [['auto', 'Auto'], ['kbm', 'Mouse + keys'], ['pad', 'Pad first']]
+    : [['auto', 'Controller'], ['kbm', 'Mouse + keys']]
+  const hint = g.builtin ? 'Direct mouse look and PC bindings. F2 frees the pointer.' :
+    g.mode === 'kbm' ? 'Standard mouse controls. Custom controls.ini takes priority.' :
+    g.mode === 'pad' ? 'Keep the mouse free while playing with a controller.' :
+    'Use a controller or click in the game for standard mouse controls.'
   return quickRow(
     'Input',
-    !kb ? ABSENT : kb.eff.on ? 'F2 frees the mouse pointer' : 'Xbox or DualSense controller',
-    segmented('input', kb?.eff.on ? 'kbm' : 'pad', [['pad', 'Controller'], ['kbm', 'Mouse + keys']], !kb || running()),
-    { dim: !kb, mod: !!kb?.overridden },
+    !kb ? ABSENT : hint,
+    segmented('input', g.mode, choices, !kb || running()),
+    { dim: !kb, mod: !!kb?.overridden || !!policy?.overridden },
   )
 }
 
@@ -2823,7 +2868,7 @@ function renderAdjustments(plain: boolean): string {
       }
       case 'input':
         return [
-          inputRow(), promptsRow(),
+          inputRow(), gameKeys(), promptsRow(),
           pillRow('Gameplay', 'Right-click an option for details', QUICK.qol, plain),
           plain ? '' : pillRow('Controller', padLabel(sw('LARP_DS_BT_HAPTICS') ? latestPad : 'none'), QUICK.pad, false),
           plain ? '' : quickRow('Intro video', 'Off skips to the title screen', toggle('data-start="intro"', current.intro, running()), { mod: current.intro }),
@@ -5463,7 +5508,8 @@ function renderSettings(): string {
       </div>`,
     controls: () => `
       <div class="adv-section">
-        <h3 class="adv-section-title">Keys</h3>
+        ${gameKeys()}
+        <h3 class="adv-section-title">Launcher keys</h3>
         <div class="cw-keys">
           ${KEYS.map(([k, what]) => `<div class="cw-key"><kbd>${k}</kbd><span>${what}</span></div>`).join('')}
         </div>
@@ -7182,7 +7228,8 @@ async function onSegment(key: string, val: string): Promise<void> {
       await setSwitches([{ name: SHADER_SWITCH, on: true, val }])
     }
   } else if (key === 'input') {
-    await setSwitches([{ name: 'LARP_KEYBOARD', on: val === 'kbm' }])
+    const changes = inputChanges(val, !!sw('LARP_CONTROLS'))
+    if (changes.length) await setSwitches(changes)
   } else if (key === 'coop') {
     await setCoop(val)
   } else if (key === 'prep') {

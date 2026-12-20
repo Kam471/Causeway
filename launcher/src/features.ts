@@ -162,8 +162,9 @@ export const META: Record<string, Meta> = {
   LARP_RT_FAST_TRACE: ['Ray tracing structures', 'performance', 'How they are built. Same picture either way', pick(is("Game's own", '0'), is('Fast to trace', '1'), is('Every build', '2'))],
   LARP_F16_NATIVE: ['Short 16-bit math', 'performance', 'Same result, shorter shaders. A change rebuilds the shader cache', B],
   LARP_MESH_EXACT: ['Exact mesh counts', 'performance', 'Mesh shaders pass their real vertex and primitive counts', B],
-  LARP_BUFFER_AHEAD: ['Buffers ahead', 'performance', 'Extras pack', B],
-  LARP_HEAP_AHEAD: ['Heaps ahead', 'performance', 'Extras pack', B],
+  LARP_BUFFER_AHEAD: ['Prepare buffers early', 'performance', 'Prepare GPU buffers before the first draw needs them.', B],
+  LARP_BUFFER_GUARD: ['Check queued buffers', 'performance', 'Skip stale requests and count each pending GPU buffer once.', INV],
+  LARP_HEAP_AHEAD: ['Reserve buffer heaps', 'performance', 'Prepare spare memory for new buffers in the background.', B],
   LARP_COPY_SLABS: ['Copy slabs', 'performance', 'Extras pack. Verify is the proven value, with one maker on', pick(is('Verify', 'verify'), unset('Off'))],
   LARP_ONE_MAKER: ['One maker', 'performance', 'Extras pack. Goes with copy slabs', B],
   LARP_VIEW_SHAPES: ['View shapes', 'performance', 'Extras pack', B],
@@ -390,12 +391,13 @@ export const META: Record<string, Meta> = {
   LARP_PS_SLOT_KEEP: ['DualSense keeps its slot', 'input', 'Keeps the slot and rumble when another pad drops', INV],
   LARP_XG_TILING_NULL: ['Tiling query guard', 'performance', 'Crash hardening for a tiling query', INV],
   // kit 7b: on in the build, a "0" line turns them off
-  LARP_MENU: ['F10 overlay', 'game', 'The old in-game menu on F10. Off when the game settings tab works', INV],
+  LARP_MENU: ['F10 settings', 'game', 'Open the quick settings overlay with F10, even without VISE.', INV],
   LARP_SETTINGS_REREAD: ['Keep game screen changes', 'game', 'Settings changed in the game screen are not overwritten', INV],
   LARP_VISE: ['Plugin host (VISE)', 'game', 'Loads VISE from bin\\vise when its files are there', INV],
   LARP_VISE_WAIT_ATTACH: ['Wait for VISE to attach', 'game', 'Holds the title start until VISE has finished attaching (15 s max)', INV],
   LARP_VISE_STATUS_DEFAULT: ['Hide the VISE diagnostic box', 'game', 'No VISE status box or stuck cursor at startup (Insert still opens its menu)', INV],
   LARP_NS_XML: ['Causeway settings tab', 'game', 'A Causeway tab in the game settings screen', INV],
+  LARP_NS_LIVE: ['Live pause menu actions', 'game', 'Use mouse speeds and quick actions saved in NativeSettings while playing.', INV],
   LARP_DS_HID_RETRY: ['DualSense resend', 'input', 'Resends a missed rumble stop or trigger release', INV],
   LARP_DS_PLAYER_LED: ['DualSense player light', 'input', 'Lights the centre player light while connected', INV],
 
@@ -502,7 +504,10 @@ export const META: Record<string, Meta> = {
   LARP_FSR_PATH: ['FSR folder', 'frames', 'Where the FSR files are', PATH],
 
   // input and controller
-  LARP_KEYBOARD: ['Mouse and keyboard', 'input', 'WASD and mouse look. F2 frees the pointer', B],
+  LARP_KEYBOARD: ['PC keyboard layout', 'input', 'Direct mouse look with driving, flight and puzzle keys. F2 frees the cursor.', B],
+  LARP_LIVE_MOUSE: ['Live mouse speed', 'input', 'Adjust look and aim in F10 or the pause menu. 100% keeps your profile.', INV],
+  LARP_BUILTIN_BINDINGS: ['Built-in PC bindings', 'input', 'Use direct look with Mouse + keys. Turn off for standard controls.ini.', INV],
+  LARP_CONTROLS: ['Mouse capture', 'input', 'Auto follows input. Pad first leaves the pointer free.', pick(unset('Auto'), is('Mouse', 'mnk'), is('Pad first', 'pad'))],
   LARP_IDLE_KEY_POLL: ['Idle key polling', 'input', 'Skips the keyboard scan while no key or mouse input arrived. 0 = scan every poll', INV],
   LARP_PROMPTS: ['Button prompts', 'input', 'Live follows the device used last. Auto picks once at start', pick(is('Live', 'live'), is('Auto', 'auto'), is('PlayStation', 'playstation'), is('Xbox', 'xbox'))],
   LARP_DS_TRIGGERS: ['DualSense triggers', 'input', "The game's adaptive trigger effects", B],

@@ -5,6 +5,32 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { guideRows, inputChanges, inputMode } from '../src/input-guide.ts'
+
+test('Input picks one consistent mouse policy, including older daily scripts', () => {
+  assert.equal(inputMode(true, 'gamepad'), 'pad')
+  assert.equal(inputMode(true, ''), 'kbm')
+  assert.equal(inputMode(false, 'mnk'), 'kbm')
+  assert.equal(inputMode(false, ''), 'auto')
+  assert.deepEqual(inputChanges('kbm', true), [
+    { name: 'LARP_KEYBOARD', on: true, val: '"1"' },
+    { name: 'LARP_CONTROLS', on: true, val: '"mnk"' },
+  ])
+  assert.ok(inputChanges('auto', true).every(o => !o.on))
+  assert.deepEqual(inputChanges('pad', false), [{ name: 'LARP_KEYBOARD', on: false }])
+  assert.deepEqual(inputChanges('other', true), [])
+})
+
+test('The in-game key guide reflects the selected profile and actual switches', () => {
+  const full = { mode: 'kbm' as const, builtin: true, menu: true, live: true, quickHide: true,
+    walk: 'L', driving: true, flying: true, drag: true }
+  const keys = guideRows(full).map(([key]) => key)
+  for (const key of ['Mouse 4', 'L', 'Shift + F9', 'F10', 'F2', 'W / S']) assert.ok(keys.includes(key))
+  const pad = { ...full, mode: 'pad' as const, menu: false, quickHide: false }
+  assert.deepEqual(guideRows(pad).map(([key]) => key), ['F9'])
+  const standard = guideRows({ ...full, builtin: false }).map(([key]) => key)
+  assert.ok(standard.includes('Left click') && !standard.includes('Mouse 4'))
+})
 
 import {
   boolOn,
@@ -78,6 +104,8 @@ const INVERTED = [
   'LARP_FG_REPORT',
   'LARP_FPS_MONITOR',
   'LARP_F9_GUIDE',
+  'LARP_BUFFER_GUARD',
+  'LARP_LIVE_MOUSE', 'LARP_BUILTIN_BINDINGS', 'LARP_NS_LIVE',
   'LARP_COOP_SESSION',
   'LARP_WARM_PROFILES',
   'LARP_RETIRE_GROUPS',

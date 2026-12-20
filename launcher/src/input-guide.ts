@@ -1,0 +1,54 @@
+import type { Op } from './features'
+
+export type InputMode = 'auto' | 'kbm' | 'pad'
+
+export function inputMode(keyboard: boolean, policy: string): InputMode {
+  switch (policy.trim().toLowerCase()) {
+    case 'pad': case 'controller': case 'gamepad': return 'pad'
+    case 'mnk': case 'kbm': case 'kb': case 'mouse': case 'keyboard': return 'kbm'
+    default: return keyboard ? 'kbm' : 'auto'
+  }
+}
+
+export function inputChanges(mode: string, hasPolicy: boolean): Op[] {
+  if (mode !== 'auto' && mode !== 'pad' && mode !== 'kbm') return []
+  const rows: Op[] = [mode === 'kbm'
+    ? { name: 'LARP_KEYBOARD', on: true, val: '"1"' }
+    : { name: 'LARP_KEYBOARD', on: false }]
+  if (hasPolicy) rows.push(mode === 'auto'
+    ? { name: 'LARP_CONTROLS', on: false }
+    : { name: 'LARP_CONTROLS', on: true, val: mode === 'pad' ? '"pad"' : '"mnk"' })
+  return rows
+}
+
+export interface KeyGuide {
+  mode: InputMode
+  builtin: boolean
+  menu: boolean
+  live: boolean
+  quickHide: boolean
+  driving: boolean
+  flying: boolean
+  drag: boolean
+  walk: string
+}
+
+export function guideRows(g: KeyGuide): [string, string][] {
+  const rows: [string, string][] = [['F9', 'Cycle performance views']]
+  if (g.quickHide) rows.push(['Shift + F9', 'Hide or restore the last view'])
+  if (g.menu) rows.push(['F10', g.live ? 'Settings, including mouse and aim speed' : 'Open quick settings'])
+  if (g.mode === 'pad') return rows
+  if (g.builtin) rows.push(['F2', 'Release or recapture the pointer'])
+  else rows.push(['Left click', 'Capture the mouse with the pad at rest'])
+  rows.push(
+    ['W A S D', 'Move'], ['Shift', 'Sprint'], ['Space', 'Jump'], ['F', 'Enter or leave a vehicle'],
+    ['E', 'Interact'], ['Tab', 'Weapon wheel'], ['Q', 'Take cover'], ['R', 'Reload or go back'],
+    ['V', 'Change camera'], ['1 2 3 4', 'D-pad up, down, left and right'],
+  )
+  if (!g.builtin) return rows
+  if (g.walk && !/^(none|off)$/i.test(g.walk)) rows.push([g.walk, 'Hold to walk'])
+  if (g.driving) rows.push(['W / S', 'Accelerate or brake'], ['Space', 'Handbrake'], ['G / Q / H', 'Horn, radio and lights'])
+  if (g.flying) rows.push(['Num pad', 'Aircraft controls in the pilot seat'])
+  if (g.drag) rows.push(['Mouse 4', 'Hold and drag the left stick in puzzles'], ['R / Mouse 5', 'Hold and drag the right stick'])
+  return rows
+}

@@ -96,7 +96,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_KEPT_OVER_DROP` | drop kept textures when over target | kept mip textures go oldest first while card use is over the target, at most 64 MiB a frame (default on; 0/off restores) | on: 1 |
 | `LARP_TEX_MEDIUM_KB` | medium texture heap threshold | textures up to this size (KiB) get medium texture heaps of their own; 0 puts them back with the large ones (default 2048) | on: 2048 |
 | `LARP_BUFFER_AHEAD` | buffers ahead | extras pack | on: 1 |
-| `LARP_HEAP_AHEAD` | heaps ahead | extras pack | on: 1 |
+| `LARP_HEAP_AHEAD` | reserve buffer heaps | prepares spare memory for buffer allocations | on: 1 |
 | `LARP_COPY_SLABS` | copy slabs | extras pack. verify is the proven value, with one maker on | on: verify |
 | `LARP_ONE_MAKER` | one maker | extras pack. goes with copy slabs | on: 1 |
 | `LARP_VIEW_SHAPES` | view shapes | extras pack | on: 1 |
@@ -127,7 +127,7 @@ the old launcher-always-wins behaviour from a hand-run script, but nothing in th
 | `LARP_FF_DEDUP` | skip unchanged draw state | cpu side: unchanged viewport, scissor and blend state is not sent again | on: 1 |
 | `LARP_FEED_UNLOCKED_COPY` | unlocked heap copies | cpu side, experimental: fed-heap bytes copied with the lock released | off |
 | `LARP_NO_BG_SHADER_WORK` | no background shader work | cpu side: stops d3d12 re-optimising shaders. may need developer mode | off |
-| `LARP_VIEWPASS_AHEAD` | view pass on its own thread | experimental: may show stale geometry | off |
+| `LARP_VIEWPASS_AHEAD` | view pass on its own thread | experimental, may show stale geometry. This corresponds to the early view refresh disabled by [Tequila 0.4.3](https://github.com/recompdev/tequila/releases/tag/v0.4.3). Causeway's heap reservation switch is separate. | off |
 | `LARP_PIPELINE_BUDGET_NEWEST` | shader wait goes to the newest frame | the per-frame shader wait budget belongs to the newest frame | off |
 
 ## input
@@ -632,6 +632,14 @@ These switches are read at launch. They do not change the shader cache key.
 | `LARP_SL_FRESH_OPTIONS` | On | If Streamline refused the last options call, a matching cached request can no longer hide the next retry. This includes an off request during pause or focus loss followed by a resume. Memory backoff still applies. Set to 0 to reuse the last successful match unconditionally. |
 | `LARP_PRESSURE_RELIEF` | On | At or above the local Windows VRAM budget, allow requested mip drops immediately and stop retaining idle decoded RT input pages. In-flight pages stay leased. Below budget, or without a reading, normal retention applies. Set to 0 for the original budget-fit and mip-hold rules. |
 | `LARP_DESCRIPTOR_FAST` | On | Keep small batches of descriptor snapshots inline and look up the placed texture and its view together. Larger batches fall back to heap storage. Set to 0 to restore separate lookups and heap vectors. Inspired by VODKA PR #4539. |
+| `LARP_BUFFER_GUARD` | On | When preparing buffers ahead, skip requests that no longer have a registered buffer. A draw can still request the usual fallback. Count each waiting copy once and scan for expired entries once per frame. Set to 0 to restore speculative fallback windows and the earlier accounting. |
 | `LARP_VISE` | Auto | Now visible in the packaged launcher too. Set to 0 to skip the VISE core and its plugins. The Play menu can start once without VISE and native mods while retaining the graphics profile. |
 | `LARP_F9_GUIDE` | On | F9 shows p95 frame time, remaining Windows video memory budget and reasons for a 1× fallback where known. Shift+F9 hides or restores the last panel. Set to 0 for the earlier view and keys. |
+| `LARP_MENU` | On | Open settings with F10 even without VISE. Set to 0 to leave the key to another overlay. The optional Causeway tab still works. |
+| `LARP_LIVE_MOUSE` | On | Change look speed and aim speed in F10, or in the Causeway tab with live menu actions. The two percentages multiply the current profile. Aim applies on foot and keeps its 0.1–2 limit. Choose Default to reset. Set to 0 to hide these rows and use only launch settings. |
+| `LARP_KEYBOARD` | Off | Choose **Mouse + keys** for direct look with a built-in PC layout. WASD controls walking, the pedals and steering. Use the in-game keys guide under Controls for the active defaults. Explicit `LARP_MNK_BINDINGS` files still win. |
+| `LARP_BUILTIN_BINDINGS` | On | Supplies a PC layout when keyboard play is selected and no external bindings are configured. Set to 0 to stay with the standard controls.ini path. Keyboard driving, flight keys and puzzle dragging need the direct layout. |
+| `LARP_CONTROLS` | Auto | Leave unset for automatic capture with the pad at rest. Choose `mnk` for mouse, or `pad` to leave the pointer alone. Pad first in the launcher also deselects the PC layout. |
+| `LARP_NS_XML` | On | Generate the Causeway settings tab when NativeSettings is installed. The layer replaces only XML it generated. Set to 0 to manage it yourself. |
+| `LARP_NS_LIVE` | On | Check saved pause-menu changes once a second. Mouse speed, the performance panel and quick actions work during play. Other settings still use their documented apply times. Set to 0 to stop the watcher. |
 | `LARP_WARM` | Auto | On repeat starts with at least 1,024 previously used pipelines, queue pipelines requested or drawn during earlier play. First starts, full precompiles and explicit full residency keep the complete queue. Choose `all` for the old full queue, `used` for the requested list even with little history, or `0` to skip. Try All if an unfamiliar area stutters. |

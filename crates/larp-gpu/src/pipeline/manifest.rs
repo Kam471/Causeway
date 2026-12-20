@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 136] = [
+const RUNTIME_ONLY: [&str; 143] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -333,6 +333,13 @@ const RUNTIME_ONLY: [&str; 136] = [
     "LARP_SL_FRESH_OPTIONS",
     "LARP_PRESSURE_RELIEF",
     "LARP_DESCRIPTOR_FAST",
+    "LARP_BUFFER_GUARD",
+    "LARP_LIVE_MOUSE",
+    "LARP_KEYBOARD",
+    "LARP_BUILTIN_BINDINGS",
+    "LARP_MENU",
+    "LARP_NS_XML",
+    "LARP_NS_LIVE",
     // A 1450 file read splits above 64 KiB and backs off bounded
     // (LARP_DSTORAGE_SPLIT_RETRY, larpcity #255): HLE read path only.
     "LARP_DSTORAGE_SPLIT_RETRY",
@@ -1084,6 +1091,8 @@ mod tests {
             "LARP_UPLOAD_ARENA_AHEAD", "LARP_ALIAS_FLOAT_SPLIT", "LARP_ALIAS_OWN", "LARP_ALIAS_HEADROOM", "LARP_HITCH_MS", "LARP_MIPS_READ_POOL",
             "LARP_NGX_PACING", "LARP_FG_REPORT", "LARP_WARM_PROFILES", "LARP_XMA_BLOCK_COPY",
             "LARP_RETIRE_GROUPS", "LARP_FPS_MONITOR", "LARP_F9_GUIDE", "LARP_WARM", "LARP_DS_BT_HAPTICS", "LARP_PAD_MIXER_GUARD",
+            "LARP_BUFFER_GUARD", "LARP_LIVE_MOUSE", "LARP_KEYBOARD", "LARP_BUILTIN_BINDINGS",
+            "LARP_MENU", "LARP_NS_XML", "LARP_NS_LIVE",
             "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH", "LARP_TEXHEAP_RETRY", "LARP_DESCRIPTOR_HEAP_RETRY", "LARP_ASYNC_RESIDENT", "LARP_GPU_DETILE", "LARP_PRELOAD_NO_DEPTH",
             "LARP_MIPS_CPU_DETILE_ONCE", "LARP_DSTORAGE_DIRECT_MIP",
             "LARP_RR_FEATURE_RESET", "LARP_RT_INSTANCE_SANITIZE", "LARP_NGX_RELEASE_ASYNC",

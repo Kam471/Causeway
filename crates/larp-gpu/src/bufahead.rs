@@ -13,9 +13,12 @@
 //!   write to the fetch, as a distribution, and whether an ahead make would
 //!   have covered it (a lead of `LARP_BUFFER_AHEAD_LEAD_MS`, default 5 ms).
 //! - `1`: as report, and the range is handed to one worker thread
-//!   (`larp-bufahead`, below normal priority) that calls `crate::shadow::find`
+//!   (`larp-bufahead`, below normal priority) that prepares a registered copy
 //!   for it, so the copy is made and stored exactly as a draw's fetch would
-//!   make it; the draw then finds it. Bounds: per frame at most
+//!   make it; the draw then finds it. A registration miss waits for a draw
+//!   instead of creating a loose window on a queued address. Set
+//!   `LARP_BUFFER_GUARD=0` for the old miss, aging and accounting rules.
+//!   Bounds: per frame at most
 //!   `LARP_BUFFER_AHEAD_FRAME_MB` (default 32) and `LARP_BUFFER_AHEAD_FRAME_N`
 //!   (default 32) copies made; while copies made ahead and not yet drawn
 //!   exceed `LARP_BUFFER_AHEAD_IDLE_MB` (default 128), nothing more is made
@@ -210,9 +213,59 @@ struct Ahead {
     bytes: u64,
     frame: u64,
 }
-static AHEAD: Mutex<Option<HashMap<usize, Ahead>>> = Mutex::new(None);
-/// Bytes of copies made ahead and not drawn yet (alive or not, until aged).
-static IDLE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Weak holds the allocation identity until removal. Different views of a
+/// single copy replace one map entry and must replace its byte charge too.
+struct Pending {
+    copies: Mutex<Option<HashMap<usize, Ahead>>>,
+    // Only read without the lock for the worker's budget and the draw hint.
+    bytes: AtomicU64,
+}
+
+impl Pending {
+    const fn new() -> Self {
+        Self { copies: Mutex::new(None), bytes: AtomicU64::new(0) }
+    }
+
+    fn remember(&self, id: usize, item: Ahead, guard: bool) {
+        let mut g = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        let size = item.bytes;
+        let prior = g.get_or_insert_with(HashMap::new).insert(id, item);
+        let replaced = prior.filter(|_| guard).map_or(0, |p| p.bytes);
+        self.bytes.store(self.bytes.load(Relaxed).saturating_sub(replaced).saturating_add(size), Relaxed);
+    }
+
+    fn drawn(&self, id: usize) -> bool {
+        // A concurrent first insertion may be missed, just as if this draw
+        // acquired the lock first. Such an entry will still age out.
+        if self.bytes.load(Relaxed) == 0 {
+            return false;
+        }
+        let mut g = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(item) = g.as_mut().and_then(|m| m.remove(&id)) else { return false };
+        self.bytes.store(self.bytes.load(Relaxed).saturating_sub(item.bytes), Relaxed);
+        true
+    }
+
+    fn age(&self, frame: u64) {
+        let mut g = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = g.as_mut() else { return };
+        let mut bytes = self.bytes.load(Relaxed);
+        map.retain(|_, a| {
+            let gone = a.copy.strong_count() == 0;
+            let old = frame.saturating_sub(a.frame) > AGE_FRAMES;
+            if gone || old {
+                add(if gone { C::NeverLetGo } else { C::NeverAged }, 1);
+                bytes = bytes.saturating_sub(a.bytes);
+                return false;
+            }
+            true
+        });
+        self.bytes.store(bytes, Relaxed);
+    }
+}
+
+static AHEAD: Pending = Pending::new();
 
 static QUEUE: Mutex<VecDeque<(u64, u64)>> = Mutex::new(VecDeque::new());
 static WAKE: Condvar = Condvar::new();
@@ -243,6 +296,7 @@ impl Drop for Drawing {
 /// The title wrote a buffer view's record for `[address, address + len)`,
 /// left for later by its making (call with switch on; cheap when seen).
 pub(crate) fn written(address: u64, len: u64) {
+    let Some(end) = address.checked_add(len) else { return };
     if address == 0 || len == 0 {
         return;
     }
@@ -250,7 +304,7 @@ pub(crate) fn written(address: u64, len: u64) {
     {
         let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(n) = noted.get(&address)
-            && n.end == address + len
+            && n.end == end
             && now.saturating_duration_since(n.first).as_millis() < u128::from(REHAND_MS)
         {
             return;
@@ -259,7 +313,7 @@ pub(crate) fn written(address: u64, len: u64) {
             noted.clear();
             add(C::NotedCleared, 1);
         }
-        noted.insert(address, Note { end: address + len, first: now, state: State::Queued });
+        noted.insert(address, Note { end, first: now, state: State::Queued });
     }
     add(C::Handed, 1);
     add(C::HandedMb, len);
@@ -306,6 +360,10 @@ fn worker() {
     // SAFETY: the calling thread's pseudo handle.
     unsafe { SetThreadPriority(GetCurrentThread(), -1) };
     crate::threads::mark_worker();
+    let guard = crate::said_switch(
+        "LARP_BUFFER_GUARD", crate::switch_on("LARP_BUFFER_GUARD"),
+        "buffer ahead: require a registered buffer and account once per pending copy",
+    );
     let mut frame = 0u64;
     let (mut frame_bytes, mut frame_count) = (0u64, 0u64);
     loop {
@@ -319,16 +377,21 @@ fn worker() {
             }
         };
         let now_frame = crate::frame::current();
-        if now_frame != frame {
+        let advanced = now_frame != frame;
+        if advanced {
             (frame, frame_bytes, frame_count) = (now_frame, 0, 0);
         }
-        age(now_frame);
-        if frame_bytes + len > frame_mb() << 20 || frame_count >= frame_n() {
+        // Thousands of queued views can belong to one frame. One pass
+        // over the pending copies at the first dequeue is enough.
+        if advanced || !guard {
+            AHEAD.age(now_frame);
+        }
+        if frame_bytes.saturating_add(len) > frame_mb().saturating_mul(1 << 20) || frame_count >= frame_n() {
             add(C::SkipFrame, 1);
             set_state(address, State::Skipped);
             continue;
         }
-        if IDLE_BYTES.load(Relaxed) > idle_mb() << 20 {
+        if AHEAD.bytes.load(Relaxed) > idle_mb().saturating_mul(1 << 20) {
             add(C::SkipIdle, 1);
             set_state(address, State::Skipped);
             continue;
@@ -339,7 +402,11 @@ fn worker() {
         // that found the copy a draw had already made counts as made here:
         // the counters read high by those, and the identity check below
         // cannot fire. See the module's note.)
-        let copy = crate::shadow::find(address, len);
+        let copy = if guard {
+            crate::shadow::prepare_registered(address, len)
+        } else {
+            crate::shadow::find(address, len)
+        };
         let ns = began.elapsed().as_nanos() as u64;
         let Some(copy) = copy else {
             add(C::NoCopy, 1);
@@ -352,34 +419,12 @@ fn worker() {
             add(C::MadeBytes, len);
             add(C::MadeNs, ns);
             MADE_LONGEST.fetch_max(ns, Relaxed);
-            frame_bytes += len;
+            frame_bytes = frame_bytes.saturating_add(len);
             frame_count += 1;
-            IDLE_BYTES.fetch_add(len, Relaxed);
-            AHEAD
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert_with(HashMap::new)
-                .insert(id, Ahead { copy: Arc::downgrade(&copy), bytes: len, frame: now_frame });
+            AHEAD.remember(id, Ahead { copy: Arc::downgrade(&copy), bytes: len, frame: now_frame }, guard);
             set_state(address, State::Made(id));
         }
     }
-}
-
-/// Copies made ahead and not drawn for [`AGE_FRAMES`], or let go: out of the
-/// account, counted never drawn.
-fn age(frame: u64) {
-    let mut g = AHEAD.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = g.as_mut() else { return };
-    map.retain(|_, a| {
-        let gone = a.copy.strong_count() == 0;
-        let old = frame.saturating_sub(a.frame) > AGE_FRAMES;
-        if gone || old {
-            add(if gone { C::NeverLetGo } else { C::NeverAged }, 1);
-            IDLE_BYTES.fetch_sub(a.bytes.min(IDLE_BYTES.load(Relaxed)), Relaxed);
-            return false;
-        }
-        true
-    });
 }
 
 // ---------------------------------------------------------------- draw-time fetches
@@ -396,12 +441,8 @@ pub(crate) fn fetch_begin() -> Option<Instant> {
 pub(crate) fn fetch_end(began: Option<Instant>, address: u64, len: u64, copy: usize) {
     let Some(began) = began else { return };
     let ns = began.elapsed().as_nanos() as u64;
-    if copy != 0 {
-        let mut g = AHEAD.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(a) = g.as_mut().and_then(|m| m.remove(&copy)) {
-            add(C::Used, 1);
-            IDLE_BYTES.fetch_sub(a.bytes.min(IDLE_BYTES.load(Relaxed)), Relaxed);
-        }
+    if copy != 0 && AHEAD.drawn(copy) {
+        add(C::Used, 1);
     }
     if ns < 1_000_000 {
         return;
@@ -435,7 +476,7 @@ pub(crate) fn fetch_end(began: Option<Instant>, address: u64, len: u64, copy: us
     if mode() != 2 {
         return;
     }
-    if (start, end) != (address, address + len) {
+    if start != address || Some(end) != address.checked_add(len) {
         add(C::SlowOtherRange, 1);
         return;
     }
@@ -446,6 +487,7 @@ pub(crate) fn fetch_end(began: Option<Instant>, address: u64, len: u64, copy: us
             add(C::SlowOtherCopy, 1);
             // The one made ahead still alive: the table holds two (must be zero).
             let alive = AHEAD
+                .copies
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
@@ -471,6 +513,7 @@ fn line(exit: bool) {
     let ms = |ns: u64| ns as f64 / 1e6;
     let mb = |b: u64| b as f64 / 1048576.0;
     let (idle_n, idle_b) = AHEAD
+        .copies
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
@@ -521,4 +564,39 @@ fn line(exit: bool) {
         g(C::SlowNotHanded),
         g(C::WorkerUnderLock),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_view(bytes: u64) -> Ahead {
+        Ahead { copy: Weak::new(), bytes, frame: 42 }
+    }
+
+    #[test]
+    fn repeated_views_cannot_exhaust_the_idle_budget() {
+        let pending = Pending::new();
+        for size in (1..=4).cycle().take(1024) {
+            pending.remember(1, test_view(size << 20), true);
+            assert_eq!(pending.bytes.load(Relaxed), size << 20);
+        }
+        pending.remember(2, test_view(3072), true);
+        assert!(pending.drawn(1));
+        assert!(!pending.drawn(1));
+        assert_eq!(pending.bytes.load(Relaxed), 3072);
+        // The second view was released without a draw.
+        pending.age(43);
+        assert_eq!(pending.bytes.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn original_charge_is_reproducible_for_comparison() {
+        let pending = Pending::new();
+        for _ in 0..3 {
+            pending.remember(7, test_view(2 << 20), false);
+        }
+        assert!(pending.drawn(7));
+        assert_eq!(pending.bytes.load(Relaxed), 4 << 20);
+    }
 }

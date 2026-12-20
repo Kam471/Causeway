@@ -33,6 +33,7 @@ use crate::{HleExport, HleModule};
 
 pub(crate) mod menumouse;
 pub(crate) mod mnk;
+pub(crate) mod tuning;
 mod drop_pause;
 mod mouse;
 mod padcursor;

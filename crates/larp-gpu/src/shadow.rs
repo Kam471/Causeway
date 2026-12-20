@@ -4781,6 +4781,24 @@ pub(crate) fn find_with_span(address: u64, len: u64) -> Option<(Arc<Shadow>, u64
 /// ask that uses the copy and lets it go.
 #[track_caller]
 pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
+    found_for(address, len, Request::Demand)
+}
+
+/// The worker may still be holding a view write after the title has
+/// unregistered or replaced its buffer. Only a real use should create a
+/// loose window. Recheck under the table lock on every retry in lookup.
+pub(crate) fn prepare_registered(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    found_for(address, len, Request::Prepare).map(Found::shared)
+}
+
+#[derive(Clone, Copy)]
+enum Request {
+    Demand,
+    Prepare,
+}
+
+#[track_caller]
+fn found_for(address: u64, len: u64, request: Request) -> Option<Found> {
     let end = address.checked_add(len.max(1))?;
     // A piece's address (`crate::pieces`): its buffer's host copy object.
     if crate::pieces::holds(address, len) {
@@ -4807,7 +4825,7 @@ pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
             kept.retain(|k| k.opened == opened);
         }
     });
-    lookup(address, len, end).map(Found::Shared)
+    lookup(address, len, end, request).map(Found::Shared)
 }
 
 /// The first 64 KiB of the address space: never mapped on Windows (nor
@@ -5208,7 +5226,7 @@ static LOST: AtomicU64 = AtomicU64::new(0);
 /// alive, the bytes of copies in the card's memory, the small copies) its
 /// drop takes back (`impl Drop for Shadow`).
 #[track_caller]
-fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
+fn lookup(address: u64, len: u64, end: u64, request: Request) -> Option<Arc<Shadow>> {
     // Upload memory made for a copy's first upload ([`first_sends`]),
     // carried to the next try. Declared before the table's guards: what is
     // left of it is dropped after they are let go.
@@ -5223,7 +5241,10 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
         let (key, seen, plan) = {
             let map = buffers();
             let Some((key, from, until)) = holding_span(&map, address, end) else {
-                return missed(map, address, end, len);
+                return match request {
+                    Request::Demand => missed(map, address, end, len),
+                    Request::Prepare => None,
+                };
             };
             let entry = &map[&key];
             if let Some(shadow) = &entry.shadow {

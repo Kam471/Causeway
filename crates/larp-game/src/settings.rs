@@ -80,6 +80,8 @@ pub enum Target {
     /// The pads' vibration motors (`larp_hle::modules::gameinput`): 0 off
     /// (every pad still), 1 on.
     Rumble,
+    /// Layer-only scale on top of the player's mouse bindings.
+    MouseSpeed { aiming: bool },
     /// The first-person camera's horizontal field of view at 16:9
     /// (`larp_hle::firstperson::set_fov`): 70 to 120 degrees, 0 the title's
     /// own.
@@ -138,6 +140,7 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::Rumble => Some("on"),
+            Target::MouseSpeed { .. } => Some("100%"),
             Target::FirstPersonFov => Some("the game's own"),
             Target::Launch => Some("off"),
         }
@@ -170,6 +173,7 @@ impl Target {
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::Launch
+            | Target::MouseSpeed { .. }
             | Target::Rumble => false,
         }
     }
@@ -291,6 +295,14 @@ const fn c(text: &'static str, value: f64) -> Choice {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+
+const MOUSE_SPEED: &[Choice] = &[
+    c("25%", 0.25), c("40%", 0.4), c("50%", 0.5), c("60%", 0.6), c("70%", 0.7),
+    c("75%", 0.75), c("80%", 0.8), c("85%", 0.85), c("90%", 0.9), c("95%", 0.95),
+    c("100%", 1.0), c("105%", 1.05), c("110%", 1.1), c("115%", 1.15), c("120%", 1.2),
+    c("125%", 1.25), c("130%", 1.3), c("140%", 1.4), c("150%", 1.5), c("175%", 1.75),
+    c("200%", 2.0),
+];
 /// Medium and up only: ray-traced sun shadows at Low left 16 x 16 tile staircases on people
 /// and surfaces that grew over a run (players' report; LA2..SB2 2026-12-05); Medium (SB4) and
 /// High (SB3) did not.
@@ -544,6 +556,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_RUMBLE"),
+    },
+    Setting {
+        key: "mouse_speed",
+        page: Page::Picture,
+        label: "Mouse speed",
+        about: "Adjust mouse look while playing. 100% uses your existing controls. Controller sticks stay unchanged.",
+        target: Target::MouseSpeed { aiming: false },
+        choices: MOUSE_SPEED,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "mouse_aim_speed",
+        page: Page::Picture,
+        label: "Mouse aim speed",
+        about: "Extra mouse speed while aiming on foot. 100% uses your aim setting. The combined aim multiplier stays between 0.1 and 2.",
+        target: Target::MouseSpeed { aiming: true },
+        choices: MOUSE_SPEED,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "vehicle_camera",

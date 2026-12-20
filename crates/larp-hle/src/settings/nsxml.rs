@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use larp_game::settings::{Page, SETTINGS, Setting, When};
+use larp_game::settings::{Page, SETTINGS, Setting, Target, When};
 
 /// The line that marks a file this layer wrote: one that has it is written
 /// again at each start; one without it is the player's and is left alone.
@@ -66,9 +66,10 @@ fn cut(text: &str, max: usize) -> &str {
 fn help(s: &Setting) -> String {
     let mut help = s.about.to_owned();
     // Written to the file by the game's screen: read by the layer at the next start.
-    help.push_str(match s.when {
-        When::Start(_) => " Takes effect at the next start.",
-        When::Now | When::Reset => " Takes effect at the next start.",
+    help.push_str(match (s.target, s.when) {
+        (Target::MouseSpeed { .. }, When::Now) if larp_core::switch_on("LARP_NS_LIVE") =>
+            " Applies within a second. Choose Default for your original speed.",
+        _ => " Takes effect at the next start.",
     });
     if let Some(var) = s.env {
         help.push_str(&format!(" Default keeps the launcher's value ({var}); any other choice here wins over it at the next start."));
@@ -303,7 +304,7 @@ fn xml_with(data_dir: Option<&Path>, extras: &Extras) -> String {
     for (page, label) in [(Page::Picture, "Picture"), (Page::Untested, "Untested")] {
         let rows: String = SETTINGS
             .iter()
-            .filter(|s| s.page == page && s.works() && !s.at_launch())
+            .filter(|s| s.page == page && s.works() && !s.at_launch() && super::menu::available(s))
             .filter_map(row)
             .collect();
         if !rows.is_empty() {
@@ -322,7 +323,7 @@ mod tests {
     #[test]
     fn every_working_option_has_one_row() {
         let text = xml(None);
-        for s in SETTINGS.iter().filter(|s| s.works() && !s.at_launch()) {
+        for s in SETTINGS.iter().filter(|s| s.works() && !s.at_launch() && super::super::menu::available(s)) {
             assert_eq!(text.matches(&format!(" key=\"{}\"", s.key)).count(), 1, "{}", s.key);
         }
         assert_eq!(text.matches("<row ").count(), text.matches("</row>").count() + text.matches("mode=\"read-only\"").count());

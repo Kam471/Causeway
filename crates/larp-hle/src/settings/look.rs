@@ -94,7 +94,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     ),
     (
         "look.tab.controls",
-        &[("look.section.camera", &["vehicle_camera", "first_person", "first_person_fov"]), ("look.section.pad", &["keyboard_prompts", "pad_rumble", "ds_lightbar", "ds_haptics", "haptics_gain", "ds_trigger_rumble"])],
+        &[("look.section.camera", &["mouse_speed", "mouse_aim_speed", "vehicle_camera", "first_person", "first_person_fov"]), ("look.section.pad", &["keyboard_prompts", "pad_rumble", "ds_lightbar", "ds_haptics", "haptics_gain", "ds_trigger_rumble"])],
     ),
     (
         "look.tab.upscaling",
@@ -110,7 +110,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
 
 /// The tabs with the options there are, every option in one of them.
 fn tabs(s: &State) -> Vec<Tab> {
-    let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
+    let find = |key: &str| s.opts.iter().position(|o| o.def.key == key && menu::available(o.def));
     let mut placed = vec![false; s.opts.len()];
     let mut tabs: Vec<Tab> = LAYOUT
         .iter()
@@ -148,7 +148,7 @@ fn tabs(s: &State) -> Vec<Tab> {
         .collect();
     // Tested options this layout does not name: under "Other" in the first tab.
     let other: Vec<Item> = (0..s.opts.len())
-        .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
+        .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture && menu::available(s.opts[o].def))
         .map(Item::Opt)
         .collect();
     tabs[0].sections.push(Section { title: "look.section.other", items: other });
@@ -542,6 +542,8 @@ struct View {
     help_title: String,
     help_text: String,
     options: Vec<(String, bool)>,
+    /// Menu indexes for pointer hits when the default replaces a middle value.
+    option_indexes: Vec<usize>,
     /// The option the cursor is on while a value is chosen from the list.
     pub(super) choosing: Option<usize>,
     notes: Vec<String>,
@@ -641,6 +643,19 @@ fn scrolls() -> std::sync::MutexGuard<'static, Vec<f32>> {
     SCROLLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Both pointer and keyboard use the same ordered scale. Step through
+/// 95%, default (100%), 105%, with a single stop at the default.
+fn option_order(def: &larp_game::settings::Setting) -> Vec<usize> {
+    match menu::mouse_neutral(def) {
+        Some(mid) => (0..def.choices.len()).map(|i| if mid == i { 0 } else { i + 1 }).collect(),
+        None => (0..=def.choices.len()).collect(),
+    }
+}
+
+fn option_index(def: &larp_game::settings::Setting, index: usize) -> usize {
+    if index != 0 && menu::pick(index) == menu::mouse_neutral(def) { 0 } else { index }
+}
+
 fn view(s: &State) -> View {
     let chinese = larp_core::i18n::language().starts_with("zh");
     let tabs = tabs(s);
@@ -728,9 +743,8 @@ fn view(s: &State) -> View {
                             Line::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
                         }
                         None => {
-                            let values: Vec<String> = std::iter::once(opt.text(None))
-                                .chain((0..opt.def.choices.len()).map(|i| opt.text(Some(i))))
-                                .collect();
+                            let values = option_order(opt.def).into_iter().map(|i| opt.text(menu::pick(i))).collect();
+                            let value = opt.text(menu::pick(option_index(opt.def, menu::index(opt.wanted))));
                             let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
                             let control = match opt.wanted {
                                 Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
@@ -740,13 +754,15 @@ fn view(s: &State) -> View {
                             pending_any |= pending;
                             // An option nothing reads (`Setting::works`) is dimmed: it is there, not working yet.
                             let dim = !opt.def.works();
-                            Line::Row { label, value: opt.text(opt.wanted), values, control, dim, pending }
+                            Line::Row { label, value, values, control, dim, pending }
                         }
                     }
                 }
             });
         }
     }
+    let mut option_indexes = Vec::new();
+    let mut choosing = s.menu.look.choosing;
     let (help_title, help_text, options, mut notes) = match list.get(at) {
         Some(Item::Style) => (
             t("look.menu_style.label").to_owned(),
@@ -805,11 +821,16 @@ fn view(s: &State) -> View {
             let layer = opt.def.target.layer_default().is_some();
             let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
             let default_text = format!("{whose}: {}", opt.text(None));
-            let mut options = vec![(default_text, opt.wanted.is_none())];
-            options.extend(
-                (0..opt.def.choices.len())
-                    .map(|i| (opt.text(Some(i)), opt.wanted == Some(i))),
-            );
+            option_indexes = option_order(opt.def);
+            let wanted = option_index(opt.def, menu::index(opt.wanted));
+            choosing = choosing.and_then(|k| {
+                let cursor = option_index(opt.def, k);
+                option_indexes.iter().position(|&i| i == cursor)
+            });
+            let options = option_indexes.iter().map(|&i| {
+                let text = if i == 0 { default_text.clone() } else { opt.text(menu::pick(i)) };
+                (text, wanted == i)
+            }).collect();
             let mut notes = Vec::new();
             match (&opt.env, super::env_var(opt.def)) {
                 (Some((text, _)), Some(var)) => {
@@ -868,7 +889,8 @@ fn view(s: &State) -> View {
         help_title: upper(&help_title, chinese),
         help_text,
         options,
-        choosing: s.menu.look.choosing,
+        option_indexes,
+        choosing,
         notes,
         foot_note,
         pad: s.menu.look.pad,
@@ -897,6 +919,7 @@ fn empty_view(chinese: bool) -> View {
         help_title: String::new(),
         help_text: String::new(),
         options: Vec::new(),
+        option_indexes: Vec::new(),
         choosing: None,
         notes: Vec::new(),
         foot_note: None,
@@ -1746,7 +1769,7 @@ fn paint_hits(v: &View, w: u32, h: u32) -> Option<((u32, u32, Vec<[u8; 4]>), Hit
                 c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx0 + 6.0), geo.y(hy + 19.0), PINK, 0.9, true);
             }
             c.text(geo.x(hx0 + 26.0), geo.y(hy), o, if *current { help_strong } else { help_font }, if *current { IVORY } else { WHITE });
-            found.options.push((hy - 19.0, hy + 19.0, n));
+            found.options.push((hy - 19.0, hy + 19.0, v.option_indexes.get(n).copied().unwrap_or(n)));
             hy += 38.0;
         }
     }
@@ -1805,6 +1828,7 @@ mod tests {
             help_title: "T".into(),
             help_text: "some help text that wraps".into(),
             options: vec![("a".into(), true), ("b".into(), false)],
+            option_indexes: Vec::new(),
             choosing: None,
             notes: vec!["note\tplain".into()],
             foot_note: Some("pending".into()),
@@ -1815,6 +1839,25 @@ mod tests {
                 options: "Options".into(),
                 buttons: vec![("TAB".into(), 'T'), ("SELECT".into(), 'A'), ("BACK".into(), 'B')],
             },
+        }
+    }
+
+    #[test]
+    fn mouse_speed_clicks_and_steps_share_one_default() {
+        for def in larp_game::settings::SETTINGS {
+            let order = option_order(def);
+            let Some(mid) = menu::mouse_neutral(def) else {
+                assert_eq!(order, (0..=def.choices.len()).collect::<Vec<_>>());
+                continue;
+            };
+            assert_eq!(order.len(), def.choices.len());
+            assert_eq!(order[mid], 0);
+            assert_eq!(option_index(def, mid + 1), 0);
+            let n = def.choices.len() + 1;
+            for pair in order.windows(2) {
+                assert_eq!(menu::step_choice(def, pair[0], 1, n), pair[1]);
+                assert_eq!(menu::step_choice(def, pair[1], n - 1, n), pair[0]);
+            }
         }
     }
 

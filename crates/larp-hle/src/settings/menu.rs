@@ -72,20 +72,11 @@ fn stick_release() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_F10_STICK_RELEASE"))
 }
 
-/// `LARP_MENU` (off unless `1`, since v1.1.1: the Causeway tab of the game's
-/// own Settings screen, `LARP_VISE` with native-settings, is the menu; `1`
-/// brings back the old overlay on F10). Off, F10 goes to the title as any
-/// other key. The
-/// settings file, the first-person key and every option keep working.
+/// F10 is available with or without the optional NativeSettings plugin.
+/// Disable it to leave the key to the title or a different overlay.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("LARP_MENU").is_ok_and(|v| v.trim() == "1");
-        if !on {
-            tracing::info!("settings menu: off (the game's Settings screen has the Causeway tab; LARP_MENU=1 brings back F10); the settings file still applies");
-        }
-        on
-    })
+    *ON.get_or_init(|| larp_core::switch_on("LARP_MENU"))
 }
 
 /// Whether a press of the menu's toggle is the menu's: always to close it,
@@ -378,11 +369,15 @@ pub(super) fn switch_style(s: &mut State) {
 
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
 
+pub(super) fn available(def: &Setting) -> bool {
+    !matches!(def.target, Target::MouseSpeed { .. }) || crate::modules::gameinput::tuning::enabled()
+}
+
 /// The options of page `page`, by index into the state's: not one given
 /// at the launch alone.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let mut list: Vec<usize> = (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch())
+        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch() && available(s.opts[i].def))
         .collect();
     // The first page ends with the way to the new look, the export and
     // import of the settings, then the live clock rows (the weather ones
@@ -412,9 +407,24 @@ pub(super) fn hidden(def: &Setting, index: usize) -> bool {
         && larp_gpu::console::current() == larp_gpu::console::Console::SeriesS
 }
 
+/// The index of 100% in the mouse choices. INI files may contain an
+/// explicit 100% even though it is equivalent to leaving the key out.
+pub(super) fn mouse_neutral(def: &Setting) -> Option<usize> {
+    matches!(def.target, Target::MouseSpeed { .. })
+        .then(|| def.choices.iter().position(|c| c.value == 1.0))
+        .flatten()
+}
+
 /// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
 /// the menu leaves out.
 pub(super) fn step_choice(def: &Setting, from: usize, step: usize, n: usize) -> usize {
+    if let Some(neutral) = mouse_neutral(def) {
+        // Leave default at 95% or 105%. Treat the ends like a slider so
+        // repeated input cannot suddenly jump from fastest to slowest.
+        let pos = pick(from).unwrap_or(neutral);
+        let next = if step == 1 { (pos + 1).min(def.choices.len() - 1) } else { pos.saturating_sub(1) };
+        return if next == neutral { 0 } else { next + 1 };
+    }
     let mut at = from;
     for _ in 0..n {
         at = (at + step) % n;
@@ -1076,6 +1086,23 @@ fn show_classic(s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_mouse_sliders_start_in_the_middle_and_stop_at_their_limits() {
+        for key in ["mouse_speed", "mouse_aim_speed"] {
+            let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert!(!def.target.in_block());
+            let n = def.choices.len() + 1;
+            let lower = step_choice(def, 0, n - 1, n);
+            let upper = step_choice(def, 0, 1, n);
+            assert_eq!(def.choices[lower - 1].text, "95%");
+            assert_eq!(def.choices[upper - 1].text, "105%");
+            assert_eq!(step_choice(def, upper, n - 1, n), 0);
+            assert_eq!(step_choice(def, lower, 1, n), 0);
+            assert_eq!(step_choice(def, n - 1, 1, n), n - 1);
+            assert_eq!(step_choice(def, 1, n - 1, n), 1);
+        }
+    }
 
     /// `LARP_MENU=0`: F10 never opens the menu; a menu already open still closes.
     #[test]
