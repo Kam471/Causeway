@@ -24,6 +24,28 @@ pub struct Controls {
     pub deadzone: bool,
     pub hide_pointer: bool,
     pub pad_menu: bool,
+    pub tune: Option<Tune>,
+    pub face: Face,
+    pub vibration: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Face {
+    #[default]
+    Off,
+    Ab,
+    Xy,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tune {
+    pub left: u8,
+    pub right: u8,
+    pub trigger: u8,
+    pub smooth: bool,
 }
 
 impl Controls {
@@ -31,6 +53,16 @@ impl Controls {
         ensure!(
             matches!(self.throttle, None | Some(250 | 500 | 1000)),
             "Choose a listed throttle time."
+        );
+        if let Some(tune) = self.tune {
+            ensure!(
+                tune.left.max(tune.right).max(tune.trigger) <= 90,
+                "Choose dead zones between 0% and 90%."
+            );
+        }
+        ensure!(
+            self.vibration.is_none_or(|v| v <= 100),
+            "Choose vibration between 0% and 100%."
         );
         Ok(())
     }
@@ -61,9 +93,35 @@ impl Controls {
                 }
             }
         }
+        if let Some(tune) = self.tune {
+            command.env(
+                "LARP_PAD_TUNE",
+                format!(
+                    "{}x{}x{}{}",
+                    tune.left,
+                    tune.right,
+                    tune.trigger,
+                    if tune.smooth { "s" } else { "" }
+                ),
+            );
+        }
+        if let Some(level) = self.vibration {
+            command.env("LARP_PAD_VIBRATION", level.to_string());
+        }
+        if self.face != Face::Off {
+            command.env(
+                "LARP_PAD_FACE",
+                match self.face {
+                    Face::Ab => "ab",
+                    Face::Xy => "xy",
+                    Face::Both => "both",
+                    Face::Off => unreachable!(),
+                },
+            );
+        }
         for (key, yes) in [
             ("LARP_PAD_WAKE", self.pad_wake),
-            ("LARP_PAD_DEADZONE", self.deadzone),
+            ("LARP_PAD_DEADZONE", self.deadzone && self.tune.is_none()),
             ("LARP_PAD_HIDES_CURSOR", self.hide_pointer),
             ("LARP_MENU_PAD", self.pad_menu),
         ] {
@@ -128,6 +186,60 @@ mod tests {
         assert!(profile(&controls).is_empty());
         controls.layout = Layout::Pc;
         assert_eq!(profile(&controls), pc);
+    }
+
+    #[test]
+    fn v55_controls_round_trip_and_preserve_an_earlier_standard_filter() {
+        let mut prefs: Controls = serde_json::from_str(r#"{"deadzone": true}"#).unwrap();
+        assert_eq!(profile(&prefs)["LARP_PAD_DEADZONE"], "1");
+        assert!(prefs.tune.is_none() && prefs.vibration.is_none() && prefs.face == Face::Off);
+        let custom = Tune {
+            left: 8,
+            right: 12,
+            trigger: 4,
+            smooth: true,
+        };
+        for (face, code) in [(Face::Ab, "ab"), (Face::Xy, "xy"), (Face::Both, "both")] {
+            prefs.face = face;
+            prefs.vibration = Some(0);
+            prefs.tune = Some(custom);
+            prefs.validate().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Controls>(&serde_json::to_string(&prefs).unwrap()).unwrap(),
+                prefs
+            );
+            let env = profile(&prefs);
+            assert_eq!(env["LARP_PAD_TUNE"], "8x12x4s");
+            assert_eq!(env["LARP_PAD_FACE"], code);
+            assert_eq!(env["LARP_PAD_VIBRATION"], "0");
+            assert!(!env.contains_key("LARP_PAD_DEADZONE"));
+        }
+        prefs.tune = Some(Tune {
+            left: 0,
+            right: 90,
+            trigger: 90,
+            smooth: false,
+        });
+        assert_eq!(profile(&prefs)["LARP_PAD_TUNE"], "0x90x90");
+        for invalid in [
+            Tune { left: 91, ..custom },
+            Tune {
+                right: 91,
+                ..custom
+            },
+            Tune {
+                trigger: 91,
+                ..custom
+            },
+        ] {
+            prefs.tune = Some(invalid);
+            assert!(prefs.validate().is_err());
+        }
+        prefs.tune = None;
+        assert_eq!(profile(&prefs)["LARP_PAD_DEADZONE"], "1");
+        prefs.vibration = Some(101);
+        assert!(prefs.validate().is_err());
+        assert!(serde_json::from_str::<Controls>(r#"{"face": "other"}"#).is_err());
     }
 
     #[test]

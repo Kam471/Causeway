@@ -117,28 +117,6 @@
           <button id="rosetta" aria-haspopup="dialog" hidden>Check Rosetta…</button>
         </div>
       </div>
-      <dialog id="pads-dialog" aria-labelledby="pads-title" aria-describedby="pads-status">
-        <div class="pads-top">
-          <h2 id="pads-title">Controller test</h2>
-          <select id="pads-list" aria-label="Controller" hidden></select>
-        </div>
-        <p id="pads-status" role="status"></p>
-        <div id="pads-face" aria-hidden="true" data-active="false">
-          <div class="pads-pair" id="pads-triggers"></div>
-          <div class="pads-keys">
-            <div class="pads-diamond" id="pads-directions"></div>
-            <div class="pads-middle" id="pads-middle"></div>
-            <div class="pads-diamond" id="pads-buttons"></div>
-          </div>
-          <div class="pads-pair" id="pads-sticks"></div>
-        </div>
-        <p id="pads-reading" role="group" aria-live="off"></p>
-        <div class="below">
-          <p id="pads-feedback" role="status">No input is recorded.</p>
-          <button id="pads-vibrate" aria-describedby="pads-feedback" disabled>Test vibration</button>
-          <button id="pads-close" class="suggested" autofocus>Done</button>
-        </div>
-      </dialog>
       <dialog id="rosetta-dialog" aria-labelledby="rosetta-title" aria-describedby="rosetta-note">
         <h2 id="rosetta-title">Check Rosetta</h2>
         <p id="rosetta-note">Run an Intel helper to check the x64 instructions needed by the Windows layer. If Rosetta is missing, macOS may offer to install it. This check uses no Wine or game files.</p>
@@ -394,6 +372,10 @@
             <input type="checkbox" role="switch" id="pad-deadzone" aria-describedby="pad-deadzone-note">
           </div>
           <div class="row">
+            <div class="detail"><span>Controller tuning</span><p id="pad-tune-note">Adjust both sticks, triggers, face buttons and vibration.</p></div>
+            <button id="pads-settings" aria-describedby="pad-tune-note" aria-haspopup="dialog" disabled>Tune and test…</button>
+          </div>
+          <div class="row">
             <div class="detail"><label for="pad-hide">Hide pointer when playing</label><p id="pad-hide-note">Hide the cursor during fullscreen controller input.</p></div>
             <input type="checkbox" role="switch" id="pad-hide" aria-describedby="pad-hide-note">
           </div>
@@ -582,6 +564,73 @@
       <p class="hint" id="console-hint"></p>
     </section>
   </main>
+  <dialog id="pads-dialog" aria-labelledby="pads-title" aria-describedby="pads-status">
+    <div class="pads-top">
+      <h2 id="pads-title">Controller test</h2>
+      <select id="pads-list" aria-label="Controller" hidden></select>
+    </div>
+    <p id="pads-status" role="status"></p>
+    <div class="pads-body">
+      <div>
+        <div id="pads-face" aria-hidden="true" data-active="false">
+          <div class="pads-pair" id="pads-triggers"></div>
+          <div class="pads-keys">
+            <div class="pads-diamond" id="pads-directions"></div>
+            <div class="pads-middle" id="pads-middle"></div>
+            <div class="pads-diamond" id="pads-buttons"></div>
+          </div>
+          <div class="pads-pair" id="pads-sticks"></div>
+        </div>
+        <p id="pads-reading" role="group" aria-live="off"></p>
+      </div>
+      <fieldset id="tune-panel" hidden>
+        <legend>Controller settings for Play</legend>
+        <div class="tune-line">
+          <label><input id="tune-custom" type="checkbox">Custom dead zones</label>
+          <button id="tune-measure" type="button" disabled>Measure drift</button>
+        </div>
+        <div class="tune-scale">
+          <label for="tune-left">Left stick</label>
+          <input id="tune-left" type="range" min="0" max="90">
+          <output for="tune-left" id="tune-left-value"></output>
+          <label for="tune-right">Right stick</label>
+          <input id="tune-right" type="range" min="0" max="90">
+          <output for="tune-right" id="tune-right-value"></output>
+          <label for="tune-trigger">Triggers</label>
+          <input id="tune-trigger" type="range" min="0" max="90">
+          <output for="tune-trigger" id="tune-trigger-value"></output>
+        </div>
+        <label><input id="tune-smooth" type="checkbox">Smooth response past the dead zone</label>
+        <div class="tune-line">
+          <label for="tune-face">Swap buttons</label>
+          <select id="tune-face">
+            <option value="off">None</option>
+            <option value="ab">A and B</option>
+            <option value="xy">X and Y</option>
+            <option value="both">Both pairs</option>
+          </select>
+        </div>
+        <div class="tune-scale">
+          <label for="tune-vibration">Vibration</label>
+          <input id="tune-vibration" type="range" min="0" max="100">
+          <output for="tune-vibration" id="tune-vibration-value"></output>
+        </div>
+        <div class="tune-line">
+          <label><input type="checkbox" id="tune-raw">Show raw input</label>
+          <button type="button" id="tune-reset">Use defaults</button>
+        </div>
+        <progress id="tune-progress" max="100" aria-label="Measuring drift" hidden></progress>
+      </fieldset>
+    </div>
+    <div class="below">
+      <p id="pads-feedback" role="status">No input is recorded.</p>
+      <button id="pads-vibrate" aria-describedby="pads-feedback" disabled>Test vibration</button>
+      <button id="pads-tune">Tune…</button>
+      <p id="tune-note" role="status" hidden></p>
+      <button id="pads-close" class="suggested" autofocus>Done</button>
+      <button id="tune-save" class="suggested" hidden>Save</button>
+    </div>
+  </dialog>
   <script type="module" src="/src/macos.ts"></script>
 </body>
 </html>

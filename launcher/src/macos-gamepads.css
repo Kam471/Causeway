@@ -84,3 +84,33 @@
 }
 #pads-reading { margin-top: 10px; color: var(--ink); min-height: 18px; font-weight: 540; text-align: center; }
 #pads-dialog .below { margin-top: 11px; }
+
+#pads-dialog.tuning { width: min(840px, 96vw); max-height: 96vh; padding: 18px; overflow-y: auto; }
+.tuning #pads-status { margin-block: 6px 11px; }
+.tuning .pads-body { display: grid; gap: 22px; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+.tuning #pads-face { padding: 14px; }
+.tuning .pads-pair { column-gap: 12px; }
+.tuning #pads-sticks > div { gap: 7px; }
+.tuning #pads-reading { min-height: 2.7em; }
+#tune-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+#tune-panel legend { font-weight: 630; padding: 0 0 10px; }
+#tune-panel label { gap: 7px; }
+.tune-line { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.tune-scale { display: grid; align-items: center; gap: 11px 7px; grid-template-columns: 78px 1fr 38px; }
+.tune-scale output { text-align: right; color: var(--muted); }
+.tune-scale input, #tune-progress { width: 100%; min-width: 0; }
+#tune-progress { height: 6px; accent-color: var(--accent); }
+@media (max-width: 740px) {
+  #pads-dialog.tuning { width: min(470px, 96vw); }
+  .tuning .pads-body { grid-template-columns: 1fr; gap: 10px; }
+  .tuning .below { flex-wrap: wrap; }
+  .tuning #tune-note { flex-basis: 100%; }
+}

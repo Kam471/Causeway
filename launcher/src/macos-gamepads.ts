@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
+import { setupTuning, type Settings } from './macos-tune'
+import type { Sample } from './controller-filter'
 import './macos-gamepads.css'
 
 type Pad = { haptics: boolean; revision: number; buttons: number; triggers: [number, number]; axes: [number, number, number, number] }
@@ -12,6 +14,18 @@ function signal(label: string, bit: number) {
   mark.textContent = label
   mark.dataset.padBit = String(bit)
   return mark
+}
+
+// Match the Windows guest's XInput conversion, including negative
+// stick travel. Move ABXY to the low bits for the shared filter and
+// retain every other button for the drift test.
+function sample(pad: Pad): Sample {
+  const [x, y, z, w] = pad.axes.map(value => Math.max(-1, Math.fround(value / 32767)))
+  return {
+    left: [x, y], right: [z, w],
+    triggers: [Math.fround(pad.triggers[0] / 255), Math.fround(pad.triggers[1] / 255)],
+    buttons: (pad.buttons >>> 12) | ((pad.buttons & 4095) << 4),
+  }
 }
 
 function side(index: number) {
@@ -34,24 +48,20 @@ function side(index: number) {
   data.append(name + ' stick', position)
   stick.append(disk, data)
   control('sticks').append(stick)
-  return (pad?: Pad | null) => {
-    const axis = (i: number) => {
-      const n = pad?.axes[index * 2 + i] ?? 0
-      return n / (n < 0 ? 32768 : 32767)
-    }
-    const x = axis(0)
-    const y = axis(1)
+  return (pad: Sample | null) => {
+    const [x, y] = (index === 0 ? pad?.left : pad?.right) ?? [0, 0]
     const scale = 42 / Math.max(1, Math.hypot(x, y))
     dot.style.left = (50 + x * scale) + '%'
     dot.style.top = (50 - y * scale) + '%'
     position.textContent = x.toFixed(2) + '  ' + y.toFixed(2)
-    level.value = pad?.triggers[index] ?? 0
+    level.value = (pad?.triggers[index] ?? 0) * 255
     value.textContent = Math.round(level.value * 100 / 255) + '%'
     return name + ' trigger ' + value.textContent + ', stick ' + position.textContent
   }
 }
 
-export function setupGamepads() {
+export function setupGamepads(settings: Settings) {
+  const tuning = setupTuning(settings, finish)
   const dialog = control<HTMLDialogElement>('dialog')
   const list = control<HTMLSelectElement>('list')
   const status = control('status')
@@ -82,6 +92,7 @@ export function setupGamepads() {
     if (response?.key !== key) response = null
     vibrate.disabled = !key || pending || performance.now() < ready
     list.disabled = pending
+    control<HTMLButtonElement>('tune').disabled = pending
     const note = response?.text ?? (key ? 'Try one short, light pulse.' : pad ? 'Vibration unavailable.' : 'No input is recorded.')
     if (feedback.textContent !== note) feedback.textContent = note
   }
@@ -98,14 +109,18 @@ export function setupGamepads() {
     const pad = list.value ? snapshot?.[Number(list.value)] : null
     showFeedback(pad)
     face.dataset.active = String(!!pad)
+    const displayed = tuning.sample(pad ? sample(pad) : null, pad ? list.value + '/' + pad.revision : '')
+    const bits = displayed ? ((displayed.buttons & 15) << 12) | (displayed.buttons >>> 4) : 0
     const buttons: string[] = []
     for (const mark of signals) {
-      const down = !!(pad && (pad.buttons & Number(mark.dataset.padBit)))
+      const down = !!(bits & Number(mark.dataset.padBit))
       mark.classList.toggle('pressed', down)
       if (down) buttons.push(mark.textContent ?? '')
     }
-    const positions = sides.map(draw => draw(pad))
-    const note = message ?? (pad ? 'Move the sticks and try each button. Labels follow the guest layout.'
+    const positions = sides.map(draw => draw(displayed))
+    const note = message ?? (pad ? tuning.active()
+      ? tuning.raw() ? 'Showing raw controller input.' : 'Previewing your stick, trigger and button settings.'
+      : 'Move the sticks and try each button. Labels follow the guest layout.'
       : snapshot ? 'Connect an extended gamepad in macOS. This test checks again automatically.'
         : 'Paused. Return to this window to continue.')
     if (status.textContent !== note) status.textContent = note
@@ -115,7 +130,7 @@ export function setupGamepads() {
 
   vibrate.addEventListener('click', async () => {
     const pad = last?.[Number(list.value)]
-    if (!dialog.open || document.hidden || !document.hasFocus() || !pad?.haptics || vibrate.disabled) return
+    if (!dialog.open || tuning.active() || document.hidden || !document.hasFocus() || !pad?.haptics || vibrate.disabled) return
     const token = serial
     const key = selection(pad)
     pending = true
@@ -166,6 +181,7 @@ export function setupGamepads() {
 
   list.addEventListener('change', () => present(last))
   function finish() {
+    if (tuning.saving()) return
     stop()
     selected = ''
     dialog.close()
@@ -187,9 +203,17 @@ export function setupGamepads() {
   window.addEventListener('focus', restart)
   document.addEventListener('visibilitychange', restart)
   control('close').addEventListener('click', finish)
-  control('open').addEventListener('click', () => {
-    dialog.showModal()
-    restart()
+  control('tune').addEventListener('click', () => {
+    tuning.show(true)
+    present(last)
+    document.getElementById('tune-custom')?.focus()
   })
+  for (const id of ['open', 'settings']) {
+    control(id).addEventListener('click', () => {
+      tuning.show(id === 'settings')
+      dialog.showModal()
+      restart()
+    })
+  }
   return dialog
 }

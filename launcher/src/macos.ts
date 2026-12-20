@@ -6,13 +6,14 @@ import { icons } from './icons'
 import { setupChecks } from './macos-checks'
 import { setupSaves } from './macos-saves'
 import { setupGamepads } from './macos-gamepads'
+import type { Tuning } from './macos-tune'
 import { setupDisplay } from './macos-display'
 import './macos.css'
 
 type Page = 'play' | 'mac' | 'checks' | 'saves' | 'settings' | 'console'
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
-type Controls = {
+type Controls = Tuning & {
   layout: 'auto' | 'controller' | 'standard' | 'pc'
   throttle: number | null; triggerKeys: boolean; flightMouse: boolean
   padWake: boolean; deadzone: boolean; hidePointer: boolean; padMenu: boolean
@@ -66,7 +67,16 @@ const pages: Page[] = ['play', 'mac', 'checks', 'saves', 'settings', 'console']
 const checks = setupChecks(task, controls, notice, updateSession)
 const saves = setupSaves(task)
 const display = setupDisplay(select('resolution'), $('resolution-note'))
-const padViewer = setupGamepads()
+const padViewer = setupGamepads({
+  read: () => overview!.options.controls,
+  async save(draft) {
+    if (pending || session.running || checks.running || !overview) throw new Error('Finish the current operation first.')
+    const options = overview.options
+    render(await saveProfile({ ...options, controls: { ...options.controls, ...draft } }))
+    $('saved').textContent = 'Saved the controller settings for the next Play.'
+    controls()
+  },
+})
 const preparation = setupPreparation(start)
 const preflightDialog = $<HTMLDialogElement>('preflight-dialog')
 const prefixDialog = $<HTMLDialogElement>('prefix-dialog')
@@ -227,6 +237,16 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('flight-mouse').checked = input.flightMouse
   $<HTMLInputElement>('pad-wake').checked = input.padWake
   $<HTMLInputElement>('pad-deadzone').checked = input.deadzone
+  $('pad-deadzone-note').textContent = input.tune
+    ? 'Custom dead zones are active. Clear them in Tune and test to return to this setting.'
+    : 'Use the standard XInput dead zones for Wine and Apple gamepads.'
+  const tune = input.tune
+  const details = [
+    tune ? 'Left ' + tune.left + '%, right ' + tune.right + '%, triggers ' + tune.trigger + '%' + (tune.smooth ? ', smooth' : '') : '',
+    { off: '', ab: 'Swap A and B', xy: 'Swap X and Y', both: 'Swap both pairs' }[input.face],
+    input.vibration != null ? 'Vibration ' + input.vibration + '%' : '',
+  ].filter(Boolean)
+  $('pad-tune-note').textContent = details.join(' · ') || 'Adjust both sticks, triggers, face buttons and vibration.'
   $<HTMLInputElement>('pad-hide').checked = input.hidePointer
   $<HTMLInputElement>('pad-menu').checked = input.padMenu
   $<HTMLInputElement>('apple-pressure').checked = !snapshot.options.legacyPressure
@@ -275,7 +295,7 @@ function controls() {
   button('launch').querySelector('span')!.textContent = session.running && session.action === 'play' ? 'Running' : 'Play'
   button('prefix-create').disabled = busy
   button('prefix-cancel').disabled = pending === 'prefix'
-  button('pads-open').disabled = !overview || busy
+  button('pads-open').disabled = button('pads-settings').disabled = !overview || busy
   button('metal').disabled = busy
   button('rosetta').disabled = button('rosetta-run').disabled = !overview?.rosetta || busy
   button('metal').textContent = pending === 'metal' ? 'Checking…' : 'Check Metal'
@@ -287,7 +307,7 @@ function controls() {
   button('preflight-start').disabled = button('launch').disabled
   button('baseline').disabled = !overview || busy
   for (const item of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(':is(#options,#wine-options,#rosetta-options,#metal-options,#mac-options) :is(select,input)')) {
-    item.disabled = !overview || busy
+    item.disabled = !overview || busy || (item.id === 'pad-deadzone' && !!overview.options.controls.tune)
   }
   if (overview?.options.controls.layout !== 'pc') {
     for (const id of ['trigger-keys', 'flight-mouse', 'throttle']) $<HTMLInputElement | HTMLSelectElement>(id).disabled = true
@@ -495,8 +515,10 @@ function saveProfile(options: Options) {
 }
 
 function saveOptions(baseline = false) {
+  if (!overview) return
   const options: Options = {
     controls: {
+      ...overview.options.controls,
       layout: select('controls-layout').value as Controls['layout'],
       throttle: Number(select('throttle').value) || null,
       triggerKeys: $<HTMLInputElement>('trigger-keys').checked,

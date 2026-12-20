@@ -727,6 +727,32 @@ The **Audio & input** test checks 30 generated shortcut cases, including key
 repeat and reversed release order. `rosettaKeys` reports whether the shortcuts
 are active. Run a physical test to check what your Wine keyboard layout sends.
 
+### Tune a controller
+
+Open **Mac setup → Test controllers… → Tune…** or
+**Settings → Wine → Controller → Tune and test…**. You can edit settings
+without a connected controller. The live preview uses the selected macOS
+controller. Wine may apply its own adjustments before the game reads input.
+
+1. With the controller resting on a table, choose **Measure drift**. Release
+   all buttons and leave the sticks and triggers alone. After a short settling
+   period the app samples two seconds of raw input. It suggests the largest
+   movement on each stick and either trigger, rounded up with 2% extra.
+2. Check the suggested values against **Show raw input**. The sticks should
+   rest at zero with filtering on. Enable **Smooth response** to spread the
+   remaining travel over the full range. You can also adjust all three dead
+   zones by hand, swap A/B or X/Y, and set vibration strength for Play.
+3. Choose **Save** to apply the settings to all controllers on the next Play.
+   **Cancel** and Escape discard the draft. Clearing **Custom dead zones**
+   restores the previous standard filter choice. **Use defaults** also restores
+   the original buttons and full vibration. Save to confirm the reset.
+
+A button press, large movement, disconnect, controller change, long gap
+between samples or switch to another app cancels measurement. The preview
+keeps no input history or device identifiers on disk. Vibration strength
+affects Play. The separate **Test vibration** button always requests a short
+light pulse. Apple gamepads still require **Controller vibration** for Play.
+
 ### Switching apps and reconnecting a controller
 
 Under Rosetta, **Settings → Rosetta → Release input on app switch** keeps the

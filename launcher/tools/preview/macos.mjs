@@ -30,7 +30,7 @@ try {
       resolutions: ['3840x2160', '3440x1440', '2880x1800', '2560x1600', '2560x1440', '1920x1080', '1664x936', '1280x720'],
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null, upscaler: 'layer',
-        controls: { layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
+        controls: { tune: null, face: 'off', vibration: null, layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
       d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, legacyWeights: false, legacyTriangle: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, legacyOffsets: false, lightCopy: false, presentMax: null, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, borderless: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
@@ -232,7 +232,7 @@ try {
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40, upscaler: 'layer',
-      controls: { layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
+      controls: { tune: null, face: 'off', vibration: null, layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
       d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, legacyWeights: false, legacyTriangle: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, legacyOffsets: false, lightCopy: false, presentMax: null, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, borderless: null, rayTracing: null })
   assert.equal(await page.inputValue('#upscaler'), 'layer')
   assert.match(await text('#upscaler-note'), /not found/)
@@ -559,6 +559,89 @@ try {
   await click('#pads-close')
   assert.equal(await page.locator('#pads-dialog').isVisible(), false)
   assert.equal((await calls('mac_gamepads_end')).length, stoppedBeforeDone + 1)
+  const resting = { ...held, buttons: 0, axes: [6500, 0, 0, -2620], triggers: [0, 10] }
+  await mock({ pads: [resting, null, second, null] })
+  const beforeTuning = (await calls('mac_options')).length
+  await click('#pads-open')
+  await page.waitForSelector('#pads-face[data-active=true]')
+  await click('#pads-tune')
+  assert.ok(await page.isChecked('#tune-custom') === false)
+  assert.equal(await text('#tune-left-value'), '24%')
+  assert.equal(await page.locator('#pads-sticks span').first().textContent(), '0.00  0.00')
+  assert.ok(await page.locator('#pads-dialog').evaluate(el => el.scrollWidth <= el.clientWidth &&
+      el.scrollHeight <= el.clientHeight && el.getBoundingClientRect().bottom <= innerHeight))
+  await click('#tune-raw')
+  await page.waitForFunction(() => document.querySelector('#pads-sticks span').textContent.startsWith('0.20'))
+  await click('#tune-measure')
+  assert.ok(await page.isDisabled('#tune-save'))
+  await page.selectOption('#pads-list', '2')
+  assert.match(await text('#tune-note'), /interrupted/)
+  await page.selectOption('#pads-list', '0')
+  await click('#tune-measure')
+  await mock({ pads: [{ ...resting, revision: 9 }, null, null, null] })
+  await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('interrupted'))
+  await click('#tune-measure')
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  assert.match(await text('#tune-note'), /interrupted/)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.waitForSelector('#pads-face[data-active=true]')
+  await click('#tune-measure')
+  await mock({ pads: [null, null, null, null] })
+  await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('interrupted'))
+  assert.ok(await page.isDisabled('#tune-measure'))
+  await mock({ pads: [{ ...resting, buttons: 256 }, null, null, null] })
+  await page.waitForSelector('#pads-face[data-active=true]')
+  await click('#tune-measure')
+  await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('Input detected'))
+  await mock({ pads: [resting, null, null, null] })
+  await click('#tune-measure')
+  await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('Suggested'))
+  assert.equal(await page.inputValue('#tune-left'), '22')
+  assert.equal(await page.inputValue('#tune-right'), '10')
+  assert.equal(await page.inputValue('#tune-trigger'), '6')
+  assert.equal(await page.isChecked('#tune-raw'), false)
+  assert.ok(await page.isChecked('#tune-custom'))
+  await click('#tune-smooth')
+  await page.locator('#tune-vibration').press('Home')
+  await page.selectOption('#tune-face', 'both')
+  await mock({ pads: [{ ...resting, buttons: 0x5008 }, null, null, null] })
+  await page.waitForFunction(() => document.querySelector('#pads-reading').textContent === 'Pressed →  ·  Y  ·  B')
+  assert.equal((await calls('mac_options')).length, beforeTuning)
+  await mock({ fail: 'mac_options' })
+  await click('#tune-save')
+  await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('Could not save'))
+  assert.equal(await page.locator('#pads-dialog img').count(), 0)
+  await mock({ fail: null })
+  await click('#tune-save')
+  await page.waitForSelector('#pads-dialog[open]', { state: 'detached' })
+  const tuned = (await calls('mac_options')).at(-1).args.options.controls
+  assert.deepEqual(tuned.tune, { left: 22, right: 10, trigger: 6, smooth: true })
+  assert.equal(tuned.vibration, 0)
+  assert.equal(tuned.face, 'both')
+  assert.equal(tuned.deadzone, true)
+  await click('[data-page=settings]')
+  await click('#settings-wine')
+  await click('#wine-controller')
+  assert.ok(await page.isDisabled('#pad-deadzone'))
+  assert.match(await text('#pad-tune-note'), /Vibration 0%/)
+  await fits()
+  await click('#pad-hide')
+  assert.deepEqual((await calls('mac_options')).at(-1).args.options.controls.tune, tuned.tune)
+  await click('#pad-hide')
+  await mock({ pads: [null, null, null, null] })
+  await click('#pads-settings')
+  assert.equal(await page.inputValue('#tune-left'), '22')
+  await click('#tune-reset')
+  await click('#pads-close')
+  await click('#pads-settings')
+  assert.equal(await page.inputValue('#tune-left'), '22')
+  await click('#tune-reset')
+  await click('#tune-save')
+  await page.waitForSelector('#pads-dialog[open]', { state: 'detached' })
+  assert.equal((await calls('mac_options')).at(-1).args.options.controls.tune, null)
+  assert.ok(await active('#pad-deadzone'))
+  assert.ok(await page.isChecked('#pad-deadzone'))
+  await click('[data-page=mac]')
   const closedAt = (await calls('mac_gamepads')).length
   assert.equal((await calls('mac_rosetta')).length, 0)
   await click('#rosetta')
@@ -611,7 +694,7 @@ try {
   await fits()
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30, upscaler: 'layer',
-      controls: { layout: 'pc', throttle: 500, triggerKeys: true, flightMouse: true, padWake: true, deadzone: true, hidePointer: true, padMenu: true },
+      controls: { tune: null, face: 'off', vibration: null, layout: 'pc', throttle: 500, triggerKeys: true, flightMouse: true, padWake: true, deadzone: true, hidePointer: true, padMenu: true },
       d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, legacyWeights: true, legacyTriangle: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyLockRecovery: true, legacyVolume: true, legacySize: true, legacyOffsets: true, lightCopy: true, presentMax: 1080, legacyAtomics: true, legacyBallot: true, umax: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, splitWide: true, legacyFocus: true, legacyKeys: true, legacyPressure: true, legacyBudget: true, legacyOutput: true, applePads: true, appleRumble: true, backupBeforePlay: false, legacyReports: true, stereoMix: true, legacyAvx: true, resolution: '1280x720', borderless: true, rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
