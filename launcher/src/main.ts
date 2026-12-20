@@ -614,6 +614,24 @@ function factsHtml(facts: Fact[]): string {
     .join('<span class="cw-fact-sep" aria-hidden="true">·</span>')
 }
 
+// While playing in another window leave the live monitor and warnings
+// running, but stop polling the pad and repainting unrelated controls.
+const QUIET_GAME_KEY = 'causeway.quietGame'
+let quietInGame = false
+let syncPadTimer: (() => void) | undefined
+
+function syncGameFocus(focused = document.hasFocus()): void {
+  const quiet = running() && (document.hidden || !focused) && store(QUIET_GAME_KEY) !== '0'
+  if (quiet === quietInGame) return
+  quietInGame = quiet
+  document.documentElement.classList.toggle('quiet-game', quiet)
+  syncPadTimer?.()
+  if (quiet && padLoop) {
+    window.cancelAnimationFrame(padLoop)
+    padLoop = 0
+  } else if (!quiet && tab === 'settings' && el('pad-check')) startPadCheck()
+}
+
 /* controller navigation (idea from vicestation by nicknrss, gpl-3.0): d-pad moves, a picks, b goes back,
  * lb/rb change page, y plays. only while this window has focus, never while the game runs. */
 function startGamepad(): void {
@@ -666,7 +684,8 @@ function startGamepad(): void {
     else if (b === 12 || b === 14) move(-1)
     else if (b === 13 || b === 15) move(1)
   }
-  window.setInterval(() => {
+  let timer = 0
+  const read = () => {
     if (!document.hasFocus() || running()) return held.clear()
     for (const pad of navigator.getGamepads?.() ?? []) {
       if (!pad || pad.mapping !== 'standard') continue
@@ -678,7 +697,15 @@ function startGamepad(): void {
       }
       return
     }
-  }, 90)
+  }
+  syncPadTimer = () => {
+    if (quietInGame) {
+      if (timer) window.clearInterval(timer)
+      timer = 0
+      held.clear()
+    } else if (!timer) timer = window.setInterval(read, 90)
+  }
+  syncPadTimer()
 }
 
 /** when this launcher first saw the game running (0 = not running) */
@@ -1262,6 +1289,7 @@ function pageMeta(): string {
 }
 
 function updateChrome(): void {
+  syncGameFocus()
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
     if (!btn.classList.contains('nav-item')) continue
     const selected = btn.dataset.tab === tab
@@ -1310,7 +1338,7 @@ function updateChrome(): void {
       text.textContent = 'Closing. The game is saving...'
     } else if (running()) {
       dot.classList.add('live')
-      text.textContent = liveFps === null ? 'GTA VI is running' : `Running · ${fpsText(liveFps)}`
+      text.textContent = liveRateText()
     } else if (starting) {
       dot.classList.add('live')
       text.textContent = 'Starting...'
@@ -2441,7 +2469,7 @@ function padCheckText(): string {
 }
 
 function startPadCheck(): void {
-  if (padLoop) return
+  if (padLoop || quietInGame) return
   const step = () => {
     const host = el('pad-check')
     if (!host || tab !== 'settings') {
@@ -4202,6 +4230,10 @@ function renderMonitor(): string {
   return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing, layout)
 }
 
+function liveRateText(): string {
+  return liveFps === null ? 'GTA VI is running' : `Running · ${fpsText(liveFps)}`
+}
+
 async function pollLog(): Promise<void> {
   if (logPolling) return
   logPolling = true
@@ -4252,10 +4284,15 @@ async function pollLog(): Promise<void> {
         liveFps = next
         for (const host of document.querySelectorAll<HTMLElement>('[data-last-run]')) {
           const current = host.querySelector<HTMLElement>('#live-fps')
-          if (current) current.textContent = next ? `${fpsText(next)} right now` : 'Waiting for frames'
-          else host.innerHTML = lastRunHtml()
+          if (current) {
+            const value = next ? `${fpsText(next)} right now` : 'Waiting for frames'
+            if (current.textContent !== value) current.textContent = value
+          } else host.innerHTML = lastRunHtml()
         }
-        updateChrome()
+        if (quietInGame) {
+          const rate = el('rail-status-text')
+          if (rate && !closing && !snap?.error && rate.textContent !== liveRateText()) rate.textContent = liveRateText()
+        } else updateChrome()
       }
     }
     if (tab === 'monitor') refreshMonitor(running())
@@ -5788,6 +5825,7 @@ function renderSettings(): string {
           ${settingRow('Notify me about friends', 'A Windows notification when a friend sends a request, comes online or hosts co-op, while Causeway is in the back.', toggle('data-pref="notify"', notifyOn(), false))}
           ${settingRow('Sounds', 'A short chime on an achievement and when a friend comes online.', toggle('data-pref="sounds"', soundsOn(), false))}
           ${settingRow('Tray while playing', 'Causeway waits in the tray while the game runs, and comes back when it ends.', toggle('data-pref="tray"', trayOn(), false))}
+          ${settingRow('Quiet while playing', 'Pause controller checks and the status pulse in the background. Live FPS, notifications and the monitor keep working.', toggle('data-pref="quietGame"', store(QUIET_GAME_KEY) !== '0', false))}
         </div>
       </div>
       <div class="adv-section">
@@ -7845,8 +7883,9 @@ function wireEvents(): void {
       return
     }
     if (d.pref) {
-      const key = { notify: NOTIFY_KEY, sounds: SOUNDS_KEY, tray: TRAY_KEY, motion: MOTION_KEY, couch: COUCH_KEY }[d.pref]
+      const key = { notify: NOTIFY_KEY, sounds: SOUNDS_KEY, tray: TRAY_KEY, motion: MOTION_KEY, couch: COUCH_KEY, quietGame: QUIET_GAME_KEY }[d.pref]
       if (key) storeSet(key, checked ? '1' : '0')
+      if (d.pref === 'quietGame') syncGameFocus()
       if (d.pref === 'motion' || d.pref === 'couch') applyMotion()
       return
     }
@@ -8162,7 +8201,10 @@ function wireEvents(): void {
     true,
   )
 
+  document.addEventListener('visibilitychange', () => syncGameFocus())
+  window.addEventListener('blur', () => syncGameFocus(false))
   window.addEventListener('focus', () => {
+    syncGameFocus(true)
     void reload()
       .then(() => redrawPreservingFocus())
       .catch(error => setNotice(error, true))

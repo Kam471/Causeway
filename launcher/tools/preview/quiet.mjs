@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict'
+
+// Exercise the live telemetry path with a real page and no game. The monitor
+// must keep receiving logs while a second screen shows it in the background.
+export async function verifyQuietGame(browser, url, mock) {
+  const page = await browser.newPage({ viewport: { width: 960, height: 680 }, reducedMotion: 'no-preference' })
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  try {
+    await page.route('**/*', r => r.request().url().startsWith(url) ? r.continue() : r.abort())
+    await page.addInitScript(mock.replaceAll('running: false', 'running: true'))
+    await page.addInitScript(() => {
+      localStorage.setItem('causeway.mode', 'advanced')
+      localStorage.setItem('causeway.onboarded', '1')
+      localStorage.setItem('causeway.welcome.v2', '1')
+      localStorage.setItem('causeway.seen', JSON.stringify({ version: '0.1.0', build: 'ab-1230', names: [] }))
+      window.testFocus = false
+      document.hasFocus = () => window.testFocus
+      window.padReads = 0
+      Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => { window.padReads++; return [] } })
+      const intervals = new Set()
+      const put = window.setInterval.bind(window)
+      const remove = window.clearInterval.bind(window)
+      window.setInterval = (fn, ms, ...args) => {
+        const id = put(fn, ms, ...args)
+        if (ms === 90) intervals.add(id)
+        return id
+      }
+      window.clearInterval = id => { intervals.delete(id); remove(id) }
+      window.navTimers = () => intervals.size
+    })
+    await page.goto(url)
+    await page.waitForSelector('.quiet-game #rail-status-dot.live')
+    assert.equal(await page.evaluate(() => window.navTimers()), 0)
+    assert.equal(await page.locator('#rail-status-dot').evaluate(el => getComputedStyle(el).animationName), 'none')
+    await page.click('#tab-monitor')
+    await page.evaluate(() => {
+      window.navChanges = 0
+      const watcher = new MutationObserver(list => { window.navChanges += list.length })
+      watcher.observe(document.querySelector('#tab-monitor'), { attributes: true })
+      const api = window.__TAURI_INTERNALS__
+      const original = api.invoke
+      api.invoke = async (cmd, args) => {
+        if (cmd !== 'read_log') return original(cmd, args)
+        return { stamp: 'quiet', exists: true, offset: 10, reset: true, lines: [
+          new Date().toISOString() + '  INFO larp_gpu::monitor: v1 render=29.00 output=116.00 path=Streamline target=4 focus=1 gpu=88 vram=8400/15000 us=34000,35000',
+        ] }
+      }
+    })
+    await page.waitForFunction(() => document.querySelector('#monitor-metrics')?.textContent.includes('116.0'))
+    assert.match(await page.innerText('#rail-status-text'), /29 FPS/)
+    assert.equal(await page.evaluate(() => window.navChanges), 0)
+    await page.click('#tab-settings')
+    await page.click('#section-activity')
+    const toggle = page.locator('[data-pref="quietGame"]')
+    assert.ok(await toggle.isChecked())
+    const quietSwitch = page.locator('label.switch').filter({ has: toggle })
+    await quietSwitch.click()
+    assert.equal(await toggle.isChecked(), false)
+    assert.equal(await page.evaluate(() => window.navTimers()), 1)
+    assert.equal(await page.evaluate(() => localStorage.getItem('causeway.quietGame')), '0')
+    await quietSwitch.click()
+    assert.ok(await toggle.isChecked())
+    assert.equal(await page.evaluate(() => window.navTimers()), 0)
+    await page.click('#section-controls')
+    await page.waitForSelector('#pad-check')
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await page.evaluate(() => window.padReads), 0)
+    for (const focused of [true, true, false, false, true]) {
+      await page.evaluate(flag => {
+        window.testFocus = flag
+        window.dispatchEvent(new Event(flag ? 'focus' : 'blur'))
+      }, focused)
+      assert.equal(await page.evaluate(() => window.navTimers()), focused ? 1 : 0)
+    }
+    await page.waitForFunction(() => window.padReads > 0)
+    assert.deepEqual(errors, [])
+  } finally {
+    await page.close()
+  }
+}
