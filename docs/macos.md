@@ -82,7 +82,7 @@ for a given OS, Wine build or GPU.
 | Environment | What was exercised |
 |---|---|
 | [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes, 12 indexed render cases (1×, 2× and 4×) and 176 texture subresources matched, including BC1 and BC7. |
-| [Wine 11 under Rosetta](https://github.com/Kam471/Causeway/actions/runs/50572300175), virtual M1 on macOS 15.8.3 | The extracted app and Windows guest passed paths, x86-64-v3 arithmetic, thread-local storage, clock, exception handling, memory including all 46 write-watch cases and device enumeration. The runner did not test audible playback, a physical controller or D3DMetal. |
+| [Wine 11 under Rosetta](https://github.com/Kam471/Causeway/actions/runs/50574507694), virtual M1 on macOS 15.8.3 | The extracted app and Windows guest passed paths, x86-64-v3 arithmetic, clock, exceptions, four loader workers and a fresh thread after unload, all 46 write-watch cases, device enumeration and restarting silent playback at 48 kHz. The runner did not test audible playback, a physical controller or D3DMetal. |
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. Both presented four frames across two resizes and matched 233,576 pixels in the runtime shader build. Neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
 | Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch matched all 33,153 pixels. |
 | Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
@@ -262,6 +262,12 @@ reports mesh support with Shader Model 6.6, a separate offscreen dispatch must d
 correct green triangle against a blue clear and match all 33,153 pixels. The test
 selects one green output among red ones to catch an incorrect link.
 
+On Shader Model 6.6 with binding tier 3, a compute shader queries four writable
+views into one 515 × 259 texture. The GPU must report 515 × 259, 257 × 129,
+128 × 64 and 64 × 32. The check runs with the selected profile. A failure
+identifies the first incorrect level. The report includes the explicit level
+setting and the number of matches on success.
+
 The frame test reports missing layer requirements together. These include feature level 12.0,
 Shader Model 6.6, enhanced barriers, resource binding tier 3, wave operations, 64-bit integers
 and additional typed UAV loads. It also fails if mesh draws would be dropped. A diagnostic
@@ -438,6 +444,12 @@ The opt-in path implements workarounds based on
   concurrently. This can briefly delay submission during initialization. Compare
   `LARP_METAL_VIEW_FILLS=0` only on the same hardware and driver. This race has not
   been reproduced on a physical Mac here.
+- **Writable texture sizes** passes an explicit level of zero when querying a
+  writable texture. The view already selects its mip. Some D3DMetal versions
+  return a zero size when that operand is omitted. Read-only queries keep their
+  requested level. This changes the translation key for D3DMetal, so shaders
+  rebuild once. Turn it off (`LARP_METAL_UAV_SIZE=0`) to use the earlier key
+  and queries. Windows and ordinary Wine keep their existing shader caches.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for
   this test. Ordinary depth and stencil testing still apply.
 - Keep indirect counters in the existing mapped buffer so CPU zeroing works even when
@@ -446,7 +458,7 @@ The opt-in path implements workarounds based on
 These changes require a guest built with the switch. A line in **Console** shows the
 selected compatibility profile during **D3D12 frame**. The profile identifies the
 requested workarounds. It cannot identify the installed driver. Verify visuals on a real
-Mac before relying on these changes. No shader translation key changed.
+Mac before relying on these changes.
 
 ### Start with a smaller workload
 

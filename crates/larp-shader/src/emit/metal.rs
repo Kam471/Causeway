@@ -1,0 +1,117 @@
+//! D3DMetal compatibility probes using the layer's DXIL writer.
+use super::bitcode::{Attr, Term, V};
+use super::shader::Shader;
+
+/// A writable view already selects a single mip. D3DMetal can return a
+/// zero size when the nominally unused level operand is undefined.
+/// See WinMac 9f4adbb9, docs/macos.md, "Size queries on writable images".
+fn selected(wine: bool, profile: Option<&str>, setting: Option<&str>) -> bool {
+    wine && profile.map(str::trim) == Some("1")
+        && !setting.is_some_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("off"))
+}
+
+pub fn metal_uav_size() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        selected(
+            super::on_wine(),
+            std::env::var("LARP_D3DMETAL").ok().as_deref(),
+            std::env::var("LARP_METAL_UAV_SIZE").ok().as_deref(),
+        )
+    })
+}
+
+/// Included by shader_cache::build only for the translated Metal variant.
+/// Bump this tag when the corresponding lowering changes.
+pub fn metal_cache_tag() -> &'static [u8] {
+    if metal_uav_size() {
+        b"metal-uav-size-v1\0"
+    } else {
+        b""
+    }
+}
+
+pub(super) fn view_level(s: &mut Shader, mip: V, uav: bool, enabled: bool) -> V {
+    if uav && enabled { s.m.i32(0) } else { mip }
+}
+
+/// Report the dimensions of four writable 2D mip views at slots 0..4
+/// through a raw buffer at u0 in the root descriptor space.
+pub fn image_dimensions_probe(level_zero: bool) -> Vec<u8> {
+    let mut s = Shader::new(false);
+    s.threads = Some([1, 1, 1]);
+    let block = s.entry;
+    let result = s.root_uav_handle(0);
+    let undef = s.m.undef(s.t.i32);
+    let mip = view_level(&mut s, undef, true, level_zero);
+    let dims = s.m.named_struct("dx.types.Dimensions", vec![s.t.i32; 4]);
+    let pair = s.m.i8(3);
+    let alignment = s.m.i32(4);
+    for slot in 0..4 {
+        let index = s.m.i32(slot);
+        let texture = s.heap_handle(block, index, false, false, (2 | 0x1000, 0x409));
+        let size = s.op(
+            block,
+            "getDimensions",
+            Attr::ReadOnly,
+            dims,
+            72,
+            &[texture, mip],
+        );
+        let width = s.m.extract(block, size, 0);
+        let height = s.m.extract(block, size, 1);
+        let offset = s.m.i32(8 * slot);
+        s.op(
+            block,
+            "rawBufferStore.i32",
+            Attr::NoUnwind,
+            s.t.void,
+            140,
+            &[
+                result, offset, undef, width, height, undef, undef, pair, alignment,
+            ],
+        );
+    }
+    s.m.terminate(block, Term::Ret);
+    s.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enable_the_size_fix_only_for_the_selected_wine_profile() {
+        for value in [None, Some("1"), Some("on")] {
+            assert!(selected(true, Some(" 1 "), value));
+            assert!(!selected(false, Some("1"), value));
+            assert!(!selected(true, None, value));
+            assert!(!selected(true, Some("0"), value));
+        }
+        for value in ["0", "OFF", " off "] {
+            assert!(!selected(true, Some("1"), Some(value)));
+        }
+        assert_eq!(metal_cache_tag().is_empty(), !metal_uav_size());
+    }
+
+    #[test]
+    fn writable_view_uses_zero_but_read_only_mips_keep_their_operand() {
+        let mut s = Shader::new(false);
+        let level = s.m.i32(3);
+        let zero = s.m.i32(0);
+        let undef = s.m.undef(s.t.i32);
+        assert_eq!(view_level(&mut s, level, false, true), level);
+        assert_eq!(view_level(&mut s, undef, true, false), undef);
+        assert_eq!(view_level(&mut s, undef, true, true), zero);
+        let ordinary = image_dimensions_probe(false);
+        let metal = image_dimensions_probe(true);
+        assert_ne!(ordinary, metal);
+        for mut code in [ordinary, metal] {
+            assert!(crate::Container::parse(&code).is_ok());
+            use super::super::validator::Validator;
+            if let Ok(mut validator) = Validator::load(Validator::default_path().as_deref()) {
+                validator.validate(&mut code).expect("dimensions DXIL");
+            }
+        }
+    }
+}

@@ -121,9 +121,10 @@ impl Expectation {
                         && facts["present"] == true
                         && facts["composition"] == true
                         && facts["indirectWords"] == 1280
+                        && facts["mipViews"] == 4
                         && facts["meshLinked"] == true
                         && facts["meshPixels"] == 33153,
-                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments and mesh readback."
+                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments, writable textures and mesh readback."
                 );
             }
             Self::Check(expected) => {
@@ -188,6 +189,7 @@ mod tests {
             DXGI: Present accepted four frames across two buffer resizes.\n\
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
+            D3D12: writable texture sizes matched all 4 mip views.\n\
             D3D12: translated and linked the synthetic mesh.\n\
             D3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n\
             Guest checks passed.\n";
@@ -198,6 +200,7 @@ mod tests {
             "indirect clamp",
             "DXGI:",
             "two buffer resizes",
+            "writable texture sizes",
             "translated and linked",
             "translated mesh dispatch",
             "33153 pixels.\nGuest",

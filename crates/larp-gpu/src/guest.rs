@@ -20,6 +20,8 @@ use windows::{
 
 use crate::host;
 
+mod images;
+
 // Odd dimensions on both sides of a 256-byte pitch boundary. Change the
 // scissor even when the size is identical so a stale back buffer fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +160,33 @@ pub(crate) fn resource(
         )?;
     }
     result.context("D3D12 returned no resource")
+}
+
+pub(crate) fn buffer(
+    device: &ID3D12Device,
+    heap: D3D12_HEAP_TYPE,
+    state: D3D12_RESOURCE_STATES,
+    size: u64,
+) -> Result<ID3D12Resource> {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: if heap == D3D12_HEAP_TYPE_DEFAULT {
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+        } else {
+            D3D12_RESOURCE_FLAG_NONE
+        },
+        ..Default::default()
+    };
+    resource(device, heap, &desc, state)
 }
 
 /// Submit one self-contained diagnostic. The caller must move all objects
@@ -603,6 +632,7 @@ pub fn check(present: bool) -> Result<()> {
     println!("D3D12: composition and overlay pipelines created.");
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
     mesh_probe(&device, caps.mesh).context("translated mesh check")?;
+    images::check(&device, caps).context("writable texture dimensions")?;
     ensure!(
         missing.is_empty(),
         "layer graphics requirements unmet: {}",
@@ -678,5 +708,10 @@ fn warp_checks_translated_mesh() -> Result<()> {
         D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device)?;
     }
     let device = device.context("no WARP device")?;
-    mesh_probe(&device, crate::hostcaps::of(&device).mesh)
+    let caps = crate::hostcaps::of(&device);
+    if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
+        images::dimensions(&device, false)?;
+        images::dimensions(&device, true)?;
+    }
+    mesh_probe(&device, caps.mesh)
 }

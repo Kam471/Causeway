@@ -384,6 +384,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Avoid missing texture data while D3DMetal fills a descriptor heap.',
     detail: 'Keep native command submission separate from shader-visible view heap creation and bulk null copies. Other queues can still submit together.',
   },
+  LARP_METAL_UAV_SIZE: {
+    fps: 'not measured', risk: 'watch', why: 'D3DMetal can report zero width and height for writable textures.',
+    speed: 'meh', picture: 'meh', pictureText: 'may fix missing detail',
+    simple: 'Ask for sizes at the level selected by each writable texture view.',
+    detail: 'This sets an explicit mip operand for writable texture queries on D3DMetal. Toggling it switches shader caches. Windows and other Wine profiles keep their existing shaders.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

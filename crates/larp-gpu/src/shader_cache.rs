@@ -120,6 +120,8 @@ fn build() -> &'static [u8; 32] { // larp-fast-build
             hash.update(&host_float.to_le_bytes());
             hash.update(&[0]);
         }
+        // Empty on Windows, ordinary Wine and the original lowering.
+        hash.update(larp_shader::emit::metal_cache_tag());
         // larp-fast-key-end
         *hash.finalize().as_bytes()
     })

@@ -165,6 +165,14 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["indirectWords", "indirectMode", "indirectParts"],
             );
             observe(
+                r"D3D12: explicit writable texture level (true|false)\.",
+                &["explicitMip"],
+            );
+            observe(
+                r"D3D12: writable texture sizes matched all (4) mip views\.",
+                &["mipViews"],
+            );
+            observe(
                 r"D3D12: translated mesh dispatch, fence and readback matched all (33153) pixels\.",
                 &["meshPixels"],
             );
@@ -218,6 +226,7 @@ mod tests {
             D3D12: shader model 5.1, enhanced barriers false, binding tier 3 true, typed UAV loads true.\r\n\
             D3D12: wave operations true (8 to 32 lanes), 64-bit integers true, mesh shaders false.\r\n\
             D3D12: DXR tier 1.1 false, barycentrics false, stencil reference output true, GPU upload heaps false.\r\n\
+            D3D12: explicit writable texture level false.\r\n\
             D3D12: Wine shader helpers true.\r\n\
             D3D12: composition and overlay pipelines created.\r\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\r\n\
@@ -241,8 +250,12 @@ mod tests {
         assert_eq!(result["framePixels"], 233576);
         assert!(result.get("present").is_none());
         assert!(result.get("meshPixels").is_none());
+        assert!(result.get("mipViews").is_none());
+        assert_eq!(result["explicitMip"], false);
         log.push_str("DXGI: Present accepted four frames across two buffer resizes.\nD3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n");
+        log.push_str("D3D12: writable texture sizes matched all 4 mip views.\n");
         let completed = extract(Action::Graphics, &log);
+        assert_eq!(completed["mipViews"], 4);
         assert_eq!(completed["meshPixels"], 33153);
         assert_eq!(completed["present"], true);
         assert!(!completed.to_string().contains("private"));

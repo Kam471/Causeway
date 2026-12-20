@@ -73,6 +73,8 @@ const fields = {
     indirectMode: ['Indirect arguments', oneOf('parallel', 'serial', 'precompiled')],
     indirectParts: ['Indirect parts', oneOf(2, 4)],
     indirectWords: ['Indirect words matched', oneOf(1280)],
+    explicitMip: ['Explicit writable texture level', bool],
+    mipViews: ['Writable mip sizes matched', oneOf(4)],
     meshLinked: ['Translated mesh linked', bool],
     meshPixels: ['Mesh pixels matched', oneOf(33153)],
   },

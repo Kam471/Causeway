@@ -11,7 +11,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyViews: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyViews: boolean; legacySize: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
 }
 type Overview = {
@@ -137,6 +137,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-mesh').checked = !snapshot.options.legacyMesh
   $<HTMLInputElement>('mesh-link').checked = !snapshot.options.legacyLink
   $<HTMLInputElement>('metal-views').checked = !snapshot.options.legacyViews
+  $<HTMLInputElement>('metal-size').checked = !snapshot.options.legacySize
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('wine-tls').checked = !snapshot.options.legacyTls
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
@@ -319,6 +320,7 @@ function saveOptions(baseline = false) {
     legacyMesh: !$<HTMLInputElement>('metal-mesh').checked,
     legacyLink: !$<HTMLInputElement>('mesh-link').checked,
     legacyViews: !$<HTMLInputElement>('metal-views').checked,
+    legacySize: !$<HTMLInputElement>('metal-size').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     legacyTls: !$<HTMLInputElement>('wine-tls').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,

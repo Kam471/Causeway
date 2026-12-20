@@ -224,6 +224,10 @@
           <div class="detail"><label for="metal-views">Protect view heap fills</label><p id="metal-views-note">Keep queue submissions apart from bulk descriptor copies.</p></div>
           <input type="checkbox" role="switch" id="metal-views" aria-describedby="metal-views-note">
         </div>
+        <div class="row">
+          <div class="detail"><label for="metal-size">Writable texture sizes</label><p id="metal-size-note">Use an explicit mip on D3DMetal. Switching rebuilds shaders on first use.</p></div>
+          <input type="checkbox" role="switch" id="metal-size" aria-describedby="metal-size-note">
+        </div>
       </div>
       <p class="hint" id="saved" role="status">Changes save on this Mac. Your Windows settings stay separate.</p>
       <h2>Show in Finder</h2>

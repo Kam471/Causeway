@@ -6,7 +6,7 @@ use super::{Budget, CHECK, IN_PARTS, make_for, record_clamp_at, split};
 use crate::{guest, host};
 use anyhow::{Context, Result, ensure};
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use crate::guest::buffer;
 
 const WORDS: usize = 1280;
 const BYTES: u64 = WORDS as u64 * 4;
@@ -143,33 +143,6 @@ fn verify(words: &[u32], parts: u32) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn buffer(
-    device: &ID3D12Device,
-    heap: D3D12_HEAP_TYPE,
-    state: D3D12_RESOURCE_STATES,
-    size: u64,
-) -> Result<ID3D12Resource> {
-    let desc = D3D12_RESOURCE_DESC {
-        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-        Width: size,
-        Height: 1,
-        DepthOrArraySize: 1,
-        MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-        Flags: if heap == D3D12_HEAP_TYPE_DEFAULT {
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
-        } else {
-            D3D12_RESOURCE_FLAG_NONE
-        },
-        ..Default::default()
-    };
-    guest::resource(device, heap, &desc, state)
 }
 
 pub(crate) fn check(device: &ID3D12Device) -> Result<()> {

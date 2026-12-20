@@ -13466,6 +13466,10 @@ impl<'a> Lower<'a> {
             } else {
                 addr_val(self, 0)?
             };
+            // larp-fast-key-begin
+            // A separate cache tag only for the active D3DMetal variant.
+            let mip = super::metal::view_level(&mut self.s, mip, uav, super::metal_uav_size());
+            // larp-fast-key-end
             let i32t = self.s.t.i32;
             let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
             let d = self
