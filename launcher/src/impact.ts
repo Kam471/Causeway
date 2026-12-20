@@ -459,6 +459,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Use the existing CrossOver bottle chosen in the Mac launcher.',
     detail: 'The Mac launcher checks the bottle and passes its name to the standard CrossOver wrapper. Turn off only for custom wrappers that honor WINEPREFIX. No effect on Windows.',
   },
+  LARP_APPLE_BACKUP: {
+    fps: 'not measured', risk: 'watch', why: 'Making copies takes disk space and can delay launch.',
+    speed: 'meh', ...SAME,
+    simple: 'Keep a copy of each changed Mac save folder before playing.',
+    detail: 'The Mac launcher verifies existing copies, saves changed folders and stops before starting Wine on a backup error. Copies stay until removed in Finder. No effect on Windows.',
+  },
   LARP_WINE_PCM_FOLLOW: {
     fps: 'not measured', risk: 'watch', why: 'Requires Stereo for spatial audio. Switching endpoints can interrupt playback briefly.',
     speed: 'meh', ...SAME,

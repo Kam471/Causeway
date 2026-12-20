@@ -1,12 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
 
-type Backup = { id: string; slot: string; time: number; previous: boolean; files: number; bytes: number }
+type Backup = { id: string; slot: string; time: number; previous: boolean; automatic: boolean; files: number; bytes: number }
 type Catalog = { slots: string[]; copies: Backup[]; message: string; incomplete: number }
 type Operation = { kind: 'list' } | { kind: 'backup'; slot: string } | { kind: 'verify' | 'restore'; id: string }
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 function describe(copy: Backup) {
-  return [when.format(copy.time), copy.slot, copy.previous ? 'Before restore' : 'Manual'].join(' · ')
+  return [when.format(copy.time), copy.slot, copy.previous ? 'Before restore' : copy.automatic ? 'Before Play' : 'Manual'].join(' · ')
 }
 
 function row(copy?: Backup) {

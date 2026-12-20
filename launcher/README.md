@@ -96,7 +96,7 @@ The Mac build uses a native title bar, the system appearance and application men
 | --- | --- |
 | **Mac setup** | Reads the chip, OS, memory and Metal feature support. The smaller test preset and shared memory limits are opt-in. |
 | **Check Rosetta** | Available in the test kit or with the `build.sh --rosetta` flag. Runs a signed Intel helper on request, checking the translation and arithmetic separately. |
-| **Saves** | [Back up, verify or restore](../docs/macos.md#back-up-and-restore-saves) a local save folder after closing the game. Restore keeps the old files in a separate backup. |
+| **Saves** | [Back up, verify or restore](../docs/macos.md#back-up-and-restore-saves) a local save folder after closing the game. Enable **Back up before Play** to protect all changed folders on launch. Restore keeps the old files in a separate backup. |
 | **Test controllers** | Shows live gamepad input while focused. **Test vibration** requests a single short pulse from the selected controller. |
 | **Check Metal** | Runs the linked native Metal library with synthetic inputs. Neither Wine nor game files are required. |
 | **Wine prefix → New…** | After confirmation, a selected Wine installation initializes a fresh 64-bit prefix. Selecting CrossOver.app instead offers [**CrossOver bottle**](../docs/macos.md#use-a-crossover-bottle) for an existing private bottle. |

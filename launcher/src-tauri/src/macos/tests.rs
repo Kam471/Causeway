@@ -1140,3 +1140,50 @@ fn synthetic_install_maps_into_disposable_directories_without_execution() {
     assert_eq!(profile.cache_dir(&dirs).read_dir().unwrap().count(), 0);
     assert_eq!(fs::read(program).unwrap(), original);
 }
+
+#[test]
+fn opt_in_backup_precedes_play_and_never_blocks_the_game_free_checks() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    assert!(!profile.options.backup_before_play);
+    let wine = home.0.join("wine64");
+    let marker = home.0.join("prefix/spawned");
+    fs::write(&wine, "#!/bin/sh\n: > \"$WINEPREFIX/spawned\"\n").unwrap();
+    let live = dirs.data.join(format!("{:08X}", 9)).join("saves");
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("file"), b"protected").unwrap();
+    symlink(&home.0, live.join("symlink")).unwrap();
+    let mut session = Session::default();
+    let mut start = |action, enabled| {
+        profile.options.backup_before_play = enabled;
+        session.start(&dirs, &profile, action)?;
+        let start = Instant::now();
+        while session.active().unwrap() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(marker.is_file());
+        fs::remove_file(&marker).unwrap();
+        session.status()
+    };
+    start(Action::Runtime, true).unwrap();
+    start(Action::Preflight, true).unwrap();
+    if saves::backup_override() != Some(true) {
+        start(Action::Play, false).unwrap();
+    }
+    assert!(!saves::folder(&dirs).exists());
+    if saves::backup_override() != Some(false) {
+        let error = start(Action::Play, true).err().unwrap();
+        assert!(error.to_string().contains("Play stopped"));
+        assert!(!marker.exists());
+        fs::remove_file(live.join("symlink")).unwrap();
+        let first = start(Action::Play, true).unwrap();
+        assert!(first.output.contains("New 1 · Reused 0"));
+        let second = start(Action::Play, true).unwrap();
+        assert!(second.output.contains("New 0 · Reused 1"));
+        let records = saves::manage(&dirs, saves::Request::List).unwrap();
+        assert_eq!(records.copies.len(), 1);
+        assert!(records.copies[0].automatic);
+    }
+}

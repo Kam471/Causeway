@@ -14,7 +14,7 @@ use larp_core::{config::MacDirs, ensure_outside_repo};
 use rustix::fs::{RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 
-use super::session::profile_lock;
+use super::session::{ProfileLock, profile_lock};
 use tree::{Contents, create, directory, names, require, scan};
 
 const COPIES: &str = "save-backups";
@@ -44,6 +44,7 @@ pub(super) struct Item {
     pub slot: String,
     pub time: i64,
     pub previous: bool,
+    pub automatic: bool,
     pub files: u64,
     pub bytes: u64,
 }
@@ -81,7 +82,7 @@ fn timestamp(id: &str) -> Option<i64> {
     let (time, tag) = id.split_once('-')?;
     (time.len() == 19
         && time.bytes().all(|v| v.is_ascii_digit())
-        && matches!(tag, "manual" | "previous"))
+        && matches!(tag, "manual" | "previous" | "play"))
     .then_some(())?;
     Some(time.parse::<i64>().ok()? / 1_000_000)
 }
@@ -131,6 +132,7 @@ fn catalog(support: &File, message: &'static str) -> Result<Catalog> {
                 slot: info.slot,
                 time,
                 previous: id.ends_with("-previous"),
+                automatic: id.ends_with("-play"),
                 files: info.contents.files,
                 bytes: info.contents.bytes,
             });
@@ -151,11 +153,10 @@ fn get_or_create(parent: &File, name: &str) -> Result<File> {
     }
 }
 
-fn record(stage: &File, slot: &str, contents: Contents, previous: bool) -> Result<String> {
+fn record(stage: &File, slot: &str, contents: Contents, tag: &str) -> Result<String> {
     let time = Utc::now()
         .timestamp_nanos_opt()
         .context("Check your Mac clock")?;
-    let tag = if previous { "previous" } else { "manual" };
     let id = format!("{time:019}-{tag}");
     ensure!(timestamp(&id).is_some(), "Check your Mac clock.");
     let info = Record {
@@ -197,7 +198,12 @@ fn copy(source: &File, stage: &File, slot: &str) -> Result<Contents> {
     Ok(saved)
 }
 
-fn change(dirs: &MacDirs, support: &File, request: Request) -> Result<&'static str> {
+enum Change<'a> {
+    Backup { slot: &'a str, automatic: bool },
+    Restore { id: &'a str },
+}
+
+fn change(dirs: &MacDirs, support: &File, request: Change<'_>) -> Result<&'static str> {
     let copies = get_or_create(support, COPIES)?;
     let temp = tempfile::Builder::new()
         .prefix(".pending-")
@@ -205,18 +211,23 @@ fn change(dirs: &MacDirs, support: &File, request: Request) -> Result<&'static s
     let name = temp.path().file_name().unwrap().to_owned();
     let stage = directory(&copies, &name)?.context("Cannot open the staging folder")?;
     let (id, message) = match request {
-        Request::Backup { slot } => {
-            ensure!(valid_slot(&slot), "Choose an existing save folder.");
-            let title = require(&require(support, "data")?, &slot)?;
-            let saved = copy(&require(&title, SAVES)?, &stage, &slot)?;
-            let id = record(&stage, &slot, saved, false)?;
+        Change::Backup { slot, automatic } => {
+            ensure!(valid_slot(slot), "Choose an existing save folder.");
+            let title = require(&require(support, "data")?, slot)?;
+            let saved = copy(&require(&title, SAVES)?, &stage, slot)?;
+            let id = record(
+                &stage,
+                slot,
+                saved,
+                if automatic { "play" } else { "manual" },
+            )?;
             (
                 id,
                 "Backed up and verified all files in the selected save folder.",
             )
         }
-        Request::Restore { id } => {
-            let (info, source) = load(&copies, &id)?;
+        Change::Restore { id } => {
+            let (info, source) = load(&copies, id)?;
             let saved = copy(&source, &stage, &info.slot)?;
             ensure!(
                 saved == info.contents,
@@ -226,7 +237,7 @@ fn change(dirs: &MacDirs, support: &File, request: Request) -> Result<&'static s
             let title = get_or_create(&data, &info.slot)?;
             if let Some(current) = directory(&title, SAVES.as_ref())? {
                 let old = scan(&current, None, &info.slot)?;
-                let id = record(&stage, &info.slot, old, true)?;
+                let id = record(&stage, &info.slot, old, "previous")?;
                 ensure!(
                     directory(&copies, id.as_ref())?.is_none(),
                     "Backup name already exists."
@@ -262,7 +273,6 @@ fn change(dirs: &MacDirs, support: &File, request: Request) -> Result<&'static s
             title.sync_all()?;
             return Ok("Restored the verified copy to its original save folder.");
         }
-        _ => unreachable!(),
     };
     renameat_with(&copies, &name, &copies, id, RenameFlags::NOREPLACE)?;
     let _ = temp.keep();
@@ -282,7 +292,81 @@ pub(super) fn manage(dirs: &MacDirs, request: Request) -> Result<Catalog> {
             check(&source, &info)?;
             "Verified the backup. File names, sizes and contents match."
         }
-        _ => change(dirs, &support, request)?,
+        Request::Backup { slot } => change(
+            dirs,
+            &support,
+            Change::Backup {
+                slot: &slot,
+                automatic: false,
+            },
+        )?,
+        Request::Restore { id } => change(dirs, &support, Change::Restore { id: &id })?,
     };
     catalog(&support, message)
+}
+
+/// A launch override is displayed separately so editing another setting
+/// cannot silently write a one-time choice into the user's profile.
+pub(super) fn backup_override() -> Option<bool> {
+    match std::env::var("LARP_APPLE_BACKUP").ok()?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Protection {
+    pub created: usize,
+    pub reused: usize,
+}
+
+fn matches_saved(support: &File, item: &Item, contents: &Contents) -> Result<bool> {
+    let (record, source) = load(&require(support, COPIES)?, &item.id)?;
+    if record.slot != item.slot || record.contents != *contents {
+        return Ok(false);
+    }
+    check(&source, &record)?;
+    Ok(true)
+}
+
+/// The caller keeps the same profile lock from before this check until
+/// Wine exits. No new user data is written on a first launch. Keep each
+/// successful copy if another folder cannot be protected.
+pub(super) fn before_play(dirs: &MacDirs, _lock: &ProfileLock) -> Result<Protection> {
+    ensure_outside_repo(&dirs.data)?;
+    ensure_outside_repo(&folder(dirs))?;
+    let support = tree::root(&dirs.support)?;
+    let mut result = Protection::default();
+    let catalog = catalog(&support, "")?;
+    for slot in &catalog.slots {
+        let title = require(&require(&support, "data")?, slot)?;
+        let from = require(&title, SAVES)?;
+        let current = scan(&from, None, slot)?;
+        if current.files == 0 {
+            continue;
+        }
+        // Newest per slot. Never reuse from record metadata alone, even
+        // if lengths match. Preserve an unreadable copy for recovery.
+        if let Some(item) = catalog.copies.iter().find(|item| item.slot == *slot)
+            && matches_saved(&support, item, &current).unwrap_or(false)
+        {
+            ensure!(
+                scan(&require(&title, SAVES)?, None, slot)? == current,
+                "Saves changed during verification. Close other writers and retry."
+            );
+            result.reused += 1;
+        } else {
+            change(
+                dirs,
+                &support,
+                Change::Backup {
+                    slot,
+                    automatic: true,
+                },
+            )?;
+            result.created += 1;
+        }
+    }
+    Ok(result)
 }

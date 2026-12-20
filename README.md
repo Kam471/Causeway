@@ -98,7 +98,9 @@ On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → Meshes and rays →
 
 After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alongside the native tests. Add `--loader --files --gamepads` with the test guest and `--audio --spatial` for the two silent playback checks. [Compare two summaries](docs/macos-testing.md#3-compare-the-results) with `node tools/macos/compare.mjs A/summary.json B/summary.json`.
 
-With your own trusted installation selected, [**Game folder → Check imports…**](docs/macos.md#check-game-imports) lists how many imports resolved without starting the game. Keep that log private. Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the game closed. Keep a separate copy before trying **Play**. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
+With your own trusted installation selected, [**Game folder → Check imports…**](docs/macos.md#check-game-imports) lists how many imports resolved without starting the game. Keep that log private.
+
+Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the game closed. To protect changed save folders on each launch, enable **Back up before Play**. Keep a separate copy on another disk. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.
 
 [Mac file locations](docs/macos.md#use-the-launcher) · [Lower settings for a first test](docs/macos.md#start-with-a-smaller-workload) · [Port status](docs/macos.md#what-still-needs-porting) · [Reference projects](docs/macos.md#reference-projects)
 

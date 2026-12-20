@@ -184,6 +184,18 @@ impl Session {
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
+        if action == Action::Play
+            && super::saves::backup_override().unwrap_or(profile.options.backup_before_play)
+        {
+            use std::io::Write;
+            let protection = super::saves::before_play(dirs, &guard)
+                .context("Play stopped before starting Wine. Could not verify a save backup")?;
+            writeln!(
+                log,
+                "Save backups verified before Play. New {} · Reused {}.",
+                protection.created, protection.reused
+            )?;
+        }
         let feedback = match super::feedback::Pipe::for_play(
             &mut command,
             &profile.cache_dir(dirs),

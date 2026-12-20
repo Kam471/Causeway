@@ -10,7 +10,7 @@ type Page = 'play' | 'mac' | 'saves' | 'settings' | 'console'
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
-  seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
+  backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
   legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
@@ -21,6 +21,7 @@ type Overview = {
   architecture: string
   rosetta: boolean
   crossover: boolean
+  backup_override: boolean | null
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   languages: [string, string][]
   locations: Location[]
@@ -178,6 +179,10 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('apple-pads').checked = snapshot.options.applePads
   $<HTMLInputElement>('apple-rumble').checked = snapshot.options.appleRumble
+  $<HTMLInputElement>('backup-before-play').checked = snapshot.backup_override ?? snapshot.options.backupBeforePlay
+  $('backup-note').textContent = snapshot.backup_override != null
+    ? 'Set by LARP_APPLE_BACKUP for this session. Your saved preference is unchanged.'
+    : 'Create a verified copy of each changed save folder. Pause launch if a backup fails.'
   $<HTMLInputElement>('wine-reports').checked = !snapshot.options.legacyReports
   $<HTMLInputElement>('stereo-mix').checked = snapshot.options.stereoMix
   $<HTMLInputElement>('wine-tls').checked = !snapshot.options.legacyTls
@@ -207,6 +212,7 @@ function render(snapshot: Overview) {
 function controls() {
   const busy = !!pending || session.running
   saves.controls(busy, session.running)
+  $<HTMLInputElement>('backup-before-play').disabled = busy || !overview || overview.backup_override != null
   const problems = overview?.locations.filter(row => row.problem) ?? []
   const canCheck = !!overview && !problems.some(row => row.selection !== 'game')
   button('metal').classList.toggle('suggested', !metal && !canCheck)
@@ -234,7 +240,9 @@ function controls() {
   if (!overview?.options.stereoMix) $<HTMLInputElement>('follow-output').disabled = true
   if (!overview?.hardware.limits && !overview?.options.sharedLimits) $<HTMLInputElement>('limits').disabled = true
   const kind = select('test-kind').value
-  $('readiness').textContent = session.running ? 'Wine is running. Open Console to follow the log.'
+  const protecting = pending === 'play' && (overview?.backup_override ?? overview?.options.backupBeforePlay)
+  $('readiness').textContent = protecting ? 'Checking save backups before starting Wine…'
+    : session.running ? 'Wine is running. Open Console to follow the log.'
     : !canCheck && overview?.crossover ? 'Choose the package and an existing CrossOver bottle to test without a game.'
     : !canCheck ? 'Choose the package, Wine and prefix to test without a game.'
       : testNotes.get(kind) ?? (problems.length ? 'Test the layer now or choose a game folder to enable Play.'
@@ -420,6 +428,8 @@ function runMetal() {
 
 function saveOptions(baseline = false) {
   const options: Options = {
+    backupBeforePlay: overview?.backup_override != null
+      ? overview.options.backupBeforePlay : $<HTMLInputElement>('backup-before-play').checked,
     seriesS: select('console-model').value === 's',
     frameRate: Number(select('rate').value) || null,
     language: select('language').value || null,
@@ -518,6 +528,7 @@ document.addEventListener('click', event => {
     case 'wine-output': source = 'wine'; renderConsole(); break
   }
 })
+$('backup-before-play').addEventListener('change', () => saveOptions())
 $('options').addEventListener('change', () => saveOptions())
 $('wine-options').addEventListener('change', () => saveOptions())
 $('rosetta-options').addEventListener('change', () => saveOptions())

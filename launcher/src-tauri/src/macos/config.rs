@@ -101,6 +101,7 @@ pub struct Options {
     pub legacy_output: bool,
     pub apple_pads: bool,
     pub apple_rumble: bool,
+    pub backup_before_play: bool,
     pub stereo_mix: bool,
     pub legacy_avx: bool,
     pub shared_limits: bool,

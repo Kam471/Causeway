@@ -234,3 +234,84 @@ fn cross_process_profile_lock_excludes_save_operations_and_empty_saves_are_refus
     drop(lock);
     h.verify(&id).unwrap();
 }
+
+impl Home {
+    fn protect(&self) -> Result<Protection> {
+        let lock = profile_lock(&self.dirs)?;
+        before_play(&self.dirs, &lock)
+    }
+}
+
+#[test]
+fn play_reuses_only_verified_copies_and_handles_all_live_folders() {
+    let h = Home::new();
+    assert_eq!(h.protect().unwrap(), Protection::default());
+    assert!(!folder(&h.dirs).exists());
+    h.put(".DS_Store", b"finder");
+    assert_eq!(h.protect().unwrap(), Protection::default());
+    assert!(!folder(&h.dirs).exists());
+    h.put("save/start", b"first");
+    let manual = h.snapshot();
+    let other = h.dirs.data.join(format!("{:08X}", 8)).join(SAVES);
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("entry"), b"second").unwrap();
+    assert_eq!(
+        h.protect().unwrap(),
+        Protection {
+            created: 1,
+            reused: 1
+        }
+    );
+    assert_eq!(
+        h.protect().unwrap(),
+        Protection {
+            created: 0,
+            reused: 2
+        }
+    );
+    let copies = manage(&h.dirs, List).unwrap().copies;
+    assert_eq!(copies.len(), 2);
+    let previous = copies.iter().find(|item| item.automatic).unwrap();
+    assert!(!previous.previous);
+    assert_ne!(previous.slot, h.slot);
+    let path = h.copy_dir(&previous.id).join(SAVES).join("entry");
+    fs::write(&path, b"broken").unwrap();
+    assert!(h.verify(&previous.id).is_err());
+    h.put("save/start", b"later");
+    assert_eq!(
+        h.protect().unwrap(),
+        Protection {
+            created: 2,
+            reused: 0
+        }
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"broken");
+    assert_eq!(
+        h.protect().unwrap(),
+        Protection {
+            created: 0,
+            reused: 2
+        }
+    );
+    h.verify(&manual).unwrap();
+    let copies = manage(&h.dirs, List).unwrap().copies;
+    assert_eq!(copies.len(), 4);
+    let automatic = copies.iter().find(|item| item.slot == h.slot).unwrap();
+    assert!(automatic.automatic);
+    h.put("save/start", b"other");
+    h.restore(&automatic.id).unwrap();
+    assert_eq!(contents(&h.live, "save/start"), b"later");
+    assert_eq!(contents(&other, "entry"), b"second");
+}
+
+#[test]
+fn an_unsafe_live_folder_stops_protection_and_keeps_the_last_copy() {
+    let h = Home::new();
+    h.put("entry", b"good");
+    let id = h.snapshot();
+    symlink(h.home.path(), h.live.join("nested")).unwrap();
+    assert!(h.protect().is_err());
+    h.verify(&id).unwrap();
+    assert_eq!(manage(&h.dirs, List).unwrap().copies.len(), 1);
+    assert_eq!(contents(&h.live, "entry"), b"good");
+}

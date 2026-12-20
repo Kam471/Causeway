@@ -438,7 +438,7 @@ or patch either one. A file header check cannot establish authenticity or game c
 The Mac launcher passes the console model, intro choice, optional frame cap and in-game
 menu language directly. It uses the package's `shader-replace-200` directory if present.
 Absent replacements select the translator fallback. Windows script presets, automatic
-precompilation, automatic backups, co-op, native mods, add-ons and updates are unavailable in this preview.
+precompilation, co-op, native mods, add-ons and updates are unavailable in this preview.
 Play disables the layer’s VISE and native mod loaders even if the selected Windows folder
 contains those add-ons. Keep the test guest in a separate folder to avoid loading external
 graphics proxies.
@@ -515,6 +515,17 @@ and checks the file names, lengths and contents against the source. **Verify** c
 an existing backup against its original SHA-256 record. You can do this without Wine.
 The launcher locks its profile during each operation. A separate Wine session started
 outside Causeway cannot see that lock.
+
+**Back up before Play** is off by default. Enable it to check every nonempty save folder
+before starting Wine. For each folder the launcher verifies and reuses the most recent
+matching copy, or makes a new **Before Play** backup. Console shows the counts of new
+and reused copies. If a folder cannot be protected, Play stops. Fix the problem and
+try again. Backups stay on this Mac until you remove them in Finder. Each changed folder
+takes space for one full copy. Layer tests and **Check imports…** skip this step.
+
+For a one-time override, start the app executable with `LARP_APPLE_BACKUP=1` or
+`LARP_APPLE_BACKUP=0`. The switch shows the override until you quit. Your saved
+preference stays unchanged.
 
 **Restore** asks for confirmation and verifies a fresh copy before replacing anything.
 On a volume that supports atomic directory exchange, the current saves become a
