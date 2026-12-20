@@ -343,7 +343,7 @@ fn quoted_content(val: &str) -> Option<&str> {
 /// the layer reads, or a quoted number in the layer's own range. Anything
 /// else (a hand-edited launcher.json included) is refused by `set` and skipped
 /// by `rewrite`, on top of the generic `safe_value` quoted-string check.
-fn optional_allowed(name: &str, val: &str) -> bool {
+pub(crate) fn optional_allowed(name: &str, val: &str) -> bool {
     let content = quoted_content(val).map(str::trim).unwrap_or("");
     match name {
         NGX_PACING | FG_REPORT | FPS_MONITOR | WARM_PROFILES | RETIRE_GROUPS | XMA_BLOCK_COPY | BT_HAPTICS | MIXER_GUARD => matches!(content, "0" | "1"),

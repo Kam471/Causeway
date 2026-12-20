@@ -418,6 +418,7 @@ struct Bindings {
     key_strength: f32,
     /// Independent Z/X levels are only defined on the built-in layout.
     pressure_keys: bool,
+    dpad_keys: bool,
     gas_rise_ms: u16,
 }
 
@@ -489,6 +490,7 @@ fn parse(file: &str) -> Result<Bindings, String> {
         flight_mouse: false,
         key_strength: strength::FULL,
         pressure_keys: false,
+        dpad_keys: false,
         gas_rise_ms: 0,
     };
     for (i, line) in file.lines().enumerate() {
@@ -707,6 +709,8 @@ fn config() -> Option<&'static Bindings> {
                     apply_env(&mut b);
                     b.pressure_keys = file.is_none()
                         && std::env::var("LARP_TRIGGER_KEYS").is_ok_and(|v| flag(&v) == Some(true));
+                    b.dpad_keys = file.is_none()
+                        && std::env::var("LARP_DPAD_KEYS").is_ok_and(|v| flag(&v) == Some(true));
                     if file.is_none() && b.driving {
                         b.gas_rise_ms = std::env::var("LARP_GAS_RISE_MS").map_or(0, |v| super::pedal::rise_ms(&v));
                     }
@@ -730,6 +734,7 @@ fn config() -> Option<&'static Bindings> {
                         aircraft = b.aim.aircraft,
                         key_strength = %strength::text(b.key_strength),
                         pressure_keys = b.pressure_keys,
+                        dpad_keys = b.dpad_keys,
                         gas_rise_ms = b.gas_rise_ms,
                         "mouse and keyboard: direct layout active"
                     );
@@ -758,8 +763,42 @@ pub(crate) fn hides_cursor() -> bool {
     enabled() && !MENU_OPEN.load(Relaxed) && (crate::mouselook::captured() || mouse().centered)
 }
 
+// PengVIn 5ce472e uses a mouse chord. The built-in layout already uses
+// both side buttons for puzzle sticks. Keep them and use left Alt only.
+fn nav_direction(key: u8) -> u32 {
+    match key {
+        b'W' => UP,
+        b'S' => DOWN,
+        b'A' => LEFT,
+        b'D' => RIGHT,
+        _ => 0,
+    }
+}
+
+fn nav_keys(held: impl Fn(u8) -> bool, captured: &mut u32) -> u32 {
+    let alt = held(0xA4);
+    if !alt && *captured == 0 {
+        return 0;
+    }
+    let down = b"WASD".iter().copied().filter(|&k| held(k)).map(nav_direction).fold(0, |a, b| a | b);
+    if !alt {
+        // Lifting the modifier before W must not accelerate or start walking.
+        *captured &= down;
+        return 0;
+    }
+    *captured = down;
+    let mut result = down;
+    for pair in [UP | DOWN, LEFT | RIGHT] {
+        if down & pair == pair {
+            result &= !pair;
+        }
+    }
+    result
+}
+
 #[derive(Default)]
 struct Mouse {
+    nav_captured: u32,
     pressure: super::pressure::Keys,
     pedal: super::pedal::Pedal,
     window: usize,
@@ -788,7 +827,8 @@ impl Mouse {
         } else {
             Default::default()
         };
-        *self = Self { window, pedal, pressure: std::mem::take(&mut self.pressure), ..Self::default() };
+        let nav_captured = if window != 0 && window == self.window { self.nav_captured } else { 0 };
+        *self = Self { window, pedal, nav_captured, pressure: std::mem::take(&mut self.pressure), ..Self::default() };
     }
 }
 
@@ -1081,7 +1121,14 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     static START: OnceLock<Instant> = OnceLock::new();
     let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
     let wheel_key = wheel().poll(ms);
+    let nav = if b.dpad_keys {
+        nav_keys(|vk| key_held(keys, vk), &mut m.nav_captured)
+    } else {
+        0
+    };
+    let captured = m.nav_captured;
     let held = |vk: u8| match vk {
+        _ if captured != 0 && captured & nav_direction(vk) != 0 => false,
         _ if ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
         // On the map in `LARP_MAP_MOUSE=wheel` the wheel is the zoom, not the
         // key bound to `WheelUp` / `WheelDown`; the buttons stay the bindings'.
@@ -1117,7 +1164,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     };
     let mut buttons = b.buttons.iter()
         .filter(|(vk, _)| !seat_claims(*vk) && held(*vk))
-        .fold(ui_pad.buttons, |v, (_, bit)| v | bit)
+        .fold(ui_pad.buttons | nav, |v, (_, bit)| v | bit)
         | sprint_buttons;
     // The map's wheel as the triggers zoom: up zooms in (the right trigger),
     // down out (the left one), one press a notch. The map's wheel and clicks
@@ -1349,6 +1396,30 @@ fn key_held(keys: &[KeyState], vk: u8) -> bool {
         _ => [vk, vk],
     };
     keys.iter().any(|k| sides.contains(&k.virtual_key))
+}
+
+#[test]
+fn alt_navigation_does_not_leak_wasd_to_walking_or_vehicle_controls() {
+    let mut mask = 0;
+    for (vks, want, swallow) in [
+        (&[0xA5, b'W'][..], 0, 0), // AltGr never claims a direction.
+        (&[0xA4, b'W', b'D'], UP | RIGHT, UP | RIGHT),
+        (&[0xA4, b'W', b'S', b'A'], LEFT, UP | DOWN | LEFT),
+        (&[0xA4, b'W', b'S', b'A', b'D'], 0, UP | DOWN | LEFT | RIGHT),
+        (&[b'W'], 0, UP),
+        (&[b'W', b'D'], 0, UP),
+        (&[], 0, 0),
+        (&[b'W'], 0, 0),
+    ] {
+        assert_eq!(nav_keys(|vk| vks.contains(&vk), &mut mask), want);
+        assert_eq!(mask, swallow);
+        assert_eq!(mask & (nav_direction(5) | nav_direction(6)), 0);
+    }
+    let mut m = Mouse { window: 1, nav_captured: UP, ..Mouse::default() };
+    m.reset_motion(1);
+    assert_eq!(m.nav_captured, UP);
+    m.reset_motion(0);
+    assert_eq!(m.nav_captured, 0);
 }
 
 /// A sprint click starts this long after the player starts moving (the

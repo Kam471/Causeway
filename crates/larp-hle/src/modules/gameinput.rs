@@ -48,6 +48,7 @@ pub(crate) fn f10_open() -> bool {
     mnk::MENU_OPEN.load(Ordering::Relaxed)
 }
 mod gyro;
+mod pad_tune;
 mod haptics;
 mod playstation;
 mod ps5_trigger;
@@ -643,6 +644,9 @@ fn apply_deadzone_with(mut pad: PadState, left_dz: f32, right_dz: f32, trigger_d
 /// A host pad read with the inner deadzone `LARP_PAD_DEADZONE` asks for,
 /// none without the switch.
 fn apply_deadzone(pad: PadState) -> PadState {
+    if let Some(tune) = pad_tune::configured() {
+        return tune.apply(pad);
+    }
     let Some(radius) = pad_deadzone() else {
         return pad;
     };
@@ -1344,7 +1348,8 @@ impl Hub {
         static PAD_MENU: OnceLock<bool> = OnceLock::new();
         let combo = *PAD_MENU.get_or_init(|| std::env::var("LARP_MENU_PAD").as_deref() == Ok("1"));
         let toggle = combo && keys.is_empty() && pad_menu_chord(&pads);
-        let (pad, keys) = held_at_menu(menu_input(merged(&pads), photo_keys(perf_key(keys)), toggle));
+        let host = pad_tune::face_map(merged(&pads));
+        let (pad, keys) = held_at_menu(menu_input(host, photo_keys(perf_key(keys)), toggle));
         let blocked = mnk::MENU_OPEN.load(Ordering::Relaxed) || larp_gpu::pipeline::holding_input();
         let events = self.state().poll(&self.devices, pad, keys, present, blocked);
         stats::polled();
@@ -1906,7 +1911,8 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if playstation::enabled() {
         playstation::set_levels(left_trigger, right_trigger);
     }
-    let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+    let strength = pad_tune::vibration();
+    let speed = |level| pad_tune::motor(level, strength);
     // The call returns at once, as the API's does: the levels are left for
     // the rumble thread, which sets the newest on the host. The title calls
     // this from its input update; the host's call can block, and under the

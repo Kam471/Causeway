@@ -5341,7 +5341,8 @@ const WHY_REBIND: usize = 9;
 const WHY_FENCE: usize = 10;
 
 /// Since the last frame-rate line: submissions sent without a wait;
-/// settles; settles by reason ([`WHY_SYNC`]..; 3 and 11 unused);
+/// settles; settles by reason ([`WHY_SYNC`]..; 3 unused; 11 counts
+/// waits that ended at a published fence with work still in the line);
 /// microseconds settles waited for the card; value waits met by a flight's
 /// bottom-of-pipe write; fence signals set behind flights.
 /// Then: the settles for title memory read, by what read it (a buffer
@@ -6383,7 +6384,16 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
 /// Settles the flights in the air, if any ([`Host::settle`]), for reason
 /// `why` (one of the `WHY_` places). Not from inside a submission.
 pub(crate) fn settle_now(why: usize) {
+    settle_until(why, None);
+}
+
+fn settle_until(why: usize, wait: Option<&crate::fence::FenceWait>) {
     if !late() {
+        return;
+    }
+    // A drain may have covered this waiter already. No speculative signal
+    // tracking, raw fence value or additional active polling is needed.
+    if wait.is_some_and(crate::fence::FenceWait::published) {
         return;
     }
     // Until the device is published no caller can have submitted flights.
@@ -6395,12 +6405,34 @@ pub(crate) fn settle_now(why: usize) {
     let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
     let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
     drop(locking);
-    host.settle(&mut submitted, why);
+    if let Some(wait) = wait {
+        let _zone = larp_tracy::zone!("settle: until the requested signal lands");
+        let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
+        // The relay publishes signals in order after readbacks, then wakes
+        // LINE_LANDED. Its lock and the existing submission guard protect
+        // the original fallback. No fence waiter lock is held here.
+        relay_wait(why, |line| {
+            if line.line.is_empty() && !line.settling {
+                return true;
+            }
+            if wait.published() {
+                LATE_STATS[11].fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+            false
+        });
+    } else {
+        host.settle(&mut submitted, why);
+    }
 }
 
 /// [`settle_now`] for a fence the title blocks on.
-pub(crate) fn settle_for_fence() {
-    settle_now(WHY_FENCE);
+pub(crate) fn settle_for_fence(wait: Option<&crate::fence::FenceWait>) {
+    static TARGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let wait = wait.filter(|_| crate::perf_flags::env_bool(
+        &TARGET, "LARP_FENCE_TARGET", "end a blocking settle after its latched signal",
+    ));
+    settle_until(WHY_FENCE, wait);
 }
 
 /// [`settle_now`] for a queue the title suspends (`crate::queue`): what it

@@ -5,7 +5,29 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { guideRows, inputChanges, inputMode } from '../src/input-guide.ts'
+import { guideRows, inputChanges, inputMode, promptMode, promptChanges, promptModes } from '../src/input-guide.ts'
+
+test('Button prompts show the actual mode. Reading or changing the icons never edits input policy', () => {
+  assert.equal(promptMode('"follow"', false, false), 'live')
+  assert.equal(promptMode('AUTO', false, false), 'auto')
+  assert.equal(promptMode('', false, true), 'auto')
+  assert.equal(promptMode('"DUALSENSE"', true, true), 'playstation')
+  assert.equal(promptMode('pad', false, false), 'auto')
+  assert.equal(promptMode('pad', false, true), 'xbox')
+  assert.equal(promptMode('xbox', true, true), 'keyboard')
+  assert.equal(promptMode('live', true, false), 'live')
+  for (const m of Object.keys(promptModes)) {
+    const [prompts, caps] = promptChanges(m, true)
+    assert.equal(prompts.name, 'LARP_PROMPTS')
+    assert.equal(caps.name, 'LARP_KEY_PROMPTS')
+    assert.equal(caps.on, m === 'keyboard')
+    assert.equal(promptMode(prompts.val!, caps.on, false), m)
+  }
+  assert.deepEqual(promptChanges('keyboard', false), [])
+  assert.deepEqual(promptChanges('auto', false), [{ name: 'LARP_PROMPTS', on: true, val: '"auto"' }])
+  assert.deepEqual(promptChanges('not-a-mode', true), [])
+  assert.deepEqual(promptChanges('constructor', true), [])
+})
 
 test('Input picks one consistent mouse policy, including older daily scripts', () => {
   assert.equal(inputMode(true, 'gamepad'), 'pad')
@@ -34,6 +56,8 @@ test('The in-game key guide reflects the selected profile and actual switches', 
   const standard = guideRows({ ...full, builtin: false }).map(([key]) => key)
   assert.ok(standard.includes('Left click') && !standard.includes('Mouse 4'))
   const precision = { ...full, triggerKeys: true }
+  assert.ok(guideRows({ ...full, dpadKeys: true }).some(([key]) => key === 'Left Alt + WASD'))
+  assert.ok(!guideRows({ ...full, builtin: false, dpadKeys: true }).some(([key]) => key === 'Left Alt + WASD'))
   assert.ok(guideRows({ ...full, throttle: '500' }).some(([key, s]) => key === 'W / S' && s.includes('500 ms')))
   assert.ok(!guideRows({ ...full, driving: false, throttle: '500' }).some(([, s]) => s.includes('500 ms')))
   assert.ok(guideRows({ ...precision, shoulder: true }).some(([key]) => key === 'B'))
@@ -92,6 +116,9 @@ const INVERTED = [
   'LARP_SCALE_NAMES', 'LARP_PRESENT_GAPS',
   'LARP_NGX_HANDOFF',
   'LARP_CRASH_RECORD',
+  'LARP_FENCE_TARGET', 'LARP_URGENT_READS', 'LARP_STREAMED_RANGES', 'LARP_UPLOAD_CURSOR',
+  'LARP_SHADOW_EDGES', 'LARP_NGX_OVERLAP',
+  'LARP_WC_CHARGES', 'LARP_HISTORY_BOM',
   'LARP_ALIAS_HEADROOM', 'LARP_ALIAS_SWEEP', 'LARP_RT_DECODE_POOL', 'LARP_MIPS_CPU_DETILE_ONCE', 'LARP_DSTORAGE_DIRECT_MIP',
   'LARP_BUFFER_SEQ_ISOLATE', 'LARP_IA_DEDUP', 'LARP_RR_FEATURE_RESET', 'LARP_RT_INSTANCE_SANITIZE',
   'LARP_NGX_RELEASE_ASYNC', 'LARP_RAIN_ATMOSPHERE_SYNC', 'LARP_MENU_SIDES', 'LARP_COPY_SLABS_LATE_FIX',

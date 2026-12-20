@@ -953,6 +953,11 @@ impl Lanes {
     /// until in-flight staging drains enough for the blocked winner (or
     /// `staged == 0` for oversized requests).
     fn start(&mut self) -> Option<Job> {
+        static URGENT: OnceLock<bool> = OnceLock::new();
+        self.start_ordered(*URGENT.get_or_init(|| larp_core::switch_on("LARP_URGENT_READS")))
+    }
+
+    fn start_ordered(&mut self, urgent: bool) -> Option<Job> {
         if let Some(blocked) = self.blocked {
             let still_front = self
                 .lanes
@@ -967,7 +972,12 @@ impl Lanes {
         let clock = self.clock;
         let staged = self.staged;
         let staging = self.staging;
-        let key = |l: &Lane, seq: u64| (clock[l.class], l.class, l.clock, seq);
+        // Tequila 93ae8fc6. Resolve ties before a bulk read fills staging.
+        // Keep weighted service first and the same order for fitting bypasses.
+        let key = |l: &Lane, seq: u64| {
+            let rank = if urgent { PRIORITY_CLASSES - 1 - l.class } else { l.class };
+            (clock[l.class], rank, l.clock, seq)
+        };
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
         let (_, winner_id, winner_seq, winner_staging) = self
@@ -2800,6 +2810,50 @@ mod queue_tests {
     }
 
     #[test]
+    fn fresh_classes_start_in_priority_order_and_the_weighted_clock_still_wins() {
+        let mut lanes = test_lanes(32 << 20);
+        for priority in -1..=2 {
+            let id = (priority + 2) as u64;
+            lanes.lanes.insert(id, Lane::new(priority, 8));
+            push_read(&mut lanes, id, 1 << 20);
+            push_read(&mut lanes, id, 1 << 20);
+        }
+        // The second real-time read owes one unit of service, so even an
+        // untouched low lane goes first. Class cost still wins after the tie.
+        for id in [4, 3, 2, 1, 4, 3, 2, 1] {
+            let job = lanes.start_ordered(true).unwrap();
+            assert_eq!(job.lane, id);
+            lanes.finish(&job, Ok(()));
+        }
+        assert_eq!(lanes.staged, 0);
+    }
+
+    #[test]
+    fn equal_clock_tiebreak_applies_to_fitting_bypasses_too() {
+        let mut lanes = test_lanes(16 << 20);
+        for (id, priority) in [(1, -1), (2, 0), (3, 1), (4, 2)] {
+            lanes.lanes.insert(id, Lane::new(priority, 8));
+        }
+        push_read(&mut lanes, 1, 12 << 20);
+        let old = lanes.start_ordered(true).unwrap();
+        push_read(&mut lanes, 2, 2 << 20);
+        push_read(&mut lanes, 3, 2 << 20);
+        push_read(&mut lanes, 4, 8 << 20);
+        let first = lanes.start_ordered(true).unwrap();
+        assert_eq!(first.lane, 3);
+        assert_eq!(lanes.blocked.unwrap().bypasses, 1);
+        lanes.finish(&old, Ok(()));
+        let unblocked = lanes.start_ordered(true).unwrap();
+        assert_eq!(unblocked.lane, 4);
+        lanes.finish(&first, Ok(()));
+        lanes.finish(&unblocked, Ok(()));
+        let last = lanes.start_ordered(true).unwrap();
+        assert_eq!(last.lane, 2);
+        lanes.finish(&last, Ok(()));
+        assert_eq!(lanes.staged, 0);
+    }
+
+    #[test]
     fn realtime_lane_has_its_own_virtual_clock_after_high_starts() {
         let mut lanes = test_lanes(32 << 20);
         lanes.lanes.insert(1, Lane::new(1, 8));
@@ -2812,11 +2866,11 @@ mod queue_tests {
         // The first high-priority request ties at virtual time zero and starts
         // before real-time. Once high advances its class clock, real-time must
         // win before another high lane; a three-class clamp merged them.
-        let high = lanes.start().expect("high-priority request starts");
+        let high = lanes.start_ordered(false).expect("legacy high-priority request starts");
         assert_eq!(high.lane, 1);
         lanes.finish(&high, Ok(()));
 
-        let realtime = lanes.start().expect("real-time request starts next");
+        let realtime = lanes.start_ordered(false).expect("real-time request starts next");
         assert_eq!(realtime.lane, 3);
         lanes.finish(&realtime, Ok(()));
     }

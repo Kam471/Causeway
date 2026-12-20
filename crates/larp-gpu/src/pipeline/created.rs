@@ -595,6 +595,18 @@ fn read_drawn(dir: &Path) -> io::Result<(HashSet<String>, u64)> {
 /// `make::key_of` emits 32 hex digits. Only a short hex suffix is a torn key.
 /// Preserve complete keys without LF and leave unfamiliar records intact.
 fn drawn_index(bytes: &[u8]) -> (HashSet<String>, usize) {
+    drawn_text(bytes, history_bom())
+}
+
+// Windows text editors can prepend an encoding mark to any of the
+// three plain-text lists (VODKA #4686). Never change a binary cache.
+fn history_bom() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_HISTORY_BOM", "read UTF-8 pipeline history")
+}
+
+fn drawn_text(raw: &[u8], recognize: bool) -> (HashSet<String>, usize) {
+    let bytes = if recognize { raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw) } else { raw };
     let start = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     let tail = &bytes[start..];
     let partial = !tail.is_empty() && tail.len() < 32 && tail.iter().all(u8::is_ascii_hexdigit);
@@ -606,11 +618,14 @@ fn drawn_index(bytes: &[u8]) -> (HashSet<String>, usize) {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect();
-    (keys, whole)
+    // Truncation and append offsets are in the original file, including
+    // its prefix. A short first line must never consume the BOM.
+    (keys, raw.len() - bytes.len() + whole)
 }
 
 fn read_keys(dir: &Path, list: usize) -> HashSet<String> {
     let listed = std::fs::read_to_string(dir.join(KEY_FILES[list])).unwrap_or_default();
+    let listed = if history_bom() { listed.strip_prefix('\u{feff}').unwrap_or(&listed) } else { &listed };
     listed.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
@@ -893,6 +908,48 @@ mod tests {
         noted.note("new", &record, shaders);
         assert!(noted.fresh.is_empty());
         assert_eq!(noted.fresh_shaders.len(), 1);
+    }
+
+    #[test]
+    fn only_an_initial_encoding_mark_is_ignored_in_pipeline_history() {
+        let key = "ab".repeat(16);
+        let line = format!("\u{feff}{key}");
+        assert_eq!(drawn_text(line.as_bytes(), true), (HashSet::from([key.clone()]), line.len()));
+        assert_eq!(drawn_text(line.as_bytes(), false), (HashSet::from([line.clone()]), line.len()));
+        assert_eq!(drawn_text(&line.as_bytes()[..8], true), (HashSet::new(), 3));
+        assert_eq!(drawn_text(&line.as_bytes()[..3], true), (HashSet::new(), 3));
+        let pair = format!("{line}\r\n{line}\n");
+        assert_eq!(drawn_text(pair.as_bytes(), true), (HashSet::from([key, line]), pair.len()));
+        assert_eq!(drawn_text(b"aabbcc", true), drawn_text(b"aabbcc", false));
+    }
+
+    #[test]
+    fn marked_history_reopens_without_duplicate_keys_or_lost_bytes() {
+        let dir = std::env::temp_dir().join(format!("larp-history-bom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let key = "12".repeat(16);
+        let next = "34".repeat(16);
+        let line = format!("\u{feff}{key}\r\n");
+        for list in [USED, QUAD, DRAWN] {
+            std::fs::write(dir.join(KEY_FILES[list]), &line).unwrap();
+            assert_eq!(read_keys(&dir, list), HashSet::from([key.clone()]));
+        }
+        let path = dir.join(KEY_FILES[DRAWN]);
+        std::fs::write(&path, format!("{line}abc")).unwrap();
+        let mut disk = Disk::read(&dir).unwrap();
+        let mut pending = vec![key.clone(), next.clone()];
+        disk.append_drawn(&path, &mut pending).unwrap();
+        assert_eq!(pending, [next.clone()]);
+        let want = format!("{line}{next}\n");
+        assert_eq!(std::fs::read(&path).unwrap(), want.as_bytes());
+        assert_eq!(read_drawn(&dir).unwrap(), (HashSet::from([key, next]), want.len() as u64));
+        for file in KEY_FILES {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -685,6 +685,30 @@ These switches are read at launch. They do not change the shader cache key. If y
 | `LARP_NS_LIVE` | On | Check saved pause-menu changes once a second. Mouse speed, the performance panel and quick actions work during play. Other settings still use their documented apply times. Set to 0 to stop the watcher. |
 | `LARP_WARM` | Auto | On repeat starts with at least 1,024 previously used pipelines, queue pipelines requested or drawn during earlier play. First starts, full precompiles and explicit full residency keep the complete queue. Choose `all` for the old full queue, `used` for the requested list even with little history, or `0` to skip. Try All if an unfamiliar area stutters. |
 
+## Layer v55
+
+Use **Game settings → Controls → Test and tune** to try a controller in the launcher.
+Leave it still for two seconds during **Measure drift**. The suggested values stay in
+the preview until you choose **Apply**. The preview uses the WebView's standard gamepad
+mapping. Steam Input, other virtual devices and separate in-game filters can change
+what ultimately reaches the game.
+
+| Switch | Default | What it changes |
+|---|---|---|
+| `LARP_PAD_TUNE` | Unset | Three whole percentages for left stick, right stick and both triggers, each from 0 to 90. `8x12x4` ignores stick movement inside 8% and 12% and trigger travel through 4%. Add `s` for a smooth ramp from each threshold to full travel. `0x0x0` passes host input through. Unset restores `LARP_PAD_DEADZONE`. |
+| `LARP_PAD_FACE` | Unset | `ab` swaps south and east. `xy` swaps west and north. `both` swaps both pairs. Includes F10 and leaves keyboard actions and button icons alone. |
+| `LARP_PAD_VIBRATION` | 100% | A whole percentage from 0 to 100 for both motors and DualSense audio haptics, applied after gain and clipping. Adaptive trigger force still uses `LARP_DS_TRIGGER_STRENGTH`. No amplification. |
+| `LARP_DPAD_KEYS` | Off | Set to `1` for left Alt and WASD on the built-in keyboard layout. Release the direction before moving again. Right Alt and custom layouts are unchanged. |
+| `LARP_WC_CHARGES` | On | Count successful write-combined heap commits once. A refused request stays live for fault recovery. An uncharged allocation subtracts no bytes when freed. Set `0` for previous counters. |
+| `LARP_HISTORY_BOM` | On | Skip a leading UTF-8 encoding mark in pipeline history text. File offsets still include the mark, including during tail recovery. Set `0` to treat it as part of the first key. |
+| `LARP_KEY_PROMPTS` | Off | Play → Controls → Button prompts → Keyboard sets this to `1` with `LARP_PROMPTS=xbox` so a connected DualSense cannot select symbols at startup. Live chooses again after each input. An explicit F10 Keyboard icons setting overrides this flag. |
+| `LARP_FENCE_TARGET` | On | Stop a blocking graphics wait at its own published signal. The signal must have reached that specific registration. A raw write or an unrelated signal cannot cut a wait short. Requires `LARP_FENCE_LATCH`. Set to `0` to wait for the whole queue. |
+| `LARP_URGENT_READS` | On | Urgent reads win equal service ties, including requests that fit around a larger one. Service weights, budgets and ordering within each queue stay the same. Set to `0` for the previous tie order. |
+| `LARP_STREAMED_RANGES` | On | A placement with valid ranges can use the existing slice. A placement with gaps still gets a filtered copy. Set to `0` to copy every placement. |
+| `LARP_UPLOAD_CURSOR` | On | During an upload drain, check newly appended items after a read. A different drain resets the cursor, even if the queue has the same length. Set to `0` to recheck the entire queue. |
+| `LARP_SHADOW_EDGES` | On | GPU writeback visits contiguous changes directly on AVX2 processors. Set to `0` for the previous temporary list. Other comparisons, including those subject to an upload budget, keep the existing list. |
+| `LARP_NGX_OVERLAP` | On | With `LARP_NGX_HANDOFF` on, account for the part of the first copy that overlaps the first flip in direct NGX 4×. Set to `0` for v54 timing. Streamline, 2×, 3× and the game cap are unchanged. |
+
 ## Layer v54
 
 | Switch | Default | Effect |

@@ -151,6 +151,12 @@ impl FenceWait {
     pub(crate) fn met(&self) -> bool {
         value(self.fence.as_this()) >= self.target || self.reached.get().is_some()
     }
+
+    /// A published signal (including work that precedes it) released this
+    /// registration. A raw list write alone must still take the full settle.
+    pub(crate) fn published(&self) -> bool {
+        self.reached.get().is_some()
+    }
 }
 
 impl Drop for FenceWait {
@@ -177,14 +183,25 @@ pub(crate) fn value(this: This) -> u64 {
     fence(this).value.load(Ordering::Acquire)
 }
 /// Register before settling: the settle itself can reach and rewind the fence.
+#[cfg(test)]
 fn wait_null_event_with(this: This, target: u64, settle: impl FnOnce()) -> HRESULT {
     wait_null_event_with_latch(this, target, settle, crate::perf_flags::fence_latch())
 }
 
+#[cfg(test)]
 fn wait_null_event_with_latch(
     this: This,
     target: u64,
     settle: impl FnOnce(),
+    latch: bool,
+) -> HRESULT {
+    wait_null_event(this, target, |_| settle(), latch)
+}
+
+fn wait_null_event(
+    this: This,
+    target: u64,
+    settle: impl FnOnce(Option<&FenceWait>),
     latch: bool,
 ) -> HRESULT {
     if value(this) >= target {
@@ -193,7 +210,7 @@ fn wait_null_event_with_latch(
     let fence = fence(this);
     if !latch {
         // `LARP_FENCE_LATCH` off: the old wait on the raw value.
-        settle();
+        settle(None);
         let waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
         let _waiters = fence
             .changed
@@ -204,7 +221,7 @@ fn wait_null_event_with_latch(
     let Some(wait) = FenceWait::register_with(this, target, false, true) else {
         return S_OK;
     };
-    settle();
+    settle(Some(&wait));
     let waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     let waiters = fence
         .changed
@@ -217,16 +234,16 @@ fn wait_null_event_with_latch(
 extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c_void) -> HRESULT {
     let _zone = larp_tracy::zone!("fence: SetEventOnCompletion");
     if event.is_null() {
-        return wait_null_event_with(this, value, || {
+        return wait_null_event(this, value, |wait| {
             // With submissions sent to the card and not waited for
             // (`crate::host::late`) the signal may be behind them: settle
             // them without holding `fence.waiters` before blocking.
             if crate::host::late() {
                 // `LARP_SUBMIT_AHEAD`: the signal may be in a queue call not run yet.
                 crate::submitahead::drain(crate::submitahead::Drain::Fence);
-                crate::host::settle_for_fence();
+                crate::host::settle_for_fence(wait);
             }
-        });
+        }, crate::perf_flags::fence_latch());
     }
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
@@ -342,6 +359,34 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         true
+    }
+
+    #[test]
+    fn only_an_observed_publication_can_shorten_a_null_event_settle() {
+        let f = TestFence::new(0);
+        let other = TestFence::new(0);
+        let ptr = f.ptr();
+        let hr = wait_null_event(ptr, 5, |registered| {
+            let wait = registered.unwrap();
+            set(other.ptr(), 50);
+            set(ptr, 4);
+            assert!(!wait.published());
+            // A command list can store the raw value. Only a publication
+            // proves that earlier work was handed back in signal order.
+            fence(ptr).value.store(8, Ordering::Release);
+            assert!(wait.met() && !wait.published());
+            set(ptr, 5);
+            set(ptr, 1);
+            assert!(wait.published());
+        }, true);
+        assert_eq!(hr, S_OK);
+        assert_eq!(value(ptr), 1);
+        assert!(fence(ptr).waiters.lock().unwrap().is_empty());
+        assert_eq!(wait_null_event(ptr, 9, |wait| {
+            assert!(wait.is_none());
+            set(ptr, 9);
+        }, false), S_OK);
+        assert_eq!(wait_null_event(ptr, 9, |_| panic!("already met"), true), S_OK);
     }
 
     #[test]
