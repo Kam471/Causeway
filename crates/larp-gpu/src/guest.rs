@@ -919,6 +919,8 @@ fn warp_checks_translated_mesh() -> Result<()> {
         if caps.int64 && caps.wave_ops && caps.typed_uav_loads {
             // Contention failures can depend on wave scheduling. Require
             // every dispatch to return all values and release every lock.
+            images::with_recovery(&device, images::AtomicMode::Locks, true)?;
+            println!("D3D12: shared image lock recovery on WARP passed.");
             const ROUNDS: u32 = 64;
             println!("D3D12: WARP wave range {:?}.", caps.waves);
             for round in 1..=ROUNDS {

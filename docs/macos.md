@@ -355,6 +355,13 @@ and third frames it builds a fresh swap chain for the same window. This simulate
 a lost submission without provoking a GPU timeout. The check does not establish
 how a particular Mac driver will respond after a real GPU fault.
 
+With **Recover abandoned image locks** and **64-bit image updates** also enabled,
+the graphics test seeds three busy words in a private copy of the shared lock buffer.
+It omits a copy from each queue in turn, checks that all three locks survive, then
+clears them after both copies complete. The shader must then update 24 texels and
+return all 512 prior values using that same buffer. Look for `lockRecovery` in the
+graphics summary. This simulates the effect of an interruption without hanging a GPU.
+
 On Shader Model 6.6 with binding tier 3, the [depth test](../crates/larp-gpu/src/guest/depth.rs)
 reads 1,152 texels per pass. A shader and a raw copy each check a depth clear,
 a patterned upload and a copy to another texture. Compare **D32** and **D24**.
@@ -848,6 +855,14 @@ The opt-in path implements workarounds based on
   A second failure of the replacement, device removal or a failed confirmation
   fence is a host GPU error. This check cannot recover a blocked CPU or a frame
   that never reaches presentation. Set `LARP_METAL_QUEUE_RECOVERY=0` to disable it.
+- **Recover abandoned image locks** in **Buffers and queues** also needs **Recover
+  stopped queues** and **64-bit image updates**. A stopped shader can leave a lock
+  held indefinitely, blocking later image writes. After a missed queue copy or a
+  new report of dropped updates, the presenter drains earlier work, blocks new
+  submissions and requires a fresh successful copy on **both** queues. Only then
+  can it release abandoned locks. It keeps the count of dropped writes. This check
+  can pause a frame. Disable it with `LARP_METAL_LOCK_RECOVERY=0` to compare.
+  No shader cache rebuild is required.
 - **Protect view heap fills** in **Buffers and queues** keeps command submissions apart from shader-visible
   view heap creation and the bulk descriptor copies that initialize a new view heap.
   WinMac reported lost texture reads and writes when these operations overlapped.

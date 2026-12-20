@@ -12,7 +12,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -171,6 +171,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-views').checked = !snapshot.options.legacyViews
   $<HTMLInputElement>('metal-rgb32').checked = !snapshot.options.legacyRgb32
   $<HTMLInputElement>('metal-queue').checked = !snapshot.options.legacyQueue
+  $<HTMLInputElement>('metal-lock-recovery').checked = !snapshot.options.legacyLockRecovery
   $<HTMLInputElement>('metal-volume').checked = !snapshot.options.legacyVolume
   $<HTMLInputElement>('metal-size').checked = !snapshot.options.legacySize
   $<HTMLInputElement>('metal-atomics').checked = !snapshot.options.legacyAtomics
@@ -444,6 +445,7 @@ function saveOptions(baseline = false) {
     legacyViews: !$<HTMLInputElement>('metal-views').checked,
     legacyRgb32: !$<HTMLInputElement>('metal-rgb32').checked,
     legacyQueue: !$<HTMLInputElement>('metal-queue').checked,
+    legacyLockRecovery: !$<HTMLInputElement>('metal-lock-recovery').checked,
     legacyVolume: !$<HTMLInputElement>('metal-volume').checked,
     legacySize: !$<HTMLInputElement>('metal-size').checked,
     legacyAtomics: !$<HTMLInputElement>('metal-atomics').checked,

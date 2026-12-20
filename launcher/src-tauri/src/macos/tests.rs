@@ -346,6 +346,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_views
             && !old.legacy_rgb32
             && !old.legacy_queue
+            && !old.legacy_lock_recovery
             && !old.legacy_volume
             && !old.legacy_size
             && !old.legacy_atomics
@@ -389,6 +390,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_METAL_VIEW_FILLS"
         || k == "LARP_METAL_RGB32"
         || k == "LARP_METAL_QUEUE_RECOVERY"
+        || k == "LARP_METAL_LOCK_RECOVERY"
         || k == "LARP_METAL_VOLUME_READS"
         || k == "LARP_METAL_UAV_SIZE"
         || k == "LARP_METAL_ATOMIC_LOCKS"
@@ -421,6 +423,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_views: true,
         legacy_rgb32: true,
         legacy_queue: true,
+        legacy_lock_recovery: true,
         legacy_volume: true,
         legacy_size: true,
         legacy_atomics: true,
@@ -485,6 +488,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_VIEW_FILLS"], "0");
         assert_eq!(env["LARP_METAL_RGB32"], "0");
         assert_eq!(env["LARP_METAL_QUEUE_RECOVERY"], "0");
+        assert_eq!(env["LARP_METAL_LOCK_RECOVERY"], "0");
         assert_eq!(env["LARP_METAL_VOLUME_READS"], "0");
         assert_eq!(env["LARP_METAL_UAV_SIZE"], "0");
         assert_eq!(env["LARP_METAL_ATOMIC_LOCKS"], "0");

@@ -30,6 +30,7 @@ use crate::pipeline::{WindowsIdentity, set_windows_identity};
 
 mod copy_plan;
 mod queue_watch;
+pub(crate) mod shared;
 mod submit;
 mod small_fast;
 mod removal;
@@ -15672,53 +15673,13 @@ impl Host {
         crate::made::at("shared buffer", size);
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
-        let heap = D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_CUSTOM,
-            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
-            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
-            ..Default::default()
-        };
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: size.max(1),
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            ..Default::default()
-        };
-        let mut buffer: Option<ID3D12Resource> = None;
-        let mut data = std::ptr::null_mut();
-        // SAFETY: plain creation and mapping of a CPU-visible buffer.
-        let made = unsafe {
-            self.device
-                .CreateCommittedResource(
-                    &heap,
-                    D3D12_HEAP_FLAG_NONE,
-                    &desc,
-                    D3D12_RESOURCE_STATE_COMMON,
-                    None,
-                    &mut buffer,
-                )
-                .and_then(|()| {
-                    let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    b.Map(0, None, Some(&mut data))
-                })
-        };
-        match made {
-            Ok(()) => Some((
-                buffer.inspect(|b| {
-                    crate::hostmem::committed(pool, &heap, b);
-                    crate::residprio::set_resource(&self.device, b, crate::residprio::Priority::Low);
-                    note_buffer("shared", b, size);
-                })?,
-                data.cast(),
-            )),
+        match shared::allocate(&self.device, size) {
+            Ok((buffer, data, heap)) => {
+                crate::hostmem::committed(pool, &heap, &buffer);
+                crate::residprio::set_resource(&self.device, &buffer, crate::residprio::Priority::Low);
+                note_buffer("shared", &buffer, size);
+                Some((buffer, data))
+            }
             Err(e) => {
                 tracing::warn!(error = %e, size, "host buffers: no shared buffer");
                 None

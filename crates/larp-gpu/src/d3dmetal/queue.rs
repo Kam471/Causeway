@@ -6,7 +6,7 @@
 #[cfg(windows)]
 mod monitor;
 #[cfg(windows)]
-pub(crate) use monitor::{Queue, enabled, exercise};
+pub(crate) use monitor::{Queue, confirm_pair, enabled, exercise, exercise_pair};
 
 /// A new readback allocation can retain the contents of an earlier
 /// marker on Wine. Do not restart the sequence with a new marker or
@@ -47,8 +47,23 @@ fn after_retry(delivered: bool, replaced: bool) -> Decision {
     }
 }
 
+/// Recovery is rare. Running a healthy queue check or seeing the same
+/// error counter again should not introduce a synchronous drain.
+pub(super) fn inspect_locks(lost: bool, reported: u32, checked: u32) -> bool {
+    lost || reported != checked
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn inspect_once_after_loss_or_a_new_counter_even_at_rollover() {
+        assert!(!super::inspect_locks(false, 0, 0));
+        assert!(!super::inspect_locks(false, 123, 123));
+        assert!(super::inspect_locks(true, 123, 123));
+        assert!(super::inspect_locks(false, 123, 122));
+        assert!(super::inspect_locks(false, 0, u32::MAX));
+    }
+
     use super::*;
 
     #[test]

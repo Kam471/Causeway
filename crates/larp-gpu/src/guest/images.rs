@@ -91,7 +91,12 @@ pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Resu
     } else {
         AtomicMode::Native
     };
-    atomics(device, mode)
+    let recover = locked && crate::d3dmetal::atomics::recovery();
+    with_recovery(device, mode, recover)?;
+    if locked {
+        println!("D3D12: shared image lock recovery {recover}.");
+    }
+    Ok(())
 }
 
 pub(super) fn root(device: &ID3D12Device, constants: bool) -> Result<ID3D12RootSignature> {
@@ -124,10 +129,19 @@ pub(super) fn root(device: &ID3D12Device, constants: bool) -> Result<ID3D12RootS
 }
 
 pub(super) fn dimensions(device: &ID3D12Device, level_zero: bool) -> Result<()> {
-    run(device, Test::Size(level_zero))
+    run(device, Test::Size(level_zero), false)
 }
 
+#[cfg(test)]
 pub(super) fn atomics(device: &ID3D12Device, mode: AtomicMode) -> Result<()> {
+    with_recovery(device, mode, false)
+}
+
+pub(super) fn with_recovery(device: &ID3D12Device, mode: AtomicMode, recover: bool) -> Result<()> {
+    ensure!(
+        !recover || mode != AtomicMode::Native,
+        "native image atomics have no locks"
+    );
     if mode != AtomicMode::Native {
         // R32G32_UINT is individually optional even when the device
         // supports the additional typed load baseline.
@@ -150,13 +164,13 @@ pub(super) fn atomics(device: &ID3D12Device, mode: AtomicMode) -> Result<()> {
             "64-bit image emulation needs R32G32_UINT UAV loads and stores"
         );
     }
-    run(device, Test::Atomic(mode))
+    run(device, Test::Atomic(mode), recover)
 }
 
 /// The atomic upload contains three zero rows. Readback uses the same
 /// footprint, followed by a pair of u64 return values for each thread.
 /// Size queries use just a buffer of width/height pairs.
-fn run(device: &ID3D12Device, test: Test) -> Result<()> {
+fn run(device: &ID3D12Device, test: Test, recover: bool) -> Result<()> {
     let (program, format, width, height, levels, groups, bytes, offset) = match test {
         Test::Size(level_zero) => (
             emit::image_dimensions_probe(level_zero),
@@ -191,11 +205,22 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
     } else {
         0
     };
-    let locks = (lock_bytes > 0)
-        .then(|| buffer(device, D3D12_HEAP_TYPE_DEFAULT, dst, lock_bytes))
-        .transpose()?;
+    let locks = if recover {
+        Some(
+            crate::d3dmetal::atomics::exercise(device)
+                .context("recover simulated abandoned image locks on shared memory")?,
+        )
+    } else {
+        (lock_bytes > 0)
+            .then(|| buffer(device, D3D12_HEAP_TYPE_DEFAULT, dst, lock_bytes))
+            .transpose()?
+    };
     let zeros = if matches!(test, Test::Atomic(_)) {
-        let size = PLANE_BYTES.max(lock_bytes);
+        let size = if recover {
+            PLANE_BYTES
+        } else {
+            PLANE_BYTES.max(lock_bytes)
+        };
         let upload = buffer(
             device,
             D3D12_HEAP_TYPE_UPLOAD,
@@ -299,8 +324,18 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
             device.CreateCommandList(0, direct, &allocator, &pipeline)?;
         if let Some(upload) = &zeros {
             if let Some(words) = &locks {
-                list.CopyBufferRegion(words, 0, upload, 0, lock_bytes);
-                list.ResourceBarrier(&[host::transition(words, dst, write)]);
+                if recover {
+                    // Preserve the exact allocation and contents tested by
+                    // the CPU recovery path. No intervening zero upload.
+                    list.ResourceBarrier(&[host::transition(
+                        words,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        write,
+                    )]);
+                } else {
+                    list.CopyBufferRegion(words, 0, upload, 0, lock_bytes);
+                    list.ResourceBarrier(&[host::transition(words, dst, write)]);
+                }
             }
             list.CopyTextureRegion(&texels(&texture), 0, 0, 0, &rows(upload), None);
             list.ResourceBarrier(&[host::transition(&texture, dst, write)]);

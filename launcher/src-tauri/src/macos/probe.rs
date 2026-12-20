@@ -70,6 +70,7 @@ pub(super) enum Expectation {
     Graphics {
         legacy_rgb32: bool,
         legacy_queue: bool,
+        lock_recovery: bool,
         locks: bool,
         ballot: bool,
         umax: bool,
@@ -143,6 +144,7 @@ impl Expectation {
             Action::Graphics => Self::Graphics {
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
+                lock_recovery: !disabled("LARP_METAL_LOCK_RECOVERY"),
                 locks: !disabled("LARP_METAL_ATOMIC_LOCKS"),
                 ballot: !disabled("LARP_METAL_LOCK_BALLOT"),
                 umax: command
@@ -173,6 +175,7 @@ impl Expectation {
             Self::Graphics {
                 legacy_rgb32,
                 legacy_queue,
+                lock_recovery,
                 locks,
                 ballot,
                 umax,
@@ -213,6 +216,12 @@ impl Expectation {
                         || *legacy_rgb32
                         || (facts["rgbWords"] == 4992 && facts["rgbCases"] == 13),
                     "Incomplete three-channel buffer test. Check the guest version and RGB32 results."
+                );
+                ensure!(
+                    !metal
+                        || !*locks
+                        || facts["lockRecovery"] == (!*legacy_queue && *lock_recovery),
+                    "The shared image lock recovery check did not match the selected settings."
                 );
                 ensure!(
                     !metal || *legacy_queue || facts["queueRecovery"] == true,
@@ -428,7 +437,7 @@ mod tests {
                 .is_err()
         );
         let metal = format!(
-            "D3D12: compatibility profile D3DMetal.\nD3D12: 64-bit image atomic emulation true.\nD3D12: image lock ballot true.\nD3D12: combined image maxima false.\n{sample}"
+            "D3D12: compatibility profile D3DMetal.\nD3D12: shared image lock recovery true.\nD3D12: 64-bit image atomic emulation true.\nD3D12: image lock ballot true.\nD3D12: combined image maxima false.\n{sample}"
         );
         assert!(graphics.verify(&metal).is_err());
         let metal = format!(
@@ -445,7 +454,7 @@ mod tests {
         Expectation::new(&legacy, Action::Graphics)
             .unwrap()
             .unwrap()
-            .verify(&metal)
+            .verify(&metal.replace("lock recovery true", "lock recovery false"))
             .unwrap();
         let metal = format!("D3D12: RGB32 buffers matched 4992 words across 13 cases.\n{metal}");
         assert!(graphics.verify(&metal).is_err());
@@ -475,6 +484,11 @@ mod tests {
             .unwrap();
         inactive.verify(&old_vote).unwrap();
         assert!(inactive.verify(&combined).is_err());
+        let no_recovery = metal.replace("lock recovery true", "lock recovery false");
+        assert!(graphics.verify(&no_recovery).is_err());
+        let legacy_locks = configured("LARP_METAL_LOCK_RECOVERY");
+        legacy_locks.verify(&no_recovery).unwrap();
+        assert!(legacy_locks.verify(&metal).is_err());
         let old = configured("LARP_METAL_LOCK_BALLOT");
         old.verify(&old_vote).unwrap();
         assert!(old.verify(&metal).is_err());

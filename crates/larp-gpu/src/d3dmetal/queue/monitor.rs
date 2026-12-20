@@ -327,3 +327,61 @@ pub(crate) fn exercise(
     );
     Ok(queue.current().clone())
 }
+
+/// After submissions have been excluded, prove that *both* queues execute
+/// work following the last use of the shared image locks. A completed
+/// fence alone is insufficient. Do not reuse the monitoring samples.
+fn witnesses(
+    device: &ID3D12Device,
+    queues: [&ID3D12CommandQueue; 2],
+    modes: [Delivery; 2],
+) -> Result<bool> {
+    for (queue, mode) in queues.into_iter().zip(modes) {
+        // SAFETY: a query on the caller's retained queue.
+        let mut marker = Marker::new(device, unsafe { queue.GetDesc() }.Type)?;
+        marker.issue(queue, mode)?;
+        if !marker.wait()? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn confirm_pair(device: &ID3D12Device, queues: &[Queue; 2]) -> Result<bool> {
+    witnesses(
+        device,
+        [queues[0].current(), queues[1].current()],
+        [Delivery::Copy; 2],
+    )
+}
+
+/// Private diagnostic queues only. Omitting either copy must prevent a
+/// reset even though both fences can report completion.
+pub(crate) fn exercise_pair(
+    device: &ID3D12Device,
+    mut observe: impl FnMut(bool) -> Result<()>,
+) -> Result<()> {
+    let new = |kind| -> Result<ID3D12CommandQueue> {
+        // SAFETY: the descriptor selects a supported private queue type.
+        Ok(unsafe {
+            device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                Type: kind,
+                ..Default::default()
+            })?
+        })
+    };
+    let queues = [
+        Queue::new(new(D3D12_COMMAND_LIST_TYPE_DIRECT)?),
+        Queue::new(new(D3D12_COMMAND_LIST_TYPE_COMPUTE)?),
+    ];
+    for skip in 0..2 {
+        let mut modes = [Delivery::Copy; 2];
+        modes[skip] = Delivery::SignalOnly;
+        let result = witnesses(device, [queues[0].current(), queues[1].current()], modes)?;
+        ensure!(!result, "a missing image lock witness was accepted");
+        observe(result)?;
+    }
+    let confirmed = confirm_pair(device, &queues)?;
+    ensure!(confirmed, "both image lock witnesses must complete");
+    observe(confirmed)
+}

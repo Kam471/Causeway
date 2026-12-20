@@ -531,6 +531,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Try to recover a frozen picture if the driver stops executing work.',
     detail: 'On D3DMetal, check a small copy between frames and retry a miss. Replace the affected queue only after another failed copy and a successful check on the new queue. Lost work cannot be replayed.',
   },
+  LARP_METAL_LOCK_RECOVERY: {
+    fps: 'not measured', risk: 'watch', why: 'An interrupted update can leave an image lock held across later frames.',
+    speed: 'meh', picture: 'meh', pictureText: 'may restore image updates',
+    simple: 'Release abandoned image locks after both GPU queues finish.',
+    detail: 'Requires D3DMetal, queue recovery and 64-bit image emulation. After lost work or dropped updates, verify a fresh copy on both queues before clearing abandoned locks. Recovery can pause a frame.',
+  },
   LARP_METAL_VOLUME_READS: {
     fps: 'not measured', risk: 'watch', why: 'Some D3DMetal drivers can return stale texels if a read shares a submission with its writer.',
     speed: 'meh', picture: 'meh', pictureText: 'may fix texture reads',
