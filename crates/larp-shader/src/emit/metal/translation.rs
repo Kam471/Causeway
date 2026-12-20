@@ -7,7 +7,7 @@ use crate::native::{
 };
 use crate::{io, ir, resource, structure};
 
-fn lower_atomic(opcode: u32, wide: bool, glc: bool, locked: bool) -> lower::Lowered {
+fn lower_atomic(opcode: u32, wide: bool, glc: bool, locked: bool, fold: bool) -> lower::Lowered {
     // s0 is the table. s[8:15] holds the descriptor. v0 is the lane's
     // x coordinate, v1 the y coordinate, v[2:5] data and comparand.
     let mut words = vec![
@@ -63,6 +63,7 @@ fn lower_atomic(opcode: u32, wide: bool, glc: bool, locked: bool) -> lower::Lowe
     let st = structure::structure(&p).unwrap();
     let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
     let io = io::raise(&p, &native).unwrap();
+    let old_fold = super::TEST_UMAX.replace(Some(fold));
     let previous = super::TEST_LOCKS.replace(Some(locked));
     let lowered = lower::lower(&lower::Parts {
         native: &native,
@@ -75,6 +76,7 @@ fn lower_atomic(opcode: u32, wide: bool, glc: bool, locked: bool) -> lower::Lowe
         prims: Vec::new(),
         mesh_stride: 0,
     });
+    super::TEST_UMAX.set(old_fold);
     super::TEST_LOCKS.set(previous);
     lowered.unwrap()
 }
@@ -85,12 +87,22 @@ fn only_wide_gfx10_image_atomics_switch_to_locks() {
     for opcode in (0x0f..=0x1a).filter(|&op| op != 0x13) {
         for wide in [false, true] {
             for glc in [false, true] {
-                let mut native = lower_atomic(opcode, wide, glc, false);
-                let mut emulated = lower_atomic(opcode, wide, glc, true);
+                let mut native = lower_atomic(opcode, wide, glc, false, false);
+                let mut emulated = lower_atomic(opcode, wide, glc, true, false);
+                let mut folded = lower_atomic(opcode, wide, glc, true, true);
+                assert_eq!(
+                    folded.dxil != emulated.dxil,
+                    wide && !glc && opcode == 0x17 && super::metal_lock_ballot(),
+                    "op {opcode}, wide {wide}, glc {glc}"
+                );
                 assert_eq!(native.user_data, emulated.user_data);
                 assert_eq!(native.slot_views, emulated.slot_views);
                 assert_eq!(native.dxil != emulated.dxil, wide);
-                for (locked, program) in [(false, &mut native), (true, &mut emulated)] {
+                for (locked, program) in [
+                    (false, &mut native),
+                    (true, &mut emulated),
+                    (true, &mut folded),
+                ] {
                     let c = crate::Container::parse(&program.dxil).unwrap();
                     let flags = c.part(crate::FourCC::SFI0).unwrap().data;
                     let features = u64::from_le_bytes(flags.try_into().unwrap());

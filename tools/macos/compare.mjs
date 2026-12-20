@@ -104,6 +104,7 @@ const fields = {
     indirectWords: ['Indirect words matched', oneOf(1280)],
     emulatedAtomics64: ['64-bit image atomic emulation', bool],
     lockBallot: ['Full image lock ballot', bool],
+    combinedMaxima: ['Combined 64-bit image maxima', bool],
     typedAtomics64: ['64-bit atomics on typed resources', bool],
     heapAtomics64: ['64-bit atomics on heap resources', bool],
     atomicTexels: ['Atomic texels matched', oneOf(24)],

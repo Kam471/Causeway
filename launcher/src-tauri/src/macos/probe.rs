@@ -69,6 +69,7 @@ pub(super) enum Expectation {
         legacy_queue: bool,
         locks: bool,
         ballot: bool,
+        umax: bool,
     },
     Files(super::files::Exchange),
     Devices,
@@ -141,6 +142,9 @@ impl Expectation {
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
                 locks: !disabled("LARP_METAL_ATOMIC_LOCKS"),
                 ballot: !disabled("LARP_METAL_LOCK_BALLOT"),
+                umax: command
+                    .get_envs()
+                    .any(|(k, v)| k == "LARP_METAL_ATOMIC_UMAX" && v.is_some_and(|s| s == "1")),
             },
         }))
     }
@@ -168,6 +172,7 @@ impl Expectation {
                 legacy_queue,
                 locks,
                 ballot,
+                umax,
             } => {
                 let facts = super::facts::extract(Action::Graphics, log);
                 // Keep a claimed native mesh tier accountable for its own
@@ -187,7 +192,8 @@ impl Expectation {
                 ensure!(
                     !metal
                         || (facts["emulatedAtomics64"] == *locks
-                            && facts["lockBallot"] == (*locks && *ballot)),
+                            && facts["lockBallot"] == (*locks && *ballot)
+                            && facts["combinedMaxima"] == (*locks && *ballot && *umax)),
                     "Image atomic mode does not match the selected D3DMetal profile. Check the guest version."
                 );
                 let fallback = metal
@@ -363,7 +369,7 @@ mod tests {
                 .is_err()
         );
         let metal = format!(
-            "D3D12: compatibility profile D3DMetal.\nD3D12: 64-bit image atomic emulation true.\nD3D12: image lock ballot true.\n{sample}"
+            "D3D12: compatibility profile D3DMetal.\nD3D12: 64-bit image atomic emulation true.\nD3D12: image lock ballot true.\nD3D12: combined image maxima false.\n{sample}"
         );
         assert!(graphics.verify(&metal).is_err());
         let metal = format!(
@@ -388,6 +394,15 @@ mod tests {
             "D3D12: simulated queue loss recovered on direct and compute queues, swap chain recreated.\n{metal}"
         );
         graphics.verify(&metal).unwrap();
+        let combined = metal.replace("maxima false", "maxima true");
+        assert!(graphics.verify(&combined).is_err());
+        let mut enable = Command::new("unused");
+        enable.env("LARP_METAL_ATOMIC_UMAX", "1");
+        let folded = Expectation::new(&enable, Action::Graphics)
+            .unwrap()
+            .unwrap();
+        folded.verify(&combined).unwrap();
+        assert!(folded.verify(&metal).is_err());
         let old_vote = metal.replace("ballot true", "ballot false");
         assert!(graphics.verify(&old_vote).is_err());
         let configured = |off| {
@@ -395,6 +410,12 @@ mod tests {
                 .unwrap()
                 .unwrap()
         };
+        enable.env("LARP_METAL_LOCK_BALLOT", "0");
+        let inactive = Expectation::new(&enable, Action::Graphics)
+            .unwrap()
+            .unwrap();
+        inactive.verify(&old_vote).unwrap();
+        assert!(inactive.verify(&combined).is_err());
         let old = configured("LARP_METAL_LOCK_BALLOT");
         old.verify(&old_vote).unwrap();
         assert!(old.verify(&metal).is_err());

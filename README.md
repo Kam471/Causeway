@@ -56,7 +56,7 @@ Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one
 
 The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. On **Play**, choose **Check Metal** and open **Results**. These checks cover texture readback, multiple render passes, indexed draws, depth, stencil, blending and multisampling. No game, Rosetta or Wine is needed for these steps.
 
-Run `target/release/larp shader-check` for [24 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
+Run `target/release/larp shader-check` for [25 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
 
 The optional `--rosetta` flag adds an Intel helper without running it. Choose **Mac setup → Check Rosetta → Run check** to test x64 arithmetic before setting up Wine. macOS may offer to install Rosetta.
 

@@ -904,7 +904,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
         images::dimensions(&device, false)?;
         images::dimensions(&device, true)?;
         if caps.int64 && images::atomic_support(&device) {
-            images::atomics(&device, false)?;
+            images::atomics(&device, images::AtomicMode::Native)?;
         }
         if caps.int64 && caps.wave_ops && caps.typed_uav_loads {
             // Contention failures can depend on wave scheduling. Require
@@ -912,8 +912,10 @@ fn warp_checks_translated_mesh() -> Result<()> {
             const ROUNDS: u32 = 64;
             println!("D3D12: WARP wave range {:?}.", caps.waves);
             for round in 1..=ROUNDS {
-                images::atomics(&device, true)
+                images::atomics(&device, images::AtomicMode::Locks)
                     .with_context(|| format!("emulated image update check {round} of {ROUNDS}"))?;
+                images::atomics(&device, images::AtomicMode::Folded)
+                    .with_context(|| format!("combined image maximum check {round} of {ROUNDS}"))?;
             }
         }
     }

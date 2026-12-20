@@ -94,8 +94,9 @@ pub(in super::super) fn emulate(
     s: &mut Shader,
     cur: &mut usize,
     slot: u32,
-    update: Update,
+    mut update: Update,
     ballot: bool,
+    fold_max: bool,
 ) -> V {
     let first = *cur;
     let i32t = s.t.i32;
@@ -117,6 +118,11 @@ pub(in super::super) fn emulate(
         s.op(first, "isHelperLane.i1", Attr::ReadOnly, i1t, 221, &[])
     } else {
         no
+    };
+    let done_initially = if fold_max && ballot {
+        super::umax::fold(s, first, &mut update, helper)
+    } else {
+        helper
     };
     let head = s.m.new_block();
     let attempt = s.m.new_block();
@@ -216,7 +222,7 @@ pub(in super::super) fn emulate(
     let room = s.m.cmp(gather, pred::IULT, count, limit);
     let again = s.m.bin(gather, Bin::And, any, room);
     s.m.terminate(gather, Term::CondBr(again, head, finished));
-    s.m.set_phi(done, vec![(helper, first), (complete, gather)]);
+    s.m.set_phi(done, vec![(done_initially, first), (complete, gather)]);
     s.m.set_phi(round, vec![(zero, first), (count, gather)]);
     s.m.set_phi(result, vec![(empty, first), (observed, gather)]);
     s.m.terminate(finished, Term::CondBr(retry, failed, end));
@@ -246,7 +252,7 @@ mod tests {
         Pixel,
     }
 
-    fn program(stage: Stage, kind: u32, code: u32, ballot: bool) -> Vec<u8> {
+    fn program(stage: Stage, kind: u32, code: u32, ballot: bool, fold: bool) -> Vec<u8> {
         let mut s = Shader::new(matches!(stage, Stage::Pixel));
         let mut block = s.entry;
         let zero = s.m.i32(0);
@@ -296,6 +302,7 @@ mod tests {
                 compare,
             },
             ballot,
+            fold,
         );
         let [lo, hi] = super::super::atomic::halves(&mut s, block, old);
         let xy = s.m.i8(3);
@@ -318,8 +325,14 @@ mod tests {
         for stage in [Stage::Compute, Stage::Mesh, Stage::Pixel] {
             for kind in [1, 2, 4, 6, 7] {
                 for code in (0..=8).chain([u32::MAX]) {
-                    for ballot in [true, false] {
-                        let mut bytes = program(stage, kind, code, ballot);
+                    for (ballot, fold) in [(true, false), (false, false), (true, true)] {
+                        let mut bytes = program(stage, kind, code, ballot, fold);
+                        if fold {
+                            assert_eq!(
+                                bytes != program(stage, kind, code, ballot, false),
+                                code == 7
+                            );
+                        }
                         let image = crate::Container::parse(&bytes).unwrap();
                         let flags = image.part(crate::FourCC::SFI0).unwrap().data;
                         let features = u64::from_le_bytes(flags.try_into().unwrap());
@@ -327,7 +340,7 @@ mod tests {
                         assert_eq!(features & 0x1040_4800, 0x4800);
                         if let Some(v) = &mut validator {
                             v.validate(&mut bytes).unwrap_or_else(|e| {
-                                panic!("{stage:?} kind {kind}, op {code}, ballot {ballot}: {e}")
+                                panic!("{stage:?} kind {kind}, op {code}, ballot {ballot}, fold {fold}: {e}")
                             });
                         }
                     }

@@ -117,7 +117,7 @@ pub use lower::intersect::walk::software_ray_program;
 pub use metal::volume_program;
 pub use metal::{RGB32_FLOAT, RGB32_UINT, RGB32_SINT, RGB32_KIND, RGB32_BIAS, rgb32_meta, metal_rgb32, rgb32_program};
 pub use metal::{enable_metal_software_bvh, metal_software_bvh, ray_copy_program, ray_instances_program};
-pub use metal::{LOCK_BYTES, image_atomic_probe, image_dimensions_probe, metal_atomic_locks, metal_cache_tag, metal_lock_ballot, metal_lock_slot, metal_uav_size};
+pub use metal::{LOCK_BYTES, image_atomic_probe, image_atomic_umax_probe, image_dimensions_probe, metal_atomic_locks, metal_atomic_umax, metal_cache_tag, metal_lock_ballot, metal_lock_slot, metal_uav_size};
 // PSO-only API. Its result depends on another stage, so it must never
 // enter the single-program cache. Ordinary translate() has no call to it.
 mod mesh_link;

@@ -16,7 +16,14 @@ const _: () = assert!(atomic::COLUMNS * 8 <= PITCH as usize);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Test {
     Size(bool),
-    Atomic(bool),
+    Atomic(AtomicMode),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AtomicMode {
+    Native,
+    Locks,
+    Folded,
 }
 
 pub(super) fn atomic_support(device: &ID3D12Device) -> bool {
@@ -48,7 +55,12 @@ pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Resu
     let enabled = emit::metal_uav_size();
     let locked = emit::metal_atomic_locks();
     println!("D3D12: 64-bit image atomic emulation {locked}.");
-    println!("D3D12: image lock ballot {}.", locked && emit::metal_lock_ballot());
+    println!(
+        "D3D12: image lock ballot {}.",
+        locked && emit::metal_lock_ballot()
+    );
+    let folded = emit::metal_atomic_umax();
+    println!("D3D12: combined image maxima {folded}.");
     println!("D3D12: explicit writable texture level {enabled}.");
     if caps.shader_model < D3D_SHADER_MODEL_6_6.0 || !caps.binding_tier3 {
         println!(
@@ -72,7 +84,14 @@ pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Resu
             "64-bit atomics unavailable for typed heap images"
         );
     }
-    atomics(device, locked)
+    let mode = if folded {
+        AtomicMode::Folded
+    } else if locked {
+        AtomicMode::Locks
+    } else {
+        AtomicMode::Native
+    };
+    atomics(device, mode)
 }
 
 pub(super) fn root(device: &ID3D12Device, constants: bool) -> Result<ID3D12RootSignature> {
@@ -108,8 +127,8 @@ pub(super) fn dimensions(device: &ID3D12Device, level_zero: bool) -> Result<()> 
     run(device, Test::Size(level_zero))
 }
 
-pub(super) fn atomics(device: &ID3D12Device, locked: bool) -> Result<()> {
-    if locked {
+pub(super) fn atomics(device: &ID3D12Device, mode: AtomicMode) -> Result<()> {
+    if mode != AtomicMode::Native {
         // R32G32_UINT is individually optional even when the device
         // supports the additional typed load baseline.
         let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
@@ -131,7 +150,7 @@ pub(super) fn atomics(device: &ID3D12Device, locked: bool) -> Result<()> {
             "64-bit image emulation needs R32G32_UINT UAV loads and stores"
         );
     }
-    run(device, Test::Atomic(locked))
+    run(device, Test::Atomic(mode))
 }
 
 /// The atomic upload contains three zero rows. Readback uses the same
@@ -149,8 +168,11 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
             LEVELS as u64 * 8,
             0,
         ),
-        Test::Atomic(locked) => (
-            emit::image_atomic_probe(locked),
+        Test::Atomic(mode) => (
+            match mode {
+                AtomicMode::Folded => emit::image_atomic_umax_probe(),
+                _ => emit::image_atomic_probe(mode == AtomicMode::Locks),
+            },
             FORMAT,
             atomic::COLUMNS as u32,
             atomic::ROWS as u32,
@@ -164,7 +186,7 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
     let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
-    let lock_bytes = if test == Test::Atomic(true) {
+    let lock_bytes = if matches!(test, Test::Atomic(AtomicMode::Locks | AtomicMode::Folded)) {
         u64::from(emit::LOCK_BYTES)
     } else {
         0
@@ -319,8 +341,8 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
                     println!("D3D12: writable texture sizes matched all {LEVELS} mip views.")
                 })
             }
-            Test::Atomic(locked) => {
-                let released = if locked {
+            Test::Atomic(mode) => {
+                let released = if mode != AtomicMode::Native {
                     let words =
                         std::slice::from_raw_parts(values.add(bytes as usize), lock_bytes as usize);
                     atomic::released(words)

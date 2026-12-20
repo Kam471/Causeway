@@ -51,7 +51,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
       case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\nTexture uploads and sampling'; break
-      case 'shader-check': result.stdout = 'Offline shaders: 24 synthetic programs checked.\n'; break
+      case 'shader-check': result.stdout = 'Offline shaders: 25 synthetic programs checked.\n'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
       case 'metal-render': result.stdout = '12 indexed render cases matched'; break
@@ -104,7 +104,7 @@ test('isolates failed stages, rejects missing results and never invokes Play', t
   const home = sandbox(t)
   let i = 0
   const { report, calls } = fixture(home, true, (result, tool, args) => {
-    if (args[0] === 'shader-check') result.stdout = 'Offline shaders: 23 synthetic programs checked.'
+    if (args[0] === 'shader-check') result.stdout = 'Offline shaders: 24 synthetic programs checked.'
     if (args[0] === 'metal-draw') result.status = 1
     if (args[0] === 'metal-render') result.stdout = '0 indexed render cases matched'
     if (args[1] === 'memory') result.stdout = ''

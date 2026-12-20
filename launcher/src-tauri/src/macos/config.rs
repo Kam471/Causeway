@@ -88,6 +88,7 @@ pub struct Options {
     pub legacy_size: bool,
     pub legacy_atomics: bool,
     pub legacy_ballot: bool,
+    pub umax: bool,
     pub legacy_stores: bool,
     pub legacy_tls: bool,
     pub legacy_zero: bool,
@@ -409,6 +410,9 @@ impl Profile {
             }
             if self.options.legacy_ballot {
                 command.env("LARP_METAL_LOCK_BALLOT", "0");
+            }
+            if self.options.umax {
+                command.env("LARP_METAL_ATOMIC_UMAX", "1");
             }
         }
         if self.options.stereo_mix && matches!(action, Action::Play | Action::Spatial) {

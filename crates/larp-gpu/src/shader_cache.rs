@@ -122,6 +122,9 @@ fn build() -> &'static [u8; 32] { // larp-fast-build
         }
         // Empty on Windows, ordinary Wine and the original lowering.
         hash.update(larp_shader::emit::metal_cache_tag());
+        if larp_shader::emit::metal_atomic_umax() {
+            hash.update(b"D3DMetal:umax-v1\0");
+        }
         if larp_shader::emit::metal_rgb32() {
             hash.update(b"D3DMetal:rgb32-raw-v1\0");
         }

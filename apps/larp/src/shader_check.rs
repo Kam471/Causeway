@@ -8,7 +8,7 @@ const PIXEL: u32 = 0;
 const VERTEX: u32 = 1;
 const COMPUTE: u32 = 5;
 const MESH: u32 = 13;
-const PROGRAMS: usize = 24;
+const PROGRAMS: usize = 25;
 
 fn check_stage(bytes: &[u8], stage: u32) -> Result<()> {
     let shader = Container::parse(bytes)?;
@@ -63,6 +63,11 @@ fn check(mut validator: Option<Validator>) -> Result<usize> {
             )?;
         }
     }
+    program(
+        "combined 64-bit image maxima",
+        COMPUTE,
+        emit::image_atomic_umax_probe(),
+    )?;
     program("ray copy", COMPUTE, emit::ray_copy_program())?;
     program(
         "software ray traversal",

@@ -537,6 +537,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Use the full wave mask for 64-bit image updates on D3DMetal.',
     detail: 'After releasing image locks, test all four mask words for work remaining. Only used by 64-bit image emulation. Switching rebuilds that D3DMetal shader cache.',
   },
+  LARP_METAL_ATOMIC_UMAX: {
+    fps: 'not measured', risk: 'watch', why: 'Busy pixels can share a lock attempt. Sparse groups do extra work.',
+    speed: 'meh', ...SAME,
+    simple: 'Group unsigned maxima when the old value is unused.',
+    detail: 'Optional with 64-bit image updates and the full wave mask on D3DMetal. Each pair needs the same view and texel. Switching uses a separate D3DMetal shader cache.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

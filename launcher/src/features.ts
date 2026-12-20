@@ -412,6 +412,7 @@ export const META: Record<string, Meta> = {
   LARP_METAL_UAV_SIZE: ['Writable texture sizes', 'display', 'Query the selected mip on D3DMetal using a separate shader cache', INV],
   LARP_METAL_ATOMIC_LOCKS: ['64-bit image updates', 'display', 'Use 32-bit locks for 64-bit image updates on D3DMetal', INV],
   LARP_METAL_LOCK_BALLOT: ['Check all waiting lanes', 'display', 'Count every active GPU lane before retrying a locked image update', INV],
+  LARP_METAL_ATOMIC_UMAX: ['Combine image maxima', 'display', 'Group updates to the same pixel before taking a D3DMetal image lock', B],
   LARP_WINE_HLSL: ['Wine shader helpers', 'display', 'Use compatible screen, compute and ray preparation shaders on Wine', INV],
   LARP_DRIVER_CACHE_TRIM: ['NVIDIA cache trim interval', 'performance', 'Seconds between checks. Automatic uses 60 on Windows and 0 under Wine', num('s', { min: 0, step: 1, unset: 'Auto' })],
   LARP_DSTORAGE_READ_RANGE: ['Bad read guard', 'performance', 'A bad streaming read fails fast', INV],

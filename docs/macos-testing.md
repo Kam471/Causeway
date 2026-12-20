@@ -96,7 +96,7 @@ live output.
 | Stage | What to check if it fails |
 | --- | --- |
 | Signature or architecture | Rebuild from a native terminal. The local app must be signed and contain an arm64 slice. |
-| Offline shaders | Expect 24 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
+| Offline shaders | Expect 25 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
@@ -162,7 +162,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Simulated direct and compute queue recovery and swap chain recreation (D3DMetal) | | |
 | Three-channel buffers (D3DMetal, 4,992 words in 13 cases) | | |
 | 3D texture reads (16,384 texels across 4 writes) and split setting | | |
-| 64-bit image updates (native or emulated, `lockBallot`, 24 texels and 512 return values) | | |
+| 64-bit image updates (native or emulated, `lockBallot`, `combinedMaxima`, 24 texels and 512 return values) | | |
 | DXR tier 1.1 and selected ray traversal mode | | |
 | Hardware preparation (7 passes, 4,781 words) or software traversal (64 rays, 768 results) | | |
 | First failure and whether it repeats | | |

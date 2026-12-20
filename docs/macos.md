@@ -140,12 +140,12 @@ Keep game files, prefixes and outputs outside the checkout. See the [asset polic
 
 ### Check shader translation offline
 
-On macOS and Linux, `target/release/larp shader-check` creates 24 synthetic
+On macOS and Linux, `target/release/larp shader-check` creates 25 synthetic
 programs in memory. It checks the DXIL containers, stage identifiers and
 pipeline metadata. The set covers linked mesh and depth programs, pixel
 output, direct and batched compute replay, indirect arguments, ray preparation
 and traversal, 3D textures, writable mip dimensions, three-channel buffers
-and both 64-bit image update paths. It needs no files from a game, Wine,
+and native, emulated and grouped 64-bit image updates. It needs no files from a game, Wine,
 graphics driver or external compiler. The [portable kit](macos-kit.md)
 runs this check with `Tools/larp`.
 
@@ -371,6 +371,8 @@ the other. With **64-bit image updates** enabled in the D3DMetal profile, the te
 uses wave operations and typed reads and writes on two-channel integer images
 (`R32G32_UINT`). It also checks that the GPU released every lock and skipped no
 writes. The report records the selected path separately from advertised support.
+With **Combine image maxima** selected, the same check includes both uniform
+and mixed pixel addresses within a workgroup. The expected results stay the same.
 
 The frame test reports missing layer requirements together. These include feature level 12.0,
 Shader Model 6.6, enhanced barriers, resource binding tier 3, wave operations, 64-bit integers
@@ -781,7 +783,15 @@ The opt-in path implements workarounds based on
   `LARP_METAL_LOCK_BALLOT=0`. The switch only affects emulated updates.
   The graphics report includes `lockBallot` and checks it against the
   selected D3DMetal settings.
-  Changing this option rebuilds D3DMetal shaders on demand. Windows and other
+  **Combine image maxima** (off by default, `LARP_METAL_ATOMIC_UMAX=1`) needs
+  both settings above. Inspired by WinMac, it groups unsigned maxima within
+  32 lanes before taking the lock. Pairs must address the same descriptor
+  and texel, including the array slice. Operations that read the previous
+  value and rasterizer-ordered operations still run individually. This can
+  reduce lock contention on busy pixels, but separate pixels do extra work.
+  Check `combinedMaxima` in the report. Compare the same scene with and
+  without grouping before deciding which to use.
+  Changing these options rebuilds D3DMetal shaders on demand. Windows and other
   Wine profiles keep their caches.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for
   this test. Ordinary depth and stencil testing still apply.

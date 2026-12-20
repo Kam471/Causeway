@@ -12,7 +12,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -159,6 +159,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-size').checked = !snapshot.options.legacySize
   $<HTMLInputElement>('metal-atomics').checked = !snapshot.options.legacyAtomics
   $<HTMLInputElement>('metal-ballot').checked = !snapshot.options.legacyBallot
+  $<HTMLInputElement>('metal-umax').checked = snapshot.options.umax
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('apple-pads').checked = snapshot.options.applePads
   $<HTMLInputElement>('stereo-mix').checked = snapshot.options.stereoMix
@@ -395,6 +396,7 @@ function saveOptions(baseline = false) {
     legacySize: !$<HTMLInputElement>('metal-size').checked,
     legacyAtomics: !$<HTMLInputElement>('metal-atomics').checked,
     legacyBallot: !$<HTMLInputElement>('metal-ballot').checked,
+    umax: $<HTMLInputElement>('metal-umax').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     applePads: $<HTMLInputElement>('apple-pads').checked,
     stereoMix: $<HTMLInputElement>('stereo-mix').checked,

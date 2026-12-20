@@ -13400,6 +13400,7 @@ impl<'a> Lower<'a> {
                 let r = locks::emulate(
                     &mut self.s, &mut self.cur, locks::metal_lock_slot(), update,
                     super::metal_lock_ballot(),
+                    !cache.glc && code == 7 && super::metal_atomic_umax(),
                 );
                 if cache.glc {
                     let old = self.end_guarded(at, &[(r, original)])[0];

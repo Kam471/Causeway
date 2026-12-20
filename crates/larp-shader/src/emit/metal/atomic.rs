@@ -10,10 +10,16 @@ use super::locks;
 /// compare/exchange with one winning lane per column.
 /// In emulated mode a zeroed raw UAV of size LOCK_BYTES is required at slot 1.
 pub fn image_atomic_probe(locked: bool) -> Vec<u8> {
-    probe(locked, super::metal_lock_ballot())
+    probe(locked, super::metal_lock_ballot(), false)
 }
 
-fn probe(locked: bool, ballot: bool) -> Vec<u8> {
+/// Same reference values, but the maximum uses an intentionally crowded
+/// layout. Exercise both equal and different addresses within one wave.
+pub fn image_atomic_umax_probe() -> Vec<u8> {
+    probe(true, true, true)
+}
+
+fn probe(locked: bool, ballot: bool, fold: bool) -> Vec<u8> {
     let mut s = Shader::new(false);
     s.threads = Some([32, 1, 1]);
     let mut b = s.entry;
@@ -41,7 +47,30 @@ fn probe(locked: bool, ballot: bool) -> Vec<u8> {
     let key = s.m.bin(b, Bin::Add, base, delta);
     let empty = s.m.int_const(wide, 0);
     let (first, winner) = if locked {
-        let mut update = |y, code, value, compare| {
+        // Transpose the grid for row 1. Each adjacent pair of groups uses
+        // the same lane-dependent permutation, so every column still gets
+        // exactly the keys x, x + 8, ..., x + 248. First two groups are
+        // uniform, others mix pairs according to a different mask.
+        let (col, maximum) = if fold {
+            let five = s.m.i32(5);
+            let group = s.m.bin(b, Bin::LShr, tid, five);
+            let mode = s.m.bin(b, Bin::LShr, group, one);
+            let test = s.m.bin(b, Bin::And, tid, mode);
+            let other = s.m.cmp(b, super::super::bitcode::pred::NE, test, zero);
+            let flip = s.m.select(b, other, one, zero);
+            let target = s.m.bin(b, Bin::Xor, group, flip);
+            let lane = s.m.i32(31);
+            let row = s.m.bin(b, Bin::And, tid, lane);
+            let three = s.m.i32(3);
+            let index = s.m.bin(b, Bin::Shl, row, three);
+            let index = s.m.bin(b, Bin::Or, index, target);
+            let index = s.m.cast(b, Cast::ZExt, index, wide);
+            let change = s.m.bin(b, Bin::Mul, index, step);
+            (target, s.m.bin(b, Bin::Add, base, change))
+        } else {
+            (x, key)
+        };
+        let mut update = |x, y, code, value, compare| {
             locks::emulate(
                 &mut s,
                 &mut b,
@@ -55,11 +84,12 @@ fn probe(locked: bool, ballot: bool) -> Vec<u8> {
                     compare,
                 },
                 ballot,
+                fold && code == 7,
             )
         };
-        let first = update(zero, 0, add, None);
-        update(one, 7, key, None);
-        let winner = update(two, u32::MAX, key, Some(empty));
+        let first = update(x, zero, 0, add, None);
+        update(col, one, 7, maximum, None);
+        let winner = update(x, two, u32::MAX, key, Some(empty));
         (first, winner)
     } else {
         let max = s.m.i32(7);
@@ -116,10 +146,16 @@ pub(super) fn halves(s: &mut Shader, b: usize, pair: V) -> [V; 2] {
 
 #[test]
 fn atomic_probe_is_well_formed() {
-    assert_eq!(probe(false, true), probe(false, false));
-    assert_ne!(probe(true, true), probe(true, false));
-    for (locked, ballot) in [(false, true), (true, true), (true, false)] {
-        let mut image = probe(locked, ballot);
+    assert_eq!(probe(false, true, false), probe(false, false, false));
+    assert_ne!(probe(true, true, false), probe(true, false, false));
+    assert_ne!(probe(true, true, false), image_atomic_umax_probe());
+    for (locked, ballot, fold) in [
+        (false, true, false),
+        (true, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let mut image = probe(locked, ballot, fold);
         let container = crate::Container::parse(&image).unwrap();
         let flags = container.part(crate::FourCC::SFI0).unwrap().data;
         let features = u64::from_le_bytes(flags.try_into().unwrap());

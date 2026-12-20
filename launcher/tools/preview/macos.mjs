@@ -29,7 +29,7 @@ try {
       },
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null,
-        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyVolume: false, legacySize: false, legacyAtomics: false, legacyBallot: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyPressure: false, legacyOutput: false, applePads: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null },
+        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyVolume: false, legacySize: false, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyPressure: false, legacyOutput: false, applePads: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback
@@ -143,7 +143,7 @@ try {
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40,
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyVolume: false, legacySize: false, legacyAtomics: false, legacyBallot: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyPressure: false, legacyOutput: false, applePads: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null })
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyVolume: false, legacySize: false, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyPressure: false, legacyOutput: false, applePads: false, stereoMix: false, legacyAvx: false, resolution: null, rayTracing: null })
   assert.equal(await page.isChecked('#apple-pressure'), true)
   await click('#apple-pressure')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyPressure, true)
@@ -240,6 +240,9 @@ try {
   assert.equal(await page.isChecked('#metal-ballot'), true)
   await click('#metal-ballot')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyBallot, true)
+  assert.equal(await page.isChecked('#metal-umax'), false)
+  await click('#metal-umax')
+  assert.equal((await calls('mac_options')).at(-1).args.options.umax, true)
   await click('#open-mac-setup')
   assert.equal(await page.locator('#mac').isVisible(), true)
   await menu('settings')
@@ -382,7 +385,7 @@ try {
   await click('#baseline')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30,
-      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyVolume: true, legacySize: true, legacyAtomics: true, legacyBallot: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, splitWide: true, legacyFocus: true, legacyPressure: true, legacyOutput: true, applePads: true, stereoMix: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
+      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyVolume: true, legacySize: true, legacyAtomics: true, legacyBallot: true, umax: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, splitWide: true, legacyFocus: true, legacyPressure: true, legacyOutput: true, applePads: true, stereoMix: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
   assert.equal(await page.inputValue('#console-model'), 's')

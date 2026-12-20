@@ -3,6 +3,7 @@ use super::bitcode::{Attr, Term, V};
 use super::shader::Shader;
 
 mod atomic;
+mod umax;
 mod volume;
 /// The low two bits of the per-slot raw offset are free because all
 /// offsets are multiples of four. A table's inline byte offset is also
@@ -44,7 +45,7 @@ pub use volume::volume_program;
 pub(super) mod ray;
 pub use ray::{ray_copy_program, ray_instances_program};
 pub(super) mod locks;
-pub use atomic::image_atomic_probe;
+pub use atomic::{image_atomic_probe, image_atomic_umax_probe};
 pub use locks::{LOCK_BYTES, metal_lock_slot};
 
 /// Selected by the actual host device before the first translation, even
@@ -84,6 +85,7 @@ pub fn metal_uav_size() -> bool {
 thread_local! {
     // Exercise both forms of the actual GFX10 lowering without changing
     // process-wide switches or relying on the host to run Wine.
+    static TEST_UMAX: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_LOCKS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
@@ -109,6 +111,19 @@ pub fn metal_atomic_locks() -> bool {
 /// Keep the original vote available for a direct comparison.
 pub fn metal_lock_ballot() -> bool {
     super::port_on!("LARP_METAL_LOCK_BALLOT")
+}
+
+/// Only active with the emulated image path and ballot-based retry.
+/// Opt in because distinct pixels incur extra shuffles without saving locks.
+pub fn metal_atomic_umax() -> bool {
+    #[cfg(test)]
+    if let Some(fold) = TEST_UMAX.get() {
+        return fold && metal_atomic_locks();
+    }
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    metal_atomic_locks()
+        && metal_lock_ballot()
+        && *ASKED.get_or_init(|| std::env::var("LARP_METAL_ATOMIC_UMAX").as_deref() == Ok("1"))
 }
 
 /// Included by shader_cache::build only for the translated Metal variant.

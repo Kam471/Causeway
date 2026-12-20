@@ -628,6 +628,21 @@ impl Module {
         }
         strict
     }
+
+    /// Compare the post-clamp descriptor indices used by the heap handles
+    /// themselves. Constant bindings and handles from a phi are ineligible.
+    pub(super) fn annotated_heap_index(&self, handle: V) -> Option<V> {
+        let operand = |value, name: &str| {
+            let V::Inst(i) = value else { return None };
+            let Op::Call(func, args) = &self.insts.get(i as usize)?.op else { return None };
+            if self.funcs.get(*func as usize)?.name != name {
+                return None;
+            }
+            args.get(1).copied()
+        };
+        let heap = operand(handle, "dx.op.annotateHandle")?;
+        operand(heap, "dx.op.createHandleFromHeap")
+    }
     // larp-fast-key-end
 
     #[cfg(all(test, windows))]
