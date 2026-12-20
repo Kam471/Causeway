@@ -62,6 +62,8 @@ const fields = {
   },
   spatial: {
     objects: ['Static audio objects', oneOf(2)],
+    stereoMix: ['Wine stereo mix', bool],
+    written: ['Stereo frames written', oneOf(12288)],
     sampleHz: ['Object rate (Hz)', oneOf(48000)],
     maxFrames: ['Max frames per object', integer(1, 4800)],
     updates: ['Silent spatial updates', oneOf(48)],

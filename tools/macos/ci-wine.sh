@@ -93,6 +93,25 @@ for test in paths runtime loader files memory devices gamepads audio spatial; do
     echo 'Missing silent spatial object updates.' >&2
     exit 1
   fi
+  if [[ $test == spatial ]]; then
+    [[ $summary == *'"stereoMix":false'* ]]
+    # A fresh process on each pass uses the exact Play import resolver.
+    for mix in true false true false; do
+      node - "$profile" "$mix" <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs')
+const [file, value] = process.argv.slice(2)
+const profile = JSON.parse(readFileSync(file, 'utf8'))
+profile.options.stereoMix = value === 'true'
+writeFileSync(file, JSON.stringify(profile))
+NODE
+      spatial=$("$app" --test-layer spatial)
+      printf '%s\n' "$spatial"
+      [[ $spatial == *'"stereoMix":'"$mix"* ]]
+      if [[ $mix == true ]]; then
+        [[ $spatial == *'"written":12288'* && $spatial == *'"maxFrames":256'* ]]
+      fi
+    done
+  fi
   if [[ $test == gamepads && ( $summary != *'"packets":32'* || $summary != *'"slots":4'* ||
             $summary != *'"snapshot":true'* || $summary != *'"nativePads":'* ) ]]; then
     echo 'Missing native gamepad snapshot or controller packets.' >&2

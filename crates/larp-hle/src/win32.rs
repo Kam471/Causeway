@@ -145,9 +145,15 @@ impl ImportResolver for HleResolver {
             };
         }
         match self.host.resolve(dll, symbol) {
-            Some(address) => Resolution::Found {
-                address,
-                provenance: Provenance::Host,
+            Some(address) => match modules::spatial::import(dll, symbol) {
+                Some(replacement) => Resolution::Found {
+                    address: replacement,
+                    provenance: Provenance::Hle,
+                },
+                None => Resolution::Found {
+                    address,
+                    provenance: Provenance::Host,
+                },
             },
             None => Resolution::Missing,
         }

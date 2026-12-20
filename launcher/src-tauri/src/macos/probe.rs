@@ -70,7 +70,9 @@ pub(super) enum Expectation {
     },
     Files(super::files::Exchange),
     Devices,
-    Spatial,
+    Spatial {
+        stereo: bool,
+    },
     Check(&'static [&'static str]),
 }
 
@@ -114,7 +116,11 @@ impl Expectation {
                 "Memory: translated write-back loops matched all 20 cases.",
             ]),
             Action::Devices => Self::Devices,
-            Action::Spatial => Self::Spatial,
+            Action::Spatial => Self::Spatial {
+                stereo: command
+                    .get_envs()
+                    .any(|(k, v)| k == "LARP_WINE_PCM" && v.is_some_and(|s| s == "1")),
+            },
             Action::Gamepads => {
                 Self::Check(&["Apple controllers: 32 synthetic packets matched across 4 slots."])
             }
@@ -204,12 +210,17 @@ impl Expectation {
                     "Incomplete graphics test. Check the guest build, four frames, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
                 );
             }
-            Self::Spatial => {
+            Self::Spatial { stereo } => {
                 let facts = super::facts::extract(Action::Spatial, log);
                 let max = facts["maxFrames"].as_u64().unwrap_or(0);
                 let frames = facts["frames"].as_u64().unwrap_or(0);
                 ensure!(
                     log.lines().any(|s| s == "Guest checks passed.")
+                        && facts["stereoMix"] == *stereo
+                        && (!stereo
+                            || (max == 256
+                                && frames == 12288
+                                && facts["written"].as_u64().is_some_and(|n| n == frames)))
                         && facts["objects"] == 2
                         && facts["sampleHz"] == 48_000
                         && facts["updates"] == 48
@@ -437,8 +448,29 @@ mod tests {
         let spatial = Expectation::new(&Command::new("unused"), Action::Spatial)
             .unwrap()
             .unwrap();
-        let complete = "Spatial audio: 2 static objects at 48000 Hz, 480 frames maximum, 23040 frames submitted.\nSpatial audio: 48 silent object updates completed across two starts.\nGuest checks passed.\n";
+        let complete = "Spatial audio: Wine stereo mix false.\nSpatial audio: 2 static objects at 48000 Hz, 480 frames maximum, 23040 frames submitted.\nSpatial audio: 48 silent object updates completed across two starts.\nGuest checks passed.\n";
         spatial.verify(complete).unwrap();
+        let stereo = Expectation::new(
+            Command::new("unused").env("LARP_WINE_PCM", "1"),
+            Action::Spatial,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(stereo.verify(complete).is_err());
+        let mixed = complete
+            .replace(
+                "mix false.",
+                "mix true.\nSpatial audio: 12288 stereo frames written to WASAPI.",
+            )
+            .replace("480 frames", "256 frames")
+            .replace("23040", "12288");
+        stereo.verify(&mixed).unwrap();
+        assert!(spatial.verify(&mixed).is_err());
+        assert!(
+            stereo
+                .verify(&mixed.replace("12288 stereo", "123 stereo"))
+                .is_err()
+        );
         for (old, new) in [
             ("48000", "44100"),
             ("2 static", "1 static"),

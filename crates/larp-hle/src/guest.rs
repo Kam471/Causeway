@@ -22,7 +22,7 @@ pub use playback::check as check_audio;
 fn with_output<T, E: From<windows::core::Error>>(
     run: impl FnOnce(&IAudioClient) -> Result<T, E>,
 ) -> Result<T, E> {
-    with_endpoint(|endpoint| {
+    with_endpoint(false, |endpoint| {
         // SAFETY: activate the default output interface inside its COM apartment.
         let client: IAudioClient = unsafe { endpoint.Activate(CLSCTX_ALL, None)? };
         run(&client)
@@ -30,6 +30,7 @@ fn with_output<T, E: From<windows::core::Error>>(
 }
 
 fn with_endpoint<T, E: From<windows::core::Error>>(
+    spatial_test: bool,
     run: impl FnOnce(&IMMDevice) -> Result<T, E>,
 ) -> Result<T, E> {
     struct Apartment;
@@ -44,7 +45,11 @@ fn with_endpoint<T, E: From<windows::core::Error>>(
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _apartment = Apartment;
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let devices: IMMDeviceEnumerator = if spatial_test {
+            crate::modules::spatial::test_enumerator()?
+        } else {
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?
+        };
         let endpoint = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
         run(&endpoint)
     }

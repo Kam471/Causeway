@@ -417,6 +417,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Avoid exceptions when the guest writes back a range of cache lines.',
     detail: 'This only changes recognized CLWB loops on the virtual Apple CPU under Wine. It preserves the pointer and comparison flags. Turn it off to use the previous exception handler.',
   },
+  LARP_WINE_PCM: {
+    fps: 'not measured', risk: 'watch', why: 'Spatial effects and dynamic objects are unavailable on the stereo path.',
+    speed: 'meh', ...SAME,
+    simple: 'Try stereo when Wine can play ordinary audio but its spatial stream fails.',
+    detail: 'Only under Wine. Static speaker channels mix to shared stereo at 48 kHz. This can add latency and changes the speaker mix. Turn off to use the normal spatial stream.',
+  },
   LARP_APPLE_PADS: {
     fps: 'not measured', risk: 'watch', why: 'Native gamepads replace the Wine input source for this session.',
     speed: 'meh', ...SAME,

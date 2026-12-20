@@ -468,6 +468,38 @@ absolute paths. The prefix must also map the system temporary folder. From
 This uses a disposable Mac profile, verifies that `config` prints the exact mapped cache
 and data paths, then runs the CPU, memory and device checks. It leaves the selected prefix in place.
 
+### Stereo for spatial audio
+
+Run **Silent playback** and **Spatial audio** separately on the chosen output.
+The first tests shared WASAPI and playback timing. The second tests two static
+objects, one left and one right. Both send silence. Wine 11 under Rosetta
+on a [virtual M1](https://github.com/Kam471/Causeway/actions/runs/50597450657)
+accepted 48 updates and 23,040 frames across two starts. This says nothing
+about speaker volume, distortion or latency.
+
+If the first check works and the second fails, or you hear dropouts during
+Play, try **Settings → Wine → Stereo for spatial audio** and repeat the
+second check. Leave it off if Wine's spatial stream works. Select the
+output device before starting. To undo, turn the option off and start a new
+session. The guest reads `LARP_WINE_PCM=1` only on Wine. The launcher passes
+it to Play and the spatial test. No system audio drivers are changed.
+
+This option routes the guest's normal COM device lookup through a static
+audio client. It mixes 48 kHz mono float objects into stereo and sends
+256-frame packets to a shared WASAPI stream. It supports volume and end
+trimming. Front left and right stay separate. Center and low-frequency
+channels feed both sides and surround channels feed their respective side.
+The worker starts with up to four packets buffered and targets at most ten
+in the device queue. Extra buffering can add latency. The mix can clip
+when multiple loud channels coincide. There is no positional tracking,
+headphone spatialization or support for dynamic objects.
+
+The check reports `stereoMix` separately and requires all 12,288 stereo
+frames to reach WASAPI. On Wine 10 with a silent Linux test output, two
+alternating runs of each mode passed. Audible output, endpoint changes and
+in-game behavior need a physical test. If shared playback itself fails,
+check the default device in macOS and in Wine first.
+
 ### Apple gamepads
 
 Pair a controller in macOS and open **Mac setup → Test controllers…**. Pick

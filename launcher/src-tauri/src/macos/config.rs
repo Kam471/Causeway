@@ -93,6 +93,7 @@ pub struct Options {
     pub legacy_clwb: bool,
     pub legacy_focus: bool,
     pub apple_pads: bool,
+    pub stereo_mix: bool,
     pub legacy_avx: bool,
     pub shared_limits: bool,
     pub resolution: Option<String>,
@@ -402,6 +403,9 @@ impl Profile {
             if self.options.legacy_atomics {
                 command.env("LARP_METAL_ATOMIC_LOCKS", "0");
             }
+        }
+        if self.options.stereo_mix && matches!(action, Action::Play | Action::Spatial) {
+            command.env("LARP_WINE_PCM", "1");
         }
         if self.options.legacy_memory {
             command.env("LARP_WINE_XMEM", "0");

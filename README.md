@@ -85,6 +85,8 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Spatial audio** | Optional silent stream with separate left and right audio objects. Checks 48 updates across two starts. |
 | **D3D12 frame** | Four frame readbacks, resizing, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
+If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
+
 Use **Mac setup → Test controllers…** to check the buttons, sticks and triggers before starting Wine. If macOS sees a controller that Wine misses, try [**Settings → Wine → Apple gamepads**](docs/macos.md#apple-gamepads). This replaces Wine controller input during Play. Rumble stays on the Wine path.
 
 On **D3DMetal + Rosetta**, leave **Settings → D3DMetal → Meshes and rays → [Ray traversal](docs/macos.md#ray-traversal)** on **Auto** for the first test. It selects software traversal if the driver lacks DXR 1.1. This can be slow. The in-game ray tracing setting controls quality separately.

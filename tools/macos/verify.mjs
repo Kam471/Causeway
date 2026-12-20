@@ -214,7 +214,10 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
           if (name === 'spatial') {
             const s = report.guest.spatial
             if (s?.objects !== 2 || s.sampleHz !== 48000 || s.updates !== 48 ||
-                !s.maxFrames || !s.frames || s.frames > s.maxFrames * s.updates) return false
+                !s.maxFrames || !s.frames || s.frames > s.maxFrames * s.updates ||
+                typeof s.stereoMix !== 'boolean') return false
+            if (s.stereoMix && (s.maxFrames !== 256 || s.frames !== 12288 ||
+                s.written !== s.frames)) return false
           }
           if (name === 'gamepads') {
             const p = report.guest.gamepads

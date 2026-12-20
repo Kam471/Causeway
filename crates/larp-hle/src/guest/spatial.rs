@@ -121,7 +121,9 @@ fn cycle(
 }
 
 pub fn check() -> Result<()> {
-    super::with_endpoint(|endpoint| {
+    let pcm = crate::modules::spatial::enabled();
+    let before = crate::modules::spatial::written();
+    super::with_endpoint(true, |endpoint| {
         // SAFETY: all pointers in the borrowed VT_BLOB and activation parameters
         // stay valid through activation. The event outlives the stream.
         unsafe {
@@ -165,6 +167,14 @@ pub fn check() -> Result<()> {
             ];
             let mut total = cycle(&stream, &event, &objects, max)?;
             total += cycle(&stream, &event, &objects, max)?;
+            if pcm {
+                let written = crate::modules::spatial::written().saturating_sub(before);
+                if written != u64::from(total) || max != 256 {
+                    return Err("Wine stereo worker did not submit the object stream".into());
+                }
+                println!("Spatial audio: {written} stereo frames written to WASAPI.");
+            }
+            println!("Spatial audio: Wine stereo mix {pcm}.");
             println!(
                 "Spatial audio: 2 static objects at 48000 Hz, {max} frames maximum, {total} frames submitted."
             );

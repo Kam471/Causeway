@@ -155,6 +155,14 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
         }
         Action::Spatial => {
             observe(
+                r"Spatial audio: Wine stereo mix (true|false)\.",
+                &["stereoMix"],
+            );
+            observe(
+                r"Spatial audio: ([1-9][0-9]{0,5}) stereo frames written to WASAPI\.",
+                &["written"],
+            );
+            observe(
                 r"Spatial audio: (2) static objects at (48000) Hz, ([1-9][0-9]{0,3}) frames maximum, ([1-9][0-9]{0,5}) frames submitted\.",
                 &["objects", "sampleHz", "maxFrames", "frames"],
             );

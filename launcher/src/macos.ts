@@ -12,7 +12,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyFocus: boolean; applePads: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyFocus: boolean; applePads: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -160,6 +160,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-atomics').checked = !snapshot.options.legacyAtomics
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('apple-pads').checked = snapshot.options.applePads
+  $<HTMLInputElement>('stereo-mix').checked = snapshot.options.stereoMix
   $<HTMLInputElement>('wine-tls').checked = !snapshot.options.legacyTls
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
   $<HTMLInputElement>('rosetta-clwb').checked = !snapshot.options.legacyClwb
@@ -390,6 +391,7 @@ function saveOptions(baseline = false) {
     legacyAtomics: !$<HTMLInputElement>('metal-atomics').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     applePads: $<HTMLInputElement>('apple-pads').checked,
+    stereoMix: $<HTMLInputElement>('stereo-mix').checked,
     legacyTls: !$<HTMLInputElement>('wine-tls').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
     legacyClwb: !$<HTMLInputElement>('rosetta-clwb').checked,
