@@ -52,6 +52,7 @@ export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
     lines: [
       'Name and compare sessions, hide failed starts and export the performance timeline as CSV.',
       'Turn on Reflex PC latency in FPS monitor to see simulation-to-GPU timing live and in comparisons.',
+      'Save a frame cap with each profile. Switch between combinations like 30 FPS at 4× and 40 FPS at 3×, then undo in one click.',
       'Manage VISE plugins individually or try one solo launch with VISE and native mods off.',
       'Open Play → Game settings → Controls for the keyboard guide and live mouse speed instructions.',
       'The new sunset icon identifies Causeway in the taskbar, tray and setup.',

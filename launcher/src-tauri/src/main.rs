@@ -16,6 +16,7 @@ mod online;
 mod payload;
 mod pcsetup;
 mod precompile;
+mod profiles;
 mod recap;
 mod session_perf;
 mod rig;
@@ -99,6 +100,8 @@ struct SwitchView {
 #[serde(rename_all = "camelCase")]
 struct ProfileView {
     name: String,
+    frame_rate: Option<u32>,
+    revision: String,
     /// switches it changes, and how many of those the daily script does not have now
     count: usize,
     missing: usize,
@@ -109,17 +112,20 @@ struct ProfileView {
     names: Vec<String>,
 }
 
-fn profile_views(daily: &model::Daily, state: &model::State) -> Vec<ProfileView> {
+fn profile_views(daily: &model::Daily, state: &model::State, fps: &str) -> Vec<ProfileView> {
     state
         .profiles
         .iter()
         .map(|(name, p)| ProfileView {
             name: name.clone(),
+            frame_rate: p.frame_rate,
+            revision: p.revision(),
             count: p.overrides.len(),
             missing: p.overrides.keys().filter(|k| !daily.contains(k) && !model::is_optional_switch(k)).count(),
             series_s: p.series_s,
             intro: p.intro,
-            active: state.profile_active(daily, name),
+            active: state.profile_active(daily, name)
+                && p.frame_rate.is_none_or(|cap| cap.to_string() == fps),
             names: p.overrides.keys().cloned().collect(),
         })
         .collect()
@@ -238,6 +244,7 @@ struct Snapshot {
 
 fn snapshot(app: &App) -> Snapshot {
     let p = &app.paths;
+    let frame_rate = p.frame_rate();
     let stamp = p.src_stamp();
     let build = app.build();
     let (switches, state, profiles, ini_shadows, error, state_note, review_key) = match p.read_daily() {
@@ -284,7 +291,7 @@ fn snapshot(app: &App) -> Snapshot {
                     });
                 }
             }
-            let profiles = profile_views(&daily, &state);
+            let profiles = profile_views(&daily, &state, &frame_rate);
             let ini_shadows = rig::ini_shadows(p, &daily, &state);
             let review_key = state.review_key(&daily);
             (views, state, profiles, ini_shadows, None, state_note, review_key)
@@ -300,7 +307,7 @@ fn snapshot(app: &App) -> Snapshot {
         series_s: state.series_s,
         intro: state.intro,
         profiles,
-        frame_rate: p.frame_rate(),
+        frame_rate,
         rollbacks: rig::rollbacks(p),
         shader_packs: rig::shader_packs(p),
         src_stamp: stamp,
@@ -448,6 +455,7 @@ fn apply_settings_code(
     switches: std::collections::BTreeMap<String, CodeSwitch>,
     series_s: Option<bool>,
     intro: Option<bool>,
+    restore_cap: Option<profiles::CapChange>,
 ) -> Reply<AppliedSettings> {
     let map: std::collections::BTreeMap<String, model::Value> = switches
         .into_iter()
@@ -463,7 +471,10 @@ fn apply_settings_code(
             Err(e) => anyhow::bail!("{e}"),
         };
         let kept = state.overrides.len();
-        app.paths.save_state(&state)?;
+        if restore_cap.is_some() && rig::game_running() {
+            anyhow::bail!("Close the game first to restore a frame cap.");
+        }
+        profiles::save_pair(&app.paths, &state, restore_cap)?;
         Ok(AppliedSettings { snapshot: snapshot(&app), kept, skipped })
     })();
     reply(result)
@@ -504,20 +515,24 @@ fn back_to_daily(app: State<'_, App>) -> Reply<Snapshot> {
 }
 
 #[tauri::command(async)]
-fn save_profile(app: State<'_, App>, name: String) -> Reply<Snapshot> {
-    if model::profile_name(&name).is_none() {
-        return Err("Give the profile a name".to_owned());
+fn save_profile(app: State<'_, App>, name: String, expected: String, revision: Option<String>, frame_rate: Option<String>) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        reply(profiles::save(&app.paths, &name, &expected, revision.as_deref(), frame_rate.as_deref()))?;
     }
-    reply(edit(&app, |_, s| {
-        s.save_profile(&name);
-    }))
+    Ok(snapshot(&app))
 }
 
 #[tauri::command(async)]
-fn apply_profile(app: State<'_, App>, name: String) -> Reply<Snapshot> {
-    reply(edit(&app, |d, s| {
-        s.apply_profile(d, &name);
-    }))
+fn apply_profile(app: State<'_, App>, name: String, expected: String, revision: String, expected_frame_rate: String) -> Reply<Snapshot> {
+    {
+        let _lock = app.io.lock().unwrap();
+        if rig::game_running() || precompile::active() {
+            return Err("Close the game or finish shader preparation first.".into());
+        }
+        reply(profiles::apply(&app.paths, &name, &expected, &revision, &expected_frame_rate))?;
+    }
+    Ok(snapshot(&app))
 }
 
 #[tauri::command(async)]

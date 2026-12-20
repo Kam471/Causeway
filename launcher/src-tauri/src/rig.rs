@@ -200,28 +200,7 @@ impl Paths {
     }
 
     pub fn set_reviewed_frame_rate(&self, fps: u32, expected: Option<&str>) -> Result<()> {
-        if ![30, 40, 60].contains(&fps) {
-            bail!("Frame cap is 30, 40 or 60");
-        }
-        // the set_frame_rate command refuses while the game runs (it writes options.ini at exit)
-        // a file that is there but can not be read is never replaced by one with only the frame cap
-        let old = match fs::read_to_string(&self.options) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(anyhow::Error::new(e).context(format!("Reading {}, so the frame cap was not changed", self.options.display()))),
-        };
-        if expected.is_some_and(|value| value != model::frame_rate(&old)) {
-            bail!("Settings changed on disk. Review the current frame cap and try again.");
-        }
-        // written whole beside it and renamed over it: a crash mid-write never leaves half a file
-        let tmp = state_sibling(&self.options, ".tmp");
-        {
-            use std::io::Write;
-            let mut f = fs::File::create(&tmp).with_context(|| format!("Writing {}", tmp.display()))?;
-            f.write_all(model::with_frame_rate(&old, fps).as_bytes()).with_context(|| format!("Writing {}", tmp.display()))?;
-            f.sync_all().with_context(|| format!("Writing {}", tmp.display()))?;
-        }
-        fs::rename(&tmp, &self.options).with_context(|| format!("Writing {}", self.options.display()))
+        crate::profiles::set_cap(self, fps, expected)
     }
 
     /// The daily script's file name: launch.ps1 or launch-200-fix.ps1.

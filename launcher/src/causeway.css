@@ -4485,3 +4485,14 @@ input[type='range'] {
   border-radius: 8px;
 }
 #cw-addons-section { scroll-margin-top: 16px; }
+.cw-remember-cap {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  color: var(--fg-muted);
+  font-size: 13px;
+  padding: 8px 0 14px;
+  cursor: pointer;
+}
+.cw-remember-cap input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.cw-profile-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

@@ -161,6 +161,56 @@ try {
   await input.fill('{}')
   await apply.click()
   assert.equal(await page.evaluate(() => window.writes.length), 3)
+  await tab('profiles')
+  await page.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const invoke = api.invoke
+    window.capWrites = []
+    window.rejectProfile = true
+    api.invoke = async (cmd, args) => {
+      if (cmd === 'save_profile' || cmd === 'apply_profile') {
+        window.capWrites.push([cmd, args])
+        if (window.rejectProfile) throw Error('Cannot write launcher.json')
+        const state = structuredClone(await invoke('load'))
+        state.profiles.push({ ...state.profiles[0], name: 'City', active: cmd === 'apply_profile',
+          frameRate: 40, revision: 'city-id' })
+        if (cmd === 'apply_profile') {
+          state.profiles[0].active = false
+          state.frameRate = '40'
+          state.reviewKey = 'city-active'
+        }
+        return state
+      }
+      return invoke(cmd, args)
+    }
+  })
+  const nameField = page.locator('#profile-name')
+  const capSwitch = page.locator('#remember-profile-cap')
+  assert.equal(await capSwitch.isChecked(), true)
+  await nameField.fill('Retry')
+  await action('save-profile').click()
+  await page.waitForFunction(() => window.capWrites.length === 1)
+  assert.equal(await nameField.inputValue(), 'Retry')
+  assert.equal(await page.evaluate(() => window.capWrites[0][1].frameRate), '30')
+  await page.evaluate(() => { window.rejectProfile = false })
+  await capSwitch.uncheck()
+  await action('save-profile').click()
+  const choose = page.locator('[data-profile-apply="City"]')
+  await choose.waitFor()
+  assert.equal(await page.evaluate(() => window.capWrites[1][1].frameRate), null)
+  assert.equal(await nameField.inputValue(), '')
+  assert.match(await page.innerText('.cw-profile:last-child'), /40 FPS cap/)
+  await fits()
+  await choose.click()
+  await action('undo-last').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.capWrites[2][1]), {
+    name: 'City', revision: 'city-id', expected: 'test-revision', expectedFrameRate: '30',
+  })
+  await action('undo-last').click()
+  await action('undo-last').waitFor({ state: 'hidden' })
+  const undo = await page.evaluate(() => window.writes.at(-1))
+  assert.equal(undo.expected, 'city-active')
+  assert.deepEqual(undo.restoreCap, { expected: '40', fps: 30 })
   await tab('play')
   await action('sessions').click()
   await page.waitForSelector('#run-comparison svg')

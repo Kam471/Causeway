@@ -384,6 +384,7 @@ let historyLines: LogLine[] = []
 let historyLoading = false
 let logSearch = ''
 let profileDraft = ''
+let rememberCap = true
 /** share setup: the pasted code and what it would change, until confirmed or cancelled */
 let setupDraft = ''
 let setupPreview: SetupRead | null = null
@@ -860,14 +861,23 @@ function noteState(): void {
 // writes run one after another: a click made while one is saving waits its turn, never dropped
 let applyChain: Promise<void> = Promise.resolve()
 /** the choices before the last change, for "undo last change" (this session only) */
-let undoState: { expected: string; sw: Record<string, { on: boolean; val: string }>; seriesS: boolean; intro: boolean } | null = null
-const UNDOABLE = new Set(['set_switches', 'reset_switch', 'reset_all', 'back_to_daily', 'apply_profile', 'set_start'])
+type UndoState = {
+  expected: string
+  sw: Record<string, { on: boolean; val: string }>
+  seriesS: boolean
+  intro: boolean
+  capBefore: string
+  restoreCap?: { expected: string; fps: number }
+  capOnly?: boolean
+}
+let undoState: UndoState | null = null
+const UNDOABLE = new Set(['set_switches', 'reset_switch', 'reset_all', 'back_to_daily', 'apply_profile', 'set_start', 'set_frame_rate'])
 
 function captureState(): typeof undoState {
   if (!snap) return null
   const sw: Record<string, { on: boolean; val: string }> = {}
   for (const x of snap.switches) if (x.configured ?? x.overridden) sw[x.name] = { on: x.eff.on, val: x.eff.val }
-  return { expected: snap.reviewKey, sw, seriesS: snap.seriesS, intro: snap.intro }
+  return { expected: snap.reviewKey, sw, seriesS: snap.seriesS, intro: snap.intro, capBefore: snap.frameRate }
 }
 
 /** puts back every switch and start choice as it was before the last change */
@@ -876,9 +886,13 @@ async function undoLast(): Promise<void> {
   if (!u || !snap || running() || busy) return
   busy = true
   try {
-    // One atomic edit. A rejected write must leave the previous undo available.
-    const res = await invoke<{ snapshot: Snapshot; skipped: number }>('apply_settings_code', {
+    // A cap-only undo never rewrites the switches. A rejected write
+    // leaves the previous undo available.
+    const res = u.capOnly && u.restoreCap
+      ? { snapshot: await invoke<Snapshot>('set_frame_rate', { ...u.restoreCap }), skipped: 0 }
+      : await invoke<{ snapshot: Snapshot; skipped: number }>('apply_settings_code', {
       expected: u.expected, switches: u.sw, seriesS: u.seriesS, intro: u.intro,
+      ...(u.restoreCap ? { restoreCap: u.restoreCap } : {}),
     })
     snap = res.snapshot
     tidySnap()
@@ -897,8 +911,15 @@ function apply(call: string, args: Record<string, unknown>, saved?: () => void):
     busy = true
     const previous = UNDOABLE.has(call) ? captureState() : null
     try {
+      if (call === 'set_frame_rate' && args.expected == null && snap) args = { ...args, expected: snap.frameRate }
       snap = await invoke<Snapshot>(call, args)
-      if (previous) undoState = { ...previous, expected: snap.reviewKey }
+      if (previous) {
+        const capOnly = call === 'set_frame_rate'
+        const capChanged = (capOnly || call === 'apply_profile') && previous.capBefore !== snap.frameRate
+        const restoreCap = capChanged && validProfileCap(previous.capBefore)
+          ? { expected: snap.frameRate, fps: Number(previous.capBefore) } : undefined
+        if (!capOnly || capChanged) undoState = capChanged && !restoreCap ? null : { ...previous, expected: snap.reviewKey, restoreCap, capOnly }
+      }
       tidySnap()
       saved?.()
     } catch (error) {
@@ -3369,8 +3390,13 @@ function drawSwitchList(typing = false): void {
 const PROFILE_IDEAS = ['fps', 'pretty', 'debug']
 let pendingDelete = ''
 
-function profileDesc(p: { count: number; missing: number; seriesS: boolean; intro: boolean }): string {
+function validProfileCap(fps: string): boolean {
+  return ['30', '40', '60'].includes(fps)
+}
+
+function profileDesc(p: { count: number; missing: number; seriesS: boolean; intro: boolean; frameRate?: number | null }): string {
   const parts = [p.count ? `${plural(p.count, 'switch', 'switches')} changed` : 'Default switches']
+  if (p.frameRate) parts.push(`${p.frameRate} FPS cap`)
   if (p.seriesS) parts.push('Series S')
   if (p.intro) parts.push('Show intro')
   if (p.missing) parts.push(`${p.missing} not in the script now, left out`)
@@ -3467,6 +3493,8 @@ function setupShareHtml(lock: boolean): string {
 function renderProfiles(): string {
   if (!snap) return `<div class="empty-state">Reading ${esc(scriptName())}...</div>`
   const lock = running()
+  const validCap = validProfileCap(snap.frameRate)
+  const saveCap = validCap && rememberCap ? Number(snap.frameRate) : null
   const list = snap.profiles
   const ideas = PROFILE_IDEAS.filter(i => !list.some(p => p.name.toLowerCase() === i))
   const rows = list.length
@@ -3483,7 +3511,7 @@ function renderProfiles(): string {
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm${p.active ? '' : ' primary'}" data-profile-apply="${esc(p.name)}"${lock || p.active ? ' disabled' : ''} title="${lock ? 'Close the game first' : 'Make these the choices for the next start'}">Use</button>
-            <button type="button" class="btn sm ghost" data-profile-save="${esc(p.name)}"${p.active ? ' disabled' : ''} title="Store the choices as they are now under this name">Update</button>
+            <button type="button" class="btn sm ghost" data-profile-save="${esc(p.name)}"${(p.active && (p.frameRate ?? null) === saveCap) || (!validCap && p.frameRate) ? ' disabled' : ''} title="Store the current choices${saveCap ? ' and ' + saveCap + ' FPS cap' : ' without a frame cap'} under this name">Update</button>
             <button type="button" class="btn sm ghost cw-del${pendingDelete === p.name ? ' is-armed' : ''}" data-profile-delete="${esc(p.name)}" title="Delete this profile" aria-label="Delete ${esc(p.name)}">${
               pendingDelete === p.name ? '<span>Delete?</span>' : icons.trash
             }</button>
@@ -3496,13 +3524,20 @@ function renderProfiles(): string {
   return `
     <div class="settings-shell">
       <div class="adv-section cw-first">
-        <h3 class="adv-section-title">Profiles</h3>
+        <div class="cw-profile-heading">
+          <h3 class="adv-section-title">Profiles</h3>
+          ${undoState ? `<button type="button" class="btn sm ghost" data-action="undo-last"${lock ? ' disabled' : ''}>${icons.revert}Undo last change</button>` : ''}
+        </div>
         <div class="cw-profile-new">
           <input type="text" class="input" id="profile-name" value="${esc(profileDraft)}" maxlength="32"
             placeholder="Name the current choices" autocomplete="off" spellcheck="false" aria-label="Profile name">
           <button type="button" class="btn primary" data-action="save-profile">${icons.plus}<span>Save as profile</span></button>
           ${ideas.map(i => `<button type="button" class="filter-pill" data-profile-idea="${i}" title="Use this name">${i}</button>`).join('')}
         </div>
+        <label class="cw-remember-cap">
+          <input type="checkbox" id="remember-profile-cap"${saveCap ? ' checked' : ''}${validCap ? '' : ' disabled'}>
+          ${validCap ? 'Include the ' + esc(snap.frameRate) + ' FPS cap when saving or updating' : 'Custom frame cap · profiles leave it alone'}
+        </label>
         <div class="flat-rows">${rows}</div>
       </div>
       <div class="adv-section">
@@ -6651,10 +6686,11 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         el('profile-name')?.focus()
         break
       }
-      profileDraft = ''
-      const input = el<HTMLInputElement>('profile-name')
-      if (input) input.value = ''
-      await apply('save_profile', { name })
+      if (!snap) break
+      await apply('save_profile', { name, expected: snap.reviewKey, revision: null,
+        frameRate: rememberCap && validProfileCap(snap.frameRate) ? snap.frameRate : null }, () => {
+        if (profileDraft.trim() === name) profileDraft = ''
+      })
       break
     }
     case 'copy-invite': {
@@ -7412,9 +7448,16 @@ function wireEvents(): void {
         if (ctl?.kind === 'bool') await setSwitches([boolOp(d.pill, ctl, want)])
         else await setSwitches([{ name: d.pill, on: want }])
       } else if (d.profileApply) {
-        if (button.getAttribute('aria-pressed') !== 'true') await apply('apply_profile', { name: d.profileApply })
+        const profile = snap?.profiles.find(p => p.name === d.profileApply)
+        if (profile && snap && !profile.active) await apply('apply_profile', {
+          name: profile.name, expected: snap.reviewKey, revision: profile.revision, expectedFrameRate: snap.frameRate,
+        }, () => setNotice(profile.frameRate ? 'Using ' + profile.name + ' · ' + profile.frameRate + ' FPS cap.' : 'Using ' + profile.name + '. Frame cap unchanged.'))
       } else if (d.profileSave) {
-        await apply('save_profile', { name: d.profileSave })
+        const profile = snap?.profiles.find(p => p.name === d.profileSave)
+        if (profile && snap) await apply('save_profile', {
+          name: profile.name, expected: snap.reviewKey, revision: profile.revision,
+          frameRate: rememberCap && validProfileCap(snap.frameRate) ? snap.frameRate : null,
+        }, () => setNotice('Updated ' + profile.name + '.'))
       } else if (d.profileDelete) {
         if (pendingDelete === d.profileDelete) {
           pendingDelete = ''
@@ -7584,6 +7627,9 @@ function wireEvents(): void {
       void setSwitches(['LARP_WEATHER_FIX', 'LARP_RAIN_FIX'].filter(n => sw(n)).map(name => ({ name, on: checked })))
     } else if (d.action === 'set-backup-keep') {
       void setBackupKeep(Number(t.value))
+    } else if (t.id === 'remember-profile-cap') {
+      rememberCap = checked
+      redrawPreservingFocus()
     } else if (d.feat) {
       void setFeature(d.feat, { checked })
     } else if (d.featSelect) {

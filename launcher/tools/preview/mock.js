@@ -64,7 +64,7 @@
     switches: window.__MOCK_SWITCHES ?? switches,
     seriesS: false,
     intro: true,
-    profiles: [{ name: 'daily', count: 38, missing: 0, seriesS: false, intro: true, active: true, names: [] }],
+    profiles: [{ name: 'daily', count: 38, missing: 0, seriesS: false, intro: true, active: true, names: [], frameRate: null, revision: 'daily-id' }],
     frameRate: '30',
     rollbacks: [{ name: 'ab-1226', path: 'C:\\GTA6\\play\\rollback\\ab-1226', tip: 'the build before', when: '2026-12-12' }],
     shaderPacks: [],

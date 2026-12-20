@@ -224,6 +224,17 @@ pub struct Profile {
     pub overrides: BTreeMap<String, Value>,
     pub series_s: bool,
     pub intro: bool,
+    /// Absent in older profiles. Never infer a cap from a multiplier.
+    pub frame_rate: Option<u32>,
+}
+
+impl Profile {
+    pub fn revision(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(&self.overrides, self.series_s, self.intro, self.frame_rate))
+            .expect("profile choices are serializable");
+        format!("{:x}", Sha256::digest(data))
+    }
 }
 
 /// A layer switch the launcher can opt into even when the daily script has no line for it.
@@ -496,6 +507,8 @@ impl State {
                         overrides: read_overrides(p.get("overrides")),
                         series_s: p.get("seriesS").map(truthy).unwrap_or(false),
                         intro: p.get("intro").map(truthy).unwrap_or(false),
+                        frame_rate: p.get("frameRate").and_then(|f| f.as_u64())
+                            .filter(|&f| matches!(f, 30 | 40 | 60)).map(|f| f as u32),
                     },
                 );
             }
@@ -521,10 +534,11 @@ impl State {
         if !self.profiles.is_empty() {
             let mut ps = serde_json::Map::new();
             for (name, p) in &self.profiles {
-                ps.insert(
-                    name.clone(),
-                    serde_json::json!({ "overrides": write_overrides(&p.overrides), "seriesS": p.series_s, "intro": p.intro }),
-                );
+                let mut profile = serde_json::json!({ "overrides": write_overrides(&p.overrides), "seriesS": p.series_s, "intro": p.intro });
+                if let Some(cap) = p.frame_rate {
+                    profile["frameRate"] = cap.into();
+                }
+                ps.insert(name.clone(), profile);
             }
             j.insert("profiles".into(), serde_json::Value::Object(ps));
         }
@@ -538,7 +552,7 @@ impl State {
         self.profiles.retain(|k, _| !ieq(k, &name));
         self.profiles.insert(
             name.clone(),
-            Profile { overrides: self.overrides.clone(), series_s: self.series_s, intro: self.intro },
+            Profile { overrides: self.overrides.clone(), series_s: self.series_s, intro: self.intro, frame_rate: None },
         );
         Some(name)
     }
@@ -1139,27 +1153,41 @@ pub fn frame_rate(ini: &str) -> String {
         .unwrap_or_else(|| "60".to_owned())
 }
 
-/// options.ini with its frame_rate line set (added when absent); other lines kept.
-pub fn with_frame_rate(ini: &str, fps: u32) -> String {
-    static RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*frame_rate\s*=").unwrap());
-    let mut done = false;
-    let mut lines: Vec<String> = split_lines(ini)
-        .into_iter()
-        .map(|l| {
-            if RX.is_match(&l) {
-                done = true;
-                format!("frame_rate = {fps}")
-            } else {
-                l
-            }
-        })
-        .collect();
-    if !done {
-        lines.push(format!("frame_rate = {fps}"));
+/// Refuse ambiguous lines. Preserve the rest of the file including the
+/// original byte order mark, comments, line endings and spacing.
+pub fn with_frame_rate(text: &str, fps: u32) -> Result<String, &'static str> {
+    if !matches!(fps, 30 | 40 | 60) {
+        return Err("Choose a frame cap of 30, 40 or 60.");
     }
-    let mut s = lines.join("\r\n");
-    s.push_str("\r\n");
-    s
+    let mut range = None;
+    let mut offset = 0;
+    for line in text.split_inclusive(['\r', '\n']) {
+        let trimmed = if offset == 0 { line.trim_start_matches('\u{feff}') } else { line };
+        if let Some((key, value)) = trimmed.split_once('=')
+            && key.trim().eq_ignore_ascii_case("frame_rate")
+        {
+            let value = value.trim_start();
+            let n = value.bytes().take_while(u8::is_ascii_digit).count();
+            let tail = value[n..].trim_start();
+            if range.is_some() || key.trim() != "frame_rate" || n == 0 || (!tail.is_empty() && !tail.starts_with([';', '#'])) {
+                return Err("Check the frame_rate line in options.ini. The frame cap was left alone.");
+            }
+            let start = offset + line.len() - value.len();
+            range = Some(start..start + n);
+        }
+        offset += line.len();
+    }
+    let mut next = text.to_owned();
+    if let Some(r) = range {
+        next.replace_range(r, &fps.to_string());
+    } else {
+        let newline = if text.contains('\n') && !text.contains("\r\n") { "\n" } else { "\r\n" };
+        if !text.is_empty() && !text.ends_with(['\r', '\n']) {
+            next.push_str(newline);
+        }
+        next.push_str(&format!("frame_rate = {fps}{newline}"));
+    }
+    Ok(next)
 }
 
 /// A shader pack folder the picker may offer without a line of its own in the daily script:
@@ -1525,8 +1553,8 @@ $env:LARP_C = \"1\"
     fn frame_rate_lines() {
         assert_eq!(frame_rate(""), "60");
         assert_eq!(frame_rate("; c\r\nframe_rate = 40\r\n"), "40");
-        assert_eq!(with_frame_rate("stream_budget = 2000\r\n", 30), "stream_budget = 2000\r\nframe_rate = 30\r\n");
-        assert_eq!(with_frame_rate("a\nframe_rate=60\nb", 40), "a\r\nframe_rate = 40\r\nb\r\n");
+        assert_eq!(with_frame_rate("stream_budget = 2000\r\n", 30).unwrap(), "stream_budget = 2000\r\nframe_rate = 30\r\n");
+        assert_eq!(with_frame_rate("a\nframe_rate=60\nb", 40).unwrap(), "a\nframe_rate=40\nb");
     }
 
     #[test]
