@@ -59,7 +59,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 157] = [
+const RUNTIME_ONLY: [&str; 158] = [
     "LARP_PAD_MIXER_GUARD",
     "LARP_DS_BT_HAPTICS",
     // Only the CPU bookkeeping for pending releases changes.
@@ -334,6 +334,7 @@ const RUNTIME_ONLY: [&str; 157] = [
     "LARP_PRESSURE_RELIEF",
     "LARP_PAGING_SHED",
     "LARP_TRIGGER_KEYS",
+    "LARP_GAS_RISE_MS",
     "LARP_DESCRIPTOR_FAST",
     "LARP_BUFFER_GUARD",
     "LARP_LIVE_MOUSE",

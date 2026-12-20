@@ -668,6 +668,14 @@ fn picture(
     };
     match panel {
         Content::Panel(panel) => {
+            // Small notices used to get squeezed twice, once into the
+            // ultrawide back buffer and again by a narrower remote client.
+            // Use the same coordinate system as the fitted F9 / F10 UI.
+            if place == Place::Bottom && fit_overlay()
+                && let Some(p) = notice::fitted(&panel, canvas.unwrap_or(output), output)
+            {
+                return Some((number, p, 0));
+            }
             let (picture, inset) = draw(&panel)?;
             Some((number, picture, inset))
         }
@@ -1218,7 +1226,7 @@ mod copy {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
             Place::Top => ((width - f.Width) / 2, inset),
             // A notice: above where the title draws its own subtitles' last line.
-            Place::Bottom => ((width - f.Width) / 2, height - f.Height - inset.max(height / 12).min(height - f.Height)),
+            Place::Bottom => super::notice::position((f.Width, f.Height), (width, height), inset),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
@@ -1257,6 +1265,7 @@ mod copy {
         }
         let at = match place {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
+            Place::Bottom => super::notice::position((f.Width, f.Height), (width, height), 0),
             _ => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))

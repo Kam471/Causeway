@@ -34,6 +34,8 @@ test('The in-game key guide reflects the selected profile and actual switches', 
   const standard = guideRows({ ...full, builtin: false }).map(([key]) => key)
   assert.ok(standard.includes('Left click') && !standard.includes('Mouse 4'))
   const precision = { ...full, triggerKeys: true }
+  assert.ok(guideRows({ ...full, throttle: '500' }).some(([key, s]) => key === 'W / S' && s.includes('500 ms')))
+  assert.ok(!guideRows({ ...full, driving: false, throttle: '500' }).some(([, s]) => s.includes('500 ms')))
   assert.ok(guideRows({ ...precision, shoulder: true }).some(([key]) => key === 'B'))
   assert.ok(guideRows({ ...full, shoulder: true }).some(([key]) => key === 'X'))
   assert.equal(guideRows(precision).filter(([key]) => key === 'Z / X' || key === '− / +').length, 2)

@@ -236,7 +236,7 @@ fn stronger(key: f32, mouse: f32) -> f32 {
 
 /// Which way the keys press the triggers: `bound` is the LT / RT bindings'
 /// axes, `brake` the brake / throttle-down keys' axis and `gas` the gas /
-/// throttle-up keys' axis (digital 0 or 1). Each trigger takes the stronger
+/// throttle-up keys' axis (0 to 1). Each trigger takes the stronger
 /// of its binding and its pedal key. `LARP_KEY_STRENGTH` then scales both
 /// (`strength::both`).
 fn key_triggers(bound: (f32, f32), brake: f32, gas: f32) -> (f32, f32) {
@@ -418,6 +418,7 @@ struct Bindings {
     key_strength: f32,
     /// Independent Z/X levels are only defined on the built-in layout.
     pressure_keys: bool,
+    gas_rise_ms: u16,
 }
 
 fn key(name: &str) -> Option<u8> {
@@ -488,6 +489,7 @@ fn parse(file: &str) -> Result<Bindings, String> {
         flight_mouse: false,
         key_strength: strength::FULL,
         pressure_keys: false,
+        gas_rise_ms: 0,
     };
     for (i, line) in file.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -705,6 +707,9 @@ fn config() -> Option<&'static Bindings> {
                     apply_env(&mut b);
                     b.pressure_keys = file.is_none()
                         && std::env::var("LARP_TRIGGER_KEYS").is_ok_and(|v| flag(&v) == Some(true));
+                    if file.is_none() && b.driving {
+                        b.gas_rise_ms = std::env::var("LARP_GAS_RISE_MS").map_or(0, |v| super::pedal::rise_ms(&v));
+                    }
                     // The launcher's rows over bindings.ini, as its other mouse rows are.
                     if let Some(v) = env_multiplier("LARP_MOUSE_SENS_VEHICLE") {
                         b.aim.vehicle = v;
@@ -725,6 +730,7 @@ fn config() -> Option<&'static Bindings> {
                         aircraft = b.aim.aircraft,
                         key_strength = %strength::text(b.key_strength),
                         pressure_keys = b.pressure_keys,
+                        gas_rise_ms = b.gas_rise_ms,
                         "mouse and keyboard: direct layout active"
                     );
                     Some(b)
@@ -755,6 +761,7 @@ pub(crate) fn hides_cursor() -> bool {
 #[derive(Default)]
 struct Mouse {
     pressure: super::pressure::Keys,
+    pedal: super::pedal::Pedal,
     window: usize,
     velocity: [f32; 2],
     stick: [f32; 2],
@@ -774,7 +781,14 @@ impl Mouse {
     // Motion resets every poll while the cursor is free or in a menu.
     // Preserve key levels and repeat timing across those resets.
     fn reset_motion(&mut self, window: usize) {
-        *self = Self { window, pressure: std::mem::take(&mut self.pressure), ..Self::default() };
+        // Keyboard driving is independent of pointer recentering. A real
+        // focus change clears its progress even if the next poll is active.
+        let pedal = if window != 0 && self.window == window {
+            std::mem::take(&mut self.pedal)
+        } else {
+            Default::default()
+        };
+        *self = Self { window, pedal, pressure: std::mem::take(&mut self.pressure), ..Self::default() };
     }
 }
 
@@ -1124,6 +1138,14 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let mut left_x = axes[3] - axes[2];
     let mut left_y = axes[5] - axes[4];
     let wheel_open = crate::mouselook::radial_wheel_active();
+    // Ramp just the W contribution. No lingering acceleration after
+    // release or braking. A seat change, focus loss or pause starts fresh.
+    let gas = if b.gas_rise_ms > 0 {
+        let active = driving && !cinematic && !wheel_open && !map_wheel && !free && ui == UiMode::None;
+        m.pedal.sample(now, b.gas_rise_ms, active, axes[5], axes[4] > 0.)
+    } else {
+        axes[5]
+    };
 
     // At the wheel (`LARP_KEYBOARD_DRIVING`): move up / down are the pedals,
     // Shift and Ctrl lean, the left button fires, and G / Q / H are the horn,
@@ -1134,7 +1156,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         // At the wheel MoveUp (W) is gas (RT) and MoveDown (S) is brake /
         // reverse (LT); they are key presses and scale with KEY PRESS STRENGTH.
         (key_left_trigger, key_right_trigger) =
-            key_triggers((key_left_trigger, key_right_trigger), axes[4], axes[5]);
+            key_triggers((key_left_trigger, key_right_trigger), axes[4], gas);
         if !cinematic && !wheel_open {
             if held(1) {
                 buttons |= RIGHT_SHOULDER;
@@ -1656,6 +1678,25 @@ mod tests {
         assert_eq!(FLIGHT.throttle_down, &[b'S', 0x6D]);
         let (lt, rt) = key_triggers((0.0, 0.0), 0.0, 1.0);
         assert_eq!((lt, rt), (0.0, 1.0));
+    }
+
+    #[test]
+    fn pedal_survives_motion_reset_but_not_lost_focus_or_another_window() {
+        let mut m = Mouse::default();
+        let t = Instant::now();
+        let second = t + Duration::from_millis(40);
+        m.reset_motion(1);
+        assert_eq!(m.pedal.sample(t, 500, true, 1., false), 0.1);
+        m.reset_motion(1);
+        let eased = m.pedal.sample(second, 500, true, 1., false);
+        assert!(eased > 0.1 && eased < 0.2);
+        // Separate pressure keys, mouse buttons and pad values are merged
+        // independently and can always request a higher level.
+        assert_eq!(key_triggers((0.2, 0.8), 0., eased), (0.2, 0.8));
+        for window in [2, 0, 1] {
+            m.reset_motion(window);
+            assert_eq!(m.pedal.sample(second, 500, true, 1., false), 0.1);
+        }
     }
 
     /// `VehicleSensitivity` and `AircraftSensitivity` (the fork's

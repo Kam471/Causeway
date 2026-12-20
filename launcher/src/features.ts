@@ -548,6 +548,7 @@ export const META: Record<string, Meta> = {
   LARP_WHEEL_ANCHOR_ACTIVE: ['Wheel weapons after loading', 'input', 'Wheel weapons work after loading, not anchored during it. 0 = old', INV],
   LARP_KEYBOARD_DRIVING: ['Keyboard driving', 'input', 'WASD pedals and steering, Space handbrake, G Q H horn, radio, lights', B],
   LARP_TRIGGER_KEYS: ['Adjustable trigger keys', 'input', 'With built-in PC controls, hold Z or X and tap - or + to adjust LT or RT.', B],
+  LARP_GAS_RISE_MS: ['Progressive throttle', 'input', 'Time for W to reach full gas while driving. Releasing W cuts gas immediately.', pick(unset('Off'), is('250 ms', '250'), is('500 ms', '500'), is('900 ms', '900'))],
   LARP_FLIGHT_KEYS: ['Keyboard flight controls', 'input', 'In the pilot seat', B],
   LARP_FLIGHT_MOUSE: ['Mouse flies aircraft', 'input', 'The mouse pitches and rolls planes and helis', B],
   LARP_WALK_KEY: ['Walk key', 'input', 'Hold to walk. A key like L, or Mouse4', { kind: 'text' }],

@@ -107,16 +107,13 @@ impl Keys {
         };
         match self.update(now, pressed, adjust) {
             Change::Display => {
-                let label = |i| if self.selected == i { ">" } else { " " };
-                let value = |i| (f32::from(self.level(i)) * strength / 100.).round() as u32;
-                let line = format!(
-                    "{} LT (Z) {}%    {} RT (X) {}%",
-                    label(0),
-                    value(0),
-                    label(1),
-                    value(1)
+                let value = |i| (f32::from(self.level(i)) * strength / 100.).round().max(1.) as u8;
+                larp_gpu::overlay::notice::triggers(
+                    NAME,
+                    pressed,
+                    self.selected == 1,
+                    [value(0), value(1)],
                 );
-                larp_gpu::overlay::notice::status(NAME, &[&line, "- / + adjust the last key held"]);
             }
             Change::Clear => larp_gpu::overlay::notice::clear(NAME),
             Change::Same => {}

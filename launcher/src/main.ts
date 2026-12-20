@@ -1720,12 +1720,14 @@ function keyGuide() {
   const keyboard = controlOn('LARP_KEYBOARD')
   const mode = inputMode(keyboard, read('LARP_CONTROLS'))
   const builtin = mode === 'kbm' && keyboard && controlOn('LARP_BUILTIN_BINDINGS') && !read('LARP_MNK_BINDINGS')
+  const rise = Number(read('LARP_GAS_RISE_MS'))
   return {
     mode, builtin, menu: controlOn('LARP_MENU'), live: controlOn('LARP_LIVE_MOUSE'),
     quickHide: controlOn('LARP_F9_GUIDE'), walk: read('LARP_WALK_KEY'),
     meterPad: controlOn('LARP_PERF_PAD'), padMenu: controlOn('LARP_MENU_PAD'), reset: controlOn('LARP_MENU_KEYS'),
     driving: controlOn('LARP_KEYBOARD_DRIVING'), flying: controlOn('LARP_FLIGHT_KEYS'), drag: controlOn('LARP_STICK_DRAG'),
     triggerKeys: builtin && controlOn('LARP_TRIGGER_KEYS'),
+    throttle: Number.isInteger(rise) && rise >= 100 && rise <= 2000 ? String(rise) : '',
     shoulder: /^(1|on|true|yes|all)$/i.test(read('LARP_NATIVE_ACTIONS')) || read('LARP_NATIVE_ACTIONS').split(',').some(v => /^(camera|shoulder)$/i.test(v.trim())),
   }
 }
@@ -1779,6 +1781,15 @@ function gyroRow(): string {
   return quickRow('Gyro aim', 'Hold L2 or LT on foot and tilt an SDL3 motion pad to aim.',
     featureControl(motion, featureOf(motion), 'gyro-select', running() || starting),
     { mod: !!motion.overridden, info: motion.name })
+}
+
+function throttleRow(): string {
+  const g = keyGuide()
+  const pedal = sw('LARP_GAS_RISE_MS')
+  if (!g.builtin || !g.driving || !pedal) return ''
+  return quickRow('Progressive throttle', 'Choose how long W takes to reach full gas. Release W or brake to cut it immediately.',
+    featureControl(pedal, featureOf(pedal), 'throttle-select', running() || starting),
+    { mod: !!pedal.overridden, info: pedal.name })
 }
 
 function promptsRow(): string {
@@ -3070,7 +3081,7 @@ function renderAdjustments(plain: boolean): string {
       }
       case 'input':
         return [
-          inputRow(), triggerKeysRow(), gameKeys(), promptsRow(),
+          inputRow(), triggerKeysRow(), throttleRow(), gameKeys(), promptsRow(),
           pillRow('Gameplay', 'Right-click an option for details', QUICK.qol, plain),
           plain ? '' : pillRow('Controller', padLabel(sw('LARP_DS_BT_HAPTICS') ? latestPad : 'none'), QUICK.pad, false),
           plain ? '' : gyroRow(),

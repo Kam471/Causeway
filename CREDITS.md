@@ -224,6 +224,7 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 ## Causeway 2.2.1 and layer v53
 
 - [VODKA #4608](https://github.com/skuza-oss/vodka/pull/4608) by VGLALALA (Sting Zhang) inspired the paging watchdog. Causeway requires a recent residency wait and a nearly exhausted local budget, then uses its existing spare heap, mip and idle page policies.
+- VODKA [#3946 by rinsrevenge](https://github.com/skuza-oss/vodka/pull/3946) and [#4631 by ash-development](https://github.com/skuza-oss/vodka/pull/4631) inspired progressive keyboard acceleration. Causeway ramps only the built-in driving key, releases immediately and caps each step after a stall.
 - [VIctory Bogdy launcher 2.2](https://git.victorybogdy.com/victory-bogdy/victory-bogdy/releases/tag/launcher-v2.2.0) inspired showing the values saved in game next to launcher choices. Causeway can return selected rows to the launcher and restore the exact previous file.
 - [Kaixabank 2.3](https://github.com/kaix777/kaixabank/releases/tag/v2.3.0) suggested showing a local memory budget while choosing graphics settings. Causeway shows measured usage and the matching Windows budget from a previous run when available.
 - [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b) proposals `78d41f35` and `374174d8` prompted independent trigger pressure for keyboard players. Causeway uses dedicated keys on its built-in layout, including during scripted activities that look like menus.

@@ -54,10 +54,12 @@ pub fn show(name: &'static str, lines: &[&str], time: Option<Duration>) {
     }
     tracing::info!("notice: {}", lines.join(" / "));
     if let Some(time) = time {
-        let _ = std::thread::Builder::new().name("larp notice".into()).spawn(move || {
-            std::thread::sleep(time);
-            take_away(|shown| shown == Some((name, number)));
-        });
+        let _ = std::thread::Builder::new()
+            .name("larp notice".into())
+            .spawn(move || {
+                std::thread::sleep(time);
+                take_away(|shown| shown == Some((name, number)));
+            });
     }
 }
 
@@ -69,8 +71,8 @@ pub fn clear(name: &'static str) {
 /// A held input can update ten times a second. It owns its lifetime, so
 /// don't spawn a timer thread or write a log line per step. Keep other
 /// notices (for instance a disconnected controller) in front.
-pub fn status(name: &'static str, lines: &[&str]) {
-    if !on() || lines.is_empty() {
+pub fn triggers(name: &'static str, held: [bool; 2], right: bool, levels: [u8; 2]) {
+    if !on() || !held.contains(&true) {
         return;
     }
     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -78,7 +80,107 @@ pub fn status(name: &'static str, lines: &[&str]) {
         return;
     }
     *shown = Some((name, NUMBER.fetch_add(1, Ordering::Relaxed) + 1));
-    super::show_at_bottom(panel(lines));
+    super::show_at_bottom(trigger_panel(held, right, levels));
+}
+
+fn trigger_panel(held: [bool; 2], right: bool, levels: [u8; 2]) -> Panel {
+    const ACTIVE: [u8; 3] = [255, 156, 123];
+    const DOWN: [u8; 3] = [104, 231, 204];
+    const IDLE: [u8; 3] = [151, 166, 191];
+    let side = usize::from(right);
+    let labels = ["Z  LT", "X  RT"];
+    let mut spans = Vec::with_capacity(2);
+    let mut parts = Vec::with_capacity(5);
+    for i in 0..2 {
+        let colour = if i == side {
+            ACTIVE
+        } else if held[i] {
+            DOWN
+        } else {
+            IDLE
+        };
+        let pct = levels[i].min(100);
+        spans.push(Span {
+            column: (i * 14) as u16,
+            text: format!(
+                "{}{} {:>3}%",
+                if side == i { ">" } else { " " },
+                labels[i],
+                pct
+            ),
+            tone: Tone::Rgb(colour),
+        });
+        if i > 0 {
+            parts.push((5535, super::BACKGROUND));
+        }
+        let extent = u16::from(pct) * 300;
+        parts.push((extent, colour));
+        parts.push((30000 - extent, super::BORDER));
+    }
+    Panel {
+        columns: 26,
+        rows: vec![
+            Row {
+                band: Band::Plain,
+                spans,
+            },
+            Row {
+                band: Band::Meter {
+                    parts,
+                    mark: None,
+                    thick: 5,
+                },
+                spans: vec![],
+            },
+            Row {
+                band: Band::Plain,
+                spans: vec![Span {
+                    column: 3,
+                    text: format!("- / +   Adjust {}", if right { "RT" } else { "LT" }),
+                    tone: Tone::Text,
+                }],
+            },
+        ],
+    }
+}
+
+pub(super) fn position((w, h): (u32, u32), (ow, oh): (u32, u32), inset: u32) -> (u32, u32) {
+    ((ow - w) / 2, (oh - h).saturating_sub(inset.max(oh / 12)))
+}
+
+/// Use the existing bitmap font, including when there is no native font
+/// service. Paint once per change, with no extra thread or GDI surface.
+pub(super) fn fitted(
+    panel: &Panel,
+    grid: (u32, u32),
+    output: (u32, u32),
+) -> Option<super::Picture> {
+    let (gw, gh) = grid;
+    let mut look = super::Look::corner(1.0);
+    let (w, h) = super::size(panel, &look);
+    let scale = (gh as f32 / 900.).clamp(0.8, 2.5);
+    look.scale = scale
+        .min(gw as f32 * 0.94 / w as f32)
+        .min(gh as f32 * 0.3 / h as f32);
+    if look.scale < 0.5 {
+        return None;
+    }
+    let p = super::raster(panel, look);
+    let rgba = p
+        .pixels
+        .into_iter()
+        .map(|c| {
+            let [r, g, b] = c;
+            [r, g, b, if c == super::BACKGROUND { 228 } else { 255 }]
+        })
+        .collect();
+    super::fitted_picture(
+        (p.width, p.height),
+        rgba,
+        grid,
+        output,
+        super::direct_paint(),
+    )
 }
 
 fn take_away(this: impl FnOnce(Option<(&'static str, u64)>) -> bool) {
@@ -100,5 +202,34 @@ mod tests {
         assert_eq!(p.rows[0].spans[0].tone, Tone::Heading);
         assert_eq!(p.rows[1].spans[0].tone, Tone::Text);
         assert!(p.columns as usize >= "Reconnect it to keep playing".len());
+    }
+
+    #[test]
+    fn trigger_levels_and_active_side_fit_the_client_and_stay_above_subtitles() {
+        let p = trigger_panel([true, true], true, [45, 55]);
+        assert!(p.rows[0].spans[1].text.starts_with(">X"));
+        let Band::Meter { ref parts, .. } = p.rows[1].band else {
+            panic!()
+        };
+        assert_eq!(
+            parts.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [13500, 16500, 5535, 16500, 13500]
+        );
+        for (screen, client) in [
+            ((5120, 1440), [1024, 768]),
+            ((1280, 720), [1280, 720]),
+            ((1920, 1080), [3840, 1080]),
+            ((5120, 1440), [5120, 1440]),
+        ] {
+            let grid = super::super::paint_grid(screen, client).unwrap_or(screen);
+            let draw = fitted(&p, grid, screen).unwrap();
+            let start = position((draw.width, draw.height), screen, 0);
+            assert!(start.1 > screen.1 / 2);
+            assert_eq!(start.1 + draw.height, screen.1 - screen.1 / 12);
+            let visible_w = draw.width * client[0] / screen.0;
+            let visible_h = draw.height * client[1] / screen.1;
+            assert!(visible_w >= 229 && visible_w <= client[0]);
+            assert!(visible_h >= 54 && visible_h < client[1] / 4);
+        }
     }
 }

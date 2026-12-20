@@ -382,7 +382,7 @@ try {
         }
         return structuredClone(await invoke('load'))
       }
-      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM', 'LARP_TRIGGER_KEYS'].includes(args.ops?.[0]?.name)) {
+      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM', 'LARP_TRIGGER_KEYS', 'LARP_GAS_RISE_MS'].includes(args.ops?.[0]?.name)) {
         if (args.ops[0].name === 'LARP_DS_BT_HAPTICS') window.padEdits.push(args.ops)
         const op = args.ops[0]
         const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
@@ -414,6 +414,10 @@ try {
   await full.waitForSelector('[data-seg="input"][data-val="kbm"][aria-pressed="true"]')
   assert.ok(await full.locator('#game-keys').evaluate(el => el.open && el.innerText.includes('Mouse 4')))
   const triggerKeys = full.locator('[data-feat="LARP_TRIGGER_KEYS"]')
+  const gas = '[data-feat-pick="LARP_GAS_RISE_MS"]'
+  await full.click(gas + '[data-val="2"]')
+  await full.waitForSelector(gas + '[data-val="2"][aria-pressed="true"]')
+  assert.match(await full.innerText('#game-keys'), /500 ms/)
   assert.ok(!await triggerKeys.isChecked())
   await triggerKeys.locator('..').click()
   await full.waitForSelector('[data-feat="LARP_TRIGGER_KEYS"]:checked', { state: 'attached' })
@@ -424,6 +428,7 @@ try {
   await full.waitForSelector('[data-seg="input"][data-val="pad"][aria-pressed="true"]')
   assert.ok(!(await full.innerText('#game-keys')).includes('Mouse 4'))
   assert.equal(await triggerKeys.count(), 0)
+  assert.equal(await full.locator(gas).count(), 0)
   await full.click('[data-seg="input"][data-val="auto"]')
   await full.waitForSelector('[data-seg="input"][data-val="auto"][aria-pressed="true"]')
   await full.click('#game-keys summary')

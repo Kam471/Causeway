@@ -35,6 +35,7 @@ export interface KeyGuide {
   drag: boolean
   triggerKeys?: boolean
   shoulder?: boolean
+  throttle?: string
   walk: string
 }
 
@@ -60,7 +61,7 @@ export function guideRows(g: KeyGuide): [string, string][] {
   )
   if (g.shoulder) rows.push([g.triggerKeys ? 'B' : 'X', 'Swap camera shoulder'])
   if (g.walk && !/^(none|off)$/i.test(g.walk)) rows.push([g.walk, 'Hold to walk'])
-  if (g.driving) rows.push(['W / S', 'Accelerate or brake'], ['Space', 'Handbrake'], ['G / Q / H', 'Horn, radio and lights'])
+  if (g.driving) rows.push(['W / S', g.throttle ? `Full gas in ${g.throttle} ms. S brakes immediately.` : 'Accelerate or brake'], ['Space', 'Handbrake'], ['G / Q / H', 'Horn, radio and lights'])
   if (g.flying) rows.push(['Num pad', 'Aircraft controls in the pilot seat'])
   if (g.drag) rows.push(['Mouse 4', 'Hold and drag the left stick in puzzles'], ['R / Mouse 5', 'Hold and drag the right stick'])
   return rows

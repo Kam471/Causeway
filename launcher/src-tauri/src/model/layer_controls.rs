@@ -26,6 +26,7 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 pub(super) const CONTROLS: &[Control] = &[
     row(53, "LARP_PAGING_SHED", r#""0""#),
     row(53, "LARP_TRIGGER_KEYS", r#""1""#),
+    row(53, "LARP_GAS_RISE_MS", r#""500""#),
     row(52, "LARP_SL_FRESH_OPTIONS", r#""0""#),
     row(52, "LARP_PRESSURE_RELIEF", r#""0""#),
     row(52, "LARP_DESCRIPTOR_FAST", r#""0""#),
@@ -115,6 +116,7 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
         "LARP_CONTROLS" => matches!(value, "auto" | "mnk" | "pad"),
         "LARP_DLSS_RR_PRESET" => matches!(value, "D" | "E" | "F" | "d" | "e" | "f"),
         "LARP_GYRO_AIM" => matches!(value, "gentle" | "normal" | "quick" | "0"),
+        "LARP_GAS_RISE_MS" => number(100, 2000),
         "LARP_PANEL_CORNER" => {
             matches!(
                 value,
@@ -197,7 +199,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 71);
+        assert_eq!(names.len(), 72);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 
@@ -238,9 +240,11 @@ mod tests {
     #[test]
     fn malformed_custom_controls_cannot_reach_the_run_copy() {
         let mut script = Daily::parse(OLD);
-        script.layer = 52;
+        script.layer = 53;
         let mut state = State::default();
         for (key, value) in [
+            ("LARP_GAS_RISE_MS", "99"),
+            ("LARP_GAS_RISE_MS", "2001"),
             ("LARP_PANEL_CORNER", "101x0"),
             ("LARP_PANEL_CORNER", "9x-2"),
             ("LARP_PANEL_CORNER", "9x2x2"),
