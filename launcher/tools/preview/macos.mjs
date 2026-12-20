@@ -98,7 +98,9 @@ try {
             if (args.id !== checks.id || !checks.saved) throw new Error('Wrong report')
             return
           case 'mac_metal': return { device: 'Test device', summary: 'Synthetic transfers\np95 test result' }
-          case 'mac_gamepads': return structuredClone(window.mock.pads)
+          case 'mac_gamepads':
+            if (window.mock.padClock != null) window.mock.padClock += 60
+            return structuredClone(window.mock.pads)
           case 'mac_gamepads_end': return
           case 'mac_test_vibration': return true
           case 'mac_rosetta': return { passed: true, summary: 'Synthetic arithmetic passed.' }
@@ -572,6 +574,12 @@ try {
   await click('#pads-close')
   assert.equal(await page.locator('#pads-dialog').isVisible(), false)
   assert.equal((await calls('mac_gamepads_end')).length, stoppedBeforeDone + 1)
+  // Model a 60 ms gap between native reads. Real timers on a busy CI
+  // host can legitimately trigger the 250 ms suspension guard.
+  await page.evaluate(() => {
+    window.mock.padClock = performance.now()
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => window.mock.padClock })
+  })
   const resting = { ...held, buttons: 0, axes: [6500, 0, 0, -2620], triggers: [0, 10] }
   await mock({ pads: [resting, null, second, null] })
   const beforeTuning = (await calls('mac_options')).length
@@ -599,6 +607,9 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await page.waitForSelector('#pads-face[data-active=true]')
   await click('#tune-measure')
+  await page.evaluate(() => { window.mock.padClock += 300 })
+  await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('interrupted'))
+  await click('#tune-measure')
   await mock({ pads: [null, null, null, null] })
   await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('interrupted'))
   assert.ok(await page.isDisabled('#tune-measure'))
@@ -608,7 +619,11 @@ try {
   await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('Input detected'))
   await mock({ pads: [resting, null, null, null] })
   await click('#tune-measure')
-  await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('Suggested'))
+  await page.waitForFunction(() => document.querySelector('#tune-note').textContent.includes('Suggested'), null, { timeout: 10000 })
+  await page.evaluate(() => {
+    delete performance.now
+    delete window.mock.padClock
+  })
   assert.equal(await page.inputValue('#tune-left'), '22')
   assert.equal(await page.inputValue('#tune-right'), '10')
   assert.equal(await page.inputValue('#tune-trigger'), '6')
