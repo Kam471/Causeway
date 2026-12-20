@@ -32,12 +32,20 @@ pub(crate) const MAX_FRAMES: usize = 40;
 
 /// The file crash reports are appended to, besides being printed.
 static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static WHOLE_RECORD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Also appends every unhandled-exception report and panic to `file`, so a
 /// crash can be read after the console is gone.
 /// Also makes the thread that writes a crash's memory dump next to it
 /// ([`crate::crash_dump::prepare`], `LARP_CRASH_DUMP`).
 pub fn log_crashes_to(file: std::path::PathBuf) {
+    // Resolve the switch during setup. Never read the environment or
+    // wait on initialization from a failing thread.
+    WHOLE_RECORD.get_or_init(|| {
+        !std::env::var("LARP_CRASH_RECORD").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "no" | "false")
+        })
+    });
     if let Some(folder) = file.parent() {
         crate::crash_dump::prepare(folder);
     }
@@ -100,15 +108,31 @@ fn write_stderr_best_effort(text: &str) {
 }
 
 fn append_to_log(text: &str) {
-    use std::io::Write;
     let Some(file) = LOG.get() else { return };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
-    if let Ok(mut f) = opened {
-        let _ = write!(f, "unix time {now}, process {}\n{text}\n", std::process::id());
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        append_record(&mut file, now, std::process::id(), text, WHOLE_RECORD.get() == Some(&true));
     }
+}
+
+/// VODKA #4641. Several threads can fail together after device loss.
+/// Keep the timestamp, process and report in one normal append without
+/// taking a shared lock. If memory is tight, preserve the old best effort.
+fn append_record(out: &mut impl std::io::Write, now: u64, pid: u32, text: &str, whole: bool) {
+    use std::io::Write;
+    if whole {
+        let mut record = Vec::<u8>::new();
+        // The decimal header and two newlines need at most 52 bytes.
+        if record.try_reserve_exact(text.len().saturating_add(64)).is_ok()
+            && write!(record, "unix time {now}, process {pid}\n{text}\n").is_ok()
+        {
+            let _ = out.write_all(&record);
+            return;
+        }
+    }
+    let _ = write!(out, "unix time {now}, process {pid}\n{text}\n");
 }
 
 /// The title's last lines of debug output, kept for crash reports.
@@ -1167,6 +1191,72 @@ mod stderr_tests {
         let mut writer = FullDisk { attempted: false };
         write_best_effort(&mut writer, "panic report\n");
         assert!(writer.attempted);
+    }
+}
+
+#[cfg(test)]
+mod crash_record_tests {
+    use super::append_record;
+    use std::io::{Result, Write};
+
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn one_write_same_bytes_and_header_even_with_multiple_lines() {
+        let text = "device lost\nworker Δ\n".repeat(256);
+        let mut single = Writes::default();
+        let mut separate = Writes::default();
+        append_record(&mut single, u64::MAX, u32::MAX, &text, true);
+        append_record(&mut separate, u64::MAX, u32::MAX, &text, false);
+        assert_eq!(single.0.len(), 1);
+        assert_eq!(single.0[0], separate.0.concat());
+        assert!(single.0[0].len() - text.len() <= 52);
+        assert_eq!(single.0[0], format!("unix time {}, process {}\n{text}\n", u64::MAX, u32::MAX).into_bytes());
+        // A writer refusing reports must not turn a crash into a second panic.
+        append_record(&mut &mut [0u8; 2][..], 1, 2, "report", true);
+    }
+
+    #[test]
+    fn concurrent_headers_stay_with_their_own_report() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("causeway-record-{}-{stamp}.log", std::process::id()));
+        let append = |id| {
+            let mut f = fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+            for tick in 0..32 {
+                append_record(&mut f, tick, id, &format!("worker-{id}-{tick}"), true);
+                std::thread::yield_now();
+            }
+        };
+        std::thread::scope(|scope| {
+            for id in 0..8 {
+                scope.spawn(move || append(id));
+            }
+        });
+        let text = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        let mut lines = text.lines();
+        let mut found = std::collections::BTreeSet::new();
+        while let Some(header) = lines.next() {
+            assert!(found.insert((header.to_owned(), lines.next().unwrap().to_owned())));
+        }
+        assert_eq!(found.len(), 256);
+        for id in 0..8 {
+            for tick in 0..32 {
+                assert!(found.contains(&(format!("unix time {tick}, process {id}"), format!("worker-{id}-{tick}"))));
+            }
+        }
     }
 }
 

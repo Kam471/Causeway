@@ -338,6 +338,25 @@ fn env_var(def: &Setting) -> Option<&'static str> {
     def.env.or_else(|| rt_preset(def.key, true).map(|_| RT_PRESET_VAR))
 }
 
+/// F10 writes mode names, while many scripts use a numeric render scale.
+/// Resolve names from the same table as the menu. Keep custom scales exact.
+fn scale_choice(s: &Setting, text: &str, names: bool) -> Option<f64> {
+    let text = text.trim();
+    if let Ok(scale) = text.parse::<f64>() {
+        return (0.33..=1.0).contains(&scale).then_some(scale);
+    }
+    if !names {
+        return None;
+    }
+    s.choices.iter()
+        .find(|c| c.text.eq_ignore_ascii_case(text))
+        .map(|c| c.value)
+}
+
+fn scale_names(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("off"))
+}
+
 /// The environment's value for `s`, if a variable fixes it (its own variable, else the
 /// `fast` ray-tracing preset for the rows it covers).
 fn env(s: &Setting) -> Option<(String, f64)> {
@@ -350,11 +369,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
     let text = std::env::var(var).ok()?;
     let value = match s.target {
-        Target::UpscalerScale => text
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| (0.33..=1.0).contains(v)),
+        Target::UpscalerScale => scale_choice(
+            s, &text, scale_names(std::env::var("LARP_SCALE_NAMES").ok().as_deref()),
+        ),
         Target::Field { .. } => text
             .trim()
             .parse::<u32>()
@@ -1364,6 +1381,27 @@ fn thread() -> String {
 #[cfg(test)]
 mod launch_switch_tests {
     use super::{SETTINGS, Target, launch_env_on};
+
+    #[test]
+    fn scale_words_are_the_menu_choices_and_custom_numbers_keep_their_precision() {
+        let mode = SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
+        for choice in mode.choices {
+            let value = format!(" {} ", choice.text.to_uppercase());
+            assert_eq!(super::scale_choice(mode, &value, true), Some(choice.value), "{value}");
+            assert_eq!(super::scale_choice(mode, &value, false), None);
+        }
+        for names in [false, true] {
+            for raw in ["0.33", "0.333", "0.4", "0.45", "0.667", "1.0"] {
+                assert_eq!(super::scale_choice(mode, raw, names), raw.parse::<f64>().ok());
+            }
+            for raw in ["", "auto", "0.3299", "inf", "NaN", "1.001", "1%", "0.4x", "40%"] {
+                assert_eq!(super::scale_choice(mode, raw, names), None, "{raw}");
+            }
+        }
+        assert!(super::scale_names(None));
+        assert!(!super::scale_names(Some("0")));
+        assert!(!super::scale_names(Some(" OFF ")));
+    }
 
     /// Each start switch's variable reads as its feature always read it.
     #[test]
