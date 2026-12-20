@@ -43,7 +43,7 @@ export function addonState(a: Addon): string {
 export function addonHint(a: Addon): string {
   if (a.status === 'dxgi-in-use') return 'Another DXGI file or loader is present. Causeway keeps it in place.'
   if (a.id === 'vi-ultrawide' && a.status === 'disabled') return 'Settings kept in uw-options.ini. Enable without downloading again.'
-  if (a.id === 'vi-ultrawide' && a.status === 'installed') return 'Adjust the safe zone in uw-options.ini. Disabling keeps your settings.'
+  if (a.id === 'vi-ultrawide' && a.status === 'installed') return 'Adjust safe zone limits, camera and artwork. Settings stay in uw-options.ini.'
   return a.why
 }
 

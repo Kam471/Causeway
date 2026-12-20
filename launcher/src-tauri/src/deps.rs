@@ -18,6 +18,7 @@ use crate::net;
 use crate::rig::Paths;
 
 mod ultrawide;
+pub mod uw_options;
 pub mod vise;
 mod deploy;
 

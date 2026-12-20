@@ -42,7 +42,19 @@ try {
     }))
     window.writes = []
     let ultrawide = 'installed'
+    const uwOriginal = { revision: '1', fields: { safezone_min_x: '0.5625', loading_art: 'fit' }, canUndo: false }
+    let uw = uwOriginal
+    window.uwWrites = []
     api.invoke = async (command, args) => {
+      if (command === 'ultrawide_read') return structuredClone(uw)
+      if (command === 'ultrawide_edit') {
+        window.uwWrites.push(args.change)
+        if (window.rejectWide || args.change.revision !== uw.revision) throw Error('Reload before saving.')
+        uw = args.change.op === 'undo' ? uwOriginal : {
+          revision: '2', fields: { ...uw.fields, ...args.change.edits }, canUndo: true,
+        }
+        return structuredClone(uw)
+      }
       if (command === 'addons_list') {
         return [...await invoke(command, args), {
           id: 'vi-ultrawide', name: 'VI-Ultrawide', why: 'Keeps uw-options.ini', size: 433152, optional: true,
@@ -99,6 +111,37 @@ try {
   await page.waitForSelector('[data-cw-addon="remove"][data-id="vi-ultrawide"]:enabled')
   assert.equal(await wideButton.innerText(), 'Disable')
   assert.ok(await wideButton.evaluate(button => document.activeElement === button), 'Return focus to Disable')
+  const uw = op => page.locator('[data-uw="' + op + '"]').first()
+  await uw('toggle').click()
+  const safeX = page.locator('#uw-safezone_min_x')
+  await safeX.waitFor()
+  assert.equal(await safeX.inputValue(), '56.25')
+  assert.equal(await uw('apply').isDisabled(), true)
+  await uw('center').click()
+  await page.locator('[data-uw-art]').selectOption('fill')
+  assert.equal(await safeX.inputValue(), '50')
+  await safeX.press('ArrowLeft')
+  assert.equal(await safeX.inputValue(), '49')
+  await safeX.press('ArrowRight')
+  assert.equal(await safeX.inputValue(), '50')
+  await page.evaluate(() => { window.rejectWide = true })
+  await uw('apply').click()
+  await page.locator('#uw-editor [role="alert"]').waitFor()
+  await uw('toggle').click()
+  await uw('toggle').click()
+  assert.equal(await safeX.inputValue(), '50')
+  await page.evaluate(() => { window.rejectWide = false })
+  await uw('apply').click()
+  await uw('undo').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.uwWrites[1]), {
+    op: 'apply', revision: '1', edits: { safezone_min_x: '0.5', loading_art: 'fill' },
+  })
+  await uw('undo').click()
+  await page.locator('#uw-editor .uw-note', { hasText: 'Restored' }).waitFor()
+  assert.equal(await safeX.inputValue(), '56.25')
+  assert.deepEqual(await page.evaluate(() => window.uwWrites[2]), { op: 'undo', revision: '2' })
+  await fits()
+  await uw('toggle').click()
   assert.ok(await page.locator('#cw-addons .cw-addon-group').count() >= 2)
   const mods = page.locator('#cw-vise')
   await mods.locator('[data-vm="open"]').click()

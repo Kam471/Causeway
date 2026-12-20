@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { adjustments, percentage, type Options } from '../src/ultrawide-options.ts'
 
 import { STATUS_TEXT, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
 import type { Addon } from '../src/addons-data.ts'
@@ -82,4 +83,14 @@ test('sizes, progress and errors read plainly', () => {
   assert.equal(percent(5, 0), null)
   assert.equal(percent(20, 10), 100)
   assert.equal(plainError(new Error('The Download — broke\nmore')), 'The Download, broke')
+})
+
+test('ultrawide edits touch only selected controls and keep custom precision', () => {
+  const old = { safezone_min_x: '0.5625', loading_art: 'fit', fov_scale: '1.20' }
+  assert.equal(percentage(old, 'safezone_min_x'), 56.25)
+  assert.equal(percentage(old, 'safezone_min_y'), 93)
+  assert.equal(percentage({ hud_scale: 'too large' }, 'hud_scale'), 100)
+  assert.deepEqual(adjustments(old, { ...old, safezone_min_y: '' }), {})
+  const draft: Options & { auto_res: string } = { auto_res: '1', fov_scale: '', safezone_min_y: '0.725', loading_art: 'fill' }
+  assert.deepEqual(adjustments(old, draft), { fov_scale: '', safezone_min_y: '0.725', loading_art: 'fill' })
 })

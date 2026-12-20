@@ -17,6 +17,7 @@ mod payload;
 mod pcsetup;
 mod precompile;
 mod profiles;
+mod local_edit;
 mod recap;
 mod session_perf;
 mod rig;
@@ -1311,6 +1312,16 @@ fn addons_list(app: State<'_, App>) -> Vec<deps::DepView> {
 }
 
 #[tauri::command(async)]
+fn ultrawide_read(app: State<'_, App>) -> Reply<deps::uw_options::View> {
+    reply(deps::uw_options::read(&app.paths))
+}
+
+#[tauri::command(async)]
+fn ultrawide_edit(app: State<'_, App>, change: deps::uw_options::Change) -> Reply<deps::uw_options::View> {
+    reply(deps::uw_options::edit(&app.paths, change))
+}
+
+#[tauri::command(async)]
 fn vise_mods(app: State<'_, App>) -> Reply<deps::vise::Shelf> {
     reply(deps::vise::scan(&app.paths))
 }
@@ -1616,6 +1627,8 @@ fn main() {
             update_on_close,
             update_install,
             addons_list,
+            ultrawide_read,
+            ultrawide_edit,
             vise_mods,
             vise_toggle,
             addon_install,

@@ -7,11 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use std::{
-    fs,
-    io::{ErrorKind, Write},
-    path::Path,
-};
+use std::{fs, io::ErrorKind, path::Path};
 
 #[derive(Debug, Deserialize)]
 pub struct CapChange {
@@ -65,22 +61,7 @@ fn replace(path: &Path, expected: Option<&str>, next: Option<&str>) -> Result<()
         verify()?;
         return Ok(fs::remove_file(path)?);
     };
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let tmp = path.with_extension(format!("profile-{}-{nonce}.tmp", std::process::id()));
-    let mut f = fs::File::create_new(&tmp).context("Staging options.ini")?;
-    let result = (|| -> Result<()> {
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        verify()?;
-        fs::rename(&tmp, path).context("Saving options.ini")
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    crate::local_edit::publish(path, text, verify)
 }
 
 pub fn save_pair(paths: &Paths, state: &State, change: Option<CapChange>) -> Result<()> {
