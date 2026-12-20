@@ -4,6 +4,8 @@
  * always gives an answer (a "not measured" one when the comment has no numbers). never put a number
  * here that no run measured. */
 
+import { layerNotes } from './layer-notes.ts'
+
 export type Risk = 'safe' | 'watch' | 'risky'
 /** good: green, meh: yellow, bad: red */
 export type Grade = 'good' | 'meh' | 'bad'
@@ -48,6 +50,7 @@ const cpuOff = (what: string, who: string): Impact => ({
 })
 
 export const IMPACT: Record<string, Impact> = {
+  ...layerNotes,
   LARP_SL_FRESH_OPTIONS: {
     fps: 'not measured', risk: 'safe', why: 'Avoids treating a failed change as a success.', speed: 'meh', ...SAME,
     simple: 'Try again if Streamline got stuck at one frame after a pause.',
@@ -799,10 +802,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: '12-10: 31.2 base FPS, slow frames 35.3 vs 28.2 ms, latency p95 57 ms. Off.',
   },
   LARP_REFLEX_LIMIT: {
-    fps: 'no gain', lag: '61 ms', risk: 'safe', why: 'Off: caps FPS, no gain.',
+    fps: 'no gain at 35 FPS', lag: '61 ms in that test', risk: 'safe', why: 'Leave off unless you want Reflex to handle the cap.',
     speed: 'meh', ...SAME,
-    simple: 'Lets reflex cap the frame rate at 35. No gain here.',
-    detail: 'With the 35 FPS limit: 35.0 base FPS and 61 ms lag on 12-10, no gain. Off.',
+    simple: 'Ask Reflex to limit the rendered frame rate.',
+    detail: 'This follows the base frame cap unless you set a separate Reflex limit. An earlier test at 35 FPS saw 35 rendered FPS and 61 ms of reported latency. Check the frame graph before adopting a new cap.',
   },
   LARP_ASYNC_COMPUTE: {
     fps: 'no gain', risk: 'watch', why: 'Off: no gain.',
@@ -1159,10 +1162,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: 'Frame generation shows 2, 3 or 4 frames for each frame the game draws; 4x needs an RTX 50 card. Bot run on 12-10: 4 frames shown per game frame, 0 resets, base FPS 34.5 vs 35.9 at 2x, so about 138 shown on the 240 Hz screen. Generated frames can show small artifacts in fast motion and add a little lag. 4x is the usual pick; remove the line to choose in the F10 menu.',
   },
   LARP_REFLEX_SLEEP: {
-    fps: 'skip: +9% FPS', lag: 'skip: 92 ms vs 50 ms', risk: 'safe', why: 'On: low input lag matters more than 9%.',
+    fps: 'skip +9% in one test', lag: '92 vs 50 ms in that test', risk: 'safe', why: 'The normal wait helps keep the queue short.',
     speed: 'good', ...SAME,
-    simple: 'Skipping the reflex wait gives a few more frames, but the controls feel slower.',
-    detail: 'NVIDIA Reflex makes the CPU wait so frames do not queue up, which keeps input lag low. Skipping that wait measured +9% FPS, but input lag went from 50 ms to 92 ms. The usual setup keeps the wait on, because that lag is easy to feel.',
+    simple: 'Skipping the Reflex wait can increase FPS and make controls feel slower.',
+    detail: 'The wait keeps the CPU from queuing too much work. In an earlier test, skipping it raised FPS by 9% while reported latency rose from 50 to 92 ms. Compare both values on your own route.',
   },
   LARP_REFLEX_RESET_DEFER: {
     fps: 'not measured', risk: 'safe', why: 'On by default: a Reflex mode or limit change waits while a frame token is pinned, instead of landing between its sleep, tag and present; retried at the next frame.',

@@ -65,6 +65,7 @@ import {
 } from '../src/features.ts'
 import type { Control } from '../src/features.ts'
 import { explain, IMPACT } from '../src/impact.ts'
+import { LAYER_RELEASES as layersWithNotes } from '../src/layer-changelog.ts'
 import type { SwitchValue, SwitchView } from '../src/types.ts'
 
 import { parse } from './switch-fixture.ts'
@@ -873,6 +874,13 @@ test('the shipped launch.ps1: its parsed switches are known and their on/off rou
   assert.deepEqual(sw.filter(s => !featureOf(s).known).map(s => s.name), [])
   for (const s of sw) {
     const c = featureOf(s).control
+    const advertised = /\b(on|off) (?:by default|in the script)\b/i.exec(featureOf(s).hint)
+    if (advertised && c.kind === 'bool') {
+      assert.equal(boolOn(c, s.def), advertised[1].toLowerCase() === 'on', s.name + ' advertised default')
+    }
+    if (advertised && c.kind === 'enum' && s.def.on && s.def.val !== '"0"') {
+      assert.notEqual(advertised[1].toLowerCase(), 'off', s.name + ' is explicitly set by the script')
+    }
     if (c.kind === 'enum' || c.kind === 'variants') assert.ok(choiceIndex(choicesOf(s, c), s.def) >= 0, s.name)
     if (c.kind === 'number' && s.def.on) {
       assert.deepEqual(numberOp(s.name, c, numberShown(c, s.def)), { name: s.name, on: true, val: s.def.val }, `${s.name}: value survives the field`)
@@ -896,6 +904,15 @@ const plainOk = (name: string, im: ReturnType<typeof explain>) => {
   assert.ok(im.pictureText.length > 0 && im.detail.length > 0, `${name}: picture text and detail`)
   assert.ok(!/[\u2013\u2014]/.test(im.simple + im.detail + im.pictureText + im.why), `${name}: no dashes`)
 }
+
+test('each new layer switch since v46 has player advice independent of the script comment', () => {
+  for (const release of layersWithNotes.filter(r => r.version >= 47)) {
+    for (const k of release.addedSwitches ?? []) {
+      assert.ok(Object.hasOwn(IMPACT, k), 'Add player advice for ' + k)
+      assert.ok(explain(k, '').detail.length > 40, k)
+    }
+  }
+})
 
 test('the impact table: every entry has tags, a plain sentence and a detail', () => {
   for (const [name, im] of Object.entries(IMPACT)) plainOk(name, im)

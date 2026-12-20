@@ -86,7 +86,7 @@ type Meta = [label: string, home: GroupId, hint: string, control: Control]
 export const META: Record<string, Meta> = {
   // v47 to v52. Keep automatic device decisions distinct from forced values.
   LARP_QUAD_FAINT_HIDE: ['Faint edge cleanup', 'picture', 'Hide stray nearly transparent shapes during fades.', INV],
-  LARP_KEPT_HOLE_CREDIT: ['Reuse texture gaps', 'performance', 'Reuse gaps in retained texture memory on smaller cards.', INV],
+  LARP_KEPT_HOLE_CREDIT: ['Texture memory accounting', 'performance', 'Exclude unusable gaps when estimating free space on smaller cards.', INV],
   LARP_DROP_HOLD_MS: ['Texture detail hold', 'performance', 'Keep detail for 2 s with at least 15 GiB of VRAM. Zero turns the hold off.', num('ms', { min: 0, step: 100, unset: '' })],
   LARP_TITLE_WINDOW: ['Game window detection', 'display', 'Prefer the game window when more than one window is open.', INV],
   LARP_SHARPEN_HDR_HIGHLIGHTS: ['Sharpen HDR highlights', 'picture', 'Experimental. May create halos around bright windows in HDR.', B],
@@ -151,7 +151,7 @@ export const META: Record<string, Meta> = {
 
   // performance
   LARP_CARD_RESERVE_MB: ['Video memory reserve', 'performance', 'Old setting: the current build does not read it', num('MB', { step: 256 })],
-  LARP_ALIAS_SHARE: ['Pack alias copies', 'performance', 'Off by default. On saves video memory; turn off if surfaces look wrong', ZERO],
+  LARP_ALIAS_SHARE: ['Pack alias copies', 'performance', 'Share texture copies to save VRAM. Turn off if surfaces look wrong.', ZERO],
   LARP_VIEW_SLACK: ['View slack past buffer copies', 'performance', 'Views reach up to 4096 bytes past their count, still clamped to the host copy', ZERO],
   LARP_KEPT_OVER_DROP: ['Drop kept textures when over target', 'performance', 'Kept mip textures go oldest first while over target, at most 64 MiB a frame', ZERO],
   LARP_RT_REFIT_LEASE: ['Ray tracing refit lease', 'performance', 'Experimental opt-in: refits that do not fit build in layer memory; 1 = on', ZERO],
@@ -201,7 +201,7 @@ export const META: Record<string, Meta> = {
 
   // frame generation and shaders
   LARP_FG_ONE_LIST: ['Frame generation in one pass', 'frames', 'Tested neutral on this PC. Try it', B],
-  LARP_RT_PRESET: ['Faster ray tracing', 'picture', 'Fast = cheaper RT settings for more FPS. Off by default while it is tested', pick(is('Fast', 'fast'), unset('Normal'))],
+  LARP_RT_PRESET: ['Faster ray tracing', 'picture', 'Fast lowers some ray tracing and shadow settings to save GPU time.', pick(is('Fast', 'fast'), unset('Normal'))],
   LARP_UPSCALER: ['Upscaler', 'picture', 'DLSS on RTX, FSR on AMD/Intel (DLSS/RR picks give FSR there)', pick(unset('Auto'), is('DLSS', 'dlss'), is('FSR', 'fsr'), is('Game upscaler', 'off'), is('Ray Reconstruction', 'dlss-rr'))],
   // FSR path only: these three act inside FSR upscale context create/dispatch, also after DLSS fell back to FSR on AMD/Intel; inert under DLSS, and they do not change FSR frame generation.
   LARP_FSR_VERSION: ['FSR version', 'picture', 'FSR path only. Auto = newest offered (FSR 4 where available, else 3.1)', pick(unset('Auto (newest)'), is('FSR 3.x', '3'), is('FSR 3.1', '3.1'), { label: 'FSR 4.0.2', on: true, val: '4.0.2', warn: 'Only where the card/runtime offers FSR 4; otherwise newest is used' })],
@@ -217,7 +217,7 @@ export const META: Record<string, Meta> = {
   LARP_RR_SPEC_ALBEDO: ['RR specular albedo', 'picture', 'Ray Reconstruction only. Environment BRDF guide instead of bare F0', pick(unset('Bare F0 (current)'), is('Environment BRDF', 'envbrdf'), is('F0', 'f0'))],
   LARP_RR_REACTIVE_MASK: ['RR reactive mask', 'picture', 'Ray Reconstruction only. Mask from bright pixels; off by default', B],
   LARP_RR_MOIRE_FIX: ['RR moire fix', 'picture', 'Ray Reconstruction only, with envbrdf above. Signed angle fix', B],
-  LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'On = 50 ms lag. Skip = +9% FPS, 92 ms lag', pick(is('Skip', '0'), unset('On'))],
+  LARP_REFLEX_SLEEP: ['Reflex wait', 'frames', 'Keep the wait for lower latency. Skipping can let frames queue up.', pick(is('Skip', '0'), unset('On'))],
   LARP_REFLEX_RESET_DEFER: ['Reflex mode changes', 'frames', 'On by default. Mode changes wait for a pinned frame', INV],
   LARP_REFLEX_SUBMIT_FINAL: ['Reflex submit end at final signal', 'frames', 'Off by default. SubmitEnd waits for the final signal', B],
   // ab-1224..1226 (12-10)
@@ -230,11 +230,11 @@ export const META: Record<string, Meta> = {
   LARP_REFLEX_STATE_GATE: ['Reflex reports without jams', 'diagnostics', 'On by default. Streamline Reflex calls take turns; 0 = old unsynchronized calls', INV],
   LARP_TDR_ADVICE: ['Removal advice in the log', 'diagnostics', 'On by default. Better removal advice; 0 = old report', INV],
   LARP_BCPACK_AVX2: ['Faster texture decode', 'performance', 'AVX2 texture decoding. Same result', B],
-  LARP_JOIN_WAKE: ['Job wake up', 'performance', 'Off: slower here (31.6 vs 33.6 FPS)', INV],
+  LARP_JOIN_WAKE: ['Job wake up', 'performance', 'Wake worker threads sooner. Slower on the test PC.', INV],
   LARP_FEED_DIRECT: ['Direct feed', 'performance', 'Off: slower here', B],
   LARP_DRAW_FAST: ['Fast draws', 'performance', 'Off: no gain, more hitches', B],
   LARP_JOB_FUTEX: ['Job waits', 'performance', 'Off: slower here', B],
-  LARP_REFLEX_LIMIT: ['Reflex FPS limit', 'frames', 'Off: caps at 35 FPS, no gain', B],
+  LARP_REFLEX_LIMIT: ['Reflex FPS limit', 'frames', 'Let Reflex follow the base cap. A custom Reflex limit takes priority.', B],
   LARP_ASYNC_COMPUTE: ['Async compute', 'performance', 'Off: no gain here', B],
   LARP_COALESCE_SENDS: ['Merged sends', 'performance', 'Off: no gain here', B],
   LARP_SUBMIT_FAST: ['Submit fast paths', 'performance', 'Off by default. Fewer locks and allocations on the submit thread; 1 = on', B],
@@ -266,11 +266,11 @@ export const META: Record<string, Meta> = {
   LARP_CORES: ['CPU cores', 'performance', 'Off: free gave no gain', pick(is('Free', 'free'), unset('Game decides'))],
   LARP_SHADER_FAST: ['Fast shaders', 'frames', 'Off: rebuilds the shader cache, not measured', B],
   LARP_HOST_FLOAT: ['Host float math', 'frames', 'Off: rebuilds the shader cache, not measured', B],
-  LARP_SUBMIT_AHEAD: ['Submit ahead', 'performance', 'On by default. GPU work sent from its own thread', INV],
-  LARP_VODKA_VBIB_DEDUP: ['Skip repeat buffers', 'performance', 'On by default. From Vodka', INV],
-  LARP_VODKA_MIPS_WAVE: ['Batched mip uploads', 'performance', 'On by default. From Vodka', INV],
-  LARP_VODKA_SCRATCH_WORDS: ['Smaller scratch', 'performance', 'On by default. From Vodka', INV],
-  LARP_BARRIER_MERGE: ['Merged barriers', 'performance', 'On by default. From OceanDrive', INV],
+  LARP_SUBMIT_AHEAD: ['Submit ahead', 'performance', 'Send GPU work from a separate thread. Can make pacing less even.', INV],
+  LARP_VODKA_VBIB_DEDUP: ['Skip repeat buffers', 'performance', 'Avoid setting the same vertex or index buffer twice in a row.', INV],
+  LARP_VODKA_MIPS_WAVE: ['Batched mip uploads', 'performance', 'Group compatible texture uploads to reduce repeated GPU barriers.', INV],
+  LARP_VODKA_SCRATCH_WORDS: ['Smaller scratch', 'performance', 'Use less padding between temporary GPU data blocks.', INV],
+  LARP_BARRIER_MERGE: ['Merged barriers', 'performance', 'Combine compatible GPU barriers and skip redundant waits.', INV],
   LARP_CPU_WAVE1: ['Vodka CPU wave 1', 'performance', 'On by default. From Vodka', INV],
   LARP_REPLAY_DIRTY_FAST: ['Fast replay dirty setters', 'performance', 'On by default. Dirty replay setters skip the full thunk (Vodka)', INV],
   LARP_DESC_SPIN_YIELD: ['Quick descriptor read give-up', 'performance', 'On by default. Descriptor reads yield at 64 spins, sleep after 128 (Vodka)', INV],
@@ -341,7 +341,7 @@ export const META: Record<string, Meta> = {
   LARP_LIVE_STATE_REUSE: ['Reused pipeline states', 'performance', 'Identical pipeline states are shared while pipelines are created live', INV],
   LARP_PENDING_PIPELINE_BOX: ['Compact pending pipelines', 'performance', 'Pending pipeline records stay small until a pipeline is kept', INV],
   LARP_DSTORAGE_NORMAL: ['Normal streaming priority', 'performance', 'Texture streaming at normal priority', INV],
-  LARP_SYSTEM_SHADER_CACHE: ['Keep the Windows shader copy', 'performance', 'Off: Windows keeps no second copy. Same FPS', B],
+  LARP_SYSTEM_SHADER_CACHE: ['Keep the Windows shader copy', 'performance', 'Ask Windows to keep a second copy of compiled shaders.', B],
   LARP_ALIAS_OVERLAP_LIMIT: ['Water edge outline fix', 'picture', 'Fixes coloured outlines at water edges', INV],
   LARP_WARM_MANIFEST: ['Faster warm starts', 'performance', 'Warm starts skip pipelines already built', INV],
   LARP_RESOURCE_DESC1: ['Resource info read fix', 'performance', 'Fixes a too-long read in resource info', INV],
