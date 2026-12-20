@@ -4,11 +4,32 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { adjustments, percentage, type Options } from '../src/ultrawide-options.ts'
 
-import { STATUS_TEXT, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
+import { STATUS_TEXT, addonGuide, addonGroups, addonHint, addonState, canInstall, canRemove, formatSize, missingNeeded, percent, plainError, shouldAutoCheck } from '../src/addons-data.ts'
 import type { Addon } from '../src/addons-data.ts'
 
 const row = (id: string, status: Addon['status'], needed = true, byGame = false, optional = false): Addon => ({
   id, name: id, why: '', size: 1, status, needed, byGame, optional,
+})
+
+test('installed add-on guidance follows the active keys and avoids unresolved folders', () => {
+  const current = { menu:'F10', pointer:true, vise:true } as const
+  const host = row('vise','installed')
+  const warnings = addonGuide(host, current)?.warning
+  assert.match(warnings ?? '', /F10.*F6/)
+  assert.match(warnings ?? '', /F2/)
+  assert.equal(addonGuide(host,{...current, menu:'F6',pointer:false})?.warning,'')
+  assert.equal(addonGuide(host,{...current, vise:false})?.warning,'')
+  for (const status of ['missing','waiting-for-hash','different-build','unverified','dxgi-in-use'] as const) {
+    assert.equal(addonGuide(row('vise',status), current), null)
+  }
+  assert.equal(addonGuide(row('sixm','by-game'),current)?.folder,'')
+  assert.equal(addonGuide(row('../','installed'),current), null)
+  assert.match(addonGuide(row('vi-ultrawide','disabled'),current)?.note ?? '', /saved/)
+  for (const [id,folder] of Object.entries({
+    'native-settings':'bin/vise/plugins', vise:'bin/vise', 'sdl3':'bin',
+    'vi-ultrawide':'bin', 'variable-weather':'mods-weather', 'sixm':'bin/mods',
+    'frame-warp-runtime':'bin/dlss', streamline:'bin/streamline',
+  })) assert.equal(addonGuide(row(id,'installed'), current)?.folder, folder)
 })
 
 test('add-ons keep their places when a download completes and optional items are not warnings', () => {

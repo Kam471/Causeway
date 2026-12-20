@@ -83,6 +83,7 @@ export interface IniShadows {
   /** Local revision covering the file location and its exact contents. */
   stamp: string
   canUndo?: boolean
+  editable?: boolean
   rows: IniShadow[]
   /** keys this launcher does not know (read-only audit; may be absent from older snapshots) */
   unknownKeys?: string[]

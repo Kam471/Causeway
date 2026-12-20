@@ -25,6 +25,17 @@ export interface LayerRelease {
 /** newest first. Keep user-facing wording; no addresses, hashes or title data. */
 export const LAYER_RELEASES: LayerRelease[] = [
   {
+    version: 56,
+    addedSwitches: ['LARP_F10_ORDER', 'LARP_DS_RELEASE_RETRY', 'LARP_PANEL_PACING', 'LARP_MENU_SHORTCUT', 'LARP_SHORT_SPIN', 'LARP_DS_NOTCH', 'LARP_SAMPLER_FILL', 'LARP_WHEEL_RELEASE', 'LARP_PAD_POLL_MS', 'LARP_WARM_SESSION', 'LARP_PANEL_SENSORS', 'LARP_WINDOW_REPORT'],
+    name: 'In-game settings',
+    summary: 'Edit F10 choices on Play, inspect frame intervals in F9 and retry missed DualSense trigger resets.',
+    groups: [
+      { title: 'F10 settings', items: ['Review a change before you save it. Undo restores the entire previous file.', 'F10 respects a final default if a setting occurs twice.', 'Move the menu to F6 if another tool needs F10.'] },
+      { title: 'F9 monitor', items: ['Add frame intervals from the FPS monitor layout editor. The row names the source and the sample count.','Read temperature and power on a supported NVIDIA card.', 'Choose between yielding and a busy wait in Performance.', 'Compare p99 output gaps and review long intervals against the starting frame cap.'] },
+      { title: 'Controller', items: ['Try faster controller sampling for active play.', 'Retry a dropped trigger reset when a DualSense connects or disconnects.', 'Try an R2 throttle notch while driving.'] },
+    ],
+  },
+  {
     version: 55,
     addedSwitches: ['LARP_FENCE_TARGET', 'LARP_URGENT_READS', 'LARP_STREAMED_RANGES', 'LARP_UPLOAD_CURSOR', 'LARP_SHADOW_EDGES', 'LARP_NGX_OVERLAP', 'LARP_PAD_TUNE', 'LARP_PAD_FACE', 'LARP_DPAD_KEYS', 'LARP_PAD_VIBRATION', 'LARP_KEY_PROMPTS', 'LARP_WC_CHARGES', 'LARP_HISTORY_BOM'],
     name: 'Controller tuning and shorter waits',

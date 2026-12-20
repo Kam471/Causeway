@@ -166,7 +166,7 @@ impl Start {
                 (daily, state)
             }
         };
-        Ok(model::rewrite(&daily, &state).0)
+        Ok(crate::f10::prepare_choices(&daily, &state))
     }
 }
 

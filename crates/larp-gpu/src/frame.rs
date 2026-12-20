@@ -25,23 +25,26 @@ const ORIGIN: u32 = 0;
 const TOKEN_ON_TIMEOUT: u32 = 2;
 const SIXTIETH: Duration = Duration::from_micros(16_667);
 
-/// `LARP_FRAME_SPIN=<us>`: the last `us` microseconds of a frame wait are
-/// spun on instead of slept through (`0` or unset: nothing, as before;
-/// clamp 100..=3000). The timer's own granularity is a millisecond or worse,
-/// so a sleep ends up to that late and the title's frame starts after it; a
-/// short spin at the end costs one core's idle time and makes the start
-/// follow the clock (MiniXS `frame.rs`, from gamingwithhomie/larp).
+/// A positive margin opts in to the clock's precise wait. With the short
+/// wait enabled, any positive margin selects the same yielding interval.
+/// The full spin path uses this value directly (MiniXS, gamingwithhomie/larp).
+fn spin_us(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|us| *us > 0)
+        .map(|us| us.clamp(100, 3000))
+        .unwrap_or(0)
+}
+
 fn spin_margin() -> Duration {
     static MARGIN: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *MARGIN.get_or_init(|| {
-        let us = std::env::var("LARP_FRAME_SPIN")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|us| *us > 0)
-            .map(|us| us.clamp(100, 3000))
-            .unwrap_or(0);
+        let us = spin_us(std::env::var("LARP_FRAME_SPIN").ok().as_deref());
         if us > 0 {
-            tracing::info!(us, "frame waits: the last microseconds are spun on (LARP_FRAME_SPIN)");
+            tracing::info!(
+                us,
+                yielding = crate::perf_flags::short_spin(),
+                "frame wait margin set (LARP_FRAME_SPIN)"
+            );
         }
         Duration::from_micros(us)
     })
@@ -309,6 +312,16 @@ pub(crate) extern "system" fn statistics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wait_margin_is_off_or_an_integral_window() {
+        for s in [None, Some("0"), Some("-20"), Some("250.5"), Some("nan")] {
+            assert_eq!(spin_us(s), 0);
+        }
+        assert_eq!(spin_us(Some("5")), 100);
+        assert_eq!(spin_us(Some(" 1500 ")), 1500);
+        assert_eq!(spin_us(Some("3001")), 3000);
+    }
 
     #[test]
     fn the_cap_paces_in_place_of_a_stale_interval() {

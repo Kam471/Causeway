@@ -51,6 +51,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ("launcher/src/lagoon.webp", "original illustration of a fictional waterfront for Play, pinned in launcher/tests/play-look.test.ts. No game content."),
     ("docs/images/launcher-home.png", "a screenshot of the launcher's home page for the README (no game picture)"),
     ("docs/images/launcher-switches.png", "a screenshot of the launcher's switches page for the README (no game picture)"),
+    ("docs/images/launcher-f10.png", "F10 editor in the launcher preview with example settings for the README. No game content. Pinned in launcher/tests/play-look.test.ts."),
 ];
 
 /// Signatures of formats that must never be committed.

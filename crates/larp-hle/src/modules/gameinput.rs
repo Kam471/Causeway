@@ -49,6 +49,7 @@ pub(crate) fn f10_open() -> bool {
 }
 mod gyro;
 mod pad_tune;
+mod pad_poll;
 mod haptics;
 mod playstation;
 mod ps5_trigger;
@@ -513,6 +514,10 @@ const _: () = assert!(size_of::<KeyState>() == 12 && size_of::<PadState>() == 28
 
 /// The host's input.
 trait Source: Send {
+    /// Recorded input must always advance on the original clock.
+    fn live_pad(&self) -> bool {
+        false
+    }
     /// The pad in host slot `slot`, `None` when the slot is empty.
     fn pad(&mut self, slot: usize) -> Option<PadState>;
     /// Keys held down; none while the title's window lacks focus.
@@ -915,15 +920,68 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// Pick one menu key for both the polled input and the cursor handoff.
+/// VISE uses F10 for its Shared Mods Hub. An explicit F6 setting leaves
+/// F10 to that hub. An existing first-person or photo binding has priority.
+pub(crate) fn menu_shortcut() -> Option<u8> {
+    static KEY: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    *KEY.get_or_init(|| {
+        let choice = std::env::var("LARP_MENU_SHORTCUT").unwrap_or_default();
+        menu_shortcut_for(
+            &choice,
+            crate::settings::menu_enabled(),
+            first_person_key(),
+            photo_key(),
+        )
+    })
+}
+
+fn menu_shortcut_for(
+    choice: &str,
+    enabled: bool,
+    first: Option<u8>,
+    photo: Option<u8>,
+) -> Option<u8> {
+    let choice = choice.trim();
+    if choice.eq_ignore_ascii_case("legacy") {
+        // v55 gave up the cursor even with its own menu turned off.
+        return Some(0x79);
+    }
+    if !enabled {
+        return None;
+    }
+    let free = |vk| first != Some(vk) && photo != Some(vk);
+    if choice.eq_ignore_ascii_case("f6") && free(0x75) {
+        return Some(0x75);
+    }
+    free(0x79).then_some(0x79)
+}
+
+#[test]
+fn the_quick_menu_respects_reserved_bindings_and_releases_unused_keys() {
+    let key = menu_shortcut_for;
+    assert_eq!(key("", true, None, None), Some(0x79));
+    assert_eq!(key("invalid", true, None, None), Some(0x79));
+    assert_eq!(key(" F6 ", true, None, None), Some(0x75));
+    assert_eq!(key("f6", true, Some(0x75), None), Some(0x79));
+    assert_eq!(key("f6", true, None, Some(0x75)), Some(0x79));
+    assert_eq!(key("f6", true, Some(0x79), Some(0x75)), None);
+    assert_eq!(key("f6", true, None, Some(0x79)), Some(0x75));
+    assert_eq!(key("", true, Some(0x79), None), None);
+    for option in ["f6", "", "f10"] {
+        assert_eq!(key(option, false, None, None), None);
+    }
+    assert_eq!(key("legacy", false, None, None), Some(0x79));
+}
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads (joined) and keyboard. While the menu takes the
 /// input the title gets a pad at rest and no keys.
 fn menu_input(pad: PadState, keys: Vec<KeyState>, pad_toggle: bool) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
-    // Virtual keys: F10, the arrows, Enter, Escape, Tab, Page Up, Page Down,
+    // Virtual keys: the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // and Q / E, the tab keys the new look's footer and tab bar draw.
-    const KEYS: [(u8, u32); 12] = [
-        (0x79, menu::TOGGLE),
+    const KEYS: [(u8, u32); 11] = [
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),
@@ -955,7 +1013,7 @@ fn menu_input(pad: PadState, keys: Vec<KeyState>, pad_toggle: bool) -> (PadState
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
-    if pad_toggle {
+    if pad_toggle || ( !keys.is_empty() && menu_shortcut().is_some_and(|vk| keys.iter().any(|k| k.virtual_key==vk))) {
         held |= menu::TOGGLE;
     }
     if menu::menu_keys()
@@ -1181,6 +1239,7 @@ struct Slot {
 }
 
 struct State {
+    pad_history: usize,
     drop_pause: drop_pause::DropPause,
     slots: [Slot; DEVICES],
     callbacks: Vec<Registration>,
@@ -1239,6 +1298,7 @@ impl Hub {
             rumble_state: Mutex::new((0, false)),
             source: Mutex::new(source),
             state: Mutex::new(State {
+                pad_history: HISTORY,
                 drop_pause: Default::default(),
                 slots: Default::default(),
                 callbacks: Vec::new(),
@@ -1259,16 +1319,26 @@ impl Hub {
 
     /// A hub over the host's input, polled from now on.
     fn start(source: Box<dyn Source>) -> &'static Hub {
+        let rate = pad_poll::parse(
+            source.live_pad(),
+            std::env::var("LARP_PAD_POLL_MS").ok().as_deref(),
+        );
         let hub = Hub::new(source);
+        if let Some(rate) = rate {
+            hub.state().pad_history = rate.history();
+        }
         larp_gpu::on_every_report(stats::report);
         larp_gpu::queue::on_present(stats::presented);
-        hub.poll();
+        let first = hub.poll(false);
         std::thread::spawn(move || {
             larp_tracy::thread_name("gameinput: poll");
             super::placement::title_thread();
+            if let Some(rate) = rate {
+                pad_poll::run(hub, rate, first);
+            }
             loop {
                 std::thread::sleep(POLL);
-                hub.poll();
+                hub.poll(false);
             }
         });
         std::thread::spawn(move || {
@@ -1313,7 +1383,7 @@ impl Hub {
     }
 
     /// Reads the host once; device callbacks run on the calling thread.
-    fn poll(&self) {
+    fn poll(&self, extra: bool) -> pad_poll::Activity {
         stats::poll_begins();
         let (mut pads, keys) = {
             let asked = Instant::now();
@@ -1321,7 +1391,9 @@ impl Hub {
             let wait = asked.elapsed();
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             let typed = Instant::now();
-            let keys = source.keys();
+            // An extra poll is possible only between quiet keyboard
+            // readings. It must not consume a key, mouse delta or wheel.
+            let keys = if extra { Vec::new() } else { source.keys() };
             stats::poll_host(wait, typed.elapsed());
             (pads, keys)
         };
@@ -1333,7 +1405,8 @@ impl Hub {
         }
         let present = pads.iter().any(Option::is_some);
         let kbm_active = mnk::enabled() || mouse::controls_mode() != mouse::ControlsMode::Pad;
-        let pads = filter_physical_pads(pads, kbm_active, !keys.is_empty() || take_kbm_activity());
+        let typing = !keys.is_empty() || (!extra && take_kbm_activity());
+        let pads = filter_physical_pads(pads, kbm_active, typing);
         // A notice when the controller goes, and L3 + R3 for the performance panel.
         padwatch::poll(present, &merged(&pads));
         stats::host_pads(&pads, now());
@@ -1351,9 +1424,12 @@ impl Hub {
         let host = pad_tune::face_map(merged(&pads));
         let (pad, keys) = held_at_menu(menu_input(host, photo_keys(perf_key(keys)), toggle));
         let blocked = mnk::MENU_OPEN.load(Ordering::Relaxed) || larp_gpu::pipeline::holding_input();
-        let events = self.state().poll(&self.devices, pad, keys, present, blocked);
+        let (events, clear) = self
+            .state()
+            .poll(&self.devices, pad, keys, present, blocked, extra);
         stats::polled();
         self.deliver(events);
+        pad_poll::classify(present, clear && !typing && !blocked, host.pressed())
     }
 
     /// Runs callbacks, never under our lock: they call back into us. One
@@ -1394,7 +1470,15 @@ impl Hub {
 impl State {
     /// A poll's state for the two devices: `pad` the host's pads joined,
     /// `keys` the keyboard's.
-    fn poll(&mut self, devices: &[Device; DEVICES], pad: PadState, keys: Vec<KeyState>, any_pad: bool, blocked: bool) -> Vec<Event> {
+    fn poll(
+        &mut self,
+        devices: &[Device; DEVICES],
+        pad: PadState,
+        keys: Vec<KeyState>,
+        any_pad: bool,
+        blocked: bool,
+        extra: bool,
+    ) -> (Vec<Event>, bool) {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
         // The keyboard's and mouse's presses on the pad: from bindings.ini
@@ -1405,11 +1489,19 @@ impl State {
         if !keys.is_empty() && !pad.pressed() {
             kbm_takes_back();
         }
-        let typed = match mnk::sample(&keys) {
-            Some(pad) => pad,
-            None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
-            None => fallback(&keys),
+        // A controller-only sample follows a normal one with no held
+        // keyboard state. Leave pointer motion and bindings on their usual
+        // clock, even if a mouse event just arrived.
+        let typed = if extra {
+            PadState::default()
+        } else {
+            match mnk::sample(&keys) {
+                Some(pad) => pad,
+                None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
+                None => fallback(&keys),
+            }
         };
+        let clear = keys.is_empty() && typed == PadState::default();
         // The prompts follow the last device: a key or the keyboard's pad,
         // unless a host pad is pressed in the same poll.
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
@@ -1421,8 +1513,10 @@ impl State {
             && self.drop_pause.poll(drop_pause::Seen { any_pad, last: last_input(), blocked });
         let pad_value = (!held_back).then(|| Value::Pad(with_keys(pad, &typed)));
         self.update(devices, PAD, pad_value, now, &mut events);
-        self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
-        events
+        if !extra {
+            self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+        }
+        (events, clear)
     }
 
     /// Records a device's state: a reading when it changed, callbacks when
@@ -1445,7 +1539,12 @@ impl State {
             if matches!(value, Value::Pad(_)) {
                 stats::changed(index, slot.sequence, now);
             }
-            if slot.history.len() == HISTORY {
+            let limit = if index == PAD {
+                self.pad_history
+            } else {
+                HISTORY
+            };
+            if slot.history.len() == limit {
                 slot.history.pop_front();
             }
             slot.history.push_back(Ref::new(Reading {
@@ -2180,6 +2279,10 @@ mod host {
     }
 
     impl Source for Host {
+        fn live_pad(&self) -> bool {
+            true
+        }
+
         fn pad(&mut self, slot: usize) -> Option<PadState> {
             // The slots are asked about once here, so that the first poll
             // sees the pads there are, then by a thread of their own.
@@ -2685,6 +2788,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extra_controller_samples_leave_keys_alone_and_keep_the_history_window() {
+        let devices: [Device; DEVICES] = std::array::from_fn(Device::new);
+        for ms in ["2", "4", "8"] {
+            let cap = pad_poll::parse(true, Some(ms)).map_or(HISTORY, |r| r.history());
+            let mut state = State {
+                pad_history: cap,
+                drop_pause: Default::default(),
+                slots: Default::default(),
+                callbacks: Vec::new(),
+                pending: Vec::new(),
+                running: Vec::new(),
+            };
+            let mut events = Vec::new();
+            state.update(
+                &devices,
+                KEYBOARD,
+                Some(Value::Keys(Vec::new())),
+                1,
+                &mut events,
+            );
+            for i in 0..cap + 7 {
+                let pad = PadState {
+                    buttons: if i % 2 == 0 { X } else { 0 },
+                    ..PadState::default()
+                };
+                let (events, clear) = state.poll(&devices, pad, Vec::new(), true, false, true);
+                assert!(events.is_empty() && clear);
+            }
+            assert_eq!(state.slots[PAD].history.len(), cap);
+            assert_eq!(state.slots[PAD].history.front().unwrap().sequence, 8);
+            assert_eq!(state.slots[KEYBOARD].sequence, 1);
+            assert_eq!(state.slots[KEYBOARD].history.back().unwrap().timestamp, 1);
+        }
+    }
+
+    #[test]
     fn f10_chord_needs_both_buttons_on_one_pad() {
         let mut pads = [None; PADS];
         let pressed = |buttons| Some(PadState { buttons, ..Default::default() });
@@ -2710,6 +2849,7 @@ mod tests {
         extern "system" fn ignore(_: u64, _: *mut c_void, _: *const Device, _: u64, _: u32, _: u32) {}
         let devices: [Device; DEVICES] = std::array::from_fn(Device::new);
         let mut s = State {
+            pad_history: HISTORY,
             drop_pause: Default::default(),
             slots: Default::default(),
             callbacks: vec![Registration {
@@ -2724,7 +2864,7 @@ mod tests {
             running: Vec::new(),
         };
         let told = |s: &mut State, any_pad: bool| {
-            let events = s.poll(&devices, PadState::default(), Vec::new(), any_pad, false);
+            let (events, _) = s.poll(&devices, PadState::default(), Vec::new(), any_pad, false, false);
             events.iter().map(|e| (e.device, e.current & STATUS_CONNECTED != 0)).collect::<Vec<(usize, bool)>>()
         };
         assert_eq!(told(&mut s, false), [(PAD, true)]);

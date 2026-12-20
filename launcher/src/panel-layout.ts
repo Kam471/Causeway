@@ -13,12 +13,13 @@ export const swatches = {
 export type Tint = keyof typeof swatches
 type Point = { x: number; y: number }
 type Rows = 'full' | 'graph' | 'rates'
-export type Layout = Point & { tint: Tint; scale: number; opacity: number; detail: boolean; rows: Rows }
+export type Layout = Point & { tint: Tint; scale: number; opacity: number; detail: boolean; pacing: boolean; sensors: '0' | 'temp' | 'power' | '1'; rows: Rows }
 export const anchors = [
   ['top-left', 0, 0], ['top-right', 100, 0], ['center', 50, 50],
   ['bottom-left', 0, 100], ['bottom-right', 100, 100],
 ] as const
-export const panelKeys = ['CORNER', 'SCALE', 'OPACITY', 'COLOR', 'ROWS', 'SMALL_DETAIL'].map(key => 'LARP_PANEL_' + key)
+export const basicPanelKeys = ['CORNER', 'SCALE', 'OPACITY', 'COLOR', 'ROWS', 'SMALL_DETAIL'].map(key => 'LARP_PANEL_' + key)
+export const panelKeys = [...basicPanelKeys, 'LARP_PANEL_PACING', 'LARP_PANEL_SENSORS']
 export const percent = (v: number) => Math.max(0, Math.min(100, Math.round(v)))
 
 function position(value: string): Point {
@@ -35,13 +36,15 @@ function integer(value: string, fallback: number) {
 }
 
 export function readLayout(read: (key: string) => string): Layout {
-  const [corner, scale, opacity, tint, rows, detail] = panelKeys.map(key => read(key).trim())
+  const [corner, scale, opacity, tint, rows, detail, pacing, sensors] = panelKeys.map(key => read(key).trim())
   return {
     ...position(corner),
     tint: Object.hasOwn(swatches, tint) ? tint as Tint : 'black',
     scale: Math.min(200, Math.max(50, integer(scale, 100))),
     opacity: percent(integer(opacity, 50)),
     rows: rows === 'rates' || rows === 'graph' ? rows : 'full',
+    pacing: pacing === '1',
+    sensors: sensors === 'power' || sensors === 'temp' ? sensors : ['1', 'both'].includes(sensors) ? '1' : '0',
     detail: !['0', 'off', 'false'].includes(detail),
   }
 }
@@ -52,7 +55,7 @@ function fields(l: Layout): string[] {
   const x = percent(l.x), y = percent(l.y)
   const anchor = anchors.find(([, ax, ay]) => ax === x && ay === y)
   const corner = anchor && anchor[0] !== 'center' ? anchor[0] : x + 'x' + y
-  return [corner, String(l.scale), String(l.opacity), l.tint, l.rows, l.detail ? '1' : '0']
+  return [corner, String(l.scale), String(l.opacity), l.tint, l.rows, l.detail ? '1' : '0', l.pacing ? '1' : '0', l.sensors]
 }
 
 // Write only changed fields, in one review-key-guarded operation. An

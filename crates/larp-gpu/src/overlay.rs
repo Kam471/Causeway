@@ -19,6 +19,7 @@ pub mod notice;
 pub mod perf;
 mod painted;
 pub mod panels;
+pub(crate) mod cadence;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

@@ -323,12 +323,17 @@ impl WheelPulse {
     }
 
     fn poll(&mut self, now_ms: u64) -> Option<WheelDir> {
+        self.poll_at(now_ms, mnk::wheel_release_on())
+    }
+
+    fn poll_at(&mut self, now_ms: u64, separate: bool) -> Option<WheelDir> {
         if let Some((dir, until)) = self.active {
             if now_ms < until {
                 return Some(dir);
             }
             self.active = None;
-            self.free_at = until + WHEEL_GAP_MS;
+            let released = if separate { now_ms } else { until };
+            self.free_at = released.saturating_add(WHEEL_GAP_MS);
         }
         if now_ms >= self.free_at
             && let Some(dir) = self.queue.pop_front()
@@ -1499,6 +1504,24 @@ mod tests {
         // Off path: a later active bad-owner candidate does not replace the held one.
         let held = [(7, 0x1000, 1, false, true), (7, 0x2000, 2, true, false)];
         assert_eq!(pick_jump_anchor(held.iter().copied(), 7, false), Some((0x1000, 1)));
+    }
+
+    #[test]
+    fn late_wheel_poll_reports_a_whole_release_before_the_next_press() {
+        use super::{WheelPulse, WheelDir};
+        for separate in [true, false] {
+            let mut p = WheelPulse::default();
+            p.scroll(240);
+            assert_eq!(p.poll_at(500, separate), Some(WheelDir::Up));
+            assert_eq!(p.poll_at(550, separate), Some(WheelDir::Up));
+            if separate {
+                assert_eq!(p.poll_at(900, separate), None);
+                assert_eq!(p.poll_at(959, separate), None);
+                assert_eq!(p.poll_at(960, separate), Some(WheelDir::Up));
+            } else {
+                assert_eq!(p.poll_at(900, separate), Some(WheelDir::Up));
+            }
+        }
     }
 
     #[test]

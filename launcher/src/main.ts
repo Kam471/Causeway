@@ -13,6 +13,7 @@
 // Declutter pass (2026-12-13): one big play, three tiles and "adjust before you play" on the home,
 // a nav-only rail with a folders menu, quieter switch rows and pills.
 
+import { FileCount } from './file-count.ts'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open as pickFolder } from '@tauri-apps/plugin-dialog'
@@ -46,9 +47,11 @@ import {
   unq,
 } from './features'
 import type { Choice, Feature, Op, ShaderOpt } from './features'
-import { inputChanges, inputMode, guideRows, promptChanges, promptMode, promptModes } from './input-guide'
+import { inputChanges, inputMode, guideRows, settingsKey, promptChanges, promptMode, promptModes } from './input-guide'
 import { ChoiceHistory, captureChoices, choiceRequest, validProfileCap, type Direction } from './choice-history.ts'
 import { openControllerTest } from './controller-test'
+import { openF10 } from './f10-editor'
+import type { MenuChoice } from './f10-choices'
 import { faceKey, readFace, readTune, tuneKey } from './controller-filter'
 import { frameLabels, framePaths, generatorNotice, savedGenerator, warpHint, warpSource, type FramePath } from './frame-generation.ts'
 import { icons } from './icons'
@@ -73,6 +76,8 @@ import {
   PHASE_TEXT,
   PREP_MODE_KEY,
   PREP_READY_KEY,
+  prepContext,
+  prepStatus,
   countText,
   parseLink,
   prepFlags,
@@ -99,6 +104,7 @@ import { formatWhen, recapChips, recapFixes, recapHints, recapPrimaryIssue, reca
 import { coopRecapCanCopy, coopRecapChip, coopRecapLines, coopRecapSummaryText, coopReadinessChecklist, coopSixmInstallItem } from './coop-recap.ts'
 import type { CoopRecap } from './coop-recap.ts'
 import type { RecapFix, SessionRecap } from './recap.ts'
+import { memoryTrail } from './memory-trail.ts'
 import { currentHealth, healthCsv, memoryGauge, runHealth, scrubHealth, spanText } from './run-health.ts'
 import { availableModes, frameBudget, framePairs, renderGrid, scaleModes, scaleNumber, screenInfo, supportsWide1080, type ScreenMode } from './display-modes.ts'
 import './run-health.css'
@@ -184,12 +190,14 @@ import { coastArt } from './coast'
 import './play-look.css'
 import { playLook, lookPicker, shortcutIcon, artFor } from './play-look'
 import { sameNonemptyResults, switchMatches, type Matches } from './switch-search'
+import { frameReport } from './frame-report.ts'
+import { previewFrameReport } from './frame-report-image.ts'
 import { comparisonCsv, comparisonHtml, comparisonRuns, resolvePair, sessionId, type Pair } from './compare'
 import { SESSION_MARKS, MARK_LENGTH, readMarks, changeMark, restoreHidden, sessionView, markId, isLiveLog, type SessionMark } from './session-tools'
 import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './favorites'
 import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
 import { monitorHtml, readMonitor, refreshMonitor, wireMonitor } from './monitor'
-import { panelKeys, readLayout } from './panel-layout'
+import { basicPanelKeys, readLayout } from './panel-layout'
 import { panelHtml, wirePanel } from './panel-editor'
 import { isFresh } from './monitor-data'
 import { padReport, padLabel, padDetails, motionReport, motionDetails, type MotionReport, type PadReport } from './controller-status'
@@ -244,7 +252,7 @@ const QUICK: Record<string, QuickToggle[]> = {
     { name: 'LARP_KEEP_AWAKE', label: 'Keep PC awake', hint: 'The PC and screen never sleep while the game runs' },
     { name: 'LARP_KEYBOARD_DRIVING', label: 'Keyboard driving', hint: 'WASD drives, space handbrake' },
     { name: 'LARP_FLIGHT_KEYS', label: 'Keyboard flying', hint: 'Keyboard controls in the pilot seat' },
-    { name: 'LARP_MENU', label: 'F10 settings', hint: 'Open quick settings with F10, including live mouse speed' },
+    { name: 'LARP_MENU', label: 'Quick settings', hint: 'Open the in-game settings menu, including live mouse speed' },
     { name: 'LARP_FLIGHT_MOUSE', label: 'Mouse flying', hint: 'The mouse pitches and rolls planes and helis' },
     { name: 'LARP_LMB_MELEE', label: 'Click to punch', hint: 'Left click melees when unarmed' },
     { name: 'LARP_MOUSE_SWIPE', label: 'Fast swipes', hint: 'Quick mouse flicks are no longer dropped' },
@@ -255,7 +263,7 @@ const QUICK: Record<string, QuickToggle[]> = {
     { name: 'LARP_DS_BT_HAPTICS', label: 'Bluetooth', hint: 'Play DualSense haptics over Bluetooth when Haptics and rumble are on. USB takes priority.' },
     { name: 'LARP_DS_TRIGGERS', label: 'Triggers', hint: "The game's DualSense trigger effects" },
     { name: 'LARP_PAD_HIDES_CURSOR', label: 'Hide pointer', hint: 'The mouse pointer hides while a pad is used' },
-    { name: 'LARP_MENU_PAD', label: 'View + Menu', hint: 'Open F10 settings with both buttons on one pad. The first press can reach the game.' },
+    { name: 'LARP_MENU_PAD', label: 'View + Menu', hint: 'Open quick settings with both buttons on one pad. The first press can reach the game.' },
     { name: 'LARP_PERF_PAD', label: 'L3 + R3', hint: 'Hold both stick buttons for one second to cycle F9. The game also sees these presses.' },
   ],
 }
@@ -634,6 +642,7 @@ const QUIET_GAME_KEY = 'causeway.quietGame'
 let quietInGame = false
 let syncPadTimer: (() => void) | undefined
 let testingPad = false
+let reviewingF10 = false
 let guardPad = true
 
 function gamepads(): Gamepad[] {
@@ -714,7 +723,7 @@ function startGamepad(): void {
   const read = () => {
     // A button held when entering or leaving the tester must never start
     // the game. Re-arm only after one neutral sample from the same slot.
-    if (!document.hasFocus() || document.hidden || running() || testingPad) return release()
+    if (!document.hasFocus() || document.hidden || running() || reviewingF10 || testingPad) return release()
     for (const pad of gamepads()) {
       if (pad.mapping !== 'standard') continue
       if (slot !== pad.index) {
@@ -728,7 +737,7 @@ function startGamepad(): void {
       for (const b of buttons) {
         const down = !!pad.buttons[b]?.pressed
         if (down && !held.has(b)) press(b)
-        if (testingPad) return release()
+        if (reviewingF10 || testingPad) return release()
         if (down) held.add(b)
         else held.delete(b)
       }
@@ -974,7 +983,7 @@ function changeButtons(lock: boolean): string {
 
 function stepChoices(direction: Direction): Promise<void> {
   const run = async (): Promise<void> => {
-    if (!snap || running() || starting || busy || prep || preparing || testingPad || layerBusyNow()) return
+    if (!snap || running() || starting || busy || prep || preparing || reviewingF10 || testingPad || layerBusyNow()) return
     const step = choices.next(direction)
     if (!step || !choices.sync(captureChoices(snap))) return
     busy = true
@@ -1128,12 +1137,12 @@ const TRAY_TOLD = 'This window went to the tray: click the Causeway icon by the 
 async function launch(mode: 'normal' | 'safe' | 'rejoin' | 'solo' = 'normal', trial?: Review['request']): Promise<void> {
   const safe = mode === 'safe', rejoin = mode === 'rejoin', solo = mode === 'solo'
   // never closes the game: that is close game in the play menu
-  if (running() || prep || starting || layerBusyNow() || testingPad) return
+  if (running() || prep || starting || layerBusyNow() || reviewingF10 || testingPad) return
   // Leaving the invite field can queue a write in the same click as Play.
   // A rejected edit must never fall back to the previous server.
   const saving = applyChain
   await saving
-  if (running() || prep || starting || layerBusyNow() || testingPad || saving !== applyChain) return
+  if (running() || prep || starting || layerBusyNow() || reviewingF10 || testingPad || saving !== applyChain) return
   if (!rejoin && !solo && (coopBad || coopUncommitted || (coopJoinPicked && !hasSavedInvite()))) {
     setNotice(coopBadText || 'Finish saving the invite, choose No invite or switch off multiplayer before playing.', true)
     el('coop-code')?.focus()
@@ -1216,12 +1225,18 @@ async function pollStatus(): Promise<void> {
     const changed = st.running !== snap.running || st.build !== snap.build
       || (st.streamlineFiles != null && st.streamlineFiles !== snap.streamlineFiles)
     if (st.streamlineFiles != null) snap.streamlineFiles = st.streamlineFiles
+    const cacheChanged = st.running !== snap.running || st.build !== snap.build
+      || !!st.preparing !== preparing || st.srcStamp !== snap.srcStamp
     preparing = !!st.preparing
     resumeUpdates(st.running || preparing || starting)
     const ended = snap.running && !st.running
     snap.running = st.running
     snap.build = st.build
     if (st.running) starting = false
+    if (cacheChanged) {
+      invalidateCounts()
+      refreshCounts()
+    }
     if (!st.running && !starting) trialProfile = undefined
     // the intro and the what's new sheet never sit over a running game; the intro comes back after it
     if (st.running && tourIndex >= 0) closeTour(false)
@@ -1288,6 +1303,8 @@ function playTitleHtml(): string {
   if (running()) return 'GTA VI is <b>running</b>'
   if (starting) return 'Starting <b>GTA VI</b>'
   if (snap?.error) return 'Not <b>ready</b>'
+  if (preparing) return 'Preparing <b>shaders</b>'
+  if (gameMismatch()) return 'Check <b>game files</b>'
   return 'Ready to play'
 }
 
@@ -1388,6 +1405,8 @@ function updateChrome(): void {
   const dot = el('rail-status-dot')
   const text = el('rail-status-text')
   if (dot && text) {
+    const status = text.closest('button')
+    if (status) status.title = running() ? 'Show the log' : 'Open Play'
     dot.className = 'dot'
     text.title = ''
     if (!snap) {
@@ -1405,6 +1424,11 @@ function updateChrome(): void {
     } else if (starting) {
       dot.classList.add('live')
       text.textContent = 'Starting...'
+    } else if (!preparing && gameMismatch()) {
+      dot.classList.add('warn')
+      text.textContent = 'Check game files'
+      text.title = gameMismatch() ?? ''
+      if (status) status.title = 'Open game files and add-ons'
     } else {
       dot.classList.add('ok')
       // the number of changes is said once, in the strip on the home
@@ -1860,6 +1884,9 @@ function keyGuide() {
   const builtin = mode === 'kbm' && keyboard && controlOn('LARP_BUILTIN_BINDINGS') && !read('LARP_MNK_BINDINGS')
   const rise = Number(read('LARP_GAS_RISE_MS'))
   return {
+    menuKey: sw('LARP_MENU_SHORTCUT')
+      ? settingsKey(read('LARP_MENU_SHORTCUT'), read('LARP_FIRST_PERSON_KEY'), read('LARP_PHOTO_KEY'))
+      : settingsKey('legacy', '', ''),
     mode, builtin, menu: controlOn('LARP_MENU'), live: controlOn('LARP_LIVE_MOUSE'),
     quickHide: controlOn('LARP_F9_GUIDE'), walk: read('LARP_WALK_KEY'),
     meterPad: controlOn('LARP_PERF_PAD'), padMenu: controlOn('LARP_MENU_PAD'), reset: controlOn('LARP_MENU_KEYS'),
@@ -1928,7 +1955,7 @@ function testButton(): string {
 }
 
 function testController(button: HTMLElement): void {
-  if (!snap || testingPad || starting || busy) return
+  if (!snap || reviewingF10 || testingPad || starting || busy) return
   const expected = snap.reviewKey
   const raw = (key: string) => {
     const v = sw(key)?.eff
@@ -1963,12 +1990,35 @@ function testController(button: HTMLElement): void {
   }
 }
 
+function pollRow(): string {
+  const pad = sw('LARP_PAD_POLL_MS')
+  if (!pad) return ''
+  return quickRow('Active controller polling', 'Shorter intervals take more CPU while you play. Mouse and keyboard keep their normal timing.',
+    featureControl(pad, featureOf(pad), 'pad-poll-select', running() || starting),
+    { mod: !!pad.overridden, info: pad.name })
+}
+
 function vibrationRow(): string {
   const pad = sw('LARP_PAD_VIBRATION')
   if (!pad) return ''
   return quickRow('Vibration strength', 'Both motors and DualSense audio haptics. Trigger effects stay separate.',
     featureControl(pad, featureOf(pad), 'vibration-select', running() || starting),
     { mod: !!pad.overridden, info: pad.name })
+}
+
+function menuShortcutRow(): string {
+  const shortcut = sw('LARP_MENU_SHORTCUT')
+  if (!shortcut || !controlOn('LARP_MENU')) return ''
+  const key = keyGuide().menuKey
+  const wantedF6 = shortcut.eff.on && unq(shortcut.eff.val).trim().toLowerCase() === 'f6'
+  const hint = !key ? 'Your camera or photo key is using this shortcut. Change one binding to use the keyboard.'
+    : key === 'F6' ? 'F6 opens quick settings. F10 stays available to other tools.'
+    : wantedF6 ? 'F6 is already assigned to a camera or photo action. Quick settings will use F10.'
+    : controlOn('LARP_VISE') ? 'The VISE Mods Hub can also use F10. Choose F6 if both open together.'
+    : 'Change the key for the in-game settings menu.'
+  return quickRow('Quick settings key', hint,
+    featureControl(shortcut, featureOf(shortcut), 'menu-shortcut', running() || starting),
+    { mod: !!shortcut.overridden, info: shortcut.name })
 }
 
 function gyroRow(): string {
@@ -2164,6 +2214,82 @@ function coopWarnHtml(): string {
 // Compare in-game overrides before handing selected rows to the launcher.
 // Treat the revision as opaque. A file change clears stale selections.
 let iniReview = { stamp: '', open: false, picked: new Set<string>() }
+
+function f10EditorEnabled(): boolean {
+  return !!snap?.iniShadows?.editable && !!snap.iniShadows.stamp
+}
+
+function f10Row(): string {
+  if (!f10EditorEnabled()) return ''
+  const off = running() || starting || busy || !!prep || preparing || layerBusyNow()
+  const label = off ? 'Close the game or wait for preparation to finish.' : 'Adjust the same choices you see in the game. Review changes before saving.'
+  const undo = snap?.iniShadows.canUndo ? `<button type="button" class="btn sm ghost" data-action="f10-revert"${off ? ' disabled' : ''}>Undo last F10 edit</button>` : ''
+  return quickRow('In-game settings', label, `${undo}<button type="button" class="btn sm" data-action="open-f10"${off ? ' disabled' : ''}>Edit F10 settings</button>`)
+}
+
+async function editF10(button: HTMLElement): Promise<void> {
+  if (!snap || !f10EditorEnabled() || testingPad || reviewingF10 || starting || running() || prep || preparing || busy || layerBusyNow()) return
+  const expected = snap.reviewKey
+  const stamp = snap.iniShadows.stamp
+  const expectedFrameRate = snap.frameRate
+  const args = { stamp, expected, expectedFrameRate }
+  const stillCurrent = () => !running() && !starting && !busy && !prep && !preparing && !layerBusyNow() &&
+    snap?.reviewKey === expected && snap?.iniShadows.stamp === stamp && snap?.frameRate === expectedFrameRate
+  reviewingF10 = guardPad = true
+  const done = (saved: boolean) => {
+    reviewingF10 = false
+    guardPad = true
+    const fallback = document.querySelector<HTMLButtonElement>('[data-action="open-f10"]') ?? el('play-btn')
+    const target = button.isConnected && button.offsetParent ? button : fallback
+    target?.focus({ preventScroll: true })
+    if (saved) setNotice('F10 settings saved. A backup is beside settings.ini.')
+  }
+  try {
+    const rows = await invoke<MenuChoice[]>('f10_rows', args)
+    if (!stillCurrent()) { done(false); setNotice('Settings changed while opening the editor. Review them again.', true); return }
+    const fromLauncher = (name: string) => {
+      const setting = sw(name)?.eff
+      return setting?.on ? unq(setting.val).trim().toLowerCase() : ''
+    }
+    openF10({
+      host: el('app-frame') ?? app,
+      rows,
+      output: {
+        cap: expectedFrameRate,
+        multiplier: fromLauncher('LARP_FRAME_GENERATION'),
+        upscaler: fromLauncher('LARP_UPSCALER'),
+        generator: fromLauncher('LARP_FRAME_GENERATOR'),
+        screen: primaryScreen,
+      },
+      fallback: name => {
+        if (name === 'LARP_FRAME_RATE') return validProfileCap(expectedFrameRate) ? expectedFrameRate + ' FPS' : ''
+        if (name === 'LARP_FRAME_GENERATOR') {
+          const provider = frameSetup().current
+          return provider == null ? '' : frameLabels[provider] ?? ''
+        }
+        const setting = sw(name)?.eff
+        if (!setting?.on) return ''
+        const text = showVal(setting.val).trim()
+        if (name === 'LARP_FRAME_GENERATION' && /^[0234]$/.test(text)) return text === '0' ? 'Off' : text + '×'
+        return text && text.length < 30 && !/[$\\/]/.test(text) ? text : 'Current choice'
+      },
+      save: async changes => {
+        if (!stillCurrent()) return false
+        let saved = false
+        await apply('reset_ini_rows', { ...args, change: { op: 'set', changes } }, () => {
+          saved = true
+          storeSet(INI_WARN_DISMISS_KEY, null)
+          iniReview = { stamp: snap?.iniShadows.stamp ?? '', open: false, picked: new Set() }
+        })
+        return saved
+      },
+      closed: done,
+    })
+  } catch (error) {
+    done(false)
+    await handleReviewError(error)
+  }
+}
 
 function iniShadowHtml(): string {
   const s = snap?.iniShadows
@@ -2610,6 +2736,7 @@ function needsRebuild(): string {
   if (!snap || readPrepMode(store(PREP_MODE_KEY)) === 'off') return ''
   const ready = store(PREP_READY_KEY)
   if (ready && ready !== snap.build) return `The shaders were prepared for ${ready}. This is ${snap.build}.`
+  if (!ready) return ''
   const drv = store(PREP_DRIVER_KEY)
   const now = driverNow()
   if (drv && now && drv !== now) return `The graphics driver changed (${drv} to ${now}).`
@@ -2662,7 +2789,7 @@ function startPadCheck(): void {
     }
     // Keep the read-only "Pressed now" row working when a player focuses
     // Settings during a run. Gamepad navigation remains off while playing.
-    const visible = !testingPad && !document.hidden && document.hasFocus()
+    const visible = !reviewingF10 && !testingPad && !document.hidden && document.hasFocus()
     const t = visible ? padCheckText() : 'Preview paused.'
     if (host.textContent !== t) host.textContent = t
     padLoop = window.setTimeout(step, visible ? 66 : 350)
@@ -2923,7 +3050,7 @@ function historyCardHtml(): string {
       row.hitches > 0 ? `<span>${row.hitches} hitch${row.hitches === 1 ? '' : 'es'}</span>` : '',
     ].join('')
     const detail = open
-      ? `<div class="cw-history-detail">${editSessionHtml(r, label)}${runHealth(r.perf, source)}${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
+      ? `<div class="cw-history-detail">${editSessionHtml(r, label)}${runHealth(r.perf, source, r.frameCap)}${memoryTrail(r.memoryTrail)}${historyDetailLines(r, liveFirst && i === 0).map(l => `<p>${esc(l)}</p>`).join('')}</div>`
       : ''
     return `<div class="cw-history-rowwrap"><button type="button" class="cw-history-row" data-action="history-toggle" data-history-key="${esc(key)}" aria-expanded="${open}" title="${open ? 'Hide detail' : 'Show detail'}">${bits}</button>${detail}</div>`
   }).join('')
@@ -3001,7 +3128,8 @@ function recapCardHtml(): string {
       <span class="cw-recap-tools">${recapDetailsToggleHtml()}<button type="button" class="btn sm ghost icon-only cw-recap-dismiss" data-action="recap-dismiss" aria-label="Dismiss this session's recap, until a newer session ends" title="Dismiss until a newer session ends">${icons.close}</button></span>
     </div>
     ${stats ? `<p class="cw-recap-stats">${esc(stats)}</p>` : ''}
-    ${runHealth(r.perf, -1)}
+    ${runHealth(r.perf, -1, r.frameCap)}
+    ${memoryTrail(r.memoryTrail)}
     ${primaryHtml}
     ${panel}
   </section>`
@@ -3192,6 +3320,16 @@ async function runCommandItem(item: CommandItem): Promise<void> {
       showSettings(item.tag as SettingsSection)
     } else if (item.action === 'game-section' && item.tag) {
       showGameSection(item.tag as GameSection)
+    } else if (item.action === 'f10-edit') {
+      if (!f10EditorEnabled()) {
+        setNotice('F10 editing needs a settings file, layer v56 or later, and a supported launch script with in-game choices enabled.')
+      } else if (running() || starting || prep || busy || layerBusyNow()) {
+        setNotice('Close the game and wait for preparation or updates to finish before editing F10 settings.')
+      } else {
+        await editF10(ret ?? dummy)
+      }
+    } else if (item.action === 'pad-test') {
+      testController(ret ?? dummy)
     } else if (item.action === 'compare-runs') {
       historyCollapsed = false
       showSessions()
@@ -3294,6 +3432,7 @@ function renderAdjustments(plain: boolean): string {
           '<div data-graphics-memory>' + graphicsMemory() + '</div>',
           pillRow('Picture', 'Right-click an option for details', picture, plain),
           valueRowsHtml(false), shaderRow(plain),
+          f10Row(),
           plain ? '' : extrasRow(),
         ].join('')
       }
@@ -3304,8 +3443,9 @@ function renderAdjustments(plain: boolean): string {
           dpadRow(), triggerKeysRow(), throttleRow(), gameKeys(), promptsRow(),
           pillRow('Gameplay', 'Right-click an option for details', QUICK.qol, plain),
           plain ? '' : pillRow('Controller', padLabel(sw('LARP_DS_BT_HAPTICS') ? latestPad : 'none'), QUICK.pad, false),
+          menuShortcutRow(),
           plain ? '' : gyroRow(),
-          vibrationRow(),
+          pollRow(), vibrationRow(),
           plain ? '' : quickRow('Intro video', 'Off skips to the title screen', toggle('data-start="intro"', current.intro, running()), { mod: current.intro }),
         ].join('')
       case 'world':
@@ -4597,12 +4737,12 @@ function renderMonitor(): string {
       ? 'FPS monitor is off in Switches. The compact and full views are still available.'
       : quick ? cycle + ' Shift+F9 hides or restores. Ctrl+F9 resets the graph and lows. P95 covers up to 120 frames. Lows cover up to a minute.'
       : cycle + ' Lows cover up to a minute. Cycle through Off to reset them after loading.'
-  const layout = panelKeys.every(key => sw(key)) ? panelHtml(
+  const layout = basicPanelKeys.every(key => sw(key)) ? panelHtml(
     readLayout(key => {
       const row = sw(key)
       return row?.eff.on ? row.eff.val.replace(/"/g, '') : ''
     }), selectedValue('LARP_PERF_OVERLAY'), !!quick, controlOn('LARP_LATENCY_REPORT'),
-    !enabled || controlOn('LARP_FPS_MONITOR'), panelLocked(), !!choices.next('undo'),
+    !enabled || controlOn('LARP_FPS_MONITOR'), panelLocked(), !!choices.next('undo'), !!sw('LARP_PANEL_PACING'), !!sw('LARP_PANEL_SENSORS'),
   ) : ''
   return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing, layout)
 }
@@ -4781,8 +4921,41 @@ interface CacheInfo {
   files: number
   bytes: number
 }
-let cacheInfo: CacheInfo | undefined
-let cacheLoading = false
+// Counts are useful only on PC setup and in Storage. Keep native
+// directory walks out of gameplay and shader preparation.
+function cacheBusy(): boolean {
+  return running() || !!prep || preparing || starting
+}
+
+function countHere(): boolean {
+  return !document.hidden && !cacheBusy()
+}
+
+const counts = new FileCount(
+  () => invoke<CacheInfo>('cache_info'),
+  () => countHere() && !!(el('pc-cache') || el('set-cache')),
+  paintCount,
+)
+
+function paintCount(): void {
+  for (const id of ['pc-cache', 'set-cache']) {
+    const host = el(id)
+    if (host) host.textContent = cacheText()
+  }
+}
+
+function invalidateCounts(): void {
+  counts.invalidate()
+  cacheDetails.invalidate()
+  paintCount()
+  paintCacheDetails()
+}
+
+function refreshCounts(): void {
+  if (!countHere()) return
+  void loadCache()
+  void loadCacheCard()
+}
 
 function bytesText(n: number): string {
   if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`
@@ -4791,8 +4964,9 @@ function bytesText(n: number): string {
 }
 
 function cacheText(): string {
-  if (cacheLoading) return 'Counting the files...'
-  if (!cacheInfo) return 'Not measured yet.'
+  if (cacheBusy()) return 'Counts resume after play or preparation.'
+  const cacheInfo = counts.value
+  if (!cacheInfo) return counts.hint
   if (!cacheInfo.path) return 'The usual script names no cache folder.'
   if (!cacheInfo.exists) return `${cacheInfo.path} is not there yet. The first start makes it.`
   return `${cacheInfo.path} · ${cacheInfo.files.toLocaleString()} files · ${bytesText(cacheInfo.bytes)}. Read only here.`
@@ -5367,24 +5541,8 @@ async function importSlot(selection: string): Promise<void> {
   await loadSaves()
 }
 
-async function loadCache(force = false): Promise<void> {
-  if (cacheLoading || (cacheInfo && !force)) return
-  cacheLoading = true
-  const show = () => {
-    for (const id of ['pc-cache', 'set-cache']) {
-      const host = el(id)
-      if (host) host.textContent = cacheText()
-    }
-  }
-  show()
-  try {
-    cacheInfo = await invoke<CacheInfo>('cache_info')
-  } catch {
-    cacheInfo = undefined
-  } finally {
-    cacheLoading = false
-  }
-  show()
+function loadCache(force = false): Promise<void> {
+  return counts.read(force)
 }
 
 /* ---- the shader cache card in settings: old caches, the last prepare, the driver's cache ---- */
@@ -5394,35 +5552,46 @@ interface CacheCard {
   prep: PrepStats | null
   driver: { files: number; bytes: number } | null
 }
-let cacheCard: CacheCard | undefined
-let cacheCardLoading = false
+const cacheDetails = new FileCount(
+  () => invoke<CacheCard>('cache_card'),
+  () => countHere() && !!el('cache-card'),
+  paintCacheDetails,
+)
 
-async function loadCacheCard(force = false): Promise<void> {
-  if (cacheCardLoading || (cacheCard && !force)) return
-  cacheCardLoading = true
-  try {
-    cacheCard = await invoke<CacheCard>('cache_card')
-  } catch {
-    cacheCard = undefined
-  } finally {
-    cacheCardLoading = false
-  }
+function loadCacheCard(force = false): Promise<void> {
+  return cacheDetails.read(force)
+}
+
+function paintCacheDetails(): void {
   const host = el('cache-card')
-  if (host && !host.contains(document.activeElement)) host.innerHTML = cacheCardRowsHtml()
+  if (!host) return
+  const focused = document.activeElement
+  // Don't replace an armed delete button between confirmation clicks.
+  if (host.querySelector('.is-armed')) return
+  const button = focused instanceof HTMLButtonElement && host.contains(focused) ? focused : null
+  host.innerHTML = cacheCardRowsHtml()
+  if (button) {
+    const next = Array.from(host.querySelectorAll('button')).find(b =>
+      b.dataset.action === button.dataset.action && b.dataset.open === button.dataset.open)
+    const focus = next && !next.disabled ? next : host.querySelector<HTMLButtonElement>('[data-action="measure-cache"]')
+    focus?.focus({ preventScroll: true })
+  }
 }
 
 function cacheCardRowsHtml(): string {
-  const busy = running() || !!prep
+  const busy = cacheBusy()
+  const cacheCard = cacheDetails.value
+  const state = busy ? 'Counts resume after play or preparation.' : cacheDetails.hint
   const lock = busy ? ' disabled title="Close the game first"' : ''
   const old = cacheCard?.old ?? []
   const oldText = !cacheCard
-    ? cacheCardLoading ? 'Looking...' : 'Not measured yet.'
+    ? state
     : old.length
       ? `${old.map(o => `${o.name}: ${bytesText(o.bytes)}`).join(', ')}. Caches of other builds: the installed build never reads them.`
       : 'None. Only the installed build has a cache.'
   const drv = cacheCard?.driver
   const drvText = !cacheCard
-    ? 'Not measured yet.'
+    ? state
     : drv
       ? `${bytesText(drv.bytes)} in ${drv.files.toLocaleString('en')} files. Your graphics driver keeps its own copy of compiled shaders; clearing it can fix freezes after a driver update. It builds again by itself.`
       : 'No driver shader cache on this PC.'
@@ -5566,13 +5735,21 @@ interface PrepDone {
 let prep: { kind: 'play' | 'button'; progress: PrepProgress | null; shown: boolean; eta: EtaSmoother; cancelled: boolean; compact: boolean } | null = null
 /** the status line after a prepare: ready, cancelled or the failure code */
 let prepNote = ''
+let prepOrigin = ''
+function currentPrep(): string {
+  return snap ? prepContext(snap, readPrepMode(store(PREP_MODE_KEY)), driverNow()) : ''
+}
 let prepTicker = 0
 
 async function runPrepare(kind: 'play' | 'button', start: string | null, trial?: Review['request']): Promise<'ok' | 'cancelled' | 'failed' | 'skipped'> {
   if (!snap || prep) return 'skipped'
   const flags = kind === 'button' ? { ifNeeded: false, usedOnly: false, translateOnly: false } : prepFlags(readPrepMode(store(PREP_MODE_KEY)), snap.build, store(PREP_READY_KEY))
   if (!flags) return 'skipped'
+  const origin = !start && !trial ? currentPrep() : ''
+  const build = snap.build
+  prepOrigin = origin
   prep = { kind, progress: null, shown: kind === 'button', eta: new EtaSmoother(), cancelled: false, compact: true }
+  invalidateCounts()
   drawPrep()
   const show = window.setTimeout(() => {
     if (prep && !prep.shown) {
@@ -5590,10 +5767,9 @@ async function runPrepare(kind: 'play' | 'button', start: string | null, trial?:
     if (done.code === 0) {
       // a whole run for this build: the next auto prepare is not --used-only. translate-only makes no
       // pipelines and leaves the pipeline stamp alone, so it does not count as a whole prepare.
-      if (!flags.translateOnly) {
-        if (!start && !trial) storeSet(PREP_READY_KEY, snap?.build ?? '')
-        const drv = driverNow()
-        if (drv) storeSet(PREP_DRIVER_KEY, drv)
+      if (!flags.translateOnly && origin && origin === currentPrep()) {
+        storeSet(PREP_READY_KEY, build)
+        storeSet(PREP_DRIVER_KEY, driverNow() || null)
       }
       prepNote = done.summary ? prepSummary(done.summary) : 'Shaders are ready.'
       return 'ok'
@@ -5607,6 +5783,8 @@ async function runPrepare(kind: 'play' | 'button', start: string | null, trial?:
     window.clearTimeout(show)
     window.clearInterval(prepTicker)
     prep = null
+    invalidateCounts()
+    refreshCounts()
     drawPrep()
     updateChrome()
   }
@@ -5699,7 +5877,7 @@ function drawPrep(): void {
 function prepSectionHtml(): string {
   const mode = readPrepMode(store(PREP_MODE_KEY))
   const ready = store(PREP_READY_KEY)
-  const state = prep ? 'Preparing now...' : prepNote || (ready ? `Last whole prepare: ${ready}.` : 'Not prepared yet on this PC.')
+  const state = prep ? 'Preparing now...' : prepStatus(prepNote, prepOrigin, currentPrep(), ready)
   return `
       <div class="adv-section">
         <h3 class="adv-section-title">Shaders</h3>
@@ -5966,6 +6144,7 @@ function playMenuHtml(): string {
     item('menu-safe', icons.shield, 'Safe start (this time only)', lock || !!prep),
     item('menu-solo', icons.play, 'Play once without VISE or native mods', lock || !!prep),
     '<div class="cw-menu-sep" role="separator"></div>',
+    f10EditorEnabled() ? item('open-f10', icons.settings, 'Edit F10 settings', lock || !!prep) : '',
     item('menu-backup', icons.copy, 'Back up saves now', lock),
     item('menu-log', icons.console, 'Open the log', false),
     // only while the game runs, apart and in red; the first click arms, the second closes
@@ -7184,6 +7363,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       btn.textContent = expandedComparison ? 'Show highlights' : 'Show ' + btn.dataset.count + ' more metrics'
       break
     }
+    case 'compare-image':
     case 'compare-export': {
       const runs = comparisonRuns(keptHistory().visible, running())
       const selected = (id: string) => {
@@ -7195,7 +7375,22 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         setNotice('History changed. Select two sessions again.', true)
         break
       }
-      downloadText('causeway-comparison.csv', comparisonCsv(a, b), 'text/csv')
+      if (name === 'compare-image') {
+        const baseline = frameReport(a.perf, a.frameCap)
+        const candidate = frameReport(b.perf, b.frameCap)
+        if (!baseline || !candidate) {
+          setNotice('Choose two runs with high-load readings for a session image.', true)
+          break
+        }
+        previewFrameReport([baseline, candidate], btn)
+      } else downloadText('causeway-comparison.csv', comparisonCsv(a, b), 'text/csv')
+      break
+    }
+    case 'health-image': {
+      const host = btn.closest<HTMLElement>('[data-summary]')
+      const report = host && frameReport(currentHealth(host, lookupHealth), Number(host.dataset.startCap))
+      if (!report) setNotice('This session has no usable high-load readings.', true)
+      else previewFrameReport([report], btn)
       break
     }
     case 'health-export': {
@@ -7253,13 +7448,18 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       redrawPreservingFocus()
       break
     case 'rail-status':
-      selectTab(running() ? 'console' : 'play')
+      if (snap && !snap.error && !running() && !starting && !closing && !preparing && gameMismatch()) openAddonsSection()
+      else selectTab(running() ? 'console' : 'play')
       break
     case 'reset-all':
       await apply('reset_all', {})
       break
     case 'fg-fix-ngx':
       await chooseFramePath('ngx')
+      break
+    case 'open-f10':
+      setPlayMenu(false)
+      await editF10(btn)
       break
     case 'pad-test':
       testController(btn)
@@ -7283,10 +7483,11 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       document.querySelector<HTMLButtonElement>('[data-action="ini-toggle"]')?.focus({ preventScroll: true })
       break
     case 'ini-reset':
+    case 'f10-revert':
     case 'ini-undo': {
-      if (!snap || starting || running() || busy) return
+      if (!snap || starting || running() || busy || prep || preparing || layerBusyNow()) return
       const s = snap.iniShadows
-      const undo = name === 'ini-undo'
+      const undo = name === 'ini-undo' || name === 'f10-revert'
       const rows = [...iniReview.picked]
       if (s.stamp !== iniReview.stamp || (undo ? !s.canUndo : !rows.length)) return
       await apply('reset_ini_rows', {
@@ -7469,7 +7670,7 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       jumpError(1)
       break
     case 'measure-cache':
-      await loadCache(true)
+      await Promise.all([loadCache(true), loadCacheCard(true)])
       break
     case 'pc-recheck':
       // a check asked for: what it finds now is the truth, the ticks of earlier fixes go
@@ -7824,6 +8025,9 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
       try {
         const freed = await invoke<number>('clear_cache')
         storeSet(PREP_READY_KEY, null)
+        storeSet(PREP_DRIVER_KEY, null)
+        prepNote = prepOrigin = ''
+        invalidateCounts()
         setNotice(`Shader cache cleared (${bytesText(freed)}). The next play makes it again.`)
       } catch (error) {
         setNotice(`Not cleared: ${friendly(error)}`, true)
@@ -8097,7 +8301,7 @@ function wireEvents(): void {
   })
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
-    if (target.closest('.controller-test')) return
+    if (target.closest('.controller-test, .f10-editor')) return
     const jump = target.closest<HTMLElement>('[data-health-jump]')
     if (jump) {
       const range = jump.closest('[data-summary]')?.querySelector<HTMLInputElement>('[data-health-range]')
@@ -8412,7 +8616,7 @@ function wireEvents(): void {
   })
 
   app.addEventListener('keydown', event => {
-    if (testingPad) return
+    if (reviewingF10 || testingPad) return
     const t = event.target as HTMLInputElement
     if (event.key === 'Enter' && !event.isComposing && t.hasAttribute('data-session-label')) {
       event.preventDefault()
@@ -8522,7 +8726,7 @@ function wireEvents(): void {
   document.addEventListener(
     'keydown',
     event => {
-      if (testingPad) return
+      if (reviewingF10 || testingPad) return
       if (tourIndex >= 0 && tourKey(event)) return
       if (commandOpen) {
         if (event.isComposing) return
@@ -8698,7 +8902,10 @@ function wireEvents(): void {
     true,
   )
 
-  document.addEventListener('visibilitychange', () => syncGameFocus())
+  document.addEventListener('visibilitychange', () => {
+    syncGameFocus()
+    refreshCounts()
+  })
   window.addEventListener('blur', () => syncGameFocus(false))
   window.addEventListener('focus', () => {
     syncGameFocus(true)
@@ -8950,7 +9157,14 @@ async function main(): Promise<void> {
   if (startRun) void selectRun(startRun)
   maybeStartTour()
   maybeShowNews()
-  initAddons()
+  window.addEventListener('cw-file-check', updateChrome)
+  initAddons(() => {
+    const guide = keyGuide()
+    return {
+      menu: guide.menu ? guide.menuKey : null, pointer: guide.builtin, vise: controlOn('LARP_VISE'),
+      output: { resolution: selectedValue('LARP_RESOLUTION'), desktop: primaryScreen },
+    }
+  })
   window.addEventListener('cw-weather-chosen', e => {
     if (snap) snap.weatherOn = (e as CustomEvent<boolean>).detail
   })

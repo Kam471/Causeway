@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, Page, SETTINGS, Setting, Target, When, size, size_of};
 
+pub(crate) use menu::enabled as menu_enabled;
 pub use menu::{BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET_ROW, RIGHT, TOGGLE, UP, input, menu_keys, mouse_message};
 
 /// An option's value: one of its choices, or `None`, the title's own (the
@@ -644,7 +645,10 @@ pub fn load(path: PathBuf) {
         );
     }
     for e in file.entries() {
-        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+        let Some(o) = opts
+            .iter_mut()
+            .find(|o| file::same(o.def.key, e.key, file::aligned()))
+        else {
             if extras::KEYS.contains(&e.key) {
                 continue;
             }

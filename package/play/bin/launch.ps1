@@ -195,8 +195,10 @@ $env:LARP_TEXTURE_AT_CACHE = "1"  # cpu: per-thread placed-texture lookup cache 
 # $env:LARP_KEYBOARD = "1"  # GIMZZY: mouse and keyboard play (WASD, mouse look; F2 frees the pointer)
 # $env:LARP_OWNED = "STORE_ID1,STORE_ID2"  # add-ons you own: the log's "durable licence asked" names them
 $env:LARP_PROMPTS = "live"  # ab-1215 (VODKA): prompts follow the device used last (keyboard/mouse, DualSense, Xbox pad), no relaunch; "auto" = picked once at start
+# $env:LARP_DS_NOTCH = "1"  # v56 Optional R2 bump in vehicles. Requires DualSense triggers.
 $env:LARP_DS_TRIGGERS = "1"  # 2.0.0: the title's DualSense trigger effects
 $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuators (Darner path)
+# $env:LARP_DS_RELEASE_RETRY = "0"  # v56 Restore previous trigger reset handling on HID and SDL.
 # $env:LARP_DS_BT_HAPTICS = "0"  # Layer v46: wireless DualSense haptics with haptics and rumble on. USB takes priority. Set to 0 for standard rumble over Bluetooth.
 # $env:LARP_PAD_MIXER_GUARD = "0"  # Layer v46: skip inactive pad audio, never stall the game mixer and back off idle USB checks. Set to 0 for the old capture path.
 # $env:LARP_PAD_HAPTICS_REARM = "0"  # on by default (larpcity PR #6861, ExzoTikStyle): pad haptics mode changes, pad connection, player exit and shutdown share one latch and capture carries a generation, so reconnecting the pad rearms capture and stale mixer frames from before a suspend are dropped; uncomment for the old behaviour
@@ -220,6 +222,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_OVERLAY_DIRECT = "0"  # v52 Restore the extra overlay copies, resize pass and trial paint.
 # $env:LARP_OVERLAY_FIT = "0"  # v52 Restore F9 and F10 sizing based on the game resolution.
 # $env:LARP_PROXY_REPORT = "0"  # v52 Hide the optional PC setup list of game proxy libraries.
+# $env:LARP_MENU_SHORTCUT = "f6"  # v56 Use F6 to keep F10 free, or legacy for the earlier shortcut behavior.
 # $env:LARP_MENU_KEYS = "0"  # v52 Disable reset, undo and device-aware prompts in F10.
 # $env:LARP_MENU_PAD = "1"  # v52 Optional, View + Menu on one controller opens F10. The game may see the first press.
 # $env:LARP_PERF_PAD = "0"  # v52 Disable L3 + R3 holding for F9.
@@ -232,6 +235,9 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_PANEL_SCALE = "120"  # v52 Size of the compact and monitor views in percent, 50 to 200.
 # $env:LARP_PANEL_OPACITY = "35"  # v52 Shade strength for the compact and monitor views, 0 to 100. Unset uses 50.
 # $env:LARP_PANEL_SMALL_DETAIL = "0"  # v52 Hide frame time and 1% low on the compact strip.
+# $env:LARP_WINDOW_REPORT = "0"  # v56 Stop logging output and game window sizes for the session report.
+# $env:LARP_PANEL_SENSORS = "1"  # v56 F9 NVIDIA temperature and board power. Use temp or power to show just one.
+# $env:LARP_PANEL_PACING = "1"  # v56 Add frame intervals to the F9 monitor. Also adjustable in FPS monitor.
 # $env:LARP_PANEL_ROWS = "graph"  # v52 Monitor layout. rates, graph or full. Also adjustable in FPS monitor.
 # $env:LARP_PAGING_SHED = "0"  # v53 on by default. Watch texture waits and release spare memory sooner on a full card.
 # $env:LARP_TRIGGER_KEYS = "1"  # v53 Optional built-in PC layout. Z and X hold LT and RT. Use - and + for pressure. Shoulder swap moves to B.
@@ -242,6 +248,9 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_NGX_HANDOFF = "0"  # v54 On with direct NGX pacing. Space the first flip after each real picture. Set 0 for immediate submission.
 # $env:LARP_CRASH_RECORD = "0"  # v54 On by default. Keep each crash header and report together. Set 0 for separate writes.
 # $env:LARP_REFLEX_SLEEP = "depth"  # v54 Reflex wait. Default on. Set depth to wait only with a queued frame, or 0 to skip. Skipping can increase latency.
+# $env:LARP_SAMPLER_FILL = "0"  # v56 clear the entire sampler heap with the original staging block
+# $env:LARP_WHEEL_RELEASE = "0"  # v56 use the scheduled release time for wheel presses
+# $env:LARP_WARM_SESSION = "0"  # v56 split the warm pipeline index by session options again
 # $env:LARP_FENCE_TARGET = "0"  # v55 wait for all queued work even after the requested fence signal arrives
 # $env:LARP_URGENT_READS = "0"  # v55 prefer background reads when priority groups have equal service time
 # $env:LARP_STREAMED_RANGES = "0"  # v55 always copy streamed ranges before registering a placement
@@ -252,6 +261,7 @@ $env:LARP_DS_HAPTICS = "1"  # 2.0.0: PS5 audio haptics on the DualSense actuator
 # $env:LARP_WC_CHARGES = "0"  # v55 return to counting refused commits on free
 # $env:LARP_HISTORY_BOM = "0"  # v55 read pipeline lists without recognizing a UTF-8 byte order mark
 # $env:LARP_DPAD_KEYS = "1"  # v55 left Alt and WASD act as the D-pad on the built-in keyboard layout
+# $env:LARP_PAD_POLL_MS = "4"  # v56 Sample an active controller every 4 or 2 ms. Unset keeps the normal 8 ms clock.
 # $env:LARP_PAD_VIBRATION = "65"  # v55 controller motor and DualSense audio haptics level in percent, 0 to 100
 # $env:LARP_SHADOW_EDGES = "0"  # v55 compare GPU changes using the previous run list
 # $env:LARP_NGX_OVERLAP = "0"  # v55 use the previous spacing inside direct NGX 4x groups
@@ -318,7 +328,8 @@ $env:LARP_HOLD_CLOCKS = "1"  # ab-1214 fps (VODKA): Windows keeps full CPU clock
 $env:LARP_SUBMIT_EARLY_UNLOCK = "1"  # ab-1214 fps (OceanDrive): other threads can submit while one waits for in-flight lists (only acts with 256+ lists in flight)
 $env:LARP_MESH_WARM = "1"  # ab-1209 fps (Bandaid): mesh pipelines warmed on their worker, fewer first-use stalls
 $env:LARP_MIPS_PRECREATE = "1"  # ab-1209 fps (LarpCeption): mip textures made on the DirectStorage worker, fewer streaming stalls
-$env:LARP_FRAME_SPIN = "1500"  # ab-1214 pacing (VODKA): spin the last 1.5 ms of a frame wait for steadier timing; costs a little CPU
+$env:LARP_FRAME_SPIN = "1500"  # A positive margin selects precise frame waits. Zero sleeps normally.
+# $env:LARP_SHORT_SPIN = "0"  # v56 Spin for the chosen margin instead of yielding for the last 250 microseconds.
 $env:LARP_TWIN_SKIP = "1"  # ab-1214 gpu (OceanDrive): skip depth copies nothing reads; PICTURE RISK if wrong (depth flicker): try and compare
 $env:LARP_HDR_METADATA = "1"  # ab-1214 picture (VODKA): send HDR10 mastering metadata; the monitor may tone map differently: compare
 $env:LARP_DEPTH_PSO_WAIT = "1"  # ab-1214 picture (VODKA): shadows wait for their shaders, no missing shadows early on, but can STUTTER on a cold cache
@@ -430,6 +441,8 @@ $logs = Join-Path $here 'logs'
 # player set to anything but "default" in settings.ini drops this script's variable for it, so the
 # player's choice is the one used. "Default" in game = this script's value. LARP_LAUNCHER_WINS=1 = old way.
 # The launcher's Play page names these rows and can reset them to default (a copy is kept beside settings.ini).
+# $env:LARP_F10_ORDER = "0"  # v56 Turn off the F10 editor and use the previous handling of repeated rows.
+# causeway: f10-begin
 if ($env:LARP_LAUNCHER_WINS -ne '1') {
   $rowVars = @{ resolution='LARP_RESOLUTION'; frame_rate='LARP_FRAME_RATE'; upscaler='LARP_UPSCALER'; upscaler_mode='LARP_UPSCALER_SCALE';
     upscaler_sharpening='LARP_SHARPENING'; frame_generation='LARP_FRAME_GENERATION'; frame_generator='LARP_FRAME_GENERATOR'; fullscreen='LARP_FULLSCREEN';
@@ -438,21 +451,55 @@ if ($env:LARP_LAUNCHER_WINS -ne '1') {
     graphics='LARP_GRAPHICS'; reflex='LARP_REFLEX'; texture_detail='LARP_TEXTURE_DETAIL'; first_person='LARP_FIRST_PERSON';
     first_person_fov='LARP_FIRST_PERSON_FOV'; ultrawide_hud='LARP_ULTRAWIDE_HUD'; exit_game='LARP_EXIT_GAME'; pad_hides_cursor='LARP_PAD_HIDES_CURSOR' }
   $dataDir = if ($env:LARP_DATA_DIR) { $env:LARP_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'larp\data' }
-  $ini = Get-ChildItem -LiteralPath $dataDir -Filter settings.ini -Recurse -Depth 1 -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($env:LARP_F10_ORDER -notin '0', 'off') {
+    # Same one-folder layout and link rules as the editor. A top-level
+    # scratch copy must never release the launcher variables for a title.
+    $ini = $null
+    $dataRoot = Get-Item -LiteralPath $dataDir -Force -ErrorAction SilentlyContinue
+    if ($dataRoot -and $dataRoot.PSIsContainer -and -not ($dataRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      Get-ChildItem -LiteralPath $dataDir -Directory -Force -ErrorAction SilentlyContinue |
+        Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+        ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'settings.ini') -Force -ErrorAction SilentlyContinue } |
+        Where-Object { -not $_.PSIsContainer -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+        ForEach-Object {
+          if (-not $ini -or $_.LastWriteTimeUtc -gt $ini.LastWriteTimeUtc -or
+              ($_.LastWriteTimeUtc -eq $ini.LastWriteTimeUtc -and [string]::CompareOrdinal($_.FullName.ToLowerInvariant(), $ini.FullName.ToLowerInvariant()) -lt 0)) {
+            $ini = $_
+          }
+        }
+    }
+  } else {
+    $ini = Get-ChildItem -LiteralPath $dataDir -Filter settings.ini -Recurse -Depth 1 -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  }
   if ($ini) {
+    $lastChoice = $env:LARP_F10_ORDER -notin '0', 'off'
+    $chosen = @{}
     foreach ($line in Get-Content -LiteralPath $ini.FullName -Encoding UTF8) {
       if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$') {
         $row = $Matches[1]; $raw = $Matches[2]
         # mirror the launcher's parser: strip a trailing comment, surrounding quotes and spaces before comparing to default
-        $val = ($raw -replace '\s*[;#].*$', '').Trim().Trim('"', "'").Trim()
-        if ($rowVars.ContainsKey($row) -and $val -ne '' -and $val -ne 'default') {
-          $v = $rowVars[$row]
-          if (Test-Path "env:$v") { Remove-Item "env:$v"; Write-Host "in-game choice $row = $raw wins over $v" }
+        $val = ($raw -replace '\s*[;#].*$', '').Trim()
+        if (-not $lastChoice) {
+          $val = $val.Trim('"', "'").Trim()
+        } elseif ($val.Length -ge 2 -and ($val[0] -eq '"' -or $val[0] -eq "'") -and $val[0] -eq $val[$val.Length-1]) {
+          $val = $val.Substring(1, $val.Length-2).Trim()
+        }
+        if ($rowVars.ContainsKey($row) -and $val -ne '') {
+          if ($val -eq 'default') {
+            if ($lastChoice) { $chosen.Remove($row) }
+          } elseif ($lastChoice -or -not $chosen.ContainsKey($row)) {
+            $chosen[$row] = $raw
+          }
         }
       }
     }
+    foreach ($row in $chosen.Keys) {
+      $v = $rowVars[$row]
+      if (Test-Path "env:$v") { Remove-Item "env:$v"; Write-Host "in-game choice $row = $($chosen[$row]) wins over $v" }
+    }
   }
 }
+# causeway: f10-end
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
 $log = Join-Path $logs 'play.log'
 if (Test-Path $log) { Copy-Item $log (Join-Path $logs ("play-" + (Get-Item $log).LastWriteTime.ToString("yyyyMMdd-HHmmss") + ".log")) }  # keep each run's log

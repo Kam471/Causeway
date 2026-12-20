@@ -53,7 +53,18 @@ export function inputChanges(mode: string, hasPolicy: boolean): Op[] {
   return rows
 }
 
+// Mirror the native key selection. A separate add-on may also use
+// these keys, so the help text never claims it can remap that add-on.
+export function settingsKey(choice: string, firstPerson: string, photo: string): 'F6' | 'F10' | null {
+  const option = choice.trim().toLowerCase()
+  if (option === 'legacy') return 'F10'
+  const assigned = [firstPerson, photo].map(v => /^f\+?0*(6|10)$/i.exec(v.trim())?.[1])
+  if (option === 'f6' && !assigned.includes('6')) return 'F6'
+  return assigned.includes('10') ? null : 'F10'
+}
+
 export interface KeyGuide {
+  menuKey?: 'F6' | 'F10' | null
   mode: InputMode
   builtin: boolean
   menu: boolean
@@ -76,7 +87,7 @@ export function guideRows(g: KeyGuide): [string, string][] {
   const rows: [string, string][] = [['F9', 'Cycle performance views']]
   if (g.quickHide) rows.push(['Shift + F9', 'Hide or restore the last view'], ['Ctrl + F9', 'Restart the graph and lows'])
   if (g.meterPad) rows.push(['L3 + R3', 'Hold for 1 second to cycle the meter'])
-  if (g.menu) rows.push(['F10', g.live ? 'Settings, including mouse and aim speed' : 'Open quick settings'])
+  if (g.menu && g.menuKey !== null) rows.push([g.menuKey ?? 'F10', g.live ? 'Settings, including mouse and aim speed' : 'Open quick settings'])
   if (g.menu && g.padMenu) rows.push(['View + Menu', 'Open settings from one controller'])
   if (g.menu && g.reset) rows.push(['Backspace', 'Reset or undo one setting. X or Square on a pad'])
   if (g.mode === 'pad') return rows

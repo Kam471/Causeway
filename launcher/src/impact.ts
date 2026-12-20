@@ -1276,10 +1276,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: 'Makes mip textures on the DirectStorage worker, so there are fewer streaming stalls. From LarpCeption. No FPS number was taken. On by default.',
   },
   LARP_FRAME_SPIN: {
-    fps: 'steadier timing', risk: 'safe', why: 'On: costs a little CPU.',
-    speed: 'good', ...SAME,
-    simple: 'Waits for the next frame more precisely, so motion is a bit steadier.',
-    detail: 'Spins the last 1.5 ms of a frame wait instead of sleeping, for steadier frame timing. From VODKA. It costs a little CPU; no FPS number was taken. On by default.',
+    fps: 'varies', risk: 'safe', why: 'A long busy wait can take CPU time away from other work.',
+    speed: 'meh', ...SAME,
+    simple: 'Set how a frame wait ends. A zero margin always sleeps.',
+    detail: 'With Yield at frame start enabled, any positive margin uses the same 250 µs yield window. With it off, the layer spins for up to the selected margin, between 100 and 3000 µs.',
   },
   LARP_NATIVE_MODS: {
     fps: 'not measured', risk: 'watch', why: 'Off: experimental, not tried on this PC yet.',

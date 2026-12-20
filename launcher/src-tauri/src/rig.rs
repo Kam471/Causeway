@@ -229,6 +229,7 @@ impl Paths {
 
     fn write_start(&self, daily: &Daily, state: &State, solo: bool) -> Result<Vec<String>> {
         let (mut lines, mut changed) = model::rewrite(daily, state);
+        crate::f10::upgrade_run(&mut lines, daily, state);
         // variable weather (solo only): one line after the multiplayer step, this run only
         if !solo && let Some(line) = crate::varweather::apply(self, daily, state, &mut lines)? {
             changed.push(line);
@@ -416,7 +417,8 @@ pub fn game_settings_ini(paths: &Paths) -> Option<PathBuf> {
         let ini = e.path().join("settings.ini");
         let Some(meta) = crate::ini_edit::plain(&ini).filter(|m| m.is_file()) else { continue };
         let Ok(t) = meta.modified() else { continue };
-        if best.as_ref().is_none_or(|(b, _)| t > *b) {
+        if best.as_ref().is_none_or(|(b, other)| t > *b ||
+            t == *b && ini.as_os_str().to_string_lossy().to_lowercase() < other.as_os_str().to_string_lossy().to_lowercase()) {
             best = Some((t, ini));
         }
     }
@@ -493,6 +495,7 @@ pub struct IniShadows {
     pub stamp: String,
     pub rows: Vec<IniShadow>,
     pub can_undo: bool,
+    pub editable: bool,
     /// keys this launcher does not know (read-only audit, see IniAudit)
     pub unknown_keys: Vec<String>,
     /// non-default risky [untested] texture/VRAM keys, canonical (new) spelling
@@ -669,14 +672,14 @@ pub fn ini_audit_in(text: &str) -> IniAudit {
 
 /// One `key = value` assignment of a settings.ini line: the key as written and the byte span of
 /// its value (quotes included, trailing whitespace and ; / # comment left out).
-struct RowAssign<'a> {
-    key: &'a str,
-    raw_value: &'a str,
-    value_start: usize,
-    value_end: usize,
+pub(crate) struct RowAssign<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) raw_value: &'a str,
+    pub(crate) value_start: usize,
+    pub(crate) value_end: usize,
 }
 
-fn parse_row_assignment(line: &str) -> Option<RowAssign<'_>> {
+pub(crate) fn parse_row_assignment(line: &str) -> Option<RowAssign<'_>> {
     let b = line.as_bytes();
     let mut i = 0;
     // a BOM may sit before the first key (rig.rs coop_crash strips it the same way)
@@ -729,7 +732,7 @@ fn parse_row_assignment(line: &str) -> Option<RowAssign<'_>> {
     Some(RowAssign { key, raw_value: &line[value_start..value_end], value_start, value_end })
 }
 
-fn unquote_trim(raw: &str) -> String {
+pub(crate) fn unquote_trim(raw: &str) -> String {
     let t = raw.trim();
     let t = t
         .strip_prefix('"')
@@ -743,12 +746,19 @@ fn unquote_trim(raw: &str) -> String {
 /// (row name as ROW_VARS has it, value without quotes or trailing comment). Rows that are not
 /// in ROW_VARS, and "default" (any case, quoted or not), are left out.
 pub fn ini_shadows_in(text: &str) -> Vec<(String, String)> {
+    ini_shadows_with(text, true)
+}
+
+pub(crate) fn ini_shadows_with(text: &str, last: bool) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in model::split_lines(text) {
         let Some(a) = parse_row_assignment(&line) else { continue };
         let Some(&(row, _)) = ROW_VARS.iter().find(|(r, _)| r.eq_ignore_ascii_case(a.key)) else { continue };
         let val = unquote_trim(a.raw_value);
         if val.is_empty() || val.eq_ignore_ascii_case("default") {
+            if last && !val.is_empty() {
+                out.retain(|(key, _)| key != row);
+            }
             continue;
         }
         match out.iter_mut().find(|(r, _)| r == row) {
@@ -801,15 +811,27 @@ pub fn ini_shadows(paths: &Paths, daily: &Daily, state: &State) -> IniShadows {
     let stamp = doc.stamp;
     let text = doc.text;
     let audit = ini_audit_in(&text);
-    let rows = ini_shadows_in(&text)
+    let editable = crate::f10::supported(daily, state);
+    let launcher_wins = crate::f10::launcher_wins(daily, state);
+    let rows = ini_shadows_with(&text, editable)
         .into_iter()
         .filter_map(|(row, ini_value)| {
             let var = ROW_VARS.iter().find(|(r, _)| *r == row).map(|(_, v)| (*v).to_owned())?;
             let launcher_val = state.effective(daily, &var).filter(|v| v.on).map(|v| v.val);
+            if launcher_wins && launcher_val.is_some() { return None; }
             Some(IniShadow { row, var, ini_value, launcher_val })
         })
         .collect();
-    IniShadows { path, stamp, rows, can_undo: false, unknown_keys: audit.unknown_keys, risky_untested: audit.risky_untested, untested_count: audit.untested_count }
+    IniShadows {
+        path,
+        stamp,
+        rows,
+        can_undo: false,
+        editable,
+        unknown_keys: audit.unknown_keys,
+        risky_untested: audit.risky_untested,
+        untested_count: audit.untested_count,
+    }
 }
 
 
@@ -1311,6 +1333,10 @@ pub fn exe_stamp(paths: &Paths) -> u128 {
 
 pub fn open_folder(path: &Path) -> Result<()> {
     fs::create_dir_all(path).ok();
+    show_folder(path)
+}
+
+pub fn show_folder(path: &Path) -> Result<()> {
     let explorer = std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
@@ -2711,6 +2737,17 @@ mod tests {
     }
 
     #[test]
+    fn final_default_returns_a_mapped_row_to_the_launcher() {
+        let text = "frame_rate=40\r\nupscaler=dlss\r\nFRAME_RATE='Default' # last\r\n";
+        assert_eq!(
+            ini_shadows_in(text),
+            vec![("upscaler".into(), "dlss".into())]
+        );
+        assert_eq!(ini_shadows_with(text, false).len(), 2);
+        assert_eq!(ini_shadows_in(&format!("{text}frame_rate=60"))[1].1, "60");
+    }
+
+    #[test]
     fn ini_shadows_names_only_non_default_mapped_rows() {
         let text = "[Game]\r\nupscaler=dlss\r\nray_tracing = off\r\nresolution=default\r\nvolume=3\r\nnext_start=safe\r\n";
         let got = ini_shadows_in(text);
@@ -2736,6 +2773,16 @@ mod tests {
         assert_eq!(shown.rows[0].launcher_val, None, "a switched-off launcher line sets nothing");
         assert_eq!(shown.rows[1].var, "LARP_RAY_TRACING");
         assert_eq!(shown.rows[1].launcher_val.as_deref(), Some("\"reduced\""));
+        let mut fixed = Daily::parse(
+            "$env:LARP_LAUNCHER_WINS = \"1\"\r\n$env:LARP_RAY_TRACING = \"reduced\"\r\n",
+        );
+        fixed.layer = 56;
+        let kept = ini_shadows(&paths, &fixed, &State::default());
+        assert!(!kept.editable);
+        assert_eq!(kept.rows.len(), 1);
+        assert_eq!(kept.rows[0].row, "upscaler");
+        fixed.layer = 55;
+        assert_eq!(ini_shadows(&paths, &fixed, &State::default()).rows.len(), 2);
         // no settings.ini at all: empty rows, no banner
         let empty = ini_shadows(&Paths::at(scratch("ini-missing")), &daily, &state);
         assert!(empty.rows.is_empty() && empty.stamp.is_empty());

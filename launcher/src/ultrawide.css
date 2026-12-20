@@ -12,7 +12,9 @@
 #uw-editor legend { padding: 0; font-weight: 640; font-size: 15px; margin-bottom: 12px; }
 #uw-editor p { color: var(--fg-muted); margin: 8px 0 15px; font-size: 12px; line-height: 1.5; }
 #uw-editor p.uw-note { color: var(--ok); margin-bottom: 0; }
-#uw-editor p.uw-note:empty { display: none; }
+#uw-editor p.uw-note:empty, #uw-editor p.uw-off { display: none; }
+.cw-addon-item[data-status="disabled"] + #uw-editor p.uw-off { display: block; color: var(--warn); }
+#uw-editor .uw-row small { color: var(--warn); font-size: 11px; font-weight: 500; }
 #uw-editor p[role=alert] { color: var(--warn); overflow-wrap: anywhere; }
 .uw-grid { display: grid; align-items: center; grid-template-columns: 1fr 1fr; gap: 7px 28px; }
 .uw-grid > * { min-width: 0; }

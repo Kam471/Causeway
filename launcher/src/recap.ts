@@ -2,10 +2,12 @@
 // (src-tauri/src/recap.rs). No DOM and no Tauri here, so node --test can check it.
 
 import { redact } from './wins.ts'
+import { memoryTrailLine, type MemoryTrail } from './memory-trail.ts'
 import { healthLine, type SessionPerf } from './run-health.ts'
 
 /** the backend's last-session recap, field for field (serde camelCase) */
 export interface SessionRecap {
+  memoryTrail?: MemoryTrail
   perf?: SessionPerf
   partial?: boolean
   sourceName: string
@@ -308,7 +310,9 @@ export function recapPrimaryIssue(r: SessionRecap): RecapPrimaryIssue | null {
 export function recapSummaryText(r: SessionRecap, secrets: string[] = []): string {
   if (!r.exists) return 'Last session: no readable session log yet.'
   const out: string[] = ['Last session recap']
-  if (r.perf) out.push(healthLine(r.perf) + ' (in focus, GPU at least 85%, after the first minute)')
+  const memory = memoryTrailLine(r.memoryTrail)
+  if (memory) out.push(memory)
+  if (r.perf) out.push(healthLine(r.perf, r.frameCap) + ' (in focus, GPU at least 85%, after the first minute)')
   out.push(`When: ${formatWhen(r.started) || 'unknown'} · ${formatDuration(r.seconds)} · ${r.outcome === 'clean' ? 'closed cleanly' : r.outcome}`)
   const parts: string[] = []
   if (r.resolution) parts.push(`resolution ${r.resolution}`)

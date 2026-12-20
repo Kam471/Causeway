@@ -378,6 +378,10 @@ pub(super) fn power(slot: usize) -> Option<(i32, i32)> {
 }
 
 impl Source for Sdl {
+    fn live_pad(&self) -> bool {
+        true
+    }
+
     fn pad(&mut self, slot: usize) -> Option<PadState> {
         let Some(pad) = lock(&self.shared.pads)[slot] else {
             self.packets.gone(slot);
@@ -488,6 +492,34 @@ fn sdl() -> Result<(Api, Extras, String), String> {
     Ok((api, extras, what))
 }
 
+/// One pad may reject an exit packet while another accepts it. Keep separate
+/// clocks and retry only the refused release on a later SDL tick. At most
+/// two attempts fit this policy. The existing shutdown deadline is unchanged.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+enum ExitReset {
+    #[default]
+    First,
+    Retry(Instant),
+    Failed,
+}
+
+impl ExitReset {
+    fn may_send(self, now: Instant) -> bool {
+        match self {
+            Self::First => true,
+            Self::Retry(due) => now >= due,
+            Self::Failed => false,
+        }
+    }
+
+    fn refused(self, now: Instant) -> Self {
+        match self {
+            Self::First => Self::Retry(now + EFFECT_GAP),
+            _ => Self::Failed,
+        }
+    }
+}
+
 /// A pad SDL opened, in a slot.
 struct Pad {
     id: u32,
@@ -501,6 +533,7 @@ struct Pad {
     /// A DualSense: the effects it was sent last, and the earliest time the
     /// next packet may go (the effects gap, or the retry gap after a refusal).
     triggers: Option<(Triggers, Instant)>,
+    exit_reset: ExitReset,
     dualsense: bool,
     /// A DualShock 4 or a DualSense: its presses pick PlayStation prompts.
     playstation: bool,
@@ -740,6 +773,7 @@ impl Thread<'_> {
                 // first packet releases both triggers.
                 triggers: is_dualsense
                     .then(|| (playstation::UNKNOWN_TRIGGERS, Instant::now() + EFFECT_GAP)),
+                exit_reset: ExitReset::First,
                 dualsense: is_dualsense,
                 playstation: is_playstation,
                 lightbar: None,
@@ -1003,6 +1037,8 @@ impl Thread<'_> {
             return;
         }
         let released = playstation::released();
+        let check_exit = released && playstation::lifecycle() && playstation::release_retry();
+        let mut all_released = true;
         // With the trigger feature off nothing of ours is on the pad; the
         // wanted effects are empty, and `resolve_trigger_transition` turns
         // the first one into a release.
@@ -1026,6 +1062,10 @@ impl Thread<'_> {
             if wanted == sent || (!released && at > Instant::now()) {
                 continue;
             }
+            if check_exit && !pad.exit_reset.may_send(Instant::now()) {
+                all_released = false;
+                continue;
+            }
             let next = playstation::resolve_trigger_transition(sent, wanted);
             let Some(packet) = playstation::effects_packet(next) else {
                 pad.triggers = Some((wanted, Instant::now() + EFFECT_GAP));
@@ -1038,6 +1078,13 @@ impl Thread<'_> {
             }
             // SAFETY: an open gamepad and the packet's bytes.
             let ok = unsafe { send(pad.gamepad, packet.as_ptr().cast(), packet.len() as c_int) };
+            if check_exit && !ok {
+                all_released = false;
+                pad.exit_reset = pad.exit_reset.refused(Instant::now());
+                if pad.exit_reset == ExitReset::Failed {
+                    tracing::warn!(slot, "adaptive triggers: SDL refused both exit resets");
+                }
+            }
             if ok && wanted != Triggers::default() {
                 static SAID: std::sync::atomic::AtomicBool =
                     std::sync::atomic::AtomicBool::new(false);
@@ -1063,7 +1110,7 @@ impl Thread<'_> {
                 });
             }
         }
-        if released {
+        if released && all_released {
             playstation::RELEASE_SENT.store(true, std::sync::atomic::Ordering::Release);
         }
     }
@@ -1089,5 +1136,27 @@ fn pump() {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::{EFFECT_GAP, ExitReset, Instant};
+
+    #[test]
+    fn a_failed_exit_waits_one_gap_and_has_one_retry_per_pad() {
+        let start = Instant::now();
+        let mut pads = [ExitReset::First; 2];
+        assert!(pads[0].may_send(start));
+        pads[0] = pads[0].refused(start);
+        assert!(!pads[0].may_send(start));
+        assert!(pads[1].may_send(start));
+        let next = start + EFFECT_GAP;
+        assert!(pads[0].may_send(next));
+        pads[1] = pads[1].refused(next);
+        pads[0] = pads[0].refused(next);
+        assert!(!pads[0].may_send(next + EFFECT_GAP));
+        assert!(!pads[1].may_send(next));
+        assert!(pads[1].may_send(next + EFFECT_GAP));
     }
 }

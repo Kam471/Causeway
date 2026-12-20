@@ -10,6 +10,7 @@ import { verifyWelcome } from './welcome.mjs'
 import { verifyCoop } from './coop.mjs'
 import { verifyPanel } from './panel.mjs'
 import { verifyIniReview } from './ini.mjs'
+import { checkPrepStatus } from './prep.mjs'
 import { verifyController } from './controller.mjs'
 import { verifyProfiles } from './profiles.mjs'
 import { verifyHistory } from './edits.mjs'
@@ -58,10 +59,19 @@ try {
         { busyMs: 30000, singleMs: 0, overMs: 15000, memoryMs: 30000, tightest: { usedMib: 12256, budgetMib: 12000, second: 102 } },
       ],
     }
+    runs[0].frameCap = 60
+    runs[0].memoryTrail = {
+      reports: 3, firstUsed: 12600, lastUsed: 12018,
+      tightest: { used: 12256, budget: 12000, tracked: 10900, free: 490, kept: 600, shared: 970, sharedBudget: 16500 },
+    }
+    runs[1].perf = {
+      ...runs[0].perf, lowestMarginMib: null, baseFps: 46, reportedFps: 92, frames: 2760,
+      singleMs: 0, overMs: 0, singleOverMs: 0, longestSingleMs: 0, bands: [],
+    }
     window.sessionRequests = []
     window.writes = []
     let ultrawide = 'installed'
-    const uwOriginal = { revision: '1', fields: { safezone_min_x: '0.5625', loading_art: 'fit' }, canUndo: false }
+    const uwOriginal = { revision: '1', resolution: { mode: 'layer' }, fields: { safezone_min_x: '0.5625', loading_art: 'fit' }, canUndo: false }
     let uw = uwOriginal
     window.uwWrites = []
     api.invoke = async (command, args) => {
@@ -70,7 +80,7 @@ try {
         window.uwWrites.push(args.change)
         if (window.rejectWide || args.change.revision !== uw.revision) throw Error('Reload before saving.')
         uw = args.change.op === 'undo' ? uwOriginal : {
-          revision: '2', fields: { ...uw.fields, ...args.change.edits }, canUndo: true,
+          revision: '2', resolution: uw.resolution, fields: { ...uw.fields, ...args.change.edits }, canUndo: true,
         }
         return structuredClone(uw)
       }
@@ -135,6 +145,13 @@ try {
   await uw('toggle').click()
   const safeX = page.locator('#uw-safezone_min_x')
   await safeX.waitFor()
+  assert.match(await page.innerText('#uw-editor .uw-caption'), /5120 × 1440/)
+  assert.match(await page.innerText('#uw-mode'), /HUD size stays saved/)
+  assert.equal(await page.getAttribute('#uw-fov_scale', 'aria-valuetext'), 'Default')
+  await page.locator('#uw-fov_scale').press('ArrowRight')
+  assert.equal(await page.getAttribute('#uw-fov_scale', 'aria-valuetext'), '101%')
+  await page.locator('[data-uw="reset"][data-key="fov_scale"]').click()
+  assert.equal(await page.getAttribute('#uw-fov_scale', 'aria-valuetext'), 'Default')
   assert.equal(await safeX.inputValue(), '56.25')
   assert.equal(await uw('apply').isDisabled(), true)
   await uw('center').click()
@@ -289,6 +306,32 @@ try {
   assert.equal(await page.inputValue('[data-recap] [data-health-range]'), '1')
   assert.match(await page.innerText('[data-recap] .run-health output'), /256 MiB over at 01:42/)
   await fits()
+  const snapshots = page.locator('[data-recap] .cw-memory-trail')
+  await snapshots.locator('summary').click()
+  assert.match(await snapshots.innerText(), /1,356 MiB/)
+  await snapshots.locator('summary').click()
+  for (const [button, filename, width] of [
+    [page.locator('[data-recap] [data-action="health-image"]'), 'causeway-session.png', 970],
+    [action('compare-image'), 'causeway-comparison.png', 1584],
+  ]) {
+    await button.click()
+    const modal = page.locator('dialog.cw-png-preview')
+    await modal.waitFor()
+    const alt = await modal.locator('canvas').getAttribute('aria-label')
+    assert.match(alt, /54.0 base FPS/)
+    assert.doesNotMatch(alt, /play\.log|run1\.log/i)
+    const download = page.waitForEvent('download')
+    await modal.locator('[data-png=save]').click()
+    const saved = await download
+    assert.equal(saved.suggestedFilename(), filename)
+    const raw = readFileSync(await saved.path())
+    assert.equal(raw.slice(1, 4).toString(), 'PNG')
+    assert.equal(raw.readUInt32BE(16), width)
+    assert.equal(raw.readUInt32BE(20), 1116)
+    await page.keyboard.press('Escape')
+    await modal.waitFor({ state: 'detached' })
+    assert.ok(await button.evaluate(node => document.activeElement === node))
+  }
   assert.match(await page.innerText('.run-metrics'), /\+8\.0/)
   assert.equal(await page.locator('#compare-extra').isVisible(), false)
   await action('compare-details').click()
@@ -854,6 +897,51 @@ try {
   await full.evaluate(() => window.logBatches.push({ reset: true, lines: [] }))
   await padNote.filter({ hasText: 'No output report' }).waitFor()
   await motionNote.filter({ hasText: 'No motion sensor report' }).waitFor()
+  // Cache reads stay lazy. A reply that crosses a game/preparation
+  // boundary cannot repaint the old total or trigger a second active walk.
+  const storage = await browser.newPage({ viewport: { width: 920, height: 680 }, reducedMotion: 'reduce' })
+  storage.setDefaultTimeout(6700)
+  storage.on('pageerror', e => errors.push(e.message))
+  await storage.route('**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort())
+  await storage.addInitScript({ content: mock + `\n;localStorage.setItem('causeway.mode','advanced')
+    localStorage.setItem('causeway.onboarded','1')
+    localStorage.setItem('causeway.welcome.v2','1')
+    localStorage.setItem('causeway.seen',JSON.stringify({version:'0.1.0',build:'ab-1230',names:[]}))` })
+  await storage.goto(url)
+  await storage.click('#tab-settings')
+  await storage.evaluate(() => {
+    const api = window.__TAURI_INTERNALS__
+    const original = api.invoke
+    window.countTest = { busy: false, counts: 0, driver: 0 }
+    api.invoke = async (name, args) => {
+      const test = window.countTest
+      if (name === 'status') return { ...await original(name, args), preparing: test.busy }
+      if (name === 'cache_info') {
+        if (++test.counts === 1) await new Promise(resolve => { window.finishCounting = resolve })
+        return { path: 'cache', exists: true, files: test.counts === 1 ? 3 : 8, bytes: 64000 }
+      }
+      if (name === 'cache_card') {
+        test.driver++
+        return { old: [], prep: null, driver: { files: 50 + test.driver, bytes: 22000 } }
+      }
+      return original(name, args)
+    }
+  })
+  await storage.click('#section-storage')
+  await storage.waitForFunction(() => !!window.finishCounting)
+  await storage.evaluate(() => { window.countTest.busy = true })
+  await storage.locator('#set-cache').filter({hasText:/resume after play/}).waitFor({ timeout: 6100 })
+  await storage.evaluate(() => { window.finishCounting() })
+  await storage.waitForFunction(() => window.countTest.counts === 1)
+  assert.doesNotMatch(await storage.innerText('#set-cache'), /3 files/)
+  await storage.evaluate(() => { window.countTest.busy = false })
+  await storage.locator('#set-cache').filter({hasText:/8 files/}).waitFor({ timeout: 6100 })
+  await storage.locator('#cache-card').getByText(/52 files/).waitFor()
+  await storage.click('#cache-card [data-action="measure-cache"]')
+  await storage.locator('#cache-card').getByText(/53 files/).waitFor()
+  assert.deepEqual(await storage.evaluate(() => window.countTest), { busy: false, counts: 3, driver: 3 })
+  assert.ok(await storage.locator('#cache-card [data-action="measure-cache"]').evaluate(e => e === document.activeElement))
+  await storage.close()
   await full.click('#section-storage')
   await full.click('[data-action="import-pick"]')
   const bring = full.locator('[data-import="a"]')
@@ -869,6 +957,7 @@ try {
   assert.deepEqual(await full.evaluate(() => window.imported), [{ dir: 'fixtures', selection: 'a' }])
   assert.deepEqual(errors, [])
   await verifyIniReview(browser, url, mock)
+  await checkPrepStatus(browser, url, mock)
   await verifyController(browser, url, mock)
   await verifyProfiles(browser, url, mock)
   await verifyHistory(browser, url, mock)

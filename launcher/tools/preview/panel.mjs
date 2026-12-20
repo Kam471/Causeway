@@ -79,6 +79,18 @@ export async function verifyPanel(browser, url, mock, shipped) {
   await page.click('[data-anchor="bottom-right"]')
   await page.click('[data-tint="navy"]')
   await page.click('[data-rows="graph"]')
+  assert.ok(await page.isVisible('.pe-guide .pe-stat'))
+  await page.check('#pe-pacing')
+  assert.equal(await page.isVisible('.pe-guide .pe-stat'), false)
+  assert.ok(await page.isVisible('.pe-guide .pe-slow'))
+  assert.match(await page.innerText('.pe-guide .pe-slow'), />50 ms\s+1/)
+  await page.selectOption('#pe-sensors', 'temp')
+  assert.equal(await page.innerText('.pe-sensors b'), '65 °C')
+  await page.selectOption('#pe-sensors', 'power')
+  assert.equal(await page.innerText('.pe-sensors b'), '224 W')
+  await page.selectOption('#pe-sensors', '1')
+  assert.match(await page.innerText('.pe-sensors b'), /65 °C\s+224 W/)
+  assert.ok(await page.isVisible('.pe-distribution'))
   await page.locator('#pe-opacity').press('Home')
   await sample.press('ArrowLeft')
   await inside()
@@ -87,6 +99,8 @@ export async function verifyPanel(browser, url, mock, shipped) {
     { name: 'LARP_PANEL_OPACITY', on: true, val: '"0"' },
     { name: 'LARP_PANEL_COLOR', on: true, val: '"navy"' },
     { name: 'LARP_PANEL_ROWS', on: true, val: '"graph"' },
+    { name: 'LARP_PANEL_PACING', on: true, val: '"1"' },
+    { name: 'LARP_PANEL_SENSORS', on: true, val: '"1"' },
   ] }
   await page.click('#pe-save')
   await page.waitForFunction(() => window.panelWrites.length === 1 && !document.querySelector('#pe-save').disabled)

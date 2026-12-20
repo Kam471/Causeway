@@ -105,6 +105,18 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_SHADOW_EDGES",
     "LARP_WC_CHARGES",
     "LARP_HISTORY_BOM",
+    "LARP_F10_ORDER",
+    "LARP_DS_RELEASE_RETRY",
+    "LARP_PANEL_PACING",
+    "LARP_PANEL_SENSORS",
+    "LARP_MENU_SHORTCUT",
+    "LARP_SHORT_SPIN",
+    "LARP_DS_NOTCH",
+    "LARP_SAMPLER_FILL",
+    "LARP_WHEEL_RELEASE",
+    "LARP_PAD_POLL_MS",
+    "LARP_WARM_SESSION",
+    "LARP_WINDOW_REPORT",
     "LARP_KEY_PROMPTS",
     // Only changes the search for the same shared heap offsets.
     "LARP_ALIAS_SWEEP",
@@ -498,6 +510,74 @@ const RUNTIME_ONLY_LCITY: [&str; 19] = [
     "LARP_OPT_RELEASE_HELD",
     "LARP_FAST_HEAP_TABLES",
 ];
+
+/// Host and live F10 choices can request different work with the
+/// same pipeline descriptions. Exact names only. Audited here
+/// after VODKA #304 and #2051 (Kal0s-design).
+const RUNTIME_SESSION: &[&str] = &[
+    // Host input, bindings and haptics
+    "LARP_ADS_SENS",
+    "LARP_DS_PLAYER_INDEX",
+    "LARP_DS_TOUCHPAD",
+    "LARP_DS_TRIGGER_RUMBLE",
+    "LARP_DUALSENSE",
+    "LARP_FIRST_PERSON_KEY",
+    "LARP_FLIGHT_KEYS",
+    "LARP_FLIGHT_MOUSE",
+    "LARP_HAPTICS_LOG",
+    "LARP_IGNORE_PADS",
+    "LARP_KBM_RETURN",
+    "LARP_LMB_MELEE",
+    "LARP_MAP_DRAG_RELEASE",
+    "LARP_MAP_MOUSE",
+    "LARP_MNK_BINDINGS",
+    "LARP_MOUSE_SENS_VEHICLE",
+    "LARP_MOUSE_SWIPE",
+    "LARP_NATIVE_ACTIONS",
+    "LARP_PAD_DEADZONE",
+    "LARP_PAD_EFFECTS_LOG",
+    "LARP_PAD_HAPTICS_REARM",
+    "LARP_PAD_HIDES_CURSOR",
+    "LARP_PAD_WAKE",
+    "LARP_RUMBLE",
+    "LARP_STICK_DRAG",
+    "LARP_WALK_KEY",
+    "LARP_WHEEL_ANCHOR_ACTIVE",
+    // Audio playback and buffering
+    "LARP_AUDIO_BUFFER_MS",
+    "LARP_AUDIO_GAIN",
+    "LARP_AUDIO_LOCK",
+    "LARP_AUDIO_PRIORITY",
+    "LARP_AUDIO_REVERB",
+    "LARP_XMA_DECODE_FIX",
+    "LARP_XMA_HOLD_MS",
+    "LARP_XMA_REFILL",
+    // Timing, frame generation, presentation and diagnostics
+    "LARP_BORDERLESS_EXACT",
+    "LARP_FRAME_GENERATION",
+    "LARP_FRAME_GENERATOR",
+    "LARP_FRAME_RATE",
+    "LARP_FRAME_SPIN",
+    "LARP_FULLSCREEN",
+    "LARP_KEEP_AWAKE",
+    "LARP_LATENCY_REPORT",
+    "LARP_MONITOR",
+    "LARP_NO_TEARING",
+    "LARP_REFLEX",
+    "LARP_REFLEX_RESET_DEFER",
+    "LARP_REFLEX_STATE_GATE",
+    "LARP_REFLEX_SUBMIT_FINAL",
+    "LARP_SHARPENING",
+    "LARP_TDR_ADVICE",
+    "LARP_TIMER_RES",
+    // Read cache size
+    "LARP_DSTORAGE_CACHE_GB",
+];
+
+fn session_left_out() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch_on("LARP_WARM_SESSION"))
+}
 
 /// Whether RUNTIME_ONLY_LCITY is left out of the identity.
 fn lcity_left_out() -> bool {
@@ -1018,6 +1098,10 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
 
 /// Whether the variable `key` may change what a pipeline is described as.
 fn affects_blobs(key: &OsStr) -> bool {
+    affects_session_blob(key, session_left_out())
+}
+
+fn affects_session_blob(key: &OsStr, reuse_session: bool) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("LARP_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
@@ -1025,6 +1109,7 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !(alias_left_out() && RUNTIME_ONLY_ALIAS.contains(&key.as_str()))
         && !(knobs_left_out() && RUNTIME_ONLY_KNOBS.contains(&key.as_str()))
         && !(lcity_left_out() && RUNTIME_ONLY_LCITY.contains(&key.as_str()))
+        && !(reuse_session && RUNTIME_SESSION.contains(&key.as_str()))
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1135,6 +1220,7 @@ mod tests {
             "LARP_FENCE_TARGET", "LARP_URGENT_READS", "LARP_STREAMED_RANGES", "LARP_UPLOAD_CURSOR",
             "LARP_SHADOW_EDGES", "LARP_NGX_OVERLAP",
             "LARP_WC_CHARGES", "LARP_HISTORY_BOM", "LARP_KEY_PROMPTS",
+            "LARP_F10_ORDER", "LARP_DS_RELEASE_RETRY", "LARP_PANEL_PACING", "LARP_PANEL_SENSORS", "LARP_MENU_SHORTCUT", "LARP_SHORT_SPIN", "LARP_DS_NOTCH", "LARP_SAMPLER_FILL", "LARP_WHEEL_RELEASE", "LARP_PAD_POLL_MS", "LARP_WARM_SESSION", "LARP_WINDOW_REPORT",
             "LARP_PAD_TUNE", "LARP_PAD_FACE", "LARP_DPAD_KEYS", "LARP_PAD_VIBRATION",
             "LARP_BUFFER_GUARD", "LARP_LIVE_MOUSE", "LARP_KEYBOARD", "LARP_BUILTIN_BINDINGS",
             "LARP_MENU", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_NS_XML", "LARP_NS_LIVE",
@@ -1252,6 +1338,40 @@ mod tests {
     /// the overlay, the presenter's window, input or host scheduling, so
     /// changing one keeps the warm manifest. A description input, and a
     /// longer name sharing a prefix, still change the identity.
+    #[test]
+    fn session_choices_reuse_the_same_manifest_with_an_exact_opt_out() {
+        let first = parts();
+        let bytes = encode(&first.identity(), vec![(name(3), name(5))]);
+        let mut seen = std::collections::HashSet::new();
+        for &key in RUNTIME_SESSION {
+            let k = OsStr::new(key);
+            assert!(seen.insert(key) && !RUNTIME_ONLY.contains(&key), "{key}");
+            assert!(affects_session_blob(k, false), "{key}");
+            assert!(!affects_session_blob(k, true), "{key}");
+            let lower = key.to_ascii_lowercase();
+            assert!(!affects_session_blob(OsStr::new(&lower), true));
+            let other = format!("{key}_UNKNOWN");
+            assert!(affects_session_blob(OsStr::new(&other), true));
+            let mut switched = first.clone();
+            switched.env.extend(blob_env(
+                [(k.to_os_string(), OsString::from("2"))].into_iter(),
+            ));
+            assert_eq!(
+                decode(&bytes, &switched.identity()).is_some(),
+                session_left_out(),
+                "{key}"
+            );
+        }
+        for key in [
+            "LARP_RESOLUTION",
+            "LARP_SHADER_REPLACE",
+            "LARP_ANISOTROPY",
+            "LARP_PIPELINE_BLOBS",
+        ] {
+            assert!(affects_session_blob(OsStr::new(key), true));
+        }
+    }
+
     #[test]
     fn launcher_and_host_runtime_switches_keep_the_warm_manifest() {
         let base = parts();

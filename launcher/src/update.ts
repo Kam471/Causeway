@@ -51,6 +51,7 @@ export const quietUpdates = () => autoLauncherOn() && !restartNow()
 // Reuse the launcher's status poll. A game or shader preparation can
 // extend past a startup check, especially when the launcher is in the tray.
 export function resumeUpdates(busy: boolean): void {
+  if (reviewInProgress()) return
   if (!started || !retryAfter || busy || offline() || phase !== 'idle' || layerBusy || layerPrompt || autoUpdating) return
   if (Date.now() < retryAfter || (!autoLayerOn() && !autoLauncherOn())) return
   retryAfter = 0
@@ -511,7 +512,7 @@ async function check(manual: boolean): Promise<void> {
   redraw()
   let ok = false
   try {
-    if (!manual && await gameBusy()) {
+    if (!manual && (await gameBusy() || reviewInProgress())) {
       retryAfter = Date.now()
       return
     }
@@ -692,15 +693,27 @@ async function installNow(): Promise<void> {
   const token = revision
   phase = 'installing'
   redraw()
-  if (await gameBusy()) {
-    error = 'Close the game first: Causeway never updates while it runs'
-    phase = 'ready'
+  const busy = await gameBusy()
+  // A game, shader pass or editor can start during the download. Leave
+  // the verified archive in its cache. On the next idle poll recheck the
+  // selected channel and version instead of running a stale offer.
+  if (autoUpdating && token === revision && (busy || reviewInProgress())) {
+    setupPath = ''
+    phase = 'idle'
+    quietOffer = true
+    retryAfter = Date.now()
     redraw()
     return
   }
   if (autoUpdating && (token !== revision || !autoLauncherOn() || offline() || !restartNow())) {
     phase = 'idle'
     setupPath = ''
+    redraw()
+    return
+  }
+  if (busy) {
+    error = 'Close the game or finish shader preparation first.'
+    phase = 'ready'
     redraw()
     return
   }
@@ -722,6 +735,10 @@ async function installNow(): Promise<void> {
 
 let promptsDeferred = false
 
+function reviewInProgress(): boolean {
+  return promptsDeferred || !!document.querySelector('dialog[open]')
+}
+
 /** Let the welcome or setup finish before asking to rebuild pipelines. */
 export function deferLayerPrompts(active: boolean): void {
   promptsDeferred = active
@@ -731,6 +748,7 @@ export function deferLayerPrompts(active: boolean): void {
 function maybeAutoLayer(): void {
   if (promptsDeferred) return
   if (!started || !autoLayerOn() || !checkAttempted) return
+  if (reviewInProgress()) { retryAfter = Date.now(); return }
   if (layerBusy || phase !== 'idle' || layerPrompt || autoUpdating) return
   if (isPinnedToCurrent()) return
   const offer = currentLayerOffer()

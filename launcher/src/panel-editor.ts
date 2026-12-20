@@ -5,7 +5,7 @@ import type { Layout, Tint } from './panel-layout'
 import './panel-editor.css'
 
 type View = 'monitor' | 'compact'
-type Editor = { saved: Layout; draft: Layout; view: View; open: boolean }
+type Editor = { sensors: boolean; pacing: boolean; saved: Layout; draft: Layout; view: View; open: boolean }
 let editor: Editor | undefined
 
 const title = (s: string) => s[0].toUpperCase() + s.slice(1).replace('-', ' ')
@@ -31,16 +31,21 @@ function sample(guide: boolean, latency: boolean) {
           <path d="M0 28L8 28 16 25 24 28 32 25 40 27 48 23 56 28 64 27 72 16 80 28 88 26 96 28 104 24 112 29 120 26 128 24 136 28 144 21 152 28 160 26 168 26 176 12 184 28 192 26 200 27 208 26 216 26 224 27 232 19 240 28 248 24 256 26 264 25 272 28 280 25 288 26 296 25" fill="none" stroke="#76ebcb" stroke-width="2.8"/></svg>
       </span>
       <span class="pe-gauges"><span>CPU <b>32%</b></span><span>GPU <b>96%</b></span><span>VRAM <b>9.3 GB</b></span></span>
-      ${guide ? '<span class="pe-guide"><span>P95 <b>33.8 ms</b></span>' + (latency ? '<span>PC <b>52 ms</b></span>' : '') + '<span>+5.8 GB</span></span>' : ''}
+      <span class="pe-sensors"><span>GPU sensors</span><b></b></span>
+      <span class="pe-distribution">
+        <span>Render intervals <i>120 samples · ms</i></span>
+        <span><span>P50 <b>27.0</b></span><span>P95 <b>33.8</b></span><span>P99 <b>39.4</b></span><span>Max <b>58.2</b></span></span>
+      </span>
+      ${guide ? '<span class="pe-guide"><span class="pe-stat">P95 <b>33.8 ms</b></span><span class="pe-slow">&gt;50 ms <b>1</b></span>' + (latency ? '<span>PC <b>52 ms</b></span>' : '') + '<span>+5.8 GB</span></span>' : ''}
     </span>
   </button>`
 }
 
-export function panelHtml(layout: Layout, start: string, guide: boolean, latency: boolean, enabled: boolean, locked: boolean, undo: boolean) {
+export function panelHtml(layout: Layout, start: string, guide: boolean, latency: boolean, enabled: boolean, locked: boolean, undo: boolean, pacing = false, sensors = false) {
   // The monitor may redraw after other settings change. Keep an edit until
   // the layout itself changes, including when a profile replaces the layout.
-  if (!editor || panelEdits(editor.saved, layout).length) {
-    editor = { saved: layout, draft: { ...layout }, open: editor?.open ?? false,
+  if (!editor || editor.sensors !== sensors || editor.pacing !== pacing || panelEdits(editor.saved, layout).length) {
+    editor = { pacing, sensors, saved: layout, draft: { ...layout }, open: editor?.open ?? false,
       view: editor?.view ?? (start === 'mini' || !enabled ? 'compact' : 'monitor') }
   }
   return `<details id="panel-editor" ${editor.open ? 'open' : ''}>
@@ -65,10 +70,17 @@ export function panelHtml(layout: Layout, start: string, guide: boolean, latency
           style="background:linear-gradient(45deg,${swatches[tint].join(',')})"></button>`).join('')}
         </div>
       </div>
-      <div class="pe-toolbar" id="pe-rows"><span>Monitor rows</span>
+      <div id="pe-rows"><div class="pe-toolbar"><span>Monitor rows</span>
         <div class="segmented" role="group" aria-label="Monitor rows">
           ${choice('rows', 'full', 'All')}${choice('rows', 'graph', 'Graph')}${choice('rows', 'rates', 'FPS only')}
         </div>
+      </div>
+      ${pacing ? '<label class="pe-pacing"><input id="pe-pacing" type="checkbox"> Frame intervals in milliseconds</label>' +
+          '<p class="pe-why" id="pe-why">Streamline shows render intervals. With the footer on, you can count renders over 50 ms. Direct providers show submission gaps when available. Amber marks values over 1.5 times the median.</p>' : ''}
+      ${sensors ? '<label class="pe-sensor-row">GPU sensors<select id="pe-sensors">' +
+        '<option value="0">Off</option><option value="temp">Temperature</option><option value="power">Power</option>' +
+        '<option value="1">Both</option></select></label>' +
+        '<p class="pe-why" id="pe-sensors-hint">Requires one matching NVIDIA GPU. Unavailable readings stay hidden.</p>' : ''}
       </div>
       <label id="pe-detail"><input type="checkbox"> Frame time and 1% low on compact</label>
       <p class="pe-caption">${!enabled ? 'Turn on FPS monitor in Switches to use the monitor view. ' : ''}${locked
@@ -93,6 +105,8 @@ export function wirePanel(locked: () => boolean, save: (ops: Op[]) => Promise<vo
   const face = el('sample')
   const actions = Array.from(panel.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'))
   const detail = el('detail').querySelector('input')!
+  const pacing = panel.querySelector<HTMLInputElement>('#pe-pacing')
+  const sensors = panel.querySelector<HTMLSelectElement>('#pe-sensors')
   const commit = el<HTMLButtonElement>('save')
   const discard = el<HTMLButtonElement>('cancel')
   panel.ontoggle = () => { if (panel.isConnected) state.open = panel.open }
@@ -122,6 +136,19 @@ export function wirePanel(locked: () => boolean, save: (ops: Op[]) => Promise<vo
       input.parentElement!.querySelector('output')!.textContent = d[key] + '%'
     }
     detail.checked = d.detail
+    face.dataset.pacing = String(d.pacing && !!pacing)
+    if (pacing) {
+      pacing.checked = d.pacing
+      el('why').hidden = !d.pacing
+    }
+    if (sensors) {
+      sensors.value = d.sensors
+      const on = d.sensors !== '0'
+      face.dataset.sensors = String(on)
+      el('sensors-hint').hidden = !on
+      face.querySelector('.pe-sensors b')!.textContent = d.sensors === 'temp' ? '65 °C'
+        : d.sensors === 'power' ? '224 W' : '65 °C    224 W'
+    }
     el('rows').hidden = state.view === 'compact'
     el('detail').hidden = state.view === 'monitor'
     for (const btn of actions) {
@@ -145,6 +172,12 @@ export function wirePanel(locked: () => boolean, save: (ops: Op[]) => Promise<vo
     const input = el<HTMLInputElement>(key)
     input.oninput = () => { state.draft[key] = input.valueAsNumber; update() }
   }
+  if (sensors) sensors.onchange = () => {
+    const v = sensors.value
+    state.draft.sensors = v === '1' || v === 'temp' || v === 'power' ? v : '0'
+    update()
+  }
+  if (pacing) pacing.onchange = () => { state.draft.pacing = pacing.checked; update() }
   detail.onchange = () => { state.draft.detail = detail.checked; update() }
   let drag: { id: number; dx: number; dy: number } | undefined
   face.onpointerdown = event => {

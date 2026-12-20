@@ -1,25 +1,22 @@
-## Causeway 2.3.0 · Layer v55
+## Causeway 2.4.0 · Layer v56
 
-**Try a different setup for one run.** In **Profiles → Details**, review the switches and frame cap, then choose **Play once**. Your usual profile is ready for the next start. A trial uses solo play and checks for changes again before launching.
+**Change a game setting before you launch.** Press **Ctrl+K**, search for **F10** and open the editor. You can search 35 settings, review the effect on frame timing and undo the last save. Your profile stays in place.
 
-### Play your way
+### See where frames slow down
 
-- **Lagoon** adds a painted waterfront and one-click shortcuts to Graphics, Controls, Weather, Co-op and Favorites. **Compact** frees space in small windows. Choose **Classic** for the original view. All three are in **Settings → Appearance**.
-- The sunset bridge moves once at startup without holding up Play. Windows and launcher motion preferences both work.
-- Undo and redo up to 20 recent switch and frame cap edits with **Ctrl+Z**, **Ctrl+Y** and **Ctrl+Shift+Z**. Text fields keep native undo. If the file has changed elsewhere, Causeway asks you to review the new state.
+- **FPS monitor** now has an optional timing row. Check the median, p95, p99 and longest interval. The row says whether it measures rendered frames or submissions. With Streamline it shows rendered frames.
+- Add **temperature**, **board power** or both on supported NVIDIA systems. Readings come from the driver and stay hidden if the game GPU cannot be identified.
+- Open **Session history** to compare runs, check video memory headroom and preview a PNG to copy or save. The report uses numbers and preset labels. File paths and log messages stay out of it.
+- **Output and window size** in the report can reveal downscaling, including on a remote desktop. VI-Ultrawide shows what sets your resolution. **Center 16∶9** adjusts the HUD to suit the selected aspect ratio.
 
-### Controllers and keyboards
+### Controls and startup
 
-- **Play → Controls → Test and tune** lets you check a controller before starting the game. Rest it flat, measure drift, adjust each stick and the triggers, then preview the response before saving.
-- Swap A/B, X/Y or both. Adjust vibration separately from trigger resistance. With the built-in keyboard layout, **Left Alt + WASD** can work as the D-pad.
-- **Button prompts** separates **Live** from **At startup**. You can also keep keyboard, Xbox or PlayStation icons. Changing the symbols leaves the input layout alone.
+- Switch the game settings key to **F6** if a mod uses F10. Try **Quick** or **Fast** controller polling in Controls. **Standard** remains the default.
+- DualSense trigger resets get a second chance if the first report fails. An optional throttle notch adds a bump around 70% of R2 travel. Fast mouse wheel steps remain separate after a late input check.
+- Sampler slots beyond the requested count keep linear filtering. **Yield at frame start** keeps the short wait enabled by default. A longer spin made the slowest frames worse in our local tests.
+- Changes to frame timing, audio and controls can reuse a warm startup index. A different rendering configuration still gets its own check. The shader cache key stays the same.
+- If a download finishes while you are playing or preparing shaders, the launcher can resume the update when idle. A successful shader clear also clears the ready message. Background file and cache checks ignore stale results.
 
-### Layer
+Keep your current play folder. The update preserves your profiles, settings and saves. To try a different frame cap for one run, choose **Play once** from a profile.
 
-- A graphics wait can finish as soon as the requested signal arrives. Urgent reads win equal-service ties. The layer reuses valid placement ranges, avoids repeat upload scans and can merge GPU writeback without building a temporary list.
-- A failed allocation no longer wraps the memory counter. Windows text files that start with a UTF-8 marker retain their first pipeline entry.
-- Direct NGX at 4× can space the start of each frame group more evenly. The p99 gap fell from 13.09 to 11.58 ms on average across 5 of 12 pairs on one PC. Mean Reflex PC time rose from 104.24 to 105.34 ms. The timing adjustment applies only to Direct NGX 4×. The numbers describe submissions, which may differ from display timing.
-
-Keep your current play folder, saves and settings. This update leaves your frame generator and frame cap alone. The shader cache key is unchanged.
-
-[Measurements](https://github.com/Kam471/Causeway/blob/v2.3.0/docs/performance.md#layer-v55-measured-on-one-pc) · [Switches](https://github.com/Kam471/Causeway/blob/v2.3.0/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.3.0/CREDITS.md)
+[Measurements](https://github.com/Kam471/Causeway/blob/v2.4.0/docs/performance.md#layer-v56-measured-on-one-pc) · [Switches](https://github.com/Kam471/Causeway/blob/v2.4.0/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.4.0/CREDITS.md)

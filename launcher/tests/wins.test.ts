@@ -11,6 +11,8 @@ import {
   parseLink,
   pcCounts,
   pcFixState,
+  prepContext,
+  prepStatus,
   prepFlags,
   prepProgress,
   prepSummary,
@@ -324,4 +326,24 @@ test('FG warning: a generating running line clears a sticky issue, a one-frame r
   assert.equal(fgNextIssue('oneframe', generating), null)
   assert.equal(fgNextIssue('budget', oneFrame), 'budget')
   assert.equal(fgNextIssue(null, generating), null)
+})
+
+test('a shader result belongs to one launch setup and does not outlive a clear', () => {
+  const src = {
+    paths: { root: 'example', src: 'daily', exe: 'layer' }, build: 'build-a',
+    reviewKey: 'options', frameRate: '40', seriesS: false, iniShadows: { stamp: 'aa' },
+  }
+  const origin = prepContext(src, 'auto', 'driver')
+  const status = (key: string) => prepStatus('Ready', origin, key, src.build)
+  assert.equal(status(origin), 'Ready')
+  for (const change of [
+    { paths: { ...src.paths, root: 'other' } }, { build: 'build-b' }, { frameRate: '30' },
+    { seriesS: true }, { reviewKey: 'changed' }, { iniShadows: { stamp: 'bb' } },
+  ]) {
+    assert.notEqual(status(prepContext({ ...src, ...change }, 'auto', 'driver')), 'Ready')
+  }
+  assert.notEqual(status(prepContext(src, 'fast', 'driver')), 'Ready')
+  assert.notEqual(status(prepContext(src, 'auto', 'updated')), 'Ready')
+  assert.doesNotMatch(prepStatus('Ready', '', origin, null), /Ready/)
+  assert.doesNotMatch(prepStatus('Ready', '', '', src.build), /Ready/)
 })

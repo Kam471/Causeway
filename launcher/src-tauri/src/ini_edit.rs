@@ -22,6 +22,7 @@ const STALE: &str = "settings.ini changed since this was shown. Refresh and revi
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Change {
     Reset { rows: Vec<String> },
+    Set { changes: Vec<crate::f10::Change> },
     Undo,
 }
 
@@ -109,7 +110,9 @@ fn save_backup(doc: &Document) -> Result<PathBuf> {
 }
 
 fn reset(text: &str, rows: &[String]) -> Result<String> {
-    let found = rig::ini_shadows_in(text);
+    // A rollback may still show an override hidden by a later default
+    // in newer builds. Reset all copies on that script as before.
+    let found = rig::ini_shadows_with(text, false);
     let mut selected = Vec::new();
     if rows.is_empty() || rows.len() > found.len() {
         bail!("Choose at least one current in-game override.");
@@ -129,8 +132,8 @@ impl History {
     }
 
     pub fn edit(&mut self, paths: &Paths, stamp: &str, change: Change) -> Result<PathBuf> {
-        if rig::game_running() {
-            bail!("Close the game first to change in-game settings.");
+        if rig::game_running() || crate::precompile::active() {
+            bail!("Close the game or finish shader preparation before editing in-game settings.");
         }
         let doc = current(paths)?;
         if doc.stamp != stamp {
@@ -139,6 +142,7 @@ impl History {
         let undo = matches!(change, Change::Undo);
         let next = match change {
             Change::Reset { rows } => reset(&doc.text, &rows)?,
+            Change::Set { changes } => crate::f10::update(&doc.text, &changes)?,
             Change::Undo => self
                 .0
                 .as_ref()
@@ -152,8 +156,8 @@ impl History {
         }
         let backup = save_backup(&doc).context("Saving a copy of settings.ini")?;
         local_edit::publish(&doc.path, &next, || {
-            if rig::game_running() {
-                bail!("The game started. Close it before changing settings.");
+            if rig::game_running() || crate::precompile::active() {
+                bail!("The game or shader preparation started. Try again when it finishes.");
             }
             let latest = current(paths)?;
             if latest.path != doc.path || latest.text != doc.text {
@@ -173,6 +177,15 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_edits_have_no_raw_file_or_unknown_fields() {
+        let change = serde_json::json!({"op":"set","changes":[{"key":"frame_rate","value":"40"}]});
+        assert!(serde_json::from_value::<Change>(change.clone()).is_ok());
+        let mut unknown = change;
+        unknown["changes"][0]["path"] = serde_json::json!("settings.ini");
+        assert!(serde_json::from_value::<Change>(unknown).is_err());
+    }
 
     #[test]
     fn review_only_accepts_current_distinct_overrides() {
@@ -196,6 +209,37 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn edited_picture_choices_make_an_exact_backup_and_round_trip() {
+        let root = std::env::temp_dir().join(format!("causeway-f10-save-{}", std::process::id()));
+        let paths = Paths::at(root.clone());
+        let name = paths.play.join("data").join("Test").join("settings.ini");
+        fs::create_dir_all(name.parent().unwrap()).unwrap();
+        let text = "\u{feff}[picture]\r\nframe_rate = 30\r\nFrame_Rate = '40' ; keep\r\n[custom]\r\nprint=hello\r\n";
+        fs::write(&name, text).unwrap();
+        let mut history = History::default();
+        let set = || {
+            serde_json::from_value::<Change>(serde_json::json!({
+            "op":"set","changes":[{"key":"frame_rate","value":"60"},{"key":"mouse_speed","value":"50%"}]
+        })).unwrap()
+        };
+        let before = current(&paths).unwrap().stamp;
+        let backup = history.edit(&paths, &before, set()).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), text.as_bytes());
+        let after = current(&paths).unwrap();
+        assert_eq!(
+            after.text,
+            text.replace("'40'", "'60'")
+                .replace("[custom]", "mouse_speed = 50%\r\n[custom]")
+        );
+        assert!(history.edit(&paths, &before, set()).is_err());
+        assert!(history.edit(&paths, &after.stamp, set()).is_err());
+        assert!(history.can_undo(&after.stamp));
+        history.edit(&paths, &after.stamp, Change::Undo).unwrap();
+        assert_eq!(fs::read(&name).unwrap(), text.as_bytes());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -6,6 +6,65 @@ use serde::Serialize;
 
 mod gaps;
 
+/// Pair a size line with the following monitor sample. A log can be
+/// truncated or interleaved, so never carry an old size across samples.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sizes {
+    at: i64,
+    pixels: [u32; 4],
+}
+
+impl Sizes {
+    fn parse(stamp: &str, msg: &str) -> Option<Self> {
+        if msg.len() > 80 {
+            return None;
+        }
+        let (output, client) = msg.strip_prefix("v1 output=")?.split_once(" client=")?;
+        let (w, h) = output.split_once('x')?;
+        let (cw, ch) = client.split_once('x')?;
+        let pixels = [
+            w.parse().ok()?,
+            h.parse().ok()?,
+            cw.parse().ok()?,
+            ch.parse().ok()?,
+        ];
+        pixels
+            .iter()
+            .all(|n| (64..=32_768).contains(n))
+            .then_some(Self {
+                at: gaps::timestamp(stamp)?,
+                pixels,
+            })
+    }
+
+    fn recent(self, stamp: &str) -> Option<[u32; 4]> {
+        let age = gaps::timestamp(stamp)? - self.at;
+        (0..=200_000).contains(&age).then_some(self.pixels)
+    }
+}
+
+#[derive(Default, Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Window {
+    /// Swap chain width and height followed by client width and height.
+    last: [u32; 4],
+    samples: u32,
+    scaled_down: u32,
+    changed: bool,
+}
+
+impl Window {
+    fn record(&mut self, value: [u32; 4]) {
+        let [w, h, cw, ch] = value;
+        self.changed |= self.samples != 0 && self.last != value;
+        self.last = value;
+        self.samples = self.samples.saturating_add(1);
+        if w > cw || h > ch {
+            self.scaled_down = self.scaled_down.saturating_add(1);
+        }
+    }
+}
+
 const MAX_BINS: usize = 96;
 const FIRST_WIDTH: u32 = 5;
 const WARMUP: u32 = 60;
@@ -127,6 +186,8 @@ impl Band {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPerf {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<Window>,
     pub busy_ms: u64,
     pub generating_target_ms: u64,
     pub single_ms: u64,
@@ -182,6 +243,7 @@ impl SessionPerf {
 
 #[derive(Default)]
 pub struct PerfAccumulator {
+    window: Option<Sizes>,
     first: Option<i64>,
     last_busy: Option<i64>,
     busy_since: Option<i64>,
@@ -303,10 +365,15 @@ impl PerfAccumulator {
         self.submissions.queue(stamp, msg);
     }
 
+    pub fn window_size(&mut self, stamp: &str, msg: &str) {
+        self.window = Sizes::parse(stamp, msg);
+    }
+
     pub fn push(&mut self, stamp: &str, msg: &str) {
         self.record(stamp, msg);
         // A missing or rejected row cannot leave a batch for the next one.
         self.submissions.discard();
+        self.window = None;
     }
 
     fn record(&mut self, stamp: &str, msg: &str) {
@@ -332,6 +399,9 @@ impl PerfAccumulator {
         self.busy_since.get_or_insert(t);
         self.last_busy = Some(t);
         let s = &mut self.summary;
+        if let Some(pixels) = self.window.and_then(|sizes| sizes.recent(stamp)) {
+            s.window.get_or_insert_with(Window::default).record(pixels);
+        }
         if s.bands.is_empty() {
             s.start_offset = elapsed;
             s.bin_width = FIRST_WIDTH;
@@ -430,6 +500,44 @@ mod tests {
     use super::*;
     const ONE: &str = "v1 render=4.00 output=4.00 path=Streamline target=4 focus=1 gpu=95 vram=6000/5700 us=100000,200000,300000,400000";
     const TIMING: &str = "Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 44100 us, p95 59000 us; sim start to present start median 30251 us, p95 48900 us; present end to GPU render end no samples";
+
+    #[test]
+    fn scaled_windows_use_only_fresh_foreground_pairs() {
+        let mut p = PerfAccumulator::default();
+        let wide = "v1 output=5120x1440 client=1024x768";
+        let same = "v1 output=5120x1440 client=5120x1440";
+        let start = "2026-01-01T00:00:00Z";
+        p.window_size(start, wide);
+        p.push(start, ONE);
+        let base = "2026-01-01T00:01:00Z";
+        p.window_size(base, wide);
+        p.push("2026-01-01T00:01:00.200001Z", ONE);
+        p.window_size(base, wide);
+        p.push("2026-01-01T00:01:00.200000Z", ONE);
+        p.push("2026-01-01T00:01:01Z", ONE);
+        let now = "2026-01-01T00:01:02Z";
+        p.window_size(now, wide);
+        p.push(now, &ONE.replace("focus=1", "focus=0"));
+        p.window_size(now, wide);
+        p.push(now, "invalid");
+        p.push(now, ONE);
+        p.window_size(now, same);
+        p.push(now, ONE);
+        let sizes = p.summary.window.unwrap();
+        assert_eq!(sizes.last, [5120, 1440, 5120, 1440]);
+        assert_eq!(
+            (sizes.samples, sizes.scaled_down, sizes.changed),
+            (2, 1, true)
+        );
+        for bad in [
+            "",
+            "v1 output=1x0 client=640x480",
+            "v1 output=99999x900 client=640x480",
+            "v1 output=800x600 client=800x600 extra",
+        ] {
+            assert!(Sizes::parse(now, bad).is_none());
+        }
+    }
 
     #[test]
     fn requested_modes_stay_separate_from_reported_output() {

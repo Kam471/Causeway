@@ -37,6 +37,7 @@ pub(super) struct Group {
     median_ms: f64,
     p95_ms: Option<f64>,
     p99_ms: Option<f64>,
+    gaps_by_cap: [GapWindow; 3],
 }
 
 struct Batch {
@@ -46,7 +47,7 @@ struct Batch {
     n: usize,
 }
 
-fn timestamp(stamp: &str) -> Option<i64> {
+pub(super) fn timestamp(stamp: &str) -> Option<i64> {
     (stamp.len() <= 32 && stamp.ends_with('Z')).then(|| {
         chrono::DateTime::parse_from_rfc3339(stamp)
             .ok()
@@ -92,7 +93,26 @@ impl Batch {
     }
 }
 
+/// Exact counts against the three base frame caps in the launcher. Each
+/// sample is a submission gap in microseconds. Do not bucket first. At a
+/// 120 Hz reference a 12,501 µs sample must still count as over 12.5 ms.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GapWindow {
+    below_half: u64,
+    above_one_and_a_half: u64,
+}
+
+impl GapWindow {
+    fn record(&mut self, us: u32, hz: u64) {
+        let fraction = u64::from(us) * hz;
+        self.below_half += u64::from(fraction < 500_000);
+        self.above_one_and_a_half += u64::from(fraction > 1_500_000);
+    }
+}
+
 struct Histogram {
+    gaps_by_cap: [GapWindow; 3],
     counts: Counts,
     buckets: Vec<u32>,
 }
@@ -111,12 +131,15 @@ impl Histogram {
             / 10.
     }
 
-    fn add(&mut self, times: &[u32], window: &mut Counts) {
+    fn add(&mut self, times: &[u32], target: u32, window: &mut Counts) {
         let mut counts = Counts {
             count: times.len() as u64,
             ..Counts::default()
         };
         for &us in times {
+            for (spread, cap) in self.gaps_by_cap.iter_mut().zip([30_u64, 40, 60]) {
+                spread.record(us, cap * u64::from(target));
+            }
             counts.short += u64::from(us < 4000);
             counts.long += u64::from(us * 60 > 1_000_000);
             counts.peak_us = counts.peak_us.max(us);
@@ -159,10 +182,11 @@ impl Samples {
         self.groups
             .entry(batch.key)
             .or_insert_with(|| Histogram {
+                gaps_by_cap: [GapWindow::default(); 3],
                 counts: Counts::default(),
                 buckets: vec![0; CAP + 1],
             })
-            .add(&batch.times[..batch.n], window);
+            .add(&batch.times[..batch.n], target, window);
     }
 
     pub(super) fn finish(self) -> Vec<Group> {
@@ -172,10 +196,62 @@ impl Samples {
                 provider,
                 target,
                 counts: stats.counts,
+                gaps_by_cap: stats.gaps_by_cap,
                 median_ms: stats.percentile(50),
                 p95_ms: (stats.counts.count >= 20).then(|| stats.percentile(95)),
                 p99_ms: (stats.counts.count >= 100).then(|| stats.percentile(99)),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_bands_use_exact_times_and_strict_boundaries() {
+        let mut gaps = GapWindow::default();
+        for us in [4999, 5000, 5001, 14999, 15000, 15001] {
+            gaps.record(us, 100);
+        }
+        assert_eq!(
+            gaps,
+            GapWindow {
+                below_half: 1,
+                above_one_and_a_half: 1
+            }
+        );
+        let mut h = Histogram {
+            counts: Counts::default(),
+            gaps_by_cap: [GapWindow::default(); 3],
+            buckets: vec![0; CAP + 1],
+        };
+        let mut total = Counts::default();
+        h.add(&[4166, 4167, 12499], 4, &mut total);
+        h.add(&[12500, 12501], 4, &mut total);
+        assert_eq!(h.counts, total);
+        assert_eq!(total.count, 5);
+        assert_eq!(
+            h.gaps_by_cap[0],
+            GapWindow {
+                below_half: 1,
+                above_one_and_a_half: 1
+            }
+        );
+        assert_eq!(
+            h.gaps_by_cap[1],
+            GapWindow {
+                below_half: 0,
+                above_one_and_a_half: 3
+            }
+        );
+        assert_eq!(
+            h.gaps_by_cap[2],
+            GapWindow {
+                below_half: 0,
+                above_one_and_a_half: 3
+            }
+        );
     }
 }

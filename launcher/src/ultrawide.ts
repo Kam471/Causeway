@@ -1,9 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 import { plainError } from './addons-data'
-import { adjustments, percentage, uwSliders, type Options, type SliderName } from './ultrawide-options'
+import { adjustments, percentage, uwSliders, widePreview, type Options, type SliderName, type OutputPlan, type OutputHint } from './ultrawide-options'
 import './ultrawide.css'
 
-interface View { revision: string; fields: Options; canUndo: boolean }
+interface View { revision: string; fields: Options; canUndo: boolean; resolution?: OutputPlan }
+let display: () => OutputHint | undefined = () => undefined
 let current: View | undefined
 let draft: Options = {}
 let open = false
@@ -19,12 +20,21 @@ export function uwButton() {
   return `<button class="btn sm ghost" type="button" aria-controls="uw-editor" data-uw="toggle" aria-expanded="${open}">${open ? 'Close' : 'Adjust'}</button>`
 }
 
-function slider(k: SliderName) {
+function planView() {
+  return widePreview(current?.resolution, display())
+}
+
+function fovDefault(data: Options, key: SliderName) {
+  return key === 'fov_scale' && !data[key] ? 'Default' : percentage(data, key) + '%'
+}
+
+function slider(k: SliderName, inactive = false) {
   const [label, min, max] = uwSliders[k]
   const value = percentage(fields(), k)
+  const shown = fovDefault(fields(), k)
   return `<div class="uw-row">
-    <label for="uw-${k}">${label}</label><output for="uw-${k}">${value}%</output>
-    <input type="range" id="uw-${k}" min="${min}" max="${max}" step="any" value="${value}" data-uw-range="${k}" aria-valuetext="${value}%">
+    <label for="uw-${k}">${label}${inactive ? ' <small>Saved only</small>' : ''}</label><output for="uw-${k}">${shown}</output>
+    <input type="range" id="uw-${k}" min="${min}" max="${max}" step="any" value="${value}" data-uw-range="${k}" aria-valuetext="${shown}"${inactive ? ' aria-describedby="uw-mode"' : ''}>
     <button type="button" class="uw-reset" data-uw="reset" data-key="${k}" aria-label="Reset ${label.toLowerCase()} to the add-on default">Reset</button>
   </div>`
 }
@@ -35,21 +45,23 @@ function contents() {
   if (!current) return (working ? '<p>Reading uw-options.ini…</p>' : notice +
     '<button class="btn sm" type="button" data-uw="reload">Read again</button>')
   const f = fields()
+  const mode = planView()
   const x = percentage(f, 'safezone_min_x'), y = percentage(f, 'safezone_min_y')
   return `<fieldset ${working ? 'disabled' : ''}>
     <legend>Ultrawide display</legend>
+    <p class="uw-off">VI-Ultrawide is disabled. Saved changes wait until you enable it.</p>
     <div class="uw-grid">
       <div>
-        <div class="uw-screen" aria-hidden="true"><div style="width:${x}%;height:${y}%"><i></i><b></b></div></div>
-        <p class="uw-caption">32∶9 preview · available HUD range</p>
-        <div class="uw-quick"><button type="button" class="btn sm ghost" data-uw="center">16∶9 on 32∶9</button>
+        <div class="uw-screen" aria-hidden="true" style="aspect-ratio:${mode.w} / ${mode.h}"><div style="width:${x}%;height:${y}%"><i></i><b></b></div></div>
+        <p class="uw-caption">${mode.title} · HUD range</p>
+        <div class="uw-quick"><button type="button" class="btn sm ghost" data-uw="center"${mode.center ? '' : ' hidden'}>Center 16∶9</button>
         <button type="button" class="btn sm ghost" data-uw="original">Original range</button></div>
       </div>
       <div>${slider('safezone_min_x')}${slider('safezone_min_y')}</div>
     </div>
     <p>These limits unlock room to move the HUD. On your next run, move the sliders under <strong>Settings → Display → Safe Zone</strong>.</p>
-    <div class="uw-grid">${slider('fov_scale')}${slider('hud_scale')}</div>
-    <p>HUD size requires VI-Ultrawide to control resolution. Causeway leaves your resolution and upscaler alone.</p>
+    <div class="uw-grid">${slider('fov_scale')}${slider('hud_scale', mode.layer)}</div>
+    <p id="uw-mode">${mode.detail} The editor leaves resolution and upscaling alone.</p>
     <label class="uw-art">Loading artwork
       <select data-uw-art><option value="fit">Fit the whole image</option><option value="fill" ${f.loading_art === 'fill' ? 'selected' : ''}>Fill the screen</option></select>
     </label>
@@ -91,8 +103,9 @@ function update(box: HTMLElement) {
   box.querySelectorAll<HTMLInputElement>('[data-uw-range]').forEach(input => {
     const value = percentage(data, input.dataset.uwRange as SliderName)
     input.value = String(value)
-    input.setAttribute('aria-valuetext', value + '%')
-    input.closest('.uw-row')!.querySelector('output')!.textContent = value + '%'
+    const shown = fovDefault(data, input.dataset.uwRange as SliderName)
+    input.setAttribute('aria-valuetext', shown)
+    input.closest('.uw-row')!.querySelector('output')!.textContent = shown
   })
   const submit = box.querySelector<HTMLButtonElement>('[data-uw="apply"]')
   const undo = box.querySelector<HTMLButtonElement>('[data-uw="undo"]')
@@ -123,7 +136,8 @@ async function request(op: 'reload' | 'apply' | 'undo') {
   }
 }
 
-export function initUltrawide() {
+export function initUltrawide(getDisplay: () => OutputHint | undefined) {
+  display = getDisplay
   document.addEventListener('keydown', e => {
     const input = e.target as HTMLInputElement
     if (!input?.matches?.('[data-uw-range]') || input.disabled || working || e.altKey || e.ctrlKey || e.metaKey) return
@@ -151,7 +165,10 @@ export function initUltrawide() {
     const box = btn.closest<HTMLElement>('#uw-editor')
     if (!box || !current) return
     if (op === 'reset' && Object.hasOwn(uwSliders, btn.dataset.key || '')) draft[btn.dataset.key as SliderName] = ''
-    if (op === 'center') draft.safezone_min_x = '0.5'
+    if (op === 'center') {
+      const ratio = planView().center
+      if (ratio) draft.safezone_min_x = ratio
+    }
     if (op === 'original') draft.safezone_min_x = draft.safezone_min_y = ''
     update(box)
   })

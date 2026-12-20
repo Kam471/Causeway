@@ -3,13 +3,15 @@
 //! generated picture. Inspired by Kelvaroq's performance panel.
 
 use super::canvas::{Align, Canvas};
+use super::sensors::{Readings, Sensors};
 use super::paint::Snapshot;
-use crate::overlay::{panels, perf};
+use crate::overlay::{cadence, panels, perf};
 
 pub(super) const POINTS: usize = 120;
 const WIDTH: f32 = 324.;
 const HEIGHT: f32 = 242.;
 const FOOTER: f32 = 29.;
+const INTERVALS: f32 = 56.;
 type Rgb = [u8; 3];
 const PAPER: Rgb = [247, 249, 255];
 const LABEL: Rgb = [181, 200, 224];
@@ -50,6 +52,7 @@ impl Rows {
 
 #[derive(Clone)]
 pub(super) struct Details {
+    pub since: std::time::Instant,
     pub width: u32,
     pub provider: &'static str,
     pub seconds: u32,
@@ -65,10 +68,11 @@ pub(super) struct System {
     gpu: Option<f32>,
     vram: Option<(u64, u64)>,
     focused: Option<bool>,
+    sensors: Readings,
 }
 
 impl System {
-    pub(super) fn read() -> Self {
+    pub(super) fn read(probe: &mut Sensors) -> Self {
         // The two shorter views need the VRAM budget for the guide,
         // but can skip the hardware counters, including the thread walk.
         let gauges = Rows::active() == Rows::Full;
@@ -77,6 +81,7 @@ impl System {
             gpu: if gauges { perf::monitor::gpu() } else { None },
             vram: perf::monitor::local_memory(),
             focused: crate::dlssfg::report::foreground(),
+            sensors: probe.read(),
         }
     }
 }
@@ -234,11 +239,22 @@ impl Card {
 }
 
 pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
-    paint_rows(s, d, sys, Rows::active(), perf::guide())
+    let strip = cadence::read(s.generation.0, d.provider, d.since, &d.times, sys.focused);
+    paint_rows(s, d, sys, Rows::active(), perf::guide(), strip)
 }
 
-fn paint_rows(s: &Snapshot, d: &Details, sys: System, rows: Rows, guide: bool) -> Canvas {
-    let height = rows.body() + if guide { FOOTER } else { 0. };
+fn paint_rows(
+    s: &Snapshot,
+    d: &Details,
+    sys: System,
+    rows: Rows,
+    guide: bool,
+    strip: Option<cadence::Row>,
+) -> Canvas {
+    let board = sys.sensors.text();
+    let measures = rows.body() + if board.is_some() { 28. } else { 0. };
+    let body = measures + if strip.is_some() { INTERVALS } else { 0. };
+    let height = body + if guide { FOOTER } else { 0. };
     let k = (s.height as f32 / 1080. * panels::scale())
         .clamp(0.75, 3.)
         .min((d.width.max(1) as f32 * 0.9 / WIDTH).max(0.1))
@@ -322,12 +338,68 @@ fn paint_rows(s: &Snapshot, d: &Details, sys: System, rows: Rows, guide: bool) -
             CORAL,
         );
     }
+    if let Some(board) = board {
+        let y = rows.body() - 2.;
+        c.rect(14., y, 296., 1., LABEL, 0.2);
+        c.text(14., y + 6., 12., LABEL, "GPU sensors");
+        c.text(146., y + 5., 14., PAPER, &board);
+    }
+    if let Some(strip) = strip {
+        let y = measures - 2.;
+        c.rect(14., y, 296., 1., LABEL, 0.2);
+        c.text(14., y + 7., 12., MINT, strip.heading);
+        if let Some(data) = strip.data {
+            c.text(
+                177.,
+                y + 7.,
+                11.,
+                LABEL,
+                &format!("{} samples   (ms)", data.n),
+            );
+            for (i, (label, value)) in ["P50", "P95", "P99", "Max"]
+                .into_iter()
+                .zip(data.ms)
+                .enumerate()
+            {
+                let x = 14. + 75. * i as f32;
+                c.text(x, y + 25., 10., LABEL, label);
+                let shown = match value {
+                    Some(ms) if ms >= 999.95 => "1 s+".to_string(),
+                    Some(ms) if ms >= 100. => format!("{ms:.0}"),
+                    Some(ms) => format!("{ms:.1}"),
+                    _ => "--".to_string(),
+                };
+                let slow = value
+                    .zip(data.ms[0])
+                    .is_some_and(|(ms, mid)| ms > 1.5 * mid);
+                c.text(
+                    x + 25.,
+                    y + 23.,
+                    13.,
+                    if slow { AMBER } else { PAPER },
+                    &shown,
+                );
+            }
+        } else {
+            let tip = if sys.focused == Some(true) {
+                "Waiting for a fresh sample"
+            } else {
+                "Bring the game to the front"
+            };
+            c.text(14., y + 24., 12., LABEL, tip);
+        }
+    }
     if guide {
-        let top = rows.body() - 2.;
+        let top = body - 2.;
         c.rect(14., top, 296., 1., LABEL, 0.2);
-        c.text(14., top + 9., 11., LABEL, "P95");
-        let p = p95.map_or_else(|| "--".to_string(), |v| if v >= 1000. { "1 s+".into() } else { format!("{v:.1} ms") });
-        c.text(44., top + 8., 12., if p95.is_some_and(|v| v > 50.) { AMBER } else { PAPER }, &p);
+        if let Some(slow) = strip.and_then(|row| row.slow_renders) {
+            c.text(14., top + 9., 11., LABEL, ">50 ms");
+            c.text(66., top + 8., 12., if slow > 0 { AMBER } else { PAPER }, &slow.to_string());
+        } else {
+            c.text(14., top + 9., 11., LABEL, "P95");
+            let p = p95.map_or_else(|| "--".to_string(), |v| if v >= 1000. { "1 s+".into() } else { format!("{v:.1} ms") });
+            c.text(44., top + 8., 12., if p95.is_some_and(|v| v > 50.) { AMBER } else { PAPER }, &p);
+        }
         let pc = if sys.focused == Some(true) { crate::reflex::panel_ms() } else { None };
         if let Some(ms) = pc {
             c.text(111., top + 9., 11., LABEL, "PC");
@@ -389,6 +461,7 @@ mod tests {
                         gpu: Some(95.),
                         vram: Some((12830, 15310)),
                         focused: Some(true),
+                        sensors: Readings { degrees: Some(65), watts: Some(224) },
                     }
                 } else {
                     System {
@@ -397,6 +470,7 @@ mod tests {
                     }
                 };
                 let d = Details {
+                    since: std::time::Instant::now(),
                     width,
                     provider: "Streamline",
                     seconds: if known { 60 } else { 0 },
@@ -419,7 +493,19 @@ mod tests {
                 for guide in [false, true] {
                     let mut previous = 0;
                     for rows in [Rows::Rates, Rows::Graph, Rows::Full] {
-                        let card = paint_rows(&s, &d, sys, rows, guide);
+                        let card = paint_rows(&s, &d, sys, rows, guide, None);
+                        let row = cadence::Row {
+                            heading: "Submission gaps",
+                            slow_renders: None,
+                            data: known.then_some(cadence::Summary {
+                                n: 114,
+                                ms: [Some(8.4), Some(10.6), Some(13.2), Some(21.8)],
+                            }),
+                        };
+                        let extra = paint_rows(&s, &d, sys, rows, guide, Some(row));
+                        assert!(extra.h > card.h && extra.h < height);
+                        let start = (card.h.saturating_sub(1) * extra.w * 4) as usize;
+                        assert!(extra.px[start..].chunks_exact(4).any(|p| p[3] > 0));
                         assert!(card.h > previous && card.h < height);
                         assert_eq!(card.w, canvas.w);
                         assert_eq!(card.px.len(), (card.w * card.h * 4) as usize);
@@ -435,6 +521,13 @@ mod tests {
                 assert_eq!(canvas.px.len(), (canvas.w * canvas.h * 4) as usize);
                 assert!(canvas.px.chunks_exact(4).any(|p| p[3] == 255));
                 if let Some(dir) = std::env::var_os("LARP_PANEL_PICTURES") {
+                    // The synthetic snapshot has no running graphics provider.
+                    // Supply its matching render history for the visual test.
+                    if cadence::enabled() && known {
+                        let row = cadence::render_history(&d.times);
+                        assert_eq!(row.data.unwrap().n, POINTS);
+                        canvas = paint_rows(&s, &d, sys, Rows::active(), perf::guide(), Some(row));
+                    }
                     super::super::shade(&mut canvas.px, canvas.w, |_| 0.875);
                     let mut out = format!("P6 {} {} 255\n", canvas.w, canvas.h).into_bytes();
                     for p in canvas.px.chunks_exact(4) {

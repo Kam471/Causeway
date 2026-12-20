@@ -18,13 +18,64 @@ pub(super) struct Entry<'a> {
 
 /// A line's key and value, if it is a `key = value` line.
 fn entry(line: &str) -> Option<(&str, &str)> {
+    entry_with(line, aligned())
+}
+
+pub(super) fn aligned() -> bool {
+    static ORDER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ORDER.get_or_init(|| larp_core::switch_on("LARP_F10_ORDER"))
+}
+
+pub(super) fn same(key: &str, other: &str, align: bool) -> bool {
+    if align {
+        key.eq_ignore_ascii_case(other)
+    } else {
+        key == other
+    }
+}
+
+fn entry_with(line: &str, align: bool) -> Option<(&str, &str)> {
     let t = line.trim();
     if t.is_empty() || t.starts_with([';', '#', '[']) {
         return None;
     }
     let (key, value) = t.split_once('=')?;
     let value = value.split([';', '#']).next().unwrap_or("");
-    Some((key.trim(), value.trim()))
+    let value = value.trim();
+    let value = if align {
+        value
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(value)
+            .trim()
+    } else {
+        value
+    };
+    Some((key.trim(), value))
+}
+
+#[test]
+fn quoted_menu_overrides_and_final_defaults_match_the_launch_script() {
+    for (line, expected) in [
+        ("Frame_Rate = '40' ; note", "40"),
+        ("frame_rate = \" 60 \"# comment", "60"),
+        ("frame_rate = 30", "30"),
+        ("FrAmE_RaTe = 'default'", "default"),
+    ] {
+        let (key, value) = entry_with(line, true).unwrap();
+        assert!(same(key, "frame_rate", true));
+        assert_eq!(value, expected);
+    }
+    assert_eq!(
+        entry_with("Frame_Rate = '40'", false),
+        Some(("Frame_Rate", "'40'"))
+    );
+    assert!(!same("Frame_Rate", "frame_rate", false));
+    assert_eq!(
+        entry_with("frame_rate = \"40'", true),
+        Some(("frame_rate", "\"40'"))
+    );
 }
 
 /// The section a page's options are in.
@@ -45,6 +96,31 @@ pub(super) fn reread() -> bool {
     *ON.get_or_init(|| larp_core::switch_on("LARP_SETTINGS_REREAD"))
 }
 
+// Windows PowerShell and the launcher accept CR, LF and CRLF. Keep
+// the existing split for old installs and avoid allocating a second file.
+fn file_lines(text: &str, align: bool) -> Vec<String> {
+    if !align || !text.as_bytes().contains(&b'\r') {
+        return text.lines().map(str::to_owned).collect();
+    }
+    text.split_terminator('\n')
+        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn menu_lines_follow_powershell_endings_and_keep_empty_rows() {
+    for ending in ["\n", "\r\n", "\r"] {
+        let body = ["[picture]", "", "frame_rate=40", "Frame_Rate=default"];
+        let text = body.join(ending);
+        assert_eq!(file_lines(&text, true), body);
+        assert_eq!(file_lines(&format!("{text}{ending}"), true), body);
+    }
+    assert!(file_lines("", true).is_empty());
+    assert_eq!(file_lines("a\r\r\nb\nc\r", true), ["a", "", "b", "c"]);
+    assert_eq!(file_lines("a\rb", false), ["a\rb"]);
+}
+
 impl File {
     pub(super) fn parse(text: &str) -> File {
         // `LARP_SETTINGS_BOM` (on unless `0`/`off`): skip a leading byte order
@@ -56,7 +132,7 @@ impl File {
             text
         };
         File {
-            lines: text.lines().map(str::to_owned).collect(),
+            lines: file_lines(text, aligned()),
         }
     }
 
@@ -89,7 +165,7 @@ impl File {
         if let Some(i) = self
             .lines
             .iter()
-            .rposition(|l| entry(l).is_some_and(|(k, _)| k == key))
+            .rposition(|l| entry(l).is_some_and(|(k, _)| same(k, key, aligned())))
         {
             self.lines[i] = line;
             return;

@@ -11,6 +11,9 @@ use std::time::SystemTime;
 use regex::Regex;
 use serde::Serialize;
 
+#[path = "memory_trail.rs"]
+mod memory_trail;
+
 use crate::model::{FREEZE_MS, log_line, strip_ansi};
 use crate::rig::Paths;
 
@@ -22,6 +25,8 @@ pub struct SessionRecap {
     /// Only present for sessions with valid foreground monitor samples under load.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub perf: Option<crate::session_perf::SessionPerf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) memory_trail: Option<memory_trail::MemoryTrail>,
     /// The file exceeded the bounded history reader. Do not call it an interrupted run.
     pub partial: bool,
     /// file name only (never a path): play.log or a rotated play-*.log
@@ -202,11 +207,17 @@ impl Acc {
             }
             _ => {}
         }
-        if matches!(target, "larp_gpu::monitor" | "larp_gpu::pacing") {
-            // Keep sub-second precision only for pairing the two lines.
+        if target == "larp_gpu::hostmem" && msg.starts_with("card memory account") {
+            memory_trail::include(&mut r.memory_trail, msg);
+            return;
+        }
+        if matches!(target, "larp_gpu::monitor" | "larp_gpu::pacing" | "larp_gpu::window") {
+            // Keep sub-second precision for pairing adjacent samples.
             let stamp = line.split_ascii_whitespace().next().unwrap_or(m.stamp);
             if target == "larp_gpu::monitor" {
                 self.perf.push(stamp, msg);
+            } else if target == "larp_gpu::window" {
+                self.perf.window_size(stamp, msg);
             } else {
                 self.perf.submissions(stamp, msg);
             }
