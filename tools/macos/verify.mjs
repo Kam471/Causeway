@@ -162,6 +162,9 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
       print('Matched ' + report.generatedCases + ' GPU-generated indexed render cases')
       return report.indexedCases === null || report.generatedCases === report.indexedCases
     } })
+    step('Packed lighting', cli, ['metal-textures', '--lighting'], {
+      accept: text => text.trim() === '24192 packed light texels matched across 3 mips and 3 writes.',
+    })
     step('Textures', cli, ['metal-textures'], { accept: text => text.includes('subresources matched') })
     let baseline
     for (let run = 1; run <= 4; run++) {

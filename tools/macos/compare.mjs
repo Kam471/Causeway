@@ -169,7 +169,7 @@ const build = matches(/^[a-f0-9]{40}$/)
 const guest = oneOf('debug', 'release')
 const steps = [
   'App signature', 'App architecture', 'CLI architecture', 'Empty profile',
-  'Packaged Metal checks', 'Offline shaders', 'Hardware', 'Draw', 'Indexed rendering', 'GPU-generated draws', 'Textures',
+  'Packaged Metal checks', 'Offline shaders', 'Hardware', 'Draw', 'Indexed rendering', 'GPU-generated draws', 'Packed lighting', 'Textures',
   'Transfer 1', 'Transfer 2', 'Transfer 3', 'Transfer 4',
   'Rosetta tool signature', 'Rosetta tool architecture', 'Rosetta arithmetic',
   ...reported.map(stage => 'Wine ' + stage),

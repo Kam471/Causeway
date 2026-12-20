@@ -8,8 +8,10 @@ use larp_formats::texture::{Dimension, Layout, Texture, TextureDesc, format};
 mod apple;
 #[cfg(any(test, target_os = "macos"))]
 mod validation;
+#[cfg(any(test, target_os = "macos"))]
+mod lighting;
 #[cfg(target_os = "macos")]
-pub use apple::{ResidentTexture, check_textures};
+pub use apple::{PackedLight, ResidentTexture, check_lighting, check_textures};
 
 // List only typed, byte-compatible formats. In particular do not guess the
 // interpretation of typeless, depth/stencil, XR bias or video planes.

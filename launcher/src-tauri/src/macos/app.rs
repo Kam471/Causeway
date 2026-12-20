@@ -238,6 +238,11 @@ fn check_metal() -> Result<MetalResult> {
         ),
         ("Indexed rendering", larp_gpu::metal::check_render()),
         (
+            "GPU-generated draws",
+            larp_gpu::metal::check_generated_render(),
+        ),
+        ("Packed lighting", larp_gpu::metal::check_lighting()),
+        (
             "Texture uploads and sampling",
             larp_gpu::metal::check_textures(),
         ),

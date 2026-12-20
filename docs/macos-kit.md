@@ -75,7 +75,7 @@ In the graphics results, check D32 and D24 separately. Each needs three shader
 reads and three raw copies after a clear, an upload and a texture copy. Include the
 graphics runtime version if any of these fail.
 
-The packed lighting check needs 24,192 matches on the buffer copy. If the guest
+Compare the native **Packed lighting** result with the guest. Each needs 24,192 matches on the buffer copy. If the guest
 uses a direct view (`lightPath` is `cast`), that view needs the same number.
 If only the direct view fails on D3DMetal, turn on **Settings → D3DMetal →
 Textures → Copy packed lighting**. Repeat the check and look for `forced`.

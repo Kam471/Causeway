@@ -17,6 +17,84 @@ use crate::target::{Target, complete};
 
 type Obj<T> = Retained<ProtocolObject<T>>;
 
+mod lighting;
+pub use lighting::{PackedLight, check_lighting};
+
+fn private_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    plan: &Plan,
+    format: u32,
+    usage: MTLTextureUsage,
+) -> Result<Obj<dyn MTLTexture>> {
+    let desc = plan.description();
+    let descriptor = MTLTextureDescriptor::new();
+    descriptor.setStorageMode(MTLStorageMode::Private);
+    descriptor.setUsage(usage);
+    descriptor.setPixelFormat(pixel_format(format));
+    // SAFETY: Plan bounds the dimensions, array length and mip levels
+    // before any Apple API calls. All textures are single-sampled.
+    unsafe {
+        descriptor.setWidth(desc.width as usize);
+        descriptor.setHeight(desc.height as usize);
+        if desc.dimension == Dimension::Tex3d {
+            descriptor.setTextureType(MTLTextureType::Type3D);
+            descriptor.setDepth(desc.depth_or_array as usize);
+        } else if desc.depth_or_array > 1 {
+            descriptor.setTextureType(MTLTextureType::Type2DArray);
+            descriptor.setArrayLength(desc.depth_or_array as usize);
+        } else {
+            descriptor.setTextureType(MTLTextureType::Type2D);
+        }
+        descriptor.setMipmapLevelCount(plan.layout.mips.len());
+    }
+    let texture = device
+        .newTextureWithDescriptor(&descriptor)
+        .context("Metal texture allocation")?;
+    Ok(texture)
+}
+
+/// Record a whole-resource copy using a validated layout. Callers keep
+/// both resources live and use one tracked command queue.
+fn encode_blit(
+    command: &ProtocolObject<dyn MTLCommandBuffer>,
+    plan: &Plan,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    staging: &ProtocolObject<dyn MTLBuffer>,
+    upload: bool,
+) -> Result<()> {
+    let blit = command.blitCommandEncoder().context("Metal texture blit")?;
+    for region in plan.regions() {
+        let [width, height, depth] = region.extent;
+        let extent = MTLSize {
+            width,
+            height,
+            depth,
+        };
+        let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+        let image = if plan.desc.dimension == Dimension::Tex3d {
+            region.image_pitch
+        } else {
+            0
+        };
+        // SAFETY: each whole mip has a checked subrange of staging.
+        // Array layers are separate copies. Only 3D uses a depth pitch.
+        // The blit and staging resources live through complete().
+        unsafe {
+            if upload {
+                blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    staging, region.offset, region.pitch, image, extent,
+                    texture, region.slice, region.level, origin);
+            } else {
+                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+                    texture, region.slice, region.level, origin, extent,
+                    staging, region.offset, region.pitch, image);
+            }
+        }
+    }
+    blit.endEncoding();
+    Ok(())
+}
+
 pub struct ResidentTexture {
     plan: Plan,
     texture: Obj<dyn MTLTexture>,
@@ -38,29 +116,7 @@ impl ResidentTexture {
                 "Metal device has no BC texture support"
             );
         }
-        let descriptor = MTLTextureDescriptor::new();
-        descriptor.setStorageMode(MTLStorageMode::Private);
-        descriptor.setUsage(MTLTextureUsage::ShaderRead);
-        descriptor.setPixelFormat(pixel_format(desc.format));
-        // SAFETY: Plan bounds the dimensions, array length and mip levels
-        // before any Apple API calls. All textures are single-sampled.
-        unsafe {
-            descriptor.setWidth(desc.width as usize);
-            descriptor.setHeight(desc.height as usize);
-            if desc.dimension == Dimension::Tex3d {
-                descriptor.setTextureType(MTLTextureType::Type3D);
-                descriptor.setDepth(desc.depth_or_array as usize);
-            } else if desc.depth_or_array > 1 {
-                descriptor.setTextureType(MTLTextureType::Type2DArray);
-                descriptor.setArrayLength(desc.depth_or_array as usize);
-            } else {
-                descriptor.setTextureType(MTLTextureType::Type2D);
-            }
-            descriptor.setMipmapLevelCount(plan.layout.mips.len());
-        }
-        let texture = device
-            .newTextureWithDescriptor(&descriptor)
-            .context("Metal texture allocation")?;
+        let texture = private_texture(&device, &plan, desc.format, MTLTextureUsage::ShaderRead)?;
         let staging = device
             .newBufferWithLength_options(plan.staging_len(), MTLResourceOptions::StorageModeShared)
             .context("Metal texture staging allocation")?;
@@ -126,36 +182,7 @@ impl ResidentTexture {
             .queue
             .commandBuffer()
             .context("Metal texture command")?;
-        let blit = command.blitCommandEncoder().context("Metal texture blit")?;
-        for region in self.plan.regions() {
-            let [width, height, depth] = region.extent;
-            let extent = MTLSize {
-                width,
-                height,
-                depth,
-            };
-            let origin = MTLOrigin { x: 0, y: 0, z: 0 };
-            let image = if self.plan.desc.dimension == Dimension::Tex3d {
-                region.image_pitch
-            } else {
-                0
-            };
-            // SAFETY: each whole mip has a checked subrange of staging.
-            // Array layers are separate copies. Only 3D uses a depth pitch.
-            // The blit and staging resources live through complete().
-            unsafe {
-                if upload {
-                    blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                        &self.staging, region.offset, region.pitch, image, extent,
-                        &self.texture, region.slice, region.level, origin);
-                } else {
-                    blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
-                        &self.texture, region.slice, region.level, origin, extent,
-                        &self.staging, region.offset, region.pitch, image);
-                }
-            }
-        }
-        blit.endEncoding();
+        encode_blit(&command, &self.plan, &self.texture, &self.staging, upload)?;
         complete(&command)
     }
 }

@@ -45,6 +45,7 @@ target/release/larp metal-draw
 target/release/larp metal-render
 target/release/larp metal-render --gpu
 target/release/larp metal-textures
+target/release/larp metal-textures --lighting
 ```
 
 The hardware checks need a Metal device. Their Rust tests are opt-in so headless builders
@@ -1058,6 +1059,12 @@ The checks answer different questions.
   missed copy. All active rows must match the reference before and after writing back to
   tiled memory. BC1 and BC7 blocks are copied byte for byte where the device supports BC.
   Those block transfers test storage, independently of decompression quality.
+- `metal-textures --lighting` writes R32Uint in a compute encoder and reads
+  RGB9E5Float in another. The [bridge](../crates/larp-metal/src/texture/apple/lighting.rs)
+  copies all levels through a private buffer on the same Metal queue. A single
+  command buffer covers three rounds before comparing all 24,192 results
+  with the [guest test's reference](#packed-lighting). A pass here and a
+  failure in the guest narrow the investigation to the D3D12 path.
 
 The [Rust test](../crates/larp-metal/src/device.rs) builds a compute pipeline from a small,
 original Metal shader. Causeway's [texture layout](../crates/larp-formats/src/texture.rs)

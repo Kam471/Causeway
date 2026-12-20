@@ -66,7 +66,11 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-render':
         result.stdout = args[1] === '--gpu' ? '12 GPU-generated indexed render cases matched' : '12 indexed render cases matched'
         break
-      case 'metal-textures': result.stdout = '176 subresources matched'; break
+      case 'metal-textures':
+        result.stdout = args[1] === '--lighting'
+          ? '24192 packed light texels matched across 3 mips and 3 writes.'
+          : '176 subresources matched'
+        break
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
         result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true,"reportPairs":256}\n' : ''
@@ -102,6 +106,7 @@ test('checks four traces with xtask and shares no paths, names or raw logs', t =
   assert.ok(!calls.flat().includes('--validate'))
   assert.equal(report.indexedCases, 12)
   assert.equal(report.generatedCases, 12)
+  assert.equal(report.steps['Packed lighting'], 'pass')
   assert.equal(report.steps['GPU-generated draws'], 'pass')
   assert.equal(calls.filter(([tool]) => tool === 'xtask').length, 4)
   assert.equal(calls.filter(args => args.includes('--baseline')).length, 3)
@@ -122,6 +127,15 @@ test('generated draws must exercise the same combinations as CPU indexed renderi
   assert.equal(report.ok, false)
   assert.equal(report.steps['Indexed rendering'], 'pass')
   assert.equal(report.steps['GPU-generated draws'], 'fail')
+  assert.equal(report.steps.Textures, 'pass')
+})
+
+test('a partial native lighting comparison leaves the other texture results intact', t => {
+  const { report } = fixture(sandbox(t), false, (result, tool, args) => {
+    if (args[1] === '--lighting') result.stdout = result.stdout.replace('24192', '8064')
+  })
+  assert.equal(report.ok, false)
+  assert.equal(report.steps['Packed lighting'], 'fail')
   assert.equal(report.steps.Textures, 'pass')
 })
 
