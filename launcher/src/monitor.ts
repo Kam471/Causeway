@@ -38,7 +38,7 @@ const time = (at: number) => new Date(at).toLocaleTimeString([], { hour12: false
 const fmt = (v: number | undefined | null, places = 1) => v == null ? '—' : v.toFixed(places)
 const button = (action: string, label: string) => `<button type="button" class="seg-btn" data-monitor="${action}" aria-pressed="false">${label}</button>`
 
-export function monitorHtml(controls: string, timing = ''): string {
+export function monitorHtml(controls: string, timing = '', layout = ''): string {
   return `<section id="cw-monitor" aria-label="Performance monitor">
     <div class="monitor-top">
       <div id="monitor-state"></div>
@@ -66,6 +66,7 @@ export function monitorHtml(controls: string, timing = ''): string {
     </section>
     <div id="monitor-details"></div>
     <div class="monitor-settings">${controls}</div>
+    ${layout}
     ${timing ? '<div class="monitor-settings">' + timing + '</div>' : ''}
   </section>`
 }

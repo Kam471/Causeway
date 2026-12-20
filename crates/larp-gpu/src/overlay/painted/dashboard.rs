@@ -18,6 +18,36 @@ const MINT: Rgb = [118, 235, 203];
 const AMBER: Rgb = [255, 199, 112];
 const BLUE: Rgb = [138, 197, 255];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rows {
+    Full,
+    Graph,
+    Rates,
+}
+
+impl Rows {
+    fn parse(s: &str) -> Self {
+        match s.trim() {
+            "graph" => Self::Graph,
+            "rates" => Self::Rates,
+            _ => Self::Full,
+        }
+    }
+
+    fn active() -> Self {
+        static ROWS: std::sync::OnceLock<Rows> = std::sync::OnceLock::new();
+        *ROWS.get_or_init(|| Self::parse(&std::env::var("LARP_PANEL_ROWS").unwrap_or_default()))
+    }
+
+    fn body(self) -> f32 {
+        match self {
+            Self::Full => HEIGHT,
+            Self::Graph => 198.,
+            Self::Rates => 92.,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Details {
     pub width: u32,
@@ -39,9 +69,12 @@ pub(super) struct System {
 
 impl System {
     pub(super) fn read() -> Self {
+        // The two shorter views need the VRAM budget for the guide,
+        // but can skip the hardware counters, including the thread walk.
+        let gauges = Rows::active() == Rows::Full;
         Self {
-            cpu: perf::cpu_percent().map(|(_, system, _)| system),
-            gpu: perf::monitor::gpu(),
+            cpu: if gauges { perf::cpu_percent().map(|(_, system, _)| system) } else { None },
+            gpu: if gauges { perf::monitor::gpu() } else { None },
             vram: perf::monitor::local_memory(),
             focused: crate::dlssfg::report::foreground(),
         }
@@ -201,8 +234,11 @@ impl Card {
 }
 
 pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
-    let guide = perf::guide();
-    let height = if guide { HEIGHT + FOOTER } else { HEIGHT };
+    paint_rows(s, d, sys, Rows::active(), perf::guide())
+}
+
+fn paint_rows(s: &Snapshot, d: &Details, sys: System, rows: Rows, guide: bool) -> Canvas {
+    let height = rows.body() + if guide { FOOTER } else { 0. };
     let k = (s.height as f32 / 1080. * panels::scale())
         .clamp(0.75, 3.)
         .min((d.width.max(1) as f32 * 0.9 / WIDTH).max(0.1))
@@ -232,61 +268,76 @@ pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
     c.rate(14., "Rendered", s.fps, PAPER);
     c.rect(155., 42., 1., 40., LABEL, 0.24);
     c.rate(172., "Reported output", s.screen_fps, if issue.is_some() { AMBER } else { CORAL });
-    let p95 = c.plot(&d.times);
-    c.figure(14., "Frame (ms)", Some(s.frame_ms));
-    c.figure(
-        119.,
-        &format!("1% low / {}s", d.seconds),
-        s.counted.then_some(s.low1_fps),
-    );
-    c.figure(
-        217.,
-        &format!("0.1% low / {}s", d.seconds),
-        d.tenth.map(f64::from),
-    );
-    c.rect(14., 196., 296., 1., LABEL, 0.2);
-    let percent = |load: Option<f32>| load.map_or_else(|| "--".into(), |v| format!("{v:.0}%"));
-    c.gauge(
-        (14., 72.),
-        "CPU",
-        &percent(sys.cpu),
-        sys.cpu.map(|v| v * 0.01),
-        BLUE,
-    );
-    c.gauge(
-        (100., 72.),
-        "GPU",
-        &percent(sys.gpu),
-        sys.gpu.map(|v| v * 0.01),
-        MINT,
-    );
+    // Keep frame time statistics identical when a row is hidden.
+    let p95 = if rows == Rows::Rates {
+        if guide {
+            let mut order = d.times.clone();
+            order.sort_unstable_by(f32::total_cmp);
+            recent_p95(&order)
+        } else {
+            None
+        }
+    } else {
+        let p95 = c.plot(&d.times);
+        c.figure(14., "Frame (ms)", Some(s.frame_ms));
+        c.figure(
+            119.,
+            &format!("1% low / {}s", d.seconds),
+            s.counted.then_some(s.low1_fps),
+        );
+        c.figure(
+            217.,
+            &format!("0.1% low / {}s", d.seconds),
+            d.tenth.map(f64::from),
+        );
+        p95
+    };
     let vram = sys.vram.filter(|(_, budget)| *budget > 0);
-    let mem = vram.map_or_else(
-        || "--".into(),
-        |(u, b)| format!("{:.1}/{:.1} GiB", u as f64 / 1024., b as f64 / 1024.),
-    );
-    c.gauge(
-        (186., 124.),
-        "VRAM",
-        &mem,
-        vram.map(|(u, b)| u as f32 / b as f32),
-        CORAL,
-    );
+    if rows == Rows::Full {
+        c.rect(14., 196., 296., 1., LABEL, 0.2);
+        let percent = |load: Option<f32>| load.map_or_else(|| "--".into(), |v| format!("{v:.0}%"));
+        c.gauge(
+            (14., 72.),
+            "CPU",
+            &percent(sys.cpu),
+            sys.cpu.map(|v| v * 0.01),
+            BLUE,
+        );
+        c.gauge(
+            (100., 72.),
+            "GPU",
+            &percent(sys.gpu),
+            sys.gpu.map(|v| v * 0.01),
+            MINT,
+        );
+        let mem = vram.map_or_else(
+            || "--".into(),
+            |(u, b)| format!("{:.1}/{:.1} GiB", u as f64 / 1024., b as f64 / 1024.),
+        );
+        c.gauge(
+            (186., 124.),
+            "VRAM",
+            &mem,
+            vram.map(|(u, b)| u as f32 / b as f32),
+            CORAL,
+        );
+    }
     if guide {
-        c.rect(14., 240., 296., 1., LABEL, 0.2);
-        c.text(14., 249., 11., LABEL, "P95");
+        let top = rows.body() - 2.;
+        c.rect(14., top, 296., 1., LABEL, 0.2);
+        c.text(14., top + 9., 11., LABEL, "P95");
         let p = p95.map_or_else(|| "--".to_string(), |v| if v >= 1000. { "1 s+".into() } else { format!("{v:.1} ms") });
-        c.text(44., 248., 12., if p95.is_some_and(|v| v > 50.) { AMBER } else { PAPER }, &p);
+        c.text(44., top + 8., 12., if p95.is_some_and(|v| v > 50.) { AMBER } else { PAPER }, &p);
         let pc = if sys.focused == Some(true) { crate::reflex::panel_ms() } else { None };
         if let Some(ms) = pc {
-            c.text(111., 249., 11., LABEL, "PC");
-            c.text(136., 248., 12., PAPER, &format!("{ms:.0} ms"));
+            c.text(111., top + 9., 11., LABEL, "PC");
+            c.text(136., top + 8., 12., PAPER, &format!("{ms:.0} ms"));
         }
         if let Some((label, tone)) = headroom(vram) {
             if pc.is_none() {
-                c.text(142., 249., 11., LABEL, "Budget");
+                c.text(142., top + 9., 11., LABEL, "Budget");
             }
-            c.text(if pc.is_some() { 207. } else { 193. }, 248., 12., tone, &label);
+            c.text(if pc.is_some() { 207. } else { 193. }, top + 8., 12., tone, &label);
         }
     }
     c.0
@@ -295,6 +346,13 @@ pub(super) fn paint(s: &Snapshot, d: &Details, sys: System) -> Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_defaults_to_all_rows() {
+        for name in ["", "full", "unknown"] { assert_eq!(Rows::parse(name), Rows::Full); }
+        assert_eq!(Rows::parse("rates"), Rows::Rates);
+        assert_eq!(Rows::parse(" graph "), Rows::Graph);
+    }
 
     #[test]
     fn guide_labels_real_fallback_and_uses_the_reported_budget() {
@@ -358,6 +416,21 @@ mod tests {
                     },
                 };
                 let mut canvas = paint(&s, &d, sys);
+                for guide in [false, true] {
+                    let mut previous = 0;
+                    for rows in [Rows::Rates, Rows::Graph, Rows::Full] {
+                        let card = paint_rows(&s, &d, sys, rows, guide);
+                        assert!(card.h > previous && card.h < height);
+                        assert_eq!(card.w, canvas.w);
+                        assert_eq!(card.px.len(), (card.w * card.h * 4) as usize);
+                        let bottom = card.h.saturating_sub((card.k * FOOTER).ceil() as u32);
+                        if guide {
+                            let start = (bottom * card.w * 4) as usize;
+                            assert!(card.px[start..].chunks_exact(4).any(|p| p[3] > 0));
+                        }
+                        previous = card.h;
+                    }
+                }
                 assert!(canvas.w < width && canvas.h < height);
                 assert_eq!(canvas.px.len(), (canvas.w * canvas.h * 4) as usize);
                 assert!(canvas.px.chunks_exact(4).any(|p| p[3] == 255));

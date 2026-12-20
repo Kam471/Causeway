@@ -11,6 +11,36 @@ function note(simple: string, detail: string, why: string, risk: Risk = 'safe', 
 }
 
 export const layerNotes: Record<string, Impact> = {
+  LARP_PANEL_CORNER: note(
+    "Drag the F9 panel clear of the map or subtitles.",
+    "The position uses the space left after the panel and margins. A panel dragged to the right stays there when you change resolution. In Switches a custom position appears as two percentages, such as 80x20.",
+    "Choose a corner to return to a fixed edge.",
+  ),
+  LARP_PANEL_COLOR: note(
+    "Choose the background color of the compact strip and monitor.",
+    "The theme affects the overlay. It leaves game colors alone. Try Navy or Midnight on bright scenes. Turn up the shade if the background is hard to see.",
+    "Black is the original tint.",
+  ),
+  LARP_PANEL_OPACITY: note(
+    "Balance text contrast against the view behind the overlay.",
+    "Zero removes the tinted backdrop. The monitor has more small labels, so the same setting produces a darker background than the compact strip. The text stays opaque.",
+    "A middle setting keeps both views readable.",
+  ),
+  LARP_PANEL_SCALE: note(
+    "Make the F9 readings larger or smaller.",
+    "The compact and monitor views scale with screen height. The monitor also limits the largest and smallest sizes to fit. The full text diagnostics keep their original font size.",
+    "Use the layout preview to check placement.",
+  ),
+  LARP_PANEL_SMALL_DETAIL: note(
+    "Keep the compact strip to FPS alone, or include extra timing detail.",
+    "When enabled, the strip adds frame time and the 1% low once enough frames arrive. Turn off to make room for HUD elements or a narrow window.",
+    "The monitor and its log keep all their measurements.",
+  ),
+  LARP_PANEL_ROWS: note(
+    "Choose how much the F9 monitor covers.",
+    "Full includes hardware gauges. Graph keeps the frame trace and lows. Rates leaves the two FPS readings and any enabled footer. The smaller layouts also skip the overlay CPU and GPU load queries.",
+    "The log and the launcher still collect their usual data.",
+  ),
   LARP_CONTROLS: note(
     "Choose when the mouse controls the camera.",
     "Auto hands control back to the mouse when the pad rests. Mouse + keys selects a PC layout. Pad first releases the pointer and leaves launcher shortcuts available.",

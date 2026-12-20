@@ -51,10 +51,12 @@ export const RECENT_HIGHLIGHTS: { version: string; lines: string[] }[] = [
     version: '2.2.0',
     lines: [
       'Name and compare sessions, hide failed starts and export the performance timeline as CSV.',
+      'Drag the F9 panel into place in FPS monitor. Pick a compact strip, live graph or shorter readout.',
       'Turn on Reflex PC latency in FPS monitor to see simulation-to-GPU timing live and in comparisons.',
       'Save a frame cap with each profile. Switch between combinations like 30 FPS at 4× and 40 FPS at 3×, then undo in one click.',
       'Manage VISE plugins individually or try one solo launch with VISE and native mods off.',
-      'Open Play → Game settings → Controls for the keyboard guide and live mouse speed instructions.',
+      'Find the keyboard guide and optional gyro aiming under Controls. Tune mouse speed and aim speed in F10.',
+      'Adjust VI-Ultrawide in Game files and add-ons. Preview the safe area and undo the last save.',
       'The new sunset icon identifies Causeway in the taskbar, tray and setup.',
       'PC setup lists common game libraries that stay in place during solo play.',
       'Managed co-op uses the matched FasterMP p11.201 client and server. Custom voice bindings are preserved.',

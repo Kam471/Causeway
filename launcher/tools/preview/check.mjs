@@ -8,6 +8,7 @@ import { parse } from '../../tests/switch-fixture.ts'
 import { verifyUpdateFlow } from './updates.mjs'
 import { verifyWelcome } from './welcome.mjs'
 import { verifyCoop } from './coop.mjs'
+import { verifyPanel } from './panel.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const mock = readFileSync(new URL('./mock.js', import.meta.url), 'utf8')
@@ -298,6 +299,7 @@ try {
   // Exercise the actual release catalog, including the guarded assignments missing from
   // the short demo fixture. Use a fresh page so the fixtures have no shared local state.
   const shipped = parse(readFileSync(new URL('../../../package/play/bin/launch.ps1', import.meta.url), 'utf8'))
+  await verifyPanel(browser, url, mock, shipped)
   const full = await browser.newPage({ viewport: { width: 820, height: 560 }, reducedMotion: 'reduce' })
   full.on('pageerror', e => errors.push(e.message))
   await full.route('**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort())

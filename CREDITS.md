@@ -208,6 +208,8 @@ Reviewed for this build without porting code: VODKA v0.8.1 (latest DXR guards an
 
 ## Causeway 2.2 and layer v52
 
+- [Vertex 3.1.6](https://git.gtahub.st/proneon/Vertex/releases/tag/v3.1.6) inspired the F9 layout editor. Causeway uses its own waterfront preview, keyboard and pointer placement, compact strip and monitor layouts.
+
 - [VODKA #4539](https://github.com/skuza-oss/vodka/pull/4539) inspired the small descriptor batches and shared texture lookup. Causeway implements both in its own descriptor path.
 - [dodolereporter's VODKA #4566](https://github.com/skuza-oss/vodka/pull/4566) and [1tsethan's #4567](https://github.com/skuza-oss/vodka/pull/4567) inspired the indexed copy planner and independent Ray Reconstruction selector (GPL-3.0-or-later). Causeway validates the whole copy before recording any destination and offers D, E and F on its existing RR path.
 - [SixEyedVixen’s VODKA #4600](https://github.com/skuza-oss/vodka/pull/4600) and [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b) both proposed motion aiming. Causeway polls SDL3 on the existing gamepad thread and applies its own right-stick adjustment on foot.

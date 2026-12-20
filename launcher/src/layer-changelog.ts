@@ -26,11 +26,12 @@ export interface LayerRelease {
 export const LAYER_RELEASES: LayerRelease[] = [
   {
     version: 52,
-    addedSwitches: ["LARP_SL_FRESH_OPTIONS", "LARP_PRESSURE_RELIEF", "LARP_DESCRIPTOR_FAST", "LARP_VISE", "LARP_F9_GUIDE", "LARP_WARM", "LARP_BUFFER_GUARD", "LARP_MENU", "LARP_LIVE_MOUSE", "LARP_BUILTIN_BINDINGS", "LARP_CONTROLS", "LARP_NS_XML", "LARP_NS_LIVE", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE", "LARP_CARD_COPY_INDEX", "LARP_DLSS_RR_PRESET", "LARP_GYRO_AIM"],
+    addedSwitches: ["LARP_SL_FRESH_OPTIONS", "LARP_PRESSURE_RELIEF", "LARP_DESCRIPTOR_FAST", "LARP_VISE", "LARP_F9_GUIDE", "LARP_WARM", "LARP_BUFFER_GUARD", "LARP_MENU", "LARP_LIVE_MOUSE", "LARP_BUILTIN_BINDINGS", "LARP_CONTROLS", "LARP_NS_XML", "LARP_NS_LIVE", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE", "LARP_CARD_COPY_INDEX", "LARP_DLSS_RR_PRESET", "LARP_GYRO_AIM", "LARP_PANEL_CORNER", "LARP_PANEL_COLOR", "LARP_PANEL_SCALE", "LARP_PANEL_OPACITY", "LARP_PANEL_SMALL_DETAIL", "LARP_PANEL_ROWS"],
     name: "Frame pacing and in-game controls",
     summary: "F9 explains drops to 1×. Press F10 for live mouse and aim speed.",
     groups: [
       { title: "Playing", items: [
+        "In FPS monitor, drag the panel into place. Try the shorter graph or rates layout and set the background, size and shade.",
         "Shift + F9 hides or restores the last meter. Ctrl + F9 resets the graph and lows without changing views.",
         "The monitor shows p95 frame time, available video memory and a recent Reflex PC median when enabled.",
         "F10 fits the current display. Larger labels and a dot mark the active choice. Turn off High-contrast F10 to use the plum colors.",

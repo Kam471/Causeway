@@ -180,6 +180,8 @@ import { SESSION_MARKS, MARK_LENGTH, readMarks, changeMark, restoreHidden, sessi
 import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './favorites'
 import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
 import { monitorHtml, readMonitor, refreshMonitor, wireMonitor } from './monitor'
+import { panelKeys, readLayout } from './panel-layout'
+import { panelHtml, wirePanel } from './panel-editor'
 import { isFresh } from './monitor-data'
 import { padReport, padLabel, padDetails, motionReport, motionDetails, type MotionReport, type PadReport } from './controller-status'
 
@@ -4070,6 +4072,10 @@ function jumpError(dir: 1 | -1): void {
 
 
 let logPolling = false
+function panelLocked(): boolean {
+  return !snap || running() || starting || busy
+}
+
 function renderMonitor(): string {
   const startingView = sw('LARP_PERF_OVERLAY')
   const control = startingView ? featureControl(startingView, featureOf(startingView), 'monitor-start', running() || starting) : ''
@@ -4090,7 +4096,14 @@ function renderMonitor(): string {
       ? 'FPS monitor is off in Switches. The compact and full views are still available.'
       : quick ? cycle + ' Shift+F9 hides or restores. Ctrl+F9 resets the graph and lows. P95 covers up to 120 frames. Lows cover up to a minute.'
       : cycle + ' Lows cover up to a minute. Cycle through Off to reset them after loading.'
-  return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing)
+  const layout = panelKeys.every(key => sw(key)) ? panelHtml(
+    readLayout(key => {
+      const row = sw(key)
+      return row?.eff.on ? row.eff.val.replace(/"/g, '') : ''
+    }), selectedValue('LARP_PERF_OVERLAY'), !!quick, controlOn('LARP_LATENCY_REPORT'),
+    !enabled || controlOn('LARP_FPS_MONITOR'), panelLocked(), !!undoState,
+  ) : ''
+  return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing, layout)
 }
 
 async function pollLog(): Promise<void> {
@@ -6405,6 +6418,10 @@ function renderPane(): void {
     case 'monitor':
       pane.innerHTML = renderMonitor()
       wireMonitor(running, setNotice)
+      wirePanel(panelLocked, async ops => {
+        if (!snap || panelLocked()) return
+        await apply('set_switches', { ops, expected: snap.reviewKey }, () => setNotice('F9 layout saved for your next run.'))
+      })
       break
     case 'setup':
       pane.innerHTML = renderSetup()

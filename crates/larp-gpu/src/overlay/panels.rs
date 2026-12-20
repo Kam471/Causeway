@@ -18,8 +18,8 @@ pub const PARTS: [(Part, &str); 1] = [(Part::SmallDetail, "panel_small_detail")]
 const UNREAD: u32 = u32::MAX;
 /// The hidden parts, a bit each ([`UNREAD`] until the start was read).
 static HIDDEN: AtomicU32 = AtomicU32::new(UNREAD);
-/// The corner: bit 0 the right side, bit 1 the bottom (`u8::MAX` unread).
-static CORNER: AtomicU8 = AtomicU8::new(u8::MAX);
+/// Position in the free portion of the display, in percent.
+static POSITION: AtomicU32 = AtomicU32::new(UNREAD);
 /// The shade's strength in percent (`u8::MAX` unread).
 static OPACITY: AtomicU8 = AtomicU8::new(u8::MAX);
 /// The background's colour, an index into [`COLOURS`] (`u8::MAX` unread).
@@ -51,18 +51,8 @@ pub fn background() -> [[f32; 3]; 4] {
     COLOURS[usize::from(i).min(COLOURS.len() - 1)].1
 }
 
-
 fn var(key: &str) -> Option<String> {
     std::env::var(format!("LARP_{}", key.to_ascii_uppercase())).ok().filter(|v| !v.trim().is_empty())
-}
-
-fn corner_of(value: &str) -> u8 {
-    match value.trim() {
-        "top-right" | "right" => 1,
-        "bottom-left" => 2,
-        "bottom-right" => 3,
-        _ => 0,
-    }
 }
 
 fn opacity_of(value: &str) -> u8 {
@@ -91,14 +81,50 @@ pub fn shows(part: Part) -> bool {
     hidden() & 1 << part as u32 == 0
 }
 
-/// The corner: whether it is on the right, and whether at the bottom.
-pub fn sides() -> (bool, bool) {
-    let mut c = CORNER.load(Ordering::Relaxed);
-    if c == u8::MAX {
-        c = corner_of(&var("panel_corner").unwrap_or_default());
-        CORNER.store(c, Ordering::Relaxed);
+// Percent of the space left after the panel and its margins. One atomic
+// keeps the two axes together if the menu changes them while drawing.
+fn position_of(value: &str) -> u32 {
+    fn percentage(raw: &str) -> Option<u32> {
+        raw.parse::<u32>().ok().filter(|n| *n <= 100)
     }
-    (c & 1 != 0, c & 2 != 0)
+    let (x, y) = match value.trim() {
+        "top-right" | "right" => (100, 0),
+        "bottom-left" => (0, 100),
+        "bottom-right" => (100, 100),
+        value => value.split_once('x')
+            .and_then(|(x, y)| Some((percentage(x)?, percentage(y)?)))
+            .unwrap_or((0, 0)),
+    };
+    x | (y << 8)
+}
+
+fn position() -> u32 {
+    let stored = POSITION.load(Ordering::Acquire);
+    if stored != UNREAD {
+        return stored;
+    }
+    let parsed = position_of(&var("panel_corner").unwrap_or_default());
+    // A live selection made during startup takes precedence.
+    POSITION.compare_exchange(UNREAD, parsed, Ordering::AcqRel, Ordering::Acquire)
+        .map_or_else(|actual| actual, |_| parsed)
+}
+
+/// Keep the nearest-corner reading for callers interested only in the side.
+pub fn sides() -> (bool, bool) {
+    let p = position();
+    (p & 0xff >= 50, p >> 8 >= 50)
+}
+
+fn axis(room: u32, margin: u32, percent: u32) -> u32 {
+    // Preserve earlier corner behaviour even if there is barely room.
+    match percent {
+        0 => margin.min(room),
+        100 => room.saturating_sub(margin),
+        _ => {
+            let pad = margin.min(room / 2);
+            pad + ((u64::from(room - 2 * pad) * u64::from(percent) + 50) / 100) as u32
+        }
+    }
 }
 
 /// The shade's strength behind the panels, 0 to 1.
@@ -132,7 +158,7 @@ pub fn scale() -> f32 {
 /// False if the key is not one of theirs.
 pub fn set(key: &str, value: &str) -> bool {
     match key {
-        "panel_corner" => CORNER.store(corner_of(value), Ordering::Relaxed),
+        "panel_corner" => POSITION.store(position_of(value), Ordering::Release),
         "panel_opacity" => OPACITY.store(opacity_of(value), Ordering::Relaxed),
         "panel_scale" => SCALE.store(value.trim().parse::<u32>().map_or(100, |v| v.clamp(50, 200)) as u8, Ordering::Relaxed),
         "panel_color" => COLOUR.store(COLOURS.iter().position(|c| c.0 == value.trim()).unwrap_or(0) as u8, Ordering::Relaxed),
@@ -146,12 +172,42 @@ pub fn set(key: &str, value: &str) -> bool {
     true
 }
 
-/// Where a box `(w, h)` goes in an output `(width, height)`: in the corner,
-/// `margin` from its edges (at the edge where it does not fit).
+/// Position a panel within the available part of the render surface.
 pub(crate) fn place((w, h): (u32, u32), (width, height): (u32, u32), margin: u32) -> (u32, u32) {
-    let (right, bottom) = sides();
-    let (room_x, room_y) = (width.saturating_sub(w), height.saturating_sub(h));
-    let x = if right { room_x.saturating_sub(margin) } else { margin.min(room_x) };
-    let y = if bottom { room_y.saturating_sub(margin) } else { margin.min(room_y) };
-    (x, y)
+    let p = position();
+    (axis(width.saturating_sub(w), margin, p & 0xff),
+     axis(height.saturating_sub(h), margin, p >> 8))
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn older_corner_names_keep_their_pixel_positions() {
+        for (key, pct, old) in [
+            ("", "0x0", (10, 10)), ("top-left", "0x0", (10, 10)),
+            ("right", "100x0", (690, 10)), ("top-right", "100x0", (690, 10)),
+            ("bottom-left", "0x100", (10, 390)), ("bottom-right", "100x100", (690, 390)),
+            ("50x50", "50x50", (350, 200)), ("25x75", "25x75", (180, 295)),
+        ] {
+            let p = position_of(key);
+            assert_eq!(p, position_of(pct), "{key}");
+            assert_eq!((axis(700, 10, p & 255), axis(400, 10, p >> 8)), old);
+        }
+    }
+
+    #[test]
+    fn free_placement_stays_visible_at_different_sizes() {
+        for bad in ["bad", "-1x2", "1x2x3", "5x101", "999999999999x99", "50x"] {
+            assert_eq!(position_of(bad), 0);
+        }
+        for room in [0, 1, 4, 17, 22, 195, 3440, 7680, u32::MAX] {
+            for pct in 0..=100 {
+                let offset = axis(room, 12, pct);
+                assert!(offset <= room);
+                if room >= 24 { assert!((12..=room - 12).contains(&offset)); }
+            }
+        }
+    }
 }
