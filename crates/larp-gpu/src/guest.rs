@@ -717,7 +717,12 @@ fn warp_checks_translated_mesh() -> Result<()> {
             images::atomics(&device, false)?;
         }
         if caps.int64 && caps.wave_ops && caps.typed_uav_loads {
-            images::atomics(&device, true)?;
+            // Contention failures can depend on wave scheduling. Require
+            // every dispatch to return all values and release every lock.
+            for round in 1..=8 {
+                images::atomics(&device, true)
+                    .with_context(|| format!("emulated image update check {round} of 8"))?;
+            }
         }
     }
     mesh_probe(&device, caps.mesh)

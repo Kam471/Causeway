@@ -97,7 +97,10 @@ pub(in super::super) fn emulate(s: &mut Shader, cur: &mut usize, slot: u32, upda
     };
     let head = s.m.new_block();
     let attempt = s.m.new_block();
+    let join = s.m.new_block();
     let acquired = s.m.new_block();
+    let publish = s.m.new_block();
+    let unlock = s.m.new_block();
     let gather = s.m.new_block();
     let finished = s.m.new_block();
     let failed = s.m.new_block();
@@ -106,7 +109,7 @@ pub(in super::super) fn emulate(s: &mut Shader, cur: &mut usize, slot: u32, upda
     let done = s.m.phi(head, i1t);
     let round = s.m.phi(head, i32t);
     let result = s.m.phi(head, wide);
-    s.m.terminate(head, Term::CondBr(done, gather, attempt));
+    s.m.terminate(head, Term::CondBr(done, join, attempt));
     let before = s.op(
         attempt,
         "atomicCompareExchange.i32",
@@ -115,20 +118,18 @@ pub(in super::super) fn emulate(s: &mut Shader, cur: &mut usize, slot: u32, upda
         79,
         &[words, addr, undef, undef, zero, one],
     );
-    let won = s.m.cmp(attempt, pred::EQ, before, zero);
-    s.m.terminate(attempt, Term::CondBr(won, acquired, gather));
+    let success = s.m.cmp(attempt, pred::EQ, before, zero);
+    s.m.terminate(attempt, Term::Br(join));
 
-    // DeviceMemoryBarrier, without group synchronization. A group barrier
-    // would wait forever on lanes that did not acquire a lock.
+    // Every active lane reaches both device fences in each round.
+    // Inside the winner branch a lock holder can stall at a fence while
+    // the other lanes retry all the way to the bound. Neither fence
+    // waits for a full group, which may have divergent control flow.
+    let won = s.m.phi(join, i1t);
+    s.m.set_phi(won, vec![(no, head), (success, attempt)]);
     let fence = s.m.i32(2);
-    s.op(
-        acquired,
-        "barrier",
-        Attr::NoDuplicate,
-        s.t.void,
-        80,
-        &[fence],
-    );
+    s.op(join, "barrier", Attr::NoDuplicate, s.t.void, 80, &[fence]);
+    s.m.terminate(join, Term::CondBr(won, acquired, publish));
     let [x, y, z] = update.coords;
     let ret = s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
     let pair = s.op(
@@ -157,32 +158,30 @@ pub(in super::super) fn emulate(s: &mut Shader, cur: &mut usize, slot: u32, upda
         67,
         &[update.image, x, y, z, lo, hi, lo, lo, mask],
     );
+    s.m.terminate(acquired, Term::Br(publish));
+    let observed = s.m.phi(publish, wide);
+    s.m.set_phi(observed, vec![(result, join), (old, acquired)]);
     s.op(
-        acquired,
+        publish,
         "barrier",
         Attr::NoDuplicate,
         s.t.void,
         80,
         &[fence],
     );
+    s.m.terminate(publish, Term::CondBr(won, unlock, gather));
     let exchange = s.m.i32(8);
     s.op(
-        acquired,
+        unlock,
         "atomicBinOp.i32",
         Attr::NoUnwind,
         i32t,
         78,
         &[words, exchange, addr, undef, undef, zero],
     );
-    s.m.terminate(acquired, Term::Br(gather));
+    s.m.terminate(unlock, Term::Br(gather));
 
-    let complete = s.m.phi(gather, i1t);
-    let observed = s.m.phi(gather, wide);
-    s.m.set_phi(complete, vec![(yes, head), (no, attempt), (yes, acquired)]);
-    s.m.set_phi(
-        observed,
-        vec![(result, head), (empty, attempt), (old, acquired)],
-    );
+    let complete = s.m.bin(gather, Bin::Or, done, won);
     let retry = s.m.bin(gather, Bin::Xor, complete, yes);
     let any = s.op(gather, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[retry]);
     let count = s.m.bin(gather, Bin::Add, round, one);
