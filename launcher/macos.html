@@ -73,6 +73,7 @@
           <option value="files">File access</option>
           <option value="memory">Memory</option>
           <option value="devices">Audio &amp; input</option>
+          <option value="gamepads">Apple controllers</option>
           <option value="audio">Silent playback</option>
           <option value="graphics">D3D12 frame</option>
         </select>
@@ -192,6 +193,10 @@
         <div class="row"><label for="intro">Show intro video</label><input type="checkbox" role="switch" id="intro"></div>
       </div>
       <div class="group" id="wine-options" hidden>
+        <div class="row">
+          <div class="detail"><label for="apple-pads">Apple gamepads</label><p id="apple-pads-note">Use macOS controllers in place of Wine pads during Play. Includes background input. No rumble.</p></div>
+          <input type="checkbox" role="switch" id="apple-pads" aria-describedby="apple-pads-note">
+        </div>
         <div class="row">
           <div class="detail"><label for="wine-memory">Wine memory checks</label><p id="memory-note">Keep on unless comparing the original Windows allocation checks.</p></div>
           <input type="checkbox" role="switch" id="wine-memory" aria-describedby="memory-note">

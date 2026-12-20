@@ -10,7 +10,7 @@ const oneOf = (...valid) => v => valid.includes(v)
 const matches = pattern => v => typeof v === 'string' && pattern.test(v)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 const frequency = integer(1000, 999999)
-const reported = ['paths', 'runtime', 'loader', 'files', 'memory', 'devices', 'audio', 'graphics']
+const reported = ['paths', 'runtime', 'loader', 'files', 'memory', 'devices', 'gamepads', 'audio', 'graphics']
 
 const fields = {
   runtime: {
@@ -34,6 +34,12 @@ const fields = {
     stores: ['Vector stores matched', oneOf(34)],
     clears: ['Cache-line clears matched', oneOf(12)],
     writeBacks: ['Write-back loops matched', oneOf(20)],
+  },
+  gamepads: {
+    nativePads: ['Apple extended gamepads', integer(0, 999)],
+    snapshot: ['Apple gamepad snapshot', bool],
+    packets: ['Mac controller packets matched', oneOf(32)],
+    slots: ['Mac controller slots tested', oneOf(4)],
   },
   devices: {
     inputMasks: ['Synthetic XInput button combinations', oneOf(16384)],
@@ -151,7 +157,7 @@ export function compare(a, b) {
   if (a.kitGuest !== b.kitGuest || reports.some(r => r.guestRequested && !guest(r.kitGuest))) {
     lines.push('Check the guest builds before comparing Wine results.', '')
   }
-  if (['guestRequested', 'rosettaRequested', 'loaderRequested', 'filesRequested', 'audioRequested'].some(k => a[k] !== b[k])) {
+  if (['guestRequested', 'rosettaRequested', 'loaderRequested', 'filesRequested', 'gamepadsRequested', 'audioRequested'].some(k => a[k] !== b[k])) {
     lines.push('Different checks were requested on these Macs.', '')
   }
   const [left, right] = reports.map(r => Object.fromEntries(reported.map(name =>

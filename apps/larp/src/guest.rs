@@ -27,6 +27,9 @@ pub(super) struct Checks {
     /// Report playback format and input device counts without polling controls.
     #[arg(long)]
     devices: bool,
+    /// Verify synthetic controller packets sent by the Mac launcher.
+    #[arg(long)]
+    gamepads: bool,
     /// Stream silence to the default output and check clock progress after restart.
     #[arg(long)]
     audio: bool,
@@ -138,6 +141,9 @@ pub(super) fn run(checks: Checks) -> Result<()> {
     if checks.files {
         files::run().context("Guest file I/O check")?;
     }
+    if checks.gamepads {
+        larp_hle::guest::gamepads().context("Apple controller test")?;
+    }
     if checks.devices {
         larp_hle::guest::devices().context("Synthetic input check")?;
     }
@@ -184,6 +190,7 @@ mod tests {
                 files: false,
                 memory: true,
                 devices: true,
+                gamepads: false,
                 audio: false,
                 graphics: false,
                 present: false
@@ -207,6 +214,8 @@ mod tests {
                 .command,
             Command::GuestCheck(Checks { files: true, .. })
         ));
+        assert!(Cli::try_parse_from(["larp", "guest-check", "--gamepads"]).is_ok());
+        assert!(Cli::try_parse_from(["larp", "guest-check", "--gamepads", "existing"]).is_err());
         assert!(Cli::try_parse_from(["larp", "guest-check", "--files", "existing"]).is_err());
         assert!(Cli::try_parse_from(["larp", "guest-check", "--loader", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "guest-check", "example.exe"]).is_err());

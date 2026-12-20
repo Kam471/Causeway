@@ -392,6 +392,7 @@ export const META: Record<string, Meta> = {
   LARP_WINE_XMEM: ['Wine memory regions', 'performance', 'Verify split allocations and preserve adjacent reservations under Wine', INV],
   LARP_ROSETTA_ZERO: ['Rosetta memory clearing', 'performance', 'Translate AMD clearing loops at load time in Wine on a Mac', INV],
   LARP_ROSETTA_CLWB: ['Rosetta cache write-back', 'performance', 'Translate complete cache write-back loops before running under Rosetta', INV],
+  LARP_APPLE_PADS: ['Apple gamepads', 'input', 'Use the Mac launcher for controller input when Wine cannot see a pad', B],
   LARP_ROSETTA_FOCUS: ['Release input on app switch', 'input', 'Clear held controls and rumble while another Mac app is in front', INV],
   LARP_ROSETTA_AVX: ['Verify Rosetta AVX', 'performance', 'Check advertised vector instructions on Apple Silicon without OSXSAVE', INV],
   LARP_ROSETTA_STORES: ['Rosetta memory writes', 'performance', 'Use simpler writes on tracked pages to avoid Rosetta stalls', INV],

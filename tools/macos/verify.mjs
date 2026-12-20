@@ -84,7 +84,8 @@ function checkoutInfo(call, env) {
   }
 }
 
-export function verify({ home, wine, rosetta = false, audio = false, loader = false, files = false, kit, call = invoke.bind(null, kit ?? checkout), print = console.log }) {
+export function verify({ home, wine, rosetta = false, audio = false, loader = false, files = false, gamepads = false, kit, call = invoke.bind(null, kit ?? checkout), print = console.log }) {
+  if (gamepads && !wine) throw new Error('Use --gamepads with --wine and a saved guest profile.')
   if (files && !wine) throw new Error('Use --files with --wine and a saved guest profile.')
   if (loader && !wine) throw new Error('Use --loader with --wine and a saved guest profile.')
   if (audio && !wine) throw new Error('Use --audio with --wine and a saved guest profile.')
@@ -101,6 +102,7 @@ export function verify({ home, wine, rosetta = false, audio = false, loader = fa
   const source = metadata ?? checkoutInfo(call, clean)
   const report = {
     checkout: source.revision, modified: source.modified, kitGuest: source.guest ?? null,
+    gamepadsRequested: Boolean(wine && (kit || gamepads)),
     filesRequested: Boolean(wine && (kit || files)),
     loaderRequested: Boolean(wine && (kit || loader)),
     guestRequested: wine, rosettaRequested: rosetta, audioRequested: audio, steps: {}, hardware: null, indexedCases: null, guest: {},
@@ -188,6 +190,7 @@ export function verify({ home, wine, rosetta = false, audio = false, loader = fa
     if (report.loaderRequested) actions.push('loader')
     if (report.filesRequested) actions.push('files')
     actions.push('memory', 'devices')
+    if (report.gamepadsRequested) actions.push('gamepads')
     if (audio) actions.push('audio')
     actions.push('graphics')
     for (const name of actions) {
@@ -202,6 +205,10 @@ export function verify({ home, wine, rosetta = false, audio = false, loader = fa
             if (line.length > 4096 || lines.length > 1 || lines[0]?.startsWith('Guest facts: ')) return false
             const facts = filterFacts(name, JSON.parse(line.slice('Guest facts: '.length)))
             if (Object.keys(facts).length) report.guest[name] = facts
+          }
+          if (name === 'gamepads') {
+            const p = report.guest.gamepads
+            if (!p?.snapshot || p.slots !== 4 || p.packets !== 32 || p.nativePads == null) return false
           }
           if (name === 'files' && (report.guest.files?.bytesPerFile !== 131109 || !report.guest.files.hostVerified)) return false
           if (name === 'loader' && (report.guest.loader?.workers !== 4 || !report.guest.loader.afterUnload)) return false
@@ -218,9 +225,9 @@ export function verify({ home, wine, rosetta = false, audio = false, loader = fa
 
 if (process.argv[1] && realpathSync(process.argv[1]) === here) {
   const args = process.argv.slice(2)
-  if (new Set(args).size !== args.length || args.some(arg => !['--kit', '--wine', '--rosetta', '--audio', '--loader', '--files'].includes(arg))) {
-    console.log('Usage: node tools/macos/verify.mjs [--rosetta] [--wine [--loader] [--files] [--audio]] or node Tools/verify.mjs --kit [--rosetta] [--wine [--audio]]')
-    console.log('Tests an Apple Silicon build. --rosetta checks x64 translation. --wine uses the saved guest profile. --loader tests image loading. --files tests data and cache access. Both run with --kit --wine. --audio checks silent playback.')
+  if (new Set(args).size !== args.length || args.some(arg => !['--kit', '--wine', '--rosetta', '--audio', '--loader', '--files', '--gamepads'].includes(arg))) {
+    console.log('Usage: node tools/macos/verify.mjs [--rosetta] [--wine [--loader] [--files] [--gamepads] [--audio]] or node Tools/verify.mjs --kit [--rosetta] [--wine [--audio]]')
+    console.log('Tests an Apple Silicon build. --rosetta checks x64 translation. --wine uses the saved guest profile. --loader tests image loading. --files tests data and cache access. --gamepads checks Apple controller input. All three run with --kit --wine. --audio checks silent playback.')
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 2
   } else if (process.platform !== 'darwin' || process.arch !== 'arm64') {
     console.error('Use native arm64 Node on an Apple Silicon Mac.')
@@ -229,7 +236,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === here) {
     try {
       const kit = args.includes('--kit') ? resolve(dirname(here), '..') : undefined
       const result = verify({ home: homedir(), wine: args.includes('--wine'),
-        files: args.includes('--files'), loader: args.includes('--loader'), rosetta: args.includes('--rosetta'), audio: args.includes('--audio'), kit })
+        gamepads: args.includes('--gamepads'), files: args.includes('--files'), loader: args.includes('--loader'), rosetta: args.includes('--rosetta'), audio: args.includes('--audio'), kit })
       process.exitCode = result.ok ? 0 : 1
     } catch (error) {
       console.error(error.message)

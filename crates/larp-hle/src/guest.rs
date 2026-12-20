@@ -132,6 +132,11 @@ fn pads() -> Option<u32> {
     }
 }
 
+/// A private pipe of synthetic packets from the Mac launcher.
+pub fn gamepads() -> std::io::Result<()> {
+    crate::modules::gameinput::check_gamepads()
+}
+
 /// Missing output and controllers are informational on headless hosts.
 pub fn devices() -> std::io::Result<()> {
     match raw_inputs() {

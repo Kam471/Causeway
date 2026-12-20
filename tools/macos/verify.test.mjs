@@ -53,6 +53,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
         result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true}\n' : ''
+        if (args[1] === 'gamepads') result.stdout = 'Guest facts: {"nativePads":0,"snapshot":true,"slots":4,"packets":32}\n'
         if (args[1] === 'files') result.stdout = 'Guest facts: {"bytesPerFile":131109,"hostVerified":true}\n'
         result.stdout += 'Guest test passed.\n'
         break
@@ -179,6 +180,9 @@ test('a moved kit reports its build, uses no git and checks the guest before run
   assert.equal(report.checkout, revision)
   assert.equal(report.modified, false)
   assert.equal(report.kitGuest, 'debug')
+  assert.equal(report.gamepadsRequested, true)
+  assert.equal(report.steps['Wine gamepads'], 'pass')
+  assert.deepEqual(report.guest.gamepads, { nativePads: 0, snapshot: true, slots: 4, packets: 32 })
   assert.equal(report.filesRequested, true)
   assert.equal(report.steps['Wine files'], 'pass')
   assert.deepEqual(report.guest.files, { bytesPerFile: 131109, hostVerified: true })
@@ -385,6 +389,23 @@ test('guest file success needs native readback of both full files', t => {
     }, undefined, false, false, false, true)
     assert.equal(report.steps['Wine files'], 'fail')
     assert.equal(report.steps['Wine memory'], 'pass')
+    assert.equal(report.ok, false)
+    assert.ok(!JSON.stringify(report).includes('private'))
+  }
+})
+
+test('Apple gamepad checks need both a host snapshot and the full stream', t => {
+  assert.throws(() => verify({ home: sandbox(t), gamepads: true }), /--wine/)
+  const kit = stagedKit(t)
+  writeKit(kit, '3'.repeat(40), false, 'debug')
+  for (const missing of ['nativePads', 'snapshot', 'slots', 'packets']) {
+    const { report } = fixture(sandbox(t), true, (result, tool, [, name]) => {
+      if (name !== 'gamepads') return
+      const facts = { nativePads: 0, snapshot: true, slots: 4, packets: 32, name: 'private' }
+      delete facts[missing]
+      result.stdout = 'Guest facts: ' + JSON.stringify(facts) + '\nGuest test passed.'
+    }, kit)
+    assert.equal(report.steps['Wine gamepads'], 'fail')
     assert.equal(report.ok, false)
     assert.ok(!JSON.stringify(report).includes('private'))
   }

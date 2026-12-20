@@ -59,7 +59,7 @@ fi
 grep -qF 'already selected' repeat.log
 echo 'The app initialized a new x64 prefix and refused to replace it.'
 endpoint=no
-for test in paths runtime loader files memory devices audio; do
+for test in paths runtime loader files memory devices gamepads audio; do
   if [[ $test == audio && $endpoint != yes ]]; then
     echo 'No default playback endpoint reported. Silent playback still needs testing on a Mac.'
     continue
@@ -87,6 +87,11 @@ for test in paths runtime loader files memory devices audio; do
   fi
   if [[ $test == memory && $summary != *'"writeBacks":20'* ]]; then
     echo 'Missing translated write-back results.' >&2
+    exit 1
+  fi
+  if [[ $test == gamepads && ( $summary != *'"packets":32'* || $summary != *'"slots":4'* ||
+            $summary != *'"snapshot":true'* || $summary != *'"nativePads":'* ) ]]; then
+    echo 'Missing native gamepad snapshot or controller packets.' >&2
     exit 1
   fi
   if [[ $test == devices ]]; then

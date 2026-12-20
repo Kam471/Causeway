@@ -417,6 +417,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Avoid exceptions when the guest writes back a range of cache lines.',
     detail: 'This only changes recognized CLWB loops on the virtual Apple CPU under Wine. It preserves the pointer and comparison flags. Turn it off to use the previous exception handler.',
   },
+  LARP_APPLE_PADS: {
+    fps: 'not measured', risk: 'watch', why: 'Native gamepads replace the Wine input source for this session.',
+    speed: 'meh', ...SAME,
+    simple: 'Use a controller recognized by macOS when Wine misses it.',
+    detail: 'Enable this in the Mac launcher under Wine. Supports up to four extended gamepads. The launcher sends input over a private pipe during Play. Keyboard input stays active. No rumble or gyro. Off by default.',
+  },
   LARP_ROSETTA_FOCUS: {
     fps: 'not measured', risk: 'watch', why: 'The Wine controller can keep sending input after switching apps.',
     speed: 'meh', ...SAME,

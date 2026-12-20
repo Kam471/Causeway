@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Child;
 
 use anyhow::{Context, Result, ensure};
 use larp_core::{config::MacDirs, ensure_outside_repo};
@@ -12,6 +12,7 @@ use rustix::fs::OFlags;
 use serde::Serialize;
 
 use super::config::{Action, Profile};
+use super::gamepads::Feed;
 use super::probe::Expectation;
 
 const LOG_LIMIT: u64 = 64 * 1024;
@@ -66,6 +67,7 @@ pub struct Session {
     action: Option<Action>,
     exit: Option<String>,
     expected: Option<Expectation>,
+    gamepads: Option<Feed>,
     pub(super) passed: bool,
 }
 
@@ -100,6 +102,7 @@ impl Session {
                 Some(code) => format!("Exited with code {code}. Check the log below."),
                 None => "Wine stopped before returning an exit code.".to_string(),
             });
+            self.gamepads = None;
             self.expected = None;
             self.child = None;
         }
@@ -147,6 +150,7 @@ impl Session {
             Action::Files => "files",
             Action::Memory => "memory",
             Action::Devices => "devices",
+            Action::Gamepads => "gamepads",
             Action::Audio => "audio",
             Action::Graphics => "graphics",
             Action::Play => "play",
@@ -155,13 +159,13 @@ impl Session {
             "{kind}-{}.log",
             chrono::Local::now().format("%Y%m%d-%H%M%S-%f")
         ));
-        let log = OpenOptions::new()
+        let mut log = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
+        let gamepads = Feed::prepare(&mut command, action, profile.options.apple_pads, &mut log)?;
         let child = command
-            .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
             .spawn()
@@ -172,6 +176,7 @@ impl Session {
         self.log = Some(path);
         self.exit = None;
         self.passed = false;
+        self.gamepads = gamepads;
         self.expected = expected;
         Ok(())
     }
@@ -190,6 +195,7 @@ impl Session {
                         | Action::Files
                         | Action::Memory
                         | Action::Devices
+                        | Action::Gamepads
                         | Action::Audio
                         | Action::Graphics
                 )
@@ -202,6 +208,7 @@ impl Session {
             child
                 .wait()
                 .context("Could not wait for the test process")?;
+            self.gamepads = None;
             self.expected = None;
             self.child = None;
             self.exit = Some("Test stopped.".into());

@@ -20,10 +20,13 @@ pub(super) fn parse(args: &[OsString]) -> Result<Action> {
         [name] if name == "files" => Ok(Action::Files),
         [name] if name == "memory" => Ok(Action::Memory),
         [name] if name == "devices" => Ok(Action::Devices),
+        [name] if name == "gamepads" => Ok(Action::Gamepads),
         [name] if name == "audio" => Ok(Action::Audio),
         [name] if name == "graphics" => Ok(Action::Graphics),
         _ => {
-            bail!("Expected --test-layer paths|runtime|loader|files|memory|devices|audio|graphics")
+            bail!(
+                "Expected --test-layer paths|runtime|loader|files|memory|devices|gamepads|audio|graphics"
+            )
         }
     }
 }
@@ -109,6 +112,9 @@ impl Expectation {
                 "Memory: translated write-back loops matched all 20 cases.",
             ]),
             Action::Devices => Self::Devices,
+            Action::Gamepads => {
+                Self::Check(&["Apple controllers: 32 synthetic packets matched across 4 slots."])
+            }
             Action::Audio => Self::Check(&[
                 "WASAPI: silent shared output at ",
                 "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
@@ -236,7 +242,8 @@ mod tests {
     #[test]
     fn no_test_maps_to_play_or_allows_extra_arguments() {
         for name in [
-            "paths", "runtime", "loader", "files", "memory", "devices", "audio", "graphics",
+            "paths", "runtime", "loader", "files", "memory", "devices", "gamepads", "audio",
+            "graphics",
         ] {
             assert_ne!(parse(&[name.into()]).unwrap(), Action::Play);
             assert!(parse(&[name.into(), "--execute".into()]).is_err());

@@ -112,6 +112,7 @@ fn wine_guest_receives_the_mapped_mac_profile() {
         Action::Files,
         Action::Memory,
         Action::Devices,
+        Action::Gamepads,
     ];
     if std::env::var("CAUSEWAY_TEST_LOADER").as_deref() == Ok("1") {
         actions.push(Action::Loader);
@@ -195,6 +196,10 @@ fn wine_guest_receives_the_mapped_mac_profile() {
                 assert!(facts["bufferFrames"].as_u64().is_some());
                 assert!(facts["sampleHz"].as_u64().is_some());
                 assert!(status.output.contains("before and after restart"));
+            }
+            if action == Action::Gamepads {
+                assert_eq!(facts["packets"], 32);
+                assert_eq!(facts["slots"], 4);
             }
             if action == Action::Devices {
                 assert_eq!(facts["inputMasks"], 16384);
@@ -330,6 +335,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_zero
             && !old.legacy_clwb
             && !old.legacy_focus
+            && !old.apple_pads
             && !old.legacy_avx
     );
     assert_eq!(profile.cache_dir(&dirs), dirs.cache);
@@ -389,6 +395,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_zero: true,
         legacy_clwb: true,
         legacy_focus: true,
+        apple_pads: true,
         legacy_avx: true,
         shared_limits: true,
         ray_tracing: Some("off".into()),
@@ -675,6 +682,7 @@ fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test()
         (Action::Files, vec!["guest-check", "--files"]),
         (Action::Memory, vec!["guest-check", "--memory"]),
         (Action::Devices, vec!["guest-check", "--devices"]),
+        (Action::Gamepads, vec!["guest-check", "--gamepads"]),
         (Action::Audio, vec!["guest-check", "--audio"]),
         (Action::Graphics, vec!["guest-check", "--present"]),
     ] {

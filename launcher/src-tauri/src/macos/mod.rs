@@ -3,6 +3,7 @@ mod config;
 mod drives;
 mod facts;
 mod files;
+mod gamepads;
 mod hardware;
 mod prefix;
 mod probe;

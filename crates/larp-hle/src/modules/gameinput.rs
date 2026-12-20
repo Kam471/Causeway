@@ -34,6 +34,8 @@ use crate::{HleExport, HleModule};
 pub(crate) mod menumouse;
 pub(crate) mod mnk;
 pub(crate) mod tuning;
+mod apple;
+pub(crate) use apple::check_gamepads;
 mod drop_pause;
 mod focus;
 pub(crate) use focus::verify_input;
@@ -1471,9 +1473,12 @@ impl State {
     }
 }
 
-/// The host's input: pads from SDL when it starts, else from XInput; the
-/// keyboard either way.
+/// Optional native Mac pipe, otherwise SDL or XInput. The keyboard
+/// remains attached to the application window in all three modes.
 fn host() -> Box<dyn Source> {
+    if let Some(apple) = apple::start() {
+        return apple;
+    }
     match sdl::start() {
         Ok(sdl) => sdl,
         Err(why) => {

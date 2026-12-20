@@ -96,6 +96,19 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 facts.insert("partialCommit".into(), true.into());
             }
         }
+        Action::Gamepads => {
+            observe(
+                r"Apple controllers: (32) synthetic packets matched across (4) slots\.",
+                &["packets", "slots"],
+            );
+            observe(
+                r"Apple controllers: ([0-9]{1,3}) extended profiles available\.",
+                &["nativePads"],
+            );
+            if has("Apple controllers: framework snapshot matched.") {
+                facts.insert("snapshot".into(), true.into());
+            }
+        }
         Action::Devices => {
             observe(
                 r"Input: (16384) button combinations, focus, reconnect and motor reset matched \(Rosetta focus (true|false)\)\.",

@@ -237,6 +237,7 @@ one failure from hiding another.
 | `--loader` | Map a built-in x64 executable, bind its single test import, run its entry and check independent static TLS with callbacks on four workers. Available with the [guest build](#build-a-test-guest). |
 | `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes), 12 cache-line clears and 20 cache write-back cases on synthetic inputs. |
 | `--devices` | Default WASAPI playback format, Raw Input device counts, XInput slots and [simulated controls](#switching-apps-and-reconnecting-a-controller). No recording, playback, physical button readings or hardware IDs. A missing endpoint or pad is informational. |
+| `--gamepads` | Receive synthetic packets over the private [Apple gamepad](#apple-gamepads) pipe. Start this from the Mac launcher. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
 | `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. On D3DMetal it also checks recovery from simulated queue loss when enabled. An accepted Present does not prove the compositor displayed it. |
@@ -352,7 +353,7 @@ or patch either one. A file header check cannot establish authenticity or game c
    or separate drives for just those folders. It never creates drive mappings. **Recheck**
    (⌘R) validates them again.
 4. Choose **Startup & paths**, then **Test layer**. This runs `config`. Run **CPU & threads**,
-   **Image loader**, **File access**, **Memory**, **Audio & input** and **D3D12 frame** using the [test guest](#build-a-test-guest).
+   **Image loader**, **File access**, **Memory**, **Audio & input**, **Apple controllers** and **D3D12 frame** using the [test guest](#build-a-test-guest).
    Optionally select **Silent playback** to exercise the default output.
    These checks need no game. They create the Mac data, cache and log directories and Wine
    can update the prefix. **Stop test** in Console stops only the test child launched by
@@ -418,6 +419,31 @@ absolute paths. The prefix must also map the system temporary folder. From
 `launcher/src-tauri`, run `cargo test --locked wine_guest_receives_the_mapped_mac_profile -- --ignored`.
 This uses a disposable Mac profile, verifies that `config` prints the exact mapped cache
 and data paths, then runs the CPU, memory and device checks. It leaves the selected prefix in place.
+
+### Apple gamepads
+
+First pair the pad with macOS. Run **Audio & input** for the XInput count, then
+**Apple controllers** for the number of macOS extended profiles. The second test
+uses an Apple Game Controller snapshot with known values, then sends 32 generated
+packets to the Windows guest. No game, physical button presses or rumble are needed.
+A pass verifies the mapping and the connection to the guest. Check physical devices
+separately. Some Wine wrappers consume or replace standard input, breaking the pipe.
+
+If the Mac sees a gamepad and Wine misses it, try **Settings → Wine → Apple gamepads**.
+This option is off by default because it replaces Wine controller input for the
+session. During **Play**, the launcher asks Game Controller for background events
+so it can read up to four extended profiles while Wine is in front. It maps the
+face buttons by position, Menu, Options, stick clicks, shoulders, D-pad, triggers
+and both sticks. The system button stays with macOS. Keyboard and mouse use the
+usual guest path. Rumble, gyro, adaptive trigger effects and touchpad gestures
+are unavailable through this input pipe.
+
+The launcher samples every 8 ms and sends only button bits, axis values, slot
+presence, sequence and time through the child's private pipe. It keeps no input
+file. An individual disconnect removes its slot. A closed or stalled pipe releases
+the readings, with a 350 ms freshness limit. The next Play starts a new pipe.
+Keep [release on app switch](#switching-apps-and-reconnecting-a-controller) enabled.
+To return to the Wine path, turn off Apple gamepads before restarting.
 
 ### Switching apps and reconnecting a controller
 
