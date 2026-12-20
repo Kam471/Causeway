@@ -555,6 +555,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Ask for sizes at the level selected by each writable texture view.',
     detail: 'This sets an explicit mip operand for writable texture queries on D3DMetal. Toggling it switches shader caches. Windows and other Wine profiles keep their existing shaders.',
   },
+  LARP_METAL_LIGHT_COPY: {
+    fps: 'not measured', risk: 'watch', why: 'The extra texture and copies can increase memory use and frame time.',
+    speed: 'meh', picture: 'meh', pictureText: 'may restore light colors',
+    simple: 'Try if the packed light copy succeeds and the cast fails.',
+    detail: 'Force the existing R32 to RGB9E5 copy path for placed views on D3DMetal. Off uses a direct view when supported. Leave it off when both tests pass.',
+  },
   LARP_METAL_ATOMIC_LOCKS: {
     fps: 'not measured', risk: 'watch', why: 'A driver can report support for 64-bit image atomics and still drop the writes.',
     speed: 'meh', picture: 'meh', pictureText: 'may restore missing layers',

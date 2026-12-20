@@ -18,7 +18,7 @@ type Options = {
   controls: Controls
   backupBeforePlay: boolean; seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -180,6 +180,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('metal-lock-recovery').checked = !snapshot.options.legacyLockRecovery
   $<HTMLInputElement>('metal-volume').checked = !snapshot.options.legacyVolume
   $<HTMLInputElement>('metal-size').checked = !snapshot.options.legacySize
+  $<HTMLInputElement>('metal-light-copy').checked = snapshot.options.lightCopy
   $<HTMLInputElement>('metal-atomics').checked = !snapshot.options.legacyAtomics
   $<HTMLInputElement>('metal-ballot').checked = !snapshot.options.legacyBallot
   $<HTMLInputElement>('metal-umax').checked = snapshot.options.umax
@@ -483,6 +484,7 @@ function saveOptions(baseline = false) {
     legacyLockRecovery: !$<HTMLInputElement>('metal-lock-recovery').checked,
     legacyVolume: !$<HTMLInputElement>('metal-volume').checked,
     legacySize: !$<HTMLInputElement>('metal-size').checked,
+    lightCopy: $<HTMLInputElement>('metal-light-copy').checked,
     legacyAtomics: !$<HTMLInputElement>('metal-atomics').checked,
     legacyBallot: !$<HTMLInputElement>('metal-ballot').checked,
     umax: $<HTMLInputElement>('metal-umax').checked,
@@ -523,7 +525,7 @@ document.addEventListener('click', event => {
   switch (el.id) {
     case 'open-mac-setup': showPage('mac'); break
     case 'wine-devices': case 'wine-keyboard': case 'wine-controller': case 'wine-runtime':
-    case 'metal-geometry': case 'metal-buffers': case 'metal-textures':
+    case 'metal-geometry': case 'metal-buffers': case 'metal-textures': case 'metal-images':
     case 'settings-game': case 'settings-wine': case 'settings-rosetta': case 'settings-metal':
     case 'settings-folders': {
       const folders = el.id === 'settings-folders'

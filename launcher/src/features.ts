@@ -420,6 +420,7 @@ export const META: Record<string, Meta> = {
   LARP_METAL_LOCK_RECOVERY: ['Recover abandoned image locks', 'display', 'Clear locks left behind by interrupted image updates once both queues are idle', INV],
   LARP_METAL_VOLUME_READS: ['Separate 3D texture reads', 'display', 'Start a new GPU submission when reading a 3D texture after a compute write', INV],
   LARP_METAL_UAV_SIZE: ['Writable texture sizes', 'display', 'Query the selected mip on D3DMetal using a separate shader cache', INV],
+  LARP_METAL_LIGHT_COPY: ['Copy packed lighting', 'display', 'Use a separate texture for packed light reads on D3DMetal', B],
   LARP_METAL_ATOMIC_LOCKS: ['64-bit image updates', 'display', 'Use 32-bit locks for 64-bit image updates on D3DMetal', INV],
   LARP_METAL_LOCK_BALLOT: ['Check all waiting lanes', 'display', 'Count every active GPU lane before retrying a locked image update', INV],
   LARP_METAL_ATOMIC_UMAX: ['Combine image maxima', 'display', 'Group updates to the same pixel before taking a D3DMetal image lock', B],

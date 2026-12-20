@@ -141,7 +141,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
   }
   if (armCLI) {
     step('Offline shaders', cli, ['shader-check'], {
-      accept: text => text.trim() === 'Offline shaders: 26 synthetic programs checked.',
+      accept: text => text.trim() === 'Offline shaders: 28 synthetic programs checked.',
     })
     step('Hardware', cli, ['metal-info'], { accept(text) {
       report.hardware = hardware(text)
@@ -221,6 +221,9 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
           if (name === 'graphics') {
             const g = report.guest.graphics
             if (g?.scaledUiPixels !== 2304 || g.centredUiPixels !== 2560 || g.hdrUiPixels !== 2304) return false
+            if (g.lightCopyTexels !== 24192 || !g.lightPath) return false
+            if (g.lightPath === 'cast' ? g.lightCastTexels !== 24192 : g.lightCastTexels !== undefined) return false
+            if (g.lightPath === 'forced' && g.profile !== 'D3DMetal') return false
             for (const depth of ['d24', 'd32']) {
               for (const path of ['Shader', 'Copy']) {
                 for (const pass of ['Clear', 'Upload', 'Clone']) {

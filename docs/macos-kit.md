@@ -29,7 +29,7 @@ node Tools/verify.mjs --kit
 ```
 
 The report includes **Offline shaders**. Run `Tools/larp shader-check` to check the
-26 synthetic programs separately. This step uses no game, Wine, Metal device or toolkit.
+28 synthetic programs separately. This step uses no game, Wine, Metal device or toolkit.
 
 Use the same ZIP on both Macs. The report records the source revision and guest build
 profile. It does not measure game performance. A debug guest is for diagnostics only.
@@ -74,6 +74,11 @@ node Tools/verify.mjs --kit --wine
 In the graphics results, check D32 and D24 separately. Each needs three shader
 reads and three raw copies after a clear, an upload and a texture copy. Include the
 graphics runtime version if any of these fail.
+
+The packed lighting check needs 24,192 matches on the buffer copy. If the guest
+uses a direct view (`lightPath` is `cast`), that view needs the same number.
+If only the direct view fails on D3DMetal, turn on **Settings → D3DMetal →
+Textures → Copy packed lighting**. Repeat the check and look for `forced`.
 
 The kit also checks the image loader. The guest maps a small built-in test program
 in a fresh temporary folder, checks one import and four worker threads, then removes it.

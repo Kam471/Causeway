@@ -52,6 +52,10 @@ impl Backend {
         self != Self::D3DMetal || !matches!(format, 6..=8)
     }
 
+    fn copy_light(self, requested: Option<&str>) -> bool {
+        self == Self::D3DMetal && requested.map(str::trim) == Some("1")
+    }
+
     pub fn depth_bounds(self, reported: bool) -> bool {
         reported && self != Self::D3DMetal
     }
@@ -59,6 +63,14 @@ impl Backend {
     pub fn immediate_writes(self) -> bool {
         self != Self::D3DMetal
     }
+}
+
+/// An optional workaround for a driver that accepts a packed-light
+/// view but returns different colors. Other casts stay available.
+#[cfg(windows)]
+pub(crate) fn light_copy() -> bool {
+    static COPY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *COPY.get_or_init(|| backend().copy_light(std::env::var("LARP_METAL_LIGHT_COPY").ok().as_deref()))
 }
 
 #[cfg(windows)]
@@ -77,6 +89,14 @@ pub(crate) fn backend() -> Backend {
 #[cfg(test)]
 mod tests {
     use super::Backend;
+
+    #[test]
+    fn packed_light_copy_needs_both_the_backend_and_a_request() {
+        for option in [None, Some("0"), Some("yes"), Some("1"), Some(" 1 ")] {
+            assert!(!Backend::Default.copy_light(option));
+            assert_eq!(Backend::D3DMetal.copy_light(option), matches!(option, Some("1" | " 1 ")));
+        }
+    }
 
     #[test]
     fn native_windows_and_other_wine_backends_keep_their_features() {

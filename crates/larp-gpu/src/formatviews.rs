@@ -13,7 +13,29 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use windows::Win32::Graphics::Direct3D12::ID3D12Device10;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_DATA_D3D12_OPTIONS12, ID3D12Device, ID3D12Device10,
+};
+
+/// Query the same two requirements for the guest check and the live host.
+pub(crate) fn query(device: &ID3D12Device) -> (Option<ID3D12Device10>, bool, bool) {
+    use windows::core::Interface;
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+    // SAFETY: writes `options` of the given size.
+    let ok = unsafe {
+        device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS12,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+            .is_ok()
+    };
+    let relaxed = ok && options.RelaxedFormatCastingSupported.as_bool();
+    let device = device.cast::<ID3D12Device10>().ok();
+    let device10 = device.is_some();
+    (device.filter(|_| relaxed), relaxed, device10)
+}
 
 /// The pairs (format written, format read through a placed view): the
 /// title states one (R32_UINT written, R9G9B9E5 read).
@@ -45,6 +67,10 @@ pub(crate) fn pair(written: u32, read: u32) -> bool {
     CASTS.contains(&(written, read))
 }
 
+pub(crate) fn copy_pair(written: u32, read: u32) -> bool {
+    (written, read) == (42, 67) && crate::d3dmetal::light_copy()
+}
+
 /// The formats outside its family a host texture of `format` (the host's),
 /// with resource `flags` and `samples`, is made castable to: those the pair
 /// table pairs with its format, for a texture shaders write (unordered
@@ -55,7 +81,9 @@ pub(crate) fn casts_for(format: u32, flags: u32, samples: u32, title: &[u32]) ->
     const DEPTH: u32 = 0x2;
     const UNORDERED: u32 = 0x4;
     let mut casts: Vec<u32> = if flags & UNORDERED != 0 && flags & DEPTH == 0 && samples <= 1 {
-        CASTS.iter().filter(|c| c.0 == format).map(|c| c.1).collect()
+        // Leave explicit cast lists alone. Only the placed lighting view
+        // has a separate alias texture that can receive a copy.
+        CASTS.iter().filter(|c| c.0 == format && !copy_pair(c.0, c.1)).map(|c| c.1).collect()
     } else {
         Vec::new()
     };

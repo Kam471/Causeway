@@ -24,6 +24,7 @@ mod atomic;
 mod composite;
 mod depth;
 mod images;
+mod lighting;
 mod rgb;
 mod volume;
 
@@ -808,6 +809,10 @@ pub fn check(present: bool) -> Result<()> {
     mesh_probe(&device, caps, replay).context("translated mesh check")?;
     images::check(&device, caps).context("writable texture checks")?;
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 {
+        if caps.binding_tier3 && !lighting::check(&device).context("packed lighting views")? {
+            println!("D3D12: packed light mismatch. If the copy passed on D3DMetal, try Copy packed lighting.");
+            missing.push("correct packed light aliases");
+        }
         if caps.binding_tier3 && larp_shader::emit::metal_rgb32() {
             rgb::check(&device).context("three-channel buffer reads and writes")?;
         }
@@ -905,6 +910,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
     let caps = crate::hostcaps::of(&device);
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
         ensure!(depth::check(&device)?, "WARP depth readback differs");
+        ensure!(lighting::check(&device)?, "WARP packed light readback differs");
         if host::enhanced_barriers(&device).is_ok() {
             volume::check(&device, false)?;
             volume::check(&device, true)?;

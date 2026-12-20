@@ -68,6 +68,7 @@ pub(super) enum Expectation {
         data: String,
     },
     Graphics {
+        light_copy: bool,
         legacy_rgb32: bool,
         legacy_queue: bool,
         lock_recovery: bool,
@@ -142,6 +143,9 @@ impl Expectation {
                 "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
             ]),
             Action::Graphics => Self::Graphics {
+                light_copy: command
+                    .get_envs()
+                    .any(|(k, v)| k == "LARP_METAL_LIGHT_COPY" && v.is_some_and(|s| s == "1")),
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
                 lock_recovery: !disabled("LARP_METAL_LOCK_RECOVERY"),
@@ -173,6 +177,7 @@ impl Expectation {
                 }
             }
             Self::Graphics {
+                light_copy,
                 legacy_rgb32,
                 legacy_queue,
                 lock_recovery,
@@ -211,6 +216,20 @@ impl Expectation {
                 // readback. Only a driver reporting no tier may substitute
                 // the explicitly selected and fully tested alternative.
                 let metal = facts["profile"] == "D3DMetal";
+                ensure!(
+                    facts["lightCopyTexels"] == 24192,
+                    "Packed lighting copy failed or incomplete. Check the guest build and graphics runtime."
+                );
+                let forced = *light_copy && metal;
+                ensure!(
+                    match facts["lightPath"].as_str() {
+                        Some("cast") => !forced && facts["lightCastTexels"] == 24192,
+                        Some("copy" | "refused") => !forced && facts["lightCastTexels"].is_null(),
+                        Some("forced") => forced && facts["lightCastTexels"].is_null(),
+                        _ => false,
+                    },
+                    "Packed lighting view failed or incomplete. On D3DMetal try Copy packed lighting."
+                );
                 ensure!(
                     !metal
                         || *legacy_rgb32
@@ -406,6 +425,8 @@ mod tests {
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
             D3D12: writable texture sizes matched all 4 mip views.\n\
+            D3D12: packed light copy matched 24192 of 24192 texels across 3 mips.\n\
+            D3D12: packed light path copy.\n\
             D3D12: D32 depth, 1152 texels per pass. Shader clear true, upload true, clone true. Copy clear true, upload true, clone true.\n\
             D3D12: D24 depth, 1152 texels per pass. Shader clear true, upload true, clone true. Copy clear true, upload true, clone true.\n\
             D3D12: volume reads matched all 16384 texels across 4 writes (split false).\n\
@@ -414,6 +435,30 @@ mod tests {
             D3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n\
             Guest checks passed.\n";
         graphics.verify(sample).unwrap();
+        let cast = sample.replace("path copy.", "path cast.");
+        assert!(graphics.verify(&cast).is_err());
+        let cast = format!(
+            "D3D12: packed light cast matched 24192 of 24192 texels across 3 mips.\n{cast}"
+        );
+        graphics.verify(&cast).unwrap();
+        assert!(
+            graphics
+                .verify(&cast.replace("cast matched 24192", "cast matched 0"))
+                .is_err()
+        );
+        assert!(
+            graphics
+                .verify(&cast.replace("copy matched 24192", "copy matched 1"))
+                .is_err()
+        );
+        assert!(
+            graphics
+                .verify(&cast.replace("path cast.", "path refused."))
+                .is_err()
+        );
+        graphics
+            .verify(&sample.replace("path copy.", "path refused."))
+            .unwrap();
         assert!(
             graphics
                 .verify(&sample.replace("D32 depth", "unsupported"))
@@ -469,6 +514,16 @@ mod tests {
             "D3D12: simulated queue loss recovered on direct and compute queues, swap chain recreated.\n{metal}"
         );
         graphics.verify(&metal).unwrap();
+        let forced = metal.replace("path copy.", "path forced.");
+        assert!(graphics.verify(&forced).is_err());
+        let copied = Expectation::new(
+            Command::new("unused").env("LARP_METAL_LIGHT_COPY", "1"),
+            Action::Graphics,
+        )
+        .unwrap()
+        .unwrap();
+        copied.verify(&forced).unwrap();
+        assert!(copied.verify(&metal).is_err());
         let combined = metal.replace("maxima false", "maxima true");
         assert!(graphics.verify(&combined).is_err());
         let mut enable = Command::new("unused");

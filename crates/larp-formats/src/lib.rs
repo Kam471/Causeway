@@ -9,5 +9,6 @@ pub mod abc;
 pub mod bcpack;
 pub mod bcpack_fast;
 pub mod gfx;
+pub mod rgb9e5;
 pub mod texture;
 pub mod xma;

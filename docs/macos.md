@@ -141,11 +141,11 @@ Keep game files, prefixes and outputs outside the checkout. See the [asset polic
 
 ### Check shader translation offline
 
-On macOS and Linux, `target/release/larp shader-check` creates 26 synthetic
+On macOS and Linux, `target/release/larp shader-check` creates 28 synthetic
 programs in memory. It checks the DXIL containers, stage identifiers and
 pipeline metadata. The set covers linked mesh and depth programs, pixel
 output, direct and batched compute replay, indirect arguments, ray preparation
-and traversal, depth loads, 3D textures, writable mip dimensions, three-channel buffers
+and traversal, packed light writes and reads, depth loads, 3D textures, writable mip dimensions, three-channel buffers
 and native, emulated and grouped 64-bit image updates. It needs no files from a game, Wine,
 graphics driver or external compiler. The [portable kit](macos-kit.md)
 runs this check with `Tools/larp`.
@@ -372,6 +372,10 @@ If D32 succeeds and D24 only succeeds for the shader after a clear, check
 your D3DMetal version. [WinMac](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/docs/macos.md)
 reports that pattern on 3.0 and working copies on 4.0 beta 3. That observation
 comes from WinMac. Repeat the same check after changing runtimes.
+
+The [packed lighting test](#packed-lighting) also needs Shader Model 6.6 and
+binding tier 3. It compares a direct view of a texture with a copy through a
+buffer where both paths are available.
 
 A compute shader also queries four writable
 views into one 515 × 259 texture. The GPU must report 515 × 259, 257 × 129,
@@ -889,7 +893,7 @@ The opt-in path implements workarounds based on
   A second failure of the replacement, device removal or a failed confirmation
   fence is a host GPU error. This check cannot recover a blocked CPU or a frame
   that never reaches presentation. Set `LARP_METAL_QUEUE_RECOVERY=0` to disable it.
-- **Recover abandoned image locks** in **Buffers and queues** also needs **Recover
+- **Recover abandoned image locks** in **Image atomics** also needs **Recover
   stopped queues** and **64-bit image updates**. A stopped shader can leave a lock
   held indefinitely, blocking later image writes. After a missed queue copy or a
   new report of dropped updates, the presenter drains earlier work, blocks new
@@ -918,7 +922,9 @@ The opt-in path implements workarounds based on
   requested level. This changes the translation key for D3DMetal, so shaders
   rebuild once. Turn it off (`LARP_METAL_UAV_SIZE=0`) to use the earlier key
   and queries. Windows and ordinary Wine keep their existing shader caches.
-- **64-bit image updates** works around drivers that accept a native 64-bit
+- [**Copy packed lighting**](#packed-lighting) in **Textures** is a fallback
+  for incorrect lighting colors when a driver accepts a direct view.
+- **64-bit image updates** in **Image atomics** works around drivers that accept a native 64-bit
   atomic instruction but leave the texel unchanged. Contending shader threads
   take turns updating both 32-bit halves under a shared lock. The table needs
   about 1 MiB. Busy pixels and unrelated texels that share a lock can run more
@@ -952,6 +958,27 @@ These changes require a guest built with the switch. A line in **Console** shows
 selected compatibility profile during **D3D12 frame**. The profile identifies the
 requested workarounds. It cannot identify the installed driver. Verify visuals on a real
 Mac before relying on these changes.
+
+### Packed lighting
+
+The guest writes packed colors to an unsigned 32-bit texture, then reads them
+as RGB9E5, which shares one exponent across the color channels. Three writes to
+each of three mip levels change every pixel. Each path must return 24,192 exact
+four-channel matches, including the default alpha. The copy test uses the same
+buffer layouts, transitions and texture copies as the layer.
+
+| `lightPath` | What happened |
+| --- | --- |
+| `cast` | The driver accepted the direct view. Check both `lightCopyTexels` and `lightCastTexels`. |
+| `copy` | The driver lacks the relaxed casting feature or device interface. The layer uses a separate texture. |
+| `refused` | The driver reported support but declined this resource. The layer falls back to the copy. |
+| `forced` | The D3DMetal profile requests a copy without trying the direct view. |
+
+If the copy succeeds and the direct view fails, enable **Settings → D3DMetal →
+Textures → Copy packed lighting** (`LARP_METAL_LIGHT_COPY=1`) and run the frame
+test again. Leave it off when both tests pass. It costs another texture, a
+buffer and extra copies. Other formats and explicit cast lists keep their usual
+handling. This switch needs no shader rebuild.
 
 ### Start with a smaller workload
 

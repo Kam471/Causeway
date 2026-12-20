@@ -98,7 +98,7 @@ live output.
 | Stage | What to check if it fails |
 | --- | --- |
 | Signature or architecture | Rebuild from a native terminal. The local app must be signed and contain an arm64 slice. |
-| Offline shaders | Expect 26 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
+| Offline shaders | Expect 28 synthetic programs. Run `Tools/larp shader-check` in the kit to isolate this step. [External DXIL validation](macos.md#check-shader-translation-offline) is optional. |
 | Native drawing, textures or transfer | Record the stage and first mismatch or Metal error. Repeat with other GPU workloads closed. |
 | Paths | Confirm that the package, Application Support and Caches are visible through the selected prefix. A drive can map a single parent folder. |
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
@@ -110,6 +110,7 @@ live output.
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
 | Spatial audio | Expect two static objects and 48 silent updates at 48 kHz. A native Wine stream can defer up to eight full-buffer events without counting them as updates. If it stops, check `stopStage` and `completedBeforeStop`. If this fails, try [stereo mixing](macos.md#stereo-for-spatial-audio) and compare both reports. With stereo enabled, check for 256 frames per packet and 12,288 frames written. With **Follow default output** enabled, require `outputRecovery` on the simulated disconnect. |
 | Interface | Expect 2,304 scaled, 2,560 centred and 2,304 HDR10 pixels. These [offscreen comparisons](macos.md#wine-shader-helpers) work on an SDR display. Check actual text, window scaling and brightness separately. |
+| Packed lighting | Expect 24,192 `lightCopyTexels` and, when `lightPath` is `cast`, 24,192 `lightCastTexels`. A [forced copy](macos.md#packed-lighting) can isolate a broken direct view. |
 | Depth | Look for six true results each on D32 and D24. Missing or zero copies with a working clear can point to [D3DMetal depth copy support](macos.md#build-a-test-guest). Record the exact version. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), interface drawing, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held and check `lockRecovery` with both recovery settings enabled. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
 
@@ -164,6 +165,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Physical controls, reconnect and manual pulse | | |
 | Physical controls, disconnect and reconnect (if available) | | |
 | D3D12 requirements, draw and Present | | |
+| Packed light path, copy and direct view results | | |
 | D32 and D24 shader reads and copies | | |
 | Mesh linkage and 33,153-pixel native mesh dispatch | | |
 | Direct compute mesh replay, 33,153 pixels (D3DMetal) | | |

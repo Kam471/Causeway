@@ -6869,23 +6869,7 @@ impl Host {
     /// that interface. Asked once.
     pub(crate) fn format_casting(&self) -> (Option<&'static ID3D12Device10>, bool, bool) {
         static CASTING: OnceLock<(Option<ID3D12Device10>, bool, bool)> = OnceLock::new();
-        let (device, relaxed, device10) = CASTING.get_or_init(|| {
-            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
-            // SAFETY: writes `options` of the given size.
-            let ok = unsafe {
-                self.device
-                    .CheckFeatureSupport(
-                        D3D12_FEATURE_D3D12_OPTIONS12,
-                        (&raw mut options).cast(),
-                        size_of_val(&options) as u32,
-                    )
-                    .is_ok()
-            };
-            let relaxed = ok && options.RelaxedFormatCastingSupported.as_bool();
-            let device = self.device.cast::<ID3D12Device10>().ok();
-            let device10 = device.is_some();
-            (device.filter(|_| relaxed), relaxed, device10)
-        });
+        let (device, relaxed, device10) = CASTING.get_or_init(|| crate::formatviews::query(&self.device));
         (device.as_ref(), *relaxed, *device10)
     }
 

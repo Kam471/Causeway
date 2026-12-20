@@ -367,6 +367,7 @@
           <button id="metal-geometry" aria-pressed="true" aria-controls="geometry-options">Meshes and rays</button>
           <button id="metal-buffers" aria-pressed="false" aria-controls="buffer-options">Buffers and queues</button>
           <button id="metal-textures" aria-pressed="false" aria-controls="texture-options">Textures</button>
+          <button id="metal-images" aria-pressed="false" aria-controls="image-options">Image atomics</button>
         </div>
         <div class="group" id="geometry-options">
           <div class="row">
@@ -403,10 +404,6 @@
             <div class="detail"><label for="metal-queue">Recover stopped queues</label><p id="metal-queue-note">Check GPU copies between frames. Try one replacement per stopped queue.</p></div>
             <input type="checkbox" role="switch" id="metal-queue" aria-describedby="metal-queue-note">
           </div>
-          <div class="row">
-            <div class="detail"><label for="metal-lock-recovery">Recover abandoned image locks</label><p id="metal-lock-recovery-note">Check both queues before releasing locks left by a stopped shader.</p></div>
-            <input type="checkbox" role="switch" id="metal-lock-recovery" aria-describedby="metal-lock-recovery-note">
-          </div>
         </div>
         <div class="group" id="texture-options" hidden>
           <div class="row">
@@ -418,6 +415,12 @@
             <input type="checkbox" role="switch" id="metal-size" aria-describedby="metal-size-note">
           </div>
           <div class="row">
+            <div class="detail"><label for="metal-light-copy">Copy packed lighting</label><p id="metal-light-copy-note">Try if the packed light copy passes but the direct view fails.</p></div>
+            <input type="checkbox" role="switch" id="metal-light-copy" aria-describedby="metal-light-copy-note">
+          </div>
+        </div>
+        <div class="group" id="image-options" hidden>
+          <div class="row">
             <div class="detail"><label for="metal-atomics">64-bit image updates</label><p id="metal-atomics-note">Use 32-bit locks on D3DMetal. May slow busy draws and rebuild shaders.</p></div>
             <input type="checkbox" role="switch" id="metal-atomics" aria-describedby="metal-atomics-note">
           </div>
@@ -428,6 +431,10 @@
           <div class="row">
             <div class="detail"><label for="metal-umax">Combine image maxima</label><p id="metal-umax-note">Group updates to busy pixels. Requires both options above.</p></div>
             <input type="checkbox" role="switch" id="metal-umax" aria-describedby="metal-umax-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-lock-recovery">Recover abandoned image locks</label><p id="metal-lock-recovery-note">Check both queues before releasing locks left by a stopped shader.</p></div>
+            <input type="checkbox" role="switch" id="metal-lock-recovery" aria-describedby="metal-lock-recovery-note">
           </div>
         </div>
       </div>

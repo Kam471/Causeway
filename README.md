@@ -56,7 +56,7 @@ Testing on two Macs? [Build one portable test kit](docs/macos-testing.md#use-one
 
 The build signs the local app ad hoc, checks its signature and saves a [local hardware report](docs/macos-testing.md). **Mac setup** reports memory and Metal capabilities. On **Play**, choose **Check Metal** and open **Results**. These checks cover texture readback, multiple render passes, indexed draws, depth, stencil, blending and multisampling. No game, Rosetta or Wine is needed for these steps.
 
-Run `target/release/larp shader-check` for [26 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
+Run `target/release/larp shader-check` for [28 offline shader checks](docs/macos.md#check-shader-translation-offline). They work without a game or a graphics driver. The portable kit runs them automatically.
 
 The optional `--rosetta` flag adds an Intel helper without running it. Choose **Mac setup → Check Rosetta → Run check** to test x64 arithmetic before setting up Wine. macOS may offer to install Rosetta.
 
@@ -88,7 +88,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Apple controllers** | macOS extended gamepad count, a test snapshot, 32 synthetic packets to four guest slots and 32 replies. No physical vibration. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **Spatial audio** | Optional silent stream with separate left and right audio objects. Checks 48 updates across two starts. |
-| **D3D12 frame** | Four frame readbacks, resizing, UI scaling and HDR10 blending, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, depth reads and copies, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
+| **D3D12 frame** | Four frame readbacks, resizing, UI scaling and HDR10 blending, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, depth reads and copies, [packed lighting](docs/macos.md#packed-lighting), RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
 If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 

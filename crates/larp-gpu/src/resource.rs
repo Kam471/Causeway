@@ -1870,6 +1870,9 @@ pub(crate) fn cast_at(
     // shortcut: as for `alias_of`'s answer, the texture is used after the
     // table's lock is let go: the title releases a texture only after the
     // lists that name it ran, and rewrites the views placed at it.
+    if crate::formatviews::copy_pair(resource(written).desc.format, format) {
+        return Some(Err(Left::NotCastable));
+    }
     match hosted(written, true) {
         Some((copy, _)) if copy.casts().contains(&format) => Some(Ok((written, copy))),
         _ => Some(Err(Left::NotCastable)),

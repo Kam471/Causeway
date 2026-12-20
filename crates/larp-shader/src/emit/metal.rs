@@ -4,6 +4,8 @@ use super::shader::Shader;
 
 mod atomic;
 mod umax;
+mod lighting;
+pub use lighting::lighting_program;
 mod depth;
 pub use depth::depth_program;
 mod volume;

@@ -291,6 +291,18 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["rgbWords", "rgbCases"],
             );
             observe(
+                r"D3D12: packed light copy matched ([0-9]{1,5}) of 24192 texels across 3 mips\.",
+                &["lightCopyTexels"],
+            );
+            observe(
+                r"D3D12: packed light cast matched ([0-9]{1,5}) of 24192 texels across 3 mips\.",
+                &["lightCastTexels"],
+            );
+            observe(
+                r"D3D12: packed light path (copy|forced|refused|cast)\.",
+                &["lightPath"],
+            );
+            observe(
                 r"D3D12: D32 depth, 1152 texels per pass\. Shader clear (true|false), upload (true|false), clone (true|false)\. Copy clear (true|false), upload (true|false), clone (true|false)\.",
                 &[
                     "d32ShaderClear",
@@ -366,6 +378,15 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                     facts.insert(name.into(), count.into());
                 }
             }
+            for name in ["lightCopyTexels", "lightCastTexels"] {
+                if facts
+                    .get(name)
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n > 24192)
+                {
+                    facts.remove(name);
+                }
+            }
             for (name, line) in [
                 (
                     "queueRecovery",
@@ -398,6 +419,28 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn packed_light_counts_are_bounded_and_independent() {
+        let sample = "D3D12: packed light copy matched 24192 of 24192 texels across 3 mips.\n\
+                      D3D12: packed light cast matched 1 of 24192 texels across 3 mips.\n\
+                      D3D12: packed light path cast.";
+        assert_eq!(
+            extract(Action::Graphics, sample),
+            json!({"lightCopyTexels":24192,"lightCastTexels":1,"lightPath":"cast"})
+        );
+        let bad = sample
+            .replace("1 of", "24193 of")
+            .replace("path cast.", "path private.");
+        assert_eq!(
+            extract(Action::Graphics, &bad),
+            json!({"lightCopyTexels":24192})
+        );
+        assert_eq!(
+            extract(Action::Graphics, &format!("{sample}\n{sample}")),
+            json!({})
+        );
+    }
 
     #[test]
     fn missing_depth_copies_stay_visible_even_if_shader_clear_works() {

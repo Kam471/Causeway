@@ -90,6 +90,7 @@ pub struct Options {
     pub legacy_lock_recovery: bool,
     pub legacy_volume: bool,
     pub legacy_size: bool,
+    pub light_copy: bool,
     pub legacy_atomics: bool,
     pub legacy_ballot: bool,
     pub umax: bool,
@@ -428,6 +429,9 @@ impl Profile {
             }
             if self.options.legacy_size {
                 command.env("LARP_METAL_UAV_SIZE", "0");
+            }
+            if self.options.light_copy {
+                command.env("LARP_METAL_LIGHT_COPY", "1");
             }
             if self.options.legacy_atomics {
                 command.env("LARP_METAL_ATOMIC_LOCKS", "0");

@@ -12,6 +12,7 @@ import { compare, filterFacts, readSummary } from './compare.mjs'
 import { hardware, newFolder, summarize, verify } from './verify.mjs'
 
 const graphicsFacts = {
+  lightPath: 'copy', lightCopyTexels: 24192,
   scaledUiPixels: 2304, centredUiPixels: 2560, hdrUiPixels: 2304,
   d24ShaderClear: true, d24ShaderUpload: true, d24ShaderClone: true,
   d24CopyClear: true, d24CopyUpload: true, d24CopyClone: true,
@@ -59,7 +60,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
       case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\nTexture uploads and sampling'; break
-      case 'shader-check': result.stdout = 'Offline shaders: 26 synthetic programs checked.\n'; break
+      case 'shader-check': result.stdout = 'Offline shaders: 28 synthetic programs checked.\n'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
       case 'metal-render':
@@ -351,6 +352,29 @@ test('graphics preserves partial depth results and requires both formats and bot
     assert.equal(report.guest.graphics.d32ShaderClear, true)
     assert.equal(report.guest.graphics.d24CopyUpload, bad === false ? false : undefined)
   }
+})
+
+test('packed lighting requires complete copies and the exact selected view', t => {
+  const home = sandbox(t)
+  function read(fields) {
+    const { report } = fixture(home, true, (result, tool, args) => {
+      if (args[1] === 'graphics') {
+        result.stdout = 'Guest facts: ' + JSON.stringify({ ...graphicsFacts, ...fields }) + '\nGuest test passed.'
+      }
+    })
+    return report
+  }
+  for (const valid of [
+    { lightPath: 'copy' }, { lightPath: 'refused' },
+    { lightPath: 'cast', lightCastTexels: 24192 }, { lightPath: 'forced', profile: 'D3DMetal' }
+  ]) assert.equal(read(valid).steps['Wine graphics'], 'pass')
+  for (const invalid of [
+    { lightCopyTexels: 0 }, { lightPath: home }, { lightPath: 'cast' }, { lightPath: 'forced' },
+    { lightPath: 'cast', lightCastTexels: 24191 }, { lightPath: 'cast', lightCastTexels: 24193 },
+    { lightPath: 'copy', lightCastTexels: 24192 }
+  ]) assert.equal(read(invalid).steps['Wine graphics'], 'fail')
+  assert.equal(read({ lightCopyTexels: 0 }).guest.graphics.lightCopyTexels, 0)
+  assert.equal(read({ lightPath: home }).guest.graphics.lightPath, undefined)
 })
 
 test('guest failures retain only typed facts from the current stage', t => {
