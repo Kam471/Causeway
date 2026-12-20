@@ -272,8 +272,8 @@ fn snapshot(app: &App) -> Snapshot {
             // Optional switches may have no line in a customized daily script. Show
             // them anyway so the launcher can opt in without editing the user's launch script;
             // their choices are written into the generated run copy only.
-            let layer = update::layer_version_of(&build).unwrap_or(0);
-            for opt in model::OPTIONAL_SWITCHES {
+            let layer = daily.layer;
+            for opt in model::optional_switches() {
                 if !opt.visible(layer, state.overrides.contains_key(opt.name)) {
                     continue;
                 }

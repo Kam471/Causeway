@@ -128,7 +128,11 @@ impl Paths {
     /// The daily script, read fresh every time: another session edits it at any time.
     pub fn read_daily(&self) -> Result<Daily> {
         let bytes = fs::read(&self.src).with_context(|| format!("Reading {}", self.src.display()))?;
-        Ok(Daily::parse(&model::decode(&bytes)))
+        let mut daily = Daily::parse(&model::decode(&bytes));
+        // A custom play folder can have a newer layer than its script.
+        // The same build check guards the preview, a save and the run copy.
+        daily.layer = crate::update::layer_version_of(&build_name_cached(self)).unwrap_or(0);
+        Ok(daily)
     }
 
     pub fn load_state(&self, daily: &Daily) -> State {

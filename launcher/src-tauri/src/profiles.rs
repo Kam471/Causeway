@@ -182,6 +182,52 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_layer_and_a_legacy_script_can_share_a_profile_without_editing_the_script() {
+        use sha2::{Digest, Sha256};
+        let p = fixture();
+        let source = "$env:LARP_TEST = \"1\"\r\n$logs = Join-Path $here 'logs'\r\n";
+        fs::write(&p.src, source).unwrap();
+        let set_layer = |version, bytes: &[u8]| {
+            fs::write(&p.exe, bytes).unwrap();
+            let build = format!("v{version} {:x}", Sha256::digest(bytes));
+            fs::write(p.exe.with_extension("build"), &build[..20]).unwrap();
+        };
+        set_layer(52, b"example layer");
+        let daily = p.read_daily().unwrap();
+        assert_eq!(daily.layer, 52);
+        let mut state = p.load_state(&daily);
+        assert!(state.set(&daily, "LARP_PANEL_CORNER", true, Some("\"74x31\"".into())));
+        p.save_state(&state).unwrap();
+        save(&p, "Graph", &key(&p), None, Some("30")).unwrap();
+        let mut state = p.load_state(&daily);
+        assert!(state.set(&daily, "LARP_PANEL_CORNER", false, None));
+        p.save_state(&state).unwrap();
+        assert!(
+            p.write_run(&daily, &p.load_state(&daily))
+                .unwrap()
+                .is_empty()
+        );
+        apply(&p, "Graph", &key(&p), &revision(&p, "Graph"), "30").unwrap();
+        let before = fs::read(&p.state).unwrap();
+        p.write_run(&daily, &p.load_state(&daily)).unwrap();
+        let run = model::decode(&fs::read(&p.run).unwrap());
+        assert!(run.find("LARP_PANEL_CORNER = \"74x31\"").unwrap() < run.find("$logs =").unwrap());
+
+        set_layer(51, b"older");
+        let older = p.read_daily().unwrap();
+        assert_eq!(older.layer, 51);
+        assert!(
+            p.write_run(&older, &p.load_state(&older))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!model::decode(&fs::read(&p.run).unwrap()).contains("LARP_PANEL_CORNER"));
+        assert_eq!(fs::read(&p.state).unwrap(), before);
+        assert_eq!(fs::read_to_string(&p.src).unwrap(), source);
+        fs::remove_dir_all(p.root).unwrap();
+    }
+
+    #[test]
     fn a_saved_cap_is_optional_and_revision_checked() {
         let p = fixture();
         let d = p.read_daily().unwrap();

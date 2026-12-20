@@ -29,6 +29,6 @@
 
 Choose one download. The **x64 setup** installs for your Windows account. For the **portable ZIP**, extract to a writable folder, run `play\configure.cmd` once and open `Causeway.cmd`. Keep your existing play folder, saves, profiles and caches.
 
-With automatic updates enabled, Causeway downloads the verified ZIP quietly and installs it on a normal quit when the game and shader preparation are idle. The next start uses the new launcher. Managed layer updates are separate and can ask before rebuilding prepared pipelines. A custom build keeps its own layer. The new in-game controls require v52.
+With automatic updates enabled, Causeway downloads the verified ZIP quietly and installs it on a normal quit when the game and shader preparation are idle. The next start uses the new launcher. Managed layer updates are separate and can ask before rebuilding prepared pipelines. A custom build keeps its own layer. With a recognized v52 build, the launcher can show the new controls even if an older custom script has no lines for them. Your script stays intact.
 
 Bring your own legally obtained Xbox Series build 1.0.2.1. Neither download contains the game, DLSS, Streamline or SDL3. The installer is unsigned. Compare the download's SHA-256 with `SHA256SUMS`. See [installation help](https://github.com/Kam471/Causeway/blob/v2.2.0/docs/install.md) and [credits](https://github.com/Kam471/Causeway/blob/v2.2.0/CREDITS.md).

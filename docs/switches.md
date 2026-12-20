@@ -653,7 +653,7 @@ The eleven VODKA options below were tested as a group. This script sets each to 
 
 ## Layer v52
 
-These switches are read at launch. They do not change the shader cache key.
+These switches are read at launch. They do not change the shader cache key. If your script predates a v47–v52 control, a recognized layer can still use it. Causeway inserts your selection only in the generated run script and suspends that extra line when you roll back below the supporting version.
 
 | Switch | Default | Effect |
 |---|---|---|
