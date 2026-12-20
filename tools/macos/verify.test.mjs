@@ -11,6 +11,13 @@ import { checkKit, writeKit } from './kit.mjs'
 import { compare, filterFacts, readSummary } from './compare.mjs'
 import { hardware, newFolder, summarize, verify } from './verify.mjs'
 
+const depthFacts = {
+  d24ShaderClear: true, d24ShaderUpload: true, d24ShaderClone: true,
+  d24CopyClear: true, d24CopyUpload: true, d24CopyClone: true,
+  d32ShaderClear: true, d32ShaderUpload: true, d32ShaderClone: true,
+  d32CopyClear: true, d32CopyUpload: true, d32CopyClone: true,
+}
+
 function sandbox(t) {
   const home = mkdtempSync(join(tmpdir(), 'Causeway test home '))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -51,7 +58,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
         assert.deepEqual(readdirSync(env.HOME), [])
         result.stdout = 'Test layer unavailable.\nPlay unavailable.'; break
       case '--metal-check': result.stdout = 'Offscreen draw\n12 indexed render cases matched\nTexture uploads and sampling'; break
-      case 'shader-check': result.stdout = 'Offline shaders: 25 synthetic programs checked.\n'; break
+      case 'shader-check': result.stdout = 'Offline shaders: 26 synthetic programs checked.\n'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
       case 'metal-render':
@@ -61,6 +68,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
         result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true,"reportPairs":256}\n' : ''
+        if (args[1] === 'graphics') result.stdout = 'Guest facts: ' + JSON.stringify(depthFacts) + '\n'
         if (args[1] === 'memory') result.stdout = 'Guest facts: ' + JSON.stringify(memoryFacts) + '\n'
         if (args[1] === 'spatial') result.stdout = 'Guest facts: {"objects":2,"stereoMix":false,"outputRecovery":false,"sampleHz":48000,"maxFrames":480,"updates":48,"frames":23040}\n'
         if (args[1] === 'gamepads') result.stdout = 'Guest facts: {"nativePads":0,"snapshot":true,"slots":4,"packets":32,"hapticPads":0,"motorReplies":32,"hostVerified":true}\n'
@@ -305,6 +313,19 @@ test('kit source fields are bounded and file links cannot substitute for copied 
   assert.throws(() => checkKit(kit), /link/)
 })
 
+test('graphics preserves partial depth results and requires both formats and both paths', t => {
+  for (const bad of [false, undefined, 'true']) {
+    const { report } = fixture(sandbox(t), true, (result, tool, [action, stage]) => {
+      if (action === '--test-layer' && stage === 'graphics') {
+        result.stdout = 'Guest facts: ' + JSON.stringify({ ...depthFacts, d24CopyUpload: bad }) + '\nGuest test passed.'
+      }
+    })
+    assert.equal(report.steps['Wine graphics'], 'fail')
+    assert.equal(report.guest.graphics.d32ShaderClear, true)
+    assert.equal(report.guest.graphics.d24CopyUpload, bad === false ? false : undefined)
+  }
+})
+
 test('guest failures retain only typed facts from the current stage', t => {
   const home = sandbox(t)
   const { report } = fixture(home, true, (result, tool, [action, stage]) => {
@@ -344,7 +365,7 @@ test('rejects duplicate facts and a nonzero exit even with a success marker', t 
     if (stage === 'devices') result.stdout = 'Guest facts: {"controllers":4}\n'.repeat(2) + result.stdout
     if (stage === 'graphics') {
       result.status = 1
-      result.stdout = 'Guest facts: {"mesh":true}\n' + result.stdout
+      result.stdout = 'Guest facts: {"mesh":true}\nGuest test passed.'
     }
   })
   assert.deepEqual(report.guest, { memory: memoryFacts, graphics: { mesh: true } })

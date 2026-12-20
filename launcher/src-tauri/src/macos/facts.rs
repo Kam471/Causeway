@@ -283,6 +283,28 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["rgbWords", "rgbCases"],
             );
             observe(
+                r"D3D12: D32 depth, 1152 texels per pass\. Shader clear (true|false), upload (true|false), clone (true|false)\. Copy clear (true|false), upload (true|false), clone (true|false)\.",
+                &[
+                    "d32ShaderClear",
+                    "d32ShaderUpload",
+                    "d32ShaderClone",
+                    "d32CopyClear",
+                    "d32CopyUpload",
+                    "d32CopyClone",
+                ],
+            );
+            observe(
+                r"D3D12: D24 depth, 1152 texels per pass\. Shader clear (true|false), upload (true|false), clone (true|false)\. Copy clear (true|false), upload (true|false), clone (true|false)\.",
+                &[
+                    "d24ShaderClear",
+                    "d24ShaderUpload",
+                    "d24ShaderClone",
+                    "d24CopyClear",
+                    "d24CopyUpload",
+                    "d24CopyClone",
+                ],
+            );
+            observe(
                 r"D3D12: volume reads matched all (16384) texels across (4) writes \(split (true|false)\)\.",
                 &["volumeTexels", "volumeWrites", "volumeSplit"],
             );
@@ -351,6 +373,39 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn missing_depth_copies_stay_visible_even_if_shader_clear_works() {
+        let line = "D3D12: D24 depth, 1152 texels per pass. Shader clear true, upload false, clone false. Copy clear false, upload false, clone false.";
+        let result = extract(Action::Graphics, line);
+        assert_eq!(result["d24ShaderClear"], true);
+        for field in [
+            "d24ShaderClear",
+            "d24ShaderUpload",
+            "d24ShaderClone",
+            "d24CopyClear",
+            "d24CopyUpload",
+            "d24CopyClone",
+        ]
+        .into_iter()
+        .skip(1)
+        {
+            assert_eq!(result[field], false);
+        }
+        assert!(result.get("d32CopyUpload").is_none());
+        for invalid in [
+            format!("{line}\n{line}"),
+            line.replace("1152", "128"),
+            line.replace("clone true", "private")
+                .replace("clone false", "private"),
+        ] {
+            assert!(
+                extract(Action::Graphics, &invalid)
+                    .get("d24ShaderClear")
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn incomplete_graphics_report_preserves_work_and_negative_capabilities() {

@@ -21,6 +21,7 @@ use windows::{
 use crate::host;
 
 mod atomic;
+mod depth;
 mod images;
 mod rgb;
 mod volume;
@@ -789,6 +790,12 @@ pub fn check(present: bool) -> Result<()> {
     }
     let window = present.then(Window::new).transpose()?;
     draw(&device, window.as_ref()).context("synthetic D3D12 frame")?;
+    if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3
+        && !depth::check(&device).context("depth copies and shader reads")?
+    {
+        println!("D3D12: depth results disagree. On D3DMetal, compare the D24 and D32 paths and check the runtime version.");
+        missing.push("correct D24 and D32 depth copies and shader reads");
+    }
     println!(
         "D3D12: Wine shader helpers {}.",
         crate::wine_hlsl::enabled()
@@ -895,6 +902,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
     println!("D3D12: simulated queue loss recovered on WARP direct and compute queues.");
     let caps = crate::hostcaps::of(&device);
     if caps.shader_model >= D3D_SHADER_MODEL_6_6.0 && caps.binding_tier3 {
+        ensure!(depth::check(&device)?, "WARP depth readback differs");
         if host::enhanced_barriers(&device).is_ok() {
             volume::check(&device, false)?;
             volume::check(&device, true)?;

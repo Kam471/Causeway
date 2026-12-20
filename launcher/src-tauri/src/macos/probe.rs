@@ -175,6 +175,32 @@ impl Expectation {
                 umax,
             } => {
                 let facts = super::facts::extract(Action::Graphics, log);
+                ensure!(
+                    [
+                        "d32ShaderClear",
+                        "d32ShaderUpload",
+                        "d32ShaderClone",
+                        "d32CopyClear",
+                        "d32CopyUpload",
+                        "d32CopyClone"
+                    ]
+                    .iter()
+                    .all(|key| facts[*key] == true),
+                    "D32 depth results are missing or incorrect. Check the guest build and graphics runtime."
+                );
+                ensure!(
+                    [
+                        "d24ShaderClear",
+                        "d24ShaderUpload",
+                        "d24ShaderClone",
+                        "d24CopyClear",
+                        "d24CopyUpload",
+                        "d24CopyClone"
+                    ]
+                    .iter()
+                    .all(|key| facts[*key] == true),
+                    "D24 depth results are missing or incorrect. Check the guest build and graphics runtime."
+                );
                 // Keep a claimed native mesh tier accountable for its own
                 // readback. Only a driver reporting no tier may substitute
                 // the explicitly selected and fully tested alternative.
@@ -354,12 +380,24 @@ mod tests {
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
             D3D12: writable texture sizes matched all 4 mip views.\n\
+            D3D12: D32 depth, 1152 texels per pass. Shader clear true, upload true, clone true. Copy clear true, upload true, clone true.\n\
+            D3D12: D24 depth, 1152 texels per pass. Shader clear true, upload true, clone true. Copy clear true, upload true, clone true.\n\
             D3D12: volume reads matched all 16384 texels across 4 writes (split false).\n\
             D3D12: 64-bit image atomics matched 24 texels and 512 return values.\n\
             D3D12: translated and linked the synthetic mesh.\n\
             D3D12: translated mesh dispatch, fence and readback matched all 33153 pixels.\n\
             Guest checks passed.\n";
         graphics.verify(sample).unwrap();
+        assert!(
+            graphics
+                .verify(&sample.replace("D32 depth", "unsupported"))
+                .is_err()
+        );
+        assert!(
+            graphics
+                .verify(&sample.replace("Copy clear true", "Copy clear false"))
+                .is_err()
+        );
         assert!(
             graphics
                 .verify(&sample.replace("16384 texels", "8192 texels"))

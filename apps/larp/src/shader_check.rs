@@ -8,7 +8,7 @@ const PIXEL: u32 = 0;
 const VERTEX: u32 = 1;
 const COMPUTE: u32 = 5;
 const MESH: u32 = 13;
-const PROGRAMS: usize = 25;
+const PROGRAMS: usize = 26;
 
 fn check_stage(bytes: &[u8], stage: u32) -> Result<()> {
     let shader = Container::parse(bytes)?;
@@ -68,6 +68,7 @@ fn check(mut validator: Option<Validator>) -> Result<usize> {
         COMPUTE,
         emit::image_atomic_umax_probe(),
     )?;
+    program("depth plane loads", COMPUTE, emit::depth_program())?;
     program("ray copy", COMPUTE, emit::ray_copy_program())?;
     program(
         "software ray traversal",

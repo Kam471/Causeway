@@ -1,0 +1,384 @@
+//! WinMac 9f4adbb9 reports a split between sampled and copied D24 data
+//! on D3DMetal 3. Check the two routes separately and include a D32
+//! control. Never infer success from a clear or a single sentinel pixel.
+use super::*;
+
+const WIDTH: usize = 72;
+const HEIGHT: usize = 16;
+const PIXELS: usize = WIDTH * HEIGHT;
+const PASSES: usize = 3;
+const SAMPLES: usize = PASSES * PIXELS;
+const CLEAR: f32 = 0.75;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plane {
+    D32,
+    D24,
+}
+
+impl Plane {
+    fn formats(self) -> (DXGI_FORMAT, DXGI_FORMAT, DXGI_FORMAT) {
+        match self {
+            Self::D32 => (
+                DXGI_FORMAT_R32_TYPELESS,
+                DXGI_FORMAT_D32_FLOAT,
+                DXGI_FORMAT_R32_FLOAT,
+            ),
+            Self::D24 => (
+                DXGI_FORMAT_R24G8_TYPELESS,
+                DXGI_FORMAT_D24_UNORM_S8_UINT,
+                DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+            ),
+        }
+    }
+
+    fn bits(self, pass: usize, i: usize) -> u32 {
+        // For the clear, rounding and truncation of (2^24-1)*0.75 agree.
+        // The upload spans both halves of the range. Avoid zero, so a
+        // discarded write cannot accidentally pass.
+        let n = ((i % WIDTH) * 13 + (i / WIDTH) * 7) as u32;
+        match (self, pass) {
+            (Self::D32, 0) => CLEAR.to_bits(),
+            (Self::D24, 0) => 0x00bf_ffff,
+            (Self::D32, _) => ((((n * 3 % 1024) * 2 + 1) as f32) / 2048.).to_bits(),
+            (Self::D24, _) => (n * 15319 + 98211) & 0x00ff_ffff,
+        }
+    }
+
+    fn value(self, bits: u32) -> f32 {
+        match self {
+            Self::D32 => f32::from_bits(bits),
+            Self::D24 => bits as f32 / 16_777_215.,
+        }
+    }
+
+    fn matches(self, sample: u32, copied: u32, expected: u32) -> (bool, bool) {
+        match self {
+            Self::D32 => (sample == expected, copied == expected),
+            // The X8 part of the depth copy is undefined. A UNORM read
+            // can round by one f32 ulp. Retain exact 24-bit copy checks.
+            Self::D24 => (
+                (f32::from_bits(sample) - self.value(expected)).abs() <= f32::EPSILON,
+                copied & 0x00ff_ffff == expected,
+            ),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Results {
+    sampled: [bool; PASSES],
+    copied: [bool; PASSES],
+}
+
+impl Results {
+    fn matched(&self) -> bool {
+        self.sampled == [true; PASSES] && self.copied == [true; PASSES]
+    }
+
+    fn report(&self, plane: Plane) {
+        let [a, b, c] = self.sampled;
+        let [d, e, f] = self.copied;
+        println!(
+            "D3D12: {plane:?} depth, {PIXELS} texels per pass. Shader clear {a}, upload {b}, clone {c}. Copy clear {d}, upload {e}, clone {f}."
+        );
+    }
+}
+
+fn inspect(plane: Plane, stride: usize, words: &[u32]) -> Result<Results> {
+    ensure!(
+        stride >= WIDTH && stride <= 4096 && words.len() == SAMPLES + PASSES * HEIGHT * stride,
+        "unexpected depth readback dimensions"
+    );
+    let mut results = Results {
+        sampled: [true; PASSES],
+        copied: [true; PASSES],
+    };
+    for pass in 0..PASSES {
+        for i in 0..PIXELS {
+            let offset = (pass * HEIGHT + i / WIDTH) * stride + i % WIDTH;
+            let (shader, copy) = plane.matches(
+                words[pass * PIXELS + i],
+                words[SAMPLES + offset],
+                plane.bits(pass, i),
+            );
+            results.sampled[pass] &= shader;
+            results.copied[pass] &= copy;
+        }
+    }
+    Ok(results)
+}
+
+fn footprint(
+    device: &ID3D12Device,
+    desc: &D3D12_RESOURCE_DESC,
+) -> Result<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> {
+    let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    let (mut rows, mut bytes, mut size) = (0, 0, 0);
+    // SAFETY: one result slot for depth plane zero. Never include the
+    // independently laid out stencil plane in an upload or readback.
+    unsafe {
+        device.GetCopyableFootprints(
+            desc,
+            0,
+            1,
+            0,
+            Some(&mut layout),
+            Some(&mut rows),
+            Some(&mut bytes),
+            Some(&mut size),
+        );
+    }
+    let f = layout.Footprint;
+    ensure!(
+        layout.Offset == 0
+            && f.Width == WIDTH as u32
+            && f.Height == HEIGHT as u32
+            && f.Depth == 1
+            && f.RowPitch.is_multiple_of(256)
+            && (WIDTH as u32 * 4..=16384).contains(&f.RowPitch)
+            && rows == HEIGHT as u32
+            && bytes == WIDTH as u64 * 4
+            && (bytes..=u64::from(f.RowPitch) * rows as u64).contains(&size),
+        "invalid depth plane footprint"
+    );
+    Ok(layout)
+}
+
+// Borrow a buffer only through the synchronous CopyTextureRegion call.
+unsafe fn rows(
+    buffer: &ID3D12Resource,
+    layout: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    offset: usize,
+) -> D3D12_TEXTURE_COPY_LOCATION {
+    D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: the caller retains the buffer through submission.
+        pResource: unsafe { std::mem::transmute_copy(buffer) },
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: offset as u64,
+                ..layout
+            },
+        },
+    }
+}
+
+fn test(device: &ID3D12Device, plane: Plane) -> Result<Results> {
+    let (texture_format, dsv_format, srv_format) = plane.formats();
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: WIDTH as u64,
+        Height: HEIGHT as u32,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: texture_format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+        ..Default::default()
+    };
+    let layout = footprint(device, &desc)?;
+    let stride = layout.Footprint.RowPitch as usize / 4;
+    let length = SAMPLES + PASSES * HEIGHT * stride;
+    let mut data = vec![0u32; HEIGHT * stride];
+    for i in 0..PIXELS {
+        data[i / WIDTH * stride + i % WIDTH] = plane.bits(1, i);
+    }
+    let input = upload(device, &data)?;
+    let dst = D3D12_RESOURCE_STATE_COPY_DEST;
+    let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    let sampled = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    let depth_write = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    let heap = D3D12_HEAP_TYPE_DEFAULT;
+    let original = resource(device, heap, &desc, depth_write)?;
+    let duplicate = resource(device, heap, &desc, dst)?;
+    let output = buffer(device, heap, write, (SAMPLES * 4) as u64)?;
+    let readback = buffer(device, D3D12_HEAP_TYPE_READBACK, dst, (length * 4) as u64)?;
+    let root = images::root(device, true)?;
+    let pso = compute_pipeline(device, &root, larp_shader::emit::depth_program())?;
+    let direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    // SAFETY: typed views match the two identical typeless depth textures.
+    // All depth copies cover a full subresource. Dispatches write disjoint
+    // ranges. The texture rows follow the shader data at 512-byte aligned
+    // offsets. All resources and descriptors live through the fence.
+    unsafe {
+        // Initialize the entire readback, including padding that a
+        // texture copy can leave untouched, before GPU ownership begins.
+        let mut start = std::ptr::null_mut();
+        readback.Map(0, Some(&D3D12_RANGE::default()), Some(&mut start))?;
+        ensure!(!start.is_null(), "cannot initialize depth results");
+        start.write_bytes(0xff, length * 4);
+        readback.Unmap(0, None);
+        let dsv: ID3D12DescriptorHeap =
+            device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+                NumDescriptors: 1,
+                ..Default::default()
+            })?;
+        let view = dsv.GetCPUDescriptorHandleForHeapStart();
+        device.CreateDepthStencilView(
+            &original,
+            Some(&D3D12_DEPTH_STENCIL_VIEW_DESC {
+                Format: dsv_format,
+                ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            }),
+            view,
+        );
+        let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        let srvs: ID3D12DescriptorHeap =
+            device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: 2,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                ..Default::default()
+            })?;
+        let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: srv_format,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
+        };
+        let mut slot = srvs.GetCPUDescriptorHandleForHeapStart();
+        for texture in [&original, &duplicate] {
+            device.CreateShaderResourceView(texture, Some(&srv), slot);
+            slot.ptr += device.GetDescriptorHandleIncrementSize(kind) as usize;
+        }
+        let queue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())?;
+        let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(direct)?;
+        let list: ID3D12GraphicsCommandList =
+            device.CreateCommandList(0, direct, &allocator, &pso)?;
+        list.SetDescriptorHeaps(&[Some(srvs.clone())]);
+        list.SetComputeRootSignature(&root);
+        let clear = if plane == Plane::D24 {
+            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL
+        } else {
+            D3D12_CLEAR_FLAG_DEPTH
+        };
+        list.ClearDepthStencilView(view, clear, CLEAR, 0x96, None);
+        for (pass, texture) in [&original, &original, &duplicate].into_iter().enumerate() {
+            if pass == 1 {
+                list.ResourceBarrier(&[host::transition(texture, src, dst)]);
+                list.CopyTextureRegion(
+                    &images::texels(texture),
+                    0,
+                    0,
+                    0,
+                    &rows(&input, layout, 0),
+                    None,
+                );
+            } else if pass == 2 {
+                list.CopyResource(&duplicate, &original);
+            }
+            let before = if pass == 0 { depth_write } else { dst };
+            list.ResourceBarrier(&[host::transition(texture, before, sampled)]);
+            let constants = [WIDTH as u32, u32::from(pass == 2), 0, 0];
+            list.SetComputeRootUnorderedAccessView(
+                0,
+                output.GetGPUVirtualAddress() + (pass * PIXELS * 4) as u64,
+            );
+            list.SetComputeRoot32BitConstants(1, 4, constants.as_ptr().cast(), 0);
+            list.Dispatch(WIDTH as u32 / 8, HEIGHT as u32 / 8, 1);
+            list.ResourceBarrier(&[host::transition(texture, sampled, src)]);
+            let offset = (SAMPLES + pass * HEIGHT * stride) * 4;
+            list.CopyTextureRegion(
+                &rows(&readback, layout, offset),
+                0,
+                0,
+                0,
+                &images::texels(texture),
+                None,
+            );
+        }
+        list.ResourceBarrier(&[host::transition(&output, write, src)]);
+        list.CopyBufferRegion(&readback, 0, &output, 0, (SAMPLES * 4) as u64);
+        let (_, _, _, _, _, _, _, _, readback) = submit(
+            queue,
+            fence,
+            allocator,
+            list,
+            (
+                root, pso, dsv, srvs, input, original, duplicate, output, readback,
+            ),
+        )?;
+        let mut ptr = std::ptr::null_mut();
+        readback.Map(0, None, Some(&mut ptr))?;
+        ensure!(!ptr.is_null(), "cannot map depth results");
+        let result = inspect(
+            plane,
+            stride,
+            std::slice::from_raw_parts(ptr.cast(), length),
+        );
+        readback.Unmap(0, Some(&D3D12_RANGE::default()));
+        result
+    }
+}
+
+pub(super) fn check(device: &ID3D12Device) -> Result<bool> {
+    let mut ok = true;
+    for plane in [Plane::D32, Plane::D24] {
+        let result = test(device, plane).with_context(|| format!("{plane:?} depth probe"))?;
+        result.report(plane);
+        ok &= result.matched();
+    }
+    Ok(ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STRIDE: usize = 128;
+    fn reference(plane: Plane) -> Vec<u32> {
+        let mut data = vec![u32::MAX; SAMPLES + PASSES * HEIGHT * STRIDE];
+        for pass in 0..PASSES {
+            for i in 0..PIXELS {
+                let bits = plane.bits(pass, i);
+                data[pass * PIXELS + i] = plane.value(bits).to_bits();
+                let high = if plane == Plane::D24 { 0xb300_0000 } else { 0 };
+                data[SAMPLES + (pass * HEIGHT + i / WIDTH) * STRIDE + i % WIDTH] = bits | high;
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn copy_and_sample_checks_report_each_failure_independently() {
+        for plane in [Plane::D24, Plane::D32] {
+            let mut data = reference(plane);
+            assert!(inspect(plane, STRIDE, &data).unwrap().matched());
+            data[PIXELS - 1] = f32::NAN.to_bits();
+            data[2 * PIXELS] = 0;
+            data[SAMPLES + HEIGHT * STRIDE + WIDTH - 1] = 0;
+            let observed = inspect(plane, STRIDE, &data).unwrap();
+            assert!(!observed.matched());
+            assert_eq!(observed.sampled, [false, true, false]);
+            assert_eq!(observed.copied, [true, false, true]);
+            assert!(inspect(plane, WIDTH - 1, &data).is_err());
+            assert!(inspect(plane, STRIDE, &data[1..]).is_err());
+        }
+    }
+
+    #[test]
+    fn clear_rounding_agrees_and_no_upload_texel_can_match_a_clear_or_zero() {
+        let exact = f64::from(CLEAR) * f64::from(0xff_ffff);
+        assert_eq!(exact.trunc(), exact.round());
+        assert_eq!(Plane::D24.bits(0, 0), exact as u32);
+        for plane in [Plane::D24, Plane::D32] {
+            for i in 0..PIXELS {
+                let value = plane.value(plane.bits(1, i));
+                assert!(value > 0. && value < 1. && value != CLEAR);
+            }
+        }
+    }
+}

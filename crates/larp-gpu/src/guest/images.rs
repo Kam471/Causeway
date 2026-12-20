@@ -383,7 +383,7 @@ fn run(device: &ID3D12Device, test: Test) -> Result<()> {
 }
 
 // The two borrowed copy descriptors only live through CopyTextureRegion.
-unsafe fn texels(texture: &ID3D12Resource) -> D3D12_TEXTURE_COPY_LOCATION {
+pub(super) unsafe fn texels(texture: &ID3D12Resource) -> D3D12_TEXTURE_COPY_LOCATION {
     D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: the caller keeps texture alive through the synchronous call.
         pResource: unsafe { std::mem::transmute_copy(texture) },

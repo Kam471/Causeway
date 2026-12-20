@@ -141,7 +141,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
   }
   if (armCLI) {
     step('Offline shaders', cli, ['shader-check'], {
-      accept: text => text.trim() === 'Offline shaders: 25 synthetic programs checked.',
+      accept: text => text.trim() === 'Offline shaders: 26 synthetic programs checked.',
     })
     step('Hardware', cli, ['metal-info'], { accept(text) {
       report.hardware = hardware(text)
@@ -217,6 +217,16 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
             if (line.length > 4096 || lines.length > 1 || lines[0]?.startsWith('Guest facts: ')) return false
             const facts = filterFacts(name, JSON.parse(line.slice('Guest facts: '.length)))
             if (Object.keys(facts).length) report.guest[name] = facts
+          }
+          if (name === 'graphics') {
+            const g = report.guest.graphics
+            for (const depth of ['d24', 'd32']) {
+              for (const path of ['Shader', 'Copy']) {
+                for (const pass of ['Clear', 'Upload', 'Clone']) {
+                  if (g?.[depth + path + pass] !== true) return false
+                }
+              }
+            }
           }
           if (name === 'memory') {
             const m = report.guest.memory

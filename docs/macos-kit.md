@@ -29,7 +29,7 @@ node Tools/verify.mjs --kit
 ```
 
 The report includes **Offline shaders**. Run `Tools/larp shader-check` to check the
-25 synthetic programs separately. This step uses no game, Wine, Metal device or toolkit.
+26 synthetic programs separately. This step uses no game, Wine, Metal device or toolkit.
 
 Use the same ZIP on both Macs. The report records the source revision and guest build
 profile. It does not measure game performance. A debug guest is for diagnostics only.
@@ -67,6 +67,10 @@ and guest checks from Terminal after saving those choices, run
 ```sh
 node Tools/verify.mjs --kit --wine
 ```
+
+In the graphics results, check D32 and D24 separately. Each needs three shader
+reads and three raw copies after a clear, an upload and a texture copy. Include the
+graphics runtime version if any of these fail.
 
 The kit also checks the image loader. The guest maps a small built-in test program
 in a fresh temporary folder, checks one import and four worker threads, then removes it.

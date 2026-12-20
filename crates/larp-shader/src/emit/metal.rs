@@ -4,6 +4,8 @@ use super::shader::Shader;
 
 mod atomic;
 mod umax;
+mod depth;
+pub use depth::depth_program;
 mod volume;
 /// The low two bits of the per-slot raw offset are free because all
 /// offsets are multiples of four. A table's inline byte offset is also

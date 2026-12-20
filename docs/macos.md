@@ -141,11 +141,11 @@ Keep game files, prefixes and outputs outside the checkout. See the [asset polic
 
 ### Check shader translation offline
 
-On macOS and Linux, `target/release/larp shader-check` creates 25 synthetic
+On macOS and Linux, `target/release/larp shader-check` creates 26 synthetic
 programs in memory. It checks the DXIL containers, stage identifiers and
 pipeline metadata. The set covers linked mesh and depth programs, pixel
 output, direct and batched compute replay, indirect arguments, ray preparation
-and traversal, 3D textures, writable mip dimensions, three-channel buffers
+and traversal, depth loads, 3D textures, writable mip dimensions, three-channel buffers
 and native, emulated and grouped 64-bit image updates. It needs no files from a game, Wine,
 graphics driver or external compiler. The [portable kit](macos-kit.md)
 runs this check with `Tools/larp`.
@@ -355,7 +355,18 @@ and third frames it builds a fresh swap chain for the same window. This simulate
 a lost submission without provoking a GPU timeout. The check does not establish
 how a particular Mac driver will respond after a real GPU fault.
 
-On Shader Model 6.6 with binding tier 3, a compute shader queries four writable
+On Shader Model 6.6 with binding tier 3, the [depth test](../crates/larp-gpu/src/guest/depth.rs)
+reads 1,152 texels per pass. A shader and a raw copy each check a depth clear,
+a patterned upload and a copy to another texture. Compare **D32** and **D24**.
+A pass needs all twelve results. D24 copies ignore the unused high byte.
+The check uses 0.75 for the clear because truncation and rounding agree there.
+
+If D32 succeeds and D24 only succeeds for the shader after a clear, check
+your D3DMetal version. [WinMac](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/docs/macos.md)
+reports that pattern on 3.0 and working copies on 4.0 beta 3. That observation
+comes from WinMac. Repeat the same check after changing runtimes.
+
+A compute shader also queries four writable
 views into one 515 × 259 texture. The GPU must report 515 × 259, 257 × 129,
 128 × 64 and 64 × 32. The check runs with the selected profile. A failure
 identifies the first incorrect level. The report includes the explicit level
