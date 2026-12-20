@@ -1,31 +1,25 @@
-## Causeway 2.2.2 · Layer v54
+## Causeway 2.3.0 · Layer v55
 
-**Direct NGX now spaces the first frame in each generated group.** On one RTX 5070 Ti system at 4×, p95 output spacing fell from 19.34 to 10.98 ms across four clean pairs. Reported output averaged 114.15 and 115.40 FPS. These are submission times. They tell us how evenly the application sent frames, with no measurement of the physical display.
+**Try a different setup for one run.** In **Profiles → Details**, review the switches and frame cap, then choose **Play once**. Your usual profile is ready for the next start. A trial uses solo play and checks for changes again before launching.
 
-**Already using Streamline?** Keep your settings. This release leaves your provider and frame cap alone.
+### Play your way
 
-### During play
+- **Lagoon** adds a painted waterfront and one-click shortcuts to Graphics, Controls, Weather, Co-op and Favorites. **Compact** frees space in small windows. Choose **Classic** for the original view. All three are in **Settings → Appearance**.
+- The sunset bridge moves once at startup without holding up Play. Windows and launcher motion preferences both work.
+- Undo and redo up to 20 recent switch and frame cap edits with **Ctrl+Z**, **Ctrl+Y** and **Ctrl+Shift+Z**. Text fields keep native undo. If the file has changed elsewhere, Causeway asks you to review the new state.
 
-- In **FPS monitor**, choose **Output gaps** when available. Freeze the graph to check an individual interval. Direct NGX, FSR and MVFG can report separate submissions. Streamline still shows rendered frame times and its reported output count.
-- After a run, open the timeline and jump to the longest gap. Match the same mode and multiplier when comparing output intervals.
-- Turn off **Space NGX groups** to restore the earlier direct timing. The layer keeps GPU completion checks in both modes.
-- In **Graphics**, **Reflex wait** defaults to **On**. With NVIDIA Reflex active, **Adaptive** skips the wait only while the queue is empty. **Skip** can increase input lag. All three keep frame markers enabled.
+### Controllers and keyboards
 
-### Profiles and run history
+- **Play → Controls → Test and tune** lets you check a controller before starting the game. Rest it flat, measure drift, adjust each stick and the triggers, then preview the response before saving.
+- Swap A/B, X/Y or both. Adjust vibration separately from trigger resistance. With the built-in keyboard layout, **Left Alt + WASD** can work as the D-pad.
+- **Button prompts** separates **Live** from **At startup**. You can also keep keyboard, Xbox or PlayStation icons. Changing the symbols leaves the input layout alone.
 
-- When an F10 value takes priority, choose **Review** next to the affected setting. Even if you dismissed the banner, the launcher reopens it with only that row selected. Confirm to hand the setting back to the launcher, or leave it alone. The generator row warns if a saved Streamline choice may fall back to NGX.
-- The controller deadzone editor explains the 90% limit and keeps the special XInput default separate from a manual percentage.
-- In **Profiles**, open **Details** to see what would change, rename or duplicate a setup, or replace it with current choices. Saving over an entry requires a fresh preview. Unavailable choices stay visible in the review.
-- **Share graphics** exports the graphics choices you review. Importing creates a new inactive profile. You can inspect or delete it before changing anything. The file omits personal paths, bindings, add-ons, display settings, and calibration.
-- In **Graphics**, see the internal render dimensions before switching scale. **PC setup → Check apps** asks Windows once which other apps may be using video memory. Hide the list or leave the panel to clear it. No process is closed.
-- **Compare sessions** shows the requested generation mode and starting cap separately from the provider's last output. It flags dissimilar settings, uneven coverage, and incomplete sessions. Export both results as a CSV without dates, paths or local labels.
-- **Quiet while playing** pauses background activity indicators and controller polling. FPS readings and notifications continue. PC setup also keeps focus when a delayed recommendation arrives.
-- In a small window, the side menu scrolls independently. The Play button stays in view and the output size has room for the full resolution.
+### Layer
 
-### Setup and recovery
+- A graphics wait can finish as soon as the requested signal arrives. Urgent reads win equal-service ties. The layer reuses valid placement ranges, avoids repeat upload scans and can merge GPU writeback without building a temporary list.
+- A failed allocation no longer wraps the memory counter. Windows text files that start with a UTF-8 marker retain their first pipeline entry.
+- Direct NGX at 4× can space the start of each frame group more evenly. The p99 gap fell from 13.09 to 11.58 ms on average across 5 of 12 pairs on one PC. Mean Reflex PC time rose from 104.24 to 105.34 ms. The timing adjustment applies only to Direct NGX 4×. The numbers describe submissions, which may differ from display timing.
 
-- The first graphics memory layout takes less CPU time with alias packing. Six placement checks matched all original addresses. This change concerns setup and resets.
-- The layer can read F10 scale names as well as numbers. Crash headers and details are appended together where possible.
-- There is no shader key change in this update. Keep your play folder. Custom launch scripts keep their selected layer until you update it.
+Keep your current play folder, saves and settings. This update leaves your frame generator and frame cap alone. The shader cache key is unchanged.
 
-[Measurements](https://github.com/Kam471/Causeway/blob/v2.2.2/docs/performance.md#reading-output-gaps) · [Switches](https://github.com/Kam471/Causeway/blob/v2.2.2/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.2.2/CREDITS.md)
+[Measurements](https://github.com/Kam471/Causeway/blob/v2.3.0/docs/performance.md#layer-v55-measured-on-one-pc) · [Switches](https://github.com/Kam471/Causeway/blob/v2.3.0/docs/switches.md) · [Credits](https://github.com/Kam471/Causeway/blob/v2.3.0/CREDITS.md)

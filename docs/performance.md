@@ -41,6 +41,45 @@ Use **Freeze** to inspect a gap, or open a saved run and jump to the longest one
 
 The counts under 4 ms and over 16.67 ms use fixed thresholds. At 60 FPS, an interval close to 16.67 ms is normal. Compare the same route and multiplier, and check the game’s own frame time too. Turn off **Output intervals** to skip collection.
 
+### Layer v55 measured on one PC
+
+Direct NGX at 4× now accounts for time already spent on the copy before a group starts. A slow source frame can leave too much time between the first two submissions. The new path shares some of the delay between the two gaps. Switch off **LARP_NGX_OVERLAP** to compare with v54. Keep **LARP_NGX_HANDOFF** on for that comparison. This timing change leaves direct 2×, direct 3× and Streamline alone.
+
+The same 30-second city flight ran on an RTX 5070 Ti at 5120 × 1440 with Ray Reconstruction at 50%, a cap of 30 and the usual single-player add-ons. Both sides had a warm shader cache. The numbers are means of the per-run readings. Output p95 and p99 refer to gaps reported by the presentation hook. Render p95 and p99 describe the time between base frames. PC time is the median of complete Reflex report windows after the first four seconds. The tests exclude whole pairs with background activity flagged by the recorder, foreground time below 98%, a failed run or mismatched preparation.
+
+| Direct NGX 4× | Pairs retained | Rendered FPS | Reported FPS | Render p95 | Output p95 | Output p99 | Reflex PC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Development build | 3 of 15 | 28.76 → 28.86 | 115.04 → 115.45 | 37.61 → 37.59 ms | 10.54 → 10.16 ms | 12.21 → 10.89 ms | 103.24 → 102.72 ms |
+| Release build | 5 of 12 | 28.42 → 28.45 | 113.67 → 113.81 | 38.44 → 38.48 ms | 11.04 → 10.44 ms | 13.09 → 11.58 ms | 104.24 → 105.34 ms |
+
+On the release build, the p99 gap fell in 5 of 5 retained pairs. Output p95 fell in 4 of 5. Reflex PC time fell in 1 of 5. The sample is small. The recorder measures time between submissions. Physical display timing and button-to-screen delay require separate equipment. Gaps longer than 12.5 ms (1.5 times the 120 FPS target interval) fell from 271 of 16,408 to 51 of 16,320. Average Reflex PC time rose by 1.10 ms.
+
+Seven pairs were excluded. In two of them the old-timing run failed, once with an early title breakpoint and once when the scripted camera could not start. The other five pairs had background activity. Eight attempts after the breakpoint reached the camera stage without a second breakpoint. The cause is unresolved.
+
+Four longer tests on a 172-second scripted road camera path kept the game in front and recorded 4× generation across all 670 busy samples. The recorder flagged background activity on all four. They count as functional checks only.
+
+A second test used Streamline with the same 30 FPS cap, 4× generation and Ray Reconstruction. It turned **LARP_FENCE_TARGET**, **LARP_URGENT_READS**, **LARP_STREAMED_RANGES** and **LARP_UPLOAD_CURSOR** off and on together. 3 of 18 pairs passed the same filters.
+
+| Streamline 4× | Rendered FPS | Reported FPS | Render p95 | Render p99 | Reflex PC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four switches off → on | 29.08 → 29.07 | 116.34 → 116.28 | 40.41 → 40.68 ms | 46.15 → 48.55 ms | 64.39 → 65.31 ms |
+
+Render p95 fell in 1 of the 3 retained pairs. Render p99 fell in 1 of 3. This comparison cannot separate the contribution of each switch. Rendered frames over 50 ms rose from 9 of 2,544 to 21 of 2,487. Three pairs had a failed camera or route setup. Background activity ruled out twelve more.
+
+A separate check added a 12-second conditioning flight before each 30-second recording. Both passes had to finish. The second pass had to meet the original recording limits. The first five seconds of that pass still count. Each row changes only the switches named, with all other v55 changes enabled.
+
+| Streamline after conditioning, off → on | Pairs retained | Rendered FPS | Render p95 | Render p99 | Frames over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All four | 4 of 6 | 29.15 → 29.17 | 38.65 → 39.34 ms | 41.96 → 45.05 ms | 2 of 3,352 → 12 of 3,351 |
+| Urgent reads | 2 of 6 | 29.27 → 29.42 | 39.71 → 38.24 ms | 44.84 → 41.42 ms | 6 of 1,726 → 1 of 1,736 |
+| Placement ranges and upload scans | 2 of 4 | 29.03 → 28.98 | 39.18 → 39.59 ms | 42.04 → 42.51 ms | 0 of 1,714 → 2 of 1,659 |
+
+One pair accounts for all ten additional slow frames in the first row. Reflex results were variable. One run had just one valid latency window, so this test cannot establish a latency benefit. The logs confirm the placement and upload choices. They show no entry into the optional fence wait on these routes. Unit tests cover the publication condition. The two retained upload pairs both ran with the changes enabled first. The two opposite-order pairs were flagged. That leaves order and impact hard to separate.
+
+When read priority was the only change, render p99 fell in both clean pairs and rose in all four flagged pairs. Across all six pairs the absolute difference between mean p99 values was under 0.02 ms.
+
+These short routes do not establish a frame rate or latency gain from the storage or wait switches. If a run regresses, compare with **LARP_URGENT_READS**, **LARP_UPLOAD_CURSOR**, **LARP_STREAMED_RANGES** and **LARP_FENCE_TARGET** set to `0`, then re-enable one at a time.
+
 ### Layer v54 measured on one PC
 
 The same warm 30-second flight ran with the new group handoff disabled and enabled. The test used a 5120 × 1440 render target on a GeForce RTX 5070 Ti, with the regular single-player add-ons active. The 3× test used DLSS Super Resolution at 40% with a 40 FPS cap. The others used Ray Reconstruction at 50% with a 30 FPS cap. Read **across** a row. The 3× and 4× rows use different settings.
