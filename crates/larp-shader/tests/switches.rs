@@ -17,6 +17,10 @@ const NOT_IN_KEY: &[(&str, &str)] = &[
         "the resolved profile and UAV size choice enter shader_cache::build through metal_cache_tag only when they change the emitted program",
     ),
     (
+        "LARP_METAL_LOCK_BALLOT",
+        "metal_cache_tag selects the ballot variant only when image locks are in use",
+    ),
+    (
         "LARP_METAL_ATOMIC_LOCKS",
         "keyed by metal_cache_tag on D3DMetal when the emulation changes the translated program",
     ),

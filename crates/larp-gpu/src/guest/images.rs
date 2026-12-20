@@ -48,6 +48,7 @@ pub(super) fn check(device: &ID3D12Device, caps: &crate::hostcaps::Caps) -> Resu
     let enabled = emit::metal_uav_size();
     let locked = emit::metal_atomic_locks();
     println!("D3D12: 64-bit image atomic emulation {locked}.");
+    println!("D3D12: image lock ballot {}.", locked && emit::metal_lock_ballot());
     println!("D3D12: explicit writable texture level {enabled}.");
     if caps.shader_model < D3D_SHADER_MODEL_6_6.0 || !caps.binding_tier3 {
         println!(

@@ -775,6 +775,12 @@ The opt-in path implements workarounds based on
   mesh. The smaller compute limit of 1,048,576 still dropped four writes in
   a Windows WARP run. No finite bound guarantees progress. Check the log for `64-bit image updates dropped` if pixels are missing.
   Turning this off (`LARP_METAL_ATOMIC_LOCKS=0`) restores native instructions.
+  **Check all waiting lanes** uses all four words of the GPU wave ballot
+  before the next retry. WinMac reported a hang with the shorter vote on
+  an M1 Max. To compare, disable the setting or use
+  `LARP_METAL_LOCK_BALLOT=0`. The switch only affects emulated updates.
+  The graphics report includes `lockBallot` and checks it against the
+  selected D3DMetal settings.
   Changing this option rebuilds D3DMetal shaders on demand. Windows and other
   Wine profiles keep their caches.
 - Use the existing unsupported-depth-bounds path. The draw passes at all depths for

@@ -159,6 +159,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_METAL_VOLUME_READS = "0"  # D3DMetal: keep writable to readable 3D texture transitions in the original queue call.
 # $env:LARP_METAL_UAV_SIZE = "0"  # Restore implicit writable texture levels on Wine with D3DMetal
 # $env:LARP_METAL_ATOMIC_LOCKS = "0"  # Restore native 64-bit image atomics on Wine with D3DMetal
+# $env:LARP_METAL_LOCK_BALLOT = "0"  # D3DMetal: use the shorter image lock vote
 # $env:LARP_WINE_HLSL = "0"  # on by default under Wine. Use Wine-compatible screen, overlay, compute and ray preparation helpers.
 # $env:LARP_DRIVER_CACHE_TRIM = "60"  # seconds between NVIDIA cache checks. Automatic uses 60 on Windows and 0 under Wine.
 # $env:LARP_MAP_DRAG_RELEASE = "0"  # on by default (larpcity PR #6921, tasoby with s-shipkov): a world-map drag let go outside the window stops panning at the next move instead of sticking until the next click; uncomment for the old drag-until-next-button-up

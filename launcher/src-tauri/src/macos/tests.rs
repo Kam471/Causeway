@@ -347,6 +347,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_volume
             && !old.legacy_size
             && !old.legacy_atomics
+            && !old.legacy_ballot
             && !old.legacy_stores
             && !old.legacy_tls
             && !old.legacy_zero
@@ -385,6 +386,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_METAL_VOLUME_READS"
         || k == "LARP_METAL_UAV_SIZE"
         || k == "LARP_METAL_ATOMIC_LOCKS"
+        || k == "LARP_METAL_LOCK_BALLOT"
         || k == "LARP_WINE_HLSL"
         || k == "ROSETTA_ADVERTISE_AVX"
         || k == "LARP_PIPELINE_WORKERS")
@@ -415,6 +417,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_volume: true,
         legacy_size: true,
         legacy_atomics: true,
+        legacy_ballot: true,
         legacy_stores: true,
         legacy_tls: true,
         legacy_zero: true,
@@ -475,6 +478,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_VOLUME_READS"], "0");
         assert_eq!(env["LARP_METAL_UAV_SIZE"], "0");
         assert_eq!(env["LARP_METAL_ATOMIC_LOCKS"], "0");
+        assert_eq!(env["LARP_METAL_LOCK_BALLOT"], "0");
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
         assert_eq!(env["LARP_WINE_TLS_UNLOAD"], "0");
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");

@@ -10,6 +10,10 @@ use super::locks;
 /// compare/exchange with one winning lane per column.
 /// In emulated mode a zeroed raw UAV of size LOCK_BYTES is required at slot 1.
 pub fn image_atomic_probe(locked: bool) -> Vec<u8> {
+    probe(locked, super::metal_lock_ballot())
+}
+
+fn probe(locked: bool, ballot: bool) -> Vec<u8> {
     let mut s = Shader::new(false);
     s.threads = Some([32, 1, 1]);
     let mut b = s.entry;
@@ -50,6 +54,7 @@ pub fn image_atomic_probe(locked: bool) -> Vec<u8> {
                     value,
                     compare,
                 },
+                ballot,
             )
         };
         let first = update(zero, 0, add, None);
@@ -111,8 +116,10 @@ pub(super) fn halves(s: &mut Shader, b: usize, pair: V) -> [V; 2] {
 
 #[test]
 fn atomic_probe_is_well_formed() {
-    for locked in [false, true] {
-        let mut image = image_atomic_probe(locked);
+    assert_eq!(probe(false, true), probe(false, false));
+    assert_ne!(probe(true, true), probe(true, false));
+    for (locked, ballot) in [(false, true), (true, true), (true, false)] {
+        let mut image = probe(locked, ballot);
         let container = crate::Container::parse(&image).unwrap();
         let flags = container.part(crate::FourCC::SFI0).unwrap().data;
         let features = u64::from_le_bytes(flags.try_into().unwrap());

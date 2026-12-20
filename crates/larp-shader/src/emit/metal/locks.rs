@@ -73,7 +73,30 @@ fn offset(s: &mut Shader, at: usize, update: &Update) -> V {
     s.m.bin(at, Bin::Shl, index, shift)
 }
 
-pub(in super::super) fn emulate(s: &mut Shader, cur: &mut usize, slot: u32, update: Update) -> V {
+/// WinMac 9f4adbb9 reported a stalled waveAnyTrue on M1 Max in the
+/// image-lock loop. Use a reconverged ballot after unlocking. Check all
+/// four words so wave widths above 32 cannot leave a waiting lane behind.
+fn any_pending(s: &mut Shader, at: usize, retry: V, ballot: bool) -> V {
+    if !ballot {
+        return s.op(at, "waveAnyTrue", Attr::NoUnwind, s.t.i1, 113, &[retry]);
+    }
+    let four = s.m.named_struct("dx.types.fouri32", vec![s.t.i32; 4]);
+    let mask = s.op(at, "waveActiveBallot", Attr::NoUnwind, four, 116, &[retry]);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|i| s.m.extract(at, mask, i));
+    let ab = s.m.bin(at, Bin::Or, a, b);
+    let cd = s.m.bin(at, Bin::Or, c, d);
+    let bits = s.m.bin(at, Bin::Or, ab, cd);
+    let zero = s.m.i32(0);
+    s.m.cmp(at, pred::NE, bits, zero)
+}
+
+pub(in super::super) fn emulate(
+    s: &mut Shader,
+    cur: &mut usize,
+    slot: u32,
+    update: Update,
+    ballot: bool,
+) -> V {
     let first = *cur;
     let i32t = s.t.i32;
     let i1t = s.t.i1;
@@ -183,7 +206,7 @@ pub(in super::super) fn emulate(s: &mut Shader, cur: &mut usize, slot: u32, upda
 
     let complete = s.m.bin(gather, Bin::Or, done, won);
     let retry = s.m.bin(gather, Bin::Xor, complete, yes);
-    let any = s.op(gather, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[retry]);
+    let any = any_pending(s, gather, retry, ballot);
     let count = s.m.bin(gather, Bin::Add, round, one);
     // Four lanes still expired at 1M attempts in the WARP stress check,
     // with every word free at readback. Use WinMac 9f4adbb9's larger
@@ -223,7 +246,7 @@ mod tests {
         Pixel,
     }
 
-    fn program(stage: Stage, kind: u32, code: u32) -> Vec<u8> {
+    fn program(stage: Stage, kind: u32, code: u32, ballot: bool) -> Vec<u8> {
         let mut s = Shader::new(matches!(stage, Stage::Pixel));
         let mut block = s.entry;
         let zero = s.m.i32(0);
@@ -272,6 +295,7 @@ mod tests {
                 value,
                 compare,
             },
+            ballot,
         );
         let [lo, hi] = super::super::atomic::halves(&mut s, block, old);
         let xy = s.m.i8(3);
@@ -294,15 +318,18 @@ mod tests {
         for stage in [Stage::Compute, Stage::Mesh, Stage::Pixel] {
             for kind in [1, 2, 4, 6, 7] {
                 for code in (0..=8).chain([u32::MAX]) {
-                    let mut bytes = program(stage, kind, code);
-                    let image = crate::Container::parse(&bytes).unwrap();
-                    let flags = image.part(crate::FourCC::SFI0).unwrap().data;
-                    let features = u64::from_le_bytes(flags.try_into().unwrap());
-                    // Wave ops and two-word UAV loads, no native 64-bit atomics.
-                    assert_eq!(features & 0x1040_4800, 0x4800);
-                    if let Some(v) = &mut validator {
-                        v.validate(&mut bytes)
-                            .unwrap_or_else(|e| panic!("{stage:?} kind {kind}, op {code}: {e}"));
+                    for ballot in [true, false] {
+                        let mut bytes = program(stage, kind, code, ballot);
+                        let image = crate::Container::parse(&bytes).unwrap();
+                        let flags = image.part(crate::FourCC::SFI0).unwrap().data;
+                        let features = u64::from_le_bytes(flags.try_into().unwrap());
+                        // Wave ops and two-word UAV loads, no native 64-bit atomics.
+                        assert_eq!(features & 0x1040_4800, 0x4800);
+                        if let Some(v) = &mut validator {
+                            v.validate(&mut bytes).unwrap_or_else(|e| {
+                                panic!("{stage:?} kind {kind}, op {code}, ballot {ballot}: {e}")
+                            });
+                        }
                     }
                 }
             }

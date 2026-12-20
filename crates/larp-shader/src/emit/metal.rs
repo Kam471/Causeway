@@ -105,18 +105,26 @@ pub fn metal_atomic_locks() -> bool {
     })
 }
 
+/// Used only by emulated image atomics and their standalone checks.
+/// Keep the original vote available for a direct comparison.
+pub fn metal_lock_ballot() -> bool {
+    super::port_on!("LARP_METAL_LOCK_BALLOT")
+}
+
 /// Included by shader_cache::build only for the translated Metal variant.
 /// Bump this tag when the corresponding lowering changes.
 pub fn metal_cache_tag() -> &'static [u8] {
-    cache_tag(metal_uav_size(), metal_atomic_locks())
+    cache_tag(metal_uav_size(), metal_atomic_locks(), metal_lock_ballot())
 }
 
-fn cache_tag(size: bool, locked: bool) -> &'static [u8] {
-    match (size, locked) {
-        (false, false) => b"",
-        (true, false) => b"metal-uav-size-v1\0",
-        (false, true) => b"metal-atomic-locks-v3\0",
-        (true, true) => b"metal-uav-size-v1\0metal-atomic-locks-v3\0",
+fn cache_tag(size: bool, locked: bool, ballot: bool) -> &'static [u8] {
+    match (size, locked, ballot) {
+        (false, false, _) => b"",
+        (true, false, _) => b"metal-uav-size-v1\0",
+        (false, true, false) => b"metal-atomic-locks-v3\0",
+        (true, true, false) => b"metal-uav-size-v1\0metal-atomic-locks-v3\0",
+        (false, true, true) => b"metal-atomic-locks-v4\0",
+        (true, true, true) => b"metal-uav-size-v1\0metal-atomic-locks-v4\0",
     }
 }
 
@@ -185,18 +193,23 @@ mod tests {
             !(metal_uav_size() || metal_atomic_locks())
         );
         let keys = [
-            cache_tag(false, false),
-            cache_tag(false, true),
-            cache_tag(true, false),
-            cache_tag(true, true),
+            cache_tag(false, false, false),
+            cache_tag(false, true, false),
+            cache_tag(true, false, false),
+            cache_tag(true, true, false),
+            cache_tag(false, true, true),
+            cache_tag(true, true, true),
         ];
         assert_eq!(keys[0], b"");
+        assert_eq!(keys[0], cache_tag(false, false, true));
+        assert_eq!(keys[1], b"metal-atomic-locks-v3\0");
+        assert_eq!(keys[2], cache_tag(true, false, true));
         assert_eq!(keys[2], b"metal-uav-size-v1\0");
         assert_eq!(
             keys.into_iter()
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            4
+            6
         );
     }
 

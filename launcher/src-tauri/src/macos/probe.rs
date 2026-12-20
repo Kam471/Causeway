@@ -67,6 +67,8 @@ pub(super) enum Expectation {
     Graphics {
         legacy_rgb32: bool,
         legacy_queue: bool,
+        locks: bool,
+        ballot: bool,
     },
     Files(super::files::Exchange),
     Devices,
@@ -137,6 +139,8 @@ impl Expectation {
             Action::Graphics => Self::Graphics {
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_queue: disabled("LARP_METAL_QUEUE_RECOVERY"),
+                locks: !disabled("LARP_METAL_ATOMIC_LOCKS"),
+                ballot: !disabled("LARP_METAL_LOCK_BALLOT"),
             },
         }))
     }
@@ -162,6 +166,8 @@ impl Expectation {
             Self::Graphics {
                 legacy_rgb32,
                 legacy_queue,
+                locks,
+                ballot,
             } => {
                 let facts = super::facts::extract(Action::Graphics, log);
                 // Keep a claimed native mesh tier accountable for its own
@@ -177,6 +183,12 @@ impl Expectation {
                 ensure!(
                     !metal || *legacy_queue || facts["queueRecovery"] == true,
                     "Incomplete queue recovery test. Check the guest version and swap chain log."
+                );
+                ensure!(
+                    !metal
+                        || (facts["emulatedAtomics64"] == *locks
+                            && facts["lockBallot"] == (*locks && *ballot)),
+                    "Image atomic mode does not match the selected D3DMetal profile. Check the guest version."
                 );
                 let fallback = metal
                     && facts["meshFallback"] == true
@@ -349,7 +361,9 @@ mod tests {
                 .verify(&sample.replace("DXR tier 1.1", "unknown"))
                 .is_err()
         );
-        let metal = format!("D3D12: compatibility profile D3DMetal.\n{sample}");
+        let metal = format!(
+            "D3D12: compatibility profile D3DMetal.\nD3D12: 64-bit image atomic emulation true.\nD3D12: image lock ballot true.\n{sample}"
+        );
         assert!(graphics.verify(&metal).is_err());
         let metal = format!(
             "D3D12: compute mesh fallback true.\n\
@@ -373,6 +387,21 @@ mod tests {
             "D3D12: simulated queue loss recovered on direct and compute queues, swap chain recreated.\n{metal}"
         );
         graphics.verify(&metal).unwrap();
+        let old_vote = metal.replace("ballot true", "ballot false");
+        assert!(graphics.verify(&old_vote).is_err());
+        let configured = |off| {
+            Expectation::new(Command::new("unused").env(off, "0"), Action::Graphics)
+                .unwrap()
+                .unwrap()
+        };
+        let old = configured("LARP_METAL_LOCK_BALLOT");
+        old.verify(&old_vote).unwrap();
+        assert!(old.verify(&metal).is_err());
+        let native = configured("LARP_METAL_ATOMIC_LOCKS");
+        native
+            .verify(&old_vote.replace("emulation true", "emulation false"))
+            .unwrap();
+        assert!(native.verify(&old_vote).is_err());
         let software = metal
             .replace("mode hardware", "mode software")
             .replace("4781 words", "missing");

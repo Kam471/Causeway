@@ -334,6 +334,10 @@
             <div class="detail"><label for="metal-atomics">64-bit image updates</label><p id="metal-atomics-note">Use 32-bit locks on D3DMetal. May slow busy draws and rebuild shaders.</p></div>
             <input type="checkbox" role="switch" id="metal-atomics" aria-describedby="metal-atomics-note">
           </div>
+          <div class="row">
+            <div class="detail"><label for="metal-ballot">Check all waiting lanes</label><p id="metal-ballot-note">Use a full wave mask when retrying 64-bit image updates.</p></div>
+            <input type="checkbox" role="switch" id="metal-ballot" aria-describedby="metal-ballot-note">
+          </div>
         </div>
       </div>
       <p class="hint" id="saved" role="status">Changes save on this Mac. Your Windows settings stay separate.</p>

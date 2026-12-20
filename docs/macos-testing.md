@@ -162,7 +162,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Simulated direct and compute queue recovery and swap chain recreation (D3DMetal) | | |
 | Three-channel buffers (D3DMetal, 4,992 words in 13 cases) | | |
 | 3D texture reads (16,384 texels across 4 writes) and split setting | | |
-| 64-bit image updates (native or emulated, 24 texels and 512 return values) | | |
+| 64-bit image updates (native or emulated, `lockBallot`, 24 texels and 512 return values) | | |
 | DXR tier 1.1 and selected ray traversal mode | | |
 | Hardware preparation (7 passes, 4,781 words) or software traversal (64 rays, 768 results) | | |
 | First failure and whether it repeats | | |

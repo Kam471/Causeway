@@ -531,6 +531,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Use 32-bit locks to update both halves of a texel.',
     detail: 'D3DMetal only. This uses a separate shader cache. Contention can slow a draw. At the retry limit an update is dropped and the log reports the count.',
   },
+  LARP_METAL_LOCK_BALLOT: {
+    fps: 'not measured', risk: 'watch', why: 'WinMac reported a stalled retry loop on an M1 Max with a shorter GPU vote.',
+    speed: 'meh', ...SAME,
+    simple: 'Use the full wave mask for 64-bit image updates on D3DMetal.',
+    detail: 'After releasing image locks, test all four mask words for work remaining. Only used by 64-bit image emulation. Switching rebuilds that D3DMetal shader cache.',
+  },
   LARP_WINE_HLSL: {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,

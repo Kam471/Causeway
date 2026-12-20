@@ -13397,7 +13397,10 @@ impl<'a> Lower<'a> {
                 let image = self.handle(site, src, false, locks::properties(kind))?;
                 let at = self.begin_guarded(guard);
                 let update = Update { image, coords: [cs[0], cs[1], cs[2]], kind, code, value, compare };
-                let r = locks::emulate(&mut self.s, &mut self.cur, locks::metal_lock_slot(), update);
+                let r = locks::emulate(
+                    &mut self.s, &mut self.cur, locks::metal_lock_slot(), update,
+                    super::metal_lock_ballot(),
+                );
                 if cache.glc {
                     let old = self.end_guarded(at, &[(r, original)])[0];
                     let (lo, hi) = self.split64(old);
