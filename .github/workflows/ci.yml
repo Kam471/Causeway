@@ -141,7 +141,12 @@ jobs:
       - name: Test x64 arithmetic if the runner has Rosetta
         id: rosetta
         run: |
+          # The standalone helper includes modules by path. Exercise its
+          # test-only imports even on a runner without the translator.
+          "$(rustup which rustc)" --edition 2024 --test --target x86_64-apple-darwin \
+            -C target-cpu=x86-64 tools/macos/rosetta.rs -o "$RUNNER_TEMP/rosetta-tests"
           if [[ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]]; then
+            ROSETTA_ADVERTISE_AVX=1 "$RUNNER_TEMP/rosetta-tests"
             tool="$RUNNER_TEMP/Mac kit/Causeway Mac/Tools/rosetta"
             status=0
             ROSETTA_ADVERTISE_AVX=1 "$tool" || status=$?

@@ -1,4 +1,7 @@
+// The standalone Rosetta test includes this file by path. Resolve the
+// child relative to this file for both rustc and the regular crate.
 #[cfg(any(windows, test))]
+#[path = "virtual_cpu/process.rs"]
 mod process;
 #[cfg(windows)]
 pub use process::{Process, process};
