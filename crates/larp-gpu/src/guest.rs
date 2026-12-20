@@ -89,7 +89,7 @@ impl Window {
     }
 }
 
-fn resource(
+pub(crate) fn resource(
     device: &ID3D12Device,
     heap: D3D12_HEAP_TYPE,
     desc: &D3D12_RESOURCE_DESC,
@@ -113,6 +113,42 @@ fn resource(
         )?;
     }
     result.context("D3D12 returned no resource")
+}
+
+/// Submit one self-contained diagnostic. The caller must move all objects
+/// the list references into the keep-alive tuple.
+pub(crate) unsafe fn submit<T>(
+    queue: ID3D12CommandQueue,
+    fence: ID3D12Fence,
+    allocator: ID3D12CommandAllocator,
+    list: ID3D12GraphicsCommandList,
+    keep: T,
+) -> Result<T> {
+    // SAFETY: the caller supplies an open list, a new fence and the
+    // resources required by the submission through fence completion.
+    unsafe {
+        list.Close()?;
+        queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+        // This is a one-shot CLI. On timeout or a failed signal the GPU
+        // might still reference our resources. Leave cleanup to process
+        // teardown in that case instead of releasing in-flight objects.
+        let signal = queue.Signal(&fence, 1);
+        let start = Instant::now();
+        loop {
+            let value = fence.GetCompletedValue();
+            ensure!(value != u64::MAX, "device removed during fence wait");
+            if value >= 1 {
+                break;
+            }
+            if signal.is_err() || start.elapsed() >= Duration::from_secs(15) {
+                std::mem::forget((queue, fence, allocator, list, keep));
+                signal.context("signal D3D12 fence")?;
+                anyhow::bail!("D3D12 fence timed out");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    Ok(keep)
 }
 
 fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature) -> Result<ID3D12PipelineState> {
@@ -283,28 +319,13 @@ fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
                 D3D12_RESOURCE_STATE_PRESENT,
             )]);
         }
-        list.Close()?;
-        queue.ExecuteCommandLists(&[Some(list.cast()?)]);
-        // This is a one-shot CLI. On timeout or a failed signal the GPU
-        // might still reference our resources. Leave cleanup to process
-        // teardown in that case instead of releasing in-flight objects.
-        let signal = queue.Signal(&fence, 1);
-        let start = Instant::now();
-        loop {
-            let value = fence.GetCompletedValue();
-            ensure!(value != u64::MAX, "device removed during fence wait");
-            if value >= 1 {
-                break;
-            }
-            if signal.is_err() || start.elapsed() >= Duration::from_secs(15) {
-                std::mem::forget((
-                    queue, fence, allocator, list, pipeline, root, color, readback, heap, swap,
-                ));
-                signal.context("signal D3D12 fence")?;
-                anyhow::bail!("D3D12 fence timed out");
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        let (_, _, _, readback, _, swap) = submit(
+            queue,
+            fence,
+            allocator,
+            list,
+            (pipeline, root, color, readback, heap, swap),
+        )?;
         let mut ptr = std::ptr::null_mut();
         readback.Map(0, None, Some(&mut ptr))?;
         ensure!(!ptr.is_null(), "readback returned a null pointer");
@@ -397,10 +418,14 @@ pub fn check(present: bool) -> Result<()> {
     }
     let window = present.then(Window::new).transpose()?;
     draw(&device, window.as_ref()).context("synthetic D3D12 frame")?;
-    println!("D3D12: Wine shader helpers {}.", crate::wine_hlsl::enabled());
+    println!(
+        "D3D12: Wine shader helpers {}.",
+        crate::wine_hlsl::enabled()
+    );
     crate::planes::check_pipeline(&device).context("screen composition pipelines")?;
     crate::overlay::blend::check_pipeline(&device).context("overlay blend pipeline")?;
     println!("D3D12: composition and overlay pipelines created.");
+    crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
     ensure!(
         missing.is_empty(),
         "layer graphics requirements unmet: {}",

@@ -61,7 +61,7 @@ live output.
 | Runtime | Check the x64 CPU features visible inside Wine and the configured Rosetta version. A CPU feature request cannot supply a missing instruction. |
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases or partial commits. |
 | Devices | Check the default playback endpoint and controller count. No connected pad or playback endpoint is a valid report. No sound is played. |
-| Graphics | Record the guest's capability lines and whether drawing, readback, Present and creation of both screen pipelines succeeded. Missing mesh support, enhanced barriers or shader features can block this stage on an otherwise working Mac. |
+| Graphics | Record the guest's capability lines and whether drawing, readback, Present screen pipeline creation and the indirect argument comparison succeeded. Missing mesh support, enhanced barriers or shader features can block this stage on an otherwise working Mac. |
 
 ## 3. Compare the results
 

@@ -75,6 +75,8 @@ impl Expectation {
             Action::Graphics => Self::Check(&[
                 "D3D12: draw, fence and readback matched",
                 "DXGI: Present accepted",
+                "D3D12: composition and overlay pipelines created.",
+                "D3D12: indirect clamp matched all ",
             ]),
         }))
     }
@@ -142,6 +144,31 @@ mod tests {
             format!("{log}POLICY VIOLATION: folder"),
         ] {
             assert!(expected.verify(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn frame_alone_cannot_confirm_the_screen_and_indirect_pipelines() {
+        let graphics = Expectation::new(&Command::new("unused"), Action::Graphics)
+            .unwrap()
+            .unwrap();
+        let sample = "D3D12: draw, fence and readback matched all 33153 pixels.\n\
+            DXGI: Present accepted the frame.\n\
+            D3D12: composition and overlay pipelines created.\n\
+            D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
+            Guest checks passed.\n";
+        graphics.verify(sample).unwrap();
+        for missing in [
+            "composition and overlay",
+            "indirect clamp",
+            "DXGI:",
+            "Guest checks",
+        ] {
+            assert!(
+                graphics
+                    .verify(&sample.replace(missing, "missing"))
+                    .is_err()
+            );
         }
     }
 

@@ -33,6 +33,8 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: Exercise guest CPU, threads, memory and device reporting without a title
         run: cargo run --locked -p larp -- guest-check --memory --devices
+      - name: Verify both indirect argument shaders on WARP
+        run: cargo test --locked -p larp-gpu --lib warp_checks_both_indirect_pipelines -- --ignored --nocapture
 
   launcher:
     runs-on: windows-latest

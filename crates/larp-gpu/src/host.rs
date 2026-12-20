@@ -2558,6 +2558,8 @@ pub(crate) struct HostList {
     /// clamp uses instead when there is one: zeroed in the list before its
     /// first clamp, its notes copied to `budget` when the list closes.
     card_budget: OnceLock<Option<ID3D12Resource>>,
+    /// The read-only input of the Wine fallback, separate from its UAV.
+    prior_budget: OnceLock<Option<ID3D12Resource>>,
     /// Device-local scratch buffer for clamped indirect arguments (`indirect`),
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
@@ -7064,6 +7066,7 @@ impl Host {
                 pipelines: Mutex::default(),
                 budget: OnceLock::new(),
                 card_budget: OnceLock::new(),
+                prior_budget: OnceLock::new(),
                 indirect_args: Mutex::default(),
                 card_constants: Mutex::default(),
                 card_reads: Mutex::default(),
@@ -12787,7 +12790,7 @@ impl HostList {
 
     /// The host address of the list's indirect-work budget, zeroed at each
     /// submission of the list from the first use after a reset on.
-    pub(crate) fn budget(&self) -> Option<u64> {
+    pub(crate) fn budget(&self, serial: bool) -> Option<crate::indirect::Budget<'_>> {
         let (buffer, data) = self
             .budget
             .get_or_init(|| {
@@ -12795,7 +12798,15 @@ impl HostList {
                 Some((b, d as usize))
             })
             .as_ref()?;
-        let card = self.card_budget.get_or_init(|| self.make_card_budget()).as_ref();
+        // Serial and parallel pipelines are mutually exclusive for the
+        // lifetime of the host. Serial reads a private snapshot of the
+        // mapped buffer and never needs a card-side zero or writeback.
+        let (card, snapshot) = if serial {
+            let prior = self.prior_budget.get_or_init(|| host()?.uav_buffer(Pool::Bind, 256)).as_ref()?;
+            (None, Some((buffer, prior)))
+        } else {
+            (self.card_budget.get_or_init(|| self.make_card_budget()).as_ref(), None)
+        };
         let mut deferred = self.deferred();
         if !deferred.budget_zeroed {
             deferred.budget_zeroed = true;
@@ -12839,7 +12850,8 @@ impl HostList {
             }
         }
         // SAFETY: a live buffer.
-        Some(unsafe { card.unwrap_or(buffer).GetGPUVirtualAddress() })
+        let gpu = unsafe { card.unwrap_or(buffer).GetGPUVirtualAddress() };
+        Some(crate::indirect::Budget { gpu, snapshot })
     }
 
     /// The budget's words in the card's own memory, if the list can zero

@@ -4,9 +4,8 @@
 //! billion vertices or a dispatch past the host's limits runs until the
 //! host resets the display driver. So active records are copied and clamped
 //! on the GPU into a device-local scratch buffer, just before execution, by a
-//! compute shader of ours (HLSL compiled by the system's compiler; a 5.1
-//! shader with its root signature inside), leaving the title's argument and
-//! count buffers untouched.
+//! compute shader of ours (HLSL compiled by the system's compiler),
+//! leaving the title's argument and count buffers untouched.
 //!
 //! Each clamp of a recording writes a place of the list's scratch buffer
 //! of its own (`HostList::indirect_slot`), which stays in the common state
@@ -16,8 +15,9 @@
 //! write before the fetch one barrier after it: the global
 //! `crate::barriers::Wait::ClampAfter`, or with `LARP_CLAMP_SCOPED` the one
 //! buffer barrier `crate::barriers::clamp_after` records on the scratch. The
-//! budget's words are touched
-//! by atomics only (in the source below), between clamps unordered. The
+//! budget's words are touched by atomics in the parallel shader. If
+//! Wine cannot build it, the serial fallback orders the budget updates
+//! using a private snapshot and explicit buffer transitions. The
 //! executions that read the scratch record no barrier of their own.
 //!
 //! When a count buffer is given, threads at or past `min(max, count)` return
@@ -36,17 +36,16 @@
 //! one-dimensional mesh dispatches, the budget) cut legitimate work beyond them; raise them if
 //! the title needs more.
 
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D::ID3DBlob;
+mod probe;
+mod serial;
+pub(crate) use probe::check;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::s;
 
 use crate::host::{HostList, host};
 
-// Written for both compilers `D3DCompile` may be: Microsoft's and, under
-// Wine, vkd3d-shader's, which lacks `ByteAddressBuffer`/`RWByteAddressBuffer`
-// methods, `[allow_uav_condition]`, and embedded `[RootSignature(...)]`.
-// Root SRVs/UAVs take structured word buffers identically.
+// Preferred on any driver that can compile and create it. Some Wine
+// builds support only the raw buffer subset used by the serial shader.
 const SOURCE: &str = r#"
 cbuffer Record : register(b0) {
     uint kind;
@@ -313,7 +312,16 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 }
 "#;
 
+/// The serial path alone needs a second buffer. The list owns it until
+/// the GPU finishes, even if it is reused in a later recording.
+#[derive(Clone, Copy)]
+pub(crate) struct Budget<'a> {
+    pub gpu: u64,
+    pub snapshot: Option<(&'a ID3D12Resource, &'a ID3D12Resource)>,
+}
+
 struct Clamp {
+    serial: bool,
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
 }
@@ -349,7 +357,13 @@ fn make() -> windows::core::Result<Clamp> {
 }
 
 fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
-    make_from(device, &source_for(split()))
+    match make_from(device, &source_for(split())) {
+        Err(_) if crate::wine_hlsl::enabled() => {
+            tracing::info!("argument clamp: trying the serial Wine fallback");
+            serial::make(device)
+        }
+        other => other,
+    }
 }
 
 /// The clamp's source for `split` parts of a dispatch.
@@ -359,43 +373,18 @@ fn source_for(split: u32) -> String {
 
 /// The clamp compiled from `source`.
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
-    let mut code: Option<ID3DBlob> = None;
-    let mut errors: Option<ID3DBlob> = None;
-    // SAFETY: the source and names live through the call; out pointers ours.
-    let compiled = unsafe {
-        D3DCompile(
-            source.as_ptr().cast(),
-            source.len(),
-            s!("clamp"),
-            None,
-            None,
-            s!("main"),
-            s!("cs_5_1"),
-            0,
-            0,
-            &mut code,
-            Some(&mut errors),
-        )
-    };
-    if let Err(e) = compiled {
-        if let Some(errors) = errors {
-            // SAFETY: the blob's own bytes.
-            let text = unsafe {
-                std::slice::from_raw_parts(
-                    errors.GetBufferPointer().cast::<u8>(),
-                    errors.GetBufferSize(),
-                )
-            };
-            tracing::warn!("argument clamp: its shader did not compile: {}", String::from_utf8_lossy(text));
-        }
-        return Err(e);
-    }
-    let code = code.ok_or_else(windows::core::Error::empty)?;
-    let root = root_signature(device)?;
-    // SAFETY: the blob's own bytes.
+    let code = crate::host::compile(source, s!("main"), s!("cs_5_1"))?;
+    create_pipeline(device, root_signature(device)?, &code, false)
+}
+
+fn create_pipeline(
+    device: &ID3D12Device,
+    root: ID3D12RootSignature,
+    bytes: &[u8],
+    serial: bool,
+) -> windows::core::Result<Clamp> {
+    // SAFETY: the signature and the compiler's bytecode outlive the call.
     unsafe {
-        let bytes =
-            std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize());
         let pso = device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
             pRootSignature: std::mem::transmute_copy(&root),
             CS: D3D12_SHADER_BYTECODE {
@@ -404,7 +393,7 @@ fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp
             },
             ..Default::default()
         })?;
-        Ok(Clamp { root, pso })
+        Ok(Clamp { root, pso, serial })
     }
 }
 
@@ -484,7 +473,8 @@ pub(crate) const PART_BYTES: u64 = 12;
 pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
     let spec = (2, 12, 1);
     validate_layout(spec, src.1, None)?;
-    let (c, budget) = (clamp()?, list.budget()?);
+    let c = clamp()?;
+    let budget = list.budget(c.serial)?;
     let bytes = u64::from(split()) * PART_BYTES;
     let (dst, at) = list.indirect_slot(bytes)?;
     clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
@@ -524,15 +514,15 @@ pub(crate) fn bound(
     spec: (u32, u32, u32),
 ) -> Option<(ID3D12Resource, u64)> {
     let bytes = validate_layout(spec, src.1, count.map(|c| c.1))?;
-    let (c, budget) = (clamp()?, list.budget()?);
+    let c = clamp()?;
+    let budget = list.budget(c.serial)?;
     let (dst, at) = list.indirect_slot(bytes)?;
     clamp_into_at(list, c, (&dst, at), budget, src, count, spec, 0).then_some((dst, at))
 }
 
 /// Bits of the clamp's `has_count`.
 const IN_PARTS: u32 = 4;
-/// The check of a record executed as made ([`record_check`]).
-#[cfg(feature = "diagnostics")]
+/// The check of a record executed as made (`record_check`).
 const CHECK: u32 = 8;
 
 /// Why an indirect dispatch of a program with a group base is executed as
@@ -574,7 +564,7 @@ pub(crate) fn bounded(hash: &str) -> Option<Bound> {
 /// program [`bounded`] exempts, one group of the clamp's pipeline that reads
 /// the record and notes in the list's budget words whether a dimension
 /// passes [`PART`] (word 7) and the largest x (word 8). It writes no record
-/// and charges no budget: no barrier after it. The title's barrier that
+/// and charges no budget. The title's barrier that
 /// orders the clamp's read of a record (`crate::barriers` `Read::widen`)
 /// orders it. Replaces the list's compute root signature and pipeline
 /// (callers bind theirs after). False, with nothing recorded, if the
@@ -582,33 +572,22 @@ pub(crate) fn bounded(hash: &str) -> Option<Bound> {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource, u64), tag: u32) -> bool {
     let Some(bytes) = validate_layout((2, 12, 1), src_offset, None) else { return false };
-    let (Some(c), Some(budget)) = (clamp(), list.budget()) else { return false };
+    let Some(c) = clamp() else { return false };
+    let Some(budget) = list.budget(c.serial) else { return false };
     // SAFETY: a live D3D12 buffer resource.
     let base = unsafe { src.GetGPUVirtualAddress() };
     let (src_gpu, args_offset) = match src_offset.checked_add(bytes).filter(|&end| end <= u64::from(u32::MAX)) {
         Some(_) => (base, src_offset as u32),
         None => (base + src_offset, 0),
     };
-    if !src_gpu.is_multiple_of(4) || !budget.is_multiple_of(4) {
+    if !src_gpu.is_multiple_of(4) || !budget.gpu.is_multiple_of(4) {
         return false;
     }
     list.note_op(|| "check (ours, the group counts of a record executed as made by its count's bound)".to_owned());
     let constants = [2u32, 12, 1, args_offset, CHECK, tag];
-    // SAFETY: an open list; our root signature and pipeline; the record's
-    // buffer and the list's budget words, live. Nothing is written but the
-    // budget's words 7 and 8, by atomics.
-    unsafe {
-        let l = &list.list;
-        l.SetComputeRootSignature(&c.root);
-        l.SetPipelineState(&c.pso);
-        l.SetComputeRootUnorderedAccessView(4, budget);
-        l.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
-        l.SetComputeRootShaderResourceView(1, src_gpu);
-        l.SetComputeRootShaderResourceView(2, src_gpu);
-        // Not written in the check mode.
-        l.SetComputeRootUnorderedAccessView(3, budget);
-        l.Dispatch(1, 1, 1);
-    }
+    // The check only touches diagnostic budget words. Bind a valid UAV
+    // for the (unused) record destination as in the regular path.
+    record_passes(c, &list.list, budget, &[(src_gpu, src_gpu, budget.gpu, constants, 1)]);
     true
 }
 
@@ -630,7 +609,7 @@ fn clamp_into_at(
     list: &HostList,
     c: &Clamp,
     (dst, at): (&ID3D12Resource, u64),
-    budget: u64,
+    budget: Budget<'_>,
     src: (&ID3D12Resource, u64),
     count: Option<(&ID3D12Resource, u64)>,
     spec: (u32, u32, u32),
@@ -661,7 +640,7 @@ fn record_clamp_at(
     c: &Clamp,
     l: &ID3D12GraphicsCommandList,
     (dst, dst_at): (&ID3D12Resource, u64),
-    budget: u64,
+    budget: Budget<'_>,
     (src, src_offset): (&ID3D12Resource, u64),
     count: Option<(&ID3D12Resource, u64)>,
     (kind, stride, records): (u32, u32, u32),
@@ -676,7 +655,7 @@ fn record_clamp_at(
     };
     // SAFETY: live D3D12 buffer resources.
     let (src_base, dst_gpu) = unsafe { (src.GetGPUVirtualAddress(), dst.GetGPUVirtualAddress() + dst_at) };
-    if !src_base.is_multiple_of(4) || !dst_gpu.is_multiple_of(4) || !budget.is_multiple_of(4) {
+    if !src_base.is_multiple_of(4) || !dst_gpu.is_multiple_of(4) || !budget.gpu.is_multiple_of(4) {
         return false;
     }
     let (src_gpu, args_offset) = match src_offset
@@ -721,16 +700,19 @@ type Pass = (u64, u64, u64, [u32; 6], u32);
 
 /// Records `passes` into `l`, the passes alone (the caller orders them,
 /// [`clamp_into_at`]).
-fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: &[Pass]) {
+fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: Budget<'_>, passes: &[Pass]) {
     // Diagnostics: counted.
     #[cfg(feature = "diagnostics")]
-    crate::copystat::add(crate::copystat::C::IndirectBounded, 1);
+    if passes.iter().any(|pass| pass.3[4] & CHECK == 0) {
+        crate::copystat::add(crate::copystat::C::IndirectBounded, 1);
+    }
     // SAFETY: an open list; our root signature and pipeline; live source,
     // count, scratch destination, and budget buffers. `src` and `count` stay
     // in `COMMON` / `GENERIC_READ` via implicit buffer promotion, and the
     // scratch destination stays `COMMON`, as the host copies do.
     unsafe {
         let mut bound = false;
+        debug_assert_eq!(c.serial, budget.snapshot.is_some());
         for &(src_gpu, count_gpu, dst_gpu, constants, records) in passes {
             if records == 0 {
                 continue;
@@ -738,14 +720,18 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
             if !bound {
                 l.SetComputeRootSignature(&c.root);
                 l.SetPipelineState(&c.pso);
-                l.SetComputeRootUnorderedAccessView(4, budget);
+                l.SetComputeRootUnorderedAccessView(4, budget.gpu);
                 bound = true;
             }
             l.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
             l.SetComputeRootShaderResourceView(1, src_gpu);
             l.SetComputeRootShaderResourceView(2, count_gpu);
             l.SetComputeRootUnorderedAccessView(3, dst_gpu);
-            l.Dispatch(records.div_ceil(64), 1, 1);
+            if let Some((current, prior)) = budget.snapshot {
+                serial::record(l, current, prior, records);
+            } else {
+                l.Dispatch(records.div_ceil(64), 1, 1);
+            }
         }
     }
 }

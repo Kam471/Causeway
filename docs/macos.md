@@ -224,6 +224,24 @@ This does not supply an upscaler or enable NVIDIA features on a Mac. Turn the se
 off (`LARP_WINE_HLSL=0`) to compare the Windows compilation path in the same prefix.
 Wine also skips the NVIDIA working-set scan by default. See [switches](switches.md).
 
+When the compiler rejects the normal 64-thread argument clamp, the guest tries a serial
+shader. It uses a separate read-only snapshot of the current work budget for each group
+of up to 256 records. It keeps the count limit, per-record bounds and saturating list
+budget. The extra copies and synchronization may be slower. A compiler warning about
+structured buffers can precede a successful fallback. If neither pipeline works the
+layer continues to drop the affected indirect execution for safety.
+
+**D3D12 frame** builds the composition and overlay pipelines, then processes synthetic
+arguments and checks the result of every word, including inactive records, padding,
+diagnostics and budget exhaustion. It never executes those draws. The log names the
+selected clamp. Wine 10 with Linux software rendering matched the expected readback
+for both two and four parts. D3DMetal verification still needs a Mac. On Windows,
+run the same checks against both pipelines on the software adapter with
+
+```powershell
+cargo test --locked -p larp-gpu --lib warp_checks_both_indirect_pipelines -- --ignored --nocapture
+```
+
 ### D3DMetal compatibility
 
 **As configured** preserves the existing Wine setup. Select **D3DMetal + Rosetta** only

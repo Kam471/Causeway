@@ -340,7 +340,7 @@ export const IMPACT: Record<string, Impact> = {
     fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
     speed: 'meh', ...SAME,
     simple: 'Helps Wine compile the screen, overlay and compute passes.',
-    detail: 'Uses explicit root signatures for the overlay and guide pass. If tiled sharpening cannot compile, each thread samples its own pixels, which may cost more. Native Windows keeps its original path.',
+    detail: 'Uses explicit root signatures for the overlay and guide pass. If tiled sharpening cannot compile, each thread samples its own pixels. A serial fallback bounds indirect draws if the regular pipeline fails. Both fallbacks can cost more. Native Windows keeps its original path.',
   },
   LARP_DRIVER_CACHE_TRIM: {
     fps: 'not measured', risk: 'watch', why: 'The NVIDIA cache walk is unnecessary with D3DMetal.',
