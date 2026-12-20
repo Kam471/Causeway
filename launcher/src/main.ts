@@ -181,7 +181,7 @@ import { FAVORITES_KEY, favoriteRows, readFavorites, toggleFavorite } from './fa
 import { settingsSections, gameSections, type SettingsSection, type GameSection } from './command'
 import { monitorHtml, readMonitor, refreshMonitor, wireMonitor } from './monitor'
 import { isFresh } from './monitor-data'
-import { padReport, padLabel, padDetails, type PadReport } from './controller-status'
+import { padReport, padLabel, padDetails, motionReport, motionDetails, type MotionReport, type PadReport } from './controller-status'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'play', label: 'Play', icon: icons.play },
@@ -331,6 +331,7 @@ let logOffset: number | null = null
 let logStamp: string | null = null
 let logExists = false
 let latestPad: PadReport = 'none'
+let latestMotion: MotionReport = 'none'
 let autoScroll = true
 let mode: Mode = loadMode()
 let runs: Run[] = []
@@ -1753,6 +1754,14 @@ function inputRow(): string {
 }
 
 /* only when the daily script has its line */
+function gyroRow(): string {
+  const motion = sw('LARP_GYRO_AIM')
+  if (!motion) return ''
+  return quickRow('Gyro aim', 'Hold L2 or LT on foot and tilt an SDL3 motion pad to aim.',
+    featureControl(motion, featureOf(motion), 'gyro-select', running() || starting),
+    { mod: !!motion.overridden, info: motion.name })
+}
+
 function promptsRow(): string {
   const pr = sw('LARP_PROMPTS')
   if (!pr) return ''
@@ -2978,6 +2987,7 @@ function renderAdjustments(plain: boolean): string {
           inputRow(), gameKeys(), promptsRow(),
           pillRow('Gameplay', 'Right-click an option for details', QUICK.qol, plain),
           plain ? '' : pillRow('Controller', padLabel(sw('LARP_DS_BT_HAPTICS') ? latestPad : 'none'), QUICK.pad, false),
+          plain ? '' : gyroRow(),
           plain ? '' : quickRow('Intro video', 'Off skips to the title screen', toggle('data-start="intro"', current.intro, running()), { mod: current.intro }),
         ].join('')
       case 'world':
@@ -4094,6 +4104,12 @@ async function pollLog(): Promise<void> {
     const parsed = chunk.lines.map(parseLog)
     const reading = readMonitor(chunk.lines, parsed, chunk.reset)
     const pad = padReport(latestPad, parsed, chunk.reset || !chunk.exists)
+    const motion = motionReport(latestMotion, parsed, chunk.reset || !chunk.exists)
+    if (motion !== latestMotion) {
+      latestMotion = motion
+      const status = el('motion-output')
+      if (status) status.textContent = motionDetails(motion)
+    }
     if (pad !== latestPad) {
       latestPad = pad
       const hint = document.querySelector('[data-pill="LARP_DS_BT_HAPTICS"]')?.closest('.quick-item')?.querySelector('.quick-hint')
@@ -5652,6 +5668,7 @@ function renderSettings(): string {
         <div class="flat-rows">
           ${settingRow('Pressed now', '<span id="pad-check">Press any button on the controller.</span>', '')}
           ${sw('LARP_DS_BT_HAPTICS') ? settingRow('DualSense · Game log', `<span id="pad-output">${esc(padDetails(latestPad))}</span>`, '') : ''}
+          ${sw('LARP_GYRO_AIM') ? settingRow('Gyro aim · Game log', `<span id="motion-output">${esc(motionDetails(latestMotion))}</span>`, '') : ''}
         </div>
       </div>`,
     activity: () => `

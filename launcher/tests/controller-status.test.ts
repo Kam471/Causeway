@@ -1,8 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { padDetails, padLabel, padReport } from '../src/controller-status.ts'
+import { motionDetails, motionReport, padDetails, padLabel, padReport } from '../src/controller-status.ts'
 
 const prefix = 'larp_hle::modules::gameinput::'
+
+test('motion needs a real SDL sensor response and keeps a first success for mixed pads', () => {
+  const ok = { target: prefix + 'sdl', text: 'gyro aim: SDL motion ready, hold LT on foot slot=1' }
+  const no = { ...ok, text: 'gyro aim: no SDL motion sensor, using the stick slot=0' }
+  assert.equal(motionReport('none', [{ ...ok, target: 'log' }], false), 'none')
+  assert.equal(motionReport('none', [no], false), 'missing')
+  assert.equal(motionReport('missing', [ok, no], false), 'ready')
+  assert.equal(motionReport('ready', [no], false), 'ready')
+  assert.equal(motionReport('ready', [], true), 'none')
+  assert.match(motionDetails('missing'), /right stick still works/)
+})
 const host = prefix + 'playstation::host'
 const output = prefix + 'haptics::player'
 const armed = { target: output, text: 'haptics: no USB audio endpoint. Bluetooth output enabled for a connected DualSense (LARP_DS_BT_HAPTICS)' }

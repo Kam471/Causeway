@@ -34,6 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
 
+use super::gyro;
 use super::playstation::{self, Triggers};
 use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
@@ -103,6 +104,8 @@ const HINTS: [(&CStr, &CStr); 3] = [
 ];
 
 type Gamepad = *mut c_void;
+type ReadSensor = unsafe extern "C" fn(Gamepad, c_int, *mut f32, c_int) -> bool;
+const SDL_SENSOR_GYRO: c_int = 2;
 type Export = unsafe extern "system" fn() -> isize;
 
 /// The SDL functions used, with their signatures from SDL 3.4's headers.
@@ -151,6 +154,8 @@ api! {
 /// apart from [`Api`]: an `SDL3.dll` without them still gives the pads,
 /// only without the extras.
 struct Extras {
+    enable_sensor: Option<unsafe extern "C" fn(Gamepad, c_int, bool) -> bool>,
+    read_sensor: Option<ReadSensor>,
     get_gamepad_vendor: Option<unsafe extern "C" fn(Gamepad) -> u16>,
     get_gamepad_product: Option<unsafe extern "C" fn(Gamepad) -> u16>,
     send_gamepad_effect: Option<unsafe extern "C" fn(Gamepad, *const c_void, c_int) -> bool>,
@@ -170,6 +175,8 @@ impl Extras {
         // SAFETY: SDL's exports of these names, of these signatures (SDL 3.2+).
         unsafe {
             Extras {
+                enable_sensor: find(c"SDL_SetGamepadSensorEnabled").map(|f| std::mem::transmute(f)),
+                read_sensor: find(c"SDL_GetGamepadSensorData").map(|f| std::mem::transmute(f)),
                 get_gamepad_vendor: find(c"SDL_GetGamepadVendor").map(|f| std::mem::transmute(f)),
                 get_gamepad_product: find(c"SDL_GetGamepadProduct").map(|f| std::mem::transmute(f)),
                 send_gamepad_effect: find(c"SDL_SendGamepadEffect").map(|f| std::mem::transmute(f)),
@@ -183,6 +190,21 @@ impl Extras {
                 get_touchpad_finger: find(c"SDL_GetGamepadTouchpadFinger")
                     .map(|f| std::mem::transmute(f)),
             }
+        }
+    }
+
+    /// Enable motion reports only on a requested, capable pad.
+    fn gyro(&self, gamepad: Gamepad, slot: usize) -> Option<ReadSensor> {
+        let gain = gyro::configured()?;
+        if let (Some(enable), Some(read)) = (self.enable_sensor, self.read_sensor)
+            // SAFETY: a live pad on the SDL thread. Closing it releases the sensor.
+            && unsafe { enable(gamepad, SDL_SENSOR_GYRO, true) }
+        {
+            tracing::info!(slot, gain, "gyro aim: SDL motion ready, hold LT on foot");
+            Some(read)
+        } else {
+            tracing::info!(slot, "gyro aim: no SDL motion sensor, using the stick");
+            None
         }
     }
 
@@ -318,6 +340,7 @@ unsafe fn text(s: *const c_char) -> String {
 #[derive(Clone, Copy)]
 struct Snapshot {
     state: PadState,
+    motion: Option<gyro::Sample>,
     /// What is down, in [`Packets`]' layout.
     down: u32,
     /// The changes of the slot's state the thread has seen.
@@ -338,6 +361,7 @@ struct Shared {
 pub(super) struct Sdl {
     shared: Arc<Shared>,
     packets: Packets,
+    aim: [gyro::Aim; PADS],
 }
 
 /// Per slot, the battery of the pad there: SDL's percentage and
@@ -357,6 +381,7 @@ impl Source for Sdl {
     fn pad(&mut self, slot: usize) -> Option<PadState> {
         let Some(pad) = lock(&self.shared.pads)[slot] else {
             self.packets.gone(slot);
+            self.aim[slot] = gyro::Aim::default();
             return None;
         };
         self.packets.read(slot, pad.changes, pad.down, &pad.state);
@@ -367,7 +392,9 @@ impl Source for Sdl {
                 super::LastInput::Pad
             });
         }
-        Some(pad.state)
+        let mut state = pad.state;
+        self.aim[slot].apply(&mut state, pad.motion);
+        Some(state)
     }
 
     fn keys(&mut self) -> Vec<KeyState> {
@@ -402,6 +429,7 @@ pub(super) fn start() -> Result<Box<dyn Source>, String> {
             Ok(Box::new(Sdl {
                 shared,
                 packets: Packets::default(),
+                aim: Default::default(),
             }))
         }
         Ok(Err(why)) => Err(why),
@@ -464,6 +492,8 @@ fn sdl() -> Result<(Api, Extras, String), String> {
 struct Pad {
     id: u32,
     gamepad: Gamepad,
+    gyro: Option<ReadSensor>,
+    motion: Option<gyro::Sample>,
     name: String,
     raw: Raw,
     /// The speeds being held, and when they were last sent.
@@ -701,6 +731,8 @@ impl Thread<'_> {
             self.pads[slot] = Some(Pad {
                 id,
                 gamepad,
+                gyro: self.extras.gyro(gamepad, slot),
+                motion: None,
                 name,
                 raw,
                 rumble: None,
@@ -719,6 +751,7 @@ impl Thread<'_> {
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
                 state: raw.state(),
+                motion: None,
                 down: raw.down(),
                 changes: self.changes[slot],
                 playstation: is_playstation,
@@ -787,12 +820,26 @@ impl Thread<'_> {
             if pad.split_click {
                 state.buttons = (state.buttons & !VIEW) | MENU;
             }
-            if raw != pad.raw || state != pad.published {
+            let mut motion = None;
+            if state.left_trigger >= gyro::TRIGGER && let Some(read) = pad.gyro {
+                let mut rate = [0.0; 3];
+                // SAFETY: the connected pad's enabled gyro and room for three floats.
+                if unsafe { read(pad.gamepad, SDL_SENSOR_GYRO, rate.as_mut_ptr(), 3) } {
+                    motion = gyro::Sample::update(pad.motion, pad.id, rate, now);
+                }
+            }
+            // Sensor noise must not count as new button packets.
+            let physical = raw != pad.raw || state != pad.published;
+            if physical {
                 pad.raw = raw;
                 pad.published = state;
                 self.changes[slot] = self.changes[slot].wrapping_add(1);
+            }
+            if physical || motion != pad.motion {
+                pad.motion = motion;
                 changed[slot] = Some(Snapshot {
                     state,
+                    motion,
                     down: raw.down(),
                     changes: self.changes[slot],
                     playstation: pad.playstation,

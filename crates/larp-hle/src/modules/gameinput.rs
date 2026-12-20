@@ -45,6 +45,7 @@ pub(crate) mod strength;
 pub(crate) fn f10_open() -> bool {
     mnk::MENU_OPEN.load(Ordering::Relaxed)
 }
+mod gyro;
 mod haptics;
 mod playstation;
 mod ps5_trigger;
@@ -52,6 +53,10 @@ mod script;
 mod sdl;
 mod stats;
 mod touchpad;
+
+pub(crate) fn gyro_requested() -> bool {
+    gyro::configured().is_some()
+}
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
 pub fn playstation_pad_present() -> bool {
@@ -2486,7 +2491,7 @@ mod host {
     }
 
     /// The foreground window is one of ours (the title's or our fallback).
-    fn focused() -> bool {
+    pub(super) fn focused() -> bool {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
         unsafe {

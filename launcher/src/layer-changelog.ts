@@ -26,7 +26,7 @@ export interface LayerRelease {
 export const LAYER_RELEASES: LayerRelease[] = [
   {
     version: 52,
-    addedSwitches: ["LARP_SL_FRESH_OPTIONS", "LARP_PRESSURE_RELIEF", "LARP_DESCRIPTOR_FAST", "LARP_VISE", "LARP_F9_GUIDE", "LARP_WARM", "LARP_BUFFER_GUARD", "LARP_MENU", "LARP_LIVE_MOUSE", "LARP_BUILTIN_BINDINGS", "LARP_CONTROLS", "LARP_NS_XML", "LARP_NS_LIVE", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE", "LARP_CARD_COPY_INDEX", "LARP_DLSS_RR_PRESET"],
+    addedSwitches: ["LARP_SL_FRESH_OPTIONS", "LARP_PRESSURE_RELIEF", "LARP_DESCRIPTOR_FAST", "LARP_VISE", "LARP_F9_GUIDE", "LARP_WARM", "LARP_BUFFER_GUARD", "LARP_MENU", "LARP_LIVE_MOUSE", "LARP_BUILTIN_BINDINGS", "LARP_CONTROLS", "LARP_NS_XML", "LARP_NS_LIVE", "LARP_MENU_COAST", "LARP_OVERLAY_DIRECT", "LARP_OVERLAY_FIT", "LARP_PROXY_REPORT", "LARP_MENU_KEYS", "LARP_MENU_PAD", "LARP_PERF_PAD", "LARP_PAD_LOST_NOTICE", "LARP_CARD_COPY_INDEX", "LARP_DLSS_RR_PRESET", "LARP_GYRO_AIM"],
     name: "Frame pacing and in-game controls",
     summary: "F9 explains drops to 1×. Press F10 for live mouse and aim speed.",
     groups: [
@@ -35,6 +35,7 @@ export const LAYER_RELEASES: LayerRelease[] = [
         "The monitor shows p95 frame time, available video memory and a recent Reflex PC median when enabled.",
         "F10 fits the current display. Larger labels and a dot mark the active choice. Turn off High-contrast F10 to use the plum colors.",
         "In F10, Backspace or X on a pad resets the current setting. Press it again to undo. Enable View + Menu to open it from a pad.",
+        "Gyro aim adds fine control to the right stick while you hold L2 or LT on foot. It starts off and needs an SDL3 motion pad.",
         "Mouse + keys has a built-in layout. The launcher shows bindings for driving, flying and puzzle controls.",
       ] },
       { title: "Rendering", items: [

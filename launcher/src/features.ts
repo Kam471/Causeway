@@ -515,6 +515,7 @@ export const META: Record<string, Meta> = {
   // input and controller
   LARP_KEYBOARD: ['PC keyboard layout', 'input', 'Direct mouse look with driving, flight and puzzle keys. F2 frees the cursor.', B],
   LARP_LIVE_MOUSE: ['Live mouse speed', 'input', 'Adjust look and aim in F10 or the pause menu. 100% keeps your profile.', INV],
+  LARP_GYRO_AIM: ['Gyro aim', 'input', 'Hold L2 or LT on foot to fine-tune aim with a motion pad. Requires SDL3.', pick(unset('Off'), is('Gentle', 'gentle'), is('Normal', 'normal'), is('Quick', 'quick'))],
   LARP_BUILTIN_BINDINGS: ['Built-in PC bindings', 'input', 'Use direct look with Mouse + keys. Turn off for standard controls.ini.', INV],
   LARP_CONTROLS: ['Mouse capture', 'input', 'Auto follows input. Pad first leaves the pointer free.', pick(unset('Auto'), is('Mouse', 'mnk'), is('Pad first', 'pad'))],
   LARP_IDLE_KEY_POLL: ['Idle key polling', 'input', 'Skips the keyboard scan while no key or mouse input arrived. 0 = scan every poll', INV],

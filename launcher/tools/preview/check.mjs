@@ -341,8 +341,8 @@ try {
         }
         return structuredClone(await invoke('load'))
       }
-      if (args.ops?.[0]?.name === 'LARP_DS_BT_HAPTICS') {
-        window.padEdits.push(args.ops)
+      if (['LARP_DS_BT_HAPTICS', 'LARP_GYRO_AIM'].includes(args.ops?.[0]?.name)) {
+        if (args.ops[0].name === 'LARP_DS_BT_HAPTICS') window.padEdits.push(args.ops)
         const op = args.ops[0]
         const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
         row.eff = { on: op.on, val: op.val ?? row.def.val }
@@ -380,6 +380,13 @@ try {
   await full.waitForSelector('[data-seg="input"][data-val="auto"][aria-pressed="true"]')
   await full.click('#game-keys summary')
   const padToggle = '[data-pill="LARP_DS_BT_HAPTICS"]'
+  const gyro = '[data-feat-pick="LARP_GYRO_AIM"]'
+  await full.click(gyro + '[data-val="2"]')
+  await full.waitForSelector(gyro + '[data-val="2"][aria-pressed="true"]')
+  await full.click(gyro + '[data-val="0"]')
+  await full.waitForSelector(gyro + '[data-val="0"][aria-pressed="true"]')
+  assert.ok(await full.locator('.quick-hint:visible').evaluateAll(rows =>
+    rows.length > 0 && rows.every(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)))
   assert.equal(await full.getAttribute(padToggle, 'aria-pressed'), 'true')
   await full.click(padToggle)
   await full.waitForSelector(padToggle + '[aria-pressed="false"]')
@@ -662,8 +669,14 @@ try {
   await padNote.filter({ hasText: 'sent a Bluetooth actuator report' }).waitFor()
   await outputLine('haptics::player', "haptics: playing on the controller's channels 3 and 4")
   await padNote.filter({ hasText: 'wired output takes priority' }).waitFor()
+  const motionNote = full.locator('#motion-output')
+  await outputLine('sdl', 'gyro aim: no SDL motion sensor, using the stick')
+  await motionNote.filter({ hasText: 'right stick still works' }).waitFor()
+  await outputLine('sdl', 'gyro aim: SDL motion ready, hold LT on foot')
+  await motionNote.filter({ hasText: 'enabled a motion sensor' }).waitFor()
   await full.evaluate(() => window.logBatches.push({ reset: true, lines: [] }))
   await padNote.filter({ hasText: 'No output report' }).waitFor()
+  await motionNote.filter({ hasText: 'No motion sensor report' }).waitFor()
   await full.click('#section-storage')
   await full.click('[data-action="import-pick"]')
   const bring = full.locator('[data-import="a"]')
