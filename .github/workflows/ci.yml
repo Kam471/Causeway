@@ -93,13 +93,25 @@ jobs:
         run: cargo test --locked
 
   macos:
-    name: Apple Silicon launcher and offline layer
-    runs-on: macos-15
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: macos-15
+            check: Apple Silicon launcher and offline layer
+          - image: macos-26
+            check: Apple Silicon launcher and offline layer (macOS 26)
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Verify native Apple Silicon host
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers -productVersion
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -108,6 +120,7 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.image }}
           workspaces: |
             .
             launcher/src-tauri

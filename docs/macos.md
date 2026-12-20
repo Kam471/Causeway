@@ -83,9 +83,16 @@ for a given OS, Wine build or GPU.
 
 ### Verification on Apple Silicon
 
+The [CI workflow](../.github/workflows/ci.yml) builds and checks the same kit on
+arm64 macOS 15 and 26. Metal readbacks need a device. Wine checks need Rosetta
+and the required x64 instructions. Each job reports when a prerequisite is
+missing. These hosted environments cannot establish performance on a physical
+Mac or verify an installed D3DMetal bridge.
+
 | Environment | What was exercised |
 |---|---|
 | [Apple Silicon CI](https://github.com/Kam471/Causeway/actions/runs/50608645735), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes, 12 indexed cases with CPU arguments, 12 with GPU-generated arguments (1×, 2× and 4×) and 176 texture subresources matched, including BC1 and BC7. The Wine guest also checked 256 report pairs and 32 synthetic motor replies. No physical controller was connected. |
+| [UI composition](https://github.com/Kam471/Causeway/actions/runs/50626731743), virtual M1 on macOS 15 | The packaged native app and command line each matched 20,992 pixels over seven Metal passes. The same run passed four Wine memory checks and compared two packaged launcher summaries. |
 | [Wine 11 under Rosetta](https://github.com/Kam471/Causeway/actions/runs/50579981337), virtual M1 on macOS 15.8.3 | The extracted app and Windows guest passed paths, x86-64-v3 arithmetic, clock, exceptions, four loader workers and a fresh thread after unload, 34 store, 12 clear and 20 cache write-back checks, device enumeration and restarting silent playback at 48 kHz. The runner did not test audible playback, a physical controller or D3DMetal. |
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. Both presented four frames across two resizes and matched 233,576 pixels in the runtime shader build. Neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
 | Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch and a separate compute and vertex pass each matched all 33,153 pixels. All 12 shader and copy checks for D24 and D32 passed. |
