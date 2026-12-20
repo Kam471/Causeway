@@ -108,6 +108,8 @@ After setting up Wine, `node tools/macos/verify.mjs --wine` runs five checks alo
 
 With your own trusted installation selected, [**Game folder → Check imports…**](docs/macos.md#check-game-imports) lists how many imports resolved without starting the game. [**Windows layer → Prepare shaders…**](docs/macos.md#prepare-shaders) uses the same D3D12 profile as Play. Start with **Shaders only**. After playing, you can prepare recorded pipelines. Keep both logs private.
 
+Open [**Settings → Game → In-game settings…**](docs/macos.md#edit-in-game-settings) after the first Play. Use the same F10 editor as Windows to search, review and undo picture and control changes. The editor flags Mac launcher settings that take priority.
+
 Under [**Settings → Game → Upscaler**](docs/macos.md#choose-an-upscaler), keep **Layer default** for a first test. You can also choose the game's own upscaler or try FSR with a trusted Windows runtime. The Mac kit includes no FSR libraries.
 
 Use [**Saves → Back up**](docs/macos.md#back-up-and-restore-saves) with the game closed. To protect changed save folders on each launch, enable **Back up before Play**. Keep a separate copy on another disk. The test guest uses public stubs and omits private fixes and replacement shaders. Wine uses its own D3D12 implementation.

@@ -36,8 +36,7 @@ pub(crate) fn parse_row_assignment(line: &str) -> Option<RowAssign<'_>> {
         i += 1;
     }
     let value_start = i;
-    let value_end;
-    if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+    let value_end = if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
         let quote = b[i];
         i += 1;
         while i < b.len() && b[i] != quote {
@@ -46,7 +45,7 @@ pub(crate) fn parse_row_assignment(line: &str) -> Option<RowAssign<'_>> {
         if i < b.len() {
             i += 1;
         }
-        value_end = i;
+        i
     } else {
         while i < b.len() && b[i] != b';' && b[i] != b'#' {
             i += 1;
@@ -55,8 +54,8 @@ pub(crate) fn parse_row_assignment(line: &str) -> Option<RowAssign<'_>> {
         while end > value_start && (b[end - 1] == b' ' || b[end - 1] == b'\t') {
             end -= 1;
         }
-        value_end = end;
-    }
+        end
+    };
     Some(RowAssign {
         key,
         raw_value: &line[value_start..value_end],

@@ -1,0 +1,16 @@
+/* Use the same editor and controls as the Windows launcher, with the
+   system appearance of the containing Mac window. */
+dialog.f10-editor {
+  --fg: var(--ink);
+  --fg-muted: var(--muted);
+  --bg-elevated: var(--group);
+  --border: var(--line);
+  --border-strong: var(--rim);
+  --accent-fg: var(--group);
+}
+.f10-editor footer { margin: 0; color: var(--ink); }
+#f10-actions { display: flex; gap: 9px; align-items: center; }
+#settings:has(#options[hidden]) #f10-actions { display: none; }
+#f10-result { color: var(--muted); font-size: 12px; }
+#f10-slot { width: 100%; margin-top: 10px; }
+#f10-prompt p { margin: 9px 0; line-height: 1.45; }

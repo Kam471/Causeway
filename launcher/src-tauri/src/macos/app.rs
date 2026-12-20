@@ -181,6 +181,17 @@ async fn mac_saves(app: tauri::AppHandle, request: saves::Request) -> Rpc<saves:
 }
 
 #[tauri::command]
+async fn mac_f10(
+    app: tauri::AppHandle,
+    request: saves::settings::Request,
+) -> Rpc<saves::settings::Reply> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Desktop>().f10(request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(message)
+}
+
+#[tauri::command]
 async fn mac_start(
     app: tauri::AppHandle,
     action: Action,
@@ -479,6 +490,7 @@ pub fn run() -> Result<()> {
             mac_options,
             mac_finder,
             mac_saves,
+            mac_f10,
             mac_rosetta,
             mac_start,
             mac_status,

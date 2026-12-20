@@ -56,6 +56,7 @@ try {
           case 'mac_overview':
             overview.backup_override = window.mock.backupOverride ?? null
             overview.fsr_available = !!window.mock.fsrAvailable
+            overview.f10_enabled = !window.mock.f10Disabled
             break
           case 'mac_status': return structuredClone(session)
           case 'mac_check_status': return structuredClone(checks)
@@ -119,6 +120,24 @@ try {
           case 'mac_test_vibration': return true
           case 'mac_rosetta': return { passed: true, summary: 'Synthetic arithmetic passed.' }
           case 'mac_finder': return
+          case 'mac_f10': {
+            const { kind, slot } = args.request
+            if (kind === 'list') return { slots: window.mock.f10Slots ?? [] }
+            if (kind === 'open') return {
+              slot, revision: 'review', fixed: { LARP_FRAME_RATE: '40' },
+              rows: [
+                { key: 'frame_rate', label: 'Frame rate', selected: '30', choices: ['30', '40', '60'], variable: 'LARP_FRAME_RATE', repeated: true },
+                { key: 'upscaler', label: 'Upscaler', selected: 'default', choices: ['off', 'fsr', 'dlss'], variable: 'LARP_UPSCALER', repeated: false },
+                { key: 'pad_rumble', label: 'Vibration', selected: null, choices: ['on', 'off'], variable: 'LARP_RUMBLE', repeated: false },
+              ],
+            }
+            if (kind === 'save') {
+              if (window.mock.f10Stale) throw new Error('File changed. Review the latest settings.')
+              return { kind: 'saved', slot, revision: 'result' }
+            }
+            if (kind === 'undo') return { kind: 'undone' }
+            throw new Error('Unexpected settings request')
+          }
           case 'mac_saves': {
             if (session.running) throw new Error('Access during a session')
             const catalog = window.mock.saves
@@ -328,7 +347,73 @@ try {
   assert.equal(await page.isChecked('#apple-budget'), true)
   await click('#apple-budget')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyBudget, true)
+  await click('#f10-open')
+  assert.match(await text('#f10-prompt-title'), /No in-game settings/)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#f10-open:enabled')
+  const firstSlot = (7).toString(16).padStart(8, '0')
+  const secondSlot = (11).toString(16).padStart(8, '0').toUpperCase()
+  await mock({ f10Slots: [firstSlot, secondSlot] })
+  await click('#f10-open')
+  await page.selectOption('#f10-slot', secondSlot)
+  await click('#f10-prompt [value=continue]')
+  await page.waitForSelector('#f10-find')
+  await menu('console')
+  assert.equal(await page.locator('#settings').isVisible(), true)
+  assert.match(await text('#f10-list'), /Launcher takes priority · 40 FPS/)
+  assert.match(await text('#f10-list'), /Last of multiple entries/)
+  assert.match(await text('#f10-list'), /Keep unrecognized value/)
+  await click('.f10-editor [data-filter=Controls]')
+  assert.equal(await page.locator('[data-f10-row]').count(), 1)
+  await click('.f10-editor [data-filter=All]')
+  await page.fill('#f10-find', 'fps')
+  assert.equal(await page.locator('[data-f10-row]').count(), 1)
+  await page.selectOption('[data-f10-row="0"]', '60')
+  await page.fill('#f10-find', '')
+  await page.selectOption('[data-f10-row="1"]', 'dlss')
+  assert.match(await text('#f10-list'), /NVIDIA hardware/)
+  assert.equal(await page.locator('dialog.f10-editor').evaluate(el => el.scrollHeight <= el.clientHeight + 1 &&
+    el.scrollWidth <= el.clientWidth + 1 && el.querySelector('#f10-list').clientHeight >= 100), true)
+  await click('[data-f10=next]')
+  assert.match(await text('#f10-title'), /Review/)
+  assert.match(await text('#f10-list'), /25.0 ms per base frame/)
+  await click('[data-f10-remove="1"]')
+  await page.keyboard.press('Escape')
+  assert.match(await text('#f10-title'), /Discard/)
+  await click('[data-f10=back]')
+  assert.equal((await calls('mac_f10')).some(c => c.args.request.kind === 'save'), false)
+  await click('[data-f10=next]')
+  await page.waitForSelector('#f10-undo:enabled')
+  assert.deepEqual((await calls('mac_f10')).at(-1).args.request, {
+    kind: 'save', slot: secondSlot, revision: 'review', changes: [{ key: 'frame_rate', value: '60' }],
+  })
+  await fits()
+  await click('#f10-undo')
+  await click('#f10-prompt [value=cancel]')
+  assert.equal((await calls('mac_f10')).at(-1).args.request.kind, 'save')
+  await click('#f10-undo')
+  await click('#f10-prompt [value=continue]')
+  await page.waitForSelector('#f10-undo', { state: 'hidden' })
+  assert.deepEqual((await calls('mac_f10')).at(-1).args.request, { kind: 'undo', slot: secondSlot, revision: 'result' })
+  await mock({ f10Slots: [firstSlot], f10Stale: true })
+  await click('#f10-open')
+  await page.selectOption('[data-f10-row="2"]', 'off')
+  await click('[data-f10=next]')
+  await click('[data-f10=next]')
+  assert.match(await text('#f10-info'), /File changed/)
+  await page.keyboard.press('Escape')
+  await click('[data-f10=next]')
+  await page.waitForSelector('#notice')
+  assert.match(await text('#notice'), /File changed/)
+  await click('#dismiss')
+  await mock({ f10Stale: false, f10Disabled: true })
+  await menu('refresh')
+  await page.waitForSelector('#f10-open', { state: 'hidden' })
+  await mock({ f10Disabled: false })
+  await menu('refresh')
+  await page.waitForSelector('#f10-open:enabled')
   await click('#settings-wine')
+  assert.equal(await page.locator('#f10-open').isVisible(), false)
   assert.equal(await page.locator('#settings-wine').getAttribute('aria-pressed'), 'true')
   assert.equal(await page.locator('#options').isVisible(), false)
   await fits()

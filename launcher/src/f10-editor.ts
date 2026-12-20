@@ -8,6 +8,10 @@ interface Editor {
   host: HTMLElement
   output: Output
   rows: MenuChoice[]
+  /** An explicit launcher choice can take priority over the saved row. */
+  fixed?: (row: MenuChoice) => string
+  guidance?: (row: MenuChoice, value: string | null) => string
+  saveProblem?: () => string
   fallback: (name: string) => string
   save: (changes: MenuPick[]) => Promise<boolean>
   closed: (saved: boolean) => void
@@ -68,7 +72,9 @@ export function openF10(opts: Editor): void {
     const value = draft.get(row.key) ?? row.selected
     const previous = label(row, row.selected)
     const duplicate = row.repeated ? ' · Last of multiple entries' : ''
-    const note = advice || caution(row.key, value)
+    const lock = opts.fixed?.(row)
+    const note = [lock && 'Launcher takes priority · ' + lock,
+      opts.guidance?.(row, value) || advice || caution(row.key, value)].filter(Boolean).join(' · ')
     const summary = row.selected === 'default' ? previous : 'F10 · ' + previous
     const diff = changed(row, draft)
     const light = row.key === 'ds_lightbar' && value && ['blue', 'red', 'amber', 'magenta', 'white', 'dynamic', 'off'].includes(value)
@@ -97,13 +103,15 @@ export function openF10(opts: Editor): void {
     if (!draft.size && filter === 'Changes') filter = 'All'
     tools.querySelector<HTMLButtonElement>('[data-filter="Changes"]')!.disabled = draft.size === 0
     const rows = visible(opts.rows, draft, browse ? filter : 'Changes', browse ? find.value : '')
-    const timing = ratePreview(opts.rows, draft, opts.output)
+    const fixed = opts.fixed
+    const effective = fixed ? opts.rows.filter(row => !fixed(row)) : opts.rows
+    const timing = ratePreview(effective, draft, opts.output)
     const contents: string[] = []
     const related = ['frame_rate', 'frame_generation', 'frame_generator', 'upscaler']
     const anchor = rows.find(r => related.slice(0, timing.warning ? 4 : 2).includes(r.key))
     const impact = timing.warning || timing.budget
     if (!browse && impact && rows.some(r => related.includes(r.key))) {
-      const saved = ratePreview(opts.rows, new Map(), opts.output)
+      const saved = ratePreview(effective, new Map(), opts.output)
       const before = saved.warning || saved.budget
       const old = before && before !== impact ? `<div><span>Saved</span>${escape(before)}</div>` : ''
       contents.push(`<div role="group" aria-label="Frame timing" class="f10-impact">${old}
@@ -117,10 +125,14 @@ export function openF10(opts: Editor): void {
     list.innerHTML = contents.join('') || '<p class="f10-empty">No matching choices. <button class="btn sm" type="button" data-f10="clear">Show all</button></p>'
     for (const b of tools.querySelectorAll<HTMLElement>('[data-filter]')) b.setAttribute('aria-pressed', String(b.dataset.filter === filter))
     get('#f10-title').textContent = browse ? 'In-game settings' : discard ? 'Discard these edits?' : 'Review F10 changes'
-    get('#f10-about').textContent = browse ? 'F10 choices apply at your next start. Your profile stays unchanged.'
+    const intro = opts.fixed
+      ? 'Saved choices apply on the next start unless a launcher setting takes priority.'
+      : 'F10 choices apply at your next start. Your profile stays unchanged.'
+    get('#f10-about').textContent = failed && discard ? 'Close the editor and check the saved file before trying again.'
+      : browse ? intro
       : discard ? 'No file has changed. You can still go back.' : 'Check the new values. Remove a change to keep your saved choice.'
     get('#f10-count').textContent = draft.size ? draft.size + (draft.size === 1 ? ' change' : ' changes') : rows.length + ' of ' + opts.rows.length + ' settings'
-    get('#f10-info').textContent = failed ? 'Could not save. Close this window and review the latest settings.'
+    get('#f10-info').textContent = failed ? opts.saveProblem?.() || 'Could not save. Close this window and review the latest settings.'
       : discard ? 'Discarding leaves settings.ini untouched.' : browse ? 'Choose the launcher or game default to clear an override.'
       : 'A backup stays beside settings.ini. Undo is available after saving.'
     next.disabled = !draft.size || busy || (failed && !discard)

@@ -627,6 +627,38 @@ cannot lose its files. Quit Wine before removing any abandoned test folder yours
 The app's `--create-prefix` command uses the same saved Wine selection, creates a
 new prefix and takes no path arguments. Use `--dry-run` afterward to check the package.
 
+### Edit in-game settings
+
+After the first Play creates `settings.ini`, close the game and open
+**Settings → Game → In-game settings…**. If you have several data folders,
+choose the one you want to edit. The list only includes folders with an
+existing settings file. The editor uses the same 35 picture and input
+settings, filters and values as the Windows launcher.
+
+1. Search by name or press **⌘F**. **Overrides** shows non-default entries.
+2. Choose a value. Select the default to clear a saved override. A note
+   shows when the Mac launcher sets that value at startup. For example,
+   **Game → Frame rate → 60 FPS** takes priority over a saved 40 FPS.
+   Select **In-game setting** in the launcher to use the file instead.
+3. Select **Review**. Check the proposed values, then **Save changes**.
+   To leave the file untouched, cancel and confirm **Discard**.
+
+Only the selected `settings.ini` is edited. An entry that appears several
+times uses the last assignment. The editor retains unrelated entries,
+comments, encoding markers and line endings. It leaves unrecognized values
+alone until you select a replacement. A menu choice cannot install a
+graphics runtime or give an Apple GPU NVIDIA features. Choose a trusted
+[FSR package](#choose-an-upscaler) separately.
+
+**Undo** stays available for the most recent edit in this launcher session.
+Saving and undoing both leave dated `settings.ini.causeway-*.bak` copies
+next to the file. Save backups are separate. If you edit the same file
+elsewhere, close the editor and review it again. Stop any independently
+started instances of the game first. Causeway locks its own sessions.
+A volume that cannot exchange files atomically will refuse the edit.
+If a save is interrupted, check for a hidden `.settings-*.pending` file
+before changing anything. It can contain the original file.
+
 ### Back up and restore saves
 
 Quit the game, including any copies launched outside Causeway. Open **Saves**, select the

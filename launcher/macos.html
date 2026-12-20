@@ -306,7 +306,23 @@
           <button id="settings-folders" aria-pressed="false" aria-controls="folder-options">Folders</button>
         </div>
       </div>
-      <h2 id="launch-heading">Next launch</h2>
+      <div class="heading" id="launch-heading">
+        <h2>Next launch</h2>
+        <div id="f10-actions" hidden>
+          <span role="status" id="f10-result"></span>
+          <button id="f10-undo" aria-haspopup="dialog" hidden>Undo</button>
+          <button id="f10-open" aria-haspopup="dialog" disabled>In-game settings…</button>
+        </div>
+      </div>
+      <dialog id="f10-prompt" aria-labelledby="f10-prompt-title" aria-describedby="f10-prompt-detail">
+        <h2 id="f10-prompt-title"></h2>
+        <p id="f10-prompt-detail"></p>
+        <select id="f10-slot" aria-label="Settings folder" hidden></select>
+        <form method="dialog" class="below">
+          <button value="cancel" autofocus>Cancel</button>
+          <button value="continue" class="primary">Open</button>
+        </form>
+      </dialog>
       <div class="group" id="options">
         <div class="row">
           <label for="console-model">Console model</label>

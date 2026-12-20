@@ -61,6 +61,7 @@ pub(super) fn profile_lock(dirs: &MacDirs) -> Result<ProfileLock> {
 
 #[derive(Default)]
 pub struct Session {
+    pub(super) f10: super::saves::settings::History,
     id: u32,
     child: Option<(Child, ProfileLock)>,
     log: Option<PathBuf>,

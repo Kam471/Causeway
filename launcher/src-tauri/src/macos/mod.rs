@@ -49,6 +49,7 @@ struct Overview {
     crossover: bool,
     backup_override: Option<bool>,
     fsr_available: bool,
+    f10_enabled: bool,
     resolutions: Vec<&'static str>,
     languages: Vec<(&'static str, &'static str)>,
     locations: Vec<Location>,
@@ -64,7 +65,7 @@ impl Desktop {
             .map_or(true, |mut session| session.active().unwrap_or(true))
     }
 
-    fn saves(&self, request: saves::Request) -> Result<saves::Catalog> {
+    fn idle(&self) -> Result<std::sync::MutexGuard<'_, Session>> {
         let mut session = self
             .session
             .try_lock()
@@ -73,18 +74,20 @@ impl Desktop {
             !session.active()?,
             "Close the game or finish the layer test first."
         );
+        Ok(session)
+    }
+
+    fn saves(&self, request: saves::Request) -> Result<saves::Catalog> {
+        let _session = self.idle()?;
         saves::manage(&self.dirs, request)
     }
 
+    fn f10(&self, request: saves::settings::Request) -> Result<saves::settings::Reply> {
+        self.idle()?.f10.manage(&self.dirs, request)
+    }
+
     fn new_prefix(&self, expected_wine: Option<&std::path::Path>) -> Result<()> {
-        let mut session = self
-            .session
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("Wait for the current operation to finish."))?;
-        anyhow::ensure!(
-            !session.active()?,
-            "Close the game or finish the layer test first."
-        );
+        let _session = self.idle()?;
         prefix::create(&self.dirs, expected_wine, prefix::TIMEOUT)
     }
 
@@ -98,6 +101,7 @@ impl Desktop {
             crossover: profile.crossover(),
             backup_override: saves::backup_override(),
             fsr_available: profile.fsr_available(),
+            f10_enabled: larp_core::switch_on("LARP_F10_ORDER"),
             resolutions: larp_core::display::OUTPUTS
                 .iter()
                 .map(|mode| mode.name)

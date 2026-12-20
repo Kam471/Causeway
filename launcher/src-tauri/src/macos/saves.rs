@@ -1,5 +1,6 @@
 //! Local, opt-in copies of the guest's XGameSave folders. Cache, temporary
 //! storage, settings and Wine files are deliberately outside this tree.
+pub(super) mod settings;
 #[cfg(test)]
 mod tests;
 mod tree;

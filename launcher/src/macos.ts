@@ -5,6 +5,7 @@ import { coastArt } from './coast'
 import { icons } from './icons'
 import { setupChecks } from './macos-checks'
 import { setupSaves } from './macos-saves'
+import { setupF10 } from './macos-f10'
 import { setupGamepads } from './macos-gamepads'
 import type { Tuning } from './macos-tune'
 import { setupDisplay } from './macos-display'
@@ -38,6 +39,7 @@ type Overview = {
   crossover: boolean
   backup_override: boolean | null
   fsr_available: boolean
+  f10_enabled: boolean
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   resolutions: string[]
   languages: [string, string][]
@@ -69,6 +71,7 @@ const select = (id: string) => $<HTMLSelectElement>(id)
 const pages: Page[] = ['play', 'mac', 'checks', 'saves', 'settings', 'console']
 const checks = setupChecks(task, controls, notice, updateSession)
 const saves = setupSaves(task)
+const f10 = setupF10(task)
 const display = setupDisplay(select('resolution'), $('resolution-note'))
 const padViewer = setupGamepads({
   read: () => overview!.options.controls,
@@ -325,6 +328,7 @@ function controls() {
   for (const item of document.querySelectorAll<HTMLButtonElement>('#paths button')) item.disabled = busy
   const imports = document.getElementById('check-imports') as HTMLButtonElement | null
   if (imports) imports.disabled = button('launch').disabled
+  f10.controls(!!overview?.f10_enabled, busy)
   preparation.controls(button('launch').disabled)
   button('preflight-start').disabled = button('launch').disabled
   button('baseline').disabled = !overview || busy
@@ -721,7 +725,7 @@ $('follow').addEventListener('change', () => {
 // Command key combinations in the webview would open two pickers.
 window.addEventListener('focus', () => { if (page === 'mac') display.moved() })
 void listen<string>('mac-action', ({ payload }) => {
-  if (checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
+  if (f10.open || checks.comparison.open || saves.confirming() || padViewer.open || preparation.dialog.open || preflightDialog.open || rosettaDialog.open || prefixDialog.open) return
   if (payload === 'settings' || payload === 'console') showPage(payload)
   if (payload === 'screen' && page === 'mac') display.moved()
   if (payload === 'refresh') {
