@@ -1,12 +1,19 @@
 # Causeway launcher
 
-Causeway uses Tauri 2, TypeScript and Rust. On Windows the interface presents the settings that the local PowerShell launch script supports. The Rust backend keeps profile state, provisions the layer, prepares a run script and starts it. This keeps manual script changes separate from launcher choices.
+Causeway has two Tauri 2 frontends and a Rust backend selected at compile time. The platform determines which settings can be changed and which process starts when you press Play.
 
-The instructions below cover Windows. For the separate Mac interface, see the [macOS developer preview](#macos-developer-preview).
+| Platform | Interface | Execution and storage |
+| --- | --- | --- |
+| [Windows x64](#folder-layout) | [index.html](index.html), [main.ts](src/main.ts) → `dist` | [Windows backend](src-tauri/src/windows.rs) prepares a temporary PowerShell script with the selected profile. The original script stays intact. |
+| [Apple Silicon preview](#macos-developer-preview) | [macos.html](macos.html), [macos.ts](src/macos.ts) → `dist-macos` | [Mac backend](src-tauri/src/macos/mod.rs) runs native Metal checks and can launch a separate x64 guest via Wine. The profile lives in Application Support. |
+
+[Windows build](#build) · [Mac build](#macos-developer-preview) · [Linux tests](#checking-the-mac-launcher-on-linux) · [Player guide](../README.md)
 
 Built on the [VODKA launcher](https://github.com/skuza-oss/vodka). See [launcher credits](CREDITS.md) and the [GPL-3.0-or-later license](LICENSE).
 
 ## Folder layout
+
+On Windows the portable layout is
 
 ```text
 <root>\
@@ -28,7 +35,7 @@ On Play, the launcher writes `_launcher-run.ps1` with the effective switches, ta
 
 ## First run
 
-Choose the play and game folders as described in the [install guide](../docs/install.md). On a normal interactive start, the V2 welcome runs once per local WebView profile. The stored `causeway.welcome.v2` flag controls the highlights independently from the original `causeway.onboarded` setup flag. Finishing or skipping saves the choice. Merely rendering a page leaves the tour available.
+On Windows choose the play and game folders as described in the [install guide](../docs/install.md). On a normal interactive start, the V2 welcome runs once per local WebView profile. The stored `causeway.welcome.v2` flag controls the highlights independently from the original `causeway.onboarded` setup flag. Finishing or skipping saves the choice. Merely rendering a page leaves the tour available.
 
 Returning players see four highlights. Fresh installations also get PC checks, selective settings review, add-ons and a final review. Stepping through the highlights manually pauses automatic progress. Window focus, document visibility and the system or launcher reduced-motion preference control playback. Use **Settings → Appearance** to replay the tour or open setup again.
 
@@ -43,12 +50,14 @@ Returning players see four highlights. Fresh installations also get PC checks, s
 | Change live metrics | `src/monitor-data.ts`, `src/monitor.ts` and `src-tauri/src/recap.rs` | Check stale data, sparse logs and a new session. Preserve the distinction between rendered FPS and reported generation. |
 | Change updates | `src/update.ts` and `src-tauri/src/update/` | `tools/preview/updates.mjs` and the native replace, rollback and running-copy tests |
 | Change co-op | `src/main.ts`, `src-tauri/src/coop_recap.rs` and `../package/play/bin/multiplayer.ps1` | `tools/preview/coop.mjs` and the [offline Windows helper tests](../docs/multiplayer.md#maintainer-checks) |
+| Change Mac controls or menus | `macos.html`, `src/macos.ts`, `src/macos.css` and `src-tauri/src/macos/app.rs` | Run `npm run build:macos` and `npm run test:ui:macos`. Verify the native picker and shortcuts on Mac. |
+| Change the Mac guest launch | `src-tauri/src/macos/config.rs`, `drives.rs` and `session.rs` | Check path mapping, literal arguments, locking, cancellation and the optional [real Wine test](../docs/macos.md#optional-wine-handoff). |
 
 A settings review is valid only for the snapshot it came from. Recheck the version on disk before applying a preview. A full settings code can reset unlisted shared choices. JSON and individual switch lines apply only the choices they name.
 
 ## Build
 
-Install Node 22.18 or newer, Rust, MSVC build tools and the Windows Tauri 2 prerequisites, including WebView2. Run these commands in `launcher`.
+For Windows install Node 22.18 or newer, Rust, MSVC build tools and the Windows Tauri 2 prerequisites, including WebView2. Run these commands in `launcher`.
 
 ```powershell
 npm ci
@@ -76,7 +85,16 @@ Use the regular launcher to view the V2 welcome. A successful Quick Play launch 
 
 ## macOS developer preview
 
-The Mac build uses a native title bar, the system appearance and application menus. Press **⌘,** for Settings, **⌘O** to pick the game folder, **⌘R** to recheck paths or **⌘L** for Console. **Check Metal** works without Wine or a game folder. **Test layer** and **Play** are experimental Wine commands.
+Build the app from an arm64 terminal. From the repository root, `bash tools/macos/build.sh --test --hardware` builds both native programs and checks the packaged app. To work on just the launcher, use the commands below.
+
+The Mac build uses a native title bar, the system appearance and application menus. Press **⌘,** for Settings, **⌘O** to pick the game folder, **⌘R** to recheck paths or **⌘L** for Console.
+
+| Action | What runs |
+| --- | --- |
+| **Mac setup** | Reads the chip, OS, memory and Metal feature support. The smaller test preset and shared memory limits are opt-in. |
+| **Check Metal** | Runs the linked native Metal library with synthetic inputs. Neither Wine nor game files are required. |
+| **Test layer** | Runs `config` or one of the [guest checks](../docs/macos.md#build-a-test-guest) through a dedicated prefix. No game path is passed. **Stop test** applies only to the current test process. |
+| **Play** | Starts the guest with the selected game folder. Gameplay on macOS is unverified. |
 
 Run these commands from `launcher` on a Mac with Node 22.18 or newer, Rust and the Xcode Command Line Tools. The UI tests use Chrome or `PW_CHROME` and simulated responses.
 
@@ -88,13 +106,14 @@ npm run test:ui:macos
 npm run tauri build -- --bundles app
 app=src-tauri/target/release/bundle/macos/Causeway.app
 "$app/Contents/MacOS/causeway" --dry-run
+"$app/Contents/MacOS/causeway" --metal-info
 "$app/Contents/MacOS/causeway" --metal-check
 open "$app"
 ```
 
-`--dry-run` reports missing or invalid paths without launching Wine. `--metal-check` runs a synthetic transfer and an offscreen draw on a real Metal device. See [Causeway on macOS](../docs/macos.md) for file locations, prerequisites and the remaining porting work.
+`--dry-run` reports missing or invalid paths without launching Wine. `--metal-info` reads the hardware report. `--metal-check` tests transfers, drawing, mip chains, array sampling, volumes and supported BC formats. The [Mac guide](../docs/macos.md) covers prerequisites, runtime choices and the remaining porting work.
 
-The [Tauri overlay](src-tauri/tauri.macos.conf.json) selects `macos.html`, `src/macos.ts` and `src/macos.css`. The Mac bundle uses `dist-macos`. The Windows build still uses `index.html` and `dist`. Rust selects [the Mac backend](src-tauri/src/macos/mod.rs) or [the Windows backend](src-tauri/src/windows.rs) at compile time.
+The [Tauri overlay](src-tauri/tauri.macos.conf.json) selects the Mac frontend. The app writes `~/Library/Application Support/Causeway/macos.json` atomically and keeps [data, logs and caches separate](../docs/macos.md#use-the-launcher). It does not read Windows `launcher.json` or execute `launch.ps1`. The guest command starts with inherited `LARP_*` values removed. It uses the selected prefix's existing drive mappings.
 
 ### Checking the Mac launcher on Linux
 

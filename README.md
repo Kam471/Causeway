@@ -2,83 +2,114 @@
 
 # Causeway 2
 
-**A Windows launcher and Direct3D 12 compatibility layer for the Xbox Series build.**
+**A launcher and compatibility layer for the Xbox Series build**
 
-[![Latest version](https://img.shields.io/github/v/release/Kam471/Causeway?style=flat-square&label=Download&color=168579)](https://github.com/Kam471/Causeway/releases/latest)
-![Windows 10 and 11 x64](https://img.shields.io/badge/Windows_10_%2F_11-x64-374561?style=flat-square)
-[![GPL 3.0 or later](https://img.shields.io/badge/License-GPL--3.0--or--later-8c5265?style=flat-square)](LICENSE)
+[![Windows release](https://img.shields.io/github/v/release/Kam471/Causeway?style=flat-square&label=Windows&color=168579)](https://github.com/Kam471/Causeway/releases/latest)
+[![macOS developer preview](https://img.shields.io/badge/macOS-Apple_Silicon_preview-374561?style=flat-square)](docs/macos.md)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-8c5265?style=flat-square)](LICENSE)
 
-[Get Causeway](https://github.com/Kam471/Causeway/releases/latest) · [Installation](docs/install.md) · [What's new](docs/release-notes.md) · [Every switch](docs/switches.md) · [Get help](https://github.com/Kam471/Causeway/issues/new/choose)
+[Windows setup](#windows) · [Apple Silicon setup](#macos-on-apple-silicon) · [Troubleshooting](#troubleshooting) · [Build from source](#build-and-contribute)
 
 </div>
 
-![The Play page in Causeway 2 with a profile, a frame cap and a recent session. All values are examples.](docs/images/launcher-home.png)
+Causeway translates console system calls and graphics commands on your computer. The launcher manages folders, settings and session logs. Choose the path for your machine.
+
+| Platform | Available now | Start here |
+| --- | --- | --- |
+| **Windows 10 or 11 x64** | Installer or portable ZIP, Direct3D 12 layer, game profiles, save backups and updates | [Download for Windows](https://github.com/Kam471/Causeway/releases/latest) · [Install guide](docs/install.md) |
+| **macOS on Apple Silicon** | Native arm64 app, offline tools and Metal checks. The x64 Windows layer runs as a separate experimental guest under Wine. **Gameplay remains unverified.** | [Build the preview](#macos-on-apple-silicon) · [Mac guide](docs/macos.md) |
 
 > [!IMPORTANT]
-> Bring your own legally obtained **Xbox Series build 1.0.2.1**. Causeway runs it on your PC. Neither the installer nor the portable download contains the game or its assets.
+> Playing requires your own legally obtained **Xbox Series build 1.0.2.1**. Causeway includes no game files. You can run the Mac hardware and guest checks without the game.
 
-## Play for the first time
+## Windows
 
-1. Get the **x64 setup** from [the latest release](https://github.com/Kam471/Causeway/releases/latest). It includes the launcher, layer and play scripts. You only need one download.
-2. [Check the download](docs/install.md#verify-your-download), then run setup. It installs for your Windows user. The installer is unsigned, so Windows may show an unknown publisher warning.
-3. Open **Causeway** from Start. For **Causeway folder**, pick an empty, writable folder for saves, settings, logs and caches. For **Game folder**, select the folder that contains both `MicrosoftGame.Config` and `game_scarlett_master.exe`. Choose **Use these folders**. The game stays where it is.
-4. Review the settings suggested for your PC and press **Play**. Preparing shaders can take several minutes the first time. If the game window stays black, [check progress in **More → Console**](docs/install.md#black-screen-on-first-start) before restarting.
+Use an x86-64-v3 CPU with AVX2 and FMA, a Direct3D 12 GPU and several GB free for caches, play files and backups. We recommend 32 GB of RAM. NVIDIA RTX is the most tested path. See [performance notes](docs/performance.md) for the test hardware and measurements.
 
-Prefer to keep everything together? [Use the portable ZIP](docs/install.md#the-zip-no-installer). [Quick start in other languages](docs/quick-start.md)
+1. Get the **x64 setup** from [Releases](https://github.com/Kam471/Causeway/releases/latest) and [verify the download](docs/install.md#verify-your-download). Run the installer for your Windows user. Windows may flag the unsigned installer as an unknown publisher.
+2. Open **Causeway** from Start. Choose an empty, writable **Causeway folder** for your saves, settings, logs and caches. For an existing setup choose the parent of `play`.
+3. For **Game folder**, select the separate folder that contains `MicrosoftGame.Config` and `game_scarlett_master.exe`. Select **Use these folders**. Leave your game files where they are.
+4. Review the settings suggested for your PC and press **Play**. Shader preparation can take several minutes. Check **More → Console** for progress before restarting.
 
-## Coming back to Causeway
+[Portable ZIP](docs/install.md#the-zip-no-installer) · [Quick start in nine languages](docs/quick-start.md) · [Release notes](docs/release-notes.md) · [Switch reference](docs/switches.md)
 
-Open the launcher normally to see the V2 highlights. Use the arrows, **Pause** or **Skip**. You can replay the tour from **Settings → Appearance**. Existing players keep their profiles and saves. The welcome screen never starts the game for you.
+![Windows Play page with a profile, frame cap and recent session. All values are examples.](docs/images/launcher-home.png)
 
-| I want to… | Where to go |
+## macOS on Apple Silicon
+
+The native app targets **M1 and newer**, including base, Pro, Max and Ultra chips. It reads GPU features and memory limits from macOS. The native deployment target is macOS 13. The optional Wine, Rosetta and graphics runtime combination can require a newer OS. Chip names alone cannot predict support.
+
+### Build and check this Mac
+
+From an arm64 terminal, install the Xcode Command Line Tools, [rustup](https://rustup.rs/) and Node 22.18 or later. Until the preview merges, use the [macOS branch](https://github.com/Kam471/Causeway/pull/19). From a fresh folder run
+
+```sh
+git clone --branch codex/first-run-and-macos https://github.com/Kam471/Causeway.git
+cd Causeway
+bash tools/macos/build.sh --hardware
+open launcher/src-tauri/target/release/bundle/macos/Causeway.app
+```
+
+The build signs the local app ad hoc and checks its signature. **Mac setup** reports memory and Metal capabilities. On **Play**, choose **Check Metal** and open **Results**. This uses a synthetic image, two render passes and texture readback. No game, Rosetta or Wine is needed for these steps.
+
+### Test the Windows layer
+
+With [Zig 0.15.2](https://ziglang.org/download/) installed, build a test package in a new folder outside the checkout.
+
+```sh
+bash tools/macos/build-guest.sh "$HOME/Causeway guest"
+```
+
+Select that **Causeway folder**, a trusted `wine` or `wine64` executable and a dedicated, initialized **Wine prefix**. Use **D3DMetal + Rosetta** only if that runtime is already configured. Causeway leaves installation of Wine and translation libraries to you. See [Wine setup](docs/macos.md#optional-wine-handoff) for drive mappings and requirements.
+
+Choose a check and press **Test layer**. Open **Console** with **⌘L** for details.
+
+| Check | What it verifies |
 | --- | --- |
-| Find a setting quickly | Press **Ctrl+K** and type a name, such as `NGX` or `frame cap`. |
-| Keep a few settings on Play | Star a row in **Switches**. Open **Play → Game settings → Favorites**. |
-| Try a recommendation | Open **PC setup** and review the changes. Check only the ones you want. |
-| See a hitch as it happens | Open **More → FPS monitor**, or click the live FPS value on Play. Freeze the graph to inspect a spike. |
-| Compare two runs | Open **Session history** on Play. Pick two sessions and compare base FPS, hitches and changed settings. |
-| Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |
-| Install a runtime | Open **Settings → Add-ons**. Each managed download is checked against its pinned checksum. |
-| Share a setup | Preview a settings code in **Support**. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
+| **Startup & paths** | The guest sees the Mac data and cache folders through the prefix's drive mappings. |
+| **CPU & threads** | x86-64-v3 features, thread-local storage, a cross-thread clock and Windows exception handling. |
+| **Memory** | Write tracking, physical page aliases, remapping and partial commits. |
+| **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
+| **D3D12 frame** | Device requirements, pixel readback and presentation in a temporary window. A simple draw can succeed on a driver missing features the layer needs. |
 
-### Updates that wait for you
+Keep an independent copy of saves before trying **Play**. The guest built above uses public stubs and omits private fixes and replacement shaders. A passing Metal test covers the native renderer checks. Wine uses its own D3D12 implementation.
 
-With automatic launcher updates enabled, Causeway downloads a new release while idle and verifies it against `SHA256SUMS`. **Quit normally** to install it. Your next launch opens the new version. If you start playing or preparing shaders, the update can wait. Closing to the tray keeps Causeway open.
+[Mac file locations](docs/macos.md#use-the-launcher) · [Lower settings for a first test](docs/macos.md#start-with-a-smaller-workload) · [Port status](docs/macos.md#what-still-needs-porting) · [Reference projects](docs/macos.md#reference-projects)
 
-**Updates** shows the download and lets you install immediately. Game layer updates have their own switch. A custom play script keeps its existing layer. Older launchers follow their previous update behavior for the first upgrade. [How updates and rollback work](docs/install.md#automatic-updates)
+## Windows launcher guide
 
-## Make motion smoother
+| To do this | Open or press |
+| --- | --- |
+| Find a setting or pin it to Play | **Ctrl+K** searches by name. Star a row in **Switches** to see it in **Play → Game settings → Favorites**. |
+| Review suggestions | **PC setup** lets you choose individual changes. |
+| Inspect a hitch | **More → FPS monitor** or the live FPS value on Play. Freeze the graph at the spike. |
+| Compare runs | **Session history** on Play shows base FPS, hitches and changed settings. |
+| Move a save | Check the source, slot and date in the import preview. Causeway backs up the destination first. |
+| Add a runtime | **Settings → Add-ons** verifies managed downloads against pinned checksums. |
+| Share settings | Preview a code in **Support**. A full code can reset unlisted choices. JSON and switch lines only change named settings. |
+| Replay the tour or make a shortcut | **Settings → Appearance** includes the V2 welcome and [Quick Play](launcher/README.md#desktop-shortcut-quick-play). |
 
-Start in **Play → Game settings → Graphics**. On supported RTX hardware, **Streamline** supports Frame Warp with frame generation. **NGX** runs generation directly. Layer v46 gives that path a dedicated presentation queue to space generated frames more evenly. You can change the provider without losing your multiplier. Restart the game to apply it.
-
-**Rendered FPS** measures frames the game produced. **Reported output** includes generation when available. At 30 rendered FPS, a 4× reading can say 120 FPS even if the frames arrive in bursts. Look at frame time as well. A long spike can explain a hitch that the average hides. Keep the game in focus when comparing runs. Menus and lost focus can make Streamline report 1×.
-
-On layer v46, press **F9 twice** from Off to open the in-game graph. For an A/B test, repeat the same route with a warm cache and change one setting. See [performance notes](docs/performance.md) for the measurements and their limits.
+With automatic updates enabled, Causeway downloads and verifies a release while idle. **Quit normally** to install it. Closing to the tray keeps the launcher open. Layer updates have a separate switch and custom play scripts keep their existing layer. [Updates and rollback](docs/install.md#automatic-updates)
 
 <details>
-<summary><strong>Graphics, displays and add-ons</strong></summary>
+<summary><strong>Graphics, frame generation and displays</strong></summary>
 
-| Hardware or goal | Starting point |
-| --- | --- |
-| Lower frame rates | Try a lower render scale, the Fast ray tracing preset or the Series S profile. |
-| NVIDIA RTX | DLSS Super Resolution and Ray Reconstruction where supported. Try 2× generation on RTX 40 or 50. RTX 50 can also use 3× and 4×. |
-| AMD or Intel | Start with the Direct3D 12 path and FSR. Results on these cards are less well tested. |
-| 16∶9 or 16∶10 | Choose the monitor's native resolution and enable HDR if supported. |
-| 21∶9 or 32∶9 | Try the optional HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). Disabling it keeps `uw-options.ini`. |
-| Sharper textures | Try a minimum of 2×, 4×, 8× or 16× anisotropic filtering. Original keeps the game's choice. |
+Start in **Play → Game settings → Graphics**. For lower frame rates, try a lower render scale, the Fast ray tracing preset or Series S. Try FSR on AMD or Intel. On supported RTX hardware, DLSS Super Resolution and Ray Reconstruction are available. **Streamline** supports Frame Warp with frame generation. **NGX** runs generation directly. Try 2× generation on RTX 40 or 50. RTX 50 can also use 3× and 4×. Restart after changing provider.
 
-[Optional files](docs/install.md#optional-files) include Streamline, the Reflex 2 Frame Warp runtime, SDL3, VISE, NativeSettings, Variable Weather Everywhere and sixm. These are separate downloads from their makers.
+**Rendered FPS** counts frames the game produced. **Reported output** includes generated frames when available. At 30 rendered FPS, a 4× reading can show 120 FPS even if frames arrive in bursts. Press **F9 twice** from Off on layer v46 to inspect frame times. Compare the same route with the game focused and a warm shader cache. Alternate A, B, A, B, changing one setting at a time.
 
-![Search, filters and favorite stars above the graphics options in Switches. All values are examples.](docs/images/launcher-switches.png)
+For 16∶9 or 16∶10, start with native resolution and HDR where supported. For 21∶9 or 32∶9, try the HUD layout or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11). Disabling it keeps `uw-options.ini`. For sharper textures try anisotropic filtering from 2× to 16×. [Optional files and providers](docs/install.md#optional-files)
+
+![Windows Switches with search, filters and favorites. All values are examples.](docs/images/launcher-switches.png)
 
 </details>
 
 <details>
-<summary><strong>Keyboard, controllers and shortcuts</strong></summary>
+<summary><strong>Keyboard, mouse and controllers</strong></summary>
 
 | Control | Action |
 | --- | --- |
-| **F10** | Open the in-game settings. Use arrows and Enter, or the d-pad and A. Escape or B goes back. |
+| **F10** | In-game settings. Use arrows and Enter or the d-pad and A. Escape or B goes back. |
 | **F9** | Cycle through compact, monitor, detailed and off. Older layers may have fewer views. |
 | **F8** | First person. Raw sixm uses **F12** instead. |
 | **F2** | Release or recapture the mouse. |
@@ -86,75 +117,69 @@ On layer v46, press **F9 twice** from Off to open the in-game graph. For an A/B 
 | Driving | **WASD** to drive, **Space** for the handbrake, **G** for the horn, **Q** for radio and **H** for lights. |
 | Flying | **W/S** for throttle, **A/D** for yaw, **I J K L** for pitch and roll and **G** for landing gear. |
 
-Xbox controllers and DualSense are supported. DualSense features include adaptive triggers, haptics, light bar and the touchpad map. With layer v46, **Play → Game settings → Controls → Controller** includes **Bluetooth**. Wireless haptics are experimental and on by default with haptics and rumble. USB audio takes priority. To keep standard rumble over Bluetooth, turn the Bluetooth switch off and restart the game.
+Windows supports Xbox controllers and DualSense. DualSense includes adaptive triggers, haptics, light bar and the touchpad map. Layer v46 adds **Play → Game settings → Controls → Controller → Bluetooth**. Wireless haptics are experimental and on by default with haptics and rumble. USB audio takes priority. Turn Bluetooth off there and restart to keep standard wireless rumble.
 
-Open **Settings → Controls → Controller check** to read the latest output message from the game. “Bluetooth enabled” means wireless output is available. “Bluetooth report sent” means the game sent a packet to the controller. Only the player can confirm how it felt.
-
-Use **Settings → Appearance** to create a [Quick Play shortcut](launcher/README.md#desktop-shortcut-quick-play).
+**Settings → Controls → Controller check** distinguishes an available wireless output from a packet sent. Confirm the effect on the controller itself.
 
 </details>
 
-## Play with a friend
+<details>
+<summary><strong>Experimental co-op</strong></summary>
 
-Co-op is experimental and off by default. Use the same game build, layer and FasterMP release on both PCs. In **Play → Game settings → Co-op**, turn on **Experimental multiplayer**. The host selects **Host**, presses **Play** and shares the full invite privately. The guest selects **Join**, pastes the code and presses **Play**. For solo play, switch **Experimental multiplayer** off.
+Use the same game build, layer and FasterMP release on both Windows PCs. In **Play → Game settings → Co-op**, turn on **Experimental multiplayer**. The host chooses **Host**, presses **Play** and shares the full invite privately. The guest chooses **Join**, pastes the code and presses **Play**. Turn the switch off for solo play.
 
-Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) handles the server, voice and synchronization. Expect shared free roam. Mission progress stays local. A fresh invite takes priority over a previous session, and the helper restores your sixm preferences on exit. [Hosting, rejoining and troubleshooting](docs/multiplayer.md)
+[FasterMP](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) handles the server, voice and synchronization. Expect shared free roam. Mission progress stays local. A fresh invite takes priority and the helper restores your sixm preferences on exit. [Hosting, rejoining and troubleshooting](docs/multiplayer.md)
 
-## Before you report a problem
+</details>
+
+## Troubleshooting
 
 | Symptom | First check |
 | --- | --- |
-| Black screen on first start | [Check the live log in **More → Console**](docs/install.md#black-screen-on-first-start) and free space on the play drive. |
-| Settings seem to revert | Check the matching in-game setting. An explicit in-game choice can override the launcher's switch. |
-| A high FPS reading still feels uneven | Check the monitor for spikes, repeat the route with the game focused and compare with generation off. |
-| Streamline stays at 1× after closing the map | Return to gameplay with the window focused. If the session reports result 39, check the Windows VRAM budget in **FPS monitor**. Free video memory, try turning Frame Warp off for a run or lower the output resolution. |
-| Crashes at startup | Check the exit message and **PC setup**. Windows error 1455 points to the memory commit limit. Check the page file and free disk space. |
-| A file went missing | Use **Updates → Repair game files** for Causeway's files. To check your own copy of the game, use **Settings → Add-ons → Verify game files**. |
+| Mac app builds but a guest check fails | Open **Console** and record the first failing stage. Check the [prefix drive mappings](docs/macos.md#optional-wine-handoff), runtime version and D3D12 feature report. |
+| Metal passes but D3D12 fails | The two paths use different drivers. Check shader model, enhanced barriers and mesh support in the guest log. Native Metal ray tracing does not guarantee DXR. |
+| Black screen on Windows first start | Check [shader progress in Console](docs/install.md#black-screen-on-first-start) and free space on the play drive. |
+| Settings revert | Check the in-game setting. An explicit in-game choice can override a launcher switch. |
+| Streamline remains at 1× | Return to focused gameplay. For result 39, check the VRAM budget in **FPS monitor**. Try turning Frame Warp off or lowering output resolution. |
+| Startup crash with Windows error 1455 | Check the page file, free disk space and **PC setup**. Windows has hit its memory commit limit. |
+| Missing Windows files | **Updates → Repair game files** repairs Causeway. **Settings → Add-ons → Verify game files** checks your own copy. |
 
-[Open an issue](https://github.com/Kam471/Causeway/issues/new/choose) with the release, layer version, GPU, driver, Windows version and steps to reproduce. Preview the report in **Support**. Remove personal paths, invites and addresses from any extra logs. Never attach game files or saves.
-
-## Requirements
-
-| Component | What you need |
-| --- | --- |
-| Windows | 10 or 11, 64-bit |
-| CPU | AVX2 and FMA support. The packaged build targets x86-64-v3. |
-| GPU | Direct3D 12. NVIDIA RTX is the most tested path. |
-| Memory | 32 GB of RAM recommended |
-| Storage | Your copy of the game, plus several GB for play files, caches and backups |
-
-The main test system runs Windows 11 with a Core i7-14700KF, 32 GB RAM and a 16 GB RTX 5070 Ti. See [test notes](docs/performance.md) before comparing numbers from another PC.
+[Report an issue](https://github.com/Kam471/Causeway/issues/new/choose) with the release or commit, OS, CPU, GPU, memory and steps to reproduce. Include the driver version on Windows and Wine version and profile on Mac. Review logs first. Remove personal paths, machine names, addresses and invites. Never attach game files, screenshots of gameplay or saves.
 
 ## Build and contribute
 
-On a Mac, try the [macOS developer preview](docs/macos.md). You can build the Rust launcher, run offline tools and verify Metal transfers without the game. Gameplay on macOS is still unverified.
+The [launcher guide](launcher/README.md) describes both Tauri entry points. The Windows launcher prepares a temporary copy of `play\bin\launch.ps1`. The Mac app starts the selected Wine executable directly and keeps its own settings under the Mac user's Library.
 
-The [Windows launcher](launcher/README.md) stores your choices in `launcher\launcher.json` and applies them to a temporary copy of `play\bin\launch.ps1`. The script starts `play\bin\larp.exe`, which renders through Direct3D 12. Causeway reads the session log and reports back on Play.
-
-Public source excludes title-specific data. Without it, the layer skips the hooks and per-shader fixes that require it. Each release states which kind of build it contains. Read the [asset policy](docs/asset-policy.md) before contributing.
+Public builds skip hooks and per-shader fixes that need private data. Release notes state which build is included. Read the [asset policy](docs/asset-policy.md) and [contribution guide](CONTRIBUTING.md) before sending changes.
 
 <details>
-<summary><strong>Build commands and checks</strong></summary>
+<summary><strong>Windows build and checks</strong></summary>
 
-Use the pinned Rust toolchain, Visual Studio's MSVC tools and the Windows SDK with `dxc`. For the launcher, install Node 22.18 or later and the Tauri 2 prerequisites. Run from a Windows developer shell at the repository root.
+Use the pinned Rust toolchain, Visual Studio MSVC tools, Windows SDK with `dxc`, Node 22.18 or later and the Tauri 2 prerequisites. From a developer shell at the repository root run
 
 ```powershell
 cargo build --release --locked -p larp
 cargo xtask policy
 cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
-
 Set-Location launcher
 npm ci
 npm run test:release
 npm run tauri build
 ```
 
-Builders with a private data folder can set `LARP_TITLE_DATA` before compiling the layer. [Launcher tests](launcher/README.md#build) cover the native backend and Windows helpers too. The [release workflow](.github/workflows/release.yml) assembles and verifies the downloads.
+[Launcher tests](launcher/README.md#build) cover the backend and Windows helpers. The [release workflow](.github/workflows/release.yml) assembles the downloads.
 
 </details>
 
-[Contributing](CONTRIBUTING.md) · [Port notes](docs/port-notes.md) · [Switch reference](docs/switches.md) · [Release notes](docs/release-notes.md)
+<details>
+<summary><strong>Mac build and checks</strong></summary>
+
+Run `bash tools/macos/build.sh --test --hardware` on Apple Silicon with Chrome installed or `PW_CHROME` set. The [Mac guide](docs/macos.md#individual-commands) lists individual commands. Linux can run [portable launcher checks](launcher/README.md#checking-the-mac-launcher-on-linux) and cross-build the x64 guest. The [CI workflow](.github/workflows/ci.yml) builds both Windows and Apple Silicon.
+
+</details>
+
+[Port notes](docs/port-notes.md) · [Measurements](docs/performance.md) · [Release notes](docs/release-notes.md)
 
 ## Credits and license
 

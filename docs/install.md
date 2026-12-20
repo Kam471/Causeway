@@ -1,4 +1,6 @@
-# Installing Causeway
+# Installing Causeway on Windows
+
+For Apple Silicon, follow the [macOS developer preview guide](https://github.com/Kam471/Causeway/blob/codex/first-run-and-macos/docs/macos.md). The downloads below are for Windows.
 
 You need Windows 10 or 11 x64, an x86-64-v3 CPU (including AVX2 and FMA), a Direct3D 12 graphics card and your own Xbox Series game build **1.0.2.1**.
 

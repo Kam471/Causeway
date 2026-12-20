@@ -20,15 +20,19 @@ go up.
   wrong colours, missing surfaces), cropped to the fault, with the time it
   happened so it can be matched to the log.
 - **Where to get the game:** don't ask for or share links or sources.
-- **Private information:** check logs for your Windows user name and PC name.
+- **Private information:** remove personal paths, device and account names, network addresses and invites from logs.
 
 ## Reporting a problem
 
-1. Check [docs/install.md](docs/install.md), then try the latest release.
+1. Check the [Windows install guide](docs/install.md) and latest release, or the
+   [Mac preview guide](docs/macos.md) and the commit you built.
 2. Search the open and closed issues. If yours is open, add your logs and
    hardware there instead of opening another.
-3. Otherwise, open one issue per problem, with `play\logs\play.log`
-   ([install guide](docs/install.md)), your GPU, Windows version and release.
+3. Otherwise, open one issue per problem. For Windows include the relevant
+   lines of `play\logs\play.log`, your GPU, driver, Windows version and release.
+   For macOS include the commit, OS version, chip, memory and first failing
+   check. For a guest failure also give the Wine version and graphics runtime.
+   Review the relevant Console lines before sharing them.
 
 Issues and pull requests go to this repository. A problem that belongs to another fork goes to
 that fork's own repository, but nothing is posted there from this one unless its owner asks (see
