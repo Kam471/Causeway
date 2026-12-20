@@ -31,6 +31,8 @@ static OUTPUT: AtomicU64 = AtomicU64::new(0);
 
 /// The frames recorded while the panel shows.
 struct Recorder {
+    /// An older worker may still be painting when a reset opens a new recorder.
+    owner: Arc<()>,
     start: Instant,
     /// The last minute's counted frames: when each ended (ms since `start`) and its time.
     minute: VecDeque<(f64, f32)>,
@@ -53,13 +55,17 @@ pub(super) fn frame(presents: u64) {
     if !size.painted() {
         return;
     }
-    let r = held.get_or_insert_with(|| Recorder {
-        start: Instant::now(),
-        minute: VecDeque::new(),
-        counts: (presents, 0.0, 0),
-        last_paint: -1e9,
-        last_frame: None,
-        to_paint: painter(),
+    let r = held.get_or_insert_with(|| {
+        let owner = Arc::new(());
+        Recorder {
+            to_paint: painter(Arc::clone(&owner)),
+            owner,
+            start: Instant::now(),
+            minute: VecDeque::new(),
+            counts: (presents, 0.0, 0),
+            last_paint: -1e9,
+            last_frame: None,
+        }
     });
     let at = Instant::now();
     let now = at.duration_since(r.start).as_secs_f64() * 1000.0;
@@ -142,22 +148,23 @@ fn output() -> (u32, u32) {
 type Strip = Arc<(u32, u32, Vec<[u8; 4]>)>;
 
 /// Starts the painting thread; it ends when the recorder (the sender) goes.
-fn painter() -> Sender<Snapshot> {
+fn painter(owner: Arc<()>) -> Sender<Snapshot> {
     let (to, from) = std::sync::mpsc::channel::<Snapshot>();
     let _ = std::thread::Builder::new()
         .name("larp-perf-panel".into())
-        .spawn(move || paint_loop(from));
+        .spawn(move || paint_loop(from, owner));
     to
 }
 
-fn paint_loop(from: Receiver<Snapshot>) {
+fn paint_loop(from: Receiver<Snapshot>, owner: Arc<()>) {
+    let current = |r: &Recorder| Arc::ptr_eq(&r.owner, &owner);
     while let Ok(mut s) = from.recv() {
         // Only the newest.
         while let Ok(newer) = from.try_recv() {
             s = newer;
         }
-        if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-            continue;
+        if !RECORDER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(current) {
+            break;
         }
         let mut canvas = if let Some(details) = &s.monitor {
             dashboard::paint(&s, details, dashboard::System::read())
@@ -172,7 +179,7 @@ fn paint_loop(from: Receiver<Snapshot>) {
         // hidden is not shown after.
         let held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let size = super::perf::size();
-        if held.is_some() && size.painted() && (size == super::perf::Size::Monitor) == s.monitor.is_some() {
+        if held.as_ref().is_some_and(current) && size.painted() && (size == super::perf::Size::Monitor) == s.monitor.is_some() {
             super::show_painted_in_corner(shows(strip));
         }
     }
@@ -240,6 +247,7 @@ mod tests {
     fn recorder_with(frames: usize) -> Recorder {
         let (to_paint, _) = std::sync::mpsc::channel();
         Recorder {
+            owner: Arc::new(()),
             start: Instant::now(),
             minute: (0..frames).map(|i| (i as f64, 10.0)).collect(),
             counts: (0, 0.0, 0),

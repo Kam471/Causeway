@@ -97,14 +97,51 @@ static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// F9 seen held or not (by the title's input or by [`poll_key`]): a press shows the next size.
 pub fn key(held: bool) {
     if HELD.swap(held, Ordering::AcqRel) != held && held {
-        // Read Shift only on the F9 edge. A pad chord still cycles normally.
-        // SAFETY: VK_SHIFT, a plain key state query.
-        if guide() && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) } < 0 {
-            quick_hide();
-        } else {
-            toggle();
+        // Only query modifiers on the F9 edge. A pad chord still cycles normally.
+        let down = |vk| {
+            // SAFETY: VK_SHIFT or VK_CONTROL, a plain key state query.
+            (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) }) < 0
+        };
+        match shortcut(guide(), down(0x10), down(0x11)) {
+            Shortcut::Cycle => toggle(),
+            Shortcut::Hide => quick_hide(),
+            Shortcut::Reset => {
+                // Keep the view and last quick-hide selection. Reset both
+                // histories under the same lock order as a size change.
+                let mut held = sampler::lock();
+                *held = None;
+                super::painted::sized(Size::Off);
+            }
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Shortcut {
+    Cycle,
+    Hide,
+    Reset,
+}
+
+fn shortcut(guide: bool, shift: bool, ctrl: bool) -> Shortcut {
+    match (guide, shift, ctrl) {
+        (true, true, _) => Shortcut::Hide,
+        (true, false, true) => Shortcut::Reset,
+        _ => Shortcut::Cycle,
+    }
+}
+
+#[test]
+fn reset_shortcut_does_not_intercept_quick_hide_or_legacy_cycle() {
+    for shift in [false, true] {
+        for ctrl in [false, true] {
+            assert_eq!(shortcut(false, shift, ctrl), Shortcut::Cycle);
+        }
+    }
+    assert_eq!(shortcut(true, false, false), Shortcut::Cycle);
+    assert_eq!(shortcut(true, true, false), Shortcut::Hide);
+    assert_eq!(shortcut(true, false, true), Shortcut::Reset);
+    assert_eq!(shortcut(true, true, true), Shortcut::Hide);
 }
 
 fn quick_target(current: Size, saved: u32, order: &[Size]) -> (Size, u32) {

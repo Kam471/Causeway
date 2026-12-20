@@ -1528,6 +1528,7 @@ const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, s
   { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast trades some ray tracing detail for speed', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
   { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Skipping the wait may increase input latency', pills: [['0', 'Skip']], unset: ['on', 'On'] },
   { name: 'LARP_DLSS_PRESET', label: 'DLSS model', hint: 'Compare detail and frame rate on your GPU', pills: [['K', 'Model K']], unset: ['m', 'Model M'] },
+  { name: 'LARP_DLSS_RR_PRESET', label: 'Ray Reconstruction model', hint: 'Used only with Ray Reconstruction. Keeps your regular DLSS model.', pills: [['D', 'D'], ['E', 'E'], ['F', 'F']], unset: ['default', 'Default'] },
 ]
 
 /** Show the frame multiplier before the other graphics controls */
@@ -4025,7 +4026,7 @@ function renderMonitor(): string {
   const message = !startingView ? 'Press F9 to cycle through the views your layer supports.' :
     enabled && setting?.kind === 'bool' && !boolOn(setting, enabled.eff)
       ? 'FPS monitor is off in Switches. The compact and full views are still available.'
-      : quick ? cycle + ' Shift+F9 hides or restores the panel. P95 covers up to 120 frames. Lows cover up to a minute.'
+      : quick ? cycle + ' Shift+F9 hides or restores. Ctrl+F9 resets the graph and lows. P95 covers up to 120 frames. Lows cover up to a minute.'
       : cycle + ' Lows cover up to a minute. Cycle through Off to reset them after loading.'
   return monitorHtml(`<div>${control ? '<label for="monitor-start">View on launch</label>' : ''}<p>${esc(message)}</p></div>${control}`, timing)
 }
