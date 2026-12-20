@@ -1,5 +1,6 @@
 // No package install or build here. Measure a previously built native app,
 // keep raw logs private, and use the same guest actions as the launcher.
+import { checkKit } from './kit.mjs'
 import { spawnSync } from 'node:child_process'
 import {
   appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync,
@@ -63,30 +64,38 @@ export function summarize(csv) {
   return { p50: rank(50), p95: rank(95), p99: rank(99), max: values.at(-1) }
 }
 
-function invoke(file, args, env) {
+function invoke(cwd, file, args, env) {
   // The launcher enforces a shorter timeout on the Wine child by process ID.
   return spawnSync(file, args, {
-    cwd: checkout, encoding: 'utf8', timeout: 180_000, maxBuffer: 2 ** 20,
+    cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 2 ** 20,
     stdio: ['ignore', 'pipe', 'pipe'], env,
   })
 }
 
-export function verify({ home, wine, call = invoke, print = console.log }) {
+function checkoutInfo(call, env) {
+  const revision = call('/usr/bin/git', ['rev-parse', '--verify', 'HEAD'], env)
+  const head = revision.stdout?.trim()
+  const state = call('/usr/bin/git', ['status', '--porcelain'], env)
+  return {
+    revision: revision.status === 0 && /^[a-f0-9]{40}$/.test(head) ? head : null,
+    modified: state.status === 0 ? Boolean(state.stdout) : null,
+  }
+}
+
+export function verify({ home, wine, kit, call = invoke.bind(null, kit ?? checkout), print = console.log }) {
+  const metadata = kit ? checkKit(kit) : null
   const dir = newFolder(home)
-  const app = join(checkout, 'launcher/src-tauri/target/release/bundle/macos/Causeway.app')
+  const app = kit ? join(kit, 'Causeway.app') : join(checkout, 'launcher/src-tauri/target/release/bundle/macos/Causeway.app')
   const launcher = join(app, 'Contents/MacOS/causeway')
-  const cli = join(checkout, 'target/release/larp')
-  const validator = join(checkout, 'target/debug/xtask')
+  const cli = kit ? join(kit, 'Tools/larp') : join(checkout, 'target/release/larp')
+  const validator = kit ? join(kit, 'Tools/xtask') : join(checkout, 'target/debug/xtask')
   const clean = { ...process.env }
   for (const key of Object.keys(clean)) {
     if (/^(LARP_|RUST_LOG$|CFFIXED_USER_HOME$)/i.test(key)) delete clean[key]
   }
-  const revision = call('/usr/bin/git', ['rev-parse', '--verify', 'HEAD'], clean)
-  const head = revision.stdout?.trim()
-  const state = call('/usr/bin/git', ['status', '--porcelain'], clean)
+  const source = metadata ?? checkoutInfo(call, clean)
   const report = {
-    checkout: revision.status === 0 && /^[a-f0-9]{40}$/.test(head) ? head : null,
-    modified: state.status === 0 ? Boolean(state.stdout) : null,
+    checkout: source.revision, modified: source.modified, kitGuest: source.guest ?? null,
     guestRequested: wine, steps: {}, hardware: null,
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
@@ -160,8 +169,8 @@ export function verify({ home, wine, call = invoke, print = console.log }) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === here) {
   const args = process.argv.slice(2)
-  if (args.length && (args.length !== 1 || args[0] !== '--wine')) {
-    console.log('Usage: node tools/macos/verify.mjs [--wine]')
+  if (new Set(args).size !== args.length || args.some(arg => !['--kit', '--wine'].includes(arg))) {
+    console.log('Usage: node tools/macos/verify.mjs [--wine] or node Tools/verify.mjs --kit [--wine]')
     console.log('Tests an existing Apple Silicon build. --wine also runs five tests with the saved Wine profile.')
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 2
   } else if (process.platform !== 'darwin' || process.arch !== 'arm64') {
@@ -169,7 +178,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === here) {
     process.exitCode = 1
   } else {
     try {
-      const result = verify({ home: homedir(), wine: args.length === 1 })
+      const kit = args.includes('--kit') ? resolve(dirname(here), '..') : undefined
+      const result = verify({ home: homedir(), wine: args.includes('--wine'), kit })
       process.exitCode = result.ok ? 0 : 1
     } catch (error) {
       console.error(error.message)

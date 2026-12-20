@@ -1,0 +1,62 @@
+# Causeway for Apple Silicon · Test kit
+
+This is a developer build for testing on Macs. It includes an ad hoc signed Mac app,
+native command-line tools and a separate x64 Windows test guest. The guest contains public
+stubs. No games, game assets, private fixes, Wine distribution or translation libraries
+are included. Gameplay on Apple Silicon is unverified.
+
+## Start here
+
+Use a kit you built yourself or received from a trusted source. Compare the ZIP with its
+original checksum before extraction. In the directory containing both files run
+
+```sh
+shasum -a 256 -c Causeway-Mac.zip.sha256
+```
+
+Keep the extracted **Causeway Mac** directory together. The local signature checks
+integrity. It does not establish a publisher identity or Apple notarization. If macOS
+blocks an unfamiliar build, use a local build from the [source repository](https://github.com/Kam471/Causeway/pull/19).
+Keep macOS security protections enabled.
+
+1. On macOS 13 or newer, open **Causeway.app** and check the system report in **Mac setup**.
+2. Choose **Check Metal** and review **Results**. This works without a game, Wine or Node.
+3. For an optional comparison report, open Terminal in **Causeway Mac**. Use native arm64
+   Node 22.18 or later and the Xcode Command Line Tools. Run
+
+```sh
+node Tools/verify.mjs --kit
+```
+
+Use the same ZIP on both Macs. The report records the source revision and guest build
+profile. It does not measure game performance. A debug guest is for diagnostics only.
+
+## Optional Wine checks
+
+Use a trusted x64-capable Wine installation with a separate initialized test prefix.
+Make sure the prefix can see this directory and the Mac user's Application Support and
+Caches folders for Causeway. Select **Guest** as the **Causeway folder**, then choose
+the Wine executable and prefix. Leave the game folder empty. Choose **D3DMetal + Rosetta**
+only for a runtime already set up with D3DMetal.
+
+Run each test from **Play → Test layer** and read **Console** with ⌘L. To repeat native
+and guest checks from Terminal after saving those choices, run
+
+```sh
+node Tools/verify.mjs --kit --wine
+```
+
+The Wine checks can update the test prefix and open a temporary window. They never start
+a game. Failure on a driver requirement can follow a successful drawing test. Record the
+first failing stage and repeat it once. Do not use a personal save folder for testing.
+
+## Results and source
+
+Results stay in `~/Library/Logs/Causeway/`. Review `summary.json` before sharing.
+Keep `diagnostics.log` and Wine output private. They can include personal paths.
+
+See `Kit.json` for the source revision, local modification flag and file checksums.
+The [source repository](https://github.com/Kam471/Causeway) contains the build scripts.
+For an exact checkout, use the recorded revision. If `modified` is true, keep the local
+source changes together with your kit. See `LICENSE`, `CREDITS.md` and
+`THIRD-PARTY-NOTICES.txt` for licensing and attribution.

@@ -102,29 +102,26 @@ jobs:
           workspaces: |
             .
             launcher/src-tauri
-      # Virtual runners need no Metal device, title, Wine or signing identity.
-      - name: Test, build, verify the signature and run with an empty profile
-        run: bash tools/macos/build.sh --test
-      - name: Run packaged Metal checks when the runner exposes a GPU
-        run: |
-          info=$(target/release/larp metal-info)
-          if [[ "$info" == *"No default Metal device."* ]]; then
-            echo "No GPU on this runner. Hardware verification still required."
-          else
-            node tools/macos/verify.mjs
-          fi
       - name: Check the optional DXC library adapter for both toolkit architectures
         run: |
           for arch in arm64 x86_64; do
             xcrun clang++ -arch "$arch" -std=c++17 -O2 -Wall -Wextra -Werror \
               tools/macos/dxc-library.cpp -o "$RUNNER_TEMP/dxc-library-$arch"
           done
-      - name: Cross-build the x64 Windows guest on Apple Silicon
+      - name: Build, test and extract the Apple Silicon kit and x64 guest
         run: |
           python3 -m venv "$RUNNER_TEMP/zig"
           source "$RUNNER_TEMP/zig/bin/activate"
           echo 'ziglang==0.15.2 --hash=sha256:acae2a9ce67ed249ad68d42c21bc73b5f9d51a33ba5ea42f609f78683e8d9bb7' > "$RUNNER_TEMP/zig.txt"
           python -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/zig.txt"
           export ZIG="$(python -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')"
-          bash tools/macos/build-guest.sh --debug "$RUNNER_TEMP/Guest package"
-          file "$RUNNER_TEMP/Guest package/play/bin/larp.exe" | grep -E 'PE32\+.*x86-64'
+          bash tools/macos/make-kit.sh --test --debug-guest "$RUNNER_TEMP/Mac kit"
+      - name: Verify the extracted kit when the runner exposes a GPU
+        run: |
+          kit="$RUNNER_TEMP/Mac kit/Causeway Mac"
+          info=$("$kit/Tools/larp" metal-info)
+          if [[ "$info" == *"No default Metal device."* ]]; then
+            echo "No GPU on this runner. Hardware verification still required."
+          else
+            node "$kit/Tools/verify.mjs" --kit
+          fi

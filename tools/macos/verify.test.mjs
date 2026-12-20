@@ -5,8 +5,9 @@ import {
   mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { checkKit, writeKit } from './kit.mjs'
 import { hardware, newFolder, summarize, verify } from './verify.mjs'
 
 function sandbox(t) {
@@ -25,12 +26,12 @@ function trace(warmup = 32) {
   return rows.join('\n') + '\n'
 }
 
-function fixture(home, wine, change = () => {}) {
+function fixture(home, wine, change = () => {}, kit) {
   const calls = []
   const call = (file, args, env) => {
     const tool = basename(file)
     calls.push([tool, ...args])
-    if (tool === 'xtask') return spawnSync(file, args, { encoding: 'utf8' })
+    if (tool === 'xtask') return spawnSync(kit ? 'target/debug/xtask' : file, args, { encoding: 'utf8' })
     const result = { status: 0, stderr: 'private diagnostic ' + home, stdout: '' }
     switch (args[0]) {
       case 'rev-parse': result.stdout = '1'.repeat(40); break
@@ -50,7 +51,7 @@ function fixture(home, wine, change = () => {}) {
     change(result, tool, args)
     return result
   }
-  const report = verify({ home, wine, call, print() {} })
+  const report = verify({ home, wine, kit, call, print() {} })
   return { report, calls }
 }
 
@@ -126,4 +127,49 @@ test('rejects linked log directories and source checkouts', t => {
   writeFileSync(join(folder, '.larp-root'), '')
   assert.throws(() => newFolder(folder), /source tree/)
   assert.throws(() => newFolder('relative'), /absolute/)
+})
+
+function stagedKit(t) {
+  const kit = sandbox(t)
+  for (const name of [
+    'Causeway.app/Contents/MacOS/causeway', 'Guest/play/bin/larp.exe',
+    'Tools/larp', 'Tools/xtask', 'Tools/kit.mjs', 'Tools/verify.mjs',
+  ]) {
+    const file = join(kit, name)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, 'fixture')
+  }
+  return kit
+}
+
+test('a moved kit reports its build, uses no git and checks the guest before running anything', t => {
+  const home = sandbox(t)
+  const kit = stagedKit(t)
+  const revision = '2'.repeat(40)
+  writeKit(kit, revision, false, 'debug')
+  assert.throws(() => writeKit(kit, revision, false, 'release'), /EEXIST/)
+  const { calls, report } = fixture(home, true, undefined, kit)
+  assert.equal(report.ok, true)
+  assert.equal(report.checkout, revision)
+  assert.equal(report.modified, false)
+  assert.equal(report.kitGuest, 'debug')
+  assert.ok(!calls.some(([tool]) => tool === 'git'))
+  assert.ok(!JSON.stringify(report).includes(kit))
+  writeFileSync(join(kit, 'Guest/play/bin/larp.exe'), 'different')
+  let launched = false
+  assert.throws(() => verify({ home, kit, call() { launched = true } }), /Kit file differs/)
+  assert.equal(launched, false)
+})
+
+test('kit source fields are bounded and file links cannot substitute for copied binaries', t => {
+  const kit = stagedKit(t)
+  for (const bad of [['personal path', false, 'release'], ['a'.repeat(40), null, 'debug'], ['a'.repeat(40), false, 'path']]) {
+    assert.throws(() => writeKit(kit, ...bad), /Invalid kit/)
+  }
+  writeKit(kit, '3'.repeat(40), true, 'release')
+  assert.equal(checkKit(kit).modified, true)
+  const target = join(kit, 'Tools/xtask')
+  rmSync(target)
+  symlinkSync(join(kit, 'Tools/larp'), target)
+  assert.throws(() => checkKit(kit), /link/)
 })

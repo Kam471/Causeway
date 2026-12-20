@@ -4,6 +4,26 @@ Use the same commit on each Mac. Start with the native app, then test the x64 gu
 have Wine set up. **No step here starts a game.** A pass means the named check succeeded.
 Keep gameplay, audio quality, input latency and save compatibility as separate observations.
 
+## Use one build on two Macs
+
+To compare machines with identical binaries, install Zig 0.15.2 alongside the build tools
+below, choose a new directory outside the repository and run this once on Apple Silicon.
+
+```sh
+bash tools/macos/make-kit.sh "$HOME/Causeway comparison"
+```
+
+The directory contains a ZIP, its SHA-256 checksum and a verified extraction. The script
+builds the release app, native tools and x64 guest from the checkout, then checks the
+files, executable permissions, architecture and app signature after extraction. Use
+`--debug-guest` before the directory for a quicker build or `--test` to include the
+automated suites. The kit contains no profile or game files.
+
+Follow the [kit guide](macos-kit.md) for both Macs. Use `node Tools/verify.mjs --kit`
+inside the extracted folder and add `--wine` after configuring the guest. Kit reports
+use the recorded build revision and guest profile. The individual build steps below are
+for working from a checkout.
+
 ## 1. Build and check the native app
 
 Use an arm64 terminal, the Xcode Command Line Tools, rustup and arm64 Node 22.18 or newer.
