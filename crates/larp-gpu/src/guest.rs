@@ -397,6 +397,10 @@ pub fn check(present: bool) -> Result<()> {
     }
     let window = present.then(Window::new).transpose()?;
     draw(&device, window.as_ref()).context("synthetic D3D12 frame")?;
+    println!("D3D12: Wine shader helpers {}.", crate::wine_hlsl::enabled());
+    crate::planes::check_pipeline(&device).context("screen composition pipelines")?;
+    crate::overlay::blend::check_pipeline(&device).context("overlay blend pipeline")?;
+    println!("D3D12: composition and overlay pipelines created.");
     ensure!(
         missing.is_empty(),
         "layer graphics requirements unmet: {}",

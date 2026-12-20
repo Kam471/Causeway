@@ -332,6 +332,21 @@ fn source(hdr: bool) -> String {
     options + &NIS_MAIN.replacen("#include \"NIS_Scaler.h\"", NIS_SCALER, 1)
 }
 
+/// Keep the tiled path when the compiler supports it. Wine 10 has no
+/// group sync intrinsic and cannot unroll a loop with conditional jumps.
+fn nis_code(hdr: bool) -> windows::core::Result<Vec<u8>> {
+    use windows::core::s;
+    let src = source(hdr);
+    match crate::wine_hlsl::compile(&src, s!("main"), crate::wine_hlsl::Stage::Compute) {
+        Err(_) if crate::wine_hlsl::enabled() => {
+            tracing::info!("NIS: trying direct sampling without shared memory");
+            let direct = format!("#define LARP_NIS_DIRECT 1\n#define NIS_UNROLL\n{src}");
+            crate::wine_hlsl::compile(&direct, s!("main"), crate::wine_hlsl::Stage::Compute)
+        }
+        other => other,
+    }
+}
+
 /// `CasSetup` (`ffx_cas.h`) for sharpening alone (an input of the
 /// output's size), sharpness `sharpness`, then the picture's last pixel
 /// for the loads at its edges: the shader's constants.
@@ -501,8 +516,11 @@ impl Pass {
 
     fn make(&self, device: &ID3D12Device, mode: Mode, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let source = if mode == Mode::Cas { cas_source(hdr) } else { source(hdr) };
-        let code = crate::host::compile(&source, s!("main"), s!("cs_5_1"))?;
+        let code = if mode == Mode::Cas {
+            crate::host::compile(&cas_source(hdr), s!("main"), s!("cs_5_1"))?
+        } else {
+            nis_code(hdr)?
+        };
         // SAFETY: the description points at the live code and root
         // signature through the call.
         unsafe {
@@ -766,7 +784,7 @@ mod tests {
         use windows::core::s;
         for hdr in [false, true] {
             crate::host::compile(&cas_source(hdr), s!("main"), s!("cs_5_1")).expect("CAS compiles");
-            crate::host::compile(&source(hdr), s!("main"), s!("cs_5_1")).expect("NIS compiles");
+            super::nis_code(hdr).expect("NIS compiles");
         }
     }
 }

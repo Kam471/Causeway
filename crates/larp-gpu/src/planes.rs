@@ -124,7 +124,9 @@ float3 at_scene(float2 uv) { return clean(scene.SampleLevel(stretch, uv, 0)).rgb
 // edges faded into it, and a cutscene's letterbox carried to the edges.
 bool opaque_black(float4 o) { return o.a > 0.98 && max(o.r, max(o.g, o.b)) < 0.02; }
 bool black_row(float y) {
+#ifndef LARP_WINE_HLSL
     [unroll]
+#endif
     for (uint i = 0; i < 5; ++i) {
         float x = lerp(place.x, place.z, (i + 0.5) / 5.0);
         if (!opaque_black(at_plane(float2(x, y)))) return false;
@@ -175,18 +177,23 @@ float edge_distance(float2 uv) {
     return min(uv.y - place.y, place.w - uv.y) * float(height) / max(float(width), 1.0);
 }
 
+#ifdef LARP_WINE_HLSL
+#define LARP_BRANCH
+#else
+#define LARP_BRANCH [branch]
+#endif
 float4 texel_place(Corner c) {
     float4 o = at_plane(c.uv);
     static const float FADE = 0.0075;
-    [branch]
+    LARP_BRANCH
     if (sides != 0 && (inset_x() || inset_y())) {
         float d = edge_distance(c.uv);
-        [branch]
+        LARP_BRANCH
         if (d < FADE && menu_open()) {
             float3 under = o.rgb + at_scene(c.uv) * (1.0 - saturate(o.a));
             return float4(lerp(menu_background(c.uv), under, smoothstep(0.0, FADE, d)), 1.0);
         }
-        [branch]
+        LARP_BRANCH
         if (d < 0 && letterbox() && (inset_y() || black_row(c.uv.y))) return float4(0, 0, 0, 1);
     }
     return o;
@@ -417,8 +424,8 @@ impl Pass {
 
     fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
+        let vs = crate::wine_hlsl::compile(SOURCE, s!("corner"), crate::wine_hlsl::Stage::Vertex)?;
+        let ps = crate::wine_hlsl::compile(SOURCE, s!("texel"), crate::wine_hlsl::Stage::Pixel)?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
@@ -546,9 +553,25 @@ pub(crate) fn record(
     true
 }
 
+/// Exercise both blend states without attaching to a live swap chain.
+pub(crate) fn check_pipeline(device: &ID3D12Device) -> windows::core::Result<()> {
+    let pass = Pass::new(device)?;
+    for blend in [false, true] {
+        pass.make(device, DXGI_FORMAT_R8G8B8A8_UNORM, blend)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::place;
+
+    #[test]
+    fn composition_shaders_compile() {
+        use windows::core::s;
+        crate::wine_hlsl::compile(super::SOURCE, s!("corner"), crate::wine_hlsl::Stage::Vertex).unwrap();
+        crate::wine_hlsl::compile(super::SOURCE, s!("texel"), crate::wine_hlsl::Stage::Pixel).unwrap();
+    }
 
     #[test]
     fn a_16_9_interface_is_centred_in_21_9() {

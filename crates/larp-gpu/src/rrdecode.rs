@@ -117,7 +117,9 @@ float reactive_mask(float3 c)
     return saturate((luma - 4.0) / 12.0) * 0.85;
 }
 
+#ifndef LARP_WINE_HLSL
 [RootSignature(LARP_RR_ROOT)]
+#endif
 [numthreads(8, 8, 1)]
 void larp_rr_decode(uint3 id : SV_DispatchThreadID)
 {
@@ -260,19 +262,49 @@ pub(crate) fn ready() -> bool {
     pass().is_some()
 }
 
+fn root_signature(device: &ID3D12Device, code: &[u8]) -> windows::core::Result<ID3D12RootSignature> {
+    if !crate::wine_hlsl::enabled() {
+        // SAFETY: the compiled shader includes ROOT.
+        return unsafe { device.CreateRootSignature(0, code) };
+    }
+    // Mirror ROOT above. The table is four input views followed by four
+    // output views. Both ranges remain alive through serialization.
+    let range = |kind, offset| D3D12_DESCRIPTOR_RANGE {
+        RangeType: kind,
+        NumDescriptors: VIEWS / 2,
+        BaseShaderRegister: 0,
+        RegisterSpace: 0,
+        OffsetInDescriptorsFromTableStart: offset,
+    };
+    let ranges = [
+        range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0),
+        range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, VIEWS / 2),
+    ];
+    let table = D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                NumDescriptorRanges: ranges.len() as u32,
+                pDescriptorRanges: ranges.as_ptr(),
+            },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    crate::host::root_signature_from_params(device, &[crate::host::root_param_constants(0, WORDS), table])
+}
+
 fn make() -> Option<Pass> {
     let host = crate::host::host()?;
-    let code = match crate::host::compile(&source(), s!("larp_rr_decode"), s!("cs_5_1")) {
+    let code = match crate::wine_hlsl::compile(&source(), s!("larp_rr_decode"), crate::wine_hlsl::Stage::Compute) {
         Ok(code) => code,
         Err(e) => {
             tracing::warn!(error = %e, "DLSS Ray Reconstruction: the guide decode shader did not compile");
             return None;
         }
     };
-    // SAFETY: the code's own bytes, the root signature inside it; plain creations.
+    // SAFETY: the code and matching root signature stay alive through creation.
     let made = unsafe {
-        host.device
-            .CreateRootSignature::<ID3D12RootSignature>(0, &code)
+        root_signature(&host.device, &code)
             .and_then(|root| {
                 let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                     pRootSignature: std::mem::transmute_copy(&root),
@@ -784,7 +816,7 @@ mod tests {
     #[test]
     fn the_decode_shader_compiles() {
         use windows::core::s;
-        crate::host::compile(&source(), s!("larp_rr_decode"), s!("cs_5_1")).expect("rrdecode shader compiles");
+        crate::wine_hlsl::compile(&source(), s!("larp_rr_decode"), crate::wine_hlsl::Stage::Compute).expect("rrdecode shader compiles");
     }
 
     #[test]

@@ -24,8 +24,9 @@
 //! Pieces of [`PIECE`] bytes with a pause between keep page faults of other
 //! threads from waiting on the working set's lock for long.
 //!
-//! `LARP_DRIVER_CACHE_TRIM`: seconds between looks, 0 for none (default
-//! [`DEFAULT_EVERY`]).
+//! `LARP_DRIVER_CACHE_TRIM`: seconds between looks, 0 for none. Defaults
+//! to [`DEFAULT_EVERY`] on Windows and off on Wine, where VirtualUnlock
+//! need not evict any pages and D3DMetal has no NVIDIA cache.
 
 use std::time::Duration;
 
@@ -36,10 +37,14 @@ const PIECE: usize = 64 << 20;
 
 /// Seconds between looks, 0 for none.
 fn every() -> u64 {
-    std::env::var("LARP_DRIVER_CACHE_TRIM")
-        .ok()
+    let value = std::env::var("LARP_DRIVER_CACHE_TRIM").ok();
+    interval(crate::host::on_wine(), value.as_deref())
+}
+
+fn interval(wine: bool, value: Option<&str>) -> u64 {
+    value
         .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(DEFAULT_EVERY)
+        .unwrap_or(if wine { 0 } else { DEFAULT_EVERY })
 }
 
 /// Whether a mapped file is the driver's shader cache, by its path as the
@@ -55,7 +60,7 @@ pub(crate) fn second() {
         let every = every();
         if every == 0 {
             tracing::info!(
-                "driver shader cache: left in the working set (LARP_DRIVER_CACHE_TRIM=0)"
+                "driver shader cache: working-set trim disabled"
             );
             return;
         }
@@ -296,6 +301,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_start_the_nvidia_cache_walk_on_wine_when_requested() {
+        for value in [None, Some(""), Some("-1"), Some("auto")] {
+            assert_eq!(interval(false, value), 60);
+            assert_eq!(interval(true, value), 0);
+        }
+        for wine in [true, false] {
+            assert_eq!(interval(wine, Some("0")), 0);
+            assert_eq!(interval(wine, Some(" 60 ")), 60);
+        }
+    }
+
+    #[test]
     fn a_view_is_taken_out_once() {
         let found = vec![(0x1000_0000, 8 << 30), (0x9000_0000, 2 << 30)];
         assert_eq!(fresh(found.clone(), &[]), found);
@@ -368,11 +385,17 @@ mod tests {
             assert_eq!(resident(base), LEN / 4096);
             assert_eq!(view_len(base), LEN);
             take_out(base, LEN, Duration::ZERO);
-            assert!(
-                resident(base) < LEN / 4096 / 8,
-                "{} pages still in the working set",
-                resident(base)
-            );
+            if crate::host::on_wine() {
+                // Wine 10 leaves the whole view resident. An explicit
+                // request must still preserve its contents, checked below.
+                assert_eq!(interval(true, None), 0);
+            } else {
+                assert!(
+                    resident(base) < LEN / 4096 / 8,
+                    "{} pages still in the working set",
+                    resident(base)
+                );
+            }
             assert!(
                 (0..LEN)
                     .step_by(4096)

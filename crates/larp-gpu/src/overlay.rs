@@ -734,7 +734,7 @@ pub(crate) use copy::record;
 /// A painted picture blended over the back buffer by each pixel's alpha:
 /// one triangle whose pixel shader reads the picture from an upload
 /// buffer (after Darner's see-through pass, host/overlay.rs).
-mod blend {
+pub(crate) mod blend {
     use std::sync::{Mutex, OnceLock};
 
     use windows::Win32::Foundation::RECT;
@@ -755,11 +755,15 @@ static const float3x3 BT709_TO_BT2020 = {
     0.0690973, 0.9195404, 0.0113623,
     0.0163914, 0.0880133, 0.8955953,
 };
+#ifndef LARP_WINE_HLSL
 [RootSignature(RS)]
+#endif
 float4 corner(uint i : SV_VertexID) : SV_Position {
     return float4(float(i & 1) * 4.0 - 1.0, float(i >> 1) * 4.0 - 1.0, 0.0, 1.0);
 }
+#ifndef LARP_WINE_HLSL
 [RootSignature(RS)]
+#endif
 float4 shade(float4 at : SV_Position) : SV_Target {
     // Kept inside the picture: helper lanes past its edge must not read
     // outside the buffer (a root view has no bounds check).
@@ -791,26 +795,52 @@ float4 shade(float4 at : SV_Position) : SV_Target {
     // SAFETY: as above.
     unsafe impl Sync for Pass {}
 
+    fn shaders() -> windows::core::Result<(Vec<u8>, Vec<u8>)> {
+        let vs = crate::wine_hlsl::compile(SOURCE, s!("corner"), crate::wine_hlsl::Stage::Vertex)?;
+        let ps = crate::wine_hlsl::compile(SOURCE, s!("shade"), crate::wine_hlsl::Stage::Pixel)?;
+        Ok((vs, ps))
+    }
+
+    #[test]
+    fn blend_shaders_compile() {
+        shaders().unwrap();
+    }
+
+    fn make(device: &ID3D12Device) -> windows::core::Result<Pass> {
+        let (vs, ps) = shaders()?;
+        let root = if crate::wine_hlsl::enabled() {
+            crate::host::root_signature_from_params(device, &[
+                crate::host::root_param_constants(0, 8),
+                crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 0),
+            ])?
+        } else {
+            // SAFETY: the root signature is inside the pixel shader.
+            unsafe { device.CreateRootSignature(0, &ps)? }
+        };
+        Ok(Pass { root, vs, ps, made: Mutex::default() })
+    }
+
     fn pass(host: &Host) -> Option<&'static Pass> {
         static PASS: OnceLock<Option<Pass>> = OnceLock::new();
         PASS.get_or_init(|| {
-            let made = || -> windows::core::Result<Pass> {
-                let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-                let ps = crate::host::compile(SOURCE, s!("shade"), s!("ps_5_1"))?;
-                // SAFETY: the root signature is inside the pixel shader.
-                let root: ID3D12RootSignature = unsafe { host.device.CreateRootSignature(0, &ps[..])? };
-                Ok(Pass { root, vs, ps, made: Mutex::default() })
-            };
-            made().inspect_err(|e| tracing::warn!(error = %e, "overlay: no blend pass, the menu is drawn solid")).ok()
+            make(&host.device).inspect_err(|e| tracing::warn!(error = %e, "overlay: no blend pass, the menu is drawn solid")).ok()
         })
         .as_ref()
     }
 
-    fn pipeline(host: &Host, pass: &Pass, format: DXGI_FORMAT) -> Option<ID3D12PipelineState> {
+    fn pipeline(device: &ID3D12Device, pass: &Pass, format: DXGI_FORMAT) -> Option<ID3D12PipelineState> {
         let mut made = pass.made.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, p)) = made.iter().find(|m| m.0 == format.0) {
             return p.clone();
         }
+        let p = create_pipeline(device, pass, format)
+            .inspect_err(|e| tracing::warn!(error = %e, format = format.0, "overlay: no blend pipeline for this format"))
+            .ok();
+        made.push((format.0, p.clone()));
+        p
+    }
+
+    fn create_pipeline(device: &ID3D12Device, pass: &Pass, format: DXGI_FORMAT) -> windows::core::Result<ID3D12PipelineState> {
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blend = D3D12_BLEND_DESC::default();
         blend.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
@@ -827,7 +857,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         let mut formats = [DXGI_FORMAT(0); 8];
         formats[0] = format;
         // SAFETY: the description points at live data and never releases its pointer.
-        let p = unsafe {
+        unsafe {
             let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::transmute_copy(&pass.root),
                 VS: code(&pass.vs[..]),
@@ -846,12 +876,14 @@ float4 shade(float4 at : SV_Position) : SV_Target {
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 ..Default::default()
             };
-            host.device.CreateGraphicsPipelineState::<ID3D12PipelineState>(&desc)
+            device.CreateGraphicsPipelineState::<ID3D12PipelineState>(&desc)
         }
-        .inspect_err(|e| tracing::warn!(error = %e, format = format.0, "overlay: no blend pipeline for this format"))
-        .ok();
-        made.push((format.0, p.clone()));
-        p
+    }
+
+    pub(crate) fn check_pipeline(device: &ID3D12Device) -> windows::core::Result<()> {
+        let pass = make(device)?;
+        create_pipeline(device, &pass, DXGI_FORMAT_R8G8B8A8_UNORM)?;
+        Ok(())
     }
 
     fn takes(format: DXGI_FORMAT) -> bool {
@@ -861,7 +893,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
 
     /// Whether a picture can be blended over a back buffer of `format`.
     pub(super) fn ready(host: &Host, format: DXGI_FORMAT) -> bool {
-        takes(format) && pass(host).is_some_and(|p| pipeline(host, p, format).is_some())
+        takes(format) && pass(host).is_some_and(|p| pipeline(&host.device, p, format).is_some())
     }
 
     /// Records `picture` (RGBA rows `pitch` bytes apart, `size` pixels)
@@ -882,7 +914,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
             return false;
         }
         let Some(pass) = pass(host) else { return false };
-        let Some(pipeline) = pipeline(host, pass, format) else { return false };
+        let Some(pipeline) = pipeline(&host.device, pass, format) else { return false };
         let rtv = host.rtv(0, Some(back), None);
         let linear = u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT);
         let pq = u32::from(format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active());

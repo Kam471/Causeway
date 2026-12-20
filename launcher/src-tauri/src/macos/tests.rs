@@ -260,12 +260,13 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         workers: 5,
     });
     let old: Options = serde_json::from_str(r#"{"seriesS":true,"frameRate":30}"#).unwrap();
-    assert!(!old.d3d_metal && !old.shared_limits && !old.legacy_memory);
+    assert!(!old.d3d_metal && !old.shared_limits && !old.legacy_memory && !old.legacy_shaders);
     assert_eq!(profile.cache_dir(&dirs), dirs.cache);
     let command = profile
         .command_with_limits(&dirs, Action::Play, limits)
         .unwrap();
     assert!(!command.get_envs().any(|(k, v)| (k == "LARP_D3DMETAL"
+        || k == "LARP_WINE_HLSL"
         || k == "ROSETTA_ADVERTISE_AVX"
         || k == "LARP_PIPELINE_WORKERS")
         && v.is_some()));
@@ -284,6 +285,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
     profile.options = Options {
         d3d_metal: true,
         legacy_memory: true,
+        legacy_shaders: true,
         shared_limits: true,
         ray_tracing: Some("off".into()),
         resolution: Some("1280x720".into()),
@@ -316,6 +318,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             .collect();
         assert_eq!(env["LARP_D3DMETAL"], "1");
         assert_eq!(env["LARP_WINE_XMEM"], "0");
+        assert_eq!(env["LARP_WINE_HLSL"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
         assert!(!env.contains_key("WINEDLLOVERRIDES"));
         assert!(env["LARP_CACHE_DIR"].ends_with(r"\cache\d3dmetal"));

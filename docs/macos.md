@@ -214,6 +214,16 @@ absolute paths. The prefix must also map the system temporary folder. From
 This uses a disposable Mac profile, verifies that `config` prints the exact mapped cache
 and data paths, then runs the CPU, memory and device checks. It leaves the selected prefix in place.
 
+### Wine shader helpers
+
+Keep **Settings → Wine shader helpers** on for the built-in Wine compiler. The guest
+supplies finite-value checks for screen composition and sharpening and creates the
+overlay and guide resource layouts separately. If the compiler rejects shared-memory
+sharpening, the guest retries with individual texture samples. That path may cost more.
+This does not supply an upscaler or enable NVIDIA features on a Mac. Turn the setting
+off (`LARP_WINE_HLSL=0`) to compare the Windows compilation path in the same prefix.
+Wine also skips the NVIDIA working-set scan by default. See [switches](switches.md).
+
 ### D3DMetal compatibility
 
 **As configured** preserves the existing Wine setup. Select **D3DMetal + Rosetta** only

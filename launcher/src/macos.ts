@@ -9,7 +9,8 @@ type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
-  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; resolution: string | null; rayTracing: string | null
+  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
+  resolution: string | null; rayTracing: string | null
 }
 type Overview = {
   version: string
@@ -120,6 +121,7 @@ function render(snapshot: Overview) {
     : 'Uses your existing Wine configuration.'
   $<HTMLInputElement>('limits').checked = snapshot.options.sharedLimits
   $<HTMLInputElement>('wine-memory').checked = !snapshot.options.legacyMemory
+  $<HTMLInputElement>('wine-shaders').checked = !snapshot.options.legacyShaders
   select('resolution').value = snapshot.options.resolution ?? ''
   select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
@@ -268,6 +270,7 @@ function saveOptions(baseline = false) {
     d3dMetal: select('backend').value === 'metal',
     sharedLimits: $<HTMLInputElement>('limits').checked,
     legacyMemory: !$<HTMLInputElement>('wine-memory').checked,
+    legacyShaders: !$<HTMLInputElement>('wine-shaders').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,
   }

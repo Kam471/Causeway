@@ -336,6 +336,18 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Helps Wine commit reserved memory after remapping or protection changes.',
     detail: 'Checks the ends of write-watched allocations and remembers adjacent placeholders after replacement. Enabled under Wine with Late memory commit. Native Windows is unchanged. Switch off to compare the previous memory checks.',
   },
+  LARP_WINE_HLSL: {
+    fps: 'not measured', risk: 'watch', why: 'Some built-in Wine compilers lack shader functions used by the layer.',
+    speed: 'meh', ...SAME,
+    simple: 'Helps Wine compile the screen, overlay and compute passes.',
+    detail: 'Uses explicit root signatures for the overlay and guide pass. If tiled sharpening cannot compile, each thread samples its own pixels, which may cost more. Native Windows keeps its original path.',
+  },
+  LARP_DRIVER_CACHE_TRIM: {
+    fps: 'not measured', risk: 'watch', why: 'The NVIDIA cache walk is unnecessary with D3DMetal.',
+    speed: 'meh', ...SAME,
+    simple: 'Choose how often the layer checks for mapped NVIDIA cache files.',
+    detail: 'Automatic uses 60 seconds on Windows. Wine leaves the cache alone because asking it to evict unlocked pages can have no effect. Set 60 to restore the previous schedule or 0 to disable it.',
+  },
   LARP_DSTORAGE_READ_RANGE: {
     fps: 'no change', risk: 'safe', why: 'On: a fix or small saving from upstream.',
     speed: 'meh', picture: 'good', pictureText: 'same',
