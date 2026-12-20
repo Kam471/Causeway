@@ -1,44 +1,34 @@
-## Causeway 2.1.0 · Layer v46
+## Causeway 2.2.0 · Layer v52
 
-**See a hitch in the frame-time graph, compare the next run and switch frame generators without losing your multiplier.** The launcher also has a new first-run tour and can update when you quit.
+**See when frame generation drops to 1×, compare PC latency between runs, and change one setting without losing your previous choice.** The sunset icon marks Causeway in Windows, in the tray and in the launcher.
 
-[Installation and upgrades](https://github.com/Kam471/Causeway/blob/v2.1.0/docs/install.md) · [Performance measurements](https://github.com/Kam471/Causeway/blob/v2.1.0/docs/performance.md) · [Co-op guide](https://github.com/Kam471/Causeway/blob/v2.1.0/docs/multiplayer.md)
+### Try it on your next run
 
-### Start here
+- Open **FPS monitor** to choose a starting view. Expand **Design the F9 panel** and drag it clear of your HUD. Pick a tint, background shade, size and how many rows you want. Save the layout for your next run. **F9** cycles the in-game panels. **Shift+F9** hides the panel and brings it back. **Ctrl+F9** resets the graph and lows. The monitor shows rendered and reported FPS separately, p95 frame time, remaining VRAM budget and a reason for 1× output when one is available.
+- Enable **Reflex PC latency** on supported NVIDIA setups. The F9 monitor shows a recent median as **PC**. The launcher shows the median and p95 for the latest driver report. This interval runs from simulation start to GPU completion. Controller, mouse and display delay are outside it.
+- Use **F10 → Controls** to tune mouse speed and aiming separately during play. **Backspace**, **X** on Xbox or **Square** on PlayStation resets an editable row. Press again on that row to undo. Values fixed by the launcher stay protected.
+- In **Play → Game settings → Graphics**, choose a base cap and multiplier together. Try 30×4 and 40×3 on a supported card. Both target 120 FPS. A higher base rate can respond faster if the GPU can sustain it. In **Profiles**, include the frame cap to switch it with the rest of your choices. Existing profiles leave the cap alone. **Undo last change** restores the cap and switches together.
+- Open your recent sessions to name a run, hide a false start or compare two runs. Scrub the timeline to find 1× intervals and video memory pressure. Export a CSV of the time windows without paths, names or log text. Hiding a run leaves its file intact.
 
-- **Returning players** see the four V2 highlights once on the next normal launch. Pause, skip or use the arrow keys. Replay the tour in **Settings → Appearance**. It respects reduced motion.
-- **New players** can continue into PC checks and choose individual recommendations. The frame cap stays unchecked. Review add-ons before installing any of them.
-- **Automatic launcher updates** download in the background, verify the ZIP against the release checksum and install on a normal quit. Next time you open Causeway, the new version is ready. Closing to the tray keeps the app open. You can still update immediately in **Updates**. Older versions use their existing updater for this first upgrade.
+### Displays, add-ons and controllers
 
-### Find a stutter
+- Choose a supported output size, including **3840×1080** and **2560×1080**. Adjust VI-Ultrawide safe areas, camera and HUD in the launcher. Undo restores the previous file if nothing else changed it.
 
-Open **More → FPS monitor**. Freeze the graph, inspect a frame and compare rendered FPS with reported output. In game, press **F9 twice** from Off for the new overlay. Session history shows how often Streamline reported 1× and whether the game had focus at the time.
+- Manage VISE plugins and script packages individually. A one-time solo launch can skip VISE and native mods without uninstalling them. External graphics proxies such as VI-Ultrawide can still load. Check **PC setup** for those files.
+- Managed packages include VISE 0.9.1, Variable Weather Everywhere 0.2.2 and the matched FasterMP p11.201 client and server. Update both ends together. Existing custom voice bindings are preserved.
+- The controls guide explains the built-in mouse and keyboard profile and controller shortcuts. Optional **Gyro aim** adds motion input while holding L2 or LT on foot with a compatible SDL3 controller. It starts off. A virtual pad passed input checks. Physical motion aiming still needs play testing. The launcher keeps your draft if a profile or a shared setup fails to save.
 
-**Direct NGX** can now present generated frames on a separate queue and space them from GPU completion. In **Play → Game settings → Graphics**, pick Streamline or NGX before starting. Frame Warp still requires Streamline. You can turn off **Direct NGX pacing** to compare the old behavior.
+### Layer changes since v46
 
-**If Streamline stays at 1× after a pause**, check the monitor for video memory use above the Windows budget. The session recap flags repeated refusals (result 39) even when the provider sends no valid FPS samples. It also shows whether a later report confirmed recovery. You can review Frame Warp without switching providers.
+- Repeat starts can warm recently used and drawn pipelines. First starts and sparse histories still use the full list. Choose the full warm-up to favor coverage on a new route.
+- Streamline rechecks a refused options change. Under video memory pressure the layer can release idle render targets earlier. These changes target interruptions around pauses and memory pressure. Long-session recovery after extended memory pressure remains unconfirmed.
+- This release includes the intervening work on render targets, streaming, ray tracing, texture handling, ultrawide displays, HDR and weather. The launcher's build notes show changes for the version actually installed. The copy planner does less work on long batches in isolated tests. [Frame timing measurements](https://github.com/Kam471/Causeway/blob/v2.2.0/docs/performance.md) describe which combinations were tested. See [the switch guide](https://github.com/Kam471/Causeway/blob/v2.2.0/docs/switches.md) for individual controls.
+- Provider output is an estimate of frames submitted or generated. Only a display trace can show how they reached the screen. The history summary uses focused samples at 85% GPU activity or higher after the first minute. Menus can count. Reflex values average the reported windows under sustained load.
 
-On an RTX 5070 Ti at 5120 × 1440 HDR with a 30 FPS render cap and 4× generation, direct NGX went from **84.0 to 114.5 displayed FPS** downtown. The 99th-percentile gap fell from **41.3 to 14.5 ms**. The night drive still favored Streamline for consistent spacing. These figures come from warm, alternating runs on one PC.
+### Install or update
 
-At 2×, intervals over 25 ms dropped from 81 to 10 across two city passes. The longest single gap grew from 31 to 42 ms. Occasional hitches remain.
+Choose one download. The **x64 setup** installs for your Windows account. For the **portable ZIP**, extract to a writable folder, run `play\configure.cmd` once and open `Causeway.cmd`. Keep your existing play folder, saves, profiles and caches.
 
-Layer v46 also keeps up to four warm pipeline indexes, groups completed GPU resources for cleanup and copies decoded audio in blocks at normal gain. The shader cache key is unchanged. If shader preparation takes over your CPU, search **Ctrl+K** for **Shader compile threads**.
+With automatic updates enabled, Causeway downloads the verified ZIP quietly and installs it on a normal quit when the game and shader preparation are idle. The next start uses the new launcher. Managed layer updates are separate and can ask before rebuilding prepared pipelines. A custom build keeps its own layer. The new in-game controls require v52.
 
-### Saves, friends and add-ons
-
-- Save import distinguishes copies of the same slot, warns about older saves and checks the selected files again before replacement.
-- Joining a friend waits for the current invite to save. Temporary join settings are restored after play. Offline tests covered the helper and the pinned client and server archives. A live multiplayer session remains untested.
-- Find add-ons by purpose in **Settings**. **VI-Ultrawide 0.1.11** can be disabled without losing your layout. **VISE 0.7.1** includes the pause-map fix. Both are optional.
-- DualSense haptics can play over Bluetooth. This experimental feature is on when haptics and rumble are enabled. Wired USB audio takes priority. The controller mixer can skip a busy block instead of delaying game audio. See the latest output message in **Settings → Controls → Controller check**. Report and handoff tests passed. Physical vibration over Bluetooth still needs a hands-on check. Search **Bluetooth haptics** to go back to standard rumble.
-- The launcher distinguishes a Windows commit limit error from a video memory error so you can address the right problem.
-
-### Pick one download
-
-| Download | How to start |
-| --- | --- |
-| **x64 setup** | Install for your Windows user. Open Causeway from Start and choose your play folder and game folder. |
-| **Portable ZIP** | Extract to a writable folder. Run `play\configure.cmd` once, then open `Causeway.cmd`. |
-
-Keep your existing play folder on upgrade. The launcher and the game layer update separately. Custom scripts keep their layer until you update it yourself. **The new F9 monitor, direct NGX pacing and Bluetooth haptics require v46.**
-
-You need your own legally obtained Xbox Series build 1.0.2.1. Neither download includes the game, DLSS, Streamline or SDL3. The installer is unsigned. Compare the SHA-256 of your download with `SHA256SUMS`. The portable ZIP includes `SOURCE.txt`. See [credits](https://github.com/Kam471/Causeway/blob/v2.1.0/CREDITS.md) for the projects and contributors behind this release.
+Bring your own legally obtained Xbox Series build 1.0.2.1. Neither download contains the game, DLSS, Streamline or SDL3. The installer is unsigned. Compare the download's SHA-256 with `SHA256SUMS`. See [installation help](https://github.com/Kam471/Causeway/blob/v2.2.0/docs/install.md) and [credits](https://github.com/Kam471/Causeway/blob/v2.2.0/CREDITS.md).

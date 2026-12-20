@@ -867,6 +867,13 @@ test('the daily script on this machine: every switch is in the table', { skip: !
 })
 
 
+test('every packaged switch is named in the player reference', () => {
+  const file = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^\uFEFF/, '')
+  const names = new Set(file('../../docs/switches.md').match(/\b[A-Z][A-Z0-9_]+\b/g))
+  const shipped = parse(file('../../package/play/bin/launch.ps1'))
+  assert.deepEqual(shipped.map(s => s.name).filter(name => !names.has(name)), [])
+})
+
 test('the shipped launch.ps1: its parsed switches are known and their on/off round-trips', () => {
   const shipped = new URL('../../package/play/bin/launch.ps1', import.meta.url)
   const sw = parse(readFileSync(shipped, 'utf8').replace(/^\uFEFF/, ''))

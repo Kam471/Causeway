@@ -624,6 +624,33 @@ Runtime-only manifest entries are now 131 (from 113). All new v51 switches are r
 | `LARP_ANISOTROPY` | unset/`0`/`off`/other = off; `16` or `16x` = 16x | VODKA PR #4136 (GPL-3.0-or-later): raises 7 title static samplers via 5 appended 16x forms (replaced shaders untouched). Not runtime-only: enabling changes host pipeline descriptions and manifest identity (one pipeline re-warm; translator cache keys unchanged). Tests: `pipeline::samplers` raised forms/places, manifest identity flip. |
 | existing `LARP_ULTRAWIDE_HUD`, `LARP_MENU_SIDES`, `LARP_SL_PICTURE_EXTENT`, `LARP_FW_UI_PLANE`, `LARP_LEGACY_UI`, `LARP_RAIN_FIX`, `LARP_WEATHER_FIX` | unchanged values | Now listed runtime-only in the warm manifest so toggling layout/weather switches keeps warm pipeline entries (larpcity #6610 pattern). `LARP_SL_PICTURE_EXTENT` on also applies the picture rectangle to the HUD-less Streamline tag when bars exist (Mandy 5308cefc5). |
 
+## Controls, audio and earlier performance switches
+
+**Frame cap** on Play writes the frame rate to `options.ini`. The launch script passes it to the layer as `LARP_FRAME_RATE`. A saved in-game override can take priority. Profiles without a saved cap leave this value alone.
+
+| Switch | Effective package default | Effect |
+|---|---|---|
+| `LARP_DS_TRIGGERS` | On | Play the game’s adaptive trigger effects on a supported DualSense. |
+| `LARP_NATIVE_ACTIONS` | On | Use the game’s PC actions for controls such as weapon selection with the wheel and headlights with H. |
+| `LARP_AUDIO_REVERB` | On | Set to 0 to remove the game’s reverb. |
+| `LARP_DESC_SNAPSHOT_RELEASE` | On | Reuse each recording thread’s descriptor range list while its generation is current. Set to 0 to retain a full list on every change. |
+
+The eleven VODKA options below were tested as a group. This script sets each to 0 because the group did not improve frame times on the test PC. No separate FPS result is available for any one switch.
+
+| Switch | Effect when enabled |
+|---|---|
+| `LARP_VODKA_HOSTED_LOCKFREE` | Read an already-created host copy without taking its original lock. |
+| `LARP_VODKA_STAGE_QUICK` | Use a small inline mixer to look up staged descriptors. |
+| `LARP_VODKA_ARENA_CACHE` | Keep acceleration structure arena lookups for reuse. |
+| `LARP_VODKA_VAS_SKIP` | Jump across whole allocations when walking virtual memory. |
+| `LARP_VODKA_SCRATCH_WORDS` | Use less padding between temporary GPU data blocks. |
+| `LARP_VODKA_BYTE_VIEWS` | Look up descriptor views by their bytes. |
+| `LARP_VODKA_VBIB_DEDUP` | Skip repeated vertex and index buffer bindings. |
+| `LARP_VODKA_AVX2_COPY` | Use AVX2 for large copies. See `LARP_SAFECOPY_NT` above. |
+| `LARP_VODKA_MIPS_WAVE` | Batch compatible mip uploads to reduce repeated GPU barriers. |
+| `LARP_VODKA_MIPS_TRIM_ONCE` | Trim at most once per frame when work is split across submissions. |
+| `LARP_VODKA_SKIP_USED_BY` | Skip some redundant usage tracking for standing buffer copies. |
+
 ## Layer v52
 
 These switches are read at launch. They do not change the shader cache key.

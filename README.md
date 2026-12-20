@@ -1,6 +1,6 @@
 <div align="center">
 
-# Causeway 2
+# Causeway 2.2
 
 **A Windows launcher and Direct3D 12 compatibility layer for the Xbox Series build.**
 
@@ -28,7 +28,7 @@ Prefer to keep everything together? [Use the portable ZIP](docs/install.md#the-z
 
 ## Coming back to Causeway
 
-Open the launcher normally to see the V2 highlights. Use the arrows, **Pause** or **Skip**. You can replay the tour from **Settings → Appearance**. Existing players keep their profiles and saves. The welcome screen never starts the game for you.
+Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. **Settings → Appearance** lets you replay the V2 tour. See [what changed in 2.2](docs/release-notes.md) for the new controls and layer fixes.
 
 | I want to… | Where to go |
 | --- | --- |
@@ -36,7 +36,10 @@ Open the launcher normally to see the V2 highlights. Use the arrows, **Pause** o
 | Keep a few settings on Play | Star a row in **Switches**. Open **Play → Game settings → Favorites**. |
 | Try a recommendation | Open **PC setup** and review the changes. Check only the ones you want. |
 | See a hitch as it happens | Open **More → FPS monitor**, or click the live FPS value on Play. Freeze the graph to inspect a spike. |
-| Compare two runs | Open **Session history** on Play. Pick two sessions and compare base FPS, hitches and changed settings. |
+| Move the in-game panel | Under **FPS monitor → Design the F9 panel**, drag the preview or use arrow keys. Choose a tint, size and layout, then save for the next run. |
+| Compare two runs | In **Play → Session history**, label each run. Select two to compare pacing, generation, latency and settings. Hide false starts without deleting logs. |
+| Save a frame cap with a profile | Pick **Cap and multiplier** in **Play → Game settings → Graphics**. Include the cap when saving the profile. Older profiles keep your current cap. |
+| Rule out a mod issue | Open the menu next to **Play** and choose **Play once without VISE or native mods**. This starts solo with the same graphics settings. External graphics add-ons can still load. |
 | Move a save | Use the import preview. Check the source, slot and date before accepting a replacement. Causeway backs up the destination first. |
 | Install a runtime | Open **Settings → Game files and add-ons**. Each managed download is checked against its pinned checksum. |
 | Share a setup | Preview a settings code in **Support**. A full code can reset unlisted choices. JSON and switch lines only change the settings they name. |
@@ -49,11 +52,11 @@ With automatic launcher updates enabled, Causeway downloads a new release while 
 
 ## Make motion smoother
 
-Start in **Play → Game settings → Graphics**. On supported RTX hardware, **Streamline** supports Frame Warp with frame generation. **NGX** runs generation directly. Layer v46 gives that path a dedicated presentation queue to space generated frames more evenly. You can change the provider without losing your multiplier. Restart the game to apply it.
+Start in **Play → Game settings → Graphics**. On supported RTX hardware, **Streamline** supports Frame Warp with frame generation. **NGX** runs generation directly. NGX uses a dedicated presentation queue to space generated frames more evenly. You can change the provider without losing your multiplier. Restart the game to apply it.
 
 **Rendered FPS** measures frames the game produced. **Reported output** includes generation when available. At 30 rendered FPS, a 4× reading can say 120 FPS even if the frames arrive in bursts. Look at frame time as well. A long spike can explain a hitch that the average hides. Keep the game in focus when comparing runs. Menus and lost focus can make Streamline report 1×.
 
-On layer v46, press **F9 twice** from Off to open the in-game graph. For an A/B test, repeat the same route with a warm cache and change one setting. See [performance notes](docs/performance.md) for the measurements and their limits.
+On supported RTX 50 cards, **30 × 4** and **40 × 3** both aim for 120 FPS. Switching to 40 × 3 alone can lower output if the GPU cannot render 40 FPS. A lighter DLSS mode helped on our test route, at a cost in image quality. Enable **Reflex PC latency** in the launcher’s FPS monitor to see the time from simulation start to GPU completion. Repeat the same stretch of road after a warm start. [Read the comparison and its limits](docs/performance.md).
 
 <details>
 <summary><strong>Graphics, displays and add-ons</strong></summary>
@@ -78,15 +81,20 @@ On layer v46, press **F9 twice** from Off to open the in-game graph. For an A/B 
 
 | Control | Action |
 | --- | --- |
-| **F10** | Open the in-game settings. Use arrows and Enter, or the d-pad and A. Escape or B goes back. |
+| **F10** | Open in-game settings. Use arrows and Enter, or the d-pad and A. In **Controls**, adjust look and aim independently. Escape or B goes back. |
+| **Backspace**, **X** on Xbox or **Square** on PlayStation | Reset an editable F10 row. Press again on that row to undo. |
 | **F9** | Cycle through compact, monitor, detailed and off. Older layers may have fewer views. |
+| **Shift+F9** | Hide the panel and bring the last view back. |
+| **Ctrl+F9** | Restart the live graph and lows after loading. The log stays intact. |
 | **F8** | First person. Raw sixm uses **F12** instead. |
 | **F2** | Release or recapture the mouse. |
 | On foot | **WASD** to move, mouse to look, **Shift** to sprint, **Space** to jump, **R** to reload and **C** or **Ctrl** to crouch. |
 | Driving | **WASD** to drive, **Space** for the handbrake, **G** for the horn, **Q** for radio and **H** for lights. |
 | Flying | **W/S** for throttle, **A/D** for yaw, **I J K L** for pitch and roll and **G** for landing gear. |
 
-Xbox controllers and DualSense are supported. DualSense features include adaptive triggers, haptics, light bar and the touchpad map. With layer v46, **Play → Game settings → Controls → Controller** includes **Bluetooth**. Wireless haptics are experimental and on by default with haptics and rumble. USB audio takes priority. To keep standard rumble over Bluetooth, turn the Bluetooth switch off and restart the game.
+Xbox controllers and DualSense are supported. DualSense features include adaptive triggers, haptics, light bar and the touchpad map. In the launcher, **Play → Game settings → Controls → Controller** includes **Bluetooth**. Wireless haptics are experimental and on by default with haptics and rumble. USB audio takes priority. To keep standard rumble over Bluetooth, turn the Bluetooth switch off and restart the game.
+
+Hold both stick buttons to cycle F9. **Gyro aim** is optional. Pick a strength under game controls, then hold the left trigger on foot to fine-tune a shot with a motion-capable controller. This feature is experimental.
 
 Open **Settings → Controls → Controller check** to read the latest output message from the game. “Bluetooth enabled” means wireless output is available. “Bluetooth report sent” means the game sent a packet to the controller. Only the player can confirm how it felt.
 
