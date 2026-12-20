@@ -43,6 +43,7 @@ target/release/larp metal-info
 target/release/larp metal-check
 target/release/larp metal-draw
 target/release/larp metal-render
+target/release/larp metal-render --gpu
 target/release/larp metal-textures
 ```
 
@@ -889,7 +890,15 @@ The checks answer different questions.
   stencil writes and tests, scissor rectangles and alpha blending. It repeats the scene for
   each supported sample count from 1× through 8×. Every resolved pixel must match the CPU
   reference to within one RGB level with exact alpha. This covers a fixed scene with known
-  buffer sizes. GPU-generated commands still need a separate path.
+  buffer sizes.
+- `metal-render --gpu` generates the count and padded records in private GPU memory.
+  A second [compute pass](../crates/larp-metal/src/indexed/apple/compute.rs) validates
+  each index, zeros empty, invalid and inactive records and writes the compact
+  arguments. Rendering follows in the same command buffer. The final white rectangle
+  must be suppressed by the count in one direction and the host maximum in the other.
+  Malformed records are checked separately and never drawn. The test compares
+  argument bytes, status words and pixels after the single submission completes.
+  This is an offscreen Metal test. It does not switch Wine to a native renderer.
 - `metal-check` measures a complete transfer and verifies its result. Only this command
   writes timing CSVs. The launcher runs the draw after the last timed transfer.
 - `metal-textures` tests [typed texture transfers](../crates/larp-metal/src/texture.rs)

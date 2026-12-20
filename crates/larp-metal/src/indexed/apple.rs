@@ -10,7 +10,8 @@ use objc2::{
 use objc2_foundation::NSString;
 use objc2_metal::*;
 
-use super::{IndexedBatch, Indices, scene};
+mod compute;
+use super::{IndexedBatch, Indices, generated, scene};
 use crate::fixture::{HEIGHT, WIDTH};
 use crate::target::Target;
 
@@ -133,10 +134,15 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    fn render(&mut self, format: Indices, reverse: bool) -> Result<()> {
+    fn render(
+        &mut self,
+        format: Indices,
+        reverse: bool,
+        kernels: Option<&compute::Kernels>,
+    ) -> Result<()> {
         use scene::{CLIPS, COLOURS, DEPTHS, POSITIONS, STENCIL};
 
-        let (indices, records) = scene::batch(format)?;
+        let (mut indices, records) = scene::batch(format)?;
         ensure!(
             records.bytes().len() == CLIPS.len() * IndexedBatch::STRIDE,
             "indexed command count does not match render states"
@@ -145,8 +151,21 @@ impl Pass<'_> {
             Indices::U16 => MTLIndexType::UInt16,
             Indices::U32 => MTLIndexType::UInt32,
         };
-        let indices = upload(self.device, &indices)?;
-        let arguments = upload(self.device, records.bytes())?;
+        let command = self.queue.commandBuffer().context("Metal command buffer")?;
+        if kernels.is_some() {
+            generated::append_boundary(&mut indices, format);
+        }
+        let index_buffer = upload(self.device, &indices)?;
+        let prepared = kernels
+            .map(|gpu| {
+                let bounds = generated::plan(&indices, format, reverse)?;
+                gpu.encode(self.device, &command, &index_buffer, &bounds, reverse)
+            })
+            .transpose()?;
+        let arguments = match &prepared {
+            Some(generated) => generated.arguments.clone(),
+            None => upload(self.device, records.bytes())?,
+        };
         let depths = DEPTHS.map(|z| if reverse { 1. - z } else { z });
         let opaque = depth_state(self.device, reverse, true, false)?;
         let alpha = depth_state(self.device, reverse, false, false)?;
@@ -175,7 +194,6 @@ impl Pass<'_> {
         stencil.setLoadAction(MTLLoadAction::Clear);
         stencil.setStoreAction(MTLStoreAction::DontCare);
 
-        let command = self.queue.commandBuffer().context("Metal command buffer")?;
         let encoder = command
             .renderCommandEncoderWithDescriptor(&pass)
             .context("Metal indexed encoder")?;
@@ -200,46 +218,69 @@ impl Pass<'_> {
                 2,
             );
         }
-        for (i, [x, y, width, height]) in CLIPS.into_iter().enumerate() {
+        // Only the known-safe draws and the count-clipped sentinel
+        // reach the renderer. Invalid test records are compute-only.
+        let slots = (0..CLIPS.len()).chain(prepared.is_some().then_some(generated::RECORDS - 1));
+        for i in slots {
+            let state_slot = i.min(CLIPS.len() - 1);
+            let [x, y, width, height] = CLIPS[state_slot];
             let state = match i {
                 0 | 1 => &opaque,
                 3 => &masked,
                 _ => &alpha,
             };
             encoder.setDepthStencilState(Some(state));
-            encoder.setStencilReferenceValue(STENCIL[i]);
+            encoder.setStencilReferenceValue(STENCIL[state_slot]);
             encoder.setScissorRect(MTLScissorRect {
                 x,
                 y,
                 width,
                 height,
             });
-            // SAFETY: Five checked 20-byte records at four-byte aligned
+            // SAFETY: Checked 20-byte records at four-byte aligned
             // offsets. Each nonempty draw stays inside the uploaded index
             // buffer. Both immutable buffers live until readback completes.
             unsafe {
                 encoder.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
-                    MTLPrimitiveType::Triangle, index_type, &indices, 0, &arguments, i * IndexedBatch::STRIDE,
+                    MTLPrimitiveType::Triangle, index_type, &index_buffer, 0, &arguments, i * IndexedBatch::STRIDE,
                 )
             };
         }
         encoder.endEncoding();
-        scene::verify(self.target.readback(&command)?)
+        scene::verify(self.target.readback(&command)?)?;
+        if let Some(generated) = prepared {
+            generated.verify(&records)?;
+        }
+        Ok(())
     }
 }
 
 /// Verify all supported combinations using the same CPU reference for
 /// both depth directions and both index widths. Does not collect timings.
 pub fn check() -> Result<String> {
+    run(false)
+}
+
+/// Generate, validate and draw indirect arguments on the same GPU queue.
+pub fn check_generated() -> Result<String> {
+    run(true)
+}
+
+fn run(on_gpu: bool) -> Result<String> {
     autoreleasepool(|_| {
         let device = MTLCreateSystemDefaultDevice().context("No Metal device found")?;
         let queue = device.newCommandQueue().context("Metal queue")?;
+        let source = if on_gpu {
+            concat!("#define GPU_INDEXED 1\n", include_str!("../draw.metal"))
+        } else {
+            include_str!("../draw.metal")
+        };
         let library = device
-            .newLibraryWithSource_options_error(
-                &NSString::from_str(include_str!("../draw.metal")),
-                None,
-            )
+            .newLibraryWithSource_options_error(&NSString::from_str(source), None)
             .map_err(|e| anyhow!("Metal compiler: {e}"))?;
+        let kernels = on_gpu
+            .then(|| compute::Kernels::new(&device, &library))
+            .transpose()?;
         let mut counts = Vec::new();
         for samples in [1, 2, 4, 8] {
             if samples != 1 && !device.supportsTextureSampleCount(samples) {
@@ -257,15 +298,16 @@ pub fn check() -> Result<String> {
             };
             for format in [Indices::U16, Indices::U32] {
                 for reverse in [false, true] {
-                    pass.render(format, reverse)
+                    pass.render(format, reverse, kernels.as_ref())
                         .with_context(|| format!("{samples}× {format:?} reversed={reverse}"))?;
                 }
             }
             counts.push(format!("{samples}×"));
         }
         Ok(format!(
-            "{} indexed render cases matched on {} ({}).",
+            "{} {}indexed render cases matched on {} ({}).",
             counts.len() * 4,
+            if on_gpu { "GPU-generated " } else { "" },
             device.name(),
             counts.join(", ")
         ))

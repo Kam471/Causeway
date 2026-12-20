@@ -44,6 +44,8 @@ comparing runs.
   may report an older GPU family if the bindings only know that family.
 - Run **Check Metal** and open **Results**. Look for matching transfers, render passes,
   indexed render cases and texture subresources. BC checks depend on device support.
+  The verifier also runs `metal-render --gpu`. The number of GPU-generated
+  cases must match the CPU-prepared run on that Mac.
 - Try **Settings** (⌘,), **Console** (⌘L), dark and light appearance, resizing and **Recheck**
   (⌘R). Change the frame cap, quit with ⌘Q and reopen to confirm the setting persists.
   Restore the previous value.
@@ -146,7 +148,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Observation | M2 Pro | M5 Pro |
 | --- | --- | --- |
 | Commit, OS, RAM, power mode | | |
-| Native signature, draw, indexed rendering, textures, transfers | | |
+| Native signature, draw, CPU and GPU indexed draws, textures, transfers | | |
 | Rosetta arithmetic, Wine build and graphics runtime | | |
 | Paths, runtime, image loader, file access and memory | | |
 | Playback endpoint and controller count | | |

@@ -221,7 +221,11 @@ enum Command {
     MetalDraw,
     #[cfg(target_os = "macos")]
     /// Verify indirect indexed draws, depth, stencil, blending and MSAA in Metal.
-    MetalRender,
+    MetalRender {
+        /// Produce and validate the count and commands in GPU memory before drawing.
+        #[arg(long)]
+        gpu: bool,
+    },
     #[cfg(target_os = "macos")]
     /// Check Metal compute and texture readback using a synthetic tiled image.
     MetalCheck {
@@ -399,8 +403,13 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(target_os = "macos")]
-        Command::MetalRender => {
-            println!("{}", larp_gpu::metal::check_render()?);
+        Command::MetalRender { gpu } => {
+            let result = if gpu {
+                larp_gpu::metal::check_generated_render()?
+            } else {
+                larp_gpu::metal::check_render()?
+            };
+            println!("{result}");
             Ok(())
         }
         #[cfg(target_os = "macos")]
@@ -489,7 +498,8 @@ mod macos_cli_tests {
         assert!(matches!(Cli::try_parse_from(["larp", "metal-textures"]).unwrap().command, Command::MetalTextures));
         assert!(Cli::try_parse_from(["larp", "metal-textures", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "metal-draw", "--csv"]).is_err());
-        assert!(matches!(Cli::try_parse_from(["larp", "metal-render"]).unwrap().command, Command::MetalRender));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-render"]).unwrap().command, Command::MetalRender { gpu: false }));
+        assert!(matches!(Cli::try_parse_from(["larp", "metal-render", "--gpu"]).unwrap().command, Command::MetalRender { gpu: true }));
         assert!(Cli::try_parse_from(["larp", "metal-render", "--samples", "1"]).is_err());
         for (flag, count) in [("--samples", "0"), ("--samples", "100001"), ("--warmup", "10001")] {
             assert!(Cli::try_parse_from(["larp", "metal-check", flag, count]).is_err());

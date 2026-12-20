@@ -8,8 +8,10 @@ use anyhow::{Result, ensure};
 
 #[cfg(target_os = "macos")]
 mod apple;
+#[cfg(any(test, target_os = "macos"))]
+mod generated;
 #[cfg(target_os = "macos")]
-pub use apple::check;
+pub use apple::{check, check_generated};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Indices {
@@ -348,5 +350,6 @@ mod tests {
     #[ignore = "requires a Metal device and the runtime shader compiler"]
     fn gpu_indexed_rendering() {
         println!("{}", check().unwrap());
+        println!("{}", check_generated().unwrap());
     }
 }

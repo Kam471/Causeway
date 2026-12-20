@@ -54,7 +54,9 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'shader-check': result.stdout = 'Offline shaders: 25 synthetic programs checked.\n'; break
       case 'metal-info': result.stdout = info + '\n' + home; break
       case 'metal-draw': result.stdout = 'Both render passes matched'; break
-      case 'metal-render': result.stdout = '12 indexed render cases matched'; break
+      case 'metal-render':
+        result.stdout = args[1] === '--gpu' ? '12 GPU-generated indexed render cases matched' : '12 indexed render cases matched'
+        break
       case 'metal-textures': result.stdout = '176 subresources matched'; break
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
@@ -88,6 +90,8 @@ test('checks four traces with xtask and shares no paths, names or raw logs', t =
   assert.equal(report.steps['Offline shaders'], 'pass')
   assert.ok(!calls.flat().includes('--validate'))
   assert.equal(report.indexedCases, 12)
+  assert.equal(report.generatedCases, 12)
+  assert.equal(report.steps['GPU-generated draws'], 'pass')
   assert.equal(calls.filter(([tool]) => tool === 'xtask').length, 4)
   assert.equal(calls.filter(args => args.includes('--baseline')).length, 3)
   assert.ok(!calls.flat().includes('--test-layer'))
@@ -98,6 +102,16 @@ test('checks four traces with xtask and shares no paths, names or raw logs', t =
   assert.equal(JSON.stringify(report).includes(home), false)
   assert.equal(statSync(join(dir, 'diagnostics.log')).mode & 0o077, 0)
   assert.ok(readFileSync(join(dir, 'diagnostics.log'), 'utf8').includes(home))
+})
+
+test('generated draws must exercise the same combinations as CPU indexed rendering', t => {
+  const { report } = fixture(sandbox(t), false, (result, tool, args) => {
+    if (args[0] === 'metal-render' && args[1] === '--gpu') result.stdout = '4 GPU-generated indexed render cases matched'
+  })
+  assert.equal(report.ok, false)
+  assert.equal(report.steps['Indexed rendering'], 'pass')
+  assert.equal(report.steps['GPU-generated draws'], 'fail')
+  assert.equal(report.steps.Textures, 'pass')
 })
 
 test('isolates failed stages, rejects missing results and never invokes Play', t => {
@@ -119,6 +133,7 @@ test('isolates failed stages, rejects missing results and never invokes Play', t
   assert.equal(report.steps['Offline shaders'], 'fail')
   assert.equal(report.steps.Draw, 'fail')
   assert.equal(report.steps['Indexed rendering'], 'fail')
+  assert.equal(report.steps['GPU-generated draws'], 'fail')
   assert.equal(report.steps.Textures, 'pass')
   assert.deepEqual(report.transfer.runs.map(r => r.run), [4])
   assert.equal(report.steps['Wine memory'], 'fail')

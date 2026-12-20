@@ -106,7 +106,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
     gamepadsRequested: Boolean(wine && (kit || gamepads)),
     filesRequested: Boolean(wine && (kit || files)),
     loaderRequested: Boolean(wine && (kit || loader)),
-    guestRequested: wine, rosettaRequested: rosetta, audioRequested: audio, spatialRequested: spatial, steps: {}, hardware: null, indexedCases: null, guest: {},
+    guestRequested: wine, rosettaRequested: rosetta, audioRequested: audio, spatialRequested: spatial, steps: {}, hardware: null, indexedCases: null, generatedCases: null, guest: {},
     transfer: { warmup, samples, unit: 'ns', runs: [] },
   }
   print('Private results in ' + dir)
@@ -154,6 +154,13 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
       report.indexedCases = Number(count[1])
       print('Matched ' + report.indexedCases + ' indexed render cases')
       return true
+    } })
+    step('GPU-generated draws', cli, ['metal-render', '--gpu'], { accept(text) {
+      const count = /^(4|8|12|16) GPU-generated indexed render cases matched\b/m.exec(text)
+      if (!count) return false
+      report.generatedCases = Number(count[1])
+      print('Matched ' + report.generatedCases + ' GPU-generated indexed render cases')
+      return report.indexedCases === null || report.generatedCases === report.indexedCases
     } })
     step('Textures', cli, ['metal-textures'], { accept: text => text.includes('subresources matched') })
     let baseline
