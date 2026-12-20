@@ -100,6 +100,7 @@ impl Session {
                 Some(code) => format!("Exited with code {code}. Check the log below."),
                 None => "Wine stopped before returning an exit code.".to_string(),
             });
+            self.expected = None;
             self.child = None;
         }
         Ok(self.child.is_some())
@@ -126,15 +127,24 @@ impl Session {
     pub fn start(&mut self, dirs: &MacDirs, profile: &Profile, action: Action) -> Result<()> {
         ensure!(!self.active()?, "Wine is already running in Causeway.");
         let mut command = profile.command(dirs, action)?;
-        let expected = Expectation::new(&command, action)?;
         let guard = profile_lock(dirs)?;
         for dir in [&dirs.logs, &dirs.data, &profile.cache_dir(dirs)] {
             fs::create_dir_all(dir)?;
         }
+        let expected = if action == Action::Files {
+            Some(Expectation::Files(super::files::Exchange::prepare(
+                &mut command,
+                &dirs.data,
+                &profile.cache_dir(dirs),
+            )?))
+        } else {
+            Expectation::new(&command, action)?
+        };
         let kind = match action {
             Action::Check => "check",
             Action::Runtime => "runtime",
             Action::Loader => "loader",
+            Action::Files => "files",
             Action::Memory => "memory",
             Action::Devices => "devices",
             Action::Audio => "audio",
@@ -177,6 +187,7 @@ impl Session {
                     Action::Check
                         | Action::Runtime
                         | Action::Loader
+                        | Action::Files
                         | Action::Memory
                         | Action::Devices
                         | Action::Audio
@@ -191,6 +202,7 @@ impl Session {
             child
                 .wait()
                 .context("Could not wait for the test process")?;
+            self.expected = None;
             self.child = None;
             self.exit = Some("Test stopped.".into());
         }

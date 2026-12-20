@@ -43,7 +43,7 @@ writeFileSync(process.env.HOME + '/Library/Application Support/Causeway/macos.js
   JSON.stringify({ package: pkg, wine, prefix: process.env.WINEPREFIX }), { flag: 'wx', mode: 0o600 })
 NODE
 endpoint=no
-for test in paths runtime loader memory devices audio; do
+for test in paths runtime loader files memory devices audio; do
   if [[ $test == audio && $endpoint != yes ]]; then
     echo 'No default playback endpoint reported. Silent playback still needs testing on a Mac.'
     continue
@@ -56,7 +56,8 @@ for test in paths runtime loader memory devices audio; do
     if [[ -d $logs ]]; then
       for item in 'x86-64-v3 features missing' 'isolated vector check did not pass' \
         'isolated vector check passed' 'arithmetic matched' 'Threads:' 'Exceptions:' \
-        'Loader: mapped image' 'Worker TLS' 'Memory: dirty pages' 'Memory: 64 KiB aliases' 'Memory: partial commit' \
+        'Loader: mapped image' 'Worker TLS' 'Files: two Unicode paths' 'case-insensitive Unicode lookup' \
+        'mapped write and flush' 'overlapped tail read' 'Memory: dirty pages' 'Memory: 64 KiB aliases' 'Memory: partial commit' \
         '34 write-watch cases' '12 write-watch cases' 'write-back loops matched all 20 cases' 'WASAPI:' 'Raw Input:' 'XInput:'; do
         if grep -qF "$item" "$logs"/*.log; then echo "Observed $item"; fi
       done
@@ -64,6 +65,10 @@ for test in paths runtime loader memory devices audio; do
     exit 1
   fi
   printf '%s\n' "$summary"
+  if [[ $test == files && ( $summary != *'"hostVerified":true'* || $summary != *'"bytesPerFile":131109'* ) ]]; then
+    echo 'Missing native data and cache readback.' >&2
+    exit 1
+  fi
   if [[ $test == memory && $summary != *'"writeBacks":20'* ]]; then
     echo 'Missing translated write-back results.' >&2
     exit 1

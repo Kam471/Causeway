@@ -17,11 +17,14 @@ pub(super) fn parse(args: &[OsString]) -> Result<Action> {
         [name] if name == "paths" => Ok(Action::Check),
         [name] if name == "runtime" => Ok(Action::Runtime),
         [name] if name == "loader" => Ok(Action::Loader),
+        [name] if name == "files" => Ok(Action::Files),
         [name] if name == "memory" => Ok(Action::Memory),
         [name] if name == "devices" => Ok(Action::Devices),
         [name] if name == "audio" => Ok(Action::Audio),
         [name] if name == "graphics" => Ok(Action::Graphics),
-        _ => bail!("Expected --test-layer paths|runtime|loader|memory|devices|audio|graphics"),
+        _ => {
+            bail!("Expected --test-layer paths|runtime|loader|files|memory|devices|audio|graphics")
+        }
     }
 }
 
@@ -40,7 +43,11 @@ pub(super) fn run(dirs: &MacDirs, action: Action, timeout: Duration) -> Result<(
         std::thread::sleep(Duration::from_millis(50));
     }
     let output = session.status()?.output;
-    println!("Guest facts: {}", super::facts::extract(action, &output));
+    let mut facts = super::facts::extract(action, &output);
+    if action == Action::Files && session.passed {
+        facts["hostVerified"] = true.into();
+    }
+    println!("Guest facts: {facts}");
     ensure!(
         session.passed,
         "Guest test failed. Inspect its log in the Causeway logs folder."
@@ -57,6 +64,7 @@ pub(super) enum Expectation {
         legacy_rgb32: bool,
         legacy_queue: bool,
     },
+    Files(super::files::Exchange),
     Check(&'static [&'static str]),
 }
 
@@ -90,6 +98,7 @@ impl Expectation {
                 "Loader: mapped image, import, entry and static TLS matched on 4 workers.",
                 "Loader: host worker kept independent storage after unload.",
             ]),
+            Action::Files => bail!("File tests need both native scratch folders."),
             Action::Memory => Self::Check(&[
                 "Memory: dirty pages",
                 "Memory: 64 KiB aliases",
@@ -185,6 +194,15 @@ impl Expectation {
                     "Incomplete graphics test. Check the guest build, four frames, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
                 );
             }
+            Self::Files(exchange) => {
+                ensure!(
+                    log.lines().any(|s| s == "Guest checks passed.")
+                        && super::facts::extract(Action::Files, log)["bytesPerFile"]
+                            == larp_core::file_probe::LEN,
+                    "Missing file exchange result. Check both drive mappings."
+                );
+                exchange.verify()?;
+            }
             Self::Check(expected) => {
                 ensure!(
                     log.lines().any(|s| s == "Guest checks passed.")
@@ -206,7 +224,7 @@ mod tests {
     #[test]
     fn no_test_maps_to_play_or_allows_extra_arguments() {
         for name in [
-            "paths", "runtime", "loader", "memory", "devices", "audio", "graphics",
+            "paths", "runtime", "loader", "files", "memory", "devices", "audio", "graphics",
         ] {
             assert_ne!(parse(&[name.into()]).unwrap(), Action::Play);
             assert!(parse(&[name.into(), "--execute".into()]).is_err());

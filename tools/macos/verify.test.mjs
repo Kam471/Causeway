@@ -27,7 +27,7 @@ function trace(warmup = 32) {
   return rows.join('\n') + '\n'
 }
 
-function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = false, loader = false) {
+function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = false, loader = false, files = false) {
   const calls = []
   const call = (file, args, env) => {
     const tool = basename(file)
@@ -53,6 +53,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
       case 'metal-check': result.stdout = trace(); break
       case '--test-layer':
         result.stdout = args[1] === 'loader' ? 'Guest facts: {"workers":4,"afterUnload":true}\n' : ''
+        if (args[1] === 'files') result.stdout = 'Guest facts: {"bytesPerFile":131109,"hostVerified":true}\n'
         result.stdout += 'Guest test passed.\n'
         break
       default: assert.ok(['codesign', 'lipo'].includes(tool))
@@ -60,7 +61,7 @@ function fixture(home, wine, change = () => {}, kit, rosetta = false, audio = fa
     change(result, tool, args)
     return result
   }
-  const report = verify({ home, wine, rosetta, audio, loader, kit, call, print() {} })
+  const report = verify({ home, wine, rosetta, audio, loader, files, kit, call, print() {} })
   return { report, calls }
 }
 
@@ -178,6 +179,9 @@ test('a moved kit reports its build, uses no git and checks the guest before run
   assert.equal(report.checkout, revision)
   assert.equal(report.modified, false)
   assert.equal(report.kitGuest, 'debug')
+  assert.equal(report.filesRequested, true)
+  assert.equal(report.steps['Wine files'], 'pass')
+  assert.deepEqual(report.guest.files, { bytesPerFile: 131109, hostVerified: true })
   assert.equal(report.loaderRequested, true)
   assert.equal(report.steps['Wine loader'], 'pass')
   assert.equal(report.guest.loader.workers, 4)
@@ -366,4 +370,19 @@ test('only a complete image test proves the guest loader is available', t => {
   assert.equal(report.steps['Wine loader'], 'fail')
   assert.equal(report.steps['Wine memory'], 'pass')
   assert.equal(report.ok, false)
+})
+
+test('guest file success needs native readback of both full files', t => {
+  assert.throws(() => verify({ home: sandbox(t), files: true }), /--wine/)
+  for (const facts of [{ bytesPerFile: 131109 }, { hostVerified: true, bytesPerFile: 65536 }]) {
+    const { report } = fixture(sandbox(t), true, (result, tool, [, name]) => {
+      if (name === 'files') {
+        result.stdout = 'Guest facts: ' + JSON.stringify({ ...facts, path: 'private' }) + '\nGuest test passed.'
+      }
+    }, undefined, false, false, false, true)
+    assert.equal(report.steps['Wine files'], 'fail')
+    assert.equal(report.steps['Wine memory'], 'pass')
+    assert.equal(report.ok, false)
+    assert.ok(!JSON.stringify(report).includes('private'))
+  }
 })

@@ -10,6 +10,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
+mod files;
 mod isa;
 
 #[derive(clap::Args, Debug, Default, PartialEq, Eq)]
@@ -17,6 +18,9 @@ pub(super) struct Checks {
     /// Map the embedded test program, bind its import and check static TLS.
     #[arg(long)]
     loader: bool,
+    /// Check Unicode paths, file sharing, overlapped reads, mappings and replacement.
+    #[arg(long)]
+    files: bool,
     /// Test write-watch, physical page aliases, remapping and partial commits.
     #[arg(long)]
     memory: bool,
@@ -131,6 +135,9 @@ pub(super) fn run(checks: Checks) -> Result<()> {
     if checks.loader {
         larp_loader::check_loader().context("Synthetic image loader test")?;
     }
+    if checks.files {
+        files::run().context("Guest file I/O check")?;
+    }
     if checks.devices {
         larp_hle::guest::devices();
     }
@@ -174,6 +181,7 @@ mod tests {
                 .command,
             Command::GuestCheck(Checks {
                 loader: false,
+                files: false,
                 memory: true,
                 devices: true,
                 audio: false,
@@ -193,6 +201,13 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["larp", "guest-check", "--present"]).is_ok());
         assert!(Cli::try_parse_from(["larp", "guest-check", "--loader"]).is_ok());
+        assert!(matches!(
+            Cli::try_parse_from(["larp", "guest-check", "--files"])
+                .unwrap()
+                .command,
+            Command::GuestCheck(Checks { files: true, .. })
+        ));
+        assert!(Cli::try_parse_from(["larp", "guest-check", "--files", "existing"]).is_err());
         assert!(Cli::try_parse_from(["larp", "guest-check", "--loader", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "guest-check", "example.exe"]).is_err());
         assert!(Cli::try_parse_from(["larp", "guest-check", "--execute"]).is_err());

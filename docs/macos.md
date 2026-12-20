@@ -89,7 +89,7 @@ for a given OS, Wine build or GPU.
 
 On a hosted Apple Silicon runner with working Rosetta, CI also downloads the
 [Wine Stable 11.0_1 x64 archive](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.0_1),
-checks its SHA-256 and runs the packaged launcher's path, runtime, loader, memory and device
+checks its SHA-256 and runs the packaged launcher's path, runtime, loader, file, memory and device
 checks with an empty home and private prefix. A reported playback endpoint also enables
 the silent playback check. The runner discards this installation.
 No Wine binaries, prefix, game files or personal logs enter the kit. The standard Wine
@@ -217,6 +217,7 @@ The executable must come from this branch. Older Windows releases can still run 
 cd "$HOME/Causeway guest/play"
 "$WINE" bin/larp.exe guest-check
 "$WINE" bin/larp.exe guest-check --loader
+"$WINE" bin/larp.exe guest-check --files
 "$WINE" bin/larp.exe guest-check --memory
 "$WINE" bin/larp.exe guest-check --devices
 "$WINE" bin/larp.exe guest-check --audio
@@ -232,12 +233,22 @@ one failure from hiding another.
 
 | Flag | What to look for |
 |---|---|
+| `--files` | Check temporary files with mixed-case Unicode names, Windows sharing rules, overlapped reads, mapped writes and replacement. |
 | `--loader` | Map a built-in x64 executable, bind its single test import, run its entry and check independent static TLS with callbacks on four workers. Available with the [guest build](#build-a-test-guest). |
 | `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes), 12 cache-line clears and 20 cache write-back cases on synthetic inputs. |
 | `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
 | `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. On D3DMetal it also checks recovery from simulated queue loss when enabled. An accepted Present does not prove the compositor displayed it. |
+
+**File access** in the launcher creates one private temporary folder under data and one
+under the selected graphics cache. It writes different inputs to catch a swapped drive
+mapping. Wine reads each file in reverse chunk order, maps the last 65,573 bytes from a
+64 KiB boundary, changes them and replaces a placeholder. The Mac checks both inputs
+and both replies before cleaning up. A standalone `guest-check --files` uses the Windows
+temporary directory and reports `host false`. To check the actual paths from Terminal,
+use the app's `--test-layer files` command or add `--files` to the Wine verification run.
+This checks small files and does not measure storage performance.
 
 The loader check uses the regular preparation, mapping, import binding, static TLS
 redirection and thread notifications with a [small C++ program](../crates/larp-loader/probe/threads.cpp).
@@ -338,7 +349,7 @@ or patch either one. A file header check cannot establish authenticity or game c
    or separate drives for just those folders. It never creates drive mappings. **Recheck**
    (⌘R) validates them again.
 4. Choose **Startup & paths**, then **Test layer**. This runs `config`. Run **CPU & threads**,
-   **Image loader**, **Memory**, **Audio & input** and **D3D12 frame** using the [test guest](#build-a-test-guest).
+   **Image loader**, **File access**, **Memory**, **Audio & input** and **D3D12 frame** using the [test guest](#build-a-test-guest).
    Optionally select **Silent playback** to exercise the default output.
    These checks need no game. They create the Mac data, cache and log directories and Wine
    can update the prefix. **Stop test** in Console stops only the test child launched by

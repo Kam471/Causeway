@@ -109,6 +109,7 @@ fn wine_guest_receives_the_mapped_mac_profile() {
     let mut actions = vec![
         Action::Check,
         Action::Runtime,
+        Action::Files,
         Action::Memory,
         Action::Devices,
     ];
@@ -161,6 +162,18 @@ fn wine_guest_receives_the_mapped_mac_profile() {
                 assert_eq!(facts["cpuV3"], true);
                 assert_eq!(facts["exception"], true);
                 assert!(facts["clockHz"].as_u64().is_some());
+            }
+            if action == Action::Files {
+                assert_eq!(facts["bytesPerFile"], larp_core::file_probe::LEN);
+                for folder in [&dirs.data, &profile.cache_dir(&dirs)] {
+                    assert!(!folder.read_dir().unwrap().any(|entry| {
+                        entry
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(larp_core::file_probe::PREFIX)
+                    }));
+                }
             }
             if action == Action::Loader {
                 assert_eq!(facts["workers"], 4);
@@ -632,6 +645,17 @@ printf 'CPU: x86-64-v3 arithmetic matched.\nThreads: ok\nExceptions: ok\nGuest c
     run(Action::Runtime).unwrap();
     assert!(run(Action::Devices).is_err());
     assert!(run(Action::Audio).is_err());
+    // A wrapper that echoes a perfect guest transcript cannot attest
+    // to writes that never reached the two native folders.
+    fs::write(
+        &wine, r#"#!/bin/sh
+printf 'Files: two Unicode paths, sharing, overlapped reads, mapped writes and replacements matched (131109 bytes each, host true).\nGuest checks passed.\n'
+"#,
+    ).unwrap();
+    assert!(run(Action::Files).is_err());
+    for folder in [&dirs.data, &profile.cache_dir(&dirs)] {
+        assert!(folder.read_dir().unwrap().next().is_none());
+    }
 }
 
 #[test]
@@ -643,6 +667,7 @@ fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test()
     for (action, flags) in [
         (Action::Runtime, vec!["guest-check"]),
         (Action::Loader, vec!["guest-check", "--loader"]),
+        (Action::Files, vec!["guest-check", "--files"]),
         (Action::Memory, vec!["guest-check", "--memory"]),
         (Action::Devices, vec!["guest-check", "--devices"]),
         (Action::Audio, vec!["guest-check", "--audio"]),

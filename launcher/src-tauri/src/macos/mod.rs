@@ -2,6 +2,7 @@
 mod config;
 mod drives;
 mod facts;
+mod files;
 mod hardware;
 mod probe;
 mod rosetta;

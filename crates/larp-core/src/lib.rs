@@ -10,6 +10,7 @@
 pub mod allocator;
 pub mod commit;
 pub mod config;
+pub mod file_probe;
 pub mod i18n;
 pub mod logging;
 pub mod out;

@@ -66,6 +66,12 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 facts.insert("afterUnload".into(), true.into());
             }
         }
+        Action::Files => {
+            observe(
+                r"Files: two Unicode paths, sharing, overlapped reads, mapped writes and replacements matched \((131109) bytes each, host true\)\.",
+                &["bytesPerFile"],
+            );
+        }
         Action::Memory => {
             observe(
                 r"Memory: dirty pages and reset matched \((4096|8192|16384|32768|65536) bytes per write-watch page\)\.",

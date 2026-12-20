@@ -35,7 +35,7 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked --no-fail-fast
       - name: Exercise guest CPU, threads, image loading, memory and devices without a title
-        run: cargo run --locked -p larp -- guest-check --loader --memory --devices
+        run: cargo run --locked -p larp -- guest-check --loader --files --memory --devices
       - name: Check mesh, image, ray preparation and indirect shaders on WARP
         shell: pwsh
         run: |

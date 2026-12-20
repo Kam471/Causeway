@@ -24,14 +24,15 @@ type Overview = {
   locations: Location[]
   options: Options
 }
-type Action = 'check' | 'runtime' | 'loader' | 'memory' | 'devices' | 'audio' | 'graphics' | 'play'
+type Action = 'check' | 'runtime' | 'loader' | 'files' | 'memory' | 'devices' | 'audio' | 'graphics' | 'play'
 type Status = { id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
-  check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', memory: 'Memory', devices: 'Audio and input', audio: 'Silent playback',
+  check: 'Layer test', runtime: 'CPU and threads', loader: 'Image loader', files: 'File access', memory: 'Memory', devices: 'Audio and input', audio: 'Silent playback',
   graphics: 'D3D12 frame', play: 'Game',
 }
 const testNotes = new Map([
   ['runtime', 'Checks x64 arithmetic, the clock, threads and exceptions.'],
+  ['files', 'Exchanges temporary files with Wine in both data and cache folders.'],
   ['loader', 'Loads a built-in test program and checks imports and worker threads.'],
   ['memory', 'Tests dirty pages, remapping, partial commits and translated writes and clears.'],
   ['devices', 'Reports playback format and input counts. No sound or recording.'],
