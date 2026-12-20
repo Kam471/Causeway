@@ -1,6 +1,6 @@
 use super::cache_line::Operation;
 use super::virtual_cpu::virtual_apple;
-use super::{SLOT, lower, scan};
+use super::{lower, scan, slot, wide};
 use crate::PreparedImage;
 use anyhow::{Context, Result, ensure};
 use std::ffi::{CStr, c_char};
@@ -90,23 +90,26 @@ pub(in crate::apple) unsafe fn install(
     if sites.is_empty() {
         return Ok(0);
     }
-    let len = SLOT
-        .checked_mul(sites.len())
+    let len = sites
+        .iter()
+        .try_fold(0usize, |len, site| len.checked_add(slot(site)))
         .context("Too many translated instructions")?;
     let code = Block(crate::tls::near_block(base, size, len)?);
     let mut ready = Vec::new();
-    for (i, site) in sites.iter().enumerate() {
+    let mut cursor = 0;
+    for site in sites {
         if !mapped_code(base, site.op.ip() as usize, site.original.len()) {
             continue;
         }
         // SAFETY: one disjoint, initially writable slot per translated site.
-        let at = unsafe { code.0.add(i * SLOT) };
+        let at = unsafe { code.0.add(cursor) };
         let Some((jump, body)) = lower(site, at as u64) else {
             continue;
         };
         // SAFETY: lower checks the length. The buffer is ours alone.
         unsafe { ptr::copy_nonoverlapping(body.as_ptr(), at, body.len()) };
         ready.push((site, jump));
+        cursor += slot(site);
     }
     if ready.is_empty() {
         return Ok(0);
@@ -151,11 +154,13 @@ pub(crate) unsafe fn translate(base: usize, image: &PreparedImage) -> Result<()>
     let stores = larp_core::switch_on("LARP_ROSETTA_STORES");
     let clears = larp_core::switch_on("LARP_ROSETTA_ZERO") && crate::console_insn::patches_clzero();
     let writebacks = rosetta_wine() && larp_core::switch_on("LARP_ROSETTA_CLWB");
-    if !stores && !clears && !writebacks {
+    let split = rosetta_wine() && std::env::var("LARP_ROSETTA_WIDE").as_deref() == Ok("1");
+    if !stores && !clears && !writebacks && !split {
         return Ok(());
     }
-    let mut sites = scan::image(image, base as u64);
+    let mut sites = scan::image(image, base as u64, split);
     sites.retain(|s| match s.cache_loop.map(|l| l.operation) {
+        None if wide::supported(&s.op) => split,
         None => stores,
         Some(Operation::Clear) => clears,
         Some(Operation::WriteBack) => writebacks,
@@ -168,11 +173,13 @@ pub(crate) unsafe fn translate(base: usize, image: &PreparedImage) -> Result<()>
     };
     let clearing = count(Operation::Clear);
     let flushing = count(Operation::WriteBack);
+    let wide = sites.iter().filter(|s| wide::supported(&s.op)).count();
     let size = image.info.size_of_image as usize;
     // SAFETY: the loader supplies the mapping described by image.
     let done = unsafe { install(base, size, &sites) }?;
     tracing::info!(
-        vector_stores = sites.len() - clearing - flushing,
+        vector_stores = sites.len() - clearing - flushing - wide,
+        wide_stores = wide,
         clear_loops = clearing,
         write_back_loops = flushing,
         translated = done,

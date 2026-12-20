@@ -282,7 +282,7 @@ one failure from hiding another.
 |---|---|
 | `--files` | Check temporary files with mixed-case Unicode names, Windows sharing rules, overlapped reads, mapped writes and replacement. |
 | `--loader` | Map a built-in x64 executable, bind its single test import, run its entry and check independent static TLS with callbacks on four workers. Available with the [guest build](#build-a-test-guest). |
-| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes), 12 cache-line clears and 20 cache write-back cases on synthetic inputs. |
+| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes), 99 split stores, 12 cache-line clears and 20 cache write-back cases on synthetic inputs. |
 | `--devices` | Default WASAPI playback format, Raw Input device counts, XInput slots and [simulated controls](#switching-apps-and-reconnecting-a-controller). No recording, playback, physical button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--gamepads` | Receive synthetic packets over the private [Apple gamepad](#apple-gamepads) pipe. Start this from the Mac launcher. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
@@ -581,6 +581,19 @@ Turn the switch off or set `LARP_ROSETTA_STORES=0` for comparison.
 the bytes, untouched lanes, dirty pages, scratch registers and flags for all ten instruction
 forms. Wine 10 on Linux passed all 34 cases. A passing test there does not confirm that a
 particular Rosetta build resumes writes or that a full game loads.
+
+If loading stalls with a Rosetta memory error despite those checks,
+try **Settings → Rosetta → Split wide Rosetta writes** and restart.
+Under Rosetta on Wine, `LARP_ROSETTA_WIDE=1` splits supported unaligned
+256-bit `vmovdqu`, `vmovups` and `vmovupd` stores into two 128-bit writes
+so the second page can be tracked separately. This is off by default.
+Concurrent readers may see only the first half of a write, and translating
+many stores can lengthen startup. Stack spills, unknown entry points and
+four-byte instructions without a safe following register operation or
+padding stay unchanged. Turn the switch off again if it has no benefit.
+The memory test always checks the split path on three synthetic stores at
+all 33 alignments around a tracked page boundary. Expect `wideStores`
+to be 99. No game or special permissions are needed.
 
 **Settings → Rosetta → Rosetta memory clearing** translates complete AMD `CLZERO` loops
 before startup. It follows the same 64-byte alignment and unsigned comparison as the

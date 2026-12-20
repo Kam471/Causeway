@@ -32,6 +32,7 @@ const fields = {
     aliases: ['Alias and remap', bool],
     partialCommit: ['Partial commit', bool],
     stores: ['Vector stores matched', oneOf(34)],
+    wideStores: ['Split vector stores matched', oneOf(99)],
     clears: ['Cache-line clears matched', oneOf(12)],
     writeBacks: ['Write-back loops matched', oneOf(20)],
   },

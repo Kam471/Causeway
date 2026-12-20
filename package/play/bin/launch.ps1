@@ -140,6 +140,7 @@ $env:LARP_KEEP_WORLD_LOAD = "0"  # OFF 12-14 (kit 8, larpcity): with timer resol
 # $env:LARP_WINE_XMEM = "0"  # on by default under Wine. Verify split allocations and keep adjacent 64 KiB placeholders usable after replacement.
 # $env:LARP_ROSETTA_ZERO = "0"  # on for Apple Wine. Translate AMD cache-line clearing loops at load time.
 # $env:LARP_ROSETTA_CLWB = "0"  # Leave CLWB loops to the existing exception path on Rosetta
+# $env:LARP_ROSETTA_WIDE = "1"  # split unaligned AVX stores on Rosetta (WinMac 9f4adbb9)
 # $env:LARP_WINE_PCM = "1"  # Optional static spatial objects to stereo on Wine (WinMac 9f4adbb9).
 # $env:LARP_APPLE_PADS = "1"  # Optional controller pipe from the Mac launcher, no rumble.
 # $env:LARP_ROSETTA_FOCUS = "0"  # 0 keeps controller input while another Mac app is in front

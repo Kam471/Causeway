@@ -68,7 +68,9 @@ fn address(asm: &mut CodeAssembler, op: &Instruction) -> Result<(), IcedError> {
 fn masked(asm: &mut CodeAssembler, op: &Instruction, lane: i32) -> Result<(), IcedError> {
     let bytes = op.op1_register().size();
     asm.sub(rsp, 64)?;
-    // vmovdqu is resumable even when a stack page has to be committed.
+    // Touch the lowest stack address with an ordinary store before
+    // either 256-bit save can straddle an uncommitted stack page.
+    asm.mov(qword_ptr(rsp), rax)?;
     let save = if bytes == 32 {
         Code::VEX_Vmovdqu_ymmm256_ymm
     } else {

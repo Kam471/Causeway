@@ -91,6 +91,7 @@ pub struct Options {
     pub legacy_tls: bool,
     pub legacy_zero: bool,
     pub legacy_clwb: bool,
+    pub split_wide: bool,
     pub legacy_focus: bool,
     pub legacy_output: bool,
     pub apple_pads: bool,
@@ -416,6 +417,9 @@ impl Profile {
         }
         if self.options.legacy_clwb {
             command.env("LARP_ROSETTA_CLWB", "0");
+        }
+        if self.options.split_wide {
+            command.env("LARP_ROSETTA_WIDE", "1");
         }
         if self.options.legacy_focus {
             command.env("LARP_ROSETTA_FOCUS", "0");

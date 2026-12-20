@@ -193,6 +193,8 @@ fn wine_guest_receives_the_mapped_mac_profile() {
                 assert!(facts["pageBytes"].as_u64().is_some());
                 assert!(status.output.contains("partial commit preserved"));
                 assert!(status.output.contains("34 write-watch cases"));
+                assert!(status.output.contains("99 write-watch cases"));
+                assert_eq!(facts["wideStores"], 99);
                 assert!(status.output.contains("12 write-watch cases"));
             }
             if action == Action::Spatial {
@@ -348,6 +350,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_tls
             && !old.legacy_zero
             && !old.legacy_clwb
+            && !old.split_wide
             && !old.legacy_focus
             && !old.legacy_output
             && !old.apple_pads
@@ -361,6 +364,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
     assert!(!command.get_envs().any(|(k, v)| (k == "LARP_D3DMETAL"
         || k == "LARP_ROSETTA_ZERO"
         || k == "LARP_ROSETTA_CLWB"
+        || k == "LARP_ROSETTA_WIDE"
         || k == "LARP_ROSETTA_FOCUS"
         || k == "LARP_WINE_PCM_FOLLOW"
         || k == "LARP_ROSETTA_AVX"
@@ -412,6 +416,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_tls: true,
         legacy_zero: true,
         legacy_clwb: true,
+        split_wide: true,
         legacy_focus: true,
         legacy_output: true,
         apple_pads: true,
@@ -470,6 +475,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_WINE_TLS_UNLOAD"], "0");
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
         assert_eq!(env["LARP_ROSETTA_CLWB"], "0");
+        assert_eq!(env["LARP_ROSETTA_WIDE"], "1");
         assert_eq!(env["LARP_ROSETTA_FOCUS"], "0");
         assert_eq!(env["LARP_WINE_PCM_FOLLOW"], "0");
         assert_eq!(env["LARP_ROSETTA_AVX"], "0");

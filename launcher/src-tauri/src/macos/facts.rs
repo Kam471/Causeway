@@ -82,6 +82,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 &["stores"],
             );
             observe(
+                r"Memory: split vector stores matched all (99) write-watch cases\.",
+                &["wideStores"],
+            );
+            observe(
                 r"Memory: translated cache-line clears matched all (12) write-watch cases\.",
                 &["clears"],
             );
@@ -456,6 +460,7 @@ mod tests {
             Memory: 64 KiB aliases shared writes and separated after remapping.\n\
             Memory: partial commit preserved the adjacent page's protection.\n\
             Memory: translated vector stores matched all 34 write-watch cases.\n\
+            Memory: split vector stores matched all 99 write-watch cases.\n\
             Memory: translated cache-line clears matched all 12 write-watch cases.\n\
             Memory: translated write-back loops matched all 20 cases.";
         assert_eq!(
@@ -464,7 +469,7 @@ mod tests {
         );
         assert_eq!(
             extract(Action::Memory, log),
-            json!({"aliases":true,"partialCommit":true,"stores":34,"clears":12,"writeBacks":20,"pageBytes":4096})
+            json!({"aliases":true,"partialCommit":true,"stores":34,"wideStores":99,"clears":12,"writeBacks":20,"pageBytes":4096})
         );
         assert_eq!(extract(Action::Loader, log), json!({}));
         assert_eq!(

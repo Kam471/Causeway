@@ -1,7 +1,7 @@
 //! Only walk code reachable from a declared entry, export or unwind
 //! function. No scanning arbitrary data for byte strings. Leave indirect
 //! targets without a known entry and ambiguous instruction starts alone.
-use super::{cache_line::CacheLoop, store};
+use super::{cache_line::CacheLoop, store, wide};
 use crate::PreparedImage;
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction};
 use larp_pe::layout::{self, dir};
@@ -40,8 +40,18 @@ fn offset(ip: u64, start: u64, len: usize) -> Option<usize> {
 pub(super) fn section<'a>(
     bytes: &'a [u8],
     start: u64,
+    work: Vec<usize>,
+    sites: &mut Vec<Site<'a>>,
+) {
+    walk(bytes, start, work, sites, true)
+}
+
+fn walk<'a>(
+    bytes: &'a [u8],
+    start: u64,
     mut work: Vec<usize>,
     sites: &mut Vec<Site<'a>>,
+    include_wide: bool,
 ) {
     if work.is_empty() || bytes.is_empty() || start.checked_add(bytes.len() as u64).is_none() {
         return;
@@ -73,7 +83,7 @@ pub(super) fn section<'a>(
             if op.is_invalid() {
                 break;
             }
-            if store::supported(&op) {
+            if store::supported(&op) || (include_wide && wide::supported(&op)) {
                 possible.push((pos, op, None));
             } else if let Some(cache_loop) = CacheLoop::decode(&op, &bytes[decoder.position()..]) {
                 possible.push((pos, op, Some(cache_loop)));
@@ -104,12 +114,21 @@ pub(super) fn section<'a>(
     }
 
     for (pos, op, cache_loop) in possible {
-        let end = pos + cache_loop.map_or(op.len(), |loop_| loop_.len(op.ip()));
+        let next = pos + op.len();
+        let end = if let Some(loop_) = cache_loop {
+            pos + loop_.len(op.ip())
+        } else if let Some(extra) = wide::tail(&op, &bytes[next..]) {
+            next + extra
+        } else {
+            continue;
+        };
         // A second path must not begin in this instruction or reach it
         // halfway through a different instruction. x86 lengths are <= 15.
         if (pos + 1..end).any(|i| {
             targets.contains(i)
-                || (seen.contains(i) && !cache_loop.is_some_and(|c| c.starts_at(start + i as u64)))
+                || (seen.contains(i)
+                    && !(cache_loop.is_some_and(|c| c.starts_at(start + i as u64))
+                        || (i == next && cache_loop.is_none())))
         }) {
             continue;
         }
@@ -148,7 +167,7 @@ fn functions(image: &PreparedImage) -> Option<&[u8]> {
     file.get(first as usize..first.checked_add(len)? as usize)
 }
 
-pub(super) fn image(image: &PreparedImage, base: u64) -> Vec<Site<'_>> {
+pub(super) fn image(image: &PreparedImage, base: u64, include_wide: bool) -> Vec<Site<'_>> {
     let mut result = Vec::new();
     let info = &image.info;
     let mut entries = vec![info.entry_rva];
@@ -200,7 +219,7 @@ pub(super) fn image(image: &PreparedImage, base: u64) -> Vec<Site<'_>> {
             .rev()
             .map(|&ip| (ip - code.rva) as usize)
             .collect();
-        section(bytes, start, work, &mut result);
+        walk(bytes, start, work, &mut result, include_wide);
     }
     result
 }

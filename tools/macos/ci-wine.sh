@@ -74,7 +74,7 @@ for test in paths runtime loader files memory devices gamepads audio spatial; do
         'isolated vector check passed' 'arithmetic matched' 'Threads:' 'Exceptions:' \
         'Loader: mapped image' 'Worker TLS' 'Files: two Unicode paths' 'case-insensitive Unicode lookup' \
         'mapped write and flush' 'overlapped tail read' 'Memory: dirty pages' 'Memory: 64 KiB aliases' 'Memory: partial commit' \
-        '34 write-watch cases' '12 write-watch cases' 'write-back loops matched all 20 cases' 'WASAPI:' 'Spatial audio:' 'Raw Input:' 'XInput:'; do
+        '34 write-watch cases' '99 write-watch cases' '12 write-watch cases' 'write-back loops matched all 20 cases' 'WASAPI:' 'Spatial audio:' 'Raw Input:' 'XInput:'; do
         if grep -qF "$item" "$logs"/*.log; then echo "Observed $item"; fi
       done
     fi

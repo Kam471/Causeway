@@ -167,16 +167,16 @@ fn image_uses_bounded_executable_file_data_and_unwind_entries() {
         info,
         original_hash: blake3::hash(&[]),
     };
-    assert_eq!(scan::image(&image, 0).len(), 1);
+    assert_eq!(scan::image(&image, 0, false).len(), 1);
     word(&mut image.bytes, dir + 4, u32::MAX);
-    assert!(scan::image(&image, 0).is_empty());
+    assert!(scan::image(&image, 0, false).is_empty());
     image.info.entry_rva = 512;
-    assert_eq!(scan::image(&image, 0).len(), 1);
+    assert_eq!(scan::image(&image, 0, false).len(), 1);
     image.info.sections[1].characteristics = 0x6200_0000;
-    assert!(scan::image(&image, 0).is_empty());
+    assert!(scan::image(&image, 0, false).is_empty());
     image.info.sections[1].characteristics = 0x6000_0000;
     image.info.sections[1].file_offset = u32::MAX;
-    assert!(scan::image(&image, 0).is_empty());
+    assert!(scan::image(&image, 0, false).is_empty());
 }
 
 #[test]
@@ -278,6 +278,116 @@ fn write_back_requires_a_single_entry_and_keeps_guest_memory_untouched() {
         let wrong = fixture::write_back(1024, high, 32).unwrap();
         let mut sites = Vec::new();
         scan::section(&wrong, 1024, vec![0], &mut sites);
+        assert!(sites.is_empty());
+    }
+}
+
+#[test]
+fn short_wide_forms_may_take_one_unambiguous_register_operation() {
+    for kind in fixture::WIDE {
+        let bytes = fixture::function(1024, (kind, 32, 0)).unwrap();
+        let mut sites = Vec::new();
+        scan::section(&bytes, 1024, vec![0], &mut sites);
+        assert_eq!(sites.len(), 1);
+        let site = &sites[0];
+        assert_eq!(site.op.code(), kind);
+        assert_eq!(site.op.len(), 4);
+        assert_eq!(slot(site), 48);
+        let next = (site.op.next_ip() - 1024) as usize;
+        let (entry, body) = lower(site, 4096).unwrap();
+        assert_eq!(entry.len(), site.original.len());
+        let decoded: Vec<_> = Decoder::with_ip(64, &body, 4096, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        assert_eq!(decoded.len(), 4);
+        assert_eq!(decoded[0].op1_register(), Register::XMM2);
+        assert_eq!(decoded[1].op1_register(), Register::YMM2);
+        assert_eq!(decoded[1].mnemonic(), Mnemonic::Vextractf128);
+        assert_eq!(decoded[1].immediate8(), 1);
+        assert_eq!(decoded[2].mnemonic(), Mnemonic::Not);
+        assert_eq!(
+            decoded[3].near_branch_target(),
+            site.op.ip() + entry.len() as u64
+        );
+        for i in next..next + decoded[2].len() {
+            let mut partial = Vec::new();
+            scan::section(&bytes[..i], 1024, vec![0], &mut partial);
+            assert!(partial.is_empty());
+            let mut ambiguous = Vec::new();
+            scan::section(&bytes, 1024, vec![0, i], &mut ambiguous);
+            assert!(ambiguous.is_empty());
+        }
+    }
+}
+
+#[test]
+fn wide_stores_keep_negative_and_large_displacements_indices_and_source_registers() {
+    use Register::*;
+    use iced_x86::{Encoder, Instruction, MemoryOperand};
+    let code = |mem: MemoryOperand| {
+        let op = Instruction::with2(fixture::WIDE[0], mem, YMM15).unwrap();
+        let mut e = Encoder::new(64);
+        e.encode(&op, 256).unwrap();
+        let original = e.take_buffer();
+        let mut sites = Vec::new();
+        scan::section(&original, 256, vec![0], &mut sites);
+        let (_, body) = lower(sites.first()?, 4096)?;
+        Some(
+            Decoder::with_ip(64, &body, 4096, DecoderOptions::NONE)
+                .into_iter()
+                .collect::<Vec<_>>(),
+        )
+    };
+    for displacement in [-173, -16, 0, 119, i64::from(i32::MAX - 16)] {
+        let pair = code(MemoryOperand::with_base_index_scale_displ_size(
+            R12,
+            R9,
+            4,
+            displacement,
+            8,
+        ))
+        .unwrap();
+        assert_eq!(pair.len(), 3);
+        for (i, inst) in pair.iter().take(2).enumerate() {
+            assert_eq!(inst.memory_base(), R12);
+            assert_eq!(inst.memory_index(), R9);
+            assert_eq!(inst.memory_index_scale(), 4);
+            assert_eq!(
+                inst.memory_displacement64() as i64,
+                displacement + i as i64 * 16
+            );
+            assert_eq!(inst.op1_register(), [XMM15, YMM15][i]);
+        }
+    }
+    let rip = code(MemoryOperand::with_base_displ(RIP, 8191)).unwrap();
+    assert_eq!(rip[0].ip_rel_memory_address(), 8191);
+    assert_eq!(rip[1].ip_rel_memory_address(), 8207);
+    for bad in [
+        MemoryOperand::with_base_displ(RIP, 8192),
+        MemoryOperand::with_base_displ(RSP, 80),
+        MemoryOperand::with_base_displ(RBX, i64::from(i32::MAX - 15)),
+        MemoryOperand::with_base_displ(ECX, 64),
+    ] {
+        assert!(code(bad).is_none());
+    }
+}
+
+#[test]
+fn wide_translation_rejects_a_short_store_before_memory_control_flow_or_stack_changes() {
+    use iced_x86::code_asm::*;
+    for case in 0..4 {
+        let mut asm = CodeAssembler::new(64).unwrap();
+        asm.vmovups(ymmword_ptr(rcx), ymm1).unwrap();
+        match case {
+            0 => asm.ret(),
+            1 => asm.mov(rax, qword_ptr(rcx)),
+            2 => asm.add(rsp, 32),
+            _ => asm.jmp(rax),
+        }
+        .unwrap();
+        let bytes = asm.assemble(256).unwrap();
+        let mut sites = Vec::new();
+        scan::section(&bytes, 256, vec![0], &mut sites);
         assert!(sites.is_empty());
     }
 }

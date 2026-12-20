@@ -22,6 +22,12 @@ pub(super) const CASES: [(Code, usize, usize); 10] = {
 
 pub(super) const SENTINEL: u64 = 37;
 
+pub(super) const WIDE: [Code; 3] = [
+    Code::VEX_Vmovdqu_ymmm256_ymm,
+    Code::VEX_Vmovups_ymmm256_ymm,
+    Code::VEX_Vmovupd_ymmm256_ymm,
+];
+
 /// rcx = destination, rdx = mask, r8 = source, r9 = 96-byte report.
 /// Touch only volatile Win64 registers. Report flags and both scratch
 /// registers and vectors before returning.
@@ -40,17 +46,27 @@ pub(super) fn function(ip: u64, case: (Code, usize, usize)) -> Result<Vec<u8>, I
     } else {
         (Register::XMM1, Register::XMM2)
     };
-    asm.add_instruction(if lane == 0 {
-        Instruction::with3(kind, dest, src, 0u32)?
+    if WIDE.contains(&kind) {
+        // The four-byte store borrows one register operation. A missed
+        // or repeated NOT changes the report. Neither NOT alters flags.
+        asm.not(rax)?;
+        asm.add_instruction(Instruction::with2(kind, dest, src)?)?;
+        asm.not(rax)?;
     } else {
-        Instruction::with3(kind, dest, mask, src)?
-    })?;
+        asm.add_instruction(if lane == 0 {
+            Instruction::with3(kind, dest, src, 0u32)?
+        } else {
+            Instruction::with3(kind, dest, mask, src)?
+        })?;
+    }
     asm.pushfq()?;
     asm.pop(qword_ptr(r9 + 8))?;
     asm.mov(qword_ptr(r9 + 16), rax)?;
     asm.mov(qword_ptr(r9 + 24), rcx)?;
-    asm.vmovdqu(ymmword_ptr(r9 + 32), ymm1)?;
-    asm.vmovdqu(ymmword_ptr(r9 + 64), ymm2)?;
+    asm.vmovdqu(xmmword_ptr(r9 + 32), xmm1)?;
+    asm.vextractf128(xmmword_ptr(r9 + 48), ymm1, 1)?;
+    asm.vmovdqu(xmmword_ptr(r9 + 64), xmm2)?;
+    asm.vextractf128(xmmword_ptr(r9 + 80), ymm2, 1)?;
     asm.vzeroupper()?;
     asm.ret()?;
     asm.assemble(ip)

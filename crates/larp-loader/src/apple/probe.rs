@@ -197,8 +197,47 @@ pub fn check_vector_stores() -> Result<()> {
         }
     }
     println!("Memory: translated vector stores matched all 34 write-watch cases.");
+    check_wide(&memory)?;
     check_clears(&memory)?;
     check_write_backs(&memory)
+}
+
+fn check_wide(memory: &Buffer) -> Result<()> {
+    let code = functions(fixture::WIDE.len(), |ip, i| {
+        fixture::function(ip, (fixture::WIDE[i], 32, 0))
+    })?;
+    let source: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(67) ^ 0x31);
+    let mask = [0x93; 32];
+    let mut expected = [0x5a; 64];
+    expected[16..48].copy_from_slice(&source);
+    for i in 0..fixture::WIDE.len() {
+        // SAFETY: only fixed synthetic functions with the Win64 Test ABI.
+        let test: Test = unsafe { std::mem::transmute(code.0.add(i * STRIDE)) };
+        for before in 0..=32 {
+            // SAFETY: both 64 KiB regions are committed, including the
+            // 16-byte canaries at either end of this 32-byte store.
+            let dst = unsafe { memory.0.add(PAGE - before) };
+            let mut report = Report::default();
+            unsafe { ptr::write_bytes(dst.sub(16), 0x5a, 64) };
+            dirty(memory)?;
+            unsafe { test(dst, mask.as_ptr(), source.as_ptr(), &mut report) };
+            let actual = unsafe { std::slice::from_raw_parts(dst.sub(16), 64) };
+            ensure!(
+                actual == expected && dirty(memory)? == (before > 0, before < 32),
+                "Split store {i} wrote outside its destination or tracked the wrong page"
+            );
+            ensure!(
+                report.before == report.after
+                    && report.value == fixture::SENTINEL
+                    && report.destination == dst as u64
+                    && report.source == source
+                    && report.mask == mask,
+                "Split store {i} changed registers or flags"
+            );
+        }
+    }
+    println!("Memory: split vector stores matched all 99 write-watch cases.");
+    Ok(())
 }
 
 fn check_clears(memory: &Buffer) -> Result<()> {
@@ -349,5 +388,59 @@ fn real_installer_requires_executable_pages_and_unchanged_original_instructions(
         // The old decode is stale now, so another pass cannot publish it.
         assert_eq!(install(start, PAGE, &sites).unwrap(), 0);
         assert_eq!(std::slice::from_raw_parts(code.0, original.len()), changed);
+    }
+}
+
+#[test]
+fn installed_split_and_masked_stores_use_disjoint_aligned_slots() {
+    use super::windows::install;
+    use iced_x86::{Decoder, DecoderOptions};
+    let code = Buffer::reserve(PAGE, 0).unwrap();
+    let start = code.0 as usize;
+    let mut originals = Vec::new();
+    let mut entries = Vec::new();
+    for case in [
+        (fixture::WIDE[0], 32, 0),
+        fixture::CASES[1],
+        (fixture::WIDE[1], 32, 0),
+        fixture::CASES[7],
+        (fixture::WIDE[2], 32, 0),
+    ] {
+        entries.push(originals.len());
+        originals.extend(fixture::function((start + originals.len()) as u64, case).unwrap());
+    }
+    assert!(originals.len() < PAGE);
+    let mut sites = Vec::new();
+    scan::section(&originals, start as u64, entries, &mut sites);
+    assert_eq!(sites.len(), 5);
+    // SAFETY: fixed synthetic functions fully contained in this allocation.
+    // No thread executes them while the private test image is being updated.
+    unsafe {
+        ptr::copy_nonoverlapping(originals.as_ptr(), code.0, originals.len());
+        let mut old = 0;
+        assert_ne!(
+            VirtualProtect(code.0.cast(), PAGE, PAGE_EXECUTE_READ, &mut old),
+            0
+        );
+        assert_eq!(install(start, PAGE, &sites).unwrap(), sites.len());
+        let mut expected = None;
+        for site in &sites {
+            let original =
+                std::slice::from_raw_parts(site.op.ip() as *const u8, site.original.len());
+            let jump = Decoder::with_ip(64, original, site.op.ip(), DecoderOptions::NONE).decode();
+            let next = jump.near_branch_target();
+            assert!(jump.is_jmp_short_or_near());
+            assert_eq!(next % 16, 0);
+            if let Some(target) = expected {
+                assert_eq!(next, target);
+            }
+            expected = Some(next + super::slot(site) as u64);
+            let (entry, body) = lower(site, next).unwrap();
+            assert_eq!(original, entry);
+            assert_eq!(
+                std::slice::from_raw_parts(next as *const u8, body.len()),
+                body
+            );
+        }
     }
 }
