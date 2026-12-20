@@ -11,6 +11,26 @@ function note(simple: string, detail: string, why: string, risk: Risk = 'safe', 
 }
 
 export const layerNotes: Record<string, Impact> = {
+  LARP_NGX_HANDOFF: note(
+    "Space the first picture in each direct NGX group.",
+    "When the previous real picture was just submitted, the layer can queue the next copy immediately and schedule its flip. Direct NGX pacing must be active. Streamline uses its own timing.",
+    "On by default. Turn off to compare against immediate submission. Check latency as well as the gaps.",
+  ),
+  LARP_PRESENT_GAPS: note(
+    "See intervals between output submissions.",
+    "FPS monitor and session history can show accepted DXGI calls made by the layer. Streamline handles intermediate pictures internally. Physical scanout timing is unavailable here.",
+    "On when FPS monitor is enabled. Turn off to omit the extra local log lines.",
+  ),
+  LARP_SCALE_NAMES: note(
+    "Use mode names or a number for render scale.",
+    "The mode words match the F10 menu. The launcher still saves a number, so the same choice can work on an older layer.",
+    "On by default. Turn off if a custom script expects numbers only.",
+  ),
+  LARP_CRASH_RECORD: note(
+    "Keep a crash and its timestamp together.",
+    "If several threads fail at once, writing each report in one operation makes it easier to find the right one.",
+    "On by default. Off restores separate writes. The old writer is also used if memory is too low.",
+  ),
   LARP_ALIAS_SWEEP: note(
     "Faster layout when sharing graphics memory.",
     "With Pack alias copies enabled, a conflict rules out several locations at once. This cuts setup work when building a memory layout, including after a reset.",

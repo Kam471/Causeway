@@ -1557,12 +1557,15 @@ function fgRowHtml(plain = false): string {
 function valueRow(name: string, label: string, hint: string, pills: [string, string][], unset: [string, string]): string {
   const s = sw(name)
   if (!s) return ''
-  const cur = isOn(name) ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : unset[0]
+  const raw = isOn(name) ? String(s.eff.val ?? '').replace(/"/g, '').trim().toLowerCase() : unset[0]
+  // Older custom scripts can use any of the layer's accepted boolean spellings.
+  const cur = name !== 'LARP_REFLEX_SLEEP' || raw === 'depth' ? raw
+    : ['0', 'off', 'false', 'no'].includes(raw) ? '0' : 'on'
   const lock = running()
   return quickRow(
     label,
     hint,
-    `<div class="segmented" role="radiogroup" aria-label="${esc(label)}">${[...pills, unset]
+    `<div class="segmented" role="group" aria-label="${esc(label)}">${(name === 'LARP_REFLEX_SLEEP' ? [unset, ...pills] : [...pills, unset])
       .map(([v, l]) => `<button type="button" class="seg-btn" data-seg="val:${name}" data-val="${v}" aria-pressed="${cur === v.toLowerCase()}"${lock ? ' disabled' : ''}>${l}</button>`)
       .join('')}</div>`,
     { mod: !!s.overridden, tip: mode === 'easy' ? '' : name, info: name },
@@ -1574,7 +1577,7 @@ const VALUE_ROWS: { name: string; label: string; hint: string; pills: [string, s
   { name: 'LARP_FRAME_GENERATION', label: 'Frame multiplier', hint: 'Off forces base frames only. In game leaves control to F10.', pills: [['0', 'Off'], ['2', '2x'], ['3', '3x'], ['4', '4x']], unset: ['f10', 'In game'] },
   { name: 'LARP_ANISOTROPY', label: 'Texture filtering', hint: 'Minimum anisotropy for surfaces viewed at an angle', pills: [['2', '2x'], ['4', '4x'], ['8', '8x'], ['16', '16x']], unset: ['original', 'Original'] },
   { name: 'LARP_RT_PRESET', label: 'Ray tracing cost', hint: 'Fast trades some ray tracing detail for speed', pills: [['fast', 'Fast']], unset: ['normal', 'Full'] },
-  { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Skipping the wait may increase input latency', pills: [['0', 'Skip']], unset: ['on', 'On'] },
+  { name: 'LARP_REFLEX_SLEEP', label: 'Reflex wait', hint: 'Adaptive waits with a frame queued. Skip can add input lag.', pills: [['depth', 'Adaptive'], ['0', 'Skip']], unset: ['on', 'On'] },
   { name: 'LARP_DLSS_PRESET', label: 'DLSS model', hint: 'Compare detail and frame rate on your GPU', pills: [['K', 'Model K']], unset: ['m', 'Model M'] },
   { name: 'LARP_DLSS_RR_PRESET', label: 'Ray Reconstruction model', hint: 'Used only with Ray Reconstruction. Keeps your regular DLSS model.', pills: [['D', 'D'], ['E', 'E'], ['F', 'F']], unset: ['default', 'Default'] },
 ]

@@ -1162,10 +1162,10 @@ export const IMPACT: Record<string, Impact> = {
     detail: 'Frame generation shows 2, 3 or 4 frames for each frame the game draws; 4x needs an RTX 50 card. Bot run on 12-10: 4 frames shown per game frame, 0 resets, base FPS 34.5 vs 35.9 at 2x, so about 138 shown on the 240 Hz screen. Generated frames can show small artifacts in fast motion and add a little lag. 4x is the usual pick; remove the line to choose in the F10 menu.',
   },
   LARP_REFLEX_SLEEP: {
-    fps: 'skip +9% in one test', lag: '92 vs 50 ms in that test', risk: 'safe', why: 'The normal wait helps keep the queue short.',
-    speed: 'good', ...SAME,
-    simple: 'Skipping the Reflex wait can increase FPS and make controls feel slower.',
-    detail: 'The wait keeps the CPU from queuing too much work. In an earlier test, skipping it raised FPS by 9% while reported latency rose from 50 to 92 ms. Compare both values on your own route.',
+    fps: 'depends on load', lag: 'Skip can add delay', risk: 'safe', why: 'The usual wait helps keep the queue short.',
+    speed: 'meh', ...SAME,
+    simple: 'Choose when NVIDIA Reflex waits before the next game tick.',
+    detail: 'On lets the driver pace every tick. Adaptive skips the wait while the queue is empty. Skip removes every wait and can let the CPU queue too much work. Each choice keeps the frame markers. Compare frame times and PC latency on the same route.',
   },
   LARP_REFLEX_RESET_DEFER: {
     fps: 'not measured', risk: 'safe', why: 'On by default: a Reflex mode or limit change waits while a frame token is pinned, instead of landing between its sleep, tag and present; retried at the next frame.',

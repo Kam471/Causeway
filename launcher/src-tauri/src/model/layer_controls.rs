@@ -24,6 +24,11 @@ const fn row(since: u32, name: &'static str, value: &'static str) -> Control {
 }
 
 pub(super) const CONTROLS: &[Control] = &[
+    row(54, "LARP_SCALE_NAMES", r#""0""#),
+    row(54, "LARP_PRESENT_GAPS", r#""0""#),
+    row(54, "LARP_NGX_HANDOFF", r#""0""#),
+    row(54, "LARP_CRASH_RECORD", r#""0""#),
+    row(54, "LARP_REFLEX_SLEEP", r#""depth""#),
     row(54, "LARP_ALIAS_SWEEP", r#""0""#),
     row(53, "LARP_PAGING_SHED", r#""0""#),
     row(53, "LARP_TRIGGER_KEYS", r#""1""#),
@@ -115,6 +120,7 @@ pub(super) fn allowed(name: &str, value: &str) -> bool {
     match name {
         "LARP_WARM" => matches!(value, "auto" | "all" | "used" | "0"),
         "LARP_CONTROLS" => matches!(value, "auto" | "mnk" | "pad"),
+        "LARP_REFLEX_SLEEP" => matches!(value, "depth" | "0" | "1"),
         "LARP_DLSS_RR_PRESET" => matches!(value, "D" | "E" | "F" | "d" | "e" | "f"),
         "LARP_GYRO_AIM" => matches!(value, "gentle" | "normal" | "quick" | "0"),
         "LARP_GAS_RISE_MS" => number(100, 2000),
@@ -162,6 +168,27 @@ mod tests {
     const SHIPPED: &str = include_str!("../../../../package/play/bin/launch.ps1");
 
     #[test]
+    fn adaptive_reflex_wait_survives_a_reload_and_a_layer_rollback() {
+        let mut script = Daily::parse(OLD);
+        script.layer = 54;
+        let name = "LARP_REFLEX_SLEEP";
+        assert!(allowed(name, "depth") && allowed(name, "0") && allowed(name, "1"));
+        for bad in ["2", "target", "DEPTH", "depth ", "$env:PATH"] {
+            assert!(!allowed(name, bad));
+        }
+        let mut state = State::default();
+        assert!(state.set(&script, name, true, Some(r#""depth""#.to_string())));
+        let mut reload = State::from_json(&state.to_json());
+        let (active, _) = rewrite(&script, &reload);
+        assert_eq!(active[2], optional_run_line(name, r#""depth""#));
+        script.layer = 53;
+        reload.prune(&script);
+        assert_eq!(rewrite(&script, &reload).0, script.lines);
+        script.layer = 54;
+        assert_eq!(rewrite(&script, &reload).0, active);
+    }
+
+    #[test]
     fn newer_controls_match_real_packaged_lines_and_versions() {
         let package = Daily::parse(SHIPPED);
         let mut script = Daily::parse(OLD);
@@ -200,7 +227,7 @@ mod tests {
             assert!(edit.set(&script, s.name, false, None));
             assert_eq!(rewrite(&script, &edit).0, script.lines);
         }
-        assert_eq!(names.len(), 73);
+        assert_eq!(names.len(), 78);
         assert_eq!(rewrite(&script, &state).0, script.lines);
     }
 

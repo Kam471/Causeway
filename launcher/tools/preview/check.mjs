@@ -429,7 +429,7 @@ try {
         state.reviewKey = 'pair-revision'
         return state
       }
-      if (['LARP_KEYBOARD', 'LARP_RESOLUTION', 'LARP_UPSCALER_SCALE'].includes(args.ops?.[0]?.name)) {
+      if (['LARP_KEYBOARD', 'LARP_RESOLUTION', 'LARP_UPSCALER_SCALE', 'LARP_REFLEX_SLEEP'].includes(args.ops?.[0]?.name)) {
         for (const op of args.ops) {
           const row = window.__MOCK_SWITCHES.find(s => s.name === op.name)
           row.eff = { on: op.on, val: op.val ?? row.def.val }
@@ -520,6 +520,16 @@ try {
   await outputSize.selectOption('')
   await full.waitForSelector('.quick-hint:has-text("Using the game")')
   assert.equal(await outputSize.inputValue(), '')
+  const waitMode = '[data-seg="val:LARP_REFLEX_SLEEP"]'
+  assert.deepEqual(await full.locator(waitMode).allTextContents(), ['On', 'Adaptive', 'Skip'])
+  assert.equal(await full.locator(waitMode + '[aria-pressed="true"]').getAttribute('data-val'), 'on')
+  for (const mode of ['depth', '0', 'on']) {
+    await full.click(waitMode + '[data-val="' + mode + '"]')
+    await full.waitForSelector(waitMode + '[data-val="' + mode + '"][aria-pressed="true"]')
+    const eff = await full.evaluate(() => window.__MOCK_SWITCHES.find(s => s.name === 'LARP_REFLEX_SLEEP').eff)
+    assert.equal(eff.on, mode !== 'on')
+    if (eff.on) assert.equal(eff.val, '"' + mode + '"')
+  }
   const pair = full.locator('[data-frame-pair]')
   await pair.selectOption('40x3')
   await full.waitForSelector('#notice:has-text("40 FPS base cap")')
