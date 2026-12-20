@@ -55,6 +55,30 @@ impl IAudioFormatEnumerator_Impl for Formats_Impl {
     }
 }
 
+pub(super) unsafe fn activation(
+    params: *const PROPVARIANT,
+) -> Result<SpatialAudioObjectRenderStreamActivationParams> {
+    if params.is_null() {
+        return Err(E_POINTER.into());
+    }
+    // SAFETY: the PROPVARIANT and its VT_BLOB are borrowed only for this
+    // call. Check the tag, pointer and length before accessing packed fields.
+    // The NotifyObject pointer, if any, remains owned by the caller.
+    let activation = unsafe {
+        let data = &(*params).Anonymous.Anonymous;
+        if data.vt != VT_BLOB {
+            return Err(E_INVALIDARG.into());
+        }
+        let blob = data.Anonymous.blob;
+        type Activation = SpatialAudioObjectRenderStreamActivationParams;
+        if blob.pBlobData.is_null() || blob.cbSize as usize != size_of::<Activation>() {
+            return Err(E_INVALIDARG.into());
+        }
+        blob.pBlobData.cast::<Activation>().read_unaligned()
+    };
+    Ok(activation)
+}
+
 #[implement(ISpatialAudioClient)]
 struct Client {
     target: Target,
@@ -135,24 +159,8 @@ impl ISpatialAudioClient_Impl for Client_Impl {
             out.write(ptr::null_mut());
         }
         self.IsSpatialAudioStreamAvailable(iid, params)?;
-        if params.is_null() {
-            return Err(E_POINTER.into());
-        }
-        // SAFETY: the PROPVARIANT and its VT_BLOB are borrowed only for this
-        // call. Check the tag, pointer and length before accessing packed fields.
-        // The NotifyObject pointer, if any, remains owned by the caller.
-        let activation = unsafe {
-            let data = &(*params).Anonymous.Anonymous;
-            if data.vt != VT_BLOB {
-                return Err(E_INVALIDARG.into());
-            }
-            let blob = data.Anonymous.blob;
-            type Activation = SpatialAudioObjectRenderStreamActivationParams;
-            if blob.pBlobData.is_null() || blob.cbSize as usize != size_of::<Activation>() {
-                return Err(E_INVALIDARG.into());
-            }
-            blob.pBlobData.cast::<Activation>().read_unaligned()
-        };
+        // SAFETY: the activation blob is borrowed for this call.
+        let activation = unsafe { activation(params)? };
         self.IsAudioObjectFormatSupported(activation.ObjectFormat)?;
         if activation.MinDynamicObjectCount != 0 {
             return Err(SPTLAUDCLNT_E_NO_MORE_OBJECTS.into());

@@ -52,6 +52,7 @@ const launchIds = {
   legacyBudget: 'apple-budget',
   legacyOutput: 'follow-output',
   legacySpatialWait: 'spatial-wait',
+  spatialRetry: 'spatial-retry',
   cushion: 'pcm-cushion',
   legacyAvx: 'rosetta-avx',
   legacyTranslator: 'rosetta-translator',

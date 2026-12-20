@@ -123,6 +123,7 @@ pub struct Options {
     pub legacy_budget: bool,
     pub legacy_output: bool,
     pub legacy_spatial_wait: bool,
+    pub spatial_retry: bool,
     pub cushion: bool,
     pub apple_pads: bool,
     pub apple_rumble: bool,
@@ -567,6 +568,12 @@ impl Profile {
         }
         if self.options.legacy_output {
             command.env("LARP_WINE_PCM_FOLLOW", "0");
+        }
+        if self.options.spatial_retry
+            && !self.options.stereo_mix
+            && matches!(action, Action::Play | Action::Preflight | Action::Spatial)
+        {
+            command.env("LARP_WINE_SPATIAL_RETRY", "1");
         }
         if action == Action::Spatial && !self.options.stereo_mix && self.options.legacy_spatial_wait
         {

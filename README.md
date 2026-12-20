@@ -98,7 +98,7 @@ To repeat one test, use **Play → Test layer**. If setup is complete, open **Pa
 | **Spatial audio** | Optional silent stream with separate left and right audio objects. Checks 48 updates across two starts. |
 | **D3D12 frame** | [Loaded graphics libraries](docs/macos.md#d3dmetal-compatibility), four frame readbacks, resizing, UI scaling and HDR10 blending, simulated queue recovery on D3DMetal, indirect draws, mesh rendering and per-corner inputs on mesh and indexed draws, depth reads and copies, [packed lighting](docs/macos.md#packed-lighting), RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
-If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
+If **Spatial audio** reports full buffers and sound cuts out, try [**Retry a full spatial buffer**](docs/macos.md#stereo-for-spatial-audio). It can add up to 20 ms of waiting per affected update. If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 
 In [**Mac setup → Display resolution**](docs/macos.md#match-the-display), **Fit** marks a size for the current screen. Start at 1280 × 720 to reduce the workload. Choose **Windowed** or **Borderless** separately under **Game window**. To keep the game resolution and reduce the final buffer size, try the [D3DMetal presentation limit](docs/macos.md#limit-the-final-image).
 

@@ -782,6 +782,23 @@ of deferrals warrants a listening test even if all 48 updates completed.
 Turn this option off to reproduce the previous eight-event limit.
 It has no effect on Play or stereo mixing.
 
+If you hear gaps and see deferrals, try **Settings → Wine → Input and audio
+→ Retry a full spatial buffer** with stereo mixing off. This affects both
+Play and the spatial check. Wine 11 can report a full buffer before it
+starts an update. With `LARP_WINE_SPATIAL_RETRY=1`, Causeway waits up
+to 20 ms for the stream's event and makes at most one more attempt at
+that update. It leaves successful updates, other errors and the actual
+mixing to Wine. Turn the option off if sound feels delayed.
+
+Compare two checks using the same output. `retryAttempts` counts additional
+calls, and `retrySuccesses` counts those that opened an update. A timeout
+makes no additional call. Only full buffers that reach the outer check
+count toward `fullBufferEvents`. Zero retries can mean there was no need.
+On virtual M1 runners, [one run](https://github.com/Kam471/Causeway/actions/runs/50650081718)
+recorded 23 consecutive deferrals on macOS 15 and [another](https://github.com/Kam471/Causeway/actions/runs/50653596660)
+saw only isolated ones. Run several passes before drawing conclusions.
+Neither the silent check nor the virtual machines measure audible latency.
+
 If the first check works and the second fails, or you hear dropouts during
 Play, try **Settings → Wine → Input and audio → Stereo for spatial audio** and repeat the
 second check. Leave it off if Wine's spatial stream works.

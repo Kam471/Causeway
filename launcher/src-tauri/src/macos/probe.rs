@@ -136,6 +136,7 @@ pub(super) enum Expectation {
         stereo: bool,
         follow: bool,
         cushion: bool,
+        retry: bool,
     },
     Check(&'static [&'static str]),
 }
@@ -188,6 +189,9 @@ impl Expectation {
             ]),
             Action::Devices => Self::Devices,
             Action::Spatial => Self::Spatial {
+                retry: command
+                    .get_envs()
+                    .any(|(k, v)| k == "LARP_WINE_SPATIAL_RETRY" && v.is_some_and(|s| s == "1")),
                 cushion: command
                     .get_envs()
                     .any(|(k, v)| k == "LARP_WINE_PCM_BUFFER" && v.is_some_and(|s| s == "1")),
@@ -429,8 +433,26 @@ impl Expectation {
                 stereo,
                 follow,
                 cushion,
+                retry,
             } => {
                 let facts = super::facts::extract(Action::Spatial, log);
+                let counters = (
+                    facts["retrySuccesses"].as_u64(),
+                    facts["retryAttempts"].as_u64(),
+                );
+                ensure!(
+                    match counters {
+                        (Some(done), Some(attempts)) =>
+                            *retry
+                                && !stereo
+                                && done <= attempts
+                                && attempts - done
+                                    <= facts["fullBufferEvents"].as_u64().unwrap_or(0),
+                        (None, None) => !retry || *stereo,
+                        _ => false,
+                    },
+                    "Missing or inconsistent Wine spatial retry counts. Check the guest version."
+                );
                 ensure!(
                     (facts["bufferRestart"] == true) == (*stereo && *cushion),
                     "Missing or unexpected stereo restart after an empty buffer. Check the guest version or turn off Extra audio buffer."
@@ -920,6 +942,26 @@ mod tests {
             .unwrap();
         let complete = "Spatial audio: Wine stereo mix false.\nSpatial audio: simulated output recovery false.\nSpatial audio: 2 static objects at 48000 Hz, 480 frames maximum, 23040 frames submitted.\nSpatial audio: 48 silent object updates completed across two starts.\nGuest checks passed.\n";
         spatial.verify(complete).unwrap();
+        let retry = Expectation::new(
+            Command::new("unused").env("LARP_WINE_SPATIAL_RETRY", "1"),
+            Action::Spatial,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(retry.verify(complete).is_err());
+        let report = |recovered: u32, attempts: u32| {
+            format!(
+                "Spatial audio: {recovered} of {attempts} native retries recovered.\nSpatial audio: 2 full-buffer events deferred.\n{complete}"
+            )
+        };
+        for (ok, total) in [(0, 0), (1, 1), (1, 3), (48, 50)] {
+            let sample = report(ok, total);
+            retry.verify(&sample).unwrap();
+            assert!(spatial.verify(&sample).is_err());
+        }
+        for (ok, total) in [(2, 1), (0, 3), (49, 49), (1, 145)] {
+            assert!(retry.verify(&report(ok, total)).is_err());
+        }
         let stereo = Expectation::new(
             Command::new("unused").env("LARP_WINE_PCM", "1"),
             Action::Spatial,

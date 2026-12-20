@@ -187,6 +187,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
         }
         Action::Spatial => {
             observe(
+                r"Spatial audio: ([0-9]|[1-3][0-9]|4[0-8]) of ([0-9]|[1-9][0-9]|1[0-3][0-9]|14[0-4]) native retries recovered\.",
+                &["retrySuccesses", "retryAttempts"],
+            );
+            observe(
                 r"Spatial audio: ([0-9]|[1-8][0-9]|9[0-6]) full-buffer events deferred\.",
                 &["fullBufferEvents"],
             );

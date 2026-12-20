@@ -33,7 +33,7 @@ struct Row {
     #[serde(skip)]
     path: Option<PathBuf>,
     status: &'static str,
-    note: &'static str,
+    note: String,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -116,7 +116,7 @@ impl Controller {
                     log: false,
                     path: None,
                     status: "waiting",
-                    note: "",
+                    note: String::new(),
                 })
                 .collect(),
             ..View::default()
@@ -197,14 +197,14 @@ impl Controller {
             });
             report.record(stage, &trial);
             let (status, note) = match trial.end {
-                End::Passed => ("pass", stage.runtime_note(&trial.facts).unwrap_or("")),
-                End::Failed => ("fail", stage.failure(&trial.facts)),
-                End::Timeout => ("fail", "Timed out. Repeat this check from Play."),
+                End::Passed => ("pass", stage.passed_note(&trial.facts)),
+                End::Failed => ("fail", stage.failure(&trial.facts).to_owned()),
+                End::Timeout => ("fail", "Timed out. Repeat this check from Play.".into()),
                 End::Changed => (
                     "stopped",
-                    "The setup changed. Refresh and run the checks again.",
+                    "The setup changed. Refresh and run the checks again.".into(),
                 ),
-                End::Cancelled => ("stopped", ""),
+                End::Cancelled => ("stopped", String::new()),
             };
             {
                 let mut state = self.0.lock().unwrap();

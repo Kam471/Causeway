@@ -5,6 +5,7 @@ mod client;
 mod endpoint;
 mod mix;
 mod output;
+mod retry;
 mod stream;
 
 use larp_pe::ImportSymbol;
@@ -19,6 +20,14 @@ use windows_core::{GUID, HRESULT, IUnknown, Interface, Result};
 pub(crate) fn enabled() -> bool {
     std::env::var("LARP_WINE_PCM").as_deref() == Ok("1") && larp_gpu::on_wine()
 }
+
+pub(crate) fn retry() -> bool {
+    std::env::var("LARP_WINE_SPATIAL_RETRY").as_deref() == Ok("1")
+        && larp_gpu::on_wine()
+        && !enabled()
+}
+
+pub(crate) use retry::probe_counts;
 
 pub(crate) fn follow() -> bool {
     larp_core::switch_on("LARP_WINE_PCM_FOLLOW")
@@ -41,7 +50,7 @@ fn matches_import(dll: &str, symbol: &ImportSymbol) -> bool {
 /// Called only after the existing host import policy has found a real
 /// implementation. Never install a process hook or modify system libraries.
 pub(crate) fn import(dll: &str, symbol: &ImportSymbol) -> Option<usize> {
-    (matches_import(dll, symbol) && enabled()).then_some(create as *const () as usize)
+    (matches_import(dll, symbol) && (enabled() || retry())).then_some(create as *const () as usize)
 }
 
 type Create = unsafe extern "system" fn(

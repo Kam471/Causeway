@@ -550,6 +550,33 @@ test('spatial deferrals stay bounded and the room deadline survives comparison',
   }
 })
 
+test('only consistent native retry receipts pass and mixer differences are visible', t => {
+  const run = (counts, stereo = false) => fixture(sandbox(t), true, (r, _, args) => {
+    if (args[1] !== 'spatial') return
+    r.stdout = r.stdout.replace('"objects":2', '"objects":2,' + JSON.stringify(counts).slice(1, -1))
+    if (stereo) r.stdout = r.stdout.replace('"stereoMix":false', '"stereoMix":true,"written":12288')
+      .replace('23040', '12288').replace('"maxFrames":480', '"maxFrames":256')
+  }, undefined, false, false, false, false, true).report
+  const good = { retryAttempts: 5, retrySuccesses: 4, fullBufferEvents: 2, longestDeferralRun: 1 }
+  const a = run(good)
+  assert.equal(a.steps['Wine spatial'], 'pass')
+  assert.equal(a.guest.spatial.retrySuccesses, 4)
+  for (const invalid of [
+    { retryAttempts: 1 }, { retrySuccesses: 0 }, { ...good, retryAttempts: 3 },
+    { ...good, retryAttempts: 7 }, { ...good, retrySuccesses: 49 }, { ...good, retryAttempts: 145 },
+  ]) assert.equal(run(invalid).steps['Wine spatial'], 'fail')
+  assert.equal(run(good, true).steps['Wine spatial'], 'fail')
+  const b = run({ fullBufferEvents: 0, longestDeferralRun: 0 })
+  const output = compare(a, b)
+  assert.match(output, /Only one Mac reported Wine spatial retries/)
+  assert.match(output, /Mac A completed spatial playback/)
+  assert.match(output, /Updates recovered by retry \| 4 \| —/)
+  b.guest.spatial.stereoMix = true
+  assert.match(compare(a, b), /different mixers/)
+  b.guest.spatial.stopStage = 'room'
+  assert.match(compare(a, b), /Mac B ran out of time/)
+})
+
 test('only known graphics providers can appear in comparisons', () => {
   for (const label of ['D3DMetal', 'vkd3d', 'DXVK', 'DXMT', 'Wine', 'Apple', 'Microsoft', 'absent', 'unknown']) {
     const fields = { d3d12Provider: label, d3d12CoreProvider: label, dxgiProvider: label }

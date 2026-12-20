@@ -268,6 +268,10 @@ pub fn check() -> Result<()> {
             progress.stage = "stream";
             let stream: ISpatialAudioObjectRenderStream =
                 client.ActivateSpatialAudioStream(&params)?;
+            let retry = crate::modules::spatial::retry();
+            if retry {
+                crate::modules::spatial::probe_counts(&stream)?;
+            }
             progress.stage = "objects";
             let objects = [
                 stream.ActivateSpatialAudioObject(AudioObjectType_FrontLeft)?,
@@ -293,6 +297,10 @@ pub fn check() -> Result<()> {
                 buffered,
                 &mut progress,
             )?;
+            if retry {
+                let (attempted, recovered) = crate::modules::spatial::probe_counts(&stream)?;
+                println!("Spatial audio: {recovered} of {attempted} native retries recovered.");
+            }
             println!("Spatial audio: buffered restart after a gap {buffered}.");
             progress.stage = "delivery";
             println!("Spatial audio: simulated output recovery {recovery}.");

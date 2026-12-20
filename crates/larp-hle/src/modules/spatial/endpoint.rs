@@ -128,15 +128,15 @@ impl IMMDevice_Impl for Device_Impl {
         // borrowed from the COM caller. Transfer exactly one interface on success.
         unsafe {
             out.write(ptr::null_mut());
-            if iid.read_unaligned() != ISpatialAudioClient::IID {
-                return (self.device.vtable().Activate)(
-                    self.device.as_raw(),
-                    iid,
-                    context,
-                    params,
-                    out,
-                )
-                .ok();
+            let spatial = iid.read_unaligned() == ISpatialAudioClient::IID;
+            if !spatial || !super::enabled() {
+                (self.device.vtable().Activate)(self.device.as_raw(), iid, context, params, out)
+                    .ok()?;
+                if spatial && super::retry() && !(*out).is_null() {
+                    let client = ISpatialAudioClient::from_raw(*out);
+                    out.write(super::retry::wrap(client).into_raw());
+                }
+                return Ok(());
             }
             let target = if let Some(role) = self.role {
                 Target::Default(role)

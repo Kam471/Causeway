@@ -9,6 +9,7 @@ export const macKeys: Record<string, string> = {
   upscaler: 'UPSCALER UPSCALER_SCALE FSR_PATH', language: 'LANGUAGE', intro: '',
   'apple-pressure': 'APPLE_PRESSURE', 'apple-budget': 'APPLE_BUDGET', 'apple-pads': 'APPLE_PADS',
   'apple-rumble': 'APPLE_RUMBLE', 'stereo-mix': 'WINE_PCM', 'spatial-wait': 'WINE_SPATIAL_WAIT',
+  'spatial-retry': 'WINE_SPATIAL_RETRY',
   'follow-output': 'WINE_PCM_FOLLOW', 'pcm-cushion': 'WINE_PCM_BUFFER',
   'controls-layout': 'CONTROLS KEYBOARD BUILTIN_BINDINGS KEYBOARD_DRIVING FLIGHT_KEYS',
   'rosetta-keys': 'ROSETTA_KEYS', 'menu-key': 'MENU_SHORTCUT', throttle: 'GAS_RISE_MS',

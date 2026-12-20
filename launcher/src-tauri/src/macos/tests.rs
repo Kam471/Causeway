@@ -128,6 +128,8 @@ fn wine_guest_receives_the_mapped_mac_profile() {
     if std::env::var("CAUSEWAY_TEST_SPATIAL").as_deref() == Ok("1") {
         actions.push(Action::Spatial);
         profile.options.stereo_mix = std::env::var("CAUSEWAY_TEST_STEREO").as_deref() == Ok("1");
+        profile.options.spatial_retry =
+            std::env::var("CAUSEWAY_TEST_SPATIAL_RETRY").as_deref() == Ok("1");
         profile.options.cushion = std::env::var("CAUSEWAY_TEST_CUSHION").as_deref() == Ok("1");
     }
     for action in actions {
@@ -208,6 +210,10 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             if action == Action::Spatial {
                 assert_eq!(facts["objects"], 2);
                 assert_eq!(facts["stereoMix"], profile.options.stereo_mix);
+                assert_eq!(
+                    facts["retryAttempts"].as_u64().is_some(),
+                    profile.options.spatial_retry && !profile.options.stereo_mix
+                );
                 assert_eq!(
                     facts["bufferRestart"] == true,
                     profile.options.stereo_mix && profile.options.cushion
@@ -481,6 +487,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_budget
             && !old.legacy_output
             && !old.legacy_spatial_wait
+            && !old.spatial_retry
             && !old.cushion
             && !old.apple_pads
             && !old.apple_rumble
@@ -503,6 +510,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_APPLE_BUDGET"
         || k == "LARP_WINE_PCM_FOLLOW"
         || k == "LARP_WINE_SPATIAL_WAIT"
+        || k == "LARP_WINE_SPATIAL_RETRY"
         || k == "LARP_WINE_PCM_BUFFER"
         || k == "LARP_ROSETTA_AVX"
         || k == "LARP_CROSSARCH_DETECT"
@@ -1432,6 +1440,38 @@ fn keyboard_and_controller_choices_only_reach_play() {
     }
     profile.options.controls.throttle = Some(4000);
     assert!(profile.command(&dirs, Action::Play).is_err());
+}
+
+#[test]
+fn one_more_native_spatial_event_is_exclusive_with_the_stereo_mixer() {
+    let home = Sandbox::new();
+    let dirs = home.desktop().dirs;
+    let mut profile = home.profile();
+    for retry in [false, true] {
+        for stereo in [false, true] {
+            profile.options.spatial_retry = retry;
+            profile.options.stereo_mix = stereo;
+            for action in [
+                Action::Spatial,
+                Action::Play,
+                Action::Preflight,
+                Action::Audio,
+                Action::Devices,
+                Action::Check,
+            ] {
+                let cmd = profile.command(&dirs, action).unwrap();
+                let present = cmd.get_envs().any(|(k, value)| {
+                    k == "LARP_WINE_SPATIAL_RETRY" && value.is_some_and(|s| s == "1")
+                });
+                assert_eq!(
+                    present,
+                    retry
+                        && !stereo
+                        && matches!(action, Action::Spatial | Action::Play | Action::Preflight)
+                );
+            }
+        }
+    }
 }
 
 #[test]

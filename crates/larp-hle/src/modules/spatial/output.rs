@@ -60,9 +60,9 @@ impl Target {
     }
 }
 
-struct Event(usize);
+pub(super) struct Event(usize);
 impl Event {
-    fn copy(handle: HANDLE) -> Result<Self> {
+    pub(super) fn copy(handle: HANDLE) -> Result<Self> {
         if handle.is_invalid() {
             return Err(E_INVALIDARG.into());
         }
@@ -84,6 +84,13 @@ impl Event {
                 return Err(Error::from_thread());
             }
             Ok(Self(duplicate as usize))
+        }
+    }
+    pub(super) fn notified(&self, timeout_ms: u32) -> bool {
+        // SAFETY: this owns a live duplicate for the entire wait.
+        unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(self.0 as _, timeout_ms)
+                == windows_sys::Win32::Foundation::WAIT_OBJECT_0
         }
     }
     fn signal(&self) -> Result<()> {

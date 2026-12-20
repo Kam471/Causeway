@@ -139,15 +139,17 @@ for test in paths runtime loader files memory devices gamepads audio spatial; do
   if [[ $test == spatial ]]; then
     [[ $summary == *'"stereoMix":false'* && $summary == *'"outputRecovery":false'* ]]
     # A fresh process on each pass uses the exact Play import resolver.
-    for settings in true:false:false false:false:false true:false:true true:true:false true:true:true false:true:true; do
-      IFS=: read -r mix pinned cushion <<<"$settings"
-      node - "$profile" "$mix" "$pinned" "$cushion" <<'NODE'
+    for settings in true:false:false:true false:false:false:true true:false:true:false false:false:false:false \
+        true:true:false:true false:false:false:true true:true:true:false false:true:true:false; do
+      IFS=: read -r mix pinned cushion retry <<<"$settings"
+      node - "$profile" "$mix" "$pinned" "$cushion" "$retry" <<'NODE'
 const { readFileSync, writeFileSync } = require('node:fs')
-const [file, value, pinned, cushion] = process.argv.slice(2)
+const [file, value, pinned, cushion, retry] = process.argv.slice(2)
 const profile = JSON.parse(readFileSync(file, 'utf8'))
 profile.options.stereoMix = value === 'true'
 profile.options.legacyOutput = pinned === 'true'
 profile.options.cushion = cushion === 'true'
+profile.options.spatialRetry = retry === 'true'
 writeFileSync(file, JSON.stringify(profile))
 NODE
       spatial=$(check_variant spatial)
@@ -160,6 +162,11 @@ NODE
       [[ $spatial == *'"updates":48'* && $spatial == *'"objects":2'* ]]
       [[ $spatial == *'"fullBufferEvents":'* && $spatial == *'"longestDeferralRun":'* ]]
       [[ $spatial == *'"stereoMix":'"$mix"* && $spatial == *'"outputRecovery":'"$recovered"* ]]
+      if [[ $mix == false && $retry == true ]]; then
+        [[ $spatial == *'"retryAttempts":'* && $spatial == *'"retrySuccesses":'* ]]
+      else
+        [[ $spatial != *'"retryAttempts":'* && $spatial != *'"retrySuccesses":'* ]]
+      fi
       if [[ $mix == true ]]; then
         [[ $spatial == *'"written":12288'* && $spatial == *'"maxFrames":256'* ]]
       fi

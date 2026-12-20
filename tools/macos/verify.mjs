@@ -259,6 +259,11 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
                 !s.maxFrames || !s.frames || s.frames > s.maxFrames * s.updates ||
                 typeof s.stereoMix !== 'boolean' || typeof s.outputRecovery !== 'boolean' ||
                 ((s.outputRecovery || s.bufferRestart) && !s.stereoMix)) return false
+            if (s.retryAttempts !== undefined || s.retrySuccesses !== undefined) {
+              if (s.stereoMix || s.retryAttempts === undefined || s.retrySuccesses === undefined ||
+                  s.retrySuccesses > s.retryAttempts ||
+                  s.retryAttempts - s.retrySuccesses > (s.fullBufferEvents ?? 0)) return false
+            }
             if (s.stereoMix && (s.maxFrames !== 256 || s.frames !== 12288 ||
                 s.written !== s.frames)) return false
           }

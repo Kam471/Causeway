@@ -468,3 +468,22 @@ fn a_second_launcher_cannot_change_the_guest_setup_in_a_report() {
     assert!(summary["steps"]["Wine runtime"].is_null());
     assert!(!desktop.busy());
 }
+
+#[test]
+fn spatial_completion_distinguishes_recovered_updates_from_remaining_deferrals() {
+    let stage = Stage::Guest(Action::Spatial);
+    let mut facts = json!({"stereoMix":false,"fullBufferEvents":6,"longestDeferralRun":1});
+    assert!(stage.passed_note(&facts).contains("6 events, up to 1"));
+    facts["retryAttempts"] = json!(4);
+    facts["retrySuccesses"] = json!(3);
+    assert!(stage.passed_note(&facts).contains("3 of 4"));
+    facts["stereoMix"] = json!(true);
+    assert!(stage.passed_note(&facts).is_empty());
+    let invalid = json!({"stereoMix":false,"fullBufferEvents":0,"longestDeferralRun":1,"retryAttempts":1,"retrySuccesses":2});
+    assert!(stage.passed_note(&invalid).is_empty());
+    assert!(
+        stage
+            .failure(&json!({"stopStage":"room"}))
+            .contains("in time")
+    );
+}

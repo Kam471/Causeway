@@ -170,6 +170,33 @@ impl Stage {
         }
     }
 
+    pub(super) fn passed_note(self, facts: &Value) -> String {
+        if self != Self::Guest(Action::Spatial) || facts["stereoMix"] != false {
+            return self.runtime_note(facts).unwrap_or("").to_owned();
+        }
+        let mut notes = Vec::new();
+        if let (Some(total), Some(done)) = (
+            facts["retryAttempts"].as_u64(),
+            facts["retrySuccesses"].as_u64(),
+        ) && total > 0
+            && done <= total
+            && total <= 144
+            && done <= 48
+        {
+            notes.push(format!("Wine retries recovered {done} of {total} updates."));
+        }
+        if let (Some(events), Some(streak)) = (
+            facts["fullBufferEvents"].as_u64(),
+            facts["longestDeferralRun"].as_u64(),
+        ) && streak > 0
+            && streak <= events
+            && events <= 96
+        {
+            notes.push(format!("Full buffer on {events} events, up to {streak} in a row. Listen for gaps during Play."));
+        }
+        notes.join(" ")
+    }
+
     pub(super) fn failure(self, facts: &Value) -> &'static str {
         if let Some(note) = self.runtime_note(facts) {
             return note;
@@ -183,6 +210,9 @@ impl Stage {
             Self::Guest(Action::Loader) => "Use a guest built with the image loader fixture.",
             Self::Guest(Action::Files) => "Check Wine access to both the data and cache folders.",
             Self::Guest(Action::Audio) => "Check the default output and repeat Silent playback.",
+            Self::Guest(Action::Spatial) if facts["stopStage"] == "room" => {
+                "Wine could not free an audio packet in time. Check Silent playback, then try Stereo for spatial audio."
+            }
             Self::Guest(Action::Spatial) => {
                 "Try Stereo for spatial audio if Silent playback works."
             }

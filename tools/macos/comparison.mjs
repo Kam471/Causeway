@@ -73,6 +73,8 @@ const fields = {
     restart: ['Silent playback restarted', bool],
   },
   spatial: {
+    retryAttempts: ['Wine spatial retries', integer(0, 144)],
+    retrySuccesses: ['Updates recovered by retry', integer(0, 48)],
     fullBufferEvents: ['Deferred full-buffer events', integer(0, 96)],
     longestDeferralRun: ['Most consecutive deferrals', integer(0, 96)],
     stopStage: ['Spatial audio stopped at', oneOf('endpoint', 'client', 'format', 'stream', 'objects', 'start', 'event', 'room', 'reopen', 'drain', 'refill', 'begin', 'buffer', 'end', 'stop', 'delivery')],
@@ -250,6 +252,21 @@ export function comparison(a, b) {
   for (const [i, { graphics: g }] of [left, right].entries()) {
     if (g.profile === 'D3DMetal' && [g.d3d12Provider, g.d3d12CoreProvider].includes('vkd3d')) {
       notes.push('Mac ' + (i ? 'B' : 'A') + ' selected D3DMetal but a loaded D3D12 library reports vkd3d. Check the Wine setup.')
+    }
+  }
+  if (left.spatial.stereoMix !== right.spatial.stereoMix && [left, right].every(r => bool(r.spatial.stereoMix))) {
+    notes.push('The spatial tests used different mixers. Repeat with the same stereo setting to compare audio.')
+  } else if (left.spatial.stereoMix === false && right.spatial.stereoMix === false &&
+      (left.spatial.retryAttempts === undefined) !== (right.spatial.retryAttempts === undefined)) {
+    notes.push('Only one Mac reported Wine spatial retries. Check the retry setting and guest versions.')
+  }
+  for (const [i, { spatial: s }] of [left, right].entries()) {
+    const mac = i ? 'Mac B' : 'Mac A'
+    if (s.stopStage === 'room') {
+      notes.push(mac + ' ran out of time waiting for room in the output buffer. Check Silent playback.')
+    } else if (s.stereoMix === false && s.fullBufferEvents > 0 && s.longestDeferralRun > 0 &&
+        s.longestDeferralRun <= s.fullBufferEvents && reports[i].steps['Wine spatial'] === 'pass') {
+      notes.push(mac + ' completed spatial playback after waiting for buffer space. Listen for gaps during Play.')
     }
   }
   if (left.graphics.profile !== right.graphics.profile) {

@@ -513,6 +513,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'The silent spatial check can wait for room in a busy Wine audio buffer.',
     detail: 'Each packet gets up to 250 ms after a full buffer. It still needs a fresh event. Playback and stereo mixing stay unchanged.',
   },
+  LARP_WINE_SPATIAL_RETRY: {
+    fps: 'not measured', risk: 'watch', why: 'Waiting for another event can add latency to the audio thread.',
+    speed: 'meh', ...SAME,
+    simple: 'Try for gaps when the Wine spatial test reports early events.',
+    detail: 'On a full Wine buffer, wait up to 20 ms for one more event. Keeps the Wine object mixer. Off with Stereo for spatial audio. Stop or reset cancels the retry.',
+  },
   LARP_WINE_PCM_BUFFER: {
     fps: 'not measured', risk: 'watch', why: 'Four extra packets can add about 21 ms of latency.',
     speed: 'meh', ...SAME,
