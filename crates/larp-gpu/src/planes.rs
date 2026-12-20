@@ -290,7 +290,7 @@ float4 texel(Corner c) : SV_Target {
 /// converting the straight colour and weighting the PQ result by the plane
 /// alpha for the existing ONE / INV_SRC_ALPHA blend. Source: larpcity #240
 /// (GPL-3.0-or-later), adapted.
-fn hdr_ui_premult_on() -> bool {
+pub(crate) fn hdr_ui_premult_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let text = std::env::var("LARP_HDR_UI_PREMULT").ok();
@@ -315,7 +315,7 @@ fn parse_ui_area_filter(value: Option<&str>) -> bool {
     !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
-fn ui_area_filter_on() -> bool {
+pub(crate) fn ui_area_filter_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = parse_ui_area_filter(std::env::var("LARP_UI_AREA_FILTER").ok().as_deref());
@@ -418,7 +418,7 @@ fn place(plane: [u64; 2], size: [u32; 2]) -> [f32; 4] {
 /// What the planes are drawn with: the heap of their views, the root
 /// signature, and a pipeline for each back buffer format, blending or not
 /// (`None`: the host refused).
-struct Pass {
+pub(crate) struct Pass {
     views: ID3D12DescriptorHeap,
     cpu: usize,
     gpu: u64,
@@ -446,7 +446,7 @@ fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
 }
 
 impl Pass {
-    fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
+    pub(crate) fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -612,7 +612,36 @@ pub(crate) fn record(
     under: Option<(&ID3D12Resource, DXGI_FORMAT)>,
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
-    let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
+    record_to(
+        &host.device, pass, list, || host.rtv(0, Some(back), None),
+        Display { size, format, hdr: crate::hdr::hdr_active(), paper_white: crate::hdr::paper_white() },
+        plane, viewed, blend, under,
+    )
+}
+
+/// The diagnostic supplies a private render target and explicit colour mode.
+/// Pipeline creation, descriptor writes, constants and draws stay identical.
+#[derive(Clone, Copy)]
+pub(crate) struct Display {
+    pub size: [u32; 2],
+    pub format: DXGI_FORMAT,
+    pub hdr: bool,
+    pub paper_white: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_to(
+    device: &ID3D12Device,
+    pass: &Pass,
+    list: &ID3D12GraphicsCommandList,
+    target: impl FnOnce() -> D3D12_CPU_DESCRIPTOR_HANDLE,
+    Display { size, format, hdr, paper_white }: Display,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    blend: bool,
+    under: Option<(&ID3D12Resource, DXGI_FORMAT)>,
+) -> bool {
+    let Some(pipeline) = pass.pipeline(device, format, blend) else { return false };
     let slot = (pass.next.fetch_add(1, Ordering::Relaxed) % (VIEWS / 2)) * 2;
     let view = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
@@ -634,19 +663,18 @@ pub(crate) fn record(
     }
     constants[4] = u32::from(sides);
     // Exposure and HDR (GIMZZY): constants 5..8.
-    let hdr = crate::hdr::hdr_active();
     let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
     constants[5] = exposure_mul.to_bits();
-    constants[6] = crate::hdr::paper_white().to_bits();
+    constants[6] = paper_white.to_bits();
     constants[7] = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
     let (below, below_viewed) = under.unwrap_or((plane, viewed));
-    let target = host.rtv(0, Some(back), None);
+    let target = target();
     // SAFETY: an open list; slots of our heap; live resources and objects
-    // (the pass's own live as long as the process).
+    // (the caller retains the pass until the list completes).
     unsafe {
-        host.device.CreateShaderResourceView(plane, Some(&view(viewed)), cpu(0));
+        device.CreateShaderResourceView(plane, Some(&view(viewed)), cpu(0));
         crate::shows::wrote(cpu(0), Some(plane), "as a pass's view of a plane");
-        host.device.CreateShaderResourceView(below, Some(&view(below_viewed)), cpu(1));
+        device.CreateShaderResourceView(below, Some(&view(below_viewed)), cpu(1));
         crate::shows::wrote(cpu(1), Some(below), "as a pass's view of the picture under a plane");
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&pass.root);
@@ -667,15 +695,6 @@ pub(crate) fn record(
         list.DrawInstanced(3, 1, 0, 0);
     }
     true
-}
-
-/// Exercise both blend states without attaching to a live swap chain.
-pub(crate) fn check_pipeline(device: &ID3D12Device) -> windows::core::Result<()> {
-    let pass = Pass::new(device)?;
-    for blend in [false, true] {
-        pass.make(device, DXGI_FORMAT_R8G8B8A8_UNORM, blend)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

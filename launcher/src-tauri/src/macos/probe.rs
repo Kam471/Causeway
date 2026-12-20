@@ -250,6 +250,9 @@ impl Expectation {
                         && facts["frames"] == 4
                         && facts["present"] == true
                         && facts["composition"] == true
+                        && facts["scaledUiPixels"] == 2304
+                        && facts["centredUiPixels"] == 2560
+                        && facts["hdrUiPixels"] == 2304
                         && facts["indirectWords"] == 1280
                         && facts["atomicTexels"] == 24
                         && facts["atomicReturns"] == 512
@@ -260,7 +263,7 @@ impl Expectation {
                         && facts["meshLinked"] == true
                         && (!metal || facts["meshFallback"] == false || fallback)
                         && (native || (facts["mesh"] == false && fallback)),
-                    "Incomplete graphics test. Check the guest build, four frames, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
+                    "Incomplete graphics test. Check the guest build, four frames, UI composition, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
                 );
             }
             Self::Spatial { stereo, follow } => {
@@ -381,6 +384,9 @@ mod tests {
             D3D12: DXR tier 1.1 true, barycentrics true, stencil reference output true, GPU upload heaps false.\n\
             D3D12: ray walk mode hardware.\n\
             D3D12: ray tracing helpers matched all 4781 words across 7 passes.\n\
+            D3D12: downsampled UI matched 2304 pixels.\n\
+            D3D12: centred UI matched 2560 pixels.\n\
+            D3D12: HDR10 UI matched 2304 pixels.\n\
             D3D12: composition and overlay pipelines created.\n\
             D3D12: indirect clamp matched all 1280 words (serial, 4 parts).\n\
             D3D12: writable texture sizes matched all 4 mip views.\n\
@@ -530,6 +536,9 @@ mod tests {
         for missing in [
             "83635 pixels.",
             "composition and overlay",
+            "downsampled UI",
+            "centred UI",
+            "HDR10 UI",
             "indirect clamp",
             "DXGI:",
             "two buffer resizes",

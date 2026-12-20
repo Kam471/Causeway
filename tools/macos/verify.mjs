@@ -220,6 +220,7 @@ export function verify({ home, wine, rosetta = false, audio = false, spatial = f
           }
           if (name === 'graphics') {
             const g = report.guest.graphics
+            if (g?.scaledUiPixels !== 2304 || g.centredUiPixels !== 2560 || g.hdrUiPixels !== 2304) return false
             for (const depth of ['d24', 'd32']) {
               for (const path of ['Shader', 'Copy']) {
                 for (const pass of ['Clear', 'Upload', 'Clone']) {

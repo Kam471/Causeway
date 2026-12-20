@@ -341,6 +341,23 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
                 facts.insert("frames".into(), frames.len().into());
                 facts.insert("framePixels".into(), frames.iter().sum::<u32>().into());
             }
+            for (name, count, line) in [
+                (
+                    "scaledUiPixels",
+                    2304,
+                    "D3D12: downsampled UI matched 2304 pixels.",
+                ),
+                (
+                    "centredUiPixels",
+                    2560,
+                    "D3D12: centred UI matched 2560 pixels.",
+                ),
+                ("hdrUiPixels", 2304, "D3D12: HDR10 UI matched 2304 pixels."),
+            ] {
+                if has(line) {
+                    facts.insert(name.into(), count.into());
+                }
+            }
             for (name, line) in [
                 (
                     "queueRecovery",

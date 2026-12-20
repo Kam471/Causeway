@@ -88,7 +88,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Apple controllers** | macOS extended gamepad count, a test snapshot, 32 synthetic packets to four guest slots and 32 replies. No physical vibration. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **Spatial audio** | Optional silent stream with separate left and right audio objects. Checks 48 updates across two starts. |
-| **D3D12 frame** | Four frame readbacks, resizing, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, depth reads and copies, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
+| **D3D12 frame** | Four frame readbacks, resizing, UI scaling and HDR10 blending, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, depth reads and copies, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 
 If **Silent playback** works but **Spatial audio** fails, try [**Settings → Wine → Input and audio → Stereo for spatial audio**](docs/macos.md#stereo-for-spatial-audio) and repeat the test. It mixes fixed speaker positions to stereo.
 

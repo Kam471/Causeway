@@ -21,6 +21,7 @@ use windows::{
 use crate::host;
 
 mod atomic;
+mod composite;
 mod depth;
 mod images;
 mod rgb;
@@ -800,7 +801,7 @@ pub fn check(present: bool) -> Result<()> {
         "D3D12: Wine shader helpers {}.",
         crate::wine_hlsl::enabled()
     );
-    crate::planes::check_pipeline(&device).context("screen composition pipelines")?;
+    composite::check(&device).context("screen composition pixel comparison")?;
     crate::overlay::blend::check_pipeline(&device).context("overlay blend pipeline")?;
     println!("D3D12: composition and overlay pipelines created.");
     crate::indirect::check(&device).context("bound synthetic indirect arguments")?;
@@ -896,6 +897,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
     }
     let device = device.context("no WARP device")?;
     check_compute_queue(&device)?;
+    composite::check(&device)?;
     // SAFETY: private WARP queue, with no application work.
     let queue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())? };
     crate::d3dmetal::queue::exercise(&device, &queue)?;

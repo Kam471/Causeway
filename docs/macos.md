@@ -763,8 +763,16 @@ budget. The extra copies and synchronization may be slower. A compiler warning a
 structured buffers can precede a successful fallback. If neither pipeline works the
 layer continues to drop the affected indirect execution for safety.
 
-**D3D12 frame** builds the composition and overlay pipelines, then processes synthetic
-arguments and checks the result of every word, including inactive records, padding,
+**D3D12 frame** draws the scene and a separate user interface through the same
+composition code as Play. The guest compares all four channels of 7,168 pixels with
+a CPU reference. It checks a 3× reduction with thin lines and transparent gaps,
+a centred 16:9 interface over a 16:10 scene and premultiplied UI colors over an
+HDR10 scene at 200 nits paper white. The tolerance is one step per 8-bit color
+channel or three per 10-bit channel, with exact alpha. These offscreen checks
+leave display HDR mode, brightness and actual menu placement to test on the Mac.
+
+The guest then processes synthetic indirect arguments and checks the result of
+every word, including inactive records, padding,
 diagnostics and budget exhaustion. It never executes those draws. The log names the
 selected clamp. Wine 10 with Linux software rendering matched the expected readback
 for both two and four parts. D3DMetal verification still needs a Mac. On Windows,

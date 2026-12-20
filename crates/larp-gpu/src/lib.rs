@@ -32,6 +32,10 @@ mod d3dmetal;
 #[path = "guest/atomic.rs"]
 mod guest_atomic;
 
+#[cfg(all(test, not(windows)))]
+#[path = "guest/composite/pixels.rs"]
+mod guest_pixels;
+
 #[cfg(test)]
 #[path = "indirect/container.rs"]
 mod helper_container;

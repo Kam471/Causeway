@@ -146,7 +146,7 @@ fn footprint(
 }
 
 // Borrow a buffer only through the synchronous CopyTextureRegion call.
-unsafe fn rows(
+pub(super) unsafe fn rows(
     buffer: &ID3D12Resource,
     layout: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     offset: usize,
