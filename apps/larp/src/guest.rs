@@ -139,7 +139,7 @@ pub(super) fn run(checks: Checks) -> Result<()> {
         files::run().context("Guest file I/O check")?;
     }
     if checks.devices {
-        larp_hle::guest::devices();
+        larp_hle::guest::devices().context("Synthetic input check")?;
     }
     if checks.audio {
         larp_hle::guest::check_audio()

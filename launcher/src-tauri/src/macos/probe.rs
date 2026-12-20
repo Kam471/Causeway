@@ -65,6 +65,7 @@ pub(super) enum Expectation {
         legacy_queue: bool,
     },
     Files(super::files::Exchange),
+    Devices,
     Check(&'static [&'static str]),
 }
 
@@ -107,7 +108,7 @@ impl Expectation {
                 "Memory: translated cache-line clears matched all 12 write-watch cases.",
                 "Memory: translated write-back loops matched all 20 cases.",
             ]),
-            Action::Devices => Self::Check(&["WASAPI:", "Raw Input:", "XInput:"]),
+            Action::Devices => Self::Devices,
             Action::Audio => Self::Check(&[
                 "WASAPI: silent shared output at ",
                 "WASAPI: playback clock and silent buffer refills advanced before and after restart.",
@@ -192,6 +193,17 @@ impl Expectation {
                         && (!metal || facts["meshFallback"] == false || fallback)
                         && (native || (facts["mesh"] == false && fallback)),
                     "Incomplete graphics test. Check the guest build, four frames, indirect arguments, texture mips and volumes, image atomics, ray traversal and mesh readback."
+                );
+            }
+            Self::Devices => {
+                let facts = super::facts::extract(Action::Devices, log);
+                ensure!(
+                    log.lines().any(|s| s == "Guest checks passed.")
+                        && facts["inputMasks"] == 16384
+                        && ["rawInput", "xinput", "audioOutput", "rosettaFocus"]
+                            .iter()
+                            .all(|&key| facts[key].is_boolean()),
+                    "Incomplete input test or device report. Use a guest built from this branch."
                 );
             }
             Self::Files(exchange) => {
@@ -417,8 +429,14 @@ mod tests {
         assert!(devices.verify("Guest checks passed.").is_err());
         let partial = "WASAPI: unavailable.\nRaw Input: mice 0\nXInput: 0 connected slots.\n";
         assert!(devices.verify(partial).is_err());
+        assert!(
+            devices
+                .verify(&format!("{partial}Guest checks passed.\n"))
+                .is_err()
+        );
+        let report = "WASAPI: default output unavailable (test).\nRaw Input: enumeration unavailable.\nXInput: 0 connected slots.\n";
         devices
-            .verify(&format!("{partial}Guest checks passed.\n"))
+            .verify(&format!("{report}Input: 16384 button combinations, focus, reconnect and motor reset matched (Rosetta focus true).\nGuest checks passed.\n"))
             .unwrap();
     }
 }

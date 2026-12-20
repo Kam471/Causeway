@@ -11,7 +11,7 @@ type Location = { selection: Selection; path: string | null; problem: string | n
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
   d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
-  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyAvx: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyVolume: boolean; legacySize: boolean; legacyAtomics: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; legacyFocus: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
@@ -35,7 +35,7 @@ const testNotes = new Map([
   ['files', 'Exchanges temporary files with Wine in both data and cache folders.'],
   ['loader', 'Loads a built-in test program and checks imports and worker threads.'],
   ['memory', 'Tests dirty pages, remapping, partial commits and translated writes and clears.'],
-  ['devices', 'Reports playback format and input counts. No sound or recording.'],
+  ['devices', 'Checks simulated controls and reports input counts and audio format.'],
   ['audio', 'Streams silence and checks that the playback clock advances after restart.'],
   ['graphics', 'Presents four D3D12 frames at two sizes in a temporary window.'],
 ])
@@ -158,6 +158,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('wine-tls').checked = !snapshot.options.legacyTls
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
   $<HTMLInputElement>('rosetta-clwb').checked = !snapshot.options.legacyClwb
+  $<HTMLInputElement>('rosetta-focus').checked = !snapshot.options.legacyFocus
   $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   select('resolution').value = snapshot.options.resolution ?? ''
   select('ray-walks').value = snapshot.options.rayWalks
@@ -385,6 +386,7 @@ function saveOptions(baseline = false) {
     legacyTls: !$<HTMLInputElement>('wine-tls').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
     legacyClwb: !$<HTMLInputElement>('rosetta-clwb').checked,
+    legacyFocus: !$<HTMLInputElement>('rosetta-focus').checked,
     legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,

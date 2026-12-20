@@ -243,7 +243,7 @@ test('guest failures retain only typed facts from the current stage', t => {
     if (action !== '--test-layer') return
     const inputs = {
       memory: { pageBytes: 16384, aliases: true, stores: 34, clears: 12, writeBacks: 20, cpuV3: false },
-      devices: { xinput: true, controllers: 0, mice: 1, keyboards: 0, otherHid: 1, id: home },
+      devices: { xinput: true, controllers: 0, inputMasks: 16384, rosettaFocus: false, mice: 1, keyboards: 0, otherHid: 1, id: home },
       graphics: { mesh: false, shaderModel: '5.1', profile: 'D3DMetal', framePixels: 233576,
         present: true, frames: 4, meshLinked: true, indirectMode: home, wine: 1, driver: home },
     }
@@ -263,6 +263,9 @@ test('guest failures retain only typed facts from the current stage', t => {
     framePixels: 233576, present: true, frames: 4, meshLinked: true })
   assert.deepEqual(report.guest.memory, { pageBytes: 16384, aliases: true, stores: 34, clears: 12, writeBacks: 20 })
   assert.equal(report.guest.devices.controllers, 0)
+  assert.equal(report.guest.devices.inputMasks, 16384)
+  assert.equal(report.guest.devices.rosettaFocus, false)
+  assert.deepEqual(filterFacts('devices', { inputMasks: 16385, rosettaFocus: 'private' }), {})
   assert.ok(!JSON.stringify(report).includes(home))
 })
 

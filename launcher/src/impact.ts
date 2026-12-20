@@ -417,6 +417,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Avoid exceptions when the guest writes back a range of cache lines.',
     detail: 'This only changes recognized CLWB loops on the virtual Apple CPU under Wine. It preserves the pointer and comparison flags. Turn it off to use the previous exception handler.',
   },
+  LARP_ROSETTA_FOCUS: {
+    fps: 'not measured', risk: 'watch', why: 'The Wine controller can keep sending input after switching apps.',
+    speed: 'meh', ...SAME,
+    simple: 'Release held controls while using another Mac app.',
+    detail: 'Only on Rosetta under Wine. After switching back, release held keys and controller buttons once to use them again.',
+  },
   LARP_ROSETTA_AVX: {
     fps: 'not measured', risk: 'watch', why: 'Rosetta can run vector code without reporting ordinary x86 state support.',
     speed: 'meh', ...SAME,

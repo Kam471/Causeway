@@ -89,7 +89,29 @@ for test in paths runtime loader files memory devices audio; do
     echo 'Missing translated write-back results.' >&2
     exit 1
   fi
-  if [[ $test == devices && $summary == *'"audioOutput":true'* ]]; then endpoint=yes; fi
+  if [[ $test == devices ]]; then
+    if [[ $summary == *'"audioOutput":true'* ]]; then endpoint=yes; fi
+    if [[ $summary != *'"inputMasks":16384'* || $summary != *'"rosettaFocus":true'* ]]; then
+      echo 'Missing synthetic input or Rosetta focus protection.' >&2
+      exit 1
+    fi
+    # Simulate the app switch setting on the disposable CI profile. These
+    # are generated events, with no physical key reads or controller writes.
+    for legacy in true false true false; do
+      node - "$profile" "$legacy" <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs')
+const [file, value] = process.argv.slice(2)
+const profile = JSON.parse(readFileSync(file, 'utf8'))
+profile.options.legacyFocus = value === 'true'
+writeFileSync(file, JSON.stringify(profile))
+NODE
+      expected=true
+      if [[ $legacy == true ]]; then expected=false; fi
+      checked=$("$app" --test-layer devices)
+      [[ $checked == *'"inputMasks":16384'* && $checked == *"\"rosettaFocus\":$expected"* ]]
+      echo "Simulated input passed with Rosetta focus $expected."
+    done
+  fi
 done
 "$bin/wineserver" -w
 echo 'The packaged app, prefix mapping and translated x64 guest passed.'

@@ -102,7 +102,7 @@ live output.
 | File access | Check that the selected Wine prefix maps **both** folders and can write to them. Try a local writable volume. Check the console for the first failed file operation. |
 | Image loader | Use a guest built by `build-guest.sh`. Make sure Wine can create and remove a test file under its temporary directory. Look for four matching workers and a new host thread after unload. |
 | Memory | Keep **Wine memory checks** enabled. Record whether the failure involves dirty pages, aliases, partial commits or [translated vector writes](macos.md#rosetta-memory-writes). Expect 34 vector stores, 12 cache-line clears and 20 write-back loop cases. |
-| Devices | Check the default playback endpoint and controller count. No connected pad or playback endpoint is a valid report. No sound is played. |
+| Devices | Check the endpoint and controller count. Zero controllers is a valid result. Confirm `inputMasks` is 16384 and `rosettaFocus` matches the [app switch setting](macos.md#switching-apps-and-reconnecting-a-controller) under Rosetta. No physical controls or playback are needed. |
 | Silent playback | Confirm the default output is available to Wine. The clock and queue must advance again after Stop, Reset and Start. Success checks the stream, leaving sound quality and latency for manual testing. |
 | Graphics | Record the guest's capability lines and whether drawing, readback, resizing, Present, simulated queue recovery (D3DMetal), screen pipeline creation, the indirect argument comparison, native mesh dispatch, compute mesh replay (D3DMetal), four writable mip size queries, RGB32 buffer reads and writes (D3DMetal), four successive volume updates and 64-bit image updates succeeded. For emulated updates, record any skipped writes or locks still held. If the driver reports no mesh tier, check both fallback draws and the 288 argument words. In hardware mode check seven ray preparation passes and 4,781 words. In software mode look for 64 rays and 768 results. Missing enhanced barriers or shader features can still block this stage. |
 
@@ -147,6 +147,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Rosetta arithmetic, Wine build and graphics runtime | | |
 | Paths, runtime, image loader, file access and memory | | |
 | Playback endpoint and controller count | | |
+| Input masks and release on app switch | | |
 | D3D12 requirements, draw and Present | | |
 | Mesh linkage and 33,153-pixel native mesh dispatch | | |
 | Direct compute mesh replay, 33,153 pixels (D3DMetal) | | |

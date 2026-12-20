@@ -247,6 +247,13 @@ fn load_config() -> &'static Bindings {
     })
 }
 
+/// Do not change ShowCursor's thread-local count from the poll thread.
+pub(super) fn discard_pending() {
+    MOUSE_BUTTONS.store(0, Ordering::Relaxed);
+    WHEEL_ACCUM.store(0, Ordering::Relaxed);
+    RAW.clear();
+}
+
 pub(super) fn mouse_captured() -> bool {
     CAPTURED.load(Ordering::Relaxed)
 }

@@ -29,7 +29,7 @@ try {
       },
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null,
-        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyVolume: false, legacySize: false, legacyAtomics: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, legacyAvx: false, resolution: null, rayTracing: null },
+        d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyVolume: false, legacySize: false, legacyAtomics: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, legacyFocus: false, legacyAvx: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback
@@ -141,7 +141,7 @@ try {
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40,
-      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyVolume: false, legacySize: false, legacyAtomics: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, legacyAvx: false, resolution: null, rayTracing: null })
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyVolume: false, legacySize: false, legacyAtomics: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, legacyFocus: false, legacyAvx: false, resolution: null, rayTracing: null })
   await click('#settings-wine')
   assert.equal(await page.locator('#settings-wine').getAttribute('aria-pressed'), 'true')
   assert.equal(await page.locator('#options').isVisible(), false)
@@ -168,6 +168,9 @@ try {
   assert.equal(await page.isChecked('#rosetta-clwb'), true)
   await click('#rosetta-clwb')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyClwb, true)
+  assert.equal(await page.isChecked('#rosetta-focus'), true)
+  await click('#rosetta-focus')
+  assert.equal((await calls('mac_options')).at(-1).args.options.legacyFocus, true)
   assert.equal(await page.isChecked('#rosetta-avx'), true)
   await click('#rosetta-avx')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyAvx, true)
@@ -305,7 +308,7 @@ try {
   await click('#baseline')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30,
-      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyVolume: true, legacySize: true, legacyAtomics: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
+      d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyVolume: true, legacySize: true, legacyAtomics: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, legacyFocus: true, legacyAvx: true, resolution: '1280x720', rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
   assert.equal(await page.inputValue('#console-model'), 's')
@@ -362,7 +365,7 @@ try {
   await click('#stop-test')
   assert.match(await text('#session'), /Test stopped/)
   assert.equal((await calls('mac_stop_test'))[0].args.id, 2)
-  for (const [kind, note] of [['loader', /built-in/], ['files', /temporary files/], ['memory', /remapping/], ['devices', /recording/], ['audio', /silence/]]) {
+  for (const [kind, note] of [['loader', /built-in/], ['files', /temporary files/], ['memory', /remapping/], ['devices', /simulated/], ['audio', /silence/]]) {
     await click('[data-page=play]')
     await page.selectOption('#test-kind', kind)
     assert.match(await text('#readiness'), note)

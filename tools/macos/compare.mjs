@@ -36,6 +36,8 @@ const fields = {
     writeBacks: ['Write-back loops matched', oneOf(20)],
   },
   devices: {
+    inputMasks: ['Synthetic XInput button combinations', oneOf(16384)],
+    rosettaFocus: ['Release controls on app switch', bool],
     rawInput: ['Raw Input available', bool],
     mice: ['Mice', integer(0, 9999)],
     keyboards: ['Keyboards', integer(0, 9999)],

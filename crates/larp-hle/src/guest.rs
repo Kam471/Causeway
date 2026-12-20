@@ -133,7 +133,7 @@ fn pads() -> Option<u32> {
 }
 
 /// Missing output and controllers are informational on headless hosts.
-pub fn devices() {
+pub fn devices() -> std::io::Result<()> {
     match raw_inputs() {
         Some([mouse, keyboard, hid]) => {
             println!("Raw Input: mice {mouse}, keyboards {keyboard}, other HID devices {hid}.")
@@ -148,5 +148,7 @@ pub fn devices() {
         Ok(format) => println!("WASAPI: default output, {format}."),
         Err(error) => println!("WASAPI: default output unavailable ({:?}).", error.code()),
     }
-    println!("Device report only. Test playback and controls separately.");
+    crate::modules::gameinput::verify_input()?;
+    println!("Device report and simulated input only. Test playback and controls separately.");
+    Ok(())
 }

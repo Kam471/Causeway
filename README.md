@@ -77,7 +77,7 @@ Choose a check and press **Test layer**. Open **Console** with **⌘L** for deta
 | **Image loader** | The test guest maps its built-in program, resolves an import and checks static thread-local storage on four workers. |
 | **File access** | Both the Mac and Wine verify temporary files in the data and cache folders, including Unicode names, mapped writes and file replacement. |
 | **Memory** | Write tracking, physical page aliases, remapping, partial commits, translated vector writes and cache-line loops. |
-| **Audio & input** | Available playback format, Raw Input counts and XInput slots. Test sound and controls separately. |
+| **Audio & input** | Playback format, Raw Input counts and XInput slots. Simulated controls check focus, disconnects and rumble. Test physical devices separately. |
 | **Silent playback** | Optional shared audio stream, playback clock and buffer refills after restart. No tones or recording. |
 | **D3D12 frame** | Four frame readbacks, resizing, simulated queue recovery on D3DMetal, indirect draws, mesh rendering, RGB32 buffers on D3DMetal, mip and 3D texture reads, image atomics and a ray path chosen from the guest driver’s capabilities. |
 

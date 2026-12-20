@@ -35,6 +35,8 @@ pub(crate) mod menumouse;
 pub(crate) mod mnk;
 pub(crate) mod tuning;
 mod drop_pause;
+mod focus;
+pub(crate) use focus::verify_input;
 mod mouse;
 mod padcursor;
 mod padwatch;
@@ -383,6 +385,9 @@ impl LastInput {
 }
 
 pub(crate) fn note_input(input: LastInput) {
+    if focus::background() {
+        return;
+    }
     // A resting pad sleeps while the keyboard and mouse play (LARP_PAD_WAKE).
     if input == LastInput::KeyboardMouse {
         note_kbm_activity();
@@ -1258,13 +1263,14 @@ impl Hub {
         let hub = Hub::new(source);
         larp_gpu::on_every_report(stats::report);
         larp_gpu::queue::on_present(stats::presented);
-        hub.poll();
+        let mut focus = focus::Guard::default();
+        hub.poll(&mut focus);
         std::thread::spawn(move || {
             larp_tracy::thread_name("gameinput: poll");
             super::placement::title_thread();
             loop {
                 std::thread::sleep(POLL);
-                hub.poll();
+                hub.poll(&mut focus);
             }
         });
         std::thread::spawn(move || {
@@ -1284,18 +1290,7 @@ impl Hub {
     fn rumble(&self) {
         let wanted = self.rumble.swap(0, Ordering::Relaxed);
         let mut state = lock(&self.rumble_state);
-        if wanted & RUMBLE_SET != 0 {
-            state.0 = wanted;
-        }
-        let still = !rumble_enabled();
-        // A new set, or the motors just coming back on: the levels last
-        // asked for. Off: stop, once.
-        let send = if still {
-            (!state.1).then_some(0)
-        } else {
-            (wanted & RUMBLE_SET != 0 || state.1).then_some(state.0)
-        };
-        state.1 = still;
+        let send = focus::motors(&mut state, wanted, rumble_enabled(), focus::background());
         if let Some(levels) = send {
             let mut rumbler = lock(&self.rumbler);
             for slot in 0..PADS {
@@ -1309,9 +1304,9 @@ impl Hub {
     }
 
     /// Reads the host once; device callbacks run on the calling thread.
-    fn poll(&self) {
+    fn poll(&self, focus: &mut focus::Guard) {
         stats::poll_begins();
-        let (mut pads, keys) = {
+        let (mut pads, mut keys) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -1327,6 +1322,9 @@ impl Hub {
         for pad in pads.iter_mut().flatten() {
             *pad = apply_deadzone(*pad);
         }
+        // Keep actual slot presence for disconnect handling. Filter the
+        // readings before hotkeys, merged inputs and the menu see them.
+        focus.poll(&mut pads, &mut keys, &self.rumble);
         let present = pads.iter().any(Option::is_some);
         let kbm_active = mnk::enabled() || mouse::controls_mode() != mouse::ControlsMode::Pad;
         let pads = filter_physical_pads(pads, kbm_active, !keys.is_empty() || take_kbm_activity());
@@ -1400,10 +1398,14 @@ impl State {
         if !keys.is_empty() && !pad.pressed() {
             kbm_takes_back();
         }
-        let typed = match mnk::sample(&keys) {
-            Some(pad) => pad,
-            None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
-            None => fallback(&keys),
+        let typed = if focus::background() {
+            PadState::default()
+        } else {
+            match mnk::sample(&keys) {
+                Some(pad) => pad,
+                None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
+                None => fallback(&keys),
+            }
         };
         // The prompts follow the last device: a key or the keyboard's pad,
         // unless a host pad is pressed in the same poll.
@@ -1894,7 +1896,7 @@ extern "system" fn device_status(this: *const Device) -> u32 {
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
-    if device.index != PAD {
+    if device.index != PAD || focus::background() {
         return;
     }
     let [low, high, left_trigger, right_trigger] = if params.is_null() {

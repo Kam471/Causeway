@@ -73,6 +73,17 @@ pub(crate) fn forget_buttons() {
     crate::native_actions::clear_wheel();
 }
 
+/// A Wine app switch can leave queued wheel pulses and relative motion
+/// even when it delivered a key release. Reset these on the poll thread.
+pub(super) fn discard_pending() {
+    forget_buttons();
+    *wheel() = Wheel::default();
+    let mut m = mouse();
+    m.pressure.release();
+    m.reset_motion(0);
+    crate::mouselook::set_captured(std::ptr::null_mut(), false);
+}
+
 /// The settings menu (F10) has the keys and the mouse (`crate::native_actions`
 /// asks, so its actions rest with the pad's).
 pub(crate) fn menu_open() -> bool {

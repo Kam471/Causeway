@@ -588,7 +588,7 @@ fn lock_triggers(slot: &'static std::sync::Mutex<Triggers>) -> Triggers {
 /// built any this frame, otherwise the trigger levels GameInput's
 /// `SetRumble` carries.
 pub(super) fn triggers() -> Triggers {
-    if released() {
+    if released() || super::focus::background() {
         return RELEASED_TRIGGERS;
     }
     match trigger_mode_override() {

@@ -98,6 +98,10 @@ pub(super) fn extract(action: Action, log: &str) -> Value {
         }
         Action::Devices => {
             observe(
+                r"Input: (16384) button combinations, focus, reconnect and motor reset matched \(Rosetta focus (true|false)\)\.",
+                &["inputMasks", "rosettaFocus"],
+            );
+            observe(
                 r"Raw Input: mice ([0-9]{1,4}), keyboards ([0-9]{1,4}), other HID devices ([0-9]{1,4})\.",
                 &["mice", "keyboards", "otherHid"],
             );
@@ -365,6 +369,23 @@ mod tests {
         assert_eq!(completed["meshPixels"], 33153);
         assert_eq!(completed["present"], true);
         assert!(!completed.to_string().contains("private"));
+    }
+
+    #[test]
+    fn synthetic_input_and_physical_controllers_are_independent() {
+        let line = "Input: 16384 button combinations, focus, reconnect and motor reset matched (Rosetta focus false).";
+        let log = format!("{line}\r\nXInput: 0 connected slots.\r\n");
+        assert_eq!(
+            extract(Action::Devices, &log),
+            json!({"inputMasks":16384,"rosettaFocus":false,"xinput":true,"controllers":0})
+        );
+        for bad in [
+            format!("{line}\n{line}"),
+            line.replace("16384", "100"),
+            format!("{line} path"),
+        ] {
+            assert_eq!(extract(Action::Devices, &bad), json!({}));
+        }
     }
 
     #[test]

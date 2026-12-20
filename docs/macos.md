@@ -236,7 +236,7 @@ one failure from hiding another.
 | `--files` | Check temporary files with mixed-case Unicode names, Windows sharing rules, overlapped reads, mapped writes and replacement. |
 | `--loader` | Map a built-in x64 executable, bind its single test import, run its entry and check independent static TLS with callbacks on four workers. Available with the [guest build](#build-a-test-guest). |
 | `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. Also checks 34 [translated write cases](#rosetta-memory-writes), 12 cache-line clears and 20 cache write-back cases on synthetic inputs. |
-| `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
+| `--devices` | Default WASAPI playback format, Raw Input device counts, XInput slots and [simulated controls](#switching-apps-and-reconnecting-a-controller). No recording, playback, physical button readings or hardware IDs. A missing endpoint or pad is informational. |
 | `--audio` | Streams silence through the default shared WASAPI output. Checks that the clock advances and the queue consumes frames before and after a restart. Requires a working playback endpoint. No microphone or device IDs. |
 | `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
 | `--present` | Draws and verifies four frames in a temporary window. The swap chain grows to 389 × 215 and returns to 257 × 129. The scissor changes on every frame. On D3DMetal it also checks recovery from simulated queue loss when enabled. An accepted Present does not prove the compositor displayed it. |
@@ -418,6 +418,22 @@ absolute paths. The prefix must also map the system temporary folder. From
 `launcher/src-tauri`, run `cargo test --locked wine_guest_receives_the_mapped_mac_profile -- --ignored`.
 This uses a disposable Mac profile, verifies that `config` prints the exact mapped cache
 and data paths, then runs the CPU, memory and device checks. It leaves the selected prefix in place.
+
+### Switching apps and reconnecting a controller
+
+Under Rosetta, **Settings → Rosetta → Release input on app switch** keeps the
+GameInput controller present while another process is in front. It sends neutral
+readings, drops queued mouse motion and wheel pulses, and stops GameInput rumble.
+After switching back, release any held keys, buttons, triggers and sticks once.
+Each control becomes available independently. A real unplug still counts as
+a disconnect. Turn the setting off or use `LARP_ROSETTA_FOCUS=0` to compare
+the previous controller behavior.
+
+**Audio & input** uses synthetic events to check all 16,384 standard XInput button
+combinations and test the focus, reconnect and motor sequence. It does not
+vibrate the controller or listen to the keyboard. `rosettaFocus` shows whether
+the runtime detected Rosetta with this setting enabled. Test macOS focus delivery,
+Bluetooth reconnects and actual rumble separately.
 
 ### Rosetta memory writes
 

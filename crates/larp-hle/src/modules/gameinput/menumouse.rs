@@ -134,6 +134,12 @@ fn foreground_size() -> Option<(i32, i32)> {
     if hwnd.is_null() { None } else { client(hwnd) }
 }
 
+pub(super) fn discard_pending() {
+    *lock(&UI) = Ui::default();
+    clear_map_inputs();
+    set_map_cursor_active(false);
+}
+
 fn clear_map_inputs() {
     ZOOM_WHEEL.store(0, Ordering::Relaxed);
     *lock(&DRAG) = None;
