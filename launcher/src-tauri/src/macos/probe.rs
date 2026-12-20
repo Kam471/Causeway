@@ -702,20 +702,6 @@ mod tests {
         );
         assert!(graphics.verify(&metal).is_err());
         let metal = format!("D3D12: gather positions matched 512 values in 4 programs.\n{metal}");
-        let no_gather = Expectation::new(
-            Command::new("unused").env("LARP_METAL_GATHER", "0"),
-            Action::Graphics,
-        )
-        .unwrap()
-        .unwrap();
-        let no_gather_log = metal.replace("D3D12: gather positions matched 512 values in 4 programs.\n", "");
-        no_gather.verify(&no_gather_log).unwrap();
-        assert!(graphics.verify(&no_gather_log).is_err());
-        assert!(
-            graphics
-                .verify(&metal.replace("512 values", "511 values"))
-                .is_err()
-        );
         let no_gradients = Expectation::new(
             Command::new("unused").env("LARP_METAL_GRADIENTS", "0"),
             Action::Graphics,
@@ -747,6 +733,22 @@ mod tests {
                 .is_err()
         );
         assert!(graphics.verify(&format!("{plain}\n{metal}")).is_err());
+        let no_gather = Expectation::new(
+            Command::new("unused").env("LARP_METAL_GATHER", "0"),
+            Action::Graphics,
+        )
+        .unwrap()
+        .unwrap();
+        let no_gather_log =
+            metal.replace("D3D12: gather positions matched 512 values in 4 programs.\n", "");
+        assert!(!no_gather_log.contains("gather positions"));
+        no_gather.verify(&no_gather_log).unwrap();
+        assert!(graphics.verify(&no_gather_log).is_err());
+        assert!(
+            graphics
+                .verify(&metal.replace("512 values", "511 values"))
+                .is_err()
+        );
         let mut command = Command::new("unused");
         command.env("LARP_METAL_PIPELINE_LIBRARY", "1");
         let library = Expectation::new(&command, Action::Graphics)
