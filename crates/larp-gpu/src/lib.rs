@@ -29,6 +29,10 @@ pub mod console;
 mod d3dmetal;
 
 #[cfg(all(test, not(windows)))]
+#[path = "pipeline/blobs/metal/entry.rs"]
+mod pipeline_library_entry;
+
+#[cfg(all(test, not(windows)))]
 #[path = "pipeline/created/index.rs"]
 mod shader_index;
 

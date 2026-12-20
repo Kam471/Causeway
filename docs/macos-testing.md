@@ -160,6 +160,7 @@ live output.
 | Interface | Expect 2,304 scaled, 4,608 fractional (32∶9), 2,560 centred and 2,304 HDR10 pixels. These [offscreen comparisons](macos.md#wine-shader-helpers) work on an SDR display. Check actual text, window scaling and brightness separately. |
 | [Sample offsets](macos.md#texture-sample-offsets) | With the D3DMetal switch on, compare the guest's 416 results from 13 translated programs with the native Metal check. Both check the same texture against a common reference. |
 | Packed lighting | Expect 24,192 `lightCopyTexels` and, when `lightPath` is `cast`, 24,192 `lightCastTexels`. A [forced copy](macos.md#packed-lighting) can isolate a broken direct view. |
+| [Pipeline libraries](macos.md#pipeline-libraries) | Optional after a successful baseline. Turn on **D3DMetal → Cache → Pipeline libraries**, rerun **D3D12 frame** and look for `libraryWords` 64 and `libraryPixels` 33153. Turn off after any refusal. |
 | [Sparse geometry](macos.md#sparse-geometry) | Optional after a successful baseline. Expect `tileTier` 2 or higher and `tileWords` 262144. Turn it off after any fault or missing geometry. Keep the Wine sparse guard at its default. |
 | [Wide tile passes](macos.md#wide-tile-passes) | With the D3DMetal switch on, expect 259,200 groups across four parts and a reset to group zero. Check `indirectGroups` and `groupParts` in the report. |
 | Depth | Look for six true results each on D32 and D24. Missing or zero copies with a working clear can point to [D3DMetal depth copy support](macos.md#build-a-test-guest). Record the exact version. |
@@ -230,6 +231,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Indirect compute mesh replay, 288 words and 33,153 pixels (D3DMetal) | | |
 | [Texture sample offsets](macos.md#texture-sample-offsets) on D3DMetal, 416 values across 13 compute programs | | |
 | Writable texture sizes (4 mip views) and explicit level setting | | |
+| [Pipeline libraries](macos.md#pipeline-libraries), 64 words and 33,153 pixels after reload (optional) | | |
 | Simulated direct and compute queue recovery and swap chain recreation (D3DMetal) | | |
 | Three-channel buffers (D3DMetal, 4,992 words in 13 cases) | | |
 | 3D texture reads (16,384 texels across 4 writes) and split setting | | |

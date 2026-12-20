@@ -112,6 +112,7 @@ pub(super) enum Expectation {
         legacy_offsets: bool,
         legacy_split_unknown: bool,
         tiles: bool,
+        library: bool,
         legacy_queue: bool,
         lock_recovery: bool,
         locks: bool,
@@ -201,6 +202,9 @@ impl Expectation {
                 legacy_rgb32: disabled("LARP_METAL_RGB32"),
                 legacy_offsets: disabled("LARP_METAL_SAMPLE_OFFSETS"),
                 legacy_split_unknown: disabled("LARP_METAL_SPLIT_UNKNOWN"),
+                library: command.get_envs().any(|(k, v)| {
+                    k == "LARP_METAL_PIPELINE_LIBRARY" && v.is_some_and(|s| s == "1")
+                }),
                 tiles: command
                     .get_envs()
                     .any(|(k, v)| k == "LARP_METAL_TILES" && v.is_some_and(|s| s == "1")),
@@ -241,6 +245,7 @@ impl Expectation {
                 legacy_offsets,
                 legacy_split_unknown,
                 tiles,
+                library,
                 legacy_queue,
                 lock_recovery,
                 locks,
@@ -283,6 +288,13 @@ impl Expectation {
                     "Packed lighting copy failed or incomplete. Check the guest build and graphics runtime."
                 );
                 let forced = *light_copy && metal;
+                ensure!(
+                    !*library
+                        || (metal
+                            && facts["libraryWords"] == 64
+                            && facts["libraryPixels"] == 33153),
+                    "This driver could not reload the test pipelines. Turn off Pipeline libraries in D3DMetal → Cache and retry."
+                );
                 ensure!(
                     !*tiles || (metal && facts["tileWords"] == 262144),
                     "Sparse geometry needs a successful D3DMetal tier 2 remap check. Turn it off in Buffers and queues and retry."
@@ -637,6 +649,21 @@ mod tests {
         );
         graphics.verify(&metal).unwrap();
         let mut command = Command::new("unused");
+        command.env("LARP_METAL_PIPELINE_LIBRARY", "1");
+        let library = Expectation::new(&command, Action::Graphics)
+            .unwrap()
+            .unwrap();
+        let line = "D3D12: pipeline libraries reloaded 64 words and 33153 pixels.";
+        let reloaded = format!("{line}\n{metal}");
+        library.verify(&reloaded).unwrap();
+        assert!(library.verify(&metal).is_err());
+        assert!(
+            library
+                .verify(&reloaded.replace("33153 pixels.", "33152 pixels."))
+                .is_err()
+        );
+        assert!(library.verify(&format!("{line}\n{reloaded}")).is_err());
+        command.env_remove("LARP_METAL_PIPELINE_LIBRARY");
         command.env("LARP_METAL_TILES", "1");
         let tiles = Expectation::new(&command, Action::Graphics)
             .unwrap()

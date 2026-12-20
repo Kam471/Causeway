@@ -454,6 +454,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_rgb32
             && !old.legacy_queue
             && !old.legacy_index
+            && !old.library
             && !old.legacy_split_unknown
             && !old.tiles
             && !old.legacy_lock_recovery
@@ -516,6 +517,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         || k == "LARP_METAL_RGB32"
         || k == "LARP_METAL_QUEUE_RECOVERY"
         || k == "LARP_METAL_SHADER_INDEX"
+        || k == "LARP_METAL_PIPELINE_LIBRARY"
         || k == "LARP_METAL_SPLIT_UNKNOWN"
         || k == "LARP_METAL_TILES"
         || k == "LARP_METAL_LOCK_RECOVERY"
@@ -557,6 +559,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_rgb32: true,
         legacy_queue: true,
         legacy_index: true,
+        library: true,
         legacy_split_unknown: true,
         tiles: true,
         legacy_lock_recovery: true,
@@ -634,6 +637,15 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_RGB32"], "0");
         assert_eq!(env["LARP_METAL_QUEUE_RECOVERY"], "0");
         assert_eq!(env["LARP_METAL_SHADER_INDEX"], "0");
+        let libraries = matches!(action, Action::Graphics | Action::Play);
+        assert_eq!(
+            env.get("LARP_METAL_PIPELINE_LIBRARY").copied(),
+            libraries.then_some("1")
+        );
+        assert_eq!(
+            env.get("CAUSEWAY_METAL_RUNTIME").map(|v| v.len()),
+            libraries.then_some(64)
+        );
         assert_eq!(env["LARP_METAL_SPLIT_UNKNOWN"], "0");
         assert_eq!(
             env.get("LARP_METAL_TILES").copied(),

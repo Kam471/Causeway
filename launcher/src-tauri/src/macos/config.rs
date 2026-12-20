@@ -11,6 +11,7 @@ use larp_core::{config::MacDirs, ensure_outside_repo, i18n};
 use serde::{Deserialize, Serialize};
 
 mod controls;
+mod library;
 mod upscaler;
 
 use super::drives::Drives;
@@ -94,6 +95,7 @@ pub struct Options {
     pub legacy_rgb32: bool,
     pub legacy_queue: bool,
     pub legacy_index: bool,
+    pub library: bool,
     pub legacy_split_unknown: bool,
     pub tiles: bool,
     pub legacy_lock_recovery: bool,
@@ -390,6 +392,7 @@ impl Profile {
             ensure_outside_repo(dir)?;
         }
         let mut command = Command::new(wine);
+        command.env_remove("CAUSEWAY_METAL_RUNTIME");
         super::crossover::configure(&mut command, dirs, wine, prefix)?;
         command.current_dir(package.join("play")).arg(
             drives
@@ -459,6 +462,11 @@ impl Profile {
             }
             if self.options.legacy_index {
                 command.env("LARP_METAL_SHADER_INDEX", "0");
+            }
+            if self.options.library && library::uses_pipelines(action) {
+                command
+                    .env("LARP_METAL_PIPELINE_LIBRARY", "1")
+                    .env("CAUSEWAY_METAL_RUNTIME", library::stamp(wine, prefix));
             }
             if self.options.legacy_split_unknown {
                 command.env("LARP_METAL_SPLIT_UNKNOWN", "0");

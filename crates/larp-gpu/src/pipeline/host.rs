@@ -743,9 +743,14 @@ fn retry_conservative(
     let made = match refusal_asked(&cs.hash) {
         Some(true) => Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)),
         // SAFETY: the description points at live data; the cached blob outlives the call.
-        _ => super::blobs::pipeline(&blob, "compute", |cached| unsafe {
-            host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-        }),
+        _ => super::blobs::pipeline(
+            &blob,
+            "compute",
+            |lib, key| unsafe { lib.LoadComputePipeline(key, &desc) },
+            |cached| unsafe {
+                host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+            },
+        ),
     };
     match made {
         Ok(pso) => {
@@ -1167,6 +1172,8 @@ impl HostPipeline {
             let made = super::blobs::pipeline(
                 &name,
                 "compute",
+                // SAFETY: the same live signature and code as for creation.
+                |lib, key| unsafe { lib.LoadComputePipeline(key, &desc) },
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
                 |cached| unsafe {
@@ -1348,6 +1355,8 @@ impl HostPipeline {
             super::blobs::pipeline(
                 name,
                 "graphics",
+                // SAFETY: the full descriptor remains live through the call.
+                |lib, key| unsafe { lib.LoadGraphicsPipeline(key, desc) },
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
                 |cached| unsafe {
@@ -1487,6 +1496,9 @@ fn stream_pipeline<S>(
     super::blobs::pipeline(
         name,
         kind,
+        // SAFETY: the original descriptor has no cached subobject and its
+        // stream remains live, including for a mesh pipeline.
+        |lib, key| unsafe { lib.cast::<ID3D12PipelineLibrary1>()?.LoadPipeline(key, &desc) },
         |cached| match cached {
             // SAFETY: the stream holds whole subobjects pointing at live data.
             None => unsafe { device.CreatePipelineState(&desc) },

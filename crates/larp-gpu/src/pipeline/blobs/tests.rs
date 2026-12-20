@@ -15,10 +15,10 @@ const A: WindowsIdentity = WindowsIdentity {
 const BLOB_A: &[u8] = b"driver blob made by A";
 const BLOB_B: &[u8] = b"driver blob made by B";
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // Parallel tests can start on the same Windows clock tick. Reserve
         // the directory exclusively so dropping one never erases another.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -66,7 +66,7 @@ impl Driver {
                 |cached| {
                     let mut calls = self.0.borrow_mut();
                     match cached {
-                        Some(cached) if cached == own => {
+                        Some(cached) if cached.as_ref() == own => {
                             calls.push(Call::Accepted(cached.to_vec()))
                         }
                         Some(cached) => {

@@ -573,6 +573,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep the saved shader list small in memory.',
     detail: 'On D3DMetal, scan the catalog and read a saved shader when a pipeline needs it. Checking every requested record can take longer on slow storage. The cache format stays the same.',
   },
+  LARP_METAL_PIPELINE_LIBRARY: {
+    fps: 'not measured', risk: 'watch', why: 'Drivers vary in how they save and reload pipelines.',
+    speed: 'meh', ...SAME,
+    simple: 'Run D3D12 frame before Play to check library support.',
+    detail: 'Try this when the driver returns empty caches. The first run can take longer and use more disk space. Turn it off to use your previous pipeline folder again.',
+  },
   LARP_METAL_SPLIT_UNKNOWN: {
     fps: 'not measured', risk: 'watch', why: 'An indirect dispatch can ask for more than 65,535 groups along one axis.',
     speed: 'meh', picture: 'meh', pictureText: 'may restore missing tiles',

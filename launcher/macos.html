@@ -486,6 +486,7 @@
           <button id="metal-buffers" aria-pressed="false" aria-controls="buffer-options">Buffers and queues</button>
           <button id="metal-textures" aria-pressed="false" aria-controls="texture-options">Textures</button>
           <button id="metal-images" aria-pressed="false" aria-controls="image-options">Image atomics</button>
+          <button id="metal-cache" aria-pressed="false" aria-controls="cache-options">Cache</button>
         </div>
         <div class="group" id="geometry-options">
           <div class="row">
@@ -529,10 +530,6 @@
           <div class="row">
             <div class="detail"><label for="metal-queue">Recover stopped queues</label><p id="metal-queue-note">Check GPU copies between frames. Try one replacement per stopped queue.</p></div>
             <input type="checkbox" role="switch" id="metal-queue" aria-describedby="metal-queue-note">
-          </div>
-          <div class="row">
-            <div class="detail"><label for="metal-index">Read shaders on demand</label><p id="metal-index-note">Use less memory for saved shader lists. Slow drives may take longer.</p></div>
-            <input type="checkbox" role="switch" id="metal-index" aria-describedby="metal-index-note">
           </div>
           <div class="row">
             <div class="detail"><label for="metal-split-unknown">Split wide tile passes</label><p id="metal-split-unknown-note">Split unknown work into smaller commands to cover the last tiles.</p></div>
@@ -587,6 +584,16 @@
           <div class="row">
             <div class="detail"><label for="metal-lock-recovery">Recover abandoned image locks</label><p id="metal-lock-recovery-note">Check both queues before releasing locks left by a stopped shader.</p></div>
             <input type="checkbox" role="switch" id="metal-lock-recovery" aria-describedby="metal-lock-recovery-note">
+          </div>
+        </div>
+        <div class="group" id="cache-options" hidden>
+          <div class="row">
+            <div class="detail"><label for="metal-index">Read shaders on demand</label><p id="metal-index-note">Use less memory for saved shader lists. Slow drives may take longer.</p></div>
+            <input type="checkbox" role="switch" id="metal-index" aria-describedby="metal-index-note">
+          </div>
+          <div class="row">
+            <div class="detail"><label for="metal-library">Pipeline libraries</label><p id="metal-library-note">Experimental. Run D3D12 frame first. Uses extra disk space.</p></div>
+            <input type="checkbox" role="switch" id="metal-library" aria-describedby="metal-library-note">
           </div>
         </div>
       </div>

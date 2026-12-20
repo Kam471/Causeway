@@ -429,6 +429,7 @@ export const META: Record<string, Meta> = {
   LARP_METAL_RGB32: ['Three-channel buffers', 'display', 'Use the original 12-byte RGB32 elements through raw buffer views on D3DMetal.', INV],
   LARP_METAL_QUEUE_RECOVERY: ['Recover stopped queues', 'display', 'Check GPU copies and replace a stopped D3DMetal queue once.', INV],
   LARP_METAL_SHADER_INDEX: ['Read shaders on demand', 'display', 'Keep an index of saved shaders instead of a second full copy on D3DMetal', INV],
+  LARP_METAL_PIPELINE_LIBRARY: ['Pipeline libraries', 'display', 'Save D3DMetal graphics and compute pipelines in separate libraries', B],
   LARP_METAL_SPLIT_UNKNOWN: ['Split wide tile passes', 'display', 'Split indirect tile work when its width is unknown on D3DMetal', INV],
   LARP_METAL_TILES: ['Sparse geometry', 'display', 'Check and map streamed geometry in 64 KiB tiles on D3DMetal', B],
   LARP_METAL_LOCK_RECOVERY: ['Recover abandoned image locks', 'display', 'Clear locks left behind by interrupted image updates once both queues are idle', INV],

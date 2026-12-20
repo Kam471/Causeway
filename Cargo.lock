@@ -280,6 +280,7 @@ dependencies = [
  "md5",
  "tracing",
  "windows",
+ "windows-core",
  "windows-sys",
  "zlib-rs",
 ]

@@ -12,6 +12,7 @@ anyhow.workspace = true
 larp-metal.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows-core.workspace = true
 # D3DMetal uses the DXC program identifier when looking up compiled shaders.
 md5 = "0.8.1"
 blake3.workspace = true

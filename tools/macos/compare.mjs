@@ -125,6 +125,8 @@ const fields = {
     groupParts: ['Verified group batches', oneOf(2, 4)],
     tileTier: ['Verified tiled resources tier', oneOf(2, 3, 4)],
     tileWords: ['Geometry tile words matched', oneOf(262144)],
+    libraryWords: ['Compute words after library reload', oneOf(64)],
+    libraryPixels: ['Pixels after library reload', oneOf(33153)],
     emulatedAtomics64: ['64-bit image atomic emulation', bool],
     lockBallot: ['Full image lock ballot', bool],
     lockRecovery: ['Shared image lock recovery', bool],

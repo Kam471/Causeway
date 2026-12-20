@@ -517,7 +517,7 @@ command-line verifier runs this step.
 
 #### Read saved shaders on demand
 
-With the D3DMetal profile, **Settings → D3DMetal → Buffers and queues →
+With the D3DMetal profile, **Settings → D3DMetal → Cache →
 Read shaders on demand** applies to startup and the two pipeline modes.
 The guest scans the existing catalog through a 64 KiB buffer and keeps
 each complete entry's location and digest. On first request it reads the
@@ -538,6 +538,40 @@ alternating pairs measured 33,554,952 bytes of catalog payload buffers
 with the full reader and 327,680 bytes with the index. Those sizes exclude
 the index, live shaders and filesystem cache. Startup time, total memory
 and frame rates still need measurements on a Mac.
+
+#### Pipeline libraries
+
+Leave **Settings → D3DMetal → Cache → Pipeline libraries** off for your
+first run. Try it if the driver returns empty pipeline blobs and the same
+pipelines compile on every launch. Turning it on (`LARP_METAL_PIPELINE_LIBRARY=1`)
+asks D3DMetal to serialize a separate D3D12 library for each compiled
+pipeline. The first run starts with a new pipeline folder. This can cost
+disk space and startup time. Translated shaders stay in their existing cache.
+
+1. Run **D3D12 frame** with the switch on. The test releases the original
+   pipelines and their libraries, loads both from serialized bytes, dispatches
+   and draws. Expect **64 words and 33,153 pixels**. A refusal fails this
+   check even if an ordinary compile would work.
+2. If the check passes, compare **Prepare shaders** using the same pipeline
+   mode, then compare repeated launches. Check the guest log for loaded,
+   refused and newly compiled entries. A successful reload alone says
+   nothing about speed.
+3. Turn the switch off to use the previous pipeline folder. Do this after a
+   failure, a hang or slower repeat launches.
+
+Libraries are scoped to the adapter, available driver version and runtime.
+The launcher adds a digest of the macOS build and selected runtime file
+metadata. A command-line guest without that stamp uses a separate scope.
+The guest checks each entry's length, checksum, format, scope and pipeline
+name before giving bytes to the driver. It skips entries over 64 MiB and
+rebuilds a damaged or refused entry on demand. These checks detect mistakes
+and corruption. Use only your own local caches. If the device cannot open
+an empty library, Play and Prepare use the regular cache. PIX captures and
+native Windows always use their usual pipeline paths.
+
+See [WinMac's findings](https://github.com/sahib453/WinMac/blob/9f4adbb9ad80cb4bf98e7a32c2f9fc3ea7dedf98/crates/winmac-gpu/src/pipeline/library.rs)
+on empty libraries and Microsoft's [input lifetime rules](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device1-createpipelinelibrary).
+Actual D3DMetal load times and disk use still need measurement on a Mac.
 
 ### Use a CrossOver bottle
 

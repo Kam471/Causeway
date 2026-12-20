@@ -26,6 +26,7 @@ mod composite;
 mod depth;
 mod images;
 mod lighting;
+mod library;
 mod sampling;
 mod rgb;
 mod volume;
@@ -380,10 +381,14 @@ pub(crate) unsafe fn submit_lists<T>(
     Ok(keep)
 }
 
-fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature) -> Result<ID3D12PipelineState> {
+fn pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    library: Option<&crate::pipeline::metal_library::Library>,
+) -> Result<ID3D12PipelineState> {
     let vs = host::compile(SOURCE, s!("vertex"), s!("vs_5_0")).context("compile vertex shader")?;
     let ps = host::compile(SOURCE, s!("pixel"), s!("ps_5_0")).context("compile pixel shader")?;
-    draw_pipeline(device, root, &vs, &ps, &[])
+    draw_pipeline(device, root, &vs, &ps, &[], library)
 }
 
 fn draw_pipeline(
@@ -392,6 +397,7 @@ fn draw_pipeline(
     vs: &[u8],
     ps: &[u8],
     gs: &[u8],
+    library: Option<&crate::pipeline::metal_library::Library>,
 ) -> Result<ID3D12PipelineState> {
     let code = |b: &[u8]| D3D12_SHADER_BYTECODE {
         pShaderBytecode: b.as_ptr().cast(),
@@ -419,7 +425,14 @@ fn draw_pipeline(
     desc.RTVFormats[0] = FORMAT;
     desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
     // SAFETY: the shader buffers and the root signature outlive this call.
-    Ok(unsafe { device.CreateGraphicsPipelineState(&desc) }?)
+    let pso = unsafe { device.CreateGraphicsPipelineState(&desc) }?;
+    if let Some(library) = library {
+        return Ok(library.roundtrip("graphics", &[vs, ps, gs], pso, |lib, key| {
+            // SAFETY: the original shader bytes and root are still live.
+            unsafe { lib.LoadGraphicsPipeline(key, &desc) }
+        })?);
+    }
+    Ok(pso)
 }
 
 enum Geometry {
@@ -442,7 +455,7 @@ fn triangle_probe(device: &ID3D12Device, queue: &ID3D12CommandQueue) -> Result<(
     let (gs, ps) = metal.triangle_pair(&vs, &source, &original, false)
         .context("link geometry and pixel shaders")?;
     let root = host::root_signature_from_params(device, &[])?;
-    let pipeline = draw_pipeline(device, &root, &vs, &ps, &gs).context("triangle weight pipeline")?;
+    let pipeline = draw_pipeline(device, &root, &vs, &ps, &gs, None).context("triangle weight pipeline")?;
     let indices = upload(device, &[0, 1, 2, 1, 3, 2])?;
     draw_frame(
         device, queue, &root, &pipeline, Geometry::Triangle(indices), None,
@@ -522,7 +535,7 @@ fn mesh_probe(
 
 fn draw(device: &ID3D12Device, window: Option<&Window>) -> Result<()> {
     let root = host::root_signature_from_params(device, &[]).context("empty root signature")?;
-    let pipeline = pipeline(device, &root).context("graphics pipeline")?;
+    let pipeline = pipeline(device, &root, None).context("graphics pipeline")?;
     // SAFETY: The direct queue and window both outlive the entire flip chain.
     let mut queue: ID3D12CommandQueue = unsafe {
         device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -886,6 +899,12 @@ pub fn check(present: bool) -> Result<()> {
     let rays = crate::rt::choice::configure(caps);
     println!("D3D12: ray walk mode {}.", rays.label());
     let mut missing = caps.missing();
+    if crate::pipeline::metal_library::requested()
+        && let Err(error) = library::check(&device, false)
+    {
+        println!("D3D12: pipeline library unavailable. Disable Pipeline libraries. {error:#}");
+        missing.push("reusable pipeline libraries");
+    }
     if crate::sparse::metal::requested() {
         match crate::sparse::metal::check(&device) {
             Ok(tier) => println!("D3D12: geometry tiles tier {tier} verified 262144 words."),
@@ -1067,6 +1086,7 @@ fn warp_checks_translated_mesh() -> Result<()> {
         D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device)?;
     }
     let device = device.context("no WARP device")?;
+    library::check(&device, true)?;
     crate::sparse::metal::warp(&device)?;
     budget::check(&device)?;
     check_compute_queue(&device)?;
