@@ -44,6 +44,9 @@ try {
       resolution: '1920x1080', upscaler: 'DLSS', upscalerScale: '0.5', hdr: 'off', rayTracing: 'full',
       fgPresentedEachLast: 2, fgResult39Episodes: 0, fgResult39Lines: 0, rrFallbacks: 0, frameWarpWarped: 0,
     }))
+    runs[0].fgSamples = 100
+    runs[0].fgSingle = 5
+    runs[0].longestHitchMs = 161
     runs[0].perf = {
       busyMs: 60000, generatingTargetMs: 60000, singleMs: 3000, longestSingleMs: 3000, overMs: 18000,
       singleOverMs: 2000, lowestMarginMib: -256, baseFps: 54, reportedFps: 101, p95Ms: 24, p99Ms: 32,
@@ -285,7 +288,13 @@ try {
   assert.match(await page.innerText('[data-recap] .run-health output'), /256 MiB over at 01:42/)
   await fits()
   assert.match(await page.innerText('.run-metrics'), /\+8\.0/)
+  assert.equal(await page.locator('#compare-extra').isVisible(), false)
+  await action('compare-details').click()
+  assert.equal(await page.locator('#compare-extra').isVisible(), true)
   await action('swap-runs').click()
+  assert.equal(await page.locator('#compare-extra').isVisible(), true)
+  await action('compare-details').click()
+  assert.equal(await page.locator('#compare-extra').isVisible(), false)
   assert.match(await page.innerText('.run-metrics'), /-8\.0/)
   await page.selectOption('#compare-baseline', { index: 2 })
   assert.match(await page.innerText('.run-metrics'), /\+4\.0/)

@@ -199,6 +199,13 @@
 .run-match span { color: var(--fg-muted); }
 .run-match strong { font-weight: 600; color: var(--fg); }
 .run-match button { margin-left: auto; }
+.run-metrics tbody[hidden] { display: none; }
+.run-footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin-top: 10px; }
+.run-footer details { margin-left: auto; }
+.run-footer details[open] { width: 100%; }
+.run-footer summary { cursor: pointer; font-size: 13px; color: var(--fg-muted); }
+.run-footer summary:hover, .run-footer summary:focus-visible { color: var(--fg); }
+.run-footer summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .run-pickers { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: start; }
 .run-pickers label { display: grid; gap: 6px; min-width: 0; }
 .run-pickers label span { color: var(--fg-muted); font-weight: 600; font-size: 13px; }

@@ -2704,9 +2704,10 @@ function editSessionHtml(r: SessionRecap, label: string) {
   </div>`
 }
 
+let expandedComparison = false
 function renderRunComparison(): string {
   const view = keptHistory()
-  return comparisonHtml(view.visible, running(), pickedRuns, esc, view.label)
+  return comparisonHtml(view.visible, running(), pickedRuns, esc, view.label, expandedComparison)
 }
 
 function changeComparison(side: keyof Pair | 'swap', value = ''): void {
@@ -7007,6 +7008,15 @@ async function runAction(name: string, btn: HTMLButtonElement): Promise<void> {
         }
       }
       break
+    case 'compare-details': {
+      const extra = el('compare-extra')
+      if (!extra) break
+      expandedComparison = extra.hidden
+      extra.hidden = !expandedComparison
+      btn.setAttribute('aria-expanded', String(expandedComparison))
+      btn.textContent = expandedComparison ? 'Show highlights' : 'Show ' + btn.dataset.count + ' more metrics'
+      break
+    }
     case 'compare-export': {
       const runs = comparisonRuns(keptHistory().visible, running())
       const selected = (id: string) => {

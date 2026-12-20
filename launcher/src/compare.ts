@@ -4,7 +4,7 @@ import { reflexTiming, requestedMode, slowShare, spanText, submissionGroups } fr
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
-type Metric = { label: string; a: Value; b: Value; digits: number }
+type Metric = { primary?: boolean; label: string; a: Value; b: Value; digits: number }
 const valid = (v: Value) => v != null && Number.isFinite(v) && v >= 0 ? v : null
 
 export function sessionId(r: SessionRecap): string {
@@ -36,9 +36,9 @@ export function resolvePair(runs: SessionRecap[], picked?: Pair) {
 export function comparison(a: SessionRecap, b: SessionRecap) {
   const rate = (r: SessionRecap) => r.seconds > 0 ? valid(r.hitches * 60 / r.seconds) : null
   const metrics: Metric[] = [
-    { label: 'Median FPS', a: valid(a.fpsMedian), b: valid(b.fpsMedian), digits: 1 },
-    { label: '10th percentile FPS', a: valid(a.fpsLow), b: valid(b.fpsLow), digits: 1 },
-    { label: 'Hitches / min', a: rate(a), b: rate(b), digits: 2 },
+    { primary: true, label: 'Median FPS', a: valid(a.fpsMedian), b: valid(b.fpsMedian), digits: 1 },
+    { primary: !a.perf || !b.perf, label: '10th percentile FPS', a: valid(a.fpsLow), b: valid(b.fpsLow), digits: 1 },
+    { primary: !a.perf || !b.perf, label: 'Hitches / min', a: rate(a), b: rate(b), digits: 2 },
   ]
   if (a.longestHitchMs != null || b.longestHitchMs != null) {
     metrics.push({ label: 'Longest hitch (ms)', a: valid(a.longestHitchMs ?? null), b: valid(b.longestHitchMs ?? null), digits: 0 })
@@ -50,11 +50,11 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
       metrics.push({ label: 'Loaded frames over 50 ms (%)', a: slowShare(a.perf), b: slowShare(b.perf), digits: 2 })
     }
     metrics.push(
-      { label: 'Base FPS under load', a: valid(a.perf?.baseFps ?? null), b: valid(b.perf?.baseFps ?? null), digits: 1 },
-      { label: 'Output FPS under load', a: valid(a.perf?.reportedFps ?? null), b: valid(b.perf?.reportedFps ?? null), digits: 1 },
-      { label: 'Loaded p95 (ms)', a: valid(a.perf?.p95Ms ?? null), b: valid(b.perf?.p95Ms ?? null), digits: 1 },
+      { primary: true, label: 'Base FPS under load', a: valid(a.perf?.baseFps ?? null), b: valid(b.perf?.baseFps ?? null), digits: 1 },
+      { primary: true, label: 'Output FPS under load', a: valid(a.perf?.reportedFps ?? null), b: valid(b.perf?.reportedFps ?? null), digits: 1 },
+      { primary: true, label: 'Loaded p95 (ms)', a: valid(a.perf?.p95Ms ?? null), b: valid(b.perf?.p95Ms ?? null), digits: 1 },
       { label: 'Loaded p99 (ms)', a: valid(a.perf?.p99Ms ?? null), b: valid(b.perf?.p99Ms ?? null), digits: 1 },
-      { label: 'Loaded time at 1× (%)', a: valid(share(a)), b: valid(share(b)), digits: 1 },
+      { primary: !!(a.perf?.singleMs || b.perf?.singleMs), label: 'Loaded time at 1× (%)', a: valid(share(a)), b: valid(share(b)), digits: 1 },
     )
   }
   if (oneA !== null || oneB !== null) {
@@ -95,7 +95,7 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
       const x = first.find(g => g.provider + ' ' + g.target + '×' === key)
       const y = second.find(g => g.provider + ' ' + g.target + '×' === key)
       if (x?.p95Ms == null && y?.p95Ms == null) continue
-      metrics.push({ label: key + ' gap p95 (ms)', a: x?.p95Ms ?? null, b: y?.p95Ms ?? null, digits: 1 })
+      metrics.push({ primary: true, label: key + ' gap p95 (ms)', a: x?.p95Ms ?? null, b: y?.p95Ms ?? null, digits: 1 })
       if (x && y && x.count >= 100 && y.count >= 100) {
         metrics.push({ label: key + ' under 4 ms (%)', a: 100 * x.short / x.count, b: 100 * y.short / y.count, digits: 1 },
           { label: key + ' over 16.67 ms (%)', a: 100 * x.long / x.count, b: 100 * y.long / y.count, digits: 1 })
@@ -106,7 +106,7 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   const rtA = reflexTiming(a.perf), rtB = reflexTiming(b.perf)
   if (rtA || rtB) {
     metrics.push(
-      { label: 'Reflex median (ms)', a: rtA?.median ?? null, b: rtB?.median ?? null, digits: 1 },
+      { primary: true, label: 'Reflex median (ms)', a: rtA?.median ?? null, b: rtB?.median ?? null, digits: 1 },
       { label: 'Reflex p95 (ms)', a: rtA?.p95 ?? null, b: rtB?.p95 ?? null, digits: 1 },
     )
     notes.push('Reflex covers simulation start to GPU completion. Values average ' +
@@ -186,7 +186,7 @@ function runDetail(r: SessionRecap): string {
 }
 
 export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: Pair | undefined, esc: (v: unknown) => string,
-  localName: (r: SessionRecap) => string = () => ''): string {
+  localName: (r: SessionRecap) => string = () => '', all = false): string {
   const runs = comparisonRuns(sessions, live)
   const pair = resolvePair(runs, picked)
   if (!pair) return '<p class="cw-ro">Run comparison needs two logs with FPS samples. The active run is excluded.</p>'
@@ -198,6 +198,14 @@ export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: 
     </select><small>${esc(runDetail(selected))}</small></label>`
   const meter = (v: Value, max: number, digits: number) =>
     `<td><span>${number(v, digits)}</span><div aria-hidden="true"><i style="width:${max && v !== null ? 100 * v / max : 0}%"></i></div></td>`
+  const highlights = metrics.filter(m => m.primary)
+  const extra = metrics.filter(m => !m.primary)
+  const expanded = all || extra.length < 3
+  const row = (m: Metric) => {
+    const max = Math.max(m.a ?? 0, m.b ?? 0)
+    return `<tr><th scope="row">${m.label}</th>${meter(m.a, max, m.digits)}${meter(m.b, max, m.digits)}<td>${deltaText(m)}</td></tr>`
+  }
+  const disclosure = extra.length < 3 ? '' : `<button class="btn sm ghost" type="button" data-action="compare-details" aria-controls="compare-extra" aria-expanded="${expanded}" data-count="${extra.length}">${expanded ? 'Show highlights' : 'Show ' + extra.length + ' more metrics'}</button>`
   return `<div class="run-pickers">
     ${picker('baseline', 'Baseline', a, b)}
     <button class="btn sm" type="button" data-action="swap-runs" aria-label="Swap sessions" title="Swap sessions">⇄</button>
@@ -212,10 +220,14 @@ export function comparisonHtml(sessions: SessionRecap[], live: boolean, picked: 
   ${traceHtml(a, b)}
   <table class="run-metrics">
     <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Comparison</th><th scope="col">Change</th></tr></thead>
-    <tbody>${metrics.map(m => {
-      const max = Math.max(m.a ?? 0, m.b ?? 0)
-      return `<tr><th scope="row">${m.label}</th>${meter(m.a, max, m.digits)}${meter(m.b, max, m.digits)}<td>${deltaText(m)}</td></tr>`
-    }).join('')}</tbody>
+    <tbody>${highlights.map(row).join('')}</tbody>
+    <tbody id="compare-extra"${expanded ? '' : ' hidden'}>${extra.map(row).join('')}</tbody>
   </table>
-  <p class="cw-ro run-caution">${notes.join(' ')} Output FPS includes generated frames. Base FPS and the traces count rendered frames. Compare the same route with a warm shader cache. Two runs alone cannot establish a cause.</p>`
+  <div class="run-footer">
+    ${disclosure}
+    <details>
+      <summary>How to read this</summary>
+      <p class="cw-ro run-caution">${notes.join(' ')} Output FPS includes generated frames. Base FPS and the traces count rendered frames. Compare the same route with a warm shader cache. Two runs alone cannot establish a cause.</p>
+    </details>
+  </div>`
 }
