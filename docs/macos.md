@@ -1099,6 +1099,41 @@ to fill the Wine display. Choose **In-game setting** to leave window mode alone.
 These options take effect on the next Play. They leave the fixed test sizes in
 **D3D12 frame** alone.
 
+### Choose an upscaler
+
+**Settings → Game → Upscaler** applies on the next Play. **Layer default**
+leaves the choice to the guest. **Game upscaler** keeps the game's own path.
+Both work without extra libraries. Output resolution and the final image
+limit remain separate settings.
+
+FSR is an optional experiment with the Windows guest. The Mac test kit
+does not supply AMD libraries. A trusted Causeway package can provide both
+`amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` in
+`play/bin/fsr`. Refresh the launcher after installing the runtime. It
+checks for regular x64 DLLs inside the selected package. The header check
+cannot verify their source, version, dependencies or driver support.
+Only choose FSR if you trust that package.
+
+| FSR mode | Render size per side |
+| --- | ---: |
+| Ultra Performance | One third |
+| Performance | 50% |
+| Balanced | 58% |
+| Quality | Two thirds |
+| Ultra Quality | 77% |
+| Native AA | 100% on Series X, Quality on Series S |
+
+The percentages apply before upscaling. The guest rounds dimensions to
+multiples of 16. A smaller size can soften fine detail. **Native AA**
+uses the most memory. Check the in-game settings for the active upscaler.
+The guest can fall back when FSR is unavailable on the selected device.
+Frame generation stays independent.
+
+Only an explicit FSR choice on **Play** passes this folder through Wine.
+Changing the package resets the FSR selection. If either DLL goes missing,
+choose **Layer default** before playing. The import, preparation and hardware
+checks never request this runtime. FSR still needs verification on a Mac.
+
 ### Limit the final image
 
 **Settings → D3DMetal → Textures → Presentation limit** bounds the final

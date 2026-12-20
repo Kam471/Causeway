@@ -126,8 +126,15 @@ async fn mac_forget(desktop: State<'_, Desktop>, selection: Selection) -> Rpc<Ov
 }
 
 #[tauri::command]
-async fn mac_options(desktop: State<'_, Desktop>, options: Options) -> Rpc<Overview> {
-    desktop.edit(|p| p.options = options).map_err(message)
+async fn mac_options(
+    desktop: State<'_, Desktop>,
+    expected_package: Option<std::path::PathBuf>,
+    previous: Options,
+    options: Options,
+) -> Rpc<Overview> {
+    desktop
+        .options(expected_package.as_deref(), previous, options)
+        .map_err(message)
 }
 
 #[derive(Deserialize)]

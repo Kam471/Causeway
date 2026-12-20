@@ -47,6 +47,7 @@ struct Overview {
     rosetta: bool,
     crossover: bool,
     backup_override: Option<bool>,
+    fsr_available: bool,
     resolutions: Vec<&'static str>,
     languages: Vec<(&'static str, &'static str)>,
     locations: Vec<Location>,
@@ -95,6 +96,7 @@ impl Desktop {
             rosetta: rosetta::available(),
             crossover: profile.crossover(),
             backup_override: saves::backup_override(),
+            fsr_available: profile.fsr_available(),
             resolutions: larp_core::display::OUTPUTS
                 .iter()
                 .map(|mode| mode.name)
@@ -106,13 +108,39 @@ impl Desktop {
     }
 
     fn edit(&self, change: impl FnOnce(&mut Profile)) -> Result<Overview> {
+        self.edit_checked(|profile| {
+            change(profile);
+            Ok(())
+        })
+    }
+
+    /// Compare the selection *under* the file lock. A stale window must not
+    /// restore permission for FSR after a package change in another window.
+    fn options(
+        &self,
+        expected_package: Option<&std::path::Path>,
+        previous: Options,
+        options: Options,
+    ) -> Result<Overview> {
+        self.edit_checked(|profile| {
+            anyhow::ensure!(
+                profile.slot(config::Selection::Package).as_deref() == expected_package
+                    && profile.options == previous,
+                "The package or settings changed in another window. Refresh and try again."
+            );
+            profile.options = options;
+            Ok(())
+        })
+    }
+
+    fn edit_checked(&self, change: impl FnOnce(&mut Profile) -> Result<()>) -> Result<Overview> {
         let _lock = self
             .session
             .try_lock()
             .map_err(|_| anyhow::anyhow!("Wait for the current operation to finish."))?;
         let _guard = session::profile_lock(&self.dirs)?;
         let mut profile = Profile::load(&self.dirs)?;
-        change(&mut profile);
+        change(&mut profile)?;
         profile.save(&self.dirs)?;
         self.overview()
     }

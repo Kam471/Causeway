@@ -299,6 +299,21 @@
             <option value="40">40 FPS</option><option value="60">60 FPS</option></select>
         </div>
         <div class="row">
+          <div class="detail"><label for="upscaler">Upscaler</label><p id="upscaler-note">Choose the upscaler for the next launch.</p></div>
+          <select id="upscaler" aria-describedby="upscaler-note">
+            <option value="layer">Layer default</option>
+            <option value="game">Game upscaler</option>
+            <optgroup label="FSR from this package" disabled>
+              <option value="fsrUltraPerformance">FSR · Ultra Performance</option>
+              <option value="fsrPerformance">FSR · Performance</option>
+              <option value="fsrBalanced">FSR · Balanced</option>
+              <option value="fsrQuality">FSR · Quality</option>
+              <option value="fsrUltraQuality">FSR · Ultra Quality</option>
+              <option value="fsrNative">FSR · Native AA</option>
+            </optgroup>
+          </select>
+        </div>
+        <div class="row">
           <label for="language">In-game menu language</label>
           <select id="language"><option value="">Layer default</option></select>
         </div>

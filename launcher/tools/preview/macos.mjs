@@ -29,7 +29,7 @@ try {
       },
       resolutions: ['3840x2160', '3440x1440', '2880x1800', '2560x1600', '2560x1440', '1920x1080', '1664x936', '1280x720'],
       languages: [['en', 'English'], ['fr', 'Français']],
-      options: { seriesS: false, intro: false, language: null, frameRate: null,
+      options: { seriesS: false, intro: false, language: null, frameRate: null, upscaler: 'layer',
         controls: { layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
       d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, legacyWeights: false, legacyTriangle: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, legacyOffsets: false, lightCopy: false, presentMax: null, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, borderless: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
@@ -53,7 +53,10 @@ try {
         switch (name) {
           case 'plugin:event|listen': return 1
           case 'mac_screen': return window.mock.screen
-          case 'mac_overview': overview.backup_override = window.mock.backupOverride ?? null; break
+          case 'mac_overview':
+            overview.backup_override = window.mock.backupOverride ?? null
+            overview.fsr_available = !!window.mock.fsrAvailable
+            break
           case 'mac_status': return structuredClone(session)
           case 'mac_check_status': return structuredClone(checks)
           case 'mac_run_checks': {
@@ -228,9 +231,30 @@ try {
   await page.selectOption('#console-model', 's')
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
-    { seriesS: true, language: 'fr', intro: true, frameRate: 40,
+    { seriesS: true, language: 'fr', intro: true, frameRate: 40, upscaler: 'layer',
       controls: { layout: 'auto', throttle: null, triggerKeys: false, flightMouse: false, padWake: false, deadzone: false, hidePointer: false, padMenu: false },
       d3dMetal: false, sharedLimits: false, legacyMemory: false, legacyShaders: false, legacyMesh: false, legacyLink: false, legacyReplay: false, legacyWeights: false, legacyTriangle: false, rayWalks: 'auto', legacyViews: false, legacyRgb32: false, legacyQueue: false, legacyLockRecovery: false, legacyVolume: false, legacySize: false, legacyOffsets: false, lightCopy: false, presentMax: null, legacyAtomics: false, legacyBallot: false, umax: false, legacyStores: false, legacyTls: false, legacyZero: false, legacyClwb: false, splitWide: false, legacyFocus: false, legacyKeys: false, legacyPressure: false, legacyBudget: false, legacyOutput: false, applePads: false, appleRumble: false, backupBeforePlay: false, legacyReports: false, stereoMix: false, legacyAvx: false, resolution: null, borderless: null, rayTracing: null })
+  assert.equal(await page.inputValue('#upscaler'), 'layer')
+  assert.match(await text('#upscaler-note'), /not found/)
+  assert.equal(await page.locator('#upscaler optgroup').getAttribute('disabled'), '')
+  await page.selectOption('#upscaler', 'game')
+  const switched = (await calls('mac_options')).at(-1).args
+  assert.equal(switched.previous.upscaler, 'layer')
+  assert.equal(switched.options.upscaler, 'game')
+  assert.equal(switched.expectedPackage, null)
+  await mock({ fsrAvailable: true })
+  await menu('refresh')
+  await page.waitForFunction(() => !document.querySelector('#upscaler optgroup').disabled)
+  await page.selectOption('#upscaler', 'fsrNative')
+  assert.match(await text('#upscaler-note'), /Series S will use FSR Quality/)
+  await page.selectOption('#upscaler', 'fsrBalanced')
+  assert.equal((await calls('mac_options')).at(-1).args.options.upscaler, 'fsrBalanced')
+  await mock({ fsrAvailable: false })
+  await menu('refresh')
+  await page.waitForFunction(() => document.querySelector('#upscaler optgroup').disabled)
+  assert.match(await text('#upscaler-note'), /FSR is unavailable/)
+  await page.selectOption('#upscaler', 'layer')
+  await fits()
   assert.equal(await page.isChecked('#apple-pressure'), true)
   await click('#apple-pressure')
   assert.equal((await calls('mac_options')).at(-1).args.options.legacyPressure, true)
@@ -586,7 +610,7 @@ try {
   await click('#baseline')
   await fits()
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
-    { seriesS: true, language: 'fr', intro: true, frameRate: 30,
+    { seriesS: true, language: 'fr', intro: true, frameRate: 30, upscaler: 'layer',
       controls: { layout: 'pc', throttle: 500, triggerKeys: true, flightMouse: true, padWake: true, deadzone: true, hidePointer: true, padMenu: true },
       d3dMetal: true, sharedLimits: true, legacyMemory: true, legacyShaders: true, legacyMesh: true, legacyLink: true, legacyReplay: true, legacyWeights: true, legacyTriangle: true, rayWalks: 'software', legacyViews: true, legacyRgb32: true, legacyQueue: true, legacyLockRecovery: true, legacyVolume: true, legacySize: true, legacyOffsets: true, lightCopy: true, presentMax: 1080, legacyAtomics: true, legacyBallot: true, umax: true, legacyStores: true, legacyTls: true, legacyZero: true, legacyClwb: true, splitWide: true, legacyFocus: true, legacyKeys: true, legacyPressure: true, legacyBudget: true, legacyOutput: true, applePads: true, appleRumble: true, backupBeforePlay: false, legacyReports: true, stereoMix: true, legacyAvx: true, resolution: '1280x720', borderless: true, rayTracing: 'off' })
   await menu('settings')

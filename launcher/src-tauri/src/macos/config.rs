@@ -11,6 +11,7 @@ use larp_core::{config::MacDirs, ensure_outside_repo, i18n};
 use serde::{Deserialize, Serialize};
 
 mod controls;
+mod upscaler;
 
 use super::drives::Drives;
 use super::hardware::{Limits, hardware};
@@ -121,6 +122,7 @@ pub struct Options {
     pub shared_limits: bool,
     pub resolution: Option<String>,
     pub borderless: Option<bool>,
+    pub upscaler: upscaler::Upscaler,
     pub ray_tracing: Option<String>,
 }
 
@@ -253,6 +255,9 @@ impl Profile {
     }
 
     pub fn choose(&mut self, selection: Selection, path: Option<PathBuf>) {
+        if selection == Selection::Package && self.package != path {
+            self.options.upscaler.forget_runtime();
+        }
         let slot = match selection {
             Selection::Game => &mut self.game,
             Selection::Package => &mut self.package,
@@ -583,6 +588,9 @@ impl Profile {
         }
         command.arg("--execute");
         self.options.controls.apply(&mut command);
+        self.options
+            .upscaler
+            .apply(&mut command, &drives, package, self.options.series_s)?;
         if self.options.series_s {
             command.args(["--console", "series-s"]);
         }
@@ -636,6 +644,10 @@ impl Profile {
 // Check only the DOS and NT header fields needed to reject a wrong executable.
 // Do not load a game image into memory or claim that this verifies its build.
 pub(super) fn check_pe(path: &Path) -> Result<()> {
+    pe_characteristics(path).map(|_| ())
+}
+
+fn pe_characteristics(path: &Path) -> Result<u16> {
     ensure_outside_repo(path)?;
     ensure!(path.is_file(), "File not found.");
     let mut file = File::open(path)?;
@@ -652,5 +664,5 @@ pub(super) fn check_pe(path: &Path) -> Result<()> {
             && u16::from_le_bytes([nt[24], nt[25]]) == 0x20b,
         "Expected an x64 Windows executable."
     );
-    Ok(())
+    Ok(u16::from_le_bytes([nt[22], nt[23]]))
 }

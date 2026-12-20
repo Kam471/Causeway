@@ -24,6 +24,7 @@ type Options = {
   legacyMesh: boolean; legacyLink: boolean; legacyReplay: boolean; legacyWeights: boolean; legacyTriangle: boolean; legacyViews: boolean; legacyRgb32: boolean; legacyQueue: boolean; legacyLockRecovery: boolean; legacyVolume: boolean; legacySize: boolean; legacyOffsets: boolean; lightCopy: boolean; legacyAtomics: boolean; legacyBallot: boolean; umax: boolean; legacyStores: boolean; legacyTls: boolean; legacyZero: boolean; legacyClwb: boolean; splitWide: boolean; legacyFocus: boolean; legacyKeys: boolean; legacyPressure: boolean; legacyBudget: boolean; legacyOutput: boolean; applePads: boolean; appleRumble: boolean; legacyReports: boolean; stereoMix: boolean; legacyAvx: boolean
   resolution: string | null; borderless: boolean | null; rayTracing: string | null
   presentMax: 720 | 1080 | 1440 | null
+  upscaler: 'layer' | 'game' | 'fsrUltraPerformance' | 'fsrPerformance' | 'fsrBalanced' | 'fsrQuality' | 'fsrUltraQuality' | 'fsrNative'
   rayWalks: 'auto' | 'software' | 'requireDxr'
 }
 type Overview = {
@@ -32,6 +33,7 @@ type Overview = {
   rosetta: boolean
   crossover: boolean
   backup_override: boolean | null
+  fsr_available: boolean
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   resolutions: string[]
   languages: [string, string][]
@@ -245,6 +247,15 @@ function render(snapshot: Overview) {
   select('language').value = snapshot.options.language ?? ''
   select('rate').value = String(snapshot.options.frameRate ?? '')
   select('console-model').value = snapshot.options.seriesS ? 's' : 'x'
+  const { upscaler, seriesS } = snapshot.options
+  select('upscaler').querySelector('optgroup')!.disabled = !snapshot.fsr_available
+  select('upscaler').value = upscaler
+  $('upscaler-note').textContent = upscaler === 'game' ? 'Use the game’s own upscaler without FSR.'
+    : !snapshot.fsr_available ? upscaler === 'layer' ? 'Optional FSR libraries were not found in this package.'
+      : 'FSR is unavailable. Choose Layer default or check play/bin/fsr before playing.'
+    : upscaler === 'fsrNative' && seriesS ? 'Native AA needs Series X. Series S will use FSR Quality.'
+    : upscaler === 'layer' ? 'Select FSR only if you trust the libraries in this package.'
+    : 'Play will load FSR from this package if supported. Frame generation stays separate.'
   $<HTMLInputElement>('intro').checked = snapshot.options.intro
   controls()
 }
@@ -475,6 +486,14 @@ function runMetal() {
   })
 }
 
+function saveProfile(options: Options) {
+  if (!overview) throw new Error('Refresh to load the current settings.')
+  return invoke<Overview>('mac_options', {
+    options, previous: overview.options,
+    expectedPackage: overview.locations.find(x => x.selection === 'package')?.path ?? null,
+  })
+}
+
 function saveOptions(baseline = false) {
   const options: Options = {
     controls: {
@@ -490,6 +509,7 @@ function saveOptions(baseline = false) {
     backupBeforePlay: overview?.backup_override != null
       ? overview.options.backupBeforePlay : $<HTMLInputElement>('backup-before-play').checked,
     seriesS: select('console-model').value === 's',
+    upscaler: select('upscaler').value as Options['upscaler'],
     frameRate: Number(select('rate').value) || null,
     language: select('language').value || null,
     intro: $<HTMLInputElement>('intro').checked,
@@ -536,7 +556,7 @@ function saveOptions(baseline = false) {
   }
   if (baseline) Object.assign(options, { seriesS: true, resolution: '1280x720', frameRate: 30, rayTracing: 'off' })
   void task('options', async () => {
-    render(await invoke<Overview>('mac_options', { options }))
+    render(await saveProfile(options))
     $('saved').textContent = $('mac-saved').textContent = baseline
       ? 'Saved Series S, 720p, 30 FPS and ray tracing off.'
       : 'Saved on this Mac for the next launch.'
