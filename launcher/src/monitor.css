@@ -80,3 +80,6 @@
   #monitor-inspect span { left: 0; right: auto; transform: translateX(-10%); white-space: normal; width: 110px; }
   #monitor-inspect.near-end span { left: auto; right: 0; transform: translateX(10%); }
 }
+
+#cw-monitor [data-monitor="gaps"][hidden] { display: none }
+#cw-monitor .monitor-head { flex-wrap: wrap }

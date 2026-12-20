@@ -343,3 +343,26 @@ test('comparisons exclude round-tripped duplicates, live Windows names and cappe
   assert.equal(c.metrics.find(m => m.label.includes('time at 1×'))?.b, 0)
   assert.equal(c.metrics.find(m => m.label.includes('p95'))?.a, 44.6)
 })
+
+test('DXGI gap history preserves exact thresholds, exports numeric bands and matches generator plus target', () => {
+  const gaps = { count: 1100, short: 220, long: 110, peakUs: 20016 }
+  const group = { ...gaps, provider: 'NGX', target: 4, medianMs: 8.5, p95Ms: 18.6, p99Ms: 19.2 }
+  const sample = { ...load, submissions: [group], bands: [{ ...load.bands[0], gaps }, load.bands[1]] }
+  assert.match(healthLine(sample), /NGX 4× target · DXGI gap p95 18.6 ms/)
+  assert.match(runHealth(sample, 1), /Longest output gap/)
+  assert.match(bandText(sample, 0), /220 under 4 ms, 110 over 16.67 ms/)
+  assert.doesNotMatch(bandText(sample, 1), /output gaps/)
+  assert.match(healthCsv(sample), /1100,220,110,20\.016\r\n140,220,30000,19000,20000,,,,\r\n$/)
+  assert.doesNotMatch(healthCsv(load), /dxgi/)
+  assert.doesNotMatch(runHealth({ ...sample, submissions: [{ ...group, provider: '<raw>' }] }, 1), /raw|output gaps</)
+  const improved = { ...group, p95Ms: 11.1, p99Ms: 12.5, short: 0 }
+  const compare = g => comparison(base({ perf: sample }), base({ perf: { ...sample, submissions: [g] } }))
+  const same = compare(improved)
+  assert.equal(same.metrics.find(x => x.label === 'NGX 4× gap p95 (ms)')?.b, 11.1)
+  assert.equal(same.metrics.find(x => x.label.includes('under 4 ms'))?.a, 20)
+  assert.equal(same.metrics.find(x => x.label.includes('under 4 ms'))?.b, 0)
+  const diff = compare({ ...improved, target: 3 })
+  assert.equal(diff.metrics.find(x => x.label === 'NGX 4× gap p95 (ms)')?.b, null)
+  assert.equal(diff.metrics.find(x => x.label === 'NGX 3× gap p95 (ms)')?.a, null)
+  assert.match(diff.notes.join(' '), /Display timing is unavailable/)
+})

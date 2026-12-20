@@ -42,6 +42,13 @@ export async function verifyQuietGame(browser, url, mock) {
       const original = api.invoke
       api.invoke = async (cmd, args) => {
         if (cmd !== 'read_log') return original(cmd, args)
+        if (window.testGaps) {
+          const at = new Date().toISOString()
+          return { stamp: 'gaps', exists: true, offset: 20, reset: true, lines: [
+            at + '  INFO larp_gpu::pacing: v1 path=NGX target=4 us=' + Array(25).fill('8333,799,16900,8100').join(','),
+            at + '  INFO larp_gpu::monitor: v1 render=29.00 output=116.00 path=NGX target=4 focus=1 gpu=93 vram=8600/15000 us=34000,35000',
+          ] }
+        }
         return { stamp: 'quiet', exists: true, offset: 10, reset: true, lines: [
           new Date().toISOString() + '  INFO larp_gpu::monitor: v1 render=29.00 output=116.00 path=Streamline target=4 focus=1 gpu=88 vram=8400/15000 us=34000,35000',
         ] }
@@ -50,6 +57,18 @@ export async function verifyQuietGame(browser, url, mock) {
     await page.waitForFunction(() => document.querySelector('#monitor-metrics')?.textContent.includes('116.0'))
     assert.match(await page.innerText('#rail-status-text'), /29 FPS/)
     assert.equal(await page.evaluate(() => window.navChanges), 0)
+    const gaps = page.locator('[data-monitor="gaps"]')
+    assert.equal(await gaps.isVisible(), false)
+    await page.evaluate(() => { window.testGaps = true })
+    await gaps.click()
+    await page.waitForSelector('#monitor-key:has-text("DXGI")')
+    assert.match(await page.innerText('#monitor-details'), /100 output gaps/)
+    assert.match(await page.innerText('#monitor-details'), /16\.90 ms/)
+    await page.locator('#monitor-plot').press('End')
+    assert.match(await page.innerText('#monitor-inspect'), /8\.10 ms/)
+    await page.evaluate(() => { window.testGaps = false })
+    await gaps.waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('[data-monitor="time"]').getAttribute('aria-pressed'), 'true')
     await page.click('#tab-settings')
     await page.click('#section-activity')
     const toggle = page.locator('[data-pref="quietGame"]')

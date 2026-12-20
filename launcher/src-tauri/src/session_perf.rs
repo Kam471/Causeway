@@ -4,6 +4,8 @@
 use chrono::NaiveDateTime;
 use serde::Serialize;
 
+mod gaps;
+
 const MAX_BINS: usize = 96;
 const FIRST_WIDTH: u32 = 5;
 const WARMUP: u32 = 60;
@@ -88,6 +90,8 @@ pub struct Band {
     reported_frames: f64,
     over50: u64,
     longest_us: u32,
+    #[serde(skip_serializing_if = "gaps::Counts::empty")]
+    gaps: gaps::Counts,
     #[serde(skip_serializing_if = "Reflex::empty")]
     reflex: Reflex,
 }
@@ -95,7 +99,10 @@ pub struct Band {
 impl Band {
     fn record_memory(&mut self, sample: Memory, ms: u64) {
         self.memory_ms += ms;
-        if self.tightest.is_none_or(|old| sample.margin() < old.margin()) {
+        if self
+            .tightest
+            .is_none_or(|old| sample.margin() < old.margin())
+        {
             self.tightest = Some(sample);
         }
     }
@@ -113,6 +120,7 @@ impl Band {
         self.over50 += other.over50;
         self.longest_us = self.longest_us.max(other.longest_us);
         self.reflex.merge(other.reflex);
+        self.gaps.merge(other.gaps);
     }
 }
 
@@ -136,6 +144,8 @@ pub struct SessionPerf {
     pub start_offset: u32,
     pub bin_width: u32,
     pub bands: Vec<Band>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    submissions: Vec<gaps::Group>,
     #[serde(skip_serializing_if = "Reflex::empty")]
     reflex: Reflex,
 }
@@ -151,6 +161,7 @@ pub struct PerfAccumulator {
     output: f64,
     histogram: Vec<u32>,
     summary: SessionPerf,
+    submissions: gaps::Samples,
 }
 
 fn at(stamp: &str) -> Option<i64> {
@@ -162,7 +173,8 @@ fn at(stamp: &str) -> Option<i64> {
     )
 }
 
-struct Row {
+struct Row<'a> {
+    path: &'a str,
     base: f64,
     output: f64,
     target: u32,
@@ -173,7 +185,7 @@ struct Row {
     n: usize,
 }
 
-fn parse(msg: &str) -> Option<Row> {
+fn parse(msg: &str) -> Option<Row<'_>> {
     if msg.len() > 4096 {
         return None;
     }
@@ -196,11 +208,16 @@ fn parse(msg: &str) -> Option<Row> {
         return None;
     }
     let mut row = Row {
+        path: provider,
         base,
         output,
         target: if provider == "Off" { 1 } else { target },
         busy: focus == "1" && gpu >= i16::from(MIN_GPU),
-        memory: (budget != 0).then_some(Memory { used_mib: used, budget_mib: budget, second: 0 }),
+        memory: (budget != 0).then_some(Memory {
+            used_mib: used,
+            budget_mib: budget,
+            second: 0,
+        }),
         span: 0,
         times: [0; 240],
         n: 0,
@@ -249,8 +266,18 @@ impl PerfAccumulator {
         }
     }
 
+    pub fn submissions(&mut self, stamp: &str, msg: &str) {
+        self.submissions.queue(stamp, msg);
+    }
+
     pub fn push(&mut self, stamp: &str, msg: &str) {
-        let (Some(t), Some(row)) = (at(stamp), parse(msg)) else {
+        self.record(stamp, msg);
+        // A missing or rejected row cannot leave a batch for the next one.
+        self.submissions.discard();
+    }
+
+    fn record(&mut self, stamp: &str, msg: &str) {
+        let (Some(t), Some(row)) = (stamp.get(..19).and_then(at), parse(msg)) else {
             return;
         };
         let start = *self.first.get_or_insert(t);
@@ -293,6 +320,8 @@ impl PerfAccumulator {
         let bin = (x / s.bin_width) as usize;
         s.bands.resize(bin + 1, Band::default());
         let band = &mut s.bands[bin];
+        self.submissions
+            .record(stamp, row.path, row.target, &mut band.gaps);
         let ms = (row.span + 500) / 1000;
         let single = row.target > 1 && (0.98..=1.02).contains(&(row.output / row.base));
         s.busy_ms += ms;
@@ -357,6 +386,7 @@ impl PerfAccumulator {
         };
         s.p95_ms = percentile(95);
         s.p99_ms = percentile(99);
+        s.submissions = self.submissions.finish();
         Some(s)
     }
 }
@@ -366,6 +396,87 @@ mod tests {
     use super::*;
     const ONE: &str = "v1 render=4.00 output=4.00 path=Streamline target=4 focus=1 gpu=95 vram=6000/5700 us=100000,200000,300000,400000";
     const TIMING: &str = "Reflex latency over 64 reports: PC latency, the game's part (sim start to GPU render end) median 44100 us, p95 59000 us; sim start to present start median 30251 us, p95 48900 us; present end to GPU render end no samples";
+
+    #[test]
+    fn submission_batches_follow_focus_busy_provider_target_and_time() {
+        let mut p = PerfAccumulator::default();
+        let ngx = ONE.replace("Streamline", "NGX");
+        let batch = "v1 path=NGX target=4 us=1,3999,4000,16666,16667,1000000";
+        let mut pair = |start: &str, end: &str, data: &str, meter: &str| {
+            p.submissions(&format!("2026-01-01T00:{start}Z"), data);
+            p.push(&format!("2026-01-01T00:{end}Z"), meter);
+        };
+        pair("00:00.0", "00:00.01", batch, &ngx); // warmup
+        pair("01:00.0", "01:00.1", batch, ONE);
+        pair(
+            "01:01.0",
+            "01:01.1",
+            batch,
+            &ngx.replace("4 focus", "3 focus"),
+        );
+        pair(
+            "01:02.0",
+            "01:02.1",
+            batch,
+            &ngx.replace("focus=1", "focus=0"),
+        );
+        pair(
+            "01:03.0",
+            "01:03.1",
+            batch,
+            &ngx.replace("gpu=95", "gpu=45"),
+        );
+        pair("01:04.0", "01:04.200001", batch, &ngx);
+        pair("01:05.9", "01:06.1", batch, &ngx);
+        pair("01:05.9", "01:06.1", batch, &ngx); // same batch twice
+        pair("01:07.2", "01:07.11", batch, &ngx);
+        pair("01:08.0", "01:08.1", batch, "bad");
+        p.push("2026-01-01T00:01:08.11Z", &ngx);
+        p.push("2026-01-01T01:00:00Z", &ngx);
+        let stats = p.finish().unwrap();
+        assert_eq!(stats.submissions.len(), 1);
+        let json = serde_json::to_value(stats).unwrap();
+        let g = &json["submissions"][0];
+        assert_eq!(g["provider"], "NGX");
+        assert_eq!(g["count"], 6);
+        assert_eq!(g["short"], 2);
+        assert_eq!(g["long"], 2);
+        assert_eq!(g["medianMs"], 4.);
+        assert!(g["p95Ms"].is_null());
+        assert_eq!(json["bands"][0]["gaps"]["peakUs"], 1_000_000);
+    }
+
+    #[test]
+    fn submission_percentiles_use_all_samples_and_split_changed_multipliers() {
+        let mut p = PerfAccumulator::default();
+        p.push("2026-01-01T00:00:00", ONE);
+        let meter = ONE.replace("Streamline", "FSR");
+        let list = |n| std::iter::repeat_n("8000", n).collect::<Vec<_>>().join(",");
+        for bad in ["0", "1,", "1000001", "-1", "+12", &list(241)] {
+            p.submissions(
+                "2026-01-01T00:01:00Z",
+                &format!("v1 path=FSR target=4 us={bad}"),
+            );
+            p.push("2026-01-01T00:01:00Z", &meter);
+        }
+        for (i, values) in [list(96), "17500,18000,19000,20000".into(), list(240)]
+            .iter()
+            .enumerate()
+        {
+            let t = format!("2026-01-01T00:01:0{}Z", i + 1);
+            let target = if i == 2 { "3" } else { "4" };
+            p.submissions(&t, &format!("v1 path=FSR target={target} us={values}"));
+            p.push(&t, &meter.replace("target=4", &format!("target={target}")));
+        }
+        let json = serde_json::to_value(p.finish().unwrap()).unwrap();
+        let groups = json["submissions"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["count"], 240);
+        assert_eq!(groups[1]["count"], 100);
+        assert_eq!(groups[1]["p95Ms"], 8.);
+        assert_eq!(groups[1]["p99Ms"], 19.);
+        assert_eq!(json["bands"][0]["gaps"]["count"], 340);
+    }
 
     #[test]
     fn driver_reports_require_recent_sustained_load_and_survive_coarsening() {
@@ -461,14 +572,24 @@ mod tests {
             ("00:01:10", "0/0"),
             ("01:03:00", "11500/11712"),
         ] {
-            p.push(&format!("2026-01-01T{at}"), &ONE.replace("6000/5700", usage));
+            p.push(
+                &format!("2026-01-01T{at}"),
+                &ONE.replace("6000/5700", usage),
+            );
         }
         let s = p.finish().unwrap();
         assert!(s.bin_width > FIRST_WIDTH);
         assert_eq!(s.lowest_margin_mib, Some(-600));
         assert_eq!(s.busy_ms, 5000);
         assert_eq!(s.over_ms, 2000);
-        assert_eq!(s.bands[0].tightest, Some(Memory { used_mib: 10000, budget_mib: 9400, second: 61 }));
+        assert_eq!(
+            s.bands[0].tightest,
+            Some(Memory {
+                used_mib: 10000,
+                budget_mib: 9400,
+                second: 61
+            })
+        );
         assert_eq!(s.bands.iter().map(|b| b.memory_ms).sum::<u64>(), 4000);
         assert_eq!(s.bands.iter().filter(|b| b.tightest.is_some()).count(), 2);
     }

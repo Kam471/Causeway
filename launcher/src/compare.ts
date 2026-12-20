@@ -1,6 +1,6 @@
 import type { SessionRecap } from './recap.ts'
 import { formatDuration, formatWhen, singleShare } from './recap.ts'
-import { reflexTiming, slowShare } from './run-health.ts'
+import { reflexTiming, slowShare, submissionGroups } from './run-health.ts'
 
 type Value = number | null
 export type Pair = { baseline: string; candidate: string }
@@ -69,6 +69,21 @@ export function comparison(a: SessionRecap, b: SessionRecap) {
   ]
   const changed = fields.filter(([, x, y]) => x && y && x !== y)
   const notes: string[] = []
+  const first = submissionGroups(a.perf), second = submissionGroups(b.perf)
+  if (first.length || second.length) {
+    const keys = new Set([...first, ...second].map(g => g.provider + ' ' + g.target + '×'))
+    for (const key of keys) {
+      const x = first.find(g => g.provider + ' ' + g.target + '×' === key)
+      const y = second.find(g => g.provider + ' ' + g.target + '×' === key)
+      if (x?.p95Ms == null && y?.p95Ms == null) continue
+      metrics.push({ label: key + ' gap p95 (ms)', a: x?.p95Ms ?? null, b: y?.p95Ms ?? null, digits: 1 })
+      if (x && y && x.count >= 100 && y.count >= 100) {
+        metrics.push({ label: key + ' under 4 ms (%)', a: 100 * x.short / x.count, b: 100 * y.short / y.count, digits: 1 },
+          { label: key + ' over 16.67 ms (%)', a: 100 * x.long / x.count, b: 100 * y.long / y.count, digits: 1 })
+      }
+    }
+    notes.push('Output gaps measure CPU time between accepted DXGI calls for each generation target. Streamline handles its own intermediate frames. Display timing is unavailable.')
+  }
   const rtA = reflexTiming(a.perf), rtB = reflexTiming(b.perf)
   if (rtA || rtB) {
     metrics.push(

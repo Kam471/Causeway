@@ -195,8 +195,14 @@ impl Acc {
             }
             _ => {}
         }
-        if target == "larp_gpu::monitor" {
-            self.perf.push(m.stamp, msg);
+        if matches!(target, "larp_gpu::monitor" | "larp_gpu::pacing") {
+            // Keep sub-second precision only for pairing the two lines.
+            let stamp = line.split_ascii_whitespace().next().unwrap_or(m.stamp);
+            if target == "larp_gpu::monitor" {
+                self.perf.push(stamp, msg);
+            } else {
+                self.perf.submissions(stamp, msg);
+            }
             return;
         }
         if target == "larp_gpu::reflex" && msg.starts_with("Reflex latency over ") {

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { budgetNote, envelope, frameTrace, isFresh, MonitorBuffer, parseReading, parseReflex, summary } from '../src/monitor-data.ts'
+import { budgetNote, envelope, frameTrace, isFresh, MonitorBuffer, parseGaps, parseReading, parseReflex, submissionStats, summary } from '../src/monitor-data.ts'
 
 const values = 'v1 render=29.80 output=30.10 path=Streamline target=4 focus=0 gpu=95 vram=12346/15110 us=33000,34122,30211'
 const current = (at: number) => parseReading(at, 'larp_gpu::monitor', values)!
@@ -138,4 +138,52 @@ test('a missing period breaks the trace, log timestamp jitter cannot reverse it'
   assert.equal(trace.filter(p=>p.gap).length, 1)
   assert.ok(envelope(trace,2).some(p=>p.gap))
   assert.ok(frameTrace([current(2000),current(16988)],15).every(p=>p.at > 1988))
+})
+
+const gaps = 'v1 path=NGX target=4 us=' + Array(6).fill('8500,800,17300,8450').join(',')
+const ngx = (at: number) => ({ ...current(at), provider: 'NGX', focus: true })
+
+test('output gaps use actual submissions, never inferred Streamline intervals', () => {
+  const b = new MonitorBuffer()
+  b.submissions(10, gaps)
+  b.push(ngx(11))
+  b.freeze()
+  b.push(ngx(1011))
+  const sample = submissionStats(b.view(15), 15)!
+  assert.equal(sample.count, 24)
+  assert.equal(sample.short, 6)
+  assert.equal(sample.long, 6)
+  assert.equal(sample.median, 8.45)
+  assert.equal(sample.p95, 17.3)
+  assert.deepEqual(b.view(15)[0].times, [33,34.122,30.211])
+  b.freeze()
+  assert.equal(submissionStats(b.view(15), 15), undefined)
+  for (const line of [gaps.replace('NGX', 'Streamline'), gaps + ',', gaps + '0,0',
+    gaps.replace('800', '1000001'), gaps + ',12'.repeat(241), gaps.replace('4 us', '9 us')]) {
+    assert.equal(parseGaps(0, line), undefined)
+  }
+  assert.equal(parseGaps(Number.NaN, gaps), undefined)
+})
+
+test('a gap batch cannot cross a focus, generator, multiplier, time or log boundary', () => {
+  for (const row of [current(110), { ...ngx(110), focus: false }, { ...ngx(110), target: 2 },
+    { ...ngx(110), provider: 'FSR' }, ngx(500), ngx(99)]) {
+    const b = new MonitorBuffer()
+    b.submissions(100, gaps)
+    b.push(row)
+    assert.equal(b.latest?.gaps, undefined)
+  }
+  const b = new MonitorBuffer()
+  b.submissions(101, gaps)
+  b.clear()
+  b.push(ngx(111))
+  assert.equal(b.latest?.gaps, undefined)
+  for (const t of [200,1200,2200]) {
+    b.submissions(t, gaps)
+    b.push(ngx(t))
+  }
+  assert.equal(submissionStats(b.view(60), 60)?.count, 72)
+  b.submissions(5200, gaps)
+  b.push(ngx(5200))
+  assert.equal(submissionStats(b.view(60), 60)?.count, 24)
 })

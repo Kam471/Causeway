@@ -1,6 +1,6 @@
 // The launcher monitor reads the console's local tail. No file polling,
 // graphics hooks or new timers of its own.
-import { budgetNote, envelope, frameTrace, isFresh, MonitorBuffer, parseReading, summary } from './monitor-data'
+import { budgetNote, envelope, frameTrace, isFresh, MonitorBuffer, parseReading, submissionStats, summary } from './monitor-data'
 import type { MonitorChart, MonitorRange, Point, Reading } from './monitor-data'
 import type { LogLine } from './types'
 import './monitor.css'
@@ -22,6 +22,10 @@ export function readMonitor(raw: string[], parsed: LogLine[], reset: boolean): R
   }
   for (let i = 0; i < parsed.length; i++) {
     const line = parsed[i]
+    if (line.target === 'larp_gpu::pacing') {
+      buffer.submissions(Date.parse(raw[i].split(/\s+/, 1)[0]), line.text)
+      continue
+    }
     if (line.target === 'larp_gpu::reflex') {
       buffer.driver(Date.parse(raw[i].split(/\s+/, 1)[0]), line.text)
       continue
@@ -51,7 +55,7 @@ export function monitorHtml(controls: string, timing = '', layout = ''): string 
     <section class="monitor-graph" aria-label="Recent performance">
       <div class="monitor-head">
         <div class="segmented" role="group" aria-label="Chart">
-          ${button('time', 'Frame time')}${button('fps', 'FPS')}
+          ${button('time', 'Frame time')}${button('fps', 'FPS')}${button('gaps', 'Output gaps')}
         </div>
         <div class="segmented" role="group" aria-label="Time range">
           ${button('15', '15 s')}${button('30', '30 s')}${button('60', '60 s')}
@@ -87,11 +91,11 @@ function graph(rows: Reading[], trace: Point[], raw: boolean): string {
     return '<p class="monitor-blank">Start the game to see frame times here. You can leave this page open on a second screen.</p>'
   }
   end = rows.at(-1)!.at
-  lines = chart === 'time' ? [trace] : [fpsTrace(rows, false), ...(raw ? [fpsTrace(rows, true)] : [])]
+  lines = chart !== 'fps' ? [trace] : [fpsTrace(rows, false), ...(raw ? [fpsTrace(rows, true)] : [])]
   const high = lines.reduce((max, line) => line.reduce((v, p) => Math.max(v, p.value), max), 0)
-  const unit = chart === 'time' ? 'ms' : 'FPS'
+  const unit = chart !== 'fps' ? 'ms' : 'FPS'
   // Long loads should stay visible without flattening every gameplay frame.
-  const scale = chart === 'time' ? Math.max(50, Math.min(150, Math.ceil(high / 25) * 25)) : Math.max(60, Math.ceil(high / 30) * 30)
+  const scale = chart === 'gaps' ? Math.min(100, Math.max(24, Math.ceil(high / 12) * 12)) : chart === 'time' ? Math.max(50, Math.min(150, Math.ceil(high / 25) * 25)) : Math.max(60, Math.ceil(high / 30) * 30)
   const x = (at: number) => Math.max(0, 1000 * (1 - (end - at) / (range * 1000)))
   const y = (value: number) => 192 - Math.min(value / scale, 1) * 184
   const ticks = [scale, scale * 2 / 3, scale / 3, 0]
@@ -99,7 +103,7 @@ function graph(rows: Reading[], trace: Point[], raw: boolean): string {
   const label = ticks.map(t => `<span style="top:${y(t)/2}%">${fmt(t, 0)}</span>`).join('')
   const strokes = lines.map((line, index) => {
     const points = envelope(line, 650)
-    const color = index ? 'out' : 'base'
+    const color = index || chart === 'gaps' ? 'out' : 'base'
     let d = '', flags = ''
     for (const p of points) {
       const u = x(p.at).toFixed(1), v = y(p.value).toFixed(1)
@@ -108,12 +112,12 @@ function graph(rows: Reading[], trace: Point[], raw: boolean): string {
     }
     if (!points.length) return ''
     const first = points[0], last = points.at(-1)!
-    const shade = (index || points.some(p => p.gap)) ? '' :
+    const shade = (index || chart === 'gaps' || points.some(p => p.gap)) ? '' :
       `<path fill="url(#monitor-fill)" d="${d}L${x(last.at)} 192H${x(first.at)}Z"/>`
     return `${shade}<path class="monitor-line ${color}" d="${d}"/>${flags}<circle class="${color}" cx="${x(last.at)}" cy="${y(last.value)}" r="3"/>`
   }).join('')
   return `<div class="monitor-scale" aria-hidden="true">${label}</div>
-    <svg viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-label="${chart === 'time' ? 'Frame times' : 'FPS'} over the last ${range} seconds. Maximum ${fmt(high)} ${unit}.">
+    <svg viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-label="${chart === 'time' ? 'Frame times' : chart === 'gaps' ? 'Output submission intervals' : 'FPS'} over the last ${range} seconds. Maximum ${fmt(high)} ${unit}.">
       <defs><linearGradient id="monitor-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity=".24"/><stop offset="100%" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>
       <g class="monitor-grid">${grid}</g>${strokes}
     </svg>${high > scale ? `<span class="monitor-over">Peaks above ${scale} ms marked</span>` : ''}`
@@ -130,7 +134,7 @@ function inspect(): void {
   marker.style.left = `${percent}%`
   marker.classList.toggle('near-end', percent >= 53)
   const extra = lines[1]?.[cursor!]
-  const stats = chart === 'time' ? `${fmt(value.value, 2)} ms` : `${fmt(value.value)} FPS${extra ? ` · ${fmt(extra.value)} out` : ''}`
+  const stats = chart !== 'fps' ? `${fmt(value.value, 2)} ms` : `${fmt(value.value)} FPS${extra ? ` · ${fmt(extra.value)} out` : ''}`
   marker.firstElementChild!.textContent = `−${fmt((end - value.at)/1000, 2)} s   ${stats}`
 }
 
@@ -144,6 +148,7 @@ function report(): string {
   const row = rows.at(-1)
   if (!row) return ''
   const m = summary(rows, frameTrace(rows, range))
+  const gaps = submissionStats(rows, range)
   return [
     `Causeway · ${buffer.frozen ? 'Frozen' : 'Latest'} reading at ${time(row.at)}`,
     `Rendered ${fmt(row.fps)} FPS · ${fmt(row.ms)} ms/frame`,
@@ -153,6 +158,7 @@ function report(): string {
       `${m.count} frame times in the last ${range} s · 1% low ${fmt(m.low1)} FPS · 0.1% low ${fmt(m.low01)} FPS`,
       `P99 ${fmt(m.p99)} ms · longest ${fmt(m.max)} ms · over 50 ms ${m.long ?? '—'}`,
       `GPU busy estimate ${fmt(row.gpu, 0)}% · local VRAM ${row.vram ? `${row.vram.used}/${row.vram.budget} MiB` : '—'}`,
+      ...(gaps ? [`${gaps.count} DXGI submission intervals · median ${fmt(gaps.median, 2)} ms · p95 ${fmt(gaps.p95, 2)} ms · under 4 ms ${gaps.short} · over 16.67 ms ${gaps.long}`] : []),
       ...(budgetNote(row) ? [budgetNote(row)] : []),
       ...(row.reflex ? ['Reflex, simulation start to GPU completion at ' + time(row.reflex.at) +
         ' · median ' + fmt(row.reflex.median) + ' ms · p95 ' + fmt(row.reflex.p95) + ' ms'] : []),
@@ -173,8 +179,11 @@ export function refreshMonitor(running: boolean, force = false): void {
   const out = (name: string, html: string) => { root.querySelector<HTMLElement>('#monitor-' + name)!.innerHTML = html }
   const trace = frameTrace(rows, range)
   const m = summary(rows, trace)
+  const gaps = submissionStats(rows, range)
+  if (!gaps && chart === 'gaps') { chart = 'time'; cursor = null }
   for (const b of root.querySelectorAll<HTMLButtonElement>('[data-monitor]')) {
     const kind = b.dataset.monitor!
+    if (kind === 'gaps') b.hidden = !gaps
     if (kind === 'copy' || kind === 'freeze') b.disabled = !row
     if (kind === 'freeze') b.textContent = buffer.frozen ? 'Resume' : 'Freeze'
     if (kind !== 'copy') b.setAttribute('aria-pressed', String(kind === 'freeze' ? buffer.frozen : kind === chart || kind === String(range)))
@@ -190,12 +199,17 @@ export function refreshMonitor(running: boolean, force = false): void {
     stat('1% low', fmt(m.low1), 'FPS', 'Rate of the slowest 1% of rendered frames. Needs 100 frames.'),
     stat('0.1% low', fmt(m.low01), 'FPS', 'Rate of the slowest 0.1% of rendered frames. Needs 1,000 frames.'),
   ].join(''))
-  out('key', chart === 'time' ? `<span class="base">${m.raw ? 'Rendered frame time' : 'Average frame time'} (ms)</span>` :
+  out('key', chart === 'gaps' ? '<span class="out">Time between DXGI submissions (ms)</span>' :
+    chart === 'time' ? `<span class="base">${m.raw ? 'Rendered frame time' : 'Average frame time'} (ms)</span>` :
     '<span class="base">Rendered FPS</span>' + (m.raw ? '<span class="out">Reported output FPS</span>' : ''))
-  out('svg', graph(rows, trace, m.raw))
+  out('svg', graph(rows, chart === 'gaps' && gaps ? gaps.trace : trace, m.raw))
   out('axis', row ? `<span>−${range} s</span><span>−${range/2} s</span><span>${buffer.frozen || !running || !fresh ? time(row.at) : 'Now'}</span>` : '')
   const memory = row?.vram
   const pressure = row && budgetNote(row)
+  const pacing = gaps ? `<div class="monitor-intervals" title="Consecutive accepted DXGI calls with this provider and multiplier. These are CPU submission times.">
+    <span>${gaps.count.toLocaleString()} output gaps</span>
+    <span>Median <b>${fmt(gaps.median, 2)} ms</b></span><span>p95 <b>${fmt(gaps.p95, 2)} ms</b></span>
+    <span>&lt; 4 ms <b>${gaps.short}</b></span><span>&gt; 16.67 ms <b>${gaps.long}</b></span></div>` : ''
   const timing = row?.reflex
   const reflex = timing ? '<div class="monitor-intervals" title="Simulation start to GPU completion. Excludes device and display delay.">' +
     '<span>Reflex · sim to GPU</span><span>Median <b>' + fmt(timing.median) + ' ms</b></span>' +
@@ -205,6 +219,7 @@ export function refreshMonitor(running: boolean, force = false): void {
       <span>99th percentile <b>${fmt(m.p99)} ms</b></span>
       <span>Longest <b>${fmt(m.max)} ms</b></span><span>Over 50 ms <b>${m.long ?? '—'}</b></span>
     </div>
+    ${pacing}
     ${reflex}
     <div class="monitor-load">
       ${gauge('GPU busy', row.gpu == null ? '—' : row.gpu + '%', row.gpu == null ? null : row.gpu / 100, 'Estimated from how long the game kept GPU work queued')}
@@ -227,7 +242,7 @@ export function wireMonitor(running: () => boolean, notice: (s: string, bad?: bo
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-monitor]')
     if (!button || button.disabled) return
     const what = button.dataset.monitor
-    if (what === 'time' || what === 'fps') chart = what
+    if (what === 'time' || what === 'fps' || what === 'gaps') chart = what
     else if (what === '15' || what === '30' || what === '60') range = Number(what) as MonitorRange
     else if (what === 'freeze') buffer.freeze()
     else if (what === 'copy') {
