@@ -38,6 +38,7 @@ cargo test --workspace --all-features --locked
 cargo build --release --locked -p larp
 target/release/larp --help
 target/release/larp config
+target/release/larp shader-check
 target/release/larp metal-info
 target/release/larp metal-check
 target/release/larp metal-draw
@@ -136,6 +137,51 @@ The offline CLI respects `LARP_GAME_DIR`, `LARP_DATA_DIR` and `LARP_CACHE_DIR`. 
 uses its own Mac folders and removes inherited `LARP_*` values from the Wine command.
 It leaves Windows `launcher.json`, `game-dir.txt`, `options.ini` and PowerShell scripts alone.
 Keep game files, prefixes and outputs outside the checkout. See the [asset policy](asset-policy.md).
+
+### Check shader translation offline
+
+On macOS and Linux, `target/release/larp shader-check` creates 24 synthetic
+programs in memory. It checks the DXIL containers, stage identifiers and
+pipeline metadata. The set covers linked mesh and depth programs, pixel
+output, direct and batched compute replay, indirect arguments, ray preparation
+and traversal, 3D textures, writable mip dimensions, three-channel buffers
+and both 64-bit image update paths. It needs no files from a game, Wine,
+graphics driver or external compiler. The [portable kit](macos-kit.md)
+runs this check with `Tools/larp`.
+
+For a second check, point `CAUSEWAY_DXV` at a trusted native Microsoft DXIL
+validator executable. Use absolute paths. This is optional. No executable is
+searched for or downloaded.
+
+```sh
+export CAUSEWAY_DXV="/absolute/path/to/dxv"
+target/release/larp shader-check --validate
+```
+
+If your toolkit supplies a DXC library with `IDxcValidator`, build the
+local adapter instead. Leave both variables set for the command.
+
+```sh
+export CAUSEWAY_DXC_LIBRARY="/absolute/path/to/libdxcompiler.dylib"
+bash tools/macos/build-dxc-tool.sh
+export CAUSEWAY_DXV="$PWD/target/guest/bin/dxc-library"
+target/release/larp shader-check --validate
+```
+
+The adapter prefers Apple Silicon and uses Rosetta for an Intel-only library.
+The same script on Linux supports `libdxcompiler.so` and `libdxil.so` for
+validation. A compiler-only library may lack the validation interface.
+A validation request checks a good and a bad input first. The validator
+receives the emitted bytes on standard input through a temporary file unlinked
+before use. Only select tools you trust with those bytes. No signed output is kept.
+
+With the same environment, run `cargo test --locked -p larp-shader` for
+the wider synthetic suite, or `target/release/larp translate --validate PATH`
+for a local batch. On macOS and Linux validation defaults to at most four workers.
+Use `--jobs 1` to limit memory use. A validation run fails if it emits no
+programs or if any emitted program fails validation. Review translation failures
+separately. Pipeline creation and checking actual GPU results still require
+the Windows runtime. Unset `CAUSEWAY_DXV` and `CAUSEWAY_DXC_LIBRARY` when done.
 
 ### Build a test guest
 
@@ -796,7 +842,7 @@ of x86-64 game code on Arm are separate projects.
 
 | Boundary | Current code and blocker | Next acceptance test |
 | --- | --- | --- |
-| Build and CLI | [Cargo flags](../.cargo/config.toml) target MSVC. [The build script](../apps/larp/build.rs) exports Agility symbols, delay-loads Windows DLLs and runs DXC for Windows only. Native `inspect`, `lib-exports`, `shader-info` and `translate` work offline. | Exercise a synthetic PE and shader corpus on both hosts. Compare decoded structures and DXIL emission. Pipeline validation, replacements and view-heap overrides still need Windows. |
+| Build and CLI | [Cargo flags](../.cargo/config.toml) target MSVC. [The build script](../apps/larp/build.rs) exports Agility symbols, delay-loads Windows DLLs and runs DXC for Windows only. Native `inspect`, `lib-exports`, `shader-info` and `translate` work offline. | Exercise a synthetic PE and shader corpus on both hosts. Compare decoded structures and DXIL emission with [native validation](#check-shader-translation-offline). Pipeline creation, replacements and view-heap overrides still need Windows. |
 | Loader and CPU | [Image preparation](../crates/larp-loader/src/prepare.rs) is portable. The [loader](../crates/larp-loader/src/windows.rs) relies on Windows mapping, relocations, TLS, exception handling, executable memory and the x64 ABI. | Compare `guest-check --loader` on each Mac. The small program exercises the loader separately from game startup, which can also involve imports from other modules and larger memory allocations. |
 | Runtime | [HLE](../crates/larp-hle/src/win32.rs) routes imports to Win32 and uses Windows file and memory APIs, controller input, HID and WASAPI. Raw mouse packet accounting and co-op log parsing have portable tests. | Probe path, file, clock, allocation and thread semantics. Test keyboard focus, Fn keys, hotkeys, controller reconnects and audio with synthetic events. |
 | Graphics | [GPU host](../crates/larp-gpu/src/win32.rs) uses DXGI, D3D12, D3D12 Memory Allocator and Windows-specific queues, fences and presentation. The software driver under Wine 10 on Linux passed the synthetic draw, fence, readback, Present and swap chain resizing checks at feature level 11.0. It lacks the required 12.0 device, SM 6.6 and enhanced barriers. | Run the same check through D3DMetal and record the capabilities separately on each Mac. Verify real presentation and resizing on a display. |

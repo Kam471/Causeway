@@ -49,19 +49,7 @@ if [[ -n ${CAUSEWAY_DXC_LIBRARY:-} ]]; then
   # The compiler is a build-host tool, independent of the guest target.
   # Never scan app bundles or change the installed toolkit.
   export CAUSEWAY_HELPER_DXC="$bin/dxc-library"
-  flags=(-std=c++17 -O2 -Wall -Wextra -Werror tools/macos/dxc-library.cpp -o "$CAUSEWAY_HELPER_DXC")
-  if [[ $(uname -s) == Darwin ]]; then
-    arch=arm64
-    if ! lipo "$CAUSEWAY_DXC_LIBRARY" -verify_arch arm64 2>/dev/null; then
-      lipo "$CAUSEWAY_DXC_LIBRARY" -verify_arch x86_64 ||
-        fail "The DXC library needs an arm64 or x86_64 slice."
-      arch=x86_64
-      echo "The selected DXC library is Intel-only. The build tool will need Rosetta."
-    fi
-    xcrun clang++ -arch "$arch" "${flags[@]}"
-  else
-    c++ "${flags[@]}" -ldl
-  fi
+  bash tools/macos/build-dxc-tool.sh
 fi
 if [[ -n ${CAUSEWAY_HELPER_DXC:-} ]]; then
   echo "Building both sizes of the layer's parallel argument clamp with the selected DXC."

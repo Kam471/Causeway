@@ -139,6 +139,9 @@ export function verify({ home, wine, rosetta = false, audio = false, loader = fa
     })
   }
   if (armCLI) {
+    step('Offline shaders', cli, ['shader-check'], {
+      accept: text => text.trim() === 'Offline shaders: 24 synthetic programs checked.',
+    })
     step('Hardware', cli, ['metal-info'], { accept(text) {
       report.hardware = hardware(text)
       return text.includes('Unified memory ') && !text.includes('No default Metal device')

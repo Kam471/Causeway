@@ -180,7 +180,7 @@ pub fn run(
 ) -> Result<()> {
     #[cfg(not(windows))]
     {
-        anyhow::ensure!(!validate && !pipelines, "DXIL validation and D3D12 pipelines require Windows");
+        anyhow::ensure!(!pipelines, "D3D12 pipeline creation requires Windows");
         anyhow::ensure!(std::env::var_os("LARP_EMIT_DUMP").is_none(), "LARP_EMIT_DUMP is available only in the Windows tools");
         println!("Offline DXIL emission without Windows shader replacements");
     }
@@ -198,7 +198,11 @@ pub fn run(
     if let Some(n) = std::env::var("LARP_HOST_MIN_WAVE").ok().and_then(|v| v.parse().ok()) {
         larp_shader::emit::set_host_min_wave(n);
     }
+    #[cfg(unix)]
+    let native = validate.then(Validator::checked).transpose().map_err(anyhow::Error::msg)?;
+    #[cfg(not(unix))]
     let dll = validate.then(Validator::default_path).flatten();
+    #[cfg(not(unix))]
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
         println!(
@@ -213,6 +217,12 @@ pub fn run(
     }
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    // Each external validation starts a DXC process. Bound the default
+    // fanout on large machines. An explicit --jobs takes precedence.
+    #[cfg(unix)]
+    let threads = if validate && jobs.is_none() { threads.min(4) } else { threads };
+    #[cfg(unix)]
+    anyhow::ensure!(!validate || threads != 0, "DXIL validation needs at least one worker");
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
     for root in &paths {
@@ -241,6 +251,9 @@ pub fn run(
                             ..Tally::default()
                         };
                         let mut checks = Checks {
+                            #[cfg(unix)]
+                            validator: native.clone(),
+                            #[cfg(not(unix))]
                             validator: validate
                                 .then(|| Validator::load(dll.as_deref()).ok())
                                 .flatten(),
@@ -338,6 +351,13 @@ pub fn run(
     failed.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
     for (reason, (n, example)) in failed {
         println!("  {n:>7}  {reason}  (e.g. {example})");
+    }
+    #[cfg(unix)]
+    if validate {
+        let emitted = t.emitted + t.cs_emitted + t.ms_emitted;
+        let checked = t.validated + t.cs_validated + t.ms_validated;
+        anyhow::ensure!(emitted > 0, "no shaders emitted for validation");
+        anyhow::ensure!(checked == emitted, "only {checked} of {emitted} programs passed DXIL validation");
     }
     Ok(())
 }

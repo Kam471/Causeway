@@ -132,6 +132,13 @@ mod rect;
 mod sampler;
 mod shader;
 mod threading;
+// larp-fast-key-begin
+// Offline validation only. Keep the Windows translation key unchanged.
+#[cfg(unix)]
+#[path = "validator_unix.rs"]
+pub mod validator;
+#[cfg(not(unix))]
+// larp-fast-key-end
 pub mod validator;
 mod wave;
 

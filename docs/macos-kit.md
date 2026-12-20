@@ -28,6 +28,9 @@ Keep macOS security protections enabled.
 node Tools/verify.mjs --kit
 ```
 
+The report includes **Offline shaders**. Run `Tools/larp shader-check` to check the
+24 synthetic programs separately. This step uses no game, Wine, Metal device or toolkit.
+
 Use the same ZIP on both Macs. The report records the source revision and guest build
 profile. It does not measure game performance. A debug guest is for diagnostics only.
 

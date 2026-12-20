@@ -64,6 +64,7 @@ fi
 cargo build --release --locked -p larp
 target/release/larp --help >/dev/null
 target/release/larp config
+target/release/larp shader-check
 target/release/larp metal-info
 (
   cd launcher

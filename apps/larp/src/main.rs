@@ -61,6 +61,8 @@ mod precompile;
 #[cfg(windows)]
 mod run;
 mod shader;
+#[cfg(unix)]
+mod shader_check;
 #[cfg(windows)]
 mod subrender;
 mod translate;
@@ -140,13 +142,20 @@ enum Command {
         #[arg(long)]
         disasm: bool,
     },
+    /// Check synthetic guest shaders without Wine, a game or a GPU.
+    #[cfg(unix)]
+    ShaderCheck {
+        /// Also validate DXIL with a trusted native dxv at CAUSEWAY_DXV.
+        #[arg(long)]
+        validate: bool,
+    },
     /// Run every shader found (containers, SGD5 files) through the
     /// translator and report what it cannot handle yet.
     Translate {
         paths: Vec<PathBuf>,
-        /// Check emitted DXIL with dxil.dll's validator (`LARP_DXIL`,
-        /// else the newest Windows SDK's).
-        #[arg(long, hide = !cfg!(windows))]
+        /// Check emitted DXIL with the Windows SDK validator (`LARP_DXIL`)
+        /// or a native dxv executable on macOS or Linux (`CAUSEWAY_DXV`).
+        #[arg(long, hide = !cfg!(any(windows, unix)))]
         validate: bool,
         /// Also create a host D3D12 pipeline for each emitted shader.
         #[arg(long, hide = !cfg!(windows))]
@@ -329,6 +338,8 @@ fn main() -> Result<()> {
             verbose,
             disasm,
         } => shader::run(paths, verbose || disasm, disasm),
+        #[cfg(unix)]
+        Command::ShaderCheck { validate } => shader_check::run(validate),
         Command::Translate {
             paths,
             validate,
