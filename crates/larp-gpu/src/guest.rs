@@ -353,42 +353,55 @@ pub fn check(present: bool) -> Result<()> {
         "D3D12: compatibility profile {:?}.",
         crate::d3dmetal::backend()
     );
-    let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
-        HighestShaderModel: D3D_SHADER_MODEL_6_6,
+    // Ask exactly what the layer asks when it builds real pipelines. A
+    // triangle using the legacy compiler alone needs none of these features.
+    let caps = crate::hostcaps::of(&device);
+    let barriers = host::enhanced_barriers(&device);
+    let shader = if caps.shader_model == 0 {
+        "unknown".to_string()
+    } else {
+        format!("{}.{}", caps.shader_model >> 4, caps.shader_model & 15)
     };
-    let mut rays = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
-    let mut mesh = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
-    // SAFETY: each query receives its corresponding writable option structure.
-    unsafe {
-        let shader = device.CheckFeatureSupport(
-            D3D12_FEATURE_SHADER_MODEL,
-            (&raw mut model).cast(),
-            size_of_val(&model) as u32,
-        );
-        let rt = device.CheckFeatureSupport(
-            D3D12_FEATURE_D3D12_OPTIONS5,
-            (&raw mut rays).cast(),
-            size_of_val(&rays) as u32,
-        );
-        let ms = device.CheckFeatureSupport(
-            D3D12_FEATURE_D3D12_OPTIONS7,
-            (&raw mut mesh).cast(),
-            size_of_val(&mesh) as u32,
-        );
-        let sm66 = shader.is_ok() && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0;
-        let barriers = host::enhanced_barriers(&device);
-        println!(
-            "D3D12: SM 6.6 {sm66}, enhanced barriers {}, ray tracing {}, mesh shaders {}.",
-            barriers.is_ok(),
-            rt.is_ok() && rays.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED,
-            ms.is_ok() && mesh.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED
-        );
-        let window = present.then(Window::new).transpose()?;
-        draw(&device, window.as_ref()).context("synthetic D3D12 frame")?;
-        ensure!(full, "layer needs a feature level 12.0 device");
-        barriers.context("layer requires enhanced barriers")?;
-        ensure!(sm66, "layer needs Shader Model 6.6");
+    println!(
+        "D3D12: shader model {shader}, enhanced barriers {}, binding tier 3 {}, typed UAV loads {}.",
+        barriers.is_ok(),
+        caps.binding_tier3,
+        caps.typed_uav_loads
+    );
+    println!(
+        "D3D12: wave operations {} ({} to {} lanes), 64-bit integers {}, mesh shaders {}.",
+        caps.wave_ops, caps.waves.0, caps.waves.1, caps.int64, caps.mesh
+    );
+    println!(
+        "D3D12: DXR tier 1.1 {}, barycentrics {}, stencil reference output {}, GPU upload heaps {}.",
+        caps.rt_tier >= D3D12_RAYTRACING_TIER_1_1.0,
+        caps.barycentrics,
+        caps.stencil_ref,
+        caps.upload_heaps
+    );
+    let mut missing = caps.missing();
+    if !full {
+        missing.push("feature level 12.0");
     }
+    if barriers.is_err() {
+        missing.push("enhanced barriers");
+    }
+    if !caps.mesh {
+        missing.push("mesh shaders (mesh draws would be dropped)");
+    }
+    if !missing.is_empty() {
+        println!(
+            "D3D12: unavailable or unreported layer features: {}.",
+            missing.join(", ")
+        );
+    }
+    let window = present.then(Window::new).transpose()?;
+    draw(&device, window.as_ref()).context("synthetic D3D12 frame")?;
+    ensure!(
+        missing.is_empty(),
+        "layer graphics requirements unmet: {}",
+        missing.join(", ")
+    );
     Ok(())
 }
 

@@ -9,7 +9,7 @@ type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
-  d3dMetal: boolean; sharedLimits: boolean; resolution: string | null; rayTracing: string | null
+  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; resolution: string | null; rayTracing: string | null
 }
 type Overview = {
   version: string
@@ -19,11 +19,18 @@ type Overview = {
   locations: Location[]
   options: Options
 }
-type Action = 'check' | 'runtime' | 'graphics' | 'play'
+type Action = 'check' | 'runtime' | 'memory' | 'devices' | 'graphics' | 'play'
 type Status = { id: number; action: Action | null; running: boolean; exit: string | null; output: string }
 const jobs: Record<Action, string> = {
-  check: 'Layer test', runtime: 'CPU and threads', graphics: 'D3D12 frame', play: 'Game',
+  check: 'Layer test', runtime: 'CPU and threads', memory: 'Memory', devices: 'Audio and input',
+  graphics: 'D3D12 frame', play: 'Game',
 }
+const testNotes = new Map([
+  ['runtime', 'Tests x64 features, the clock, threads and exceptions.'],
+  ['memory', 'Tests dirty pages, remapping and partial memory commits.'],
+  ['devices', 'Reports playback format and input counts. No sound or recording.'],
+  ['graphics', 'Draws a D3D12 frame in a temporary window and checks driver support.'],
+])
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const button = (id: string) => $<HTMLButtonElement>(id)
@@ -112,6 +119,7 @@ function render(snapshot: Overview) {
     ? 'Requires configured D3DMetal. Requests AVX and uses a separate cache.'
     : 'Uses your existing Wine configuration.'
   $<HTMLInputElement>('limits').checked = snapshot.options.sharedLimits
+  $<HTMLInputElement>('wine-memory').checked = !snapshot.options.legacyMemory
   select('resolution').value = snapshot.options.resolution ?? ''
   select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
@@ -149,10 +157,8 @@ function controls() {
   const kind = select('test-kind').value
   $('readiness').textContent = session.running ? 'Wine is running. Open Console to follow the log.'
     : !canCheck ? 'Choose the package, Wine and prefix to test without a game.'
-      : kind === 'graphics' ? 'Opens a temporary window. Requires a guest with guest-check.'
-        : kind === 'runtime' ? 'Tests x64 features, threads and exceptions. Requires guest-check.'
-          : problems.length ? 'Test the layer now or choose a game folder to enable Play.'
-            : 'Paths checked. Play through Wine is experimental.'
+      : testNotes.get(kind) ?? (problems.length ? 'Test the layer now or choose a game folder to enable Play.'
+        : 'Paths checked. Play through Wine is experimental.')
 }
 
 async function task(name: string, operation: () => Promise<void>) {
@@ -261,6 +267,7 @@ function saveOptions(baseline = false) {
     intro: $<HTMLInputElement>('intro').checked,
     d3dMetal: select('backend').value === 'metal',
     sharedLimits: $<HTMLInputElement>('limits').checked,
+    legacyMemory: !$<HTMLInputElement>('wine-memory').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,
   }
@@ -287,7 +294,7 @@ document.addEventListener('click', event => {
     case 'baseline': saveOptions(true); break
     case 'check': {
       const kind = select('test-kind').value
-      if (kind === 'check' || kind === 'runtime' || kind === 'graphics') start(kind)
+      if (kind === 'check' || kind === 'runtime' || kind === 'memory' || kind === 'devices' || kind === 'graphics') start(kind)
       break
     }
     case 'stop-test':

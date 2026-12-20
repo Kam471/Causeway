@@ -29,7 +29,7 @@ try {
       },
       languages: [['en', 'English'], ['fr', 'Français']],
       options: { seriesS: false, intro: false, language: null, frameRate: null,
-        d3dMetal: false, sharedLimits: false, resolution: null, rayTracing: null },
+        d3dMetal: false, sharedLimits: false, legacyMemory: false, resolution: null, rayTracing: null },
       locations: ['game', 'package', 'wine', 'prefix'].map(selection => ({ selection, path: null, problem: 'Choose a path' })),
     }
     let callback
@@ -124,7 +124,10 @@ try {
   await click('#intro')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 40,
-      d3dMetal: false, sharedLimits: false, resolution: null, rayTracing: null })
+      d3dMetal: false, sharedLimits: false, legacyMemory: false, resolution: null, rayTracing: null })
+  assert.equal(await page.isChecked('#wine-memory'), true)
+  await click('#wine-memory')
+  assert.equal((await calls('mac_options')).at(-1).args.options.legacyMemory, true)
   await mock({ fail: 'mac_options' })
   await page.selectOption('#rate', '30')
   await page.waitForSelector('#notice')
@@ -147,7 +150,7 @@ try {
   await click('#baseline')
   assert.deepEqual((await calls('mac_options')).at(-1).args.options,
     { seriesS: true, language: 'fr', intro: true, frameRate: 30,
-      d3dMetal: true, sharedLimits: true, resolution: '1280x720', rayTracing: 'off' })
+      d3dMetal: true, sharedLimits: true, legacyMemory: true, resolution: '1280x720', rayTracing: 'off' })
   await menu('settings')
   assert.equal(await page.inputValue('#rate'), '30')
   assert.equal(await page.inputValue('#console-model'), 's')
@@ -184,6 +187,15 @@ try {
   await click('#stop-test')
   assert.match(await text('#session'), /Test stopped/)
   assert.equal((await calls('mac_stop_test'))[0].args.id, 2)
+  for (const [kind, note] of [['memory', /remapping/], ['devices', /recording/]]) {
+    await click('[data-page=play]')
+    await page.selectOption('#test-kind', kind)
+    assert.match(await text('#readiness'), note)
+    await fits()
+    await click('#check')
+    await click('#stop-test')
+    assert.match(await text('#session'), /Test stopped/)
+  }
   await click('[data-page=play]')
   await page.selectOption('#test-kind', 'graphics')
   assert.match(await text('#readiness'), /temporary window/)
@@ -203,7 +215,7 @@ try {
   assert.equal(await active('#launch'), false)
   await click('[data-select=game]')
   await click('#launch')
-  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'graphics', 'play'])
+  assert.deepEqual((await calls('mac_start')).map(c => c.args.action), ['check', 'runtime', 'memory', 'devices', 'graphics', 'play'])
   assert.equal(await page.locator('#stop-test').isVisible(), false)
   await menu('busy')
   assert.match(await text('#notice'), /Quit the game/)

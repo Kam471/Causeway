@@ -87,6 +87,8 @@ impl Session {
         let kind = match action {
             Action::Check => "check",
             Action::Runtime => "runtime",
+            Action::Memory => "memory",
+            Action::Devices => "devices",
             Action::Graphics => "graphics",
             Action::Play => "play",
         };
@@ -120,7 +122,13 @@ impl Session {
         ensure!(
             matches!(
                 self.action,
-                Some(Action::Check | Action::Runtime | Action::Graphics)
+                Some(
+                    Action::Check
+                        | Action::Runtime
+                        | Action::Memory
+                        | Action::Devices
+                        | Action::Graphics
+                )
             ),
             "Only a layer test can be stopped."
         );

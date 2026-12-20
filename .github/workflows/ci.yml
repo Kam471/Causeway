@@ -31,8 +31,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked
       - name: Tests
         run: cargo test --workspace --locked --no-fail-fast
-      - name: Exercise guest CPU, threads and exceptions without a title
-        run: cargo run --locked -p larp -- guest-check
+      - name: Exercise guest CPU, threads, memory and device reporting without a title
+        run: cargo run --locked -p larp -- guest-check --memory --devices
 
   launcher:
     runs-on: windows-latest

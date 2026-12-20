@@ -8,28 +8,67 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
     EXCEPTION_POINTERS, RaiseException, RemoveVectoredExceptionHandler,
 };
+use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 use super::cpu_guard::{RequiredIsa, detect_host_features, missing_features};
+
+#[derive(clap::Args, Debug, Default, PartialEq, Eq)]
+pub(super) struct Checks {
+    /// Test write-watch, physical page aliases, remapping and partial commits.
+    #[arg(long)]
+    memory: bool,
+    /// Report playback format and input device counts without polling controls.
+    #[arg(long)]
+    devices: bool,
+    /// Draw and read back a synthetic D3D12 frame and check device support.
+    #[arg(long)]
+    graphics: bool,
+    /// Also present that frame in a temporary window. Implies --graphics.
+    #[arg(long)]
+    present: bool,
+}
 
 thread_local! {
     static SLOT: Cell<u32> = const { Cell::new(0) };
 }
 
-fn threads() -> Result<()> {
-    SLOT.set(17);
-    let child = std::thread::Builder::new().spawn(|| {
-        let initial = SLOT.replace(42);
-        std::thread::yield_now();
-        (initial, SLOT.get())
-    })?;
-    let values = child
-        .join()
-        .map_err(|_| anyhow::anyhow!("worker panicked"))?;
+fn counter() -> Result<i64> {
+    let mut value = 0;
+    // SAFETY: a writable output for the OS counter.
     ensure!(
-        values == (0, 42) && SLOT.get() == 17,
+        unsafe { QueryPerformanceCounter(&mut value) } != 0,
+        "performance counter unavailable"
+    );
+    Ok(value)
+}
+
+fn threads() -> Result<i64> {
+    let mut frequency = 0;
+    // SAFETY: a writable output for the OS frequency.
+    ensure!(
+        unsafe { QueryPerformanceFrequency(&mut frequency) } != 0 && frequency > 0,
+        "performance counter frequency unavailable"
+    );
+    SLOT.set(17);
+    let before = counter()?;
+    let child = std::thread::Builder::new().spawn(|| -> Result<_> {
+        let initial = SLOT.replace(42);
+        let start = counter()?;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        Ok((initial, SLOT.get(), start, counter()?))
+    })?;
+    let (initial, final_value, start, end) = child
+        .join()
+        .map_err(|_| anyhow::anyhow!("worker panicked"))??;
+    ensure!(
+        (initial, final_value) == (0, 42) && SLOT.get() == 17,
         "TLS values leaked between threads"
     );
-    Ok(())
+    ensure!(
+        before <= start && start < end && end <= counter()?,
+        "performance counter stalled or went backwards between threads"
+    );
+    Ok(frequency)
 }
 
 // Application-defined, continuable exception with one private cookie. Never
@@ -74,7 +113,7 @@ fn exceptions() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(graphics: bool, present: bool) -> Result<()> {
+pub(super) fn run(checks: Checks) -> Result<()> {
     let missing = missing_features(RequiredIsa::X86_64V3, detect_host_features());
     ensure!(
         missing.is_empty(),
@@ -82,12 +121,22 @@ pub(super) fn run(graphics: bool, present: bool) -> Result<()> {
         missing.join(", ")
     );
     println!("CPU: the guest reports the layer's x86-64-v3 features.");
-    threads().context("Thread and TLS check")?;
-    println!("Threads: independent thread-local values matched.");
+    let frequency = threads().context("Thread, clock and TLS check")?;
+    println!(
+        "Threads: independent thread-local values matched. Clock advanced across threads (reported frequency {frequency} Hz)."
+    );
     exceptions().context("Windows exception check")?;
     println!("Exceptions: a Windows handler received and resumed a test exception.");
-    if graphics {
-        larp_gpu::guest::check(present)?;
+    if checks.devices {
+        larp_hle::guest::devices();
+    }
+    if checks.memory {
+        larp_hle::modules::xmem::check_memory()
+            .map_err(anyhow::Error::msg)
+            .context("Guest memory check")?;
+    }
+    if checks.graphics || checks.present {
+        larp_gpu::guest::check(checks.present)?;
     }
     println!("Guest checks passed.");
     Ok(())
@@ -105,10 +154,18 @@ mod tests {
             Cli::try_parse_from(["larp", "guest-check"])
                 .unwrap()
                 .command,
-            Command::GuestCheck {
+            Command::GuestCheck(checks) if checks == Checks::default()
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["larp", "guest-check", "--memory", "--devices"])
+                .unwrap()
+                .command,
+            Command::GuestCheck(Checks {
+                memory: true,
+                devices: true,
                 graphics: false,
                 present: false
-            }
+            })
         ));
         assert!(Cli::try_parse_from(["larp", "guest-check", "--present"]).is_ok());
         assert!(Cli::try_parse_from(["larp", "guest-check", "example.exe"]).is_err());

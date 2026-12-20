@@ -106,7 +106,12 @@ fn wine_guest_receives_the_mapped_mac_profile() {
         profile.choose(selection, Some(std::env::var_os(key).expect(key).into()));
     }
     let mut session = Session::default();
-    for action in [Action::Check, Action::Runtime] {
+    for action in [
+        Action::Check,
+        Action::Runtime,
+        Action::Memory,
+        Action::Devices,
+    ] {
         let command = profile.command(&dirs, action).unwrap();
         session.start(&dirs, &profile, action).unwrap();
         let start = Instant::now();
@@ -144,6 +149,14 @@ fn wine_guest_receives_the_mapped_mac_profile() {
             }
         } else {
             assert!(status.output.contains("Guest checks passed."));
+            if action == Action::Memory {
+                assert!(status.output.contains("partial commit preserved"));
+            }
+            if action == Action::Devices {
+                for kind in ["WASAPI:", "Raw Input:", "XInput:"] {
+                    assert!(status.output.contains(kind));
+                }
+            }
         }
     }
 }
@@ -247,7 +260,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         workers: 5,
     });
     let old: Options = serde_json::from_str(r#"{"seriesS":true,"frameRate":30}"#).unwrap();
-    assert!(!old.d3d_metal && !old.shared_limits);
+    assert!(!old.d3d_metal && !old.shared_limits && !old.legacy_memory);
     assert_eq!(profile.cache_dir(&dirs), dirs.cache);
     let command = profile
         .command_with_limits(&dirs, Action::Play, limits)
@@ -270,6 +283,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
     }
     profile.options = Options {
         d3d_metal: true,
+        legacy_memory: true,
         shared_limits: true,
         ray_tracing: Some("off".into()),
         resolution: Some("1280x720".into()),
@@ -283,7 +297,12 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             .command_with_limits(&dirs, Action::Play, None)
             .is_err()
     );
-    for action in [Action::Play, Action::Check, Action::Graphics] {
+    for action in [
+        Action::Play,
+        Action::Check,
+        Action::Memory,
+        Action::Graphics,
+    ] {
         let command = profile
             .command_with_limits(
                 &dirs,
@@ -296,6 +315,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
             .collect();
         assert_eq!(env["LARP_D3DMETAL"], "1");
+        assert_eq!(env["LARP_WINE_XMEM"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
         assert!(!env.contains_key("WINEDLLOVERRIDES"));
         assert!(env["LARP_CACHE_DIR"].ends_with(r"\cache\d3dmetal"));
@@ -456,6 +476,8 @@ fn guest_tests_never_execute_a_title_and_stop_applies_only_to_the_current_test()
     let mut session = Session::default();
     for (action, flags) in [
         (Action::Runtime, vec!["guest-check"]),
+        (Action::Memory, vec!["guest-check", "--memory"]),
+        (Action::Devices, vec!["guest-check", "--devices"]),
         (Action::Graphics, vec!["guest-check", "--present"]),
     ] {
         let command = profile.command(&dirs, action).unwrap();

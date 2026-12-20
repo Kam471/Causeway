@@ -45,6 +45,7 @@ mod achievements;
 mod presence;
 mod host;
 pub mod firstperson;
+pub mod guest;
 /// `LARP_JOIN_WAKE=1|report|all` (unset or `0`: nothing placed): wake sleeping job workers
 /// when the main thread joins a task graph with queued work. From GimzzyLarp V4 via larp-rr.
 pub mod joinwake;

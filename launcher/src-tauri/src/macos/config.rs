@@ -44,6 +44,8 @@ impl Selection {
 pub enum Action {
     Check,
     Runtime,
+    Memory,
+    Devices,
     Graphics,
     Play,
 }
@@ -57,6 +59,7 @@ pub struct Options {
     pub language: Option<String>,
     #[serde(rename = "d3dMetal")]
     pub d3d_metal: bool,
+    pub legacy_memory: bool,
     pub shared_limits: bool,
     pub resolution: Option<String>,
     pub ray_tracing: Option<String>,
@@ -330,11 +333,16 @@ impl Profile {
                 .env("ROSETTA_ADVERTISE_AVX", "1")
                 .env("LARP_D3DMETAL", "1");
         }
+        if self.options.legacy_memory {
+            command.env("LARP_WINE_XMEM", "0");
+        }
         if action != Action::Play {
             command.env("LARP_NO_MESSAGEBOX", "1");
             match action {
                 Action::Check => command.arg("config"),
                 Action::Runtime => command.arg("guest-check"),
+                Action::Memory => command.args(["guest-check", "--memory"]),
+                Action::Devices => command.args(["guest-check", "--devices"]),
                 Action::Graphics => command.args(["guest-check", "--present"]),
                 Action::Play => unreachable!(),
             };

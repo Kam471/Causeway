@@ -1,0 +1,134 @@
+//! Read-only device probes for the x64 guest. No streams, recording,
+//! button polling, output effects, or hardware identifiers.
+use windows::Win32::Media::Audio::{
+    IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
+};
+use windows_sys::Win32::UI::Input::{
+    GetRawInputDeviceList, RAWINPUTDEVICELIST, RIM_TYPEHID, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
+};
+
+fn audio() -> windows::core::Result<String> {
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: paired with a successful CoInitializeEx on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+    // SAFETY: only the default playback endpoint is queried. All COM
+    // interfaces drop before the apartment. Copy values out of the packed
+    // format before freeing the COM allocation, including on later errors.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _apartment = Apartment;
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoint = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        if format.is_null() {
+            return Err(windows::core::Error::empty());
+        }
+        let (rate, channels, bits) = (
+            (*format).nSamplesPerSec,
+            (*format).nChannels,
+            (*format).wBitsPerSample,
+        );
+        CoTaskMemFree(Some(format.cast()));
+        let mut period = 0;
+        let period = match client.GetDevicePeriod(Some(&mut period), None) {
+            Ok(()) if period > 0 => format!(", {:.2} ms default period", period as f64 / 10000.0),
+            _ => String::new(),
+        };
+        Ok(format!(
+            "{channels} channels at {rate} Hz, {bits} bits{period}"
+        ))
+    }
+}
+
+fn raw_inputs() -> Option<[usize; 3]> {
+    let size = size_of::<RAWINPUTDEVICELIST>() as u32;
+    // Devices can change between the size and data calls. Retry once.
+    for _ in 0..2 {
+        let mut count = 0;
+        // SAFETY: null array requests just the count.
+        if unsafe { GetRawInputDeviceList(std::ptr::null_mut(), &mut count, size) } != 0
+            || count > 4096
+        {
+            return None;
+        }
+        if count == 0 {
+            return Some([0; 3]);
+        }
+        let mut devices = vec![RAWINPUTDEVICELIST::default(); count as usize];
+        // SAFETY: capacity in count elements matches our allocation.
+        let read =
+            unsafe { GetRawInputDeviceList(devices.as_mut_ptr(), &mut count, size) } as usize;
+        if let Some(list) = devices.get(..read) {
+            return Some(
+                [RIM_TYPEMOUSE, RIM_TYPEKEYBOARD, RIM_TYPEHID]
+                    .map(|kind| list.iter().filter(|d| d.dwType == kind).count()),
+            );
+        }
+    }
+    None
+}
+
+fn pads() -> Option<u32> {
+    use windows_sys::Win32::Foundation::{ERROR_DEVICE_NOT_CONNECTED, FreeLibrary};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows_sys::Win32::UI::Input::XboxController::XINPUT_CAPABILITIES;
+    type Query = unsafe extern "system" fn(u32, u32, *mut XINPUT_CAPABILITIES) -> u32;
+    // SAFETY: request the system library only. XInputGetCapabilities
+    // has the Query ABI. No function pointer escapes the module's lifetime.
+    unsafe {
+        let module = LoadLibraryExW(
+            windows_sys::w!("xinput1_4.dll"),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if module.is_null() {
+            return None;
+        }
+        let result =
+            GetProcAddress(module, c"XInputGetCapabilities".as_ptr().cast()).and_then(|entry| {
+                let query: Query = std::mem::transmute(entry);
+                let mut count = 0;
+                for slot in 0..4 {
+                    let mut caps = XINPUT_CAPABILITIES::default();
+                    match query(slot, 0, &mut caps) {
+                        0 => count += 1,
+                        ERROR_DEVICE_NOT_CONNECTED => {}
+                        _ => return None,
+                    }
+                }
+                Some(count)
+            });
+        FreeLibrary(module);
+        result
+    }
+}
+
+/// Missing output and controllers are informational on headless hosts.
+pub fn devices() {
+    match raw_inputs() {
+        Some([mouse, keyboard, hid]) => {
+            println!("Raw Input: mice {mouse}, keyboards {keyboard}, other HID devices {hid}.")
+        }
+        None => println!("Raw Input: enumeration unavailable."),
+    }
+    match pads() {
+        Some(n) => println!("XInput: {n} connected slots."),
+        None => println!("XInput: capability query unavailable."),
+    }
+    match audio() {
+        Ok(format) => println!("WASAPI: default output, {format}."),
+        Err(error) => println!("WASAPI: default output unavailable ({:?}).", error.code()),
+    }
+    println!("Device report only. Test playback and controls separately.");
+}

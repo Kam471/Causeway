@@ -58,6 +58,8 @@
         <select id="test-kind" aria-label="Layer test" aria-describedby="readiness" disabled>
           <option value="check">Startup &amp; paths</option>
           <option value="runtime">CPU &amp; threads</option>
+          <option value="memory">Memory</option>
+          <option value="devices">Audio &amp; input</option>
           <option value="graphics">D3D12 frame</option>
         </select>
         <button id="check" aria-describedby="readiness" disabled>Test layer</button>
@@ -120,6 +122,10 @@
           <select id="language"><option value="">Layer default</option></select>
         </div>
         <div class="row"><label for="intro">Show intro video</label><input type="checkbox" role="switch" id="intro"></div>
+        <div class="row">
+          <div class="detail"><label for="wine-memory">Wine memory checks</label><p id="memory-note">Keep on unless comparing the original Windows allocation checks.</p></div>
+          <input type="checkbox" role="switch" id="wine-memory" aria-describedby="memory-note">
+        </div>
       </div>
       <p class="hint" id="saved" role="status">Changes save on this Mac. Your Windows settings stay separate.</p>
       <h2>Show in Finder</h2>

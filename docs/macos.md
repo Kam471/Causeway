@@ -71,9 +71,18 @@ open "$app"
 
 The UI test needs Chrome or a Chromium executable named by `PW_CHROME`. It uses a local test
 page with simulated responses. The app is signed ad hoc for local development. The deployment
-target is macOS 13. Testing was on arm64 macOS 27.2. Older versions and Intel Macs need testing.
+target is macOS 13. Build for Apple Silicon. A deployment target alone does not verify support
+for a given OS, Wine build or GPU.
 
 ### Verification on Apple Silicon
+
+| Environment | What was exercised |
+|---|---|
+| [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes and all 176 texture subresources matched, including BC1 and BC7. |
+| Wine 10 on Linux | Synthetic guest checks on an x64 host. The software D3D12 driver accepted a frame and lacked required features. This exercises the guest boundary independently of Rosetta and D3DMetal. |
+| Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
+
+Earlier checks on arm64 macOS 27.2 covered the following.
 
 - Both the default and all-features Rust workspace tests passed. The release CLI and the
   signed app each passed both hardware checks. Run `"$app/Contents/MacOS/causeway" --metal-check`
@@ -85,9 +94,8 @@ target is macOS 13. Testing was on arm64 macOS 27.2. Older versions and Intel Ma
   used the MSVC target with placeholder build tools. They check Rust types only. Use
   Windows CI for linking and runtime tests. The two shader cache key routines produced
   identical source bytes before and after the D3D12 gate with both LF and CRLF files.
-- Co-op flow, retry and rollback tests used local fixtures. No live session, real Wine
-  launch or game was tested. The new Mac commands are explicit diagnostics. They leave
-  Windows runtime switches, launcher defaults and the packaged launch script unchanged.
+- Co-op flow, retry and rollback tests used local fixtures. Those tests did not run a live
+  session, Wine or a game on that Mac.
 
 ## Use the launcher
 
@@ -136,22 +144,36 @@ The executable must come from this branch. Older Windows releases can still run 
 ```sh
 cd "$HOME/Causeway guest/play"
 "$WINE" bin/larp.exe guest-check
+"$WINE" bin/larp.exe guest-check --memory
+"$WINE" bin/larp.exe guest-check --devices
 "$WINE" bin/larp.exe guest-check --graphics
 "$WINE" bin/larp.exe guest-check --present
 ```
 
 Set `WINE` to the executable and export `WINEPREFIX` before running those commands. Use
-`bin\larp.exe guest-check` directly on Windows. The first check tests the CPU features
-reported to the translated process, thread-local storage and a handled Windows exception.
-The second compiles synthetic shaders, clears and draws a scissored triangle, waits for a
-fence and compares every pixel with the CPU reference, allowing for row padding. The last
-step also submits a frame to a temporary DXGI window. An accepted Present does not prove
-that the compositor displayed it.
+`bin\larp.exe guest-check` directly on Windows. Every check exercises the CPU features
+reported to the translated process, thread-local storage, the Windows performance counter
+across threads and a handled Windows exception. Run the optional checks separately to keep
+one failure from hiding another.
 
-Read the capability line even if the pixels match. The layer needs feature level 12.0,
-Shader Model 6.6 and enhanced barriers. A diagnostic fallback can still draw on an 11.0
-device, then exits with an error. It never lowers the requirements for Play. Ray tracing
-and mesh shader support are reported separately. No check loads a title or measures FPS.
+| Flag | What to look for |
+|---|---|
+| `--memory` | Dirty pages and reset, writes shared across two aliases, isolation after remapping and a partial commit that preserves adjacent protections. The test uses small anonymous allocations. |
+| `--devices` | Default WASAPI playback format, Raw Input device counts and XInput controller slots. No recording, playback, button readings or hardware IDs. A missing endpoint or pad is informational. |
+| `--graphics` | Compiles synthetic shaders, clears and draws a scissored triangle, waits for a fence and compares all 33,153 pixels with a CPU reference. Read the driver capability lines even if the pixels match. |
+| `--present` | Includes the graphics check and submits the frame to a temporary DXGI window. Check the window separately. An accepted Present does not prove the compositor displayed it. |
+
+The frame test reports missing layer requirements together. These include feature level 12.0,
+Shader Model 6.6, enhanced barriers, resource binding tier 3, wave operations, 64-bit integers
+and additional typed UAV loads. It also fails if mesh draws would be dropped. A diagnostic
+fallback can still draw on an 11.0 device, then exits with an error. DXR support is reported
+separately. The test leaves Play's requirements unchanged. None of these checks measures FPS.
+
+**Settings → Wine memory checks** is on by default. Wine 10 can report just one part
+of an allocation when pages have different protections. The layer checks the allocation's
+boundaries and write tracking before committing a range that crosses those pages. This also
+preserves neighbouring placeholders after a replacement. Turn it off (`LARP_WINE_XMEM=0`)
+to compare using the original checks. Native Windows always uses the original path.
 
 ### Optional Wine handoff
 
@@ -166,8 +188,8 @@ or patch either one. A file header check cannot establish authenticity or game c
    The launcher uses the most specific existing mapping. It works with a standard Z drive
    or separate drives for just those folders. It never creates drive mappings. **Recheck**
    (⌘R) validates them again.
-4. Choose **Startup & paths**, **CPU & threads** or **D3D12 frame**, then **Test layer**.
-   Startup runs `config`. The other two require the [test guest](#build-a-test-guest).
+4. Choose **Startup & paths**, then **Test layer**. This runs `config`. Run **CPU & threads**,
+   **Memory**, **Audio & input** and **D3D12 frame** using the [test guest](#build-a-test-guest).
    These checks need no game. They create the Mac data, cache and log directories and Wine
    can update the prefix. **Stop test** in Console stops only the test child launched by
    Causeway. For a read-only path check use `--dry-run` on the Mac launcher.
@@ -187,7 +209,7 @@ To check the launcher backend with real Wine on macOS or Linux, set
 absolute paths. The prefix must also map the system temporary folder. From
 `launcher/src-tauri`, run `cargo test --locked wine_guest_receives_the_mapped_mac_profile -- --ignored`.
 This uses a disposable Mac profile, verifies that `config` prints the exact mapped cache
-and data paths, then runs the CPU test. It leaves the selected prefix in place.
+and data paths, then runs the CPU, memory and device checks. It leaves the selected prefix in place.
 
 ### D3DMetal compatibility
 

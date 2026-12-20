@@ -35,6 +35,9 @@ use windows_sys::core::BOOL;
 
 use crate::{HleModule, hle_export};
 
+mod probe;
+pub use probe::check_memory;
+
 #[cfg(not(test))]
 use larp_gpu::regions::reserved;
 #[cfg(test)]
@@ -2420,6 +2423,14 @@ mod tests {
         assert_eq!(region_bytes(&info, 2 * PAGE, 6 * PAGE), Some(2 * PAGE));
         assert_eq!(region_bytes(&info, 2 * PAGE, 3 * PAGE), Some(PAGE));
         assert_eq!(region_bytes(&info, 4 * PAGE, 6 * PAGE), Some(0));
+    }
+
+    #[test]
+    fn guest_probe_can_repeat_after_releasing_aliases() {
+        let _guard = physical_bytes_guard();
+        for _ in 0..2 {
+            check_memory().unwrap();
+        }
     }
 
     #[test]

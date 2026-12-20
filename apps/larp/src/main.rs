@@ -199,15 +199,8 @@ enum Command {
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
     #[cfg(windows)]
-    /// Test x64 CPU, thread and exception handling without opening a title.
-    GuestCheck {
-        /// Draw and read back a synthetic D3D12 frame and check device support.
-        #[arg(long)]
-        graphics: bool,
-        /// Also present that frame in a temporary window. Implies --graphics.
-        #[arg(long)]
-        present: bool,
-    },
+    /// Test the x64 guest runtime and optional devices without opening a title.
+    GuestCheck(guest::Checks),
     #[cfg(target_os = "macos")]
     /// Report Mac memory and native Metal capabilities without running a workload.
     MetalInfo,
@@ -369,7 +362,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::ZipLogs => ziplogs::run(),
         #[cfg(windows)]
-        Command::GuestCheck { graphics, present } => guest::run(graphics || present, present),
+        Command::GuestCheck(checks) => guest::run(checks),
         Command::Config => show_config(),
         #[cfg(target_os = "macos")]
         Command::MetalInfo => {
