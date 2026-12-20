@@ -50,6 +50,7 @@ struct Overview {
     backup_override: Option<bool>,
     fsr_available: bool,
     f10_enabled: bool,
+    shared_home: bool,
     resolutions: Vec<&'static str>,
     languages: Vec<(&'static str, &'static str)>,
     locations: Vec<Location>,
@@ -102,6 +103,7 @@ impl Desktop {
             backup_override: saves::backup_override(),
             fsr_available: profile.fsr_available(),
             f10_enabled: larp_core::switch_on("LARP_F10_ORDER"),
+            shared_home: larp_core::switch_on("LARP_APPLE_HOME"),
             resolutions: larp_core::display::OUTPUTS
                 .iter()
                 .map(|mode| mode.name)

@@ -483,6 +483,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Keep a copy of each changed Mac save folder before playing.',
     detail: 'The Mac launcher verifies existing copies, saves changed folders and stops before starting Wine on a backup error. Copies stay until removed in Finder. No effect on Windows.',
   },
+  LARP_APPLE_HOME: {
+    fps: 'not measured', risk: 'watch', why: 'Changes the Mac launcher only.',
+    speed: 'meh', ...SAME,
+    simple: 'Use the same artwork, colors and Play controls on both systems.',
+    detail: 'Set LARP_APPLE_HOME=0 before starting the Mac app to restore the original system layout. The game and Windows launcher keep their current settings.',
+  },
   LARP_WINE_PCM_FOLLOW: {
     fps: 'not measured', risk: 'watch', why: 'Requires Stereo for spatial audio. Switching endpoints can interrupt playback briefly.',
     speed: 'meh', ...SAME,

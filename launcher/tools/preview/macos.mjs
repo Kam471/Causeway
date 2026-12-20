@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { preview } from 'vite'
+import { checkAppearance } from './macos-appearance.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const server = await preview({ mode: 'macos', preview: { host: '127.0.0.1', port: 0, open: false } })
@@ -57,6 +58,7 @@ try {
             overview.backup_override = window.mock.backupOverride ?? null
             overview.fsr_available = !!window.mock.fsrAvailable
             overview.f10_enabled = !window.mock.f10Disabled
+            overview.shared_home = !window.mock.homeDisabled
             break
           case 'mac_status': return structuredClone(session)
           case 'mac_check_status': return structuredClone(checks)
@@ -217,6 +219,7 @@ try {
   await fits()
   await page.setViewportSize({ width: 820, height: 560 })
   await page.emulateMedia({ colorScheme: 'dark' })
+  await checkAppearance({ page, click, text, menu, mock, calls, fits })
   await fits()
 
   await click('[data-page=checks]')

@@ -414,6 +414,7 @@ export const META: Record<string, Meta> = {
   LARP_APPLE_BUDGET: ['Count shared GPU memory', 'performance', 'Use the Mac memory limit even if Wine cannot report a GPU budget', INV],
   LARP_CROSSOVER_BOTTLE: ['CrossOver bottles', 'performance', 'Choose the named bottle when using the CrossOver app on macOS', INV],
   LARP_APPLE_BACKUP: ['Back up before Play on Mac', 'performance', 'Verify a local backup of changed saves before starting Wine', B],
+  LARP_APPLE_HOME: ['Shared Mac launcher', 'display', 'Use the common Play screen and appearance controls on macOS', INV],
   LARP_WINE_PCM_FOLLOW: ['Follow default output', 'audio', 'Reopen the Wine stereo stream when the default output changes', INV],
   LARP_WINE_SPATIAL_WAIT: ['Wait for spatial audio', 'audio', 'Give the Wine spatial check time to free a full audio packet.', INV],
   LARP_WINE_PCM_BUFFER: ['Extra audio buffer', 'audio', 'Hold up to four more packets and refill after gaps in Wine stereo', B],

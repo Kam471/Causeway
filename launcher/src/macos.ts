@@ -1,7 +1,7 @@
 import { setupPreparation, type Preparation, type Progress } from './macos-prepare'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { coastArt } from './coast'
+import { setupAppearance } from './macos-appearance'
 import { icons } from './icons'
 import { setupChecks } from './macos-checks'
 import { setupSaves } from './macos-saves'
@@ -12,6 +12,9 @@ import { setupDisplay } from './macos-display'
 import { PlayFrames, type Power } from './macos-frame-data'
 import { renderFrames } from './macos-frames'
 import './macos.css'
+import './archivo.css'
+import './play-choices.css'
+import './macos-home.css'
 
 type Page = 'play' | 'mac' | 'checks' | 'saves' | 'settings' | 'console'
 type Selection = 'game' | 'package' | 'wine' | 'prefix'
@@ -40,6 +43,7 @@ type Overview = {
   backup_override: boolean | null
   fsr_available: boolean
   f10_enabled: boolean
+  shared_home: boolean
   hardware: { report: string; limits: { cardMib: number; streamMib: number; workers: number } | null }
   resolutions: string[]
   languages: [string, string][]
@@ -104,9 +108,10 @@ let pending = ''
 let poll: number | undefined
 let request = 0
 
-$<HTMLImageElement>('coast').src = coastArt
+const appearance = setupAppearance()
 for (const node of document.querySelectorAll<HTMLElement>('[data-icon]')) {
-  node.innerHTML = icons[node.dataset.icon as keyof typeof icons]
+  // The Mac title bar handles dragging. The shared mark lives in the sidebar here.
+  node.innerHTML = icons[node.dataset.icon as keyof typeof icons].replace(' data-tauri-drag-region', '')
 }
 
 function showPage(next: Page) {
@@ -185,6 +190,7 @@ function pathRow({ selection, path, problem }: Location): HTMLElement {
 
 function render(snapshot: Overview) {
   overview = snapshot
+  appearance.enable(snapshot.shared_home)
   $('version').textContent = snapshot.version + ' · ' + snapshot.architecture
   $('hardware').textContent = snapshot.hardware.report
   $('rosetta').hidden = !snapshot.rosetta
@@ -317,6 +323,10 @@ function controls() {
   select('test-kind').disabled = busy || !canCheck
   button('stop-test').disabled = !!pending
   button('launch').disabled = busy || !canCheck || problems.length > 0
+  if (overview?.shared_home) {
+    $('play-title').textContent = session.running && session.action === 'play' ? 'Now playing'
+      : !canCheck ? 'Set up to play' : problems.length ? 'Choose a game' : 'Ready to launch'
+  }
   button('launch').querySelector('span')!.textContent = session.running && session.action === 'play' ? 'Running' : 'Play'
   button('prefix-create').disabled = busy
   button('prefix-cancel').disabled = pending === 'prefix'
@@ -665,10 +675,10 @@ document.addEventListener('click', event => {
     case 'wine-devices': case 'wine-keyboard': case 'wine-mouse': case 'wine-controller': case 'wine-runtime':
     case 'metal-geometry': case 'metal-buffers': case 'metal-textures': case 'metal-images': case 'metal-cache':
     case 'settings-game': case 'settings-wine': case 'settings-rosetta': case 'settings-metal':
-    case 'settings-folders': {
-      const folders = el.id === 'settings-folders'
-      $('launch-heading').hidden = folders
-      $('saved').hidden = folders
+    case 'settings-appearance': case 'settings-folders': {
+      const launcher = el.id === 'settings-folders' || el.id === 'settings-appearance'
+      $('launch-heading').hidden = launcher
+      $('saved').hidden = launcher
       for (const item of el.closest('.segments')!.querySelectorAll<HTMLButtonElement>('button')) {
         const active = item === el
         item.setAttribute('aria-pressed', String(active))

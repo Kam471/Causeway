@@ -2,7 +2,17 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { macTheme } from '../src/macos-appearance.ts'
+import { PALETTE_PRESETS } from '../src/palette.ts'
 import { artFor, lookPicker, playLook } from '../src/play-look.ts'
+
+test('the Mac launcher can use each desktop preset and ignores invalid stored colors', () => {
+  for (const preset of PALETTE_PRESETS) assert.equal(macTheme(preset.id), preset)
+  assert.equal(macTheme('system'), null)
+  for (const raw of [null, '', 'SYSTEM', '#fff', 'constructor', 'coast;opacity:0']) {
+    assert.equal(macTheme(raw)?.id, 'coast')
+  }
+})
 
 test('the local Play illustration is the reviewed artwork and stays under 400 KiB', () => {
   const art = readFileSync(new URL(artFor('lagoon', ''), import.meta.url))

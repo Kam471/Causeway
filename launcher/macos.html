@@ -9,12 +9,13 @@
 <body>
   <aside>
     <div class="brand">
+      <span id="brand-mark" data-icon="causeway" hidden></span>
       <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
         <circle cx="18" cy="18" r="16" fill="currentColor"/>
         <path d="M1 19h34M1 24h34M3 29h29" stroke="var(--rail)" stroke-width="2.4"/>
         <path d="M0 23Q17 8 36 20" stroke="var(--rail)" stroke-width="3"/>
       </svg>
-      Causeway
+      <span>Causeway</span>
     </div>
     <nav aria-label="Pages">
       <button data-page="play" aria-current="page"><i data-icon="play"></i>Play</button>
@@ -303,6 +304,7 @@
           <button id="settings-wine" aria-pressed="false" aria-controls="wine-options">Wine</button>
           <button id="settings-rosetta" aria-pressed="false" aria-controls="rosetta-options">Rosetta</button>
           <button id="settings-metal" aria-pressed="false" aria-controls="metal-options">D3DMetal</button>
+          <button id="settings-appearance" aria-pressed="false" aria-controls="appearance-options" hidden>Appearance</button>
           <button id="settings-folders" aria-pressed="false" aria-controls="folder-options">Folders</button>
         </div>
       </div>
@@ -686,6 +688,16 @@
         </div>
       </div>
       <p class="hint" id="saved" role="status">Changes save on this Mac. Your Windows settings stay separate.</p>
+      <div id="appearance-options" hidden>
+        <h2>Colors</h2>
+        <div id="palettes" role="group" aria-label="Color theme"></div>
+        <h2>Play screen</h2>
+        <div id="play-looks"></div>
+        <div class="below">
+          <p id="appearance-result" role="status">Saved in this launcher. Game and Wine settings stay separate.</p>
+          <button id="appearance-reset">Restore defaults</button>
+        </div>
+      </div>
       <div id="folder-options" hidden>
         <h2>Show in Finder</h2>
         <div class="group folders">

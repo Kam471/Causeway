@@ -124,6 +124,18 @@ Earlier checks on arm64 macOS 27.2 covered the following.
 
 ## Use the launcher
 
+**Play** uses the same sunset mark, Coast palette and Lagoon artwork as the Windows
+launcher. The headline reflects your local paths. **Ready to launch** means the
+selected files passed the launcher checks. Run **Checks** to exercise Rosetta, Wine
+and graphics separately. Having paths in place does not establish playability.
+
+In **Settings → Appearance**, pick one of the seven desktop palettes or **Follow
+macOS** for automatic light and dark colors. Choose **Classic** for the vector
+waterfront or **Compact** to hide the picture. These choices stay in the webview
+on this Mac. They never edit the Windows launch script, game settings or Wine
+prefix. Set `LARP_APPLE_HOME=0` before starting the app executable to go back to
+the original Mac layout without clearing your preferences.
+
 **Mac setup** reports the OS, CPU, memory, the highest Apple GPU family recognized by
 this build, and Metal capabilities. No serial number or hostname is collected. The same
 report is available from `larp metal-info` or the app's `--metal-info` flag. A missing
