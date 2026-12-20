@@ -373,16 +373,22 @@ fn lower_budget() {
         }
         return;
     };
+    let at = |i: usize| (t.categories + i * 8) as *mut u64;
+    // SAFETY: the title's ten budgets, eight bytes each, in its mapped
+    // image; its init thread is in the pager's init and nothing reads
+    // them before a hand-out.
+    let titles: [u64; CATEGORIES] = std::array::from_fn(|i| unsafe { at(i).read_volatile() });
+    let lowered = if small_category_budgets() {
+        category_budgets(titles, asked, own)
+    } else {
+        titles.map(|c| ((u128::from(c) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF)
+    };
     let mut categories = [[0u64; 2]; CATEGORIES];
     for (i, c) in categories.iter_mut().enumerate() {
-        let at = (t.categories + i * 8) as *mut u64;
-        // SAFETY: the title's ten budgets, eight bytes each, in its mapped
-        // image; its init thread is in the pager's init and nothing reads
-        // them before a hand-out.
-        unsafe {
-            c[0] = at.read_volatile();
-            c[1] = ((u128::from(c[0]) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF;
-            at.write_volatile(c[1]);
+        *c = [titles[i], lowered[i]];
+        if c[1] != c[0] {
+            // SAFETY: as above.
+            unsafe { at(i).write_volatile(c[1]) };
         }
     }
     // SAFETY: the title's pool budget, as above.
@@ -398,6 +404,66 @@ fn lower_budget() {
         mb(0),
         mb(1)
     );
+}
+
+/// `LARP_PAGER_SMALL_BUDGETS` (default on; `0`/`off`/`false`/`no` restores
+/// scaling every category in the pool's ratio): when the stream pool budget
+/// is lowered, categories of at most [`SMALL_CATEGORY`] keep the title's
+/// budget and the larger ones absorb the difference. From larpcity 6d2d5b59
+/// (gamingwithhomie / Akspro2006, GPL-3.0-or-later; also VODKA PR #4615).
+fn small_category_budgets() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_PAGER_SMALL_BUDGETS");
+        crate::said_switch(
+            "LARP_PAGER_SMALL_BUDGETS",
+            on,
+            "streamed memory: small stream category budgets are kept when the pool budget is lowered",
+        )
+    })
+}
+
+/// The largest of the title's category budgets [`lower_budget`] leaves at
+/// the title's size. The title sets categories 5 to 8 to 16, 8, 16 and
+/// 1 MiB on Series S and 64, 8, 64 and 1 MiB on Series X, what the map
+/// and the interface stream; the world's five are 80 MiB and more on
+/// both.
+const SMALL_CATEGORY: u64 = 64 << 20;
+
+/// The title's category budgets (`title`) once the pool's goes from `own`
+/// to `asked` ([`lower_budget`]), each a multiple of 64 KiB where lowered.
+///
+/// A small category (at most [`SMALL_CATEGORY`]) keeps the title's budget:
+/// lowering those with the pool (1 to 16 MB at the title's, halved at a
+/// 2000 MB pool) left the map screen on its loading screen for good, for
+/// at most some tens of MB saved. A larger one is lowered by the pool's
+/// ratio, so that the largest does not take most of a lowered pool, and
+/// further where that and the kept small ones together would pass the
+/// lowered pool: the large ones absorb what the small ones keep, and the
+/// budgets never add up to more than the pool's. A pool too small for the
+/// small ones alone lowers all of them in its ratio, as before.
+fn category_budgets(title: [u64; CATEGORIES], asked: u64, own: u64) -> [u64; CATEGORIES] {
+    let ratio =
+        |c: u64, to: u64, from: u64| (u128::from(c) * u128::from(to) / u128::from(from)) as u64;
+    let sum = |small: bool| {
+        let them = title.iter().filter(|&&c| (c <= SMALL_CATEGORY) == small);
+        them.fold(0u64, |s, &c| s.saturating_add(c))
+    };
+    let (kept, large) = (sum(true), sum(false));
+    if own == 0 {
+        return title;
+    }
+    if kept >= asked {
+        return title.map(|c| ratio(c, asked, own) & !0xFFFF);
+    }
+    // The large ones in the pool's ratio, or in that of what the small
+    // ones leave of the pool where the pool's would pass it.
+    let (to, from) = if ratio(large, asked, own) <= asked - kept {
+        (asked, own)
+    } else {
+        (asked - kept, large)
+    };
+    title.map(|c| if c <= SMALL_CATEGORY { c } else { ratio(c, to, from) & !0xFFFF })
 }
 
 /// Whole 64 KiB pages for a non-empty arena reservation that fits `u32` page indices.
@@ -2572,5 +2638,62 @@ mod commit_limit_tests {
         assert_eq!(commit_refused(0x1000, 0x1000, &other), Refusal::Room);
         let limit = std::io::Error::from_raw_os_error(1455);
         assert_eq!(commit_refused(0x2000, 0x1000, &limit), Refusal::CommitLimit);
+    }
+}
+
+#[cfg(test)]
+mod category_budget_tests {
+    use super::{CATEGORIES, category_budgets};
+
+    #[test]
+    fn small_category_budgets_keep_the_titles_and_large_ones_scale() {
+        const MB: u64 = 1 << 20;
+        // The title's ten budgets on Series S, and a pool lowered from its
+        // 3977 MB to 2000 MB.
+        let title = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|c| c * MB);
+        let (own, asked) = (3977 * MB, 2000 * MB);
+        let got = category_budgets(title, asked, own);
+        assert_eq!(got[5..], title[5..], "a small category keeps the title's");
+        for (c, got) in title[..5].iter().zip(&got[..5]) {
+            let exact = c * (asked / MB) / (own / MB);
+            assert!(*got <= exact && exact - got < 64 * 1024, "{c}: {got} is not {exact} to 64 KiB");
+            assert_eq!(got & 0xFFFF, 0, "a multiple of 64 KiB");
+        }
+        // Series X's small ones (64, 8, 64 and 1 MiB) are kept too.
+        let x = [1029, 96, 100, 80, 100, 64, 8, 64, 1, 0].map(|c| c * MB);
+        let got_x = category_budgets(x, asked, own);
+        assert_eq!(got_x[5..], x[5..]);
+        assert_eq!(got_x[..5], got[..5], "the large ones as on Series S");
+        // A pool at the title's (no lowering asked) changes nothing.
+        assert_eq!(category_budgets(title, own, own), title.map(|c| c & !0xFFFF));
+    }
+
+    #[test]
+    fn category_budgets_stay_within_the_lowered_pool() {
+        const MB: u64 = 1 << 20;
+        let title = [1029, 96, 100, 80, 100, 64, 8, 64, 1, 0].map(|c| c * MB);
+        let sum = |b: [u64; CATEGORIES]| b.iter().sum::<u64>();
+        for own in [3977 * MB, sum(title)] {
+            for asked in (138 * MB..own).step_by(37 * MB as usize) {
+                let got = category_budgets(title, asked, own);
+                assert!(sum(got) <= asked, "{own} to {asked}: {} past the pool", sum(got));
+                assert_eq!(got[5..], title[5..], "{own} to {asked}: the small ones kept");
+                for (c, got) in title[..5].iter().zip(&got[..5]) {
+                    let ratio = (u128::from(*c) * u128::from(asked) / u128::from(own)) as u64;
+                    let ratio = ratio & !0xFFFF;
+                    assert!(*got <= ratio, "{own} to {asked}: {got} above the ratio's {ratio}");
+                }
+            }
+        }
+        // The title's pool, and a pool too small for the kept small ones
+        // alone: all ten are lowered in the ratio.
+        let got = category_budgets(title, 2000 * MB, 3977 * MB);
+        assert_eq!(got[5..], title[5..]);
+        let tiny = category_budgets(title, 100 * MB, 3977 * MB);
+        for (c, got) in title.iter().zip(&tiny) {
+            let ratio = ((u128::from(*c) * 100 * MB as u128 / (3977 * MB as u128)) as u64) & !0xFFFF;
+            assert_eq!(*got, ratio, "tiny pool lowers all ten");
+        }
+        assert_eq!(category_budgets(title, 0, 0), title, "zero pool leaves the title's");
     }
 }

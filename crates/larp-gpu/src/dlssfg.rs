@@ -2315,6 +2315,10 @@ pub(crate) fn present(
         return aside(p, failed);
     };
     let reset = p.anew || inputs.reset || p.earlier.is_none();
+    // `LARP_FG_RESET_KEPT`: at a reset (camera cut, a frame before that was
+    // not generated, the title's own reset) show the title's own picture,
+    // not a generated one that may hold the old shot.
+    let kept = kept_at_reset(reset, reset_shows_kept());
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
     // Why the generation failed, if it did.
@@ -2323,8 +2327,9 @@ pub(crate) fn present(
     let frame_ms = p.step.as_secs_f32() * 1000.0;
     let earlier = p.earlier.unwrap_or(view);
     // With one list, the back buffer the first generated picture goes into
-    // is named before the list runs.
-    let painting = one_list().then(|| p.painting(Shown::Generated(0))).flatten();
+    // is named before the list runs. A reset that shows the title's picture
+    // does not paint a generated one there.
+    let painting = (!kept && one_list()).then(|| p.painting(Shown::Generated(0))).flatten();
     // The panel the list names, and whether the first picture is in it.
     let mut panel = None;
     let mut painted = false;
@@ -2516,6 +2521,15 @@ pub(crate) fn present(
     p.anew = false;
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
+    // A reset (a camera cut, a frame before that was not generated, the
+    // title's own reset): the generator was told to start over and may
+    // leave the generated pictures as they were, holding an older frame,
+    // which would flash. The title's own is shown, now. From clancy-larp
+    // 553853386 (ka1qux, GPL-3.0-or-later) via Shiraz c1f0512.
+    if kept {
+        p.show(host, Shown::Kept, Some(reflex));
+        return true;
+    }
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     crate::host::frames_generated();
     // The first generated frame now; the others and the title's own at
@@ -2587,6 +2601,31 @@ fn fg_off_cleanup() -> bool {
             "LARP_FG_OFF_CLEANUP",
             on,
             "frame generation: completed input copies are released after switching off, retried on later presents",
+        )
+    })
+}
+
+/// Whether a frame the generator was told to start over at (`reset`) shows
+/// the title's own picture in place of the generated ones, with the switch
+/// on (`on`, [`reset_shows_kept`]).
+fn kept_at_reset(reset: bool, on: bool) -> bool {
+    reset && on
+}
+
+/// `LARP_FG_RESET_KEPT` (default on; `0`/`off`/`false`/`no` restores the old
+/// behaviour): the layer's own frame generation (NGX, FSR and MVFG) shows
+/// the title's picture at a reset (a camera cut), not a generated picture
+/// that may hold the older shot. From clancy-larp 553853386 (ka1qux,
+/// GPL-3.0-or-later) via Shiraz c1f0512. Streamline's own path is unchanged.
+/// Read once.
+fn reset_shows_kept() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch_on("LARP_FG_RESET_KEPT");
+        crate::said_switch(
+            "LARP_FG_RESET_KEPT",
+            on,
+            "frame generation: a reset frame (a camera cut) shows the title's own picture, not an older generated one",
         )
     })
 }
@@ -4301,8 +4340,16 @@ mod midframe_wait_tests {
     use super::{
         AnchorStall, AnchorWait, Duration, Instant, Shown, VecDeque, anchor_after_catch_up,
         anchor_at_present, anchor_stall, anchor_wait_decision, anchor_wait_limit, catch_up_keeps_generated,
-        catch_up_split, midframe_wait_bound_from, take_due,
+        catch_up_split, kept_at_reset, midframe_wait_bound_from, take_due,
     };
+
+    #[test]
+    fn a_reset_shows_the_titles_picture_unless_switched_off() {
+        assert!(kept_at_reset(true, true));
+        assert!(!kept_at_reset(false, true));
+        assert!(!kept_at_reset(true, false));
+        assert!(!kept_at_reset(false, false));
+    }
 
     #[test]
     fn an_armed_never_signalling_wait_is_bounded() {

@@ -28,7 +28,7 @@ Prefer to keep everything together? [Use the portable ZIP](docs/install.md#the-z
 
 ## Coming back to Causeway
 
-Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.5](docs/release-notes.md).
+Look for the **sunset bridge** icon in Windows and the tray. Keep your existing play folder when upgrading. In **Settings → Appearance**, choose Lagoon, the original Classic view or Compact for a smaller window. You can also replay the V2 tour. See [what changed in 2.6](docs/release-notes.md).
 
 | I want to… | Where to go |
 | --- | --- |
