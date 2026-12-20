@@ -18,13 +18,13 @@ use serde::Serialize;
 use crate::rig::Paths;
 
 /// The sixm release multiplayer.ps1 pins (its $release), and that release's sixm build.
-pub const SIXM_PINNED: &str = "p11.199";
-pub const SIXM_BUILD: u32 = 194;
+pub const SIXM_PINNED: &str = "p11.201";
+pub const SIXM_BUILD: u32 = 196;
 /// SHA-256 of the installed sixm DLLs at the pinned release (multiplayer.ps1's $modFiles).
 /// The pin-drift test below parses that script (embedded here at compile time) and fails
 /// if these constants and the script ever disagree, so a pin bump moves both or neither.
-pub const SIXM_DLL_SHA256: &str = "6499F1A41C5F6DB542107B010BB2A9D1832B09E0455224ED0BA9DBE9004B47D9";
-pub const SIXM_HOST_DLL_SHA256: &str = "8CEE37547F8C92CA10597C939A2967CEA97B381AEEE11A811910B53FE774ECEC";
+pub const SIXM_DLL_SHA256: &str = "EC58F13634D4F072FE789F2413D829B81D87B0135655AF720192D0D8AE5BA916";
+pub const SIXM_HOST_DLL_SHA256: &str = "194ACF210977A05AF3EFFD09D0423F26C5BC519D2BF30C412010228547B4A32A";
 #[cfg(test)]
 const MULTIPLAYER_PS1: &str = include_str!("../../../package/play/bin/multiplayer.ps1");
 
@@ -687,7 +687,7 @@ mod tests {
         assert!(!r.exists);
         assert_eq!(r.mode, "off");
         assert_eq!(r.outcome, "none");
-        assert_eq!(r.sixm_pinned, "p11.199");
+        assert_eq!(r.sixm_pinned, "p11.201");
         assert_eq!(r.rejoin_seconds_left, None);
     }
 
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn the_ready_check_becomes_booleans() {
         let r = parse_ready(
-            "build=zzzz (must match your friend's)\nsixm=installed (p11.199)\nDualSense=SDL3.dll found\nfirewall=sixm-server allowed\n",
+            "build=zzzz (must match your friend's)\nsixm=installed (p11.201)\nDualSense=SDL3.dll found\nfirewall=sixm-server allowed\n",
         );
         assert!(r.build_checked);
         assert!(r.sixm_ready);

@@ -122,10 +122,10 @@ pub const MANIFEST: &str = r#"[
   {
     "id": "sixm",
     "name": "Multiplayer add-on (FasterMP / sixm)",
-    "why": "Build 194. Hosts and guests need the same version. Co-op checks it on launch.",
-    "url": "https://github.com/traidy2222/FasterMP/releases/download/p11.199/sixm-mod-p11.zip",
-    "sha256": "f8d3cfe8d60cf4f65c0f9e6a70e43d6afccf7da4d9bcc475830fefec9fe9ead9",
-    "size": 13051880,
+    "why": "Build 196. Hosts and guests need the same version. Co-op checks it on launch.",
+    "url": "https://github.com/traidy2222/FasterMP/releases/download/p11.201/sixm-mod-p11.zip",
+    "sha256": "10090a539220ce4fe82d163e5b7599e10845274868eec575f301d0141d3964c8",
+    "size": 13920522,
     "required_when": "multiplayer",
     "install": { "kind": "game", "target": "bin/mods", "present": ["sixm_host.dll", "sixm.dll"] }
   },

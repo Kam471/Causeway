@@ -98,7 +98,7 @@ Use **Settings → Appearance** to create a [Quick Play shortcut](launcher/READM
 
 Co-op is experimental and off by default. Both players should use the same game build, layer and FasterMP release. Open **Play → Game settings → Co-op**. One player selects **Host** and shares the full invite privately. The other selects **Join** and pastes it. Start the game on both PCs.
 
-Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/releases/tag/p11.199) handles the server, voice and synchronization. Expect shared free roam. Mission progress stays local. A fresh invite takes priority over a previous session, and the helper restores your sixm preferences on exit. [Hosting, rejoining and troubleshooting](docs/multiplayer.md)
+Causeway manages the launch. [FasterMP](https://github.com/traidy2222/FasterMP/releases/tag/p11.201) handles the server, voice and synchronization. Expect shared free roam. Mission progress stays local. A fresh invite takes priority over a previous session, and the helper restores your sixm preferences on exit. [Hosting, rejoining and troubleshooting](docs/multiplayer.md)
 
 ## Before you report a problem
 

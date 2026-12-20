@@ -80,7 +80,7 @@ Open **Settings → Game files and add-ons**. Causeway checks managed downloads 
 | [VISE 0.7.1](https://github.com/letilav0/VISE/releases/tag/v0.7.1) and NativeSettings 0.2.1 | In-game menus. The managed VISE installation omits the controller proxy. |
 | [VI-Ultrawide 0.1.11](https://github.com/outcome/VI-Ultrawide/releases/tag/v0.1.11) | Display and safe zone controls. Disabling keeps the options file. Causeway leaves an unrelated `dxgi.dll` in place. |
 | VarIable Weather Everywhere 0.1.1 | Weather variations for solo play. Turn this off for co-op. |
-| [FasterMP p11.199](multiplayer.md) | The sixm client and a server for hosting. Read the co-op guide before inviting a friend. |
+| [FasterMP p11.201](multiplayer.md) | The sixm client and a server for hosting. Read the co-op guide before inviting a friend. |
 
 Manual installations can use `play\bin\dlss` for DLSS or `play\bin\fsr` for AMD FidelityFX. Check [the switch reference](switches.md) before mixing providers.
 

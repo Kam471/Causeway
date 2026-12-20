@@ -49,8 +49,8 @@ export interface CoopChecklistItem {
   text: string
 }
 
-/** the pinned sixm build, when the backend did not say (its constant is p11.199) */
-export const SIXM_PINNED_FALLBACK = 'p11.199'
+/** the pinned sixm build, when the backend did not say (its constant is p11.201) */
+export const SIXM_PINNED_FALLBACK = 'p11.201'
 
 function pinned(r: CoopRecap | null): string {
   return r?.sixmPinned?.trim() || SIXM_PINNED_FALLBACK
