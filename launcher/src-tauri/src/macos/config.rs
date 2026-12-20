@@ -66,6 +66,7 @@ pub struct Options {
     pub legacy_link: bool,
     pub legacy_stores: bool,
     pub legacy_zero: bool,
+    pub legacy_avx: bool,
     pub shared_limits: bool,
     pub resolution: Option<String>,
     pub ray_tracing: Option<String>,
@@ -350,6 +351,9 @@ impl Profile {
         }
         if self.options.legacy_zero {
             command.env("LARP_ROSETTA_ZERO", "0");
+        }
+        if self.options.legacy_avx {
+            command.env("LARP_ROSETTA_AVX", "0");
         }
         if self.options.legacy_stores {
             command.env("LARP_ROSETTA_STORES", "0");

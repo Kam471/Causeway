@@ -284,6 +284,10 @@ fn main() -> Result<()> {
     // The crash dump's helper loads nothing else: no CPU guard, no log, no
     // Direct3D 12 choice, no profiler wait. The crashed process waits for
     // its exit code. Parsed first, before anything else here runs.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if cpu_guard::vectors::requested() {
+        std::process::exit(cpu_guard::vectors::run());
+    }
     let cli = Cli::parse();
     #[cfg(windows)]
     if let Command::CrashDump { words } = &cli.command {

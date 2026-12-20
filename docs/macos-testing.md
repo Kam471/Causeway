@@ -125,6 +125,7 @@ results, since the native Metal and guest D3D12 feature sets can differ.
 | Paths, runtime and memory | | |
 | Playback endpoint and controller count | | |
 | D3D12 requirements, draw and Present | | |
+| Mesh linkage and 33,153-pixel mesh dispatch | | |
 | First failure and whether it repeats | | |
 
 For a change on one machine, compare A, B, A, B with a warm cache. The four default captures

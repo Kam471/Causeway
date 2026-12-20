@@ -14,7 +14,9 @@ pub fn check() -> Result<(), String> {
             missing.join(", ")
         ));
     }
-    // SAFETY: CPUID and XGETBV reported all the enabled features above.
+    // SAFETY: CPUID reports all of these features. Register state is
+    // either enabled per XGETBV or verified under Rosetta in a separate
+    // process using the same executable.
     unsafe { arithmetic() }.map_err(str::to_owned)
 }
 

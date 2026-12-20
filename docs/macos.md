@@ -83,8 +83,15 @@ for a given OS, Wine build or GPU.
 |---|---|
 | [Apple Silicon CI](../.github/workflows/ci.yml), virtual M1 on macOS 15 | Native arm64 CLI and app, ad hoc signature, empty profile, renderer and launcher tests, and the x64 guest cross-build. On the Apple Paravirtual device both render passes, 12 indexed render cases (1×, 2× and 4×) and 176 texture subresources matched, including BC1 and BC7. |
 | Wine 10 on Linux | On software rendering, built-in vkd3d ran the serial fallback and vkd3d-proton 3.2 ran the DXC build. Both matched the 1,280-word check for two and four parts. Both presented four frames across two resizes and matched 233,576 pixels in the runtime shader build. Neither driver reported all required features. This exercises the guest independently of Rosetta and D3DMetal. |
-| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. |
+| Windows software adapter | The runtime parallel, serial and precompiled shaders each matched all 1,280 words for both two and four parts on WARP. A translated, linked mesh dispatch matched all 33,153 pixels. |
 | Physical Apple Silicon | Retest the current app and guest together. The earlier local results below cover a previous build. |
+
+On a hosted Apple Silicon runner with working Rosetta, CI also downloads the
+[Wine Stable 11.0_1 x64 archive](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.0_1),
+checks its SHA-256 and runs the packaged launcher's path, runtime, memory and device
+checks with an empty home and private prefix. The runner discards this installation.
+No Wine binaries, prefix, game files or personal logs enter the kit. The standard Wine
+build cannot verify D3DMetal or actual gameplay.
 
 Earlier checks on arm64 macOS 27.2 covered the following.
 
@@ -178,20 +185,25 @@ bash tools/macos/build-rosetta.sh
 ROSETTA_ADVERTISE_AVX=1 target/macos/rosetta
 ```
 
-Run the second command on Apple Silicon with Rosetta installed. It confirms the process
-is translated, checks CPUID and XGETBV, then compares variable shifts, fused rounding,
-half conversions, integer bit operations and byte order against exact values. Exit 2 means
-required features are missing. Exit 1 indicates another failure, such as an arithmetic
-mismatch. A translated process that cannot start may also fail before printing a result.
-The AVX request affects this command only. The guest checks the same calculations again
-inside Wine, whose reported capabilities may differ. The macOS 15.8.3 virtual M1 CI
-runner advertised AVX but reported OSXSAVE unavailable, so the usual x86 check
-could not confirm AVX2, FMA or F16C. Physical machines and other releases can differ.
+Run the second command on Apple Silicon with Rosetta installed. It checks that
+macOS is translating the process, reads CPUID and uses XGETBV only when OSXSAVE
+is available. Then it compares variable shifts, fused rounding, half conversions,
+integer bit operations and byte order against exact values. Exit 2 means the required
+features could not be verified. Exit 1 indicates another failure such as an arithmetic
+mismatch. The guest repeats these checks inside Wine.
 
-On CI, a separate `--vector-probe` process tests the instructions if Rosetta advertises
-them. It checks eight concurrent vector sums, fused rounding and half conversions.
-An unsupported instruction can terminate that process. Neither launcher startup nor
-the normal Rosetta check runs this experiment. It cannot override the guest CPU guard.
+Our virtual M1 runner on macOS 15.8.3 advertised AVX2, FMA and F16C without OSXSAVE.
+A separate x64 process ran these instructions correctly across eight threads. Causeway
+now uses this extra check on Rosetta when all required instructions are advertised
+but OSXSAVE is absent. The Windows guest also requires Wine and the virtual Apple CPU.
+It launches the same executable with `--vector-probe`, without game arguments. A crash,
+timeout, missing result or incorrect calculation keeps the CPU check closed. A missing
+instruction or an explicitly disabled XCR0 state cannot take this path.
+
+Turn off **Settings → Wine → Verify Rosetta AVX** for the guest, or set
+`LARP_ROSETTA_AVX=0` for a direct command, to compare ordinary x86 state detection.
+The standalone helper uses its own process settings. Starting the arm64 app alone
+never runs the helper.
 
 ### Exercise the guest
 

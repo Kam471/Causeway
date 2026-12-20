@@ -64,6 +64,15 @@ fn classify(status: Option<i32>, stdout: &str, stderr: &str) -> Result<Outcome> 
         });
     }
     if status == Some(2) {
+        if stderr
+            .lines()
+            .any(|line| line == "Rosetta: isolated vector check did not pass.")
+        {
+            return Ok(Outcome {
+                passed: false,
+                summary: "Rosetta advertised the instructions, but its separate vector check failed. Verify macOS and Rosetta before starting the guest.".into(),
+            });
+        }
         let missing = stderr
             .lines()
             .find_map(|s| s.strip_prefix("CPU: x86-64-v3 features missing: "))
@@ -154,6 +163,13 @@ mod tests {
         let math = "CPU: x86-64-v3 arithmetic matched.\n";
         let output = format!("{translated}{math}");
         assert!(classify(Some(0), &output, "").unwrap().passed);
+        let isolated = classify(
+            Some(2),
+            translated,
+            "Rosetta: isolated vector check did not pass.",
+        )
+        .unwrap();
+        assert!(!isolated.passed && isolated.summary.contains("separate vector check"));
         assert!(classify(Some(0), translated, "").is_err());
         assert!(classify(Some(0), math, "").is_err());
         assert!(classify(None, &output, "").is_err());

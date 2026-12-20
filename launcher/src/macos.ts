@@ -10,7 +10,8 @@ type Selection = 'game' | 'package' | 'wine' | 'prefix'
 type Location = { selection: Selection; path: string | null; problem: string | null }
 type Options = {
   seriesS: boolean; intro: boolean; frameRate: number | null; language: string | null
-  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean; legacyMesh: boolean; legacyLink: boolean; legacyStores: boolean; legacyZero: boolean
+  d3dMetal: boolean; sharedLimits: boolean; legacyMemory: boolean; legacyShaders: boolean
+  legacyMesh: boolean; legacyLink: boolean; legacyStores: boolean; legacyZero: boolean; legacyAvx: boolean
   resolution: string | null; rayTracing: string | null
 }
 type Overview = {
@@ -136,6 +137,7 @@ function render(snapshot: Overview) {
   $<HTMLInputElement>('mesh-link').checked = !snapshot.options.legacyLink
   $<HTMLInputElement>('rosetta-stores').checked = !snapshot.options.legacyStores
   $<HTMLInputElement>('rosetta-zero').checked = !snapshot.options.legacyZero
+  $<HTMLInputElement>('rosetta-avx').checked = !snapshot.options.legacyAvx
   select('resolution').value = snapshot.options.resolution ?? ''
   select('rays').value = snapshot.options.rayTracing ?? ''
   const focused = document.activeElement as HTMLElement | null
@@ -311,6 +313,7 @@ function saveOptions(baseline = false) {
     legacyLink: !$<HTMLInputElement>('mesh-link').checked,
     legacyStores: !$<HTMLInputElement>('rosetta-stores').checked,
     legacyZero: !$<HTMLInputElement>('rosetta-zero').checked,
+    legacyAvx: !$<HTMLInputElement>('rosetta-avx').checked,
     resolution: select('resolution').value || null,
     rayTracing: select('rays').value || null,
   }

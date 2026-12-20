@@ -348,6 +348,12 @@ export const IMPACT: Record<string, Impact> = {
     simple: 'Prepare common memory clearing loops before starting under Apple Wine.',
     detail: 'Recognizes complete CLZERO loops, aligns each 64-byte line and uses ordinary stores. A single instruction keeps the exception path. Turn off to handle loops when they first run.',
   },
+  LARP_ROSETTA_AVX: {
+    fps: 'not measured', risk: 'watch', why: 'Rosetta can run vector code without reporting ordinary x86 state support.',
+    speed: 'meh', ...SAME,
+    simple: 'Test the actual instructions when the Mac reports incomplete CPU state.',
+    detail: 'With Wine on the Rosetta virtual CPU, try the advertised vector operations in a separate process. A failed calculation, crash, missing feature or timeout keeps the CPU check closed. Turn off for the standard x86 state check.',
+  },
   LARP_ROSETTA_STORES: {
     fps: 'not measured', risk: 'watch', why: 'Rosetta can stall when resuming a masked write across protected pages.',
     speed: 'meh', ...SAME,

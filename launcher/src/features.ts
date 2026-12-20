@@ -338,6 +338,7 @@ export const META: Record<string, Meta> = {
   LARP_XMEM_LATE_COMMIT: ['Late memory commit', 'performance', 'Committing part of a reserved range later works instead of failing', INV],
   LARP_WINE_XMEM: ['Wine memory regions', 'performance', 'Verify split allocations and preserve adjacent reservations under Wine', INV],
   LARP_ROSETTA_ZERO: ['Rosetta memory clearing', 'performance', 'Translate AMD clearing loops at load time in Wine on a Mac', INV],
+  LARP_ROSETTA_AVX: ['Verify Rosetta AVX', 'performance', 'Check advertised vector instructions on Apple Silicon without OSXSAVE', INV],
   LARP_ROSETTA_STORES: ['Rosetta memory writes', 'performance', 'Use simpler writes on tracked pages to avoid Rosetta stalls', INV],
   LARP_METAL_MESH_GUARD: ['D3DMetal mesh limit', 'display', 'Prevent a GPU stall when mesh outputs exceed the Metal limit', INV],
   LARP_METAL_MESH_LINK: ['Link mesh outputs', 'display', 'Fit more mesh draws within the D3DMetal limit', INV],

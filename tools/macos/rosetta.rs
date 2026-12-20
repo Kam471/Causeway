@@ -5,7 +5,9 @@
 mod cpu_guard;
 #[path = "../../apps/larp/src/guest/isa.rs"]
 mod isa;
-mod vectors;
+use cpu_guard::vectors;
+#[path = "../../crates/larp-loader/src/apple/virtual_cpu.rs"]
+mod virtual_cpu;
 
 #[cfg(target_os = "macos")]
 fn translated() -> bool {
@@ -43,8 +45,12 @@ fn main() -> std::process::ExitCode {
     }
     #[cfg(target_os = "macos")]
     println!("Rosetta: translated x86_64 process confirmed.");
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vector-probe")) {
-        return vectors::run();
+    println!(
+        "Rosetta: virtual Apple CPU reported {}.",
+        virtual_cpu::virtual_apple()
+    );
+    if vectors::requested() {
+        return std::process::ExitCode::from(vectors::run() as u8);
     }
     // Distinguish an older runtime missing a required feature from an
     // incorrect calculation on a CPU that reports support.

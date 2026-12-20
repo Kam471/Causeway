@@ -58,6 +58,8 @@ mod apple;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use apple::check_vector_stores;
 #[cfg(windows)]
+pub use apple::rosetta_wine;
+#[cfg(windows)]
 pub mod callhook;
 #[cfg(windows)]
 mod console_insn;

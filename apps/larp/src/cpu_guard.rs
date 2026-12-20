@@ -11,6 +11,10 @@
 //! trimmed to x86-64-v3 (no Znver5/AVX-512 fields; this tree ships only x86-64-v3 and
 //! Raptor Lake builds).
 
+#[cfg(target_arch = "x86_64")]
+#[path = "cpu_guard/vectors.rs"]
+pub(crate) mod vectors;
+
 /// Snapshot of host CPU ISA features queried directly via `CPUID` + `XGETBV`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostCpuFeatures {
@@ -78,10 +82,11 @@ pub fn decode_cpuid_features(
     }
 }
 
-/// Queries the live host CPU via raw `CPUID` + `XGETBV` without compile-time folding.
+/// Ordinary raw CPUID and OS register state. Do not apply any Rosetta
+/// exception here. The isolated vector probe also calls this function.
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
-pub fn detect_host_features() -> HostCpuFeatures {
+fn hardware_features() -> HostCpuFeatures {
     use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
 
     // SAFETY: `CPUID` is architecturally required on all x86_64 CPUs; `_xgetbv(0)`
@@ -101,6 +106,15 @@ pub fn detect_host_features() -> HostCpuFeatures {
 
         decode_cpuid_features(max_leaf, max_ext_leaf, leaf1.ecx, leaf7_0.ebx, ext1.ecx, xcr0)
     }
+}
+
+/// Check once for the whole process. On Rosetta, AVX can be translated
+/// even when the usual XSAVE state API is unavailable. Never issue
+/// XGETBV in that case. Verify the advertised arithmetic out of process.
+#[cfg(target_arch = "x86_64")]
+pub fn detect_host_features() -> HostCpuFeatures {
+    static CPU: std::sync::OnceLock<HostCpuFeatures> = std::sync::OnceLock::new();
+    *CPU.get_or_init(|| vectors::verified(hardware_features()))
 }
 
 /// Returns the list of ISA features required by `required` that `host` does not support.

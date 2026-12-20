@@ -278,6 +278,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
             && !old.legacy_link
             && !old.legacy_stores
             && !old.legacy_zero
+            && !old.legacy_avx
     );
     assert_eq!(profile.cache_dir(&dirs), dirs.cache);
     let command = profile
@@ -285,6 +286,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         .unwrap();
     assert!(!command.get_envs().any(|(k, v)| (k == "LARP_D3DMETAL"
         || k == "LARP_ROSETTA_ZERO"
+        || k == "LARP_ROSETTA_AVX"
         || k == "LARP_ROSETTA_STORES"
         || k == "LARP_METAL_MESH_GUARD"
         || k == "LARP_METAL_MESH_LINK"
@@ -312,6 +314,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         legacy_link: true,
         legacy_stores: true,
         legacy_zero: true,
+        legacy_avx: true,
         shared_limits: true,
         ray_tracing: Some("off".into()),
         resolution: Some("1280x720".into()),
@@ -349,6 +352,7 @@ fn mac_profile_is_opt_in_separates_caches_and_limits_only_play() {
         assert_eq!(env["LARP_METAL_MESH_LINK"], "0");
         assert_eq!(env["LARP_ROSETTA_STORES"], "0");
         assert_eq!(env["LARP_ROSETTA_ZERO"], "0");
+        assert_eq!(env["LARP_ROSETTA_AVX"], "0");
         assert_eq!(env["ROSETTA_ADVERTISE_AVX"], "1");
         assert!(!env.contains_key("WINEDLLOVERRIDES"));
         assert!(env["LARP_CACHE_DIR"].ends_with(r"\cache\d3dmetal"));

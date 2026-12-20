@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Integration test on a disposable GitHub-hosted macOS runner. Leave Wine,
+# HOME, prefix, profile and logs outside the kit, build caches and checkout.
+set -euo pipefail
+if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
+      ${RUNNER_OS:-} != macOS || $(uname -m) != arm64 || -z ${RUNNER_TEMP:-} || $# != 1 ]]; then
+  echo 'Only for hosted Apple Silicon CI. For a Mac see docs/macos-testing.md.' >&2
+  exit 2
+fi
+kit=$(cd "$1" && pwd -P)
+app="$kit/Causeway.app/Contents/MacOS/causeway"
+[[ -x $app && -f "$kit/Guest/play/bin/larp.exe" ]]
+umask 077
+work=$(mktemp -d "$RUNNER_TEMP/guest-integration.XXXXXX")
+cd "$work"
+
+# Wine Stable 11.0_1 for x64, verified against the upstream release digest
+# and Homebrew's wine-stable cask. Only the runner uses this distribution.
+# These checks do not use GStreamer, Mono, Gecko or a D3DMetal runtime.
+url=https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-macos-x64.tar.xz
+curl --fail --silent --show-error --location --proto '=https' --retry 2 \
+  --max-time 180 --max-filesize 185303032 "$url" --output wine.tar.xz
+echo 'b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb82388  wine.tar.xz' | shasum -a 256 -c -
+tar -xf wine.tar.xz
+bin="$work/Wine Stable.app/Contents/Resources/wine/bin"
+wine="$bin/wine"
+lipo "$wine" -verify_arch x86_64
+export HOME="$work/Empty home" WINEPREFIX="$work/Private prefix"
+export ROSETTA_ADVERTISE_AVX=1 WINEDEBUG=-all
+export WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe,winegstreamer,winedbg='
+mkdir -p "$HOME/Library/Application Support/Causeway"
+"$wine" --version
+"$wine" cmd /d /c ver
+"$bin/wineserver" -w
+test -f "$WINEPREFIX/system.reg"
+
+# Select the guest, runtime and prefix exactly as the app does. No title
+# selection. The default graphics profile leaves this Wine build alone.
+node - "$kit/Guest" "$wine" <<'NODE'
+const { writeFileSync } = require('node:fs')
+const [pkg, wine] = process.argv.slice(2)
+writeFileSync(process.env.HOME + '/Library/Application Support/Causeway/macos.json',
+  JSON.stringify({ package: pkg, wine, prefix: process.env.WINEPREFIX }), { flag: 'wx', mode: 0o600 })
+NODE
+for test in paths runtime memory devices; do
+  echo "Testing the packaged launcher under Rosetta and Wine ($test)"
+  if ! "$app" --test-layer "$test"; then
+    # Only fixed diagnostic strings can leave the disposable home.
+    logs="$HOME/Library/Logs/Causeway"
+    if [[ -d $logs ]]; then
+      for item in 'x86-64-v3 features missing' 'isolated vector check did not pass' \
+        'isolated vector check passed' 'arithmetic matched' 'Threads:' 'Exceptions:' \
+        'Memory: dirty pages' 'Memory: 64 KiB aliases' 'Memory: partial commit' \
+        '34 write-watch cases' '12 write-watch cases' 'WASAPI:' 'Raw Input:' 'XInput:'; do
+        if grep -qF "$item" "$logs"/*.log; then echo "Observed $item"; fi
+      done
+    fi
+    exit 1
+  fi
+done
+"$bin/wineserver" -w
+echo 'The packaged app, prefix mapping and translated x64 guest passed.'

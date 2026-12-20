@@ -1,3 +1,4 @@
+use super::virtual_cpu::virtual_apple;
 use super::{SLOT, lower, scan};
 use crate::PreparedImage;
 use anyhow::{Context, Result, ensure};
@@ -33,26 +34,16 @@ fn apple_wine() -> bool {
                 }
             }
         }
-        // Some builds omit the host export. Rosetta reports VirtualApple
-        // in the x64 brand string. Do not infer support by chip generation.
-        #[cfg(target_arch = "x86_64")]
-        {
-            use std::arch::x86_64::__cpuid;
-            if __cpuid(0x8000_0000).eax >= 0x8000_0004 {
-                let mut brand = Vec::with_capacity(48);
-                for leaf in 0x8000_0002..=0x8000_0004 {
-                    let r = __cpuid(leaf);
-                    for part in [r.eax, r.ebx, r.ecx, r.edx] {
-                        brand.extend(part.to_le_bytes());
-                    }
-                }
-                return brand
-                    .windows(b"VirtualApple".len())
-                    .any(|w| w == b"VirtualApple");
-            }
-        }
-        false
+        // Some builds omit the host export. On Apple Silicon the
+        // translated x64 CPU also identifies the runtime.
+        virtual_apple()
     })
+}
+
+/// Require both Wine and Rosetta's virtual CPU for translated AVX checks.
+/// Wine on an Intel Mac still uses ordinary x86 state detection.
+pub fn rosetta_wine() -> bool {
+    apple_wine() && virtual_apple()
 }
 
 struct Block(*mut u8);

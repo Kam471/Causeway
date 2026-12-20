@@ -95,6 +95,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -121,6 +123,7 @@ jobs:
           export ZIG="$(python -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')"
           bash tools/macos/make-kit.sh --test --debug-guest "$RUNNER_TEMP/Mac kit"
       - name: Test x64 arithmetic if the runner has Rosetta
+        id: rosetta
         run: |
           if [[ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]]; then
             tool="$RUNNER_TEMP/Mac kit/Causeway Mac/Tools/rosetta"
@@ -129,14 +132,18 @@ jobs:
             embedded=0
             "$RUNNER_TEMP/Mac kit/Causeway Mac/Causeway.app/Contents/MacOS/causeway" --test-rosetta || embedded=$?
             [[ $embedded == "$status" ]] || { echo "Embedded and standalone Rosetta checks disagreed"; exit 1; }
-            # A translated process may advertise AVX without OSXSAVE.
-            # Test the instructions in isolation. Never change the outcome
-            # of either normal check based on the experiment.
-            probe=0
-            ROSETTA_ADVERTISE_AVX=1 "$tool" --vector-probe || probe=$?
-            echo "Isolated vector probe status $probe"
+            # Compare with the standard x86 state check in a clean process.
+            strict=0
+            LARP_ROSETTA_AVX=0 ROSETTA_ADVERTISE_AVX=1 "$tool" || strict=$?
             if [[ $status == 2 ]]; then
-              echo "This runner does not advertise x86-64-v3. Wine guest testing requires another Mac."
+              [[ $strict == 2 ]]
+              probe=0
+              ROSETTA_ADVERTISE_AVX=1 "$tool" --vector-probe || probe=$?
+              [[ $probe == 2 ]] || { echo "Unexpected failure of the ordinary check on a vector-capable runner"; exit 1; }
+              echo "This runner lacks a required x86-64-v3 feature. Wine checks require another Mac."
+            elif [[ $status == 0 ]]; then
+              [[ $strict == 0 || $strict == 2 ]]
+              echo "ready=true" >> "$GITHUB_OUTPUT"
             else
               exit "$status"
             fi
@@ -152,3 +159,7 @@ jobs:
           else
             node "$kit/Tools/verify.mjs" --kit
           fi
+      - name: Check the packaged guest under Rosetta and a private Wine prefix
+        if: steps.rosetta.outputs.ready == 'true'
+        timeout-minutes: 10
+        run: bash tools/macos/ci-wine.sh "$RUNNER_TEMP/Mac kit/Causeway Mac"

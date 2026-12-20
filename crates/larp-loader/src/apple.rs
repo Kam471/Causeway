@@ -12,12 +12,16 @@ mod probe;
 mod scan;
 mod store;
 #[cfg(windows)]
+mod virtual_cpu;
+#[cfg(windows)]
 mod windows;
 mod zero;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use probe::check_vector_stores;
 #[cfg(windows)]
 pub(super) use windows::translate;
+#[cfg(windows)]
+pub use windows::rosetta_wine;
 #[cfg(test)]
 mod tests;
 
